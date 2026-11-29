@@ -6,6 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
+#[cfg(any(target_os = "linux", test))]
 mod output;
 #[cfg(target_os = "linux")]
 mod pty;
@@ -224,6 +225,10 @@ async fn run(input: &mut Input, tx: &Frames) -> io::Result<()> {
                 let _ = max_output_bytes;
                 Err(failure("PTY requires Linux"))
             }
+        }
+        Some(Request::Write { text }) => {
+            drop(text);
+            Err(failure("first request must be exec or terminal"))
         }
         _ => Err(failure("first request must be exec or terminal")),
     }

@@ -3,11 +3,13 @@ set -euo pipefail
 
 PROJECT_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 SKIP_BUILD=0
-INSTALL_FLAGS=()
+SKIP_LANDSTRIP=0
+UPDATE_RESOURCES=0
 while (($#)); do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
-        --skip-landstrip|--update-resources) INSTALL_FLAGS+=("$1") ;;
+        --skip-landstrip) SKIP_LANDSTRIP=1 ;;
+        --update-resources) UPDATE_RESOURCES=1 ;;
         *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
     esac
     shift
@@ -22,4 +24,7 @@ if (( ! SKIP_BUILD )); then
     (cd -- "$PROJECT_ROOT" && cargo build --locked --release -p margatroid -p tool_plugin -p shell-client -p mcp-client --bins)
 fi
 [[ -x "$PROJECT_ROOT/target/release/margatroid-install${EXE_SUFFIX}" ]] || { printf 'Build the margatroid-install helper first, or omit --skip-build.\n' >&2; exit 1; }
-exec "$PROJECT_ROOT/target/release/margatroid-install${EXE_SUFFIX}" "$PROJECT_ROOT" "${INSTALL_FLAGS[@]}"
+set -- "$PROJECT_ROOT"
+if (( SKIP_LANDSTRIP )); then set -- "$@" --skip-landstrip; fi
+if (( UPDATE_RESOURCES )); then set -- "$@" --update-resources; fi
+exec "$PROJECT_ROOT/target/release/margatroid-install${EXE_SUFFIX}" "$@"
