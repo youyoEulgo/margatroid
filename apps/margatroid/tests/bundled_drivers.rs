@@ -205,6 +205,10 @@ mod mailbox_compaction {
                     } else if last["content"] == "spawn subagent" {
                         json!({"role":"assistant","tool_calls":[{"index":0,"id":"delegate-child","type":"function","function":{"name":"subagent","arguments":"{\"instructions\":\"child objective\"}"}}]})
                     } else if last["content"] == "child objective" {
+                        assert_eq!(body["temperature"], json!(0.65));
+                        assert_eq!(body["top_p"], json!(0.85));
+                        assert_eq!(body["max_tokens"], json!(321));
+                        assert_eq!(body["stop"], json!(["CHILD_STOP"]));
                         assert!(!is_parent, "subdriver must not register subagent");
                         assert!(!messages.iter().any(|message| message["role"] == "tool"
                             && message["tool_call_id"] == "delegate-child"));
@@ -268,7 +272,7 @@ mod mailbox_compaction {
 
             let settings_file = driver.join("setting.toml");
             let text=std::fs::read_to_string(&settings_file).unwrap().replace("custom = []","custom = [{command='IMPORT TOOL tool:margatroid/bash-exec:dev AS init_exec',arguments=[]}, {command='CREATE TEMP BLOCK user_setup (messages)',arguments=[]}, {command='INJECT soul TO user_setup.messages',arguments=[]}, {command='EFFECT tool_call ?', arguments=[[{id='init-tool',tool_name='init_exec',arguments='{\"cmd\":\"printf initialized > initialization-result.txt\"}'}]]}]");
-            std::fs::write(settings_file, text).unwrap();
+            std::fs::write(&settings_file, text).unwrap();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
@@ -630,6 +634,13 @@ mod mailbox_compaction {
             .await;
             tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","post-mailbox-context",json!({"address":address,"command":"GET session.conversation","arguments":[]}),&mut seen).await;if context["data"]["value"].as_array().unwrap().last().unwrap()["content"]=="after-mailbox"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
             request(&mut socket,"mcl.execute","inherited-config",json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inheritance_marker","from-parent"]}),&mut seen).await;
+            let parent_inference = json!({"model":"offline","temperature":0.65,"top_p":0.85,"max_output_tokens":321,"stop":["CHILD_STOP"]});
+            let configured = request(&mut socket,"mcl.execute","parent-inference-config",json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inference",parent_inference]}),&mut seen).await;
+            assert_eq!(configured["success"], true);
+            let child_defaults = std::fs::read_to_string(&settings_file)
+                .unwrap()
+                .replace("model='offline'", "model='unavailable-child-template'");
+            std::fs::write(&settings_file, child_defaults).unwrap();
             request(&mut socket,"mcl.execute","spawn-user",json!({"address":address,"command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"user","content":"spawn subagent"}]]}),&mut seen).await;
             request(
                 &mut socket,
@@ -737,7 +748,7 @@ mod mailbox_compaction {
             let child_config: Value =
                 toml::from_str(&std::fs::read_to_string(child_settings).unwrap()).unwrap();
             assert!(child_config.get("inheritance_marker").is_none());
-            assert_eq!(child_config["inference"]["model"], "offline");
+            assert_eq!(child_config["inference"], parent_inference);
             let history = request(
                 &mut socket,
                 "agent.history.req",
@@ -1248,9 +1259,13 @@ fn absent_and_empty_initialization_never_read_resource_defaults() {
             lua.load(format!(r#"
 local subdriver=true
 local agent={{address='/demo/~temporary-test'}}
-local context={{workspace={{address='/demo'}},task_id='test'}}
+local context={{workspace={{address='/demo'}},agent_info={{address='/demo/parent'}},task_id='test'}}
 local config={{inference={{model='test'}},sandbox={{}},initialization={initialization}}}
 local function settings()return config end
+local function execute_command(address,text)
+ assert(address=='/demo/parent' and text=='CONFIG GET')
+ return {{Config={{inference={{model='parent-route',temperature=0.35}}}}}}
+end
 local function command(text,args)
  assert(text=='EFFECT model_set ?' or text=='EFFECT sandbox_use ?' or text=='CONFIG SET ? ?' or text=='EFFECT ready','unexpected initialization: '..text)
  return {{Config={{}}}}
@@ -1262,4 +1277,62 @@ initialize()
 "#)).exec().unwrap();
         }
     }
+}
+
+#[test]
+fn subdriver_copies_only_parent_inference_at_each_initialization() {
+    let source = include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
+    let initialize = source
+        .split("    local function initialize()\n")
+        .nth(1)
+        .unwrap()
+        .split("\n    initialize()\n")
+        .next()
+        .unwrap();
+    let lua = mlua::Lua::new();
+    lua.load(format!(r#"
+local parent={{inference={{model='parent-one',temperature=0.7,top_p=0.8,max_output_tokens=4096,stop={{'END'}}}},private_marker='parent-only'}}
+local subdriver=true
+local agent={{address='/demo/~temporary-child'}}
+local context={{agent_info={{address='/demo/parent'}},workspace={{address='/demo'}},task_id='child-task'}}
+local child
+local calls
+local function settings()return child end
+local function execute_command(address,text,args)
+ assert(address=='/demo/parent' and text=='CONFIG GET')
+ calls[#calls+1]='parent-read'
+ return {{Config=parent}}
+end
+local function command(text,args)
+ if text=='CONFIG SET ? ?' and args[1]=='inference' then
+  assert(calls[#calls]=='parent-read')
+  calls[#calls+1]='child-copy'
+  child.inference=args[2]
+ elseif text=='EFFECT model_set ?' then
+  assert(calls[#calls]=='child-copy')
+  assert(args[1]==parent.inference)
+  calls[#calls+1]='model-set'
+ elseif text=='EFFECT sandbox_use ?' then
+  assert(args[1][1]=='child-policy')
+ elseif text=='CONFIG SET ? ?' then
+  assert(args[1]=='driver_task')
+ elseif text~='EFFECT ready' then error(text) end
+ return {{Config={{}}}}
+end
+margatroid={{files={{read=function()error('unexpected resource read')end}}}}
+local function initialize()
+{initialize}
+for _,route in ipairs({{'parent-one','parent-two'}}) do
+ parent.inference={{model=route,temperature=0.7,top_p=0.8,max_output_tokens=4096,stop={{'END'}}}}
+ child={{inference={{model='resource-default'}},sandbox={{'child-policy'}},child_marker='keep'}}
+ calls={{}}
+ initialize()
+ assert(child.inference.model==route and child.inference.temperature==0.7 and child.inference.top_p==0.8)
+ assert(child.inference.max_output_tokens==4096 and child.inference.stop[1]=='END')
+ assert(child.private_marker==nil and child.child_marker=='keep')
+ local snapshot=child.inference
+ parent.inference={{model='later-parent-change'}}
+ assert(snapshot.model==route)
+end
+"#)).exec().unwrap();
 }

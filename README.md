@@ -13,20 +13,11 @@ cd margatroid
 ./target/release/margatroid
 ```
 
-Windows PowerShell：
-
-```powershell
-git clone https://github.com/youyoEulgo/margatroid.git
-cd margatroid
-.\install.ps1
-./target/release/margatroid.exe
-```
-
 安装脚本会编译并安装程序、部署资源及辅助二进制、生成首次配置；已有配置默认保留。模型配置中的API地址、模型和密钥需自行填写。
 
 ### 数据目录
 
-应用将数据保存在用户主目录的 `.margatroid` 中（Unix读取HOME，Windows读取USERPROFILE），会创建主目录和下列初始子目录；配置和资源由安装脚本部署。
+应用将数据保存在用户主目录的 `.margatroid` 中，会创建主目录和下列初始子目录；配置和资源由安装脚本部署。
 
 ```text
 ~/.margatroid/
@@ -62,7 +53,7 @@ api_key = "YOUR_API_KEY"
 
 ### 沙箱
 
-可信 supervisor 在沙箱外管理子进程，选中策略时通过 Landstrip 启动受限 worker。Landstrip按平台使用原生后端：Linux显式选择container，macOS使用Seatbelt，Windows使用其原生隔离实现。当前工具监督与PTY的平台适配情况见[工具运行说明](crates/margatroid/tool/plugin/README.md)。
+可信 supervisor 在沙箱外管理子进程，选中策略时通过 Landstrip 启动受限 worker。Landstrip按平台使用原生后端：Linux显式选择container，macOS使用Seatbelt。当前工具监督与PTY的平台适配情况见[工具运行说明](crates/margatroid/tool/plugin/README.md)。
 
 当前验证版本为 Landstrip 0.22.5
 
@@ -88,6 +79,8 @@ IMPORT TOOL tool:margatroid/task-list:dev AS task_list
 静态工具以 `tool.toml` 为入口，描述取其中的 `description`，同时读取 `input.schema.json` 与 `main.lua`。动态工具描述以注册请求传入的值为准。
 
 Assistant默认初始化保存在资源的 `setting.toml`，每条指令为 `{command, arguments}`，先执行default再执行custom。公共Lua宿主、注册能力及工具生命周期见 [工具说明](crates/margatroid/tool/README.md) 和 [Lua运行时说明](crates/margatroid/lua_runtime/README.md)。
+
+Assistant子代理在初始化时读取父Agent配置的 `inference` 段，写入自己的配置后设置模型，沿用父Agent的模型选择和采样参数。子代理使用独立对话，其余初始设置取自Driver资源模板。
 
 持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
 

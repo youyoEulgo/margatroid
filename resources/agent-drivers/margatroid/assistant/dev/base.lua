@@ -207,6 +207,13 @@ function execute(arguments, context)
 
     local function initialize()
         local config = settings()
+        if subdriver then
+            local parent_address = assert(context.agent_info and context.agent_info.address, "subagent requires a parent Agent")
+            local parent_config = execute_command(parent_address, "CONFIG GET").Config
+            assert(type(parent_config.inference) == "table", "parent Agent inference configuration is required")
+            command("CONFIG SET ? ?", {"inference", parent_config.inference})
+            config.inference = parent_config.inference
+        end
         active_model = command("EFFECT model_set ?", {config.inference}).Config
         local initialization = config.initialization or {}
         for _, instruction in ipairs(initialization.default or {}) do command(instruction.command, instruction.arguments) end
