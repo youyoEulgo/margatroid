@@ -978,11 +978,13 @@ fn filtered_environment(command: &mut tokio::process::Command) {
 
 // Diagnostics are a bounded startup-failure aid, not a copy of tool stderr.
 const SANDBOX_DIAGNOSTIC_BYTES: usize = 8192;
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, PartialEq, Eq)]
 struct SandboxDiagnostic {
     code: &'static str,
     message: &'static str,
 }
+#[cfg(any(target_os = "linux", test))]
 fn sandbox_diagnostic(bytes: &[u8]) -> Option<SandboxDiagnostic> {
     let text = String::from_utf8_lossy(bytes);
     text.split("\n\n")
@@ -1025,6 +1027,7 @@ fn sandbox_diagnostic(bytes: &[u8]) -> Option<SandboxDiagnostic> {
         })
         .last()
 }
+#[cfg(any(target_os = "linux", test))]
 fn with_sandbox_diagnostic(
     result: Result<(), ToolError>,
     diagnostic: Option<SandboxDiagnostic>,
@@ -1041,6 +1044,7 @@ fn with_sandbox_diagnostic(
         failure
     })
 }
+#[cfg(any(target_os = "linux", test))]
 async fn diagnostic_drain<R: AsyncRead + Unpin>(
     mut pipe: R,
 ) -> Result<Option<SandboxDiagnostic>, ToolError> {
@@ -1057,6 +1061,20 @@ async fn diagnostic_drain<R: AsyncRead + Unpin>(
         tail.extend_from_slice(&chunk[..count]);
         if tail.len() > SANDBOX_DIAGNOSTIC_BYTES {
             tail.drain(..tail.len() - SANDBOX_DIAGNOSTIC_BYTES);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", test)))]
+async fn diagnostic_drain<R: AsyncRead + Unpin>(mut pipe: R) -> Result<(), ToolError> {
+    let mut chunk = [0u8; SANDBOX_DIAGNOSTIC_BYTES];
+    loop {
+        let count = pipe
+            .read(&mut chunk)
+            .await
+            .map_err(|_| error(Kind::RunnerProtocolFailed, "runner diagnostics read failed"))?;
+        if count == 0 {
+            return Ok(());
         }
     }
 }
@@ -1589,7 +1607,7 @@ async fn cleanup_descendants() -> bool {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 async fn shutdown_signal() -> std::io::Result<()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate())?;
