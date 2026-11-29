@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[path = "support/lifecycle.rs"]
 mod test_support;
@@ -60,7 +60,12 @@ async fn sandbox_startup_failure_preserves_safe_backend_diagnostic_without_raw_s
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let backend = root.path().join("fake-landstrip");
-    std::fs::write(&backend, "#!/bin/sh\n[ \"$1\" = run ] && [ \"$2\" = --backend ] && [ \"$3\" = container ] && [ \"$4\" = -p ] || exit 42\nprintf 'arbitrary private API_KEY=do-not-report\\n\\nkind=internal\\ncode=INTERNAL_ERROR\\nmessage=unsupported guest exit\\n\\n' >&2\nexit 1\n").unwrap();
+    let argv_check = if cfg!(target_os = "linux") {
+        "[ \"$1\" = run ] && [ \"$2\" = --backend ] && [ \"$3\" = container ] && [ \"$4\" = -p ]"
+    } else {
+        "[ \"$1\" = run ] && [ \"$2\" = -p ]"
+    };
+    std::fs::write(&backend, format!("#!/bin/sh\n{argv_check} || exit 42\nprintf 'arbitrary private API_KEY=do-not-report\\n\\nkind=internal\\ncode=INTERNAL_ERROR\\nmessage=unsupported guest exit\\n\\n' >&2\nexit 1\n")).unwrap();
     std::fs::set_permissions(&backend, std::fs::Permissions::from_mode(0o700)).unwrap();
     let policy = root.path().join("policy.json");
     std::fs::write(&policy, "{}").unwrap();
@@ -103,4 +108,113 @@ async fn sandbox_startup_failure_preserves_safe_backend_diagnostic_without_raw_s
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("do-not-report"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("do-not-report"));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_supervisor_runs_worker_and_reclaims_a_tracked_detached_child() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let pid_file = root.path().join("detached.pid");
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(text) = std::fs::read_to_string(&self.0) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+            }
+        }
+    }
+    let _cleanup = Cleanup(pid_file.clone());
+    // Retain the intermediate parent long enough for native tracking to observe
+    // the child, then let it exit before the tool completes. This exercises the
+    // supported tracked-set cleanup boundary rather than a fork/exit race.
+    let python = format!(
+        r#"import os,time
+pid=os.fork()
+if pid == 0:
+    os.setsid()
+    fd=os.open(os.devnull,os.O_RDWR)
+    for number in (0,1,2): os.dup2(fd,number)
+    time.sleep(30)
+    os._exit(0)
+with open({},'w') as output: output.write(str(pid))
+time.sleep(0.5)
+"#,
+        serde_json::to_string(pid_file.to_str().unwrap()).unwrap()
+    );
+    let lua_python = format!("[==[{python}]==]");
+    let program = format!("function configure() return {{timeout_ms=10000}} end\nfunction execute() local child=margatroid.process:start('/usr/bin/python3',{{'-c',{lua_python}}}); child:wait(); margatroid.task:return_result('ready') end");
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
+        .arg("--margatroid-tool-supervisor")
+        .current_dir(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let request = json!({
+        "protocol_version":1,"program":program,"arguments":{},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":root.path()},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"native-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "limits":ToolExecutionLimits::default()
+    });
+    async fn send(input: &mut tokio::process::ChildStdin, value: Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        input.write_all(&bytes).await.unwrap();
+    }
+    send(&mut input, request).await;
+    let mut returned = false;
+    let mut stopped = false;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let wire:Value=serde_json::from_str(&line).unwrap();
+            let frame=&wire["frame"];
+            match frame["type"].as_str().unwrap() {
+                "configured" => send(&mut input,json!({"protocol_version":1,"frame":{"type":"configured"}})).await,
+                "return" => {
+                    assert_eq!(frame["value"],"ready"); returned=true;
+                    send(&mut input,json!({"protocol_version":1,"frame":{"type":"response","request_id":frame["request_id"],"result":{"Ok":null}}})).await;
+                }
+                "stopped" => {
+                    assert_eq!(frame["cleanup_proven"],true,"{frame}");
+                    assert!(frame["result"].get("Ok").is_some(),"{frame}");
+                    stopped=true; break;
+                }
+                other => panic!("unexpected supervisor frame {other}: {frame}"),
+            }
+        }
+    }).await.unwrap();
+    drop(input);
+    assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert!(returned && stopped);
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+            == Err(nix::errno::Errno::ESRCH)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "tracked detached process {pid} survived cleanup"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

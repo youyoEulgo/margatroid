@@ -271,15 +271,48 @@ diagnostic_drain<R: AsyncRead + Unpin>(pipe: R) -> Future<Output = Result<Option
 with_sandbox_diagnostic(result: Result<(), ToolError>, diagnostic: Option<SandboxDiagnostic>) -> Result<(), ToolError>
     行为：仅附加安全code与固定分类说明至已有失败，取消/超时不覆盖；正常结果不因stderr或权限拒绝记录而变失败。
 
+SupervisorProcesses：工具监督的私有平台进程管理
+    macOS tracker: MacProcessTracker
+    new() -> io::Result<Self>
+        行为：Linux设置child subreaper；macOS建立kqueue与监督器进程身份。
+    started(&mut self, pid: i32) -> io::Result<()>
+        行为：macOS记录worker进程组并立即poll；Linux返回成功。
+    poll(&mut self) -> io::Result<()>
+        行为：macOS更新进程身份集合；Linux返回成功。
+    cleanup(&mut self) -> Future<Output=bool>
+        行为：Linux调用cleanup_descendants；macOS调用tracker.cleanup。
+MacUniqueProcess：macOS libproc flavor17的repr(C)身份结构
+    uuid: [u8;16], unique: u64, parent_unique: u64
+    version: i32, original_parent_version: i32, reserved: [u64;2]
+MacShortProcess：macOS libproc flavor13的repr(C)状态结构
+    pid: u32, parent: u32, group: u32, status: u32, command: [u8;16]
+    flags: u32, uid: u32, gid: u32, real_uid: u32, real_gid: u32
+    saved_uid: u32, saved_gid: u32, reserved: u32
+mac_process(pid: i32) -> io::Result<Option<(MacUniqueProcess,MacShortProcess)>>
+    行为：通过proc_pidinfo依次读取身份、状态和第二次身份；完整长度、身份一致且状态pid匹配时返回对象；进程消失或身份已变返回None，其他读取错误返回Err。
+MacProcessTracker：macOS已观察进程集合
+    queue: OwnedFd, owner: i32, group: Option<i32>, identities: BTreeMap<u64,i32>
+    new() -> io::Result<Self>
+        行为：创建带FD_CLOEXEC的kqueue，取得监督器身份并remember。
+    remember(&mut self, pid: i32, identity: u64) -> io::Result<()>
+        行为：新身份登记EVFILT_PROC的NOTE_FORK与NOTE_EXIT；ESRCH时保留祖先身份供后续关联，其他登记错误返回Err。
+    poll(&mut self) -> io::Result<()>
+        行为：零超时排空kqueue，通过proc_listallpids取得快照并读取身份；按已知parent_unique迭代补齐关联至固定点；worker组匹配要求实时核验到同组、身份一致的已知存活进程作为锚点；历史祖先身份保留至监督结束。其他用户进程的EPERM/EACCES略过，已跟踪身份或其他错误返回Err。
+    alive(&self) -> io::Result<Vec<i32>>
+        行为：返回身份仍匹配且status为执行态的已跟踪pid；监督器自身跳过，SZOMB归直接父进程回收。
+    cleanup(&mut self) -> Future<Output=bool>
+        行为：poll并复核存活集合；空集合返回true。按身份逐项SIGSTOP、补扫、SIGKILL，每次信号前复核unique；每10ms重查，读取或信号错误返回false供外层继续监督。
+    平台范围：macOS清理证明覆盖已观察身份及可枚举worker进程组；快速fork、退出与重归属存在系统跟踪竞态。
+
 supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
     行为：
-        Linux入口安装child subreaper，解析可选sandbox参数，校验私有请求协议和Lua限额。
-        直接构造worker或sandbox命令；Linux受限命令明确为landstrip run --backend container -p policy -- worker，避免auto选择KVM，其他平台不传Linux后端选项。不调用内存入组入口。
-        worker stderr独立piped并由diagnostic_drain并发读取，不写入stdout协议；后代清理、worker实际wait及管道结束后，只有已选择沙箱且Configured尚未到达的失败才附加安全启动原因，经原Stopped回复与日志链交付。
-        传递Configured与原host/worker协议，等待终结结果、取消或退出信号。
-        扫描、终止并回收全部后代，包括setsid和双重fork后代，等待worker及输出管道结束。
-        只有真实清理完成才发送Stopped(cleanup_proven=true)，无内核OOM内存组状态映射。
-        cfg(not(target_os="linux"))入口直接返回3，尚无对应平台的进程回收实现。
+        Linux与macOS入口建立SupervisorProcesses，解析可选sandbox参数，校验私有请求协议和Lua限额。
+        直接构造worker或sandbox命令；Linux受限命令明确为landstrip run --backend container -p policy -- worker；macOS使用Landstrip原生后端，worker启动前setpgid建立独立组。
+        worker stderr独立piped并由diagnostic_drain并发读取；后代清理、worker实际wait及管道结束后，已选沙箱且Configured尚未到达的失败附加安全启动原因，经原Stopped回复与日志链交付。
+        传递Configured与原host/worker协议，等待终结结果、取消或退出信号；交换期间每20ms调用poll，跟踪错误进入CleanupFailed清理流程。
+        Linux扫描、终止并回收收养的全部后代；macOS终止并确认已观察身份与worker组成员退出，最后等待worker及输出管道结束。
+        平台清理完成后发送Stopped(cleanup_proven=true)；失败发送cleanup_proven=false并继续持有监督能力。
+        其他平台入口返回3。
 
 run_tool_worker(request: RunnerRequest) -> Result<(), ToolError>
     行为：

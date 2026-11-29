@@ -63,7 +63,8 @@ Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督�
 
 ## 平台与后续导航
 
-Linux 工具监督器支持真实后代回收，选中 Landstrip 0.22.5 沙箱时使用 container 后端。
+Linux监督器使用subreaper回收收养的后代，选中Landstrip 0.22.5沙箱时使用container后端。
+macOS监督器为worker建立独立进程组，通过kqueue的fork/exit通知与libproc身份快照持续跟踪后代；清理时按进程唯一身份暂停、补扫、终止并确认退出。macOS清理保证覆盖已观察身份与可枚举的worker组成员，快速fork、退出和重归属之间存在系统跟踪竞态。直接worker、协议管道和监督任务均等待实际结束。
 
 - 完整 Return、Send、Read、Finish 交互：[执行测试](tests/execution.rs)。
 - 沙箱启动及安全诊断：[runner 测试](tests/runner.rs)。

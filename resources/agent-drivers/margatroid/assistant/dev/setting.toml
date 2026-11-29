@@ -5,7 +5,7 @@ threshold = 0.8
 keep_messages = 16
 
 [inference]
-model = "deepseek-v4.1-flash"
+model = "default"
 temperature = 0.2
 
 [web.deepseek]

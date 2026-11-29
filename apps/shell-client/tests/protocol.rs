@@ -82,7 +82,7 @@ async fn excessive_output_is_drained_after_truncation() {
     client.success().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn once_exec_pty_is_a_real_terminal() {
     let mut client = Client::new();
@@ -95,7 +95,7 @@ async fn once_exec_pty_is_a_real_terminal() {
     client.success().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn interactive_pty_accepts_input_and_preserves_eighty_lines() {
     let mut client = Client::new();
@@ -133,7 +133,7 @@ async fn interactive_pty_accepts_input_and_preserves_eighty_lines() {
     client.success().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn terminal_budget_emits_error_and_nonzero_exit() {
     let mut client = Client::new();
@@ -151,7 +151,7 @@ async fn terminal_budget_emits_error_and_nonzero_exit() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn terminal_exits_while_disowned_child_still_holds_slave() {
     let mut client = Client::new();
@@ -199,7 +199,7 @@ async fn terminal_exits_while_disowned_child_still_holds_slave() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn terminal_close_does_not_wait_behind_child_wait() {
     let mut client = Client::new();
@@ -221,7 +221,7 @@ async fn terminal_close_does_not_wait_behind_child_wait() {
     client.success().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn close_progresses_when_protocol_output_is_backpressured() {
     let mut client = Client::new();
@@ -244,7 +244,7 @@ async fn close_progresses_when_protocol_output_is_backpressured() {
     client.success().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn real_alternate_screen_replaces_then_restores_transcript() {
     let mut client = Client::new();
@@ -327,7 +327,7 @@ async fn normal_completion_preserves_detached_child() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn terminal_tracks_real_stty_resizes_and_preserves_tui_rows() {
     let mut client = Client::new();

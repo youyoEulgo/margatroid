@@ -394,7 +394,7 @@ async fn install() -> Result<()> {
             &roots,
         )?;
     }
-    for (name,text) in [("config.toml","[server]\nbind = \"127.0.0.1:3939\"\n"),("models.toml","# Replace model, API prefix and credentials before inference.\n[[models]]\nid = \"deepseek-v4.1-flash\"\nprovider = \"openai\"\napi_type = \"responses\"\nbase_url = \"https://api.openai.com/v1\"\nmodel = \"YOUR_MODEL\"\napi_key = \"YOUR_API_KEY\"\n")] {
+    for (name,text) in [("config.toml","[server]\nbind = \"127.0.0.1:3939\"\n"),("models.toml","# Replace model, API prefix and credentials before inference.\n[[models]]\nid = \"default\"\nprovider = \"openai\"\napi_type = \"responses\"\nbase_url = \"https://api.openai.com/v1\"\nmodel = \"YOUR_MODEL\"\napi_key = \"YOUR_API_KEY\"\n")] {
         let target=data.join(name);reject_symlinks(&target)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
