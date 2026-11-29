@@ -978,13 +978,13 @@ fn filtered_environment(command: &mut tokio::process::Command) {
 
 // Diagnostics are a bounded startup-failure aid, not a copy of tool stderr.
 const SANDBOX_DIAGNOSTIC_BYTES: usize = 8192;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[derive(Debug, PartialEq, Eq)]
 struct SandboxDiagnostic {
     code: &'static str,
     message: &'static str,
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn sandbox_diagnostic(bytes: &[u8]) -> Option<SandboxDiagnostic> {
     let text = String::from_utf8_lossy(bytes);
     text.split("\n\n")
@@ -1027,7 +1027,7 @@ fn sandbox_diagnostic(bytes: &[u8]) -> Option<SandboxDiagnostic> {
         })
         .last()
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn with_sandbox_diagnostic(
     result: Result<(), ToolError>,
     diagnostic: Option<SandboxDiagnostic>,
@@ -1044,7 +1044,7 @@ fn with_sandbox_diagnostic(
         failure
     })
 }
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 async fn diagnostic_drain<R: AsyncRead + Unpin>(
     mut pipe: R,
 ) -> Result<Option<SandboxDiagnostic>, ToolError> {
@@ -1065,7 +1065,7 @@ async fn diagnostic_drain<R: AsyncRead + Unpin>(
     }
 }
 
-#[cfg(not(any(target_os = "linux", test)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", test)))]
 async fn diagnostic_drain<R: AsyncRead + Unpin>(mut pipe: R) -> Result<(), ToolError> {
     let mut chunk = [0u8; SANDBOX_DIAGNOSTIC_BYTES];
     loop {
@@ -1607,7 +1607,381 @@ async fn cleanup_descendants() -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+// Linux proves the adopted descendant tree empty. Darwin manages observed identities
+// and the worker process group; rapidly reparented descendants retain the documented
+// platform tracking race. No PID is signalled after its unique identity changes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct SupervisorProcesses {
+    #[cfg(target_os = "macos")]
+    tracker: MacProcessTracker,
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl SupervisorProcesses {
+    fn new() -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            nix::sys::prctl::set_child_subreaper(true).map_err(std::io::Error::from)?;
+            Ok(Self {})
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                tracker: MacProcessTracker::new()?,
+            })
+        }
+    }
+    fn started(&mut self, pid: i32) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.tracker.group = Some(pid);
+            self.tracker.poll()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = pid;
+            Ok(())
+        }
+    }
+    fn poll(&mut self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.tracker.poll()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Ok(())
+        }
+    }
+    async fn cleanup(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            cleanup_descendants().await
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.tracker.cleanup().await
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct MacUniqueProcess {
+    uuid: [u8; 16],
+    unique: u64,
+    parent_unique: u64,
+    version: i32,
+    original_parent_version: i32,
+    reserved: [u64; 2],
+}
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct MacShortProcess {
+    pid: u32,
+    parent: u32,
+    group: u32,
+    status: u32,
+    command: [u8; 16],
+    flags: u32,
+    uid: u32,
+    gid: u32,
+    real_uid: u32,
+    real_gid: u32,
+    saved_uid: u32,
+    saved_gid: u32,
+    reserved: u32,
+}
+#[cfg(target_os = "macos")]
+#[link(name = "proc")]
+unsafe extern "C" {
+    fn proc_listallpids(buffer: *mut nix::libc::c_void, size: i32) -> i32;
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut nix::libc::c_void,
+        size: i32,
+    ) -> i32;
+}
+#[cfg(target_os = "macos")]
+fn mac_process(pid: i32) -> std::io::Result<Option<(MacUniqueProcess, MacShortProcess)>> {
+    let mut unique = MacUniqueProcess::default();
+    let mut short = MacShortProcess::default();
+    for (flavor, pointer, size) in [
+        (
+            17,
+            (&mut unique as *mut MacUniqueProcess).cast(),
+            std::mem::size_of::<MacUniqueProcess>(),
+        ),
+        (
+            13,
+            (&mut short as *mut MacShortProcess).cast(),
+            std::mem::size_of::<MacShortProcess>(),
+        ),
+    ] {
+        let read = unsafe { proc_pidinfo(pid, flavor, 0, pointer, size as i32) };
+        if read != size as i32 {
+            let failure = std::io::Error::last_os_error();
+            return match failure.raw_os_error() {
+                Some(nix::libc::ESRCH | nix::libc::ENOENT) => Ok(None),
+                _ => Err(failure),
+            };
+        }
+    }
+    let mut verified = MacUniqueProcess::default();
+    let size = std::mem::size_of::<MacUniqueProcess>();
+    let read = unsafe {
+        proc_pidinfo(
+            pid,
+            17,
+            0,
+            (&mut verified as *mut MacUniqueProcess).cast(),
+            size as i32,
+        )
+    };
+    if read != size as i32 {
+        let failure = std::io::Error::last_os_error();
+        return match failure.raw_os_error() {
+            Some(nix::libc::ESRCH | nix::libc::ENOENT) => Ok(None),
+            _ => Err(failure),
+        };
+    }
+    if verified.unique != unique.unique || short.pid != pid as u32 {
+        return Ok(None);
+    }
+    Ok(Some((verified, short)))
+}
+#[cfg(target_os = "macos")]
+struct MacProcessTracker {
+    queue: std::os::fd::OwnedFd,
+    owner: i32,
+    group: Option<i32>,
+    identities: std::collections::BTreeMap<u64, i32>,
+}
+#[cfg(target_os = "macos")]
+impl MacProcessTracker {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        let queue = unsafe { nix::libc::kqueue() };
+        if queue == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let queue = unsafe { std::os::fd::OwnedFd::from_raw_fd(queue) };
+        use std::os::fd::AsRawFd;
+        if unsafe { nix::libc::fcntl(queue.as_raw_fd(), nix::libc::F_SETFD, nix::libc::FD_CLOEXEC) }
+            == -1
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owner = std::process::id() as i32;
+        let (identity, _) = mac_process(owner)?
+            .ok_or_else(|| std::io::Error::other("supervisor identity unavailable"))?;
+        let mut tracker = Self {
+            queue,
+            owner,
+            group: None,
+            identities: Default::default(),
+        };
+        tracker.remember(owner, identity.unique)?;
+        Ok(tracker)
+    }
+    fn remember(&mut self, pid: i32, identity: u64) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        if self.identities.contains_key(&identity) {
+            return Ok(());
+        }
+        let event = nix::libc::kevent {
+            ident: pid as usize,
+            filter: nix::libc::EVFILT_PROC,
+            flags: nix::libc::EV_ADD | nix::libc::EV_CLEAR,
+            fflags: nix::libc::NOTE_FORK | nix::libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let result = unsafe {
+            nix::libc::kevent(
+                self.queue.as_raw_fd(),
+                &event,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if result == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(nix::libc::ESRCH) {
+                return Err(error);
+            }
+        }
+        self.identities.insert(identity, pid);
+        Ok(())
+    }
+    fn poll(&mut self) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut events = [nix::libc::kevent {
+            ident: 0,
+            filter: 0,
+            flags: 0,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        }; 64];
+        let zero = nix::libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        loop {
+            let count = unsafe {
+                nix::libc::kevent(
+                    self.queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    &zero,
+                )
+            };
+            if count < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if count < events.len() as i32 {
+                break;
+            }
+        }
+        let size = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+        if size <= 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut ids = vec![0i32; size as usize + 256];
+        let count = unsafe { proc_listallpids(ids.as_mut_ptr().cast(), (ids.len() * 4) as i32) };
+        if count < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if count as usize >= ids.len() {
+            return Err(std::io::Error::other(
+                "process snapshot changed during scan",
+            ));
+        }
+        let mut observed = Vec::new();
+        for pid in ids.into_iter().take(count as usize).filter(|pid| *pid > 0) {
+            match mac_process(pid) {
+                Ok(Some(value)) => observed.push((pid, value)),
+                Ok(None) => (),
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(nix::libc::EPERM | nix::libc::EACCES)
+                    ) && !self.identities.values().any(|known| *known == pid) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        loop {
+            // A numeric PGID is an ownership hint only while a live, already-known
+            // identity anchors that group. After the group disappears its number
+            // may be reused by an unrelated process.
+            let mut group_owned = false;
+            if let Some(group) = self.group {
+                for (unique, pid) in &self.identities {
+                    if *pid == self.owner {
+                        continue;
+                    }
+                    if let Some((identity, process)) = mac_process(*pid)? {
+                        if identity.unique == *unique
+                            && process.status != 5
+                            && process.group as i32 == group
+                        {
+                            group_owned = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut added = false;
+            for (pid, (identity, process)) in &observed {
+                if !self.identities.contains_key(&identity.unique)
+                    && (self.identities.contains_key(&identity.parent_unique)
+                        || (group_owned && self.group == Some(process.group as i32)))
+                {
+                    self.remember(*pid, identity.unique)?;
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn alive(&self) -> std::io::Result<Vec<i32>> {
+        let mut alive = Vec::new();
+        for (unique, pid) in &self.identities {
+            if *pid == self.owner {
+                continue;
+            }
+            if let Some((identity, process)) = mac_process(*pid)? {
+                // Darwin SZOMB=5: execution has ended; the real parent owns reaping.
+                if identity.unique == *unique && process.status != 5 {
+                    alive.push(*pid);
+                }
+            }
+        }
+        Ok(alive)
+    }
+    async fn cleanup(&mut self) -> bool {
+        loop {
+            if let Err(error) = self.poll() {
+                eprintln!("supervisor process scan failed: {error}");
+                return false;
+            }
+            let processes = match self.alive() {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("supervisor identity check failed: {error}");
+                    return false;
+                }
+            };
+            if processes.is_empty() {
+                return true;
+            }
+            // Recheck each unique identity immediately before signalling to exclude reused PIDs.
+            for signal in [nix::libc::SIGSTOP, nix::libc::SIGKILL] {
+                if signal == nix::libc::SIGKILL && self.poll().is_err() {
+                    return false;
+                }
+                for (unique, pid) in &self.identities {
+                    if *pid == self.owner {
+                        continue;
+                    }
+                    match mac_process(*pid) {
+                        Ok(Some((identity, process)))
+                            if identity.unique == *unique && process.status != 5 =>
+                        {
+                            let result = unsafe { nix::libc::kill(*pid, signal) };
+                            if result == -1
+                                && std::io::Error::last_os_error().raw_os_error()
+                                    != Some(nix::libc::ESRCH)
+                            {
+                                return false;
+                            }
+                        }
+                        Ok(_) => (),
+                        Err(_) => return false,
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn shutdown_signal() -> std::io::Result<()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate())?;
@@ -1617,7 +1991,7 @@ async fn shutdown_signal() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     let sandbox = match args.as_slice() {
         [] => None,
@@ -1629,9 +2003,9 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
         }
         _ => return 2,
     };
-    if nix::sys::prctl::set_child_subreaper(true).is_err() {
+    let Ok(mut processes) = SupervisorProcesses::new() else {
         return 3;
-    }
+    };
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
     let mut input = BufReader::new(tokio::io::stdin());
@@ -1678,6 +2052,15 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(target_os = "macos")]
+    unsafe {
+        command.pre_exec(|| {
+            if nix::libc::setpgid(0, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut output = tokio::io::stdout();
     let mut configuration: Option<ToolConfiguration> = None;
     let result = match command.spawn() {
@@ -1686,6 +2069,12 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
             "restricted worker could not start",
         )),
         Ok(mut worker) => {
+            if let Some(pid) = worker.id() {
+                // A failed first sample is retried by the active tracker and cleanup loop.
+                if let Err(failure) = processes.started(pid as i32) {
+                    eprintln!("supervisor process registration failed: {failure}");
+                }
+            }
             let mut worker_input = worker.stdin.take().expect("worker stdin piped");
             let diagnostics = tokio::spawn(diagnostic_drain(
                 worker.stderr.take().expect("worker stderr piped"),
@@ -1729,13 +2118,21 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
             };
             let result = {
                 tokio::pin!(exchange);
-                tokio::select! {
-                    result = &mut exchange => result,
-                    _ = &mut shutdown => Err(error(Kind::Cancelled, "supervisor shutdown requested")),
+                loop {
+                    tokio::select! {
+                        result = &mut exchange => break result,
+                        _ = &mut shutdown => break Err(error(Kind::Cancelled, "supervisor shutdown requested")),
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                            if let Err(failure) = processes.poll() {
+                                eprintln!("supervisor process tracking failed: {failure}");
+                                break Err(error(Kind::CleanupFailed, "supervisor process tracking failed"));
+                            }
+                        }
+                    }
                 }
             };
             drop(worker_input);
-            while !cleanup_descendants().await {
+            while !processes.cleanup().await {
                 let frame = RunnerWire {
                     protocol_version: 1,
                     frame: RunnerFrame::Stopped {
@@ -1755,7 +2152,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
             }
         }
     };
-    while !cleanup_descendants().await {
+    while !processes.cleanup().await {
         let frame = RunnerWire {
             protocol_version: 1,
             frame: RunnerFrame::Stopped {
@@ -1779,7 +2176,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 async fn supervisor_main(_: Vec<std::ffi::OsString>) -> i32 {
     3
 }

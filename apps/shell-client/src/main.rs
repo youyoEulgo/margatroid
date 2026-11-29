@@ -6,9 +6,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod output;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pty;
 
 type Input = BufReader<tokio::io::Stdin>;
@@ -158,16 +158,16 @@ async fn exec(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let master = if terminal {
             Some(pty::configure(&mut command)?)
         } else {
             group(&mut command);
             None
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         if terminal {
-            return Err(failure("PTY requires Linux"));
+            return Err(failure("PTY requires Linux or macOS"));
         } else {
             group(&mut command);
         }
@@ -178,7 +178,7 @@ async fn exec(
         let stderr = child.stderr.take();
         let work = async {
             let output = async {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(master) = master {
                     let (text, truncated) = pty::drain(master, maximum).await?;
                     return Ok::<_, io::Error>((text, String::new(), truncated));
@@ -216,14 +216,14 @@ async fn run(input: &mut Input, tx: &Frames) -> io::Result<()> {
             pty,
         }) => exec(input, tx, command, max_output_bytes, pty).await,
         Some(Request::Terminal { max_output_bytes }) => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 pty::terminal(input, tx, max_output_bytes).await
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             {
                 let _ = max_output_bytes;
-                Err(failure("PTY requires Linux"))
+                Err(failure("PTY requires Linux or macOS"))
             }
         }
         Some(Request::Write { text }) => {

@@ -71,7 +71,7 @@ pub(crate) fn configure(command: &mut Command) -> io::Result<Master> {
             if nix::libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            if nix::libc::ioctl(0, nix::libc::TIOCSCTTY, 0) == -1 {
+            if nix::libc::ioctl(0, nix::libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -166,7 +166,8 @@ fn available(master: &Master) -> io::Result<usize> {
 pub(crate) async fn terminal(input: &mut Input, tx: &Frames, maximum: usize) -> io::Result<()> {
     let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-i"])
+        .args(["--noprofile", "--norc", "-i", "+H"])
+        .env("BASH_SILENCE_DEPRECATION_WARNING", "1")
         .env("TERM", "xterm-256color")
         .kill_on_drop(true);
     let master = configure(&mut command)?;
@@ -237,6 +238,9 @@ pub(crate) async fn terminal(input: &mut Input, tx: &Frames, maximum: usize) -> 
     let status = match work {
         Ok(Some(status)) => status,
         other => {
+            // Release the terminal before waiting: Darwin can defer a killed
+            // writer's exit while the unread slave is blocked by backpressure.
+            drop(master);
             crate::cleanup(&mut child, pid).await?;
             other?;
             child.wait().await?

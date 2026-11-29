@@ -20,6 +20,9 @@
       "/dev/pts"
     ]
   },
+  "macos": {
+    "allowPty": true
+  },
   "network": {
     "allowNetwork": false,
     "allowLocalBinding": false

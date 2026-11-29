@@ -29,6 +29,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
             &std::fs::read_to_string(manifest.with_file_name("setting.toml")).unwrap(),
         )
         .unwrap();
+        assert_eq!(settings["inference"]["model"], "default");
         assert!(settings["initialization"]["custom"]
             .as_array()
             .unwrap()
@@ -338,7 +339,12 @@ mod mailbox_compaction {
             assert_eq!(record["parent_node"], "/probe");
             assert_eq!(
                 record["tool_path"],
-                driver.join("tool.toml").to_str().unwrap()
+                driver
+                    .join("tool.toml")
+                    .canonicalize()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
             );
             assert_eq!(
                 record["tool_arguments"],

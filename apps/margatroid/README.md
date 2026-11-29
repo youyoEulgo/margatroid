@@ -40,7 +40,7 @@ Unix 的 SIGINT、SIGTERM，以及其他平台的 Ctrl+C，设置停止标记并
 
 首个参数为 `--margatroid-tool-supervisor` 或 `--margatroid-tool-worker` 时，
 入口创建单线程 Tokio runtime 并交给 `tool_plugin::runner_main`，以其返回值作为退出码。
-Linux supervisor 接受 `--margatroid-tool-supervisor --sandbox <backend> <policy>`，
+Linux与macOS的supervisor接受 `--margatroid-tool-supervisor --sandbox <backend> <policy>`，
 worker 使用 `--margatroid-tool-worker`；参数解析、JSON 协议和子进程监督见
 [tool handler](../../crates/margatroid/tool/plugin/src/handler.rs)。
 服务通过同一可执行文件承载这些模式，独立工具入口另见
