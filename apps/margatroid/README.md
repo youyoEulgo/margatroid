@@ -11,7 +11,7 @@
 - `margatroid`：定位数据目录、创建资源目录、调用 `build_app`，持续推进应用运行与关停。
 - `margatroid-install`：接收 checkout 路径，安装构建产物、配套资源与初始配置。
 
-服务入口从 Unix 的 `HOME` 或 Windows 的 `USERPROFILE` 取主目录，使用其中的
+服务入口从 `HOME` 取主目录，使用其中的
 `.margatroid`，并将当前可执行文件路径交给 `ApplicationOptions.runner_path`。
 启动时建立 `workspaces`、`agent-drivers`、`prompts`、`sandboxes` 和 `tools` 目录；
 配置由 Compose 装配的领域读取。主目录变量缺失、配置读取失败或装配失败时返回错误。
