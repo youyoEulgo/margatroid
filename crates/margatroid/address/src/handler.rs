@@ -7,8 +7,8 @@ use crate::{AddressError, ParsedAddress};
 pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError> {
     let address = ParsedAddress::parse(address)?;
     let entry = match address.kind.as_str() {
-        "driver" => "base.lua",
-        "tool" => "tool.toml",
+        "driver" => "main.lua",
+        "tool" => "main.lua",
         "prompt" => "prompt.toml",
         "sandbox" => "policy.json",
         _ => return Err(AddressError::InvalidPart),
@@ -78,19 +78,7 @@ pub fn query_resources(
                         Err(e) => return Err(e),
                     };
                     let tool_path = match kind {
-                        "tool" => Some(path.clone()),
-                        "driver" => {
-                            let locator = format!("tool:{scope}/{name}:{tag}");
-                            match resolve_file(&root, &locator) {
-                                Ok(path) => Some(path),
-                                Err(
-                                    AddressError::FileMissing(_)
-                                    | AddressError::NotFile(_)
-                                    | AddressError::PathOutsideRoot { .. },
-                                ) => None,
-                                Err(e) => return Err(e),
-                            }
-                        }
+                        "tool" | "driver" => Some(path.clone()),
                         _ => None,
                     };
                     result.push(crate::ResourceFile {

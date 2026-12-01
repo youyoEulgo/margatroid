@@ -38,7 +38,7 @@ fn register(database: &WorkspaceDatabase)
         "/demo".into(),
         Some("coder".into()),
         Some("Coder".into()),
-        "/tools/driver/tool.toml".into(),
+        "/tools/driver/main.lua".into(),
         json!({"node_name":"coder"}),
     )?;
     std::fs::create_dir(database.agent_directory(&candidate)?)?;

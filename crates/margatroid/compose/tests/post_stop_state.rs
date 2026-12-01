@@ -112,11 +112,7 @@ fn original_websocket_reads_registered_workspaces_and_no_agents_after_real_task_
         std::fs::create_dir_all(root.path().join(dir)).unwrap();
     }
     let dir = root.path().join("tools/probe/driver/dev");
-    write(
-        &dir,
-        "tool.toml",
-        "schema_version=1\nname='driver'\ndescription='Create post-stop test Agent'\n",
-    );
+    write(&dir, "description.md", "Create post-stop test Agent");
     write(
         &dir,
         "input.schema.json",
@@ -167,7 +163,7 @@ end
   send(&mut socket,"workspace.create","workspace",json!({"address":"/demo","alias":"Demo","project_root":root.path().join("project")})).await;let result=next(&mut socket,|v|v["id"]=="workspace").await;assert_eq!(result["success"],true,"{result}");
   let mut record_id=Value::Null;
   for cycle in 0..2{
-   let start_id=format!("start-{cycle}");let message=if cycle==0{json!({"mode":"new","workspace":"/demo","tool_path":dir.join("tool.toml"),"arguments":{"node_name":"coder"}})}else{json!({"mode":"existing","workspace":"/demo","node_name":"coder"})};
+   let start_id=format!("start-{cycle}");let message=if cycle==0{json!({"mode":"new","workspace":"/demo","tool_path":dir.join("main.lua"),"arguments":{"node_name":"coder"}})}else{json!({"mode":"existing","workspace":"/demo","node_name":"coder"})};
    send(&mut socket,"agent.start",&start_id,message).await;let started=next(&mut socket,|v|v["id"]==start_id).await;assert_eq!(started["success"],true,"{started}");
    send(&mut socket,"agent.req","live",json!({})).await;let live=next(&mut socket,|v|v["id"]=="live").await;assert_eq!(live["agents"][0]["address"],"/demo/coder");assert_eq!(live["agents"][0]["status"],"running");
    let stop_id=format!("stop-{cycle}");send(&mut socket,"agent.stop",&stop_id,json!({"address":"/demo/coder"})).await;let stopped=next(&mut socket,|v|v["id"]==stop_id).await;assert_eq!(stopped["success"],true,"{stopped}");

@@ -50,8 +50,8 @@ impl Drop for Fixture {
 fn all_four_global_layouts_resolve_to_real_absolute_entries() {
     let fixture = Fixture::new();
     for (kind, directory, entry) in [
-        ("driver", "agent-drivers", "base.lua"),
-        ("tool", "tools", "tool.toml"),
+        ("driver", "agent-drivers", "main.lua"),
+        ("tool", "tools", "main.lua"),
         ("prompt", "prompts", "prompt.toml"),
         ("sandbox", "sandboxes", "policy.json"),
     ] {
@@ -67,7 +67,7 @@ fn all_four_global_layouts_resolve_to_real_absolute_entries() {
             resolved
         );
     }
-    let version = fixture.file(".margatroid/tools/margatroid/sample/v2/tool.toml");
+    let version = fixture.file(".margatroid/tools/margatroid/sample/v2/main.lua");
     assert_eq!(
         resolve_file(
             &fixture.root().join(".margatroid/tools"),
@@ -92,7 +92,7 @@ fn missing_files_non_files_and_invalid_input_are_distinct() {
         ),
         Err(AddressError::FileMissing(_))
     ));
-    fs::create_dir_all(fixture.root().join("margatroid/sample/dev/tool.toml")).unwrap();
+    fs::create_dir_all(fixture.root().join("margatroid/sample/dev/main.lua")).unwrap();
     assert!(matches!(
         resolve_file(fixture.root(), "tool:margatroid/sample:dev"),
         Err(AddressError::NotFile(_))
@@ -119,9 +119,9 @@ fn missing_files_non_files_and_invalid_input_are_distinct() {
 #[test]
 fn every_resolution_checks_current_filesystem_state() {
     let fixture = Fixture::new();
-    let path = fixture.file("margatroid/sample/dev/tool.toml");
+    let path = fixture.file("margatroid/sample/dev/main.lua");
     assert!(resolve_file(fixture.root(), "tool:margatroid/sample:dev").is_ok());
-    assert_eq!(path, fixture.root().join("margatroid/sample/dev/tool.toml"));
+    assert_eq!(path, fixture.root().join("margatroid/sample/dev/main.lua"));
     fs::remove_file(&path).unwrap();
     assert!(matches!(
         resolve_file(fixture.root(), "tool:margatroid/sample:dev"),
@@ -135,7 +135,7 @@ fn symlinks_inside_root_and_symlinked_roots_resolve_canonically() {
     use std::os::unix::fs::symlink;
 
     let fixture = Fixture::new();
-    let target = fixture.file("real/margatroid/sample/dev/tool.toml");
+    let target = fixture.file("real/margatroid/sample/dev/main.lua");
     let root = fixture.root().join("real");
     let alias = fixture.root().join("alias");
     symlink(&root, &alias).unwrap();
@@ -149,7 +149,7 @@ fn symlinks_inside_root_and_symlinked_roots_resolve_canonically() {
         target.canonicalize().unwrap()
     );
     let actual = fixture.file("real/margatroid/sample/dev/actual.toml");
-    assert_eq!(target, root.join("margatroid/sample/dev/tool.toml"));
+    assert_eq!(target, root.join("margatroid/sample/dev/main.lua"));
     fs::remove_file(&target).unwrap();
     symlink(&actual, &target).unwrap();
     assert_eq!(
@@ -165,7 +165,7 @@ fn directory_and_entry_symlinks_cannot_escape_root() {
 
     let fixture = Fixture::new();
     let root = fixture.root().join("tools");
-    let outside = fixture.file("tools-other/sample/dev/tool.toml");
+    let outside = fixture.file("tools-other/sample/dev/main.lua");
     fs::create_dir(&root).unwrap();
     symlink(fixture.root().join("tools-other"), root.join("margatroid")).unwrap();
     assert!(matches!(
@@ -176,8 +176,8 @@ fn directory_and_entry_symlinks_cannot_escape_root() {
         resolve_file(&root, "tool:margatroid/missing:dev"),
         Err(AddressError::PathOutsideRoot { .. })
     ));
-    let entry = fixture.file("tools/safe/sample/dev/tool.toml");
-    assert_eq!(entry, root.join("safe/sample/dev/tool.toml"));
+    let entry = fixture.file("tools/safe/sample/dev/main.lua");
+    assert_eq!(entry, root.join("safe/sample/dev/main.lua"));
     fs::remove_file(&entry).unwrap();
     symlink(&outside, &entry).unwrap();
     assert!(matches!(
@@ -194,7 +194,7 @@ fn non_regular_files_are_rejected() {
     let fixture = Fixture::new();
     let directory = fixture.root().join("margatroid/sample/dev");
     fs::create_dir_all(&directory).unwrap();
-    let _socket = UnixListener::bind(directory.join("tool.toml")).unwrap();
+    let _socket = UnixListener::bind(directory.join("main.lua")).unwrap();
     assert!(matches!(
         resolve_file(fixture.root(), "tool:margatroid/sample:dev"),
         Err(AddressError::NotFile(_))

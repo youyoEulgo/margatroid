@@ -25,7 +25,7 @@ pub trait WorldToolResourceExt {
 
 impl WorldToolResourceExt for World {
     fn tool_path(&self, owner: Entity, alias: &str) -> Result<&Path, ToolResourceError> {
-        Ok(self.tool_entry(owner, alias)?.path.as_path())
+        Ok(self.tool_entry(owner, alias)?.script_path.as_path())
     }
 
     fn tool_entry(&self, owner: Entity, alias: &str) -> Result<&ToolEntry, ToolResourceError> {
@@ -102,44 +102,132 @@ fn sibling(entry: &Path, name: &str) -> Result<PathBuf, ToolResourceError> {
 
 pub fn read_tool(path: &Path) -> Result<ToolInput, ToolResourceError> {
     let origin = canonical_file(path)?;
-    let manifest = read_text(&origin)?;
-    let definition: toml::Value = toml::from_str(&manifest).map_err(|_| {
-        ToolResourceError::new(Kind::InvalidDefinition, "invalid tool TOML manifest")
-            .with_path(&origin)
-    })?;
-    if definition
-        .get("schema_version")
-        .and_then(toml::Value::as_integer)
-        != Some(1)
-    {
-        return Err(
-            ToolResourceError::new(Kind::InvalidDefinition, "schema_version must be 1")
-                .with_path(&origin),
-        );
+    let directory = std::fs::canonicalize(
+        path.parent()
+            .ok_or_else(|| ToolResourceError::new(Kind::InvalidPath, "entry has no parent"))?,
+    )
+    .map_err(|error| io_error(path, error))?;
+    if !origin.starts_with(&directory) {
+        return Err(ToolResourceError::new(
+            Kind::InvalidPath,
+            "resource file escapes entry directory",
+        )
+        .with_path(origin));
     }
-    let description = definition
-        .get("description")
-        .and_then(toml::Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| {
-            ToolResourceError::new(Kind::InvalidDefinition, "description must be nonempty")
-                .with_path(&origin)
-        })?
-        .to_owned();
-    let schema_path = sibling(&origin, "input.schema.json")?;
-    let schema_source = read_text(&schema_path)?;
-    let input_schema: serde_json::Value =
-        serde_json::from_str(&schema_source).map_err(|error| {
-            ToolResourceError::new(Kind::InvalidDefinition, error.to_string())
-                .with_path(&schema_path)
-        })?;
-    validate_schema(&input_schema).map_err(|error| error.with_path(&schema_path))?;
-    let program = read_text(&sibling(&origin, "main.lua")?)?;
+    read_tool_files(
+        &sibling(&origin, "description.md")?,
+        &sibling(&origin, "input.schema.json")?,
+        &origin,
+    )
+}
+
+pub fn read_description(path: &Path) -> Result<String, ToolResourceError> {
+    let description = read_text(path)?;
+    if description.trim().is_empty() {
+        return Err(ToolResourceError::new(
+            Kind::InvalidDefinition,
+            "description must be nonempty",
+        )
+        .with_path(path));
+    }
+    Ok(description)
+}
+
+pub fn read_input_schema(path: &Path) -> Result<serde_json::Value, ToolResourceError> {
+    let input_schema = serde_json::from_str(&read_text(path)?).map_err(|error| {
+        ToolResourceError::new(Kind::InvalidDefinition, error.to_string()).with_path(path)
+    })?;
+    validate_schema(&input_schema).map_err(|error| error.with_path(path))?;
+    Ok(input_schema)
+}
+
+pub fn read_tool_definition(
+    description_path: &Path,
+    schema_path: &Path,
+) -> Result<(String, serde_json::Value), ToolResourceError> {
+    Ok((
+        read_description(description_path)?,
+        read_input_schema(schema_path)?,
+    ))
+}
+
+pub fn read_injected_definition(
+    definition: &InjectedToolDefinition,
+) -> Result<(String, serde_json::Value), ToolResourceError> {
+    let invalid = || {
+        ToolResourceError::new(
+            Kind::InvalidDefinition,
+            "provide exactly one description source and exactly one schema source",
+        )
+    };
+    let validate_path = |path: &Path| -> Result<(), ToolResourceError> {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(ToolResourceError::new(
+                Kind::InvalidPath,
+                "tool file path must be absolute without parent traversal",
+            )
+            .with_path(path));
+        }
+        Ok(())
+    };
+    validate_path(&definition.script_path)?;
+    let description = match (&definition.description, &definition.description_path) {
+        (Some(value), None) if !value.trim().is_empty() => value.clone(),
+        (None, Some(path)) => {
+            validate_path(path)?;
+            read_description(path)?
+        }
+        _ => return Err(invalid()),
+    };
+    let input_schema = match (&definition.input_schema, &definition.schema_path) {
+        (Some(value), None) => {
+            validate_schema(value)?;
+            value.clone()
+        }
+        (None, Some(path)) => {
+            validate_path(path)?;
+            read_input_schema(path)?
+        }
+        _ => return Err(invalid()),
+    };
+    Ok((description, input_schema))
+}
+
+pub fn read_tool_files(
+    description_path: &Path,
+    schema_path: &Path,
+    script_path: &Path,
+) -> Result<ToolInput, ToolResourceError> {
+    for path in [description_path, schema_path, script_path] {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(ToolResourceError::new(
+                Kind::InvalidPath,
+                "tool file path must be absolute without parent traversal",
+            )
+            .with_path(path));
+        }
+    }
+    let description_path = canonical_file(description_path)?;
+    let schema_path = canonical_file(schema_path)?;
+    let script_path = canonical_file(script_path)?;
+    let (description, input_schema) = read_tool_definition(&description_path, &schema_path)?;
+    let program = read_text(&script_path)?;
     Ok(ToolInput {
         description,
         input_schema,
         program,
-        origin,
+        origin: script_path.clone(),
+        description_path,
+        schema_path,
+        script_path,
     })
 }
 

@@ -80,7 +80,7 @@ impl Harness {
         for name in ["new", "refreshed"] {
             let source = initial_root.join("margatroid").join(name).join("dev");
             std::fs::create_dir_all(&source).unwrap();
-            std::fs::write(source.join("base.lua"), "").unwrap();
+            std::fs::write(source.join("main.lua"), "").unwrap();
         }
 
         let mut app = App::new();
@@ -946,7 +946,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
             "bash".into(),
             ToolEntry {
                 owner_agent: None,
-                path: harness.root.path().join("private/bash/tool.toml"),
+                script_path: harness.root.path().join("private/bash/main.lua"),
                 description: "bash".into(),
                 input_schema: json!({"type":"object"}),
                 owner_task_id: None,
@@ -959,7 +959,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
             "read_file".into(),
             ToolEntry {
                 owner_agent: None,
-                path: harness.root.path().join("private/read-file/tool.toml"),
+                script_path: harness.root.path().join("private/read-file/main.lua"),
                 description: "read file".into(),
                 input_schema: json!({"type":"object"}),
                 owner_task_id: None,
@@ -1052,18 +1052,18 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
             &tools[0],
             "bash",
             "bash",
-            harness.root.path().join("private/bash/tool.toml"),
+            harness.root.path().join("private/bash/main.lua"),
         ),
         (
             &tools[1],
             "read_file",
             "read file",
-            harness.root.path().join("private/read-file/tool.toml"),
+            harness.root.path().join("private/read-file/main.lua"),
         ),
     ] {
         assert_eq!(tool["alias"], alias);
         assert_eq!(tool["description"], description);
-        assert_eq!(tool["path"], path.to_string_lossy().as_ref());
+        assert_eq!(tool["script_path"], path.to_string_lossy().as_ref());
         assert_eq!(tool["input_schema"], json!({"type":"object"}));
         assert!(tool["owner_task_id"].is_null());
         assert!(tool["binding"].is_null());
@@ -1841,7 +1841,7 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
         .world_mut()
         .agent_start_turn(harness.agent)
         .unwrap();
-    let path = harness.root.path().join("probe/tool.toml");
+    let path = harness.root.path().join("probe/main.lua");
     harness
         .app
         .world_mut()
@@ -1851,7 +1851,7 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
             "live_tool".into(),
             ToolEntry {
                 owner_agent: None,
-                path,
+                script_path: path,
                 description: "probe".into(),
                 input_schema: json!({"type":"object"}),
                 owner_task_id: None,
@@ -2367,7 +2367,7 @@ fn register_record(h: &Harness, node: &str) -> workspace_core::WorkspaceAgent {
             "/demo".into(),
             Some(node.into()),
             Some("worker".into()),
-            h.root.path().join("driver/tool.toml"),
+            h.root.path().join("driver/main.lua"),
             json!({"node_name":node,"path":"."}),
         )
         .unwrap();
@@ -2405,7 +2405,7 @@ fn startup_variants_preserve_driver_arguments_and_original_reply_without_world_f
     let mut h = Harness::new();
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "startup");
-    let path = h.root.path().join("driver/tool.toml");
+    let path = h.root.path().join("driver/main.lua");
     let arguments = json!({"node_name":"new","alias":"worker","path":"src","custom":{"value":3}});
     h.request(
         &mut socket,
@@ -2599,7 +2599,7 @@ fn database_commit_watch_updates_idle_websocket_without_world_frames_and_ignores
             "/demo".into(),
             Some("registered".into()),
             None,
-            h.root.path().join("driver/tool.toml"),
+            h.root.path().join("driver/main.lua"),
             json!({"node_name":"registered"}),
         )
         .unwrap();
@@ -2881,12 +2881,11 @@ fn resource_query_fixture(h: &mut Harness) {
         .world_mut()
         .insert_resource(address::ResourceRoots::new(h.root.path()));
     for (folder, entry) in [
-        ("tools/team/coder/dev", "tool.toml"),
-        ("tools/team/coder/v2", "tool.toml"),
-        ("tools/team/coders/dev", "tool.toml"),
-        ("tools/other/coder/dev", "tool.toml"),
-        ("agent-drivers/team/driver/dev", "base.lua"),
-        ("agent-drivers/team/driver/dev", "tool.toml"),
+        ("tools/team/coder/dev", "main.lua"),
+        ("tools/team/coder/v2", "main.lua"),
+        ("tools/team/coders/dev", "main.lua"),
+        ("tools/other/coder/dev", "main.lua"),
+        ("agent-drivers/team/driver/dev", "main.lua"),
         ("prompts/team/context/dev", "prompt.toml"),
         ("sandboxes/team/safe/dev", "policy.json"),
     ] {
@@ -2928,13 +2927,13 @@ fn resource_queries_filter_exactly_and_return_real_entries_without_activating_ta
         driver["resources"][0]["path"]
             .as_str()
             .unwrap()
-            .ends_with("base.lua")
+            .ends_with("main.lua")
     );
     assert!(
         driver["resources"][0]["tool_path"]
             .as_str()
             .unwrap()
-            .ends_with("tool.toml")
+            .ends_with("main.lua")
     );
     h.request(
         &mut socket,
@@ -2947,11 +2946,11 @@ fn resource_queries_filter_exactly_and_return_real_entries_without_activating_ta
         json!([])
     );
     std::fs::write(
-        h.root.path().join("tools/team/coder/v2/tool.toml"),
+        h.root.path().join("tools/team/coder/v2/main.lua"),
         "still opaque",
     )
     .unwrap();
-    let removed = h.root.path().join("tools/team/coder/dev/tool.toml");
+    let removed = h.root.path().join("tools/team/coder/dev/main.lua");
     assert!(removed.starts_with(h.root.path()));
     std::fs::remove_file(removed).unwrap();
     h.request(
@@ -3055,10 +3054,10 @@ fn resource_res_preserves_internal_alias_paths_and_component_sort_order() {
     std::fs::create_dir_all(&folder).unwrap();
     let real = folder.join("actual-manifest.data");
     std::fs::write(&real, "opaque").unwrap();
-    symlink(&real, folder.join("tool.toml")).unwrap();
+    symlink(&real, folder.join("main.lua")).unwrap();
     let other = h.root.path().join("tools/prefix/a-/dev");
     std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("tool.toml"), "opaque").unwrap();
+    std::fs::write(other.join("main.lua"), "opaque").unwrap();
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "resources-alias");
     h.request(

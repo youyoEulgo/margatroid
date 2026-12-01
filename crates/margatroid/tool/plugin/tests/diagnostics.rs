@@ -86,14 +86,10 @@ impl Fixture {
     ) -> oneshot::Receiver<Result<ToolExecuteResponse, ToolError>> {
         let directory = self.root.path().join(alias);
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join("tool.toml"),
-            "schema_version=1\ndescription='diagnostics test'\n",
-        )
-        .unwrap();
+        std::fs::write(directory.join("description.md"), "diagnostics test").unwrap();
         std::fs::write(directory.join("input.schema.json"), "{}").unwrap();
         std::fs::write(directory.join("main.lua"), program).unwrap();
-        let imported = read_tool(&directory.join("tool.toml")).unwrap();
+        let imported = read_tool(&directory.join("main.lua")).unwrap();
         self.app
             .world_mut()
             .get_component_mut::<Tools>(self.agent)
@@ -102,7 +98,7 @@ impl Fixture {
                 alias.into(),
                 ToolEntry {
                     owner_agent: None,
-                    path: imported.origin,
+                    script_path: imported.origin,
                     description: imported.description,
                     input_schema: imported.input_schema,
                     owner_task_id: None,

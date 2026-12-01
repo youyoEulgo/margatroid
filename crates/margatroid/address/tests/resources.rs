@@ -18,8 +18,8 @@ impl Fixture {
     fn entry(&self, kind: &str, scope: &str, name: &str, tag: &str) -> PathBuf {
         let roots = ResourceRoots::new(&self.0);
         let entry = match kind {
-            "driver" => "base.lua",
-            "tool" => "tool.toml",
+            "driver" => "main.lua",
+            "tool" => "main.lua",
             "prompt" => "prompt.toml",
             "sandbox" => "policy.json",
             _ => unreachable!(),
@@ -103,17 +103,15 @@ fn filters_are_optional_exact_and_combined_and_tags_are_preserved() {
     .is_empty());
 }
 #[test]
-fn actual_paths_include_a_separate_driver_tool_entry_without_changing_resource_rules() {
+fn driver_and_tool_resources_share_the_main_lua_entry() {
     let f = Fixture::new();
     let driver = f.entry("driver", "a", "coder", "dev");
     f.entry("tool", "a", "read", "dev");
     f.entry("prompt", "a", "p", "dev");
-    let manifest = driver.with_file_name("tool.toml");
-    std::fs::write(&manifest, "schema_version=1").unwrap();
     let values = query_resources(&f.roots(), &ResourceQuery::default()).unwrap();
     let record = values.iter().find(|r| r.address.kind == "driver").unwrap();
     assert_eq!(record.path, driver.canonicalize().unwrap());
-    assert_eq!(record.tool_path, Some(manifest.canonicalize().unwrap()));
+    assert_eq!(record.tool_path.as_ref(), Some(&record.path));
     assert!(values
         .iter()
         .find(|r| r.address.kind == "prompt")
@@ -122,17 +120,6 @@ fn actual_paths_include_a_separate_driver_tool_entry_without_changing_resource_r
         .is_none());
     let tool = values.iter().find(|r| r.address.kind == "tool").unwrap();
     assert_eq!(tool.tool_path.as_ref(), Some(&tool.path));
-    std::fs::remove_file(&manifest).unwrap();
-    assert!(query_resources(
-        &f.roots(),
-        &ResourceQuery {
-            resource_type: Some("driver".into()),
-            ..Default::default()
-        }
-    )
-    .unwrap()[0]
-        .tool_path
-        .is_none());
 }
 #[test]
 fn missing_roots_and_incomplete_entries_are_empty_without_creating_files() {
@@ -205,7 +192,7 @@ fn directory_and_entry_symlinks_cannot_expose_resources_outside_selected_root() 
     .unwrap();
     let entry = roots.tool.join("a/symlink/dev");
     std::fs::create_dir_all(&entry).unwrap();
-    symlink(&resource, entry.join("tool.toml")).unwrap();
+    symlink(&resource, entry.join("main.lua")).unwrap();
     assert_eq!(
         addresses(&roots, ResourceQuery::default()),
         ["tool:a/valid:dev"]

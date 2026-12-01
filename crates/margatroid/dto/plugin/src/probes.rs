@@ -185,9 +185,9 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                         .into_iter()
                         .map(|tool| AgentToolDto {
                             alias: tool.alias,
-                            path: tool.path.to_string_lossy().into_owned(),
-                            description: tool.description,
-                            input_schema: tool.input_schema,
+                            description: tool.description.clone(),
+                            input_schema: tool.input_schema.clone(),
+                            script_path: tool.script_path.to_string_lossy().into_owned(),
                             owner_task_id: tool.owner_task_id,
                             binding: tool.binding,
                         })
@@ -269,9 +269,9 @@ pub fn resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactor
                                 .into_iter()
                                 .map(|(alias, entry)| agent_core::PublicToolInfo {
                                     alias,
-                                    path: entry.path,
                                     description: entry.description,
                                     input_schema: entry.input_schema,
+                                    script_path: entry.script_path,
                                     owner_task_id: entry.owner_task_id,
                                     binding: entry.binding,
                                 })

@@ -597,18 +597,14 @@ impl Fixture {
         }
         let directory = self.root.path().join("fixture-tool").join(alias);
         fs::create_dir_all(&directory).unwrap();
-        fs::write(
-            directory.join("tool.toml"),
-            "schema_version=1\ndescription='fixture tool'\n",
-        )
-        .unwrap();
+        fs::write(directory.join("description.md"), "fixture tool").unwrap();
         fs::write(directory.join("input.schema.json"), "{\"type\":\"object\"}").unwrap();
         fs::write(directory.join("main.lua"), "function execute() end").unwrap();
         self.app
             .world_mut()
             .get_component_mut::<Tools>(self.owner)
             .unwrap()
-            .insert(alias.into(), common::tool(directory.join("tool.toml")))
+            .insert(alias.into(), common::tool(directory.join("main.lua")))
             .unwrap();
     }
 
@@ -880,11 +876,7 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
     fs::write(prompt.join("content.md"), "original prompt").unwrap();
     let tool = fixture.root.path().join("tools/margatroid/bash/dev");
     fs::create_dir_all(&tool).unwrap();
-    fs::write(
-        tool.join("tool.toml"),
-        "schema_version = 1\ndescription = 'test tool'\n",
-    )
-    .unwrap();
+    fs::write(tool.join("description.md"), "test tool").unwrap();
     fs::write(tool.join("input.schema.json"), "{}").unwrap();
     fs::write(tool.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
     let sandbox = fixture.root.path().join("sandboxes/margatroid/policy/dev");
@@ -1823,10 +1815,100 @@ async fn inference_error_does_not_finish_a_replacement_turn() {
 }
 
 #[tokio::test]
+async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_settings() {
+    let mut fixture = Fixture::new();
+    let published = Arc::new(Mutex::new(Vec::<Option<PublicModelInfo>>::new()));
+    let observed = published.clone();
+    fixture
+        .app
+        .world_mut()
+        .remove_component::<AgentInferenceConfig>(fixture.owner);
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(ModelObserverFactory::new(move |_| {
+            let observed = observed.clone();
+            Arc::new(move |info| observed.lock().unwrap().push(info))
+        }));
+    let route = ModelRoute {
+        model: "upstream-model".into(),
+        provider: "openai".into(),
+        api_type: "responses".into(),
+        base_url: "https://example.com/v1".into(),
+        api_key: "fixture-key".into(),
+        context_window_tokens: 8192,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(ModelRoutes::new(std::collections::BTreeMap::from([(
+            "selected".into(),
+            route,
+        )])));
+    let before = fixture.command("CONFIG GET", vec![]).await.unwrap();
+    for temperature in [0.25, 0.75] {
+        assert_eq!(
+            fixture
+                .command(
+                    "EFFECT model_set ?",
+                    vec![json!({
+                        "model":"selected", "temperature":temperature, "top_p":0.9,
+                        "max_output_tokens":256, "stop":["END"]
+                    })]
+                )
+                .await
+                .unwrap(),
+            MclValue::Unit
+        );
+        let config = fixture
+            .app
+            .world()
+            .get_component::<AgentInferenceConfig>(fixture.owner)
+            .unwrap();
+        assert_eq!(config.parameters.model, "selected");
+        assert_eq!(config.parameters.temperature, Some(temperature));
+        assert_eq!(config.parameters.top_p, Some(0.9));
+        assert_eq!(config.parameters.max_output_tokens, Some(256));
+        assert_eq!(config.parameters.stop, vec!["END"]);
+        assert_eq!(fixture.command("CONFIG GET", vec![]).await.unwrap(), before);
+    }
+    {
+        let values = published.lock().unwrap();
+        assert_eq!(values.len(), 2);
+        for value in values.iter() {
+            let info = value.as_ref().unwrap();
+            assert_eq!(info.id, "selected");
+            assert_eq!(info.model, "upstream-model");
+            assert_eq!(info.context_window_tokens, 8192);
+        }
+    }
+    assert_eq!(
+        fixture
+            .command("EFFECT model_set ?", vec![json!({"model":"missing"})])
+            .await
+            .error_kind(),
+        MclErrorKind::EffectFailed
+    );
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get_component::<AgentInferenceConfig>(fixture.owner)
+            .unwrap()
+            .parameters
+            .model,
+        "selected"
+    );
+    assert_eq!(published.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_cleanup_finishes() {
     for (role, source) in [(
         "assistant",
-        include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/base.lua"),
+        include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/main.lua"),
     )] {
         for kind in [
             InferenceErrorKind::RequestFailed,
@@ -1835,6 +1917,16 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
             InferenceErrorKind::CleanupFailed,
         ] {
             let mut fixture = Fixture::new();
+            fixture
+                .app
+                .world_mut()
+                .remove_component::<AgentInferenceConfig>(fixture.owner);
+            fixture
+                .app
+                .world_mut()
+                .insert_resource(inference_core::ModelObserverFactory::new(|_| {
+                    Arc::new(|_| {})
+                }));
             fixture.auto_inference.store(false, Ordering::Release);
             fixture.app.add_plugin(LuaRuntimePlugin::new());
             let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1894,10 +1986,7 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
                     )]),
                 ));
             fixture
-                .command(
-                    "CONFIG SET ? ?",
-                    vec![json!("inference"), json!({"model":"test/model"})],
-                )
+                .command("CONFIG SET ? ?", vec![json!("inference"), json!({})])
                 .await
                 .unwrap();
             let workspace = fixture
@@ -1949,11 +2038,7 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
                         fs::write(directory.join("content.md"), "test instructions").unwrap();
                     }
                     "tool" => {
-                        fs::write(
-                            directory.join("tool.toml"),
-                            "schema_version=1\ndescription='test tool'\n",
-                        )
-                        .unwrap();
+                        fs::write(directory.join("description.md"), "test tool").unwrap();
                         fs::write(directory.join("input.schema.json"), "{}").unwrap();
                         fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
                     }
@@ -1986,12 +2071,27 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
                     origin: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("../../../resources/agent-drivers/margatroid")
                         .join(role)
-                        .join("dev/base.lua"),
+                        .join("dev/main.lua"),
                 },
                 environment,
                 reply: Arc::new(Mutex::new(Some(sender))),
             });
             let instance = drive(&mut fixture.app, &mut started).await.unwrap();
+            // Model selection belongs to the caller after the main Driver is ready.
+            assert!(
+                fixture
+                    .app
+                    .world()
+                    .get_component::<AgentInferenceConfig>(fixture.owner)
+                    .is_none()
+            );
+            assert!(matches!(
+                fixture
+                    .command("EFFECT model_set ?", vec![json!({"model":"test/model"})])
+                    .await
+                    .unwrap(),
+                MclValue::Unit
+            ));
             fixture
                 .app
                 .world_mut()

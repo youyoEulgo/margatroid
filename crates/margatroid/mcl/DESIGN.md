@@ -176,7 +176,7 @@ execute_effect(context: &CommandContext, name: &str, arguments: Vec<EffectParame
         同步存储能力在blocking worker执行并等待真实join；不在此函数发送原请求reply或写入统一命令审计；
         ready转交Agent core的agent_ready；start_turn调用agent_start_turn并返回MclValue::Turn(String)，其值是实际当前turn；finish_turn同样调用Agent领域方法，不在MCL重复判断状态或turn策略。
         不提供agent_stop effect，关闭由Lua agent.stop注入或StopAgent领域请求处理。
-        model_set校验InferenceParameters及真实ModelRoutes，首次安装从inference_core::ModelObserverFactory.for_owner取得通用回调，再使用AgentInferenceConfig统一入口安装/更新，返回安全模型元数据Config；不读取Driver manifest。
+        model_set校验InferenceParameters及真实ModelRoutes，首次安装从inference_core::ModelObserverFactory.for_owner取得通用回调，再使用AgentInferenceConfig统一入口安装/更新并发布安全模型投影，返回Unit；持久设置由CONFIG操作处理。
         history_append取得目标owned AgentStorage，复检命令及取消，在worker调用append_message_history并返回Array.Message。
 
 finish_turn(context: &CommandContext) -> Future<Output = Result<MclValue, MclError>>

@@ -646,11 +646,17 @@ async fn read_provider_with_timeouts(
                 error(Kind::ResponseIncomplete, "provider stream disconnected")
             }
         })?;
-        for fragment in decoder.push(&chunk)? {
+        for fragment in decoder
+            .push(&chunk)
+            .map_err(|failure| safe_stream_error(failure, &secrets))?
+        {
             tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), result = sender.send(fragment) => if result.is_err() { return Err(error(Kind::Cancelled, "fragment receiver closed")); } }
         }
     }
-    for fragment in decoder.finish()? {
+    for fragment in decoder
+        .finish()
+        .map_err(|failure| safe_stream_error(failure, &secrets))?
+    {
         tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), result = sender.send(fragment) => if result.is_err() { return Err(error(Kind::Cancelled, "fragment receiver closed")); } }
     }
     Ok(())
@@ -680,6 +686,11 @@ fn provider_error_secrets(headers: &reqwest::header::HeaderMap) -> Vec<String> {
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     secrets.dedup();
     secrets
+}
+
+fn safe_stream_error(mut failure: InferenceError, secrets: &[String]) -> InferenceError {
+    failure.message = safe_error_field(&failure.message, secrets, MAX_STATUS_ERROR_BYTES);
+    failure
 }
 
 fn safe_error_field(value: &str, secrets: &[String], limit: usize) -> String {

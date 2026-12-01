@@ -109,7 +109,7 @@ fn registered(database: &WorkspaceDatabase, node: &str, parent: &str) -> Workspa
             parent.into(),
             Some(node.into()),
             Some(node.into()),
-            "/tools/driver/tool.toml".into(),
+            "/tools/driver/main.lua".into(),
             json!({"node_name":node,"path":"src"}),
         )
         .unwrap();
@@ -350,7 +350,7 @@ fn new_and_existing_start_forward_the_exact_tool_reply_and_arguments() {
         } else {
             StartWorkspaceAgent::New {
                 workspace: entity,
-                tool_path: "/tools/new/tool.toml".into(),
+                tool_path: "/tools/new/main.lua".into(),
                 arguments: args.clone(),
                 reply: sender.clone(),
             }
@@ -379,7 +379,7 @@ fn new_and_existing_start_forward_the_exact_tool_reply_and_arguments() {
                     if existing {
                         record.tool_path.clone()
                     } else {
-                        PathBuf::from("/tools/new/tool.toml")
+                        PathBuf::from("/tools/new/main.lua")
                     }
                 );
                 assert!(Arc::ptr_eq(&reply, &sender));
@@ -990,7 +990,7 @@ fn existing_start_rebuilds_identity_from_record_and_retains_driver_parameters() 
             "/demo".into(),
             Some("coder".into()),
             Some("Old alias".into()),
-            "/tools/driver/tool.toml".into(),
+            "/tools/driver/main.lua".into(),
             original_arguments.clone(),
         )
         .unwrap();

@@ -1,0 +1,1 @@
+Stop the target tool task, wait for real process and resource cleanup, and remove it. Cache is released; subsequent task_read, task_send or task_finish fails with TaskMissing. This call then returns and finishes its own short task.

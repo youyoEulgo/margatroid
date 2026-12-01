@@ -76,11 +76,11 @@ sandbox:margatroid/workspace-write:dev
 IMPORT TOOL tool:margatroid/task-list:dev AS task_list
 ```
 
-静态工具以 `tool.toml` 为入口，描述取其中的 `description`，同时读取 `input.schema.json` 与 `main.lua`。动态工具描述以注册请求传入的值为准。
+静态工具以 `main.lua` 为入口，同目录的 `description.md` 提供描述，`input.schema.json` 提供参数Schema。导入时加载描述与Schema快照，执行时读取实际脚本。动态注册显式指定 `script_path`，描述可选字符串或 `description_path` 文件，Schema可选 `input_schema` 值或 `schema_path` 文件；每组来源选择一项，注册完成后保存值快照。Driver使用同一份 `main.lua` 作为程序入口。
 
 Assistant默认初始化保存在资源的 `setting.toml`，每条指令为 `{command, arguments}`，先执行default再执行custom。公共Lua宿主、注册能力及工具生命周期见 [工具说明](crates/margatroid/tool/README.md) 和 [Lua运行时说明](crates/margatroid/lua_runtime/README.md)。
 
-Assistant子代理在初始化时读取父Agent配置的 `inference` 段，写入自己的配置后设置模型，沿用父Agent的模型选择和采样参数。子代理使用独立对话，其余初始设置取自Driver资源模板。
+Assistant默认 `[inference]` 为空；初始化遇到空配置时跳过选模，由前端在首次推理前通过 `EFFECT model_set ?` 激活模型，已有非空配置时直接按该配置设置模型。子代理在初始化时通过 `margatroid.agent:info` 获取父Agent当前生效的推理配置，写入自己的配置后设置模型，沿用父Agent的模型选择和采样参数。自动压缩同样查询当前模型的上下文窗口。子代理使用独立对话，其余初始设置取自Driver资源模板。
 
 持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
 

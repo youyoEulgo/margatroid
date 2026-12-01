@@ -43,7 +43,7 @@ mod linux {
                 let entry = entry.unwrap();
                 let name = entry.file_name();
                 if entry.file_type().unwrap().is_file()
-                    && (name == "tool.toml"
+                    && (name == "description.md"
                         || name == "input.schema.json"
                         || entry
                             .path()
@@ -58,14 +58,14 @@ mod linux {
                 resource.join("bin/mcp-client"),
             )
             .unwrap();
-            let imported = read_tool(&resource.join("tool.toml")).unwrap();
+            let imported = read_tool(&resource.join("main.lua")).unwrap();
             let mut tools = Tools::new();
             tools
                 .insert(
                     "mcp_register".into(),
                     ToolEntry {
                         owner_agent: None,
-                        path: imported.origin,
+                        script_path: imported.origin,
                         description: imported.description,
                         input_schema: imported.input_schema,
                         owner_task_id: None,
@@ -257,7 +257,7 @@ mod linux {
             let marker = format!("{index:04}");
             let tool = tools.get(&format!("large_catalog_{marker}")).unwrap();
             assert_eq!(tool.owner_task_id.as_deref(), Some("catalog-owner"));
-            assert_eq!(tool.path, f.resource.join("tool.toml"));
+            assert_eq!(tool.script_path, f.resource.join("main.lua"));
             assert_eq!(
                 tool.binding,
                 Some(
@@ -503,7 +503,7 @@ mod linux {
                     json!({"kind":"mcp_tool","agent":"/mcp/agent","task_id":"owner","remote_tool":remote})
                 )
             );
-            assert_eq!(tool.path, f.resource.join("tool.toml"));
+            assert_eq!(tool.script_path, f.resource.join("main.lua"));
             assert!(
                 !tool.description.is_empty(),
                 "description-less remote tool needs a host-valid fallback"

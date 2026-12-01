@@ -27,7 +27,6 @@ function execute(arguments, context)
         config_path = config_path,
         ui_path = context.resource_dir .. (subdriver and "/subagent-ui" or "/ui"),
     })
-    local active_model
     local turn
     local pending_tool_results = 0
     local subdriver_finished = false
@@ -77,9 +76,11 @@ function execute(arguments, context)
     end
 
     local function maybe_compact(message)
-        local config = settings()
-        local threshold = active_model.context_window_tokens * config.compaction.threshold
         if not message.usage then return false end
+        local config = settings()
+        local model = margatroid.agent:info(agent.address).model
+        if type(model) ~= "table" then return false end
+        local threshold = model.context_window_tokens * config.compaction.threshold
         if message.usage.input_tokens + message.usage.output_tokens < threshold then
             return false
         end
@@ -209,23 +210,30 @@ function execute(arguments, context)
         local config = settings()
         if subdriver then
             local parent_address = assert(context.agent_info and context.agent_info.address, "subagent requires a parent Agent")
-            local parent_config = execute_command(parent_address, "CONFIG GET").Config
-            assert(type(parent_config.inference) == "table", "parent Agent inference configuration is required")
-            command("CONFIG SET ? ?", {"inference", parent_config.inference})
-            config.inference = parent_config.inference
+            local parent_info = margatroid.agent:info(parent_address)
+            assert(type(parent_info.inference) == "table", "parent Agent active inference configuration is required")
+            local inherited = {}
+            for key, value in pairs(parent_info.inference) do
+                if value ~= margatroid.data.null then inherited[key] = value end
+            end
+            command("CONFIG SET ? ?", {"inference", inherited})
+            config.inference = inherited
         end
-        active_model = command("EFFECT model_set ?", {config.inference}).Config
+        assert(config.inference == nil or type(config.inference) == "table", "inference configuration must be an object")
+        if config.inference and next(config.inference) ~= nil then
+            command("EFFECT model_set ?", {config.inference})
+        end
         local initialization = config.initialization or {}
         for _, instruction in ipairs(initialization.default or {}) do command(instruction.command, instruction.arguments) end
         for _, instruction in ipairs(initialization.custom or {}) do command(instruction.command, instruction.arguments) end
         command("EFFECT sandbox_use ?", {config.sandbox})
         command("CONFIG SET ? ?", {"driver_task", {agent = context.agent_info and context.agent_info.address or assert(context.workspace.address), task_id = context.task_id}})
         if not subdriver then
-            local subagent_schema = margatroid.data:decode("json", margatroid.files:read(context.resource_dir .. "/subagent.schema.json"))
             margatroid.tools:register({agent = agent.address, tools = {{
                 alias = "subagent",
-                description = margatroid.files:read(context.resource_dir .. "/description.md"),
-                input_schema = subagent_schema,
+                description_path = context.resource_dir .. "/subagent-description.md",
+                schema_path = context.resource_dir .. "/subagent.schema.json",
+                script_path = context.resource_dir .. "/main.lua",
             }}})
         end
         command("EFFECT ready")

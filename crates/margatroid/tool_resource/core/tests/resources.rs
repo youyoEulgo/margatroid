@@ -49,9 +49,9 @@ impl Drop for Fixture {
 fn entry(path: &str, owner: Option<&str>) -> ToolEntry {
     ToolEntry {
         owner_agent: None,
-        path: PathBuf::from(path),
         description: "sample".into(),
         input_schema: serde_json::json!({"type":"object"}),
+        script_path: PathBuf::from(path),
         owner_task_id: owner.map(str::to_owned),
         binding: Some(serde_json::json!({"remote_name":"sample"})),
     }
@@ -82,7 +82,10 @@ fn records_reject_conflicts_and_borrow_without_io() {
     let owner = world.spawn();
     world.insert_component(owner, entries);
     assert_eq!(world.tool_entry(owner, "z").unwrap(), &alpha);
-    assert_eq!(world.tool_path(owner, "z").unwrap(), alpha.path.as_path());
+    assert_eq!(
+        world.tool_path(owner, "z").unwrap(),
+        alpha.script_path.as_path()
+    );
     assert_eq!(
         world.tool_entry(owner, "missing").unwrap_err().kind,
         Kind::AliasMissing
@@ -139,7 +142,7 @@ fn batches_validate_every_record_before_atomic_publication() {
     let mut invalid = Vec::new();
     let mut item = entry("relative", None);
     invalid.push(("valid", item.clone(), Kind::InvalidPath));
-    item.path = PathBuf::from("/missing/tool");
+    item = entry("/missing/tool", None);
     item.description.clear();
     invalid.push(("valid", item.clone(), Kind::InvalidDefinition));
     item.description = "sample".into();
@@ -212,7 +215,8 @@ fn cloned_import_requests_share_a_single_reply() {
 fn valid_tool(fixture: &Fixture) -> PathBuf {
     fixture.write("input.schema.json", r#"{"type":"object"}"#);
     fixture.write("main.lua", "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result({ value = 1 }) end");
-    fixture.write("tool.toml", "schema_version = 1\ndescription = 'sample'\n")
+    fixture.write("description.md", "sample");
+    fixture.path("main.lua")
 }
 
 #[test]
@@ -223,7 +227,7 @@ fn reads_current_materials_without_lua_execution_or_identity_fields() {
     assert_eq!(first.description, "sample");
     assert_eq!(first.origin, path.canonicalize().unwrap());
     fixture.write("main.lua", "invalid Lua is still UTF-8");
-    fixture.write("tool.toml", "schema_version = 1\ndescription = 'changed'\n");
+    fixture.write("description.md", "changed");
     let second = read_tool(&path).unwrap();
     assert_eq!(second.description, "changed");
     assert_eq!(second.program, "invalid Lua is still UTF-8");
@@ -240,15 +244,9 @@ fn reads_current_materials_without_lua_execution_or_identity_fields() {
 fn validates_manifest_and_json_schema_without_external_resolution() {
     let fixture = Fixture::new();
     let path = valid_tool(&fixture);
-    for source in [
-        "schema_version = 2\ndescription = 'x'",
-        "schema_version = 1\ndescription = '  '",
-        "SECRET-CONTENT [",
-    ] {
-        fixture.write("tool.toml", source);
-        let error = read_tool(&path).unwrap_err();
-        assert_eq!(error.kind, Kind::InvalidDefinition);
-        assert!(!error.to_string().contains("SECRET-CONTENT"));
+    for source in ["", "  ", "\n\t"] {
+        fixture.write("description.md", source);
+        assert_eq!(read_tool(&path).unwrap_err().kind, Kind::InvalidDefinition);
     }
     valid_tool(&fixture);
     for source in [
@@ -273,10 +271,7 @@ fn reads_complete_materials_without_an_additional_byte_budget() {
     let fixture = Fixture::new();
     let path = valid_tool(&fixture);
     let description = "x".repeat(1024 * 1024 + 1);
-    fixture.write(
-        "tool.toml",
-        format!("schema_version = 1\ndescription = '{description}'\n"),
-    );
+    fixture.write("description.md", &description);
     let schema_source = fs::read_to_string(fixture.path("input.schema.json")).unwrap();
     let program = fs::read_to_string(fixture.path("main.lua")).unwrap();
     let input = read_tool(&path).unwrap();
@@ -292,7 +287,7 @@ fn reads_complete_materials_without_an_additional_byte_budget() {
 fn invalid_utf8_in_each_file_reports_its_source_path() {
     let fixture = Fixture::new();
     let path = valid_tool(&fixture);
-    for name in ["tool.toml", "input.schema.json", "main.lua"] {
+    for name in ["description.md", "input.schema.json", "main.lua"] {
         valid_tool(&fixture);
         let source = fixture.write(name, [0xff]);
         let error = read_tool(&path).unwrap_err();
@@ -308,7 +303,7 @@ fn required_files_cannot_follow_symlinks_outside_entry_directory() {
     let fixture = Fixture::new();
     let outside = Fixture::new();
     let path = valid_tool(&fixture);
-    for name in ["input.schema.json", "main.lua"] {
+    for name in ["description.md", "input.schema.json", "main.lua"] {
         let target = outside.write(name, "{}");
         let candidate = fixture.path(name);
         assert_eq!(candidate.parent(), path.parent());

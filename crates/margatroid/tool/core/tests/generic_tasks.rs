@@ -154,7 +154,7 @@ fn path_request_clones_share_the_unique_original_reply() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let event = ToolExecuteRequest::Path {
         initiator: world.spawn(),
-        path: "/tool.toml".into(),
+        path: "/main.lua".into(),
         arguments: serde_json::json!({}),
         reply: Arc::new(Mutex::new(Some(tx))),
     };

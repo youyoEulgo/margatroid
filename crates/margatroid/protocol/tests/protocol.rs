@@ -245,9 +245,25 @@ fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
     let workspace = workspace_snapshot();
     let message: ServerMessage = serde_json::from_value(workspace.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), workspace);
-    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","sandboxes":[],"sandbox":null,"model":null,"tools":[{"alias":"read","path":"/tools/read","description":"Read","input_schema":{"type":"object"},"owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
+    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","sandboxes":[],"sandbox":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":"/tools/read/main.lua","owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
     let message: ServerMessage = serde_json::from_value(agent.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), agent);
+    for path in [
+        json!(null),
+        json!("relative/main.lua"),
+        json!("/tools/../main.lua"),
+    ] {
+        let mut bad = agent.clone();
+        bad["agents"][0]["tools"][0]["script_path"] = path;
+        assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+    }
+    let mut legacy_path = agent.clone();
+    let tool = legacy_path["agents"][0]["tools"][0]
+        .as_object_mut()
+        .unwrap();
+    let script_path = tool.remove("script_path").unwrap();
+    tool.insert("path".into(), script_path);
+    assert!(serde_json::from_value::<ServerMessage>(legacy_path).is_err());
     let result = json!({"type":"mcl.execute.result","id":"r","success":true,"data":{"kind":"block_snapshots","value":{"timeline":{},"snapshots":[]}}});
     let message: ServerMessage = serde_json::from_value(result.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), result);
@@ -583,7 +599,7 @@ fn workspace_snapshot() -> Value {
     json!({"type":"workspace.sync","workspaces":[{
         "address":"/demo","alias":"Demo","project_root":"/project","status":"running",
         "agents":[{"id":"agent-1","parent_node":"/demo","node_name":"coder","alias":"Coder",
-        "category":"normal","tool_path":"/tools/coder/tool.toml","tool_arguments":{"node_name":"coder","path":"."},
+        "category":"normal","tool_path":"/tools/coder/main.lua","tool_arguments":{"node_name":"coder","path":"."},
         "previous_node_name":null,"previous_alias":null}]
     }]})
 }
@@ -652,7 +668,7 @@ fn retired_workspace_lifecycle_requests_and_results_are_rejected() {
 #[test]
 fn agent_start_variants_are_mutually_exclusive_and_driver_arguments_are_opaque() {
     let existing = json!({"mode":"existing","workspace":"/demo","node_name":"coder"});
-    let new = json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder/tool.toml","arguments":{"node_name":"coder","alias":"Coder","path":".","custom":{"type":"assistant","replay":"driver-owned"}}});
+    let new = json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder/main.lua","arguments":{"node_name":"coder","alias":"Coder","path":".","custom":{"type":"assistant","replay":"driver-owned"}}});
     assert!(matches!(
         parse("agent.start", existing.clone()).unwrap(),
         ClientMessage::AgentStart {
@@ -803,8 +819,8 @@ fn resource_filters_are_optional_exact_strings_and_never_null() {
 }
 fn resource(kind: &str) -> Value {
     let entry = match kind {
-        "driver" => "base.lua",
-        "tool" => "tool.toml",
+        "driver" => "main.lua",
+        "tool" => "main.lua",
         "prompt" => "prompt.toml",
         _ => "policy.json",
     };
@@ -830,10 +846,10 @@ fn resource_response_roundtrip_enforces_entry_kind_and_nullable_presence() {
             ("scope", json!("..")),
             ("name", json!("a/b")),
             ("tag", json!("")),
-            ("path", json!("relative/base.lua")),
-            ("path", json!("/resources/../base.lua")),
+            ("path", json!("relative/main.lua")),
+            ("path", json!("/resources/../main.lua")),
             ("address", json!("tool:wrong/sample:dev")),
-            ("tool_path", json!("relative/tool.toml")),
+            ("tool_path", json!("relative/main.lua")),
         ] {
             let mut invalid = value.clone();
             invalid["resources"][0][key] = bad;
@@ -844,7 +860,7 @@ fn resource_response_roundtrip_enforces_entry_kind_and_nullable_presence() {
         }
     }
     let mut driver = resource("driver");
-    driver["tool_path"] = json!("/resources/driver/margatroid/sample/dev/tool.toml");
+    driver["tool_path"] = json!("/resources/driver/margatroid/sample/dev/main.lua");
     assert!(
         serde_json::from_value::<ServerMessage>(
             json!({"type":"resource.res","id":"r","success":true,"resources":[driver]})

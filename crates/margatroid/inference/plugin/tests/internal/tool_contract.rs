@@ -56,10 +56,10 @@ fn entry(alias: &str, owner: Option<&str>) -> ToolEntry {
     ToolEntry {
         owner_agent: None,
         // No tool files exist here. HTTP definitions must come only from entries.
-        path: std::env::temp_dir()
+        script_path: std::env::temp_dir()
             .join("inference-entry-without-files")
             .join(alias)
-            .join("tool.toml"),
+            .join("main.lua"),
         description: format!("Description for {alias}"),
         input_schema: json!({"type":"object", "properties":{"value":{"type":"string"}}, "required":["value"]}),
         owner_task_id: owner.map(str::to_owned),

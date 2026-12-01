@@ -32,7 +32,7 @@ fn imported_entry(path: &std::path::Path) -> ToolEntry {
     let tool = read_tool(path).unwrap();
     ToolEntry {
         owner_agent: None,
-        path: tool.origin,
+        script_path: tool.origin,
         description: tool.description,
         input_schema: tool.input_schema,
         owner_task_id: None,
@@ -136,11 +136,7 @@ impl Fixture {
         if alias == "bash" || alias == "bash-exec" || program.contains("/shell.lua") {
             shell_client::install_shell(&directory);
         }
-        std::fs::write(
-            directory.join("tool.toml"),
-            "schema_version=1\ndescription='test'\n",
-        )
-        .unwrap();
+        std::fs::write(directory.join("description.md"), "test").unwrap();
         std::fs::write(directory.join("input.schema.json"), "{}").unwrap();
         std::fs::write(directory.join("main.lua"), program).unwrap();
         if !self.app.world().contains_component::<Tools>(self.agent) {
@@ -152,7 +148,7 @@ impl Fixture {
             .world_mut()
             .get_component_mut::<Tools>(self.agent)
             .unwrap()
-            .insert(alias.into(), imported_entry(&directory.join("tool.toml")))
+            .insert(alias.into(), imported_entry(&directory.join("main.lua")))
             .unwrap();
     }
 
@@ -1475,8 +1471,8 @@ end
 function execute(args, context)
     if margatroid.context.owner_task_id == nil then
         margatroid.tools:register({tools={
-            {lifetime={task_id=margatroid.context.task_id}, alias='dynamic_text', description='text operation', input_schema={type='object',required={'text'},properties={text={type='string'}}},binding={operation='dynamic_text'}},
-            {lifetime={task_id=margatroid.context.task_id}, alias='dynamic_number', description='number operation', input_schema={type='object',required={'number'},properties={number={type='integer'}}},binding={operation='dynamic_number'}}
+            {lifetime={task_id=margatroid.context.task_id}, alias='dynamic_text', script_path=margatroid.context.resource_dir..'/main.lua',description='text operation', input_schema={type='object',required={'text'},properties={text={type='string'}}},binding={operation='dynamic_text'}},
+            {lifetime={task_id=margatroid.context.task_id}, alias='dynamic_number', script_path=margatroid.context.resource_dir..'/main.lua',description='number operation', input_schema={type='object',required={'number'},properties={number={type='integer'}}},binding={operation='dynamic_number'}}
         }})
         margatroid.task:return_result(margatroid.context.task_id)
         local pending={}
@@ -1519,7 +1515,7 @@ fn dynamic_aliases_use_distinct_recorded_schemas_and_reverse_concurrent_response
     let tools = f.app.world().get_component::<Tools>(f.agent).unwrap();
     let text = tools.get("dynamic_text").unwrap();
     let number = tools.get("dynamic_number").unwrap();
-    assert_eq!(text.path, number.path);
+    assert_eq!(text.script_path, number.script_path);
     assert_ne!(text.input_schema, number.input_schema);
     assert_eq!(text.owner_task_id.as_deref(), Some("owner"));
     assert_eq!(text.binding, Some(json!({"operation":"dynamic_text"})));
@@ -1573,7 +1569,7 @@ fn dynamic_aliases_use_distinct_recorded_schemas_and_reverse_concurrent_response
 fn owner_finish_removes_aliases_without_cancelling_pending_or_returned_tasks() {
     let mut f = Fixture::new();
     f.tool("factory", DYNAMIC_PROGRAM);
-    f.tool("other_factory", "function execute(args,context) margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='other_dynamic',description='other',input_schema={type='object'}}}}); margatroid.task:return_result('ready'); margatroid.task:receive() end");
+    f.tool("other_factory", "function execute(args,context) margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='other_dynamic',script_path=margatroid.context.resource_dir..'/main.lua',description='other',input_schema={type='object'}}}}); margatroid.task:return_result('ready'); margatroid.task:receive() end");
     let other = f.execute("other-owner", "other_factory", json!({}));
     f.response(other).unwrap();
     let owner = f.execute("owner", "factory", json!({}));
@@ -1630,8 +1626,8 @@ fn explicit_noncaller_owner_and_static_aliases_have_independent_lifetimes() {
                 margatroid.task:finish(margatroid.context.task_id)
             elseif margatroid.context.arguments.owner ~= nil then
                 margatroid.tools:register({tools={
-                    {alias='bound_alias',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}},
-                    {alias='static_alias',description='static',input_schema={type='object'},binding={static=true}}
+                    {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}},
+                    {alias='static_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='static',input_schema={type='object'},binding={static=true}}
                 }})
                 margatroid.task:return_result('injected')
                 margatroid.task:finish(margatroid.context.task_id)
@@ -1685,8 +1681,8 @@ fn invalid_explicit_owner_rejects_static_and_bound_entries_as_one_batch() {
         "factory",
         r#"function execute(args,context)
             local ok,err=pcall(function() margatroid.tools:register({tools={
-                {alias='static_alias',description='static',input_schema={type='object'}},
-                {alias='bound_alias',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}}
+                {alias='static_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='static',input_schema={type='object'}},
+                {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}}
             }}) end)
             margatroid.task:return_result({accepted=ok,error=tostring(err)})
             margatroid.task:finish(margatroid.context.task_id)
@@ -1716,8 +1712,8 @@ fn injection_alias_conflict_rejects_the_whole_batch() {
         "factory",
         r#"function execute(args,context)
         local ok,err=pcall(function() margatroid.tools:register({tools={
-            {alias='fresh_alias',description='fresh',input_schema={type='object'}},
-            {alias='factory',description='conflict',input_schema={type='object'}}
+            {alias='fresh_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='fresh',input_schema={type='object'}},
+            {alias='factory',script_path=margatroid.context.resource_dir..'/main.lua',description='conflict',input_schema={type='object'}}
         }}) end)
         margatroid.task:return_result({accepted=ok,error=tostring(err)})
         margatroid.task:receive()
@@ -1735,7 +1731,7 @@ fn injection_alias_conflict_rejects_the_whole_batch() {
 #[test]
 fn cancellation_between_injection_dispatch_and_world_commit_leaves_no_aliases() {
     let mut f = Fixture::new();
-    f.tool("factory", "function execute(args,context) margatroid.task:append_output('inject-dispatching'); margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='cancelled_alias',description='cancelled',input_schema={type='object'}}}}); margatroid.task:return_result('unexpected'); margatroid.task:receive() end");
+    f.tool("factory", "function execute(args,context) margatroid.task:append_output('inject-dispatching'); margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='cancelled_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='cancelled',input_schema={type='object'}}}}); margatroid.task:return_result('unexpected'); margatroid.task:receive() end");
     let reply = f.execute("cancelled-owner", "factory", json!({}));
     // Observe the worker without ticking World, leaving its injection uncommitted.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1884,7 +1880,7 @@ fn cross_agent_registration_uses_third_agent_lifetime_and_preserves_accepted_cal
    local result=margatroid.task:receive();margatroid.task:return_result(result.answer);margatroid.task:receive()
   else
    local agents=margatroid.workspace:agents();assert(#agents==3,margatroid.data:encode("json",agents))
-   margatroid.tools:register({agent=ctx.arguments.target,tools={{alias='remote',description='remote',input_schema={type='object'},lifetime={agent=ctx.arguments.owner,task_id='lifetime'},binding={remote=true}}}})
+   margatroid.tools:register({agent=ctx.arguments.target,tools={{alias='remote',script_path=margatroid.context.resource_dir..'/main.lua',description='remote',input_schema={type='object'},lifetime={agent=ctx.arguments.owner,task_id='lifetime'},binding={remote=true}}}})
    margatroid.task:return_result('registered')
   end
  end"#);
@@ -1981,7 +1977,7 @@ fn workspace_members_are_live_and_cross_workspace_registration_is_rejected() {
         .unwrap()
         .as_str()
         .to_owned();
-    f.tool("factory",r#"function execute() margatroid.tools:register({agent=margatroid.context.arguments.target,tools={{alias='forbidden',description='forbidden',input_schema={type='object'}}}});margatroid.task:return_result('unexpected') end"#);
+    f.tool("factory",r#"function execute() margatroid.tools:register({agent=margatroid.context.arguments.target,tools={{alias='forbidden',script_path=margatroid.context.resource_dir..'/main.lua',description='forbidden',input_schema={type='object'}}}});margatroid.task:return_result('unexpected') end"#);
     let reply = f.execute("cross-workspace", "factory", json!({"target":address}));
     assert!(f.response(reply).is_err());
     f.removed("cross-workspace");
@@ -2036,4 +2032,177 @@ fn free_tools_initialize_without_turn_and_do_not_inherit_an_active_turn() {
         );
         fixture.removed("free-init");
     }
+}
+
+#[test]
+fn dynamic_file_metadata_is_snapshotted_and_explicit_script_is_read_each_call() {
+    let mut fixture = Fixture::new();
+    let target = fixture.root.path().join("explicit-target");
+    std::fs::create_dir(&target).unwrap();
+    let description = target.join("operation.md");
+    let schema = target.join("operation.schema.json");
+    let script = target.join("operation.lua");
+    std::fs::write(&description, "Explicit file description").unwrap();
+    std::fs::write(
+        &schema,
+        r#"{"type":"object","required":["value"],"properties":{"value":{"type":"string"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, context) margatroid.task:return_result({version=1,value=args.value,resource_dir=context.resource_dir}); margatroid.task:finish(context.task_id) end").unwrap();
+    fixture.tool("file-factory", r#"
+function execute(args, context)
+    margatroid.tools:register({tools={{alias='explicit_file_tool', description_path=args.description_path, schema_path=args.schema_path, script_path=args.script_path}}})
+    margatroid.task:return_result('registered')
+    margatroid.task:finish(context.task_id)
+end
+"#);
+    let reply = fixture.execute(
+        "register-file-tool",
+        "file-factory",
+        json!({"description_path":description,"schema_path":schema,"script_path":script}),
+    );
+    assert_eq!(fixture.response(reply).unwrap().content, "registered");
+    fixture.removed("register-file-tool");
+    {
+        let entry = fixture
+            .app
+            .world()
+            .get_component::<Tools>(fixture.agent)
+            .unwrap()
+            .get("explicit_file_tool")
+            .unwrap();
+        assert_eq!(entry.script_path, script.canonicalize().unwrap());
+        assert_eq!(entry.description, "Explicit file description");
+        assert_eq!(entry.input_schema["properties"]["value"]["type"], "string");
+    }
+    std::fs::write(&description, "Later file description").unwrap();
+    std::fs::write(
+        &schema,
+        r#"{"type":"object","properties":{"value":{"type":"integer"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, context) margatroid.task:return_result({version=2,value=args.value,resource_dir=context.resource_dir}); margatroid.task:finish(context.task_id) end").unwrap();
+    let call = fixture.execute(
+        "explicit-live-call",
+        "explicit_file_tool",
+        json!({"value":"retained-schema"}),
+    );
+    let response: Value = serde_json::from_str(&fixture.response(call).unwrap().content).unwrap();
+    assert_eq!(response["version"], 2);
+    assert_eq!(response["value"], "retained-schema");
+    assert_eq!(response["resource_dir"], json!(target));
+    fixture.removed("explicit-live-call");
+    let entry = fixture
+        .app
+        .world()
+        .get_component::<Tools>(fixture.agent)
+        .unwrap()
+        .get("explicit_file_tool")
+        .unwrap();
+    assert_eq!(entry.description, "Explicit file description");
+    let wrong = fixture.execute(
+        "explicit-wrong-schema",
+        "explicit_file_tool",
+        json!({"value":123}),
+    );
+    assert_eq!(
+        fixture.response(wrong).unwrap_err().kind,
+        Kind::InvalidArguments
+    );
+    assert!(fixture.tasks().list().is_empty());
+}
+
+#[test]
+fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state() {
+    use inference_core::{AgentInferenceConfig, InferenceParameters, ModelRoute, ModelRoutes};
+    let mut f = Fixture::new();
+    f.app
+        .world_mut()
+        .insert_component(f.agent, address::Address::new("/agents/source").unwrap());
+    let workspace = f
+        .app
+        .world()
+        .get_component::<agent_core::Agent>(f.agent)
+        .unwrap()
+        .workspace();
+    let sibling = sibling_agent(&mut f, "same-workspace", workspace);
+    let foreign_workspace = f.app.world_mut().spawn();
+    f.app.world_mut().insert_component(
+        foreign_workspace,
+        address::Address::new("/foreign").unwrap(),
+    );
+    let foreign = sibling_agent(&mut f, "foreign", foreign_workspace);
+    let _ = (sibling, foreign);
+    let route = |model: &str, window| ModelRoute {
+        model: model.into(),
+        provider: "openai".into(),
+        api_type: "responses".into(),
+        base_url: "https://private.invalid/v1".into(),
+        api_key: "do-not-expose-this-key".into(),
+        context_window_tokens: window,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    let routes = ModelRoutes::new(std::collections::BTreeMap::from([
+        ("first".into(), route("first-upstream", 4096)),
+        ("second".into(), route("second-upstream", 8192)),
+    ]));
+    f.app.world_mut().insert_resource(routes.clone());
+    f.tool("inspect-info",r#"function execute(args, context)
+        local info=margatroid.agent:info(context.agent_info.address)
+        assert(info.address==context.agent_info.address and info.workspace==context.workspace.address)
+        assert(info.parent==context.workspace.address and info.state=='running' and info.turn=='test-turn')
+        local sibling=margatroid.agent:info('/agents/same-workspace')
+        assert(sibling.inference==margatroid.data.null and sibling.model==margatroid.data.null)
+        assert(not pcall(function()margatroid.agent:info('/agents/foreign')end))
+        assert(not pcall(function()margatroid.agent:info('/agents/missing')end))
+        assert(not pcall(function()margatroid.agent:info('relative')end))
+        margatroid.task:return_result(margatroid.data:encode('json',info))
+        margatroid.task:finish(context.task_id)
+    end"#);
+    let read_info = |f: &mut Fixture, id| {
+        let response = f.execute(id, "inspect-info", json!({}));
+        let response = f.response(response).unwrap();
+        assert!(!response.failed, "{}", response.content);
+        let info: Value = serde_json::from_str(&response.content).unwrap();
+        assert!(!response.content.contains("do-not-expose-this-key"));
+        assert!(!response.content.contains("private.invalid"));
+        f.removed(id);
+        info
+    };
+    let info = read_info(&mut f, "unset-info");
+    assert!(info["inference"].is_null() && info["model"].is_null());
+    let parameters = |model: &str| InferenceParameters {
+        model: model.into(),
+        temperature: Some(0.4),
+        max_output_tokens: Some(321),
+        top_p: Some(0.8),
+        stop: vec!["END".into()],
+    };
+    f.app.world_mut().insert_component(
+        f.agent,
+        AgentInferenceConfig::new(parameters("first"), Arc::new(|_| {})),
+    );
+    let first = read_info(&mut f, "first-info");
+    assert_eq!(first["inference"]["model"], "first");
+    assert_eq!(first["inference"]["max_output_tokens"], 321);
+    assert_eq!(first["model"]["context_window_tokens"], 4096);
+    f.app
+        .world_mut()
+        .get_component_mut::<AgentInferenceConfig>(f.agent)
+        .unwrap()
+        .set(parameters("second"), &routes);
+    let second = read_info(&mut f, "second-info");
+    assert_eq!(second["inference"]["model"], "second");
+    assert_eq!(second["model"]["model"], "second-upstream");
+    assert_eq!(second["model"]["context_window_tokens"], 8192);
+    assert_eq!(
+        f.app
+            .world()
+            .get_component::<agent_core::Agent>(f.agent)
+            .unwrap()
+            .turn()
+            .as_deref(),
+        Some("test-turn")
+    );
 }

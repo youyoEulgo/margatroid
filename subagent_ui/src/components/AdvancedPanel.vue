@@ -964,7 +964,7 @@ onMounted(() => {
           <div class="advanced-section-heading">
             <div>
               <strong>{{ selectedTool.alias }}</strong>
-              <span>{{ selectedTool.path }}</span>
+              <span>{{ selectedTool.script_path }}</span>
             </div>
             <button
               type="button"

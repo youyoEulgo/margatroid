@@ -213,6 +213,7 @@ local function register_skill(arguments, context)
     for _, file in ipairs(files) do paths[#paths + 1] = file.path end
     margatroid.tools:register({tools={ {
         alias = meta.name,
+        script_path = context.resource_dir .. "/main.lua",
         description = meta.description,
         input_schema = {
             type = "object",

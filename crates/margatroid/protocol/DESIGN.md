@@ -244,7 +244,7 @@ AgentModelDto
     reasoning_effort: Option<String>
 AgentToolDto
     alias: String
-    path: String
+    script_path: String
     description: String
     input_schema: serde_json::Value
     owner_task_id: Option<String>

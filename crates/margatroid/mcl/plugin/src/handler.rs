@@ -805,8 +805,9 @@ async fn execute_effect(
                     .get_resource::<inference_core::ModelRoutes>()
                     .ok_or_else(|| error(MclErrorKind::EffectFailed, "ModelRoutes missing"))?
                     .clone();
-                let route=routes.get(&parameters.model).ok_or_else(||error(MclErrorKind::EffectFailed,"model route missing"))?.clone();
-                let info=json!({"id":parameters.model,"model":route.model,"provider":route.provider,"api_type":route.api_type,"context_window_tokens":route.context_window_tokens});
+                routes
+                    .get(&parameters.model)
+                    .ok_or_else(|| error(MclErrorKind::EffectFailed, "model route missing"))?;
                 if let Some(config) =
                     world.get_component_mut::<inference_core::AgentInferenceConfig>(request.target)
                 {
@@ -820,8 +821,7 @@ async fn execute_effect(
                     config.publish_current(&routes);
                     world.insert_component(request.target, config);
                 }
-                let value=toml::Value::try_from(info).map_err(|e|error(MclErrorKind::EffectFailed,e.to_string()))?;
-                Ok(MclValue::Config(value.as_table().unwrap().clone()))
+                Ok(MclValue::Unit)
             })
             .await
         }

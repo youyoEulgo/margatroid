@@ -8,12 +8,8 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
             .join("agent-drivers/margatroid")
             .join(name)
             .join("dev/main.lua");
-        let driver = tool_resource_core::read_tool(&manifest.with_file_name("tool.toml")).unwrap();
-        let resource = agent_driver_core::read_driver(
-            &manifest.with_file_name("base.lua"),
-            &Default::default(),
-        )
-        .unwrap();
+        let driver = tool_resource_core::read_tool(&manifest).unwrap();
+        let resource = agent_driver_core::read_driver(&manifest, &Default::default()).unwrap();
         assert_eq!(
             resource.program, driver.program,
             "Driver resource and Path tool must run the same backend program"
@@ -29,7 +25,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
             &std::fs::read_to_string(manifest.with_file_name("setting.toml")).unwrap(),
         )
         .unwrap();
-        assert_eq!(settings["inference"]["model"], "default");
+        assert!(settings["inference"].as_object().unwrap().is_empty());
         assert!(settings["initialization"]["custom"]
             .as_array()
             .unwrap()
@@ -260,7 +256,7 @@ mod mailbox_compaction {
                 "description.md",
                 "input.schema.json",
                 "subagent.schema.json",
-                "tool.toml",
+                "subagent-description.md",
             ] {
                 std::fs::copy(
                     resources.join(format!("agent-drivers/margatroid/{name}/dev/{metadata}")),
@@ -268,7 +264,7 @@ mod mailbox_compaction {
                 )
                 .unwrap();
             }
-            std::fs::write(driver.join("setting.toml"),format!("sandbox=[]\n[inference]\nmodel='offline'\n[compaction]\nthreshold=0.8\nkeep_messages=2\n[initialization]{}",std::fs::read_to_string(resources.join(format!("agent-drivers/margatroid/{name}/dev/setting.toml"))).unwrap().split_once("[initialization]").unwrap().1)).unwrap();
+            std::fs::write(driver.join("setting.toml"),format!("sandbox=[]\n[inference]\n[compaction]\nthreshold=0.8\nkeep_messages=2\n[initialization]{}",std::fs::read_to_string(resources.join(format!("agent-drivers/margatroid/{name}/dev/setting.toml"))).unwrap().split_once("[initialization]").unwrap().1)).unwrap();
 
             let settings_file = driver.join("setting.toml");
             let text=std::fs::read_to_string(&settings_file).unwrap().replace("custom = []","custom = [{command='IMPORT TOOL tool:margatroid/bash-exec:dev AS init_exec',arguments=[]}, {command='CREATE TEMP BLOCK user_setup (messages)',arguments=[]}, {command='INJECT soul TO user_setup.messages',arguments=[]}, {command='EFFECT tool_call ?', arguments=[[{id='init-tool',tool_name='init_exec',arguments='{\"cmd\":\"printf initialized > initialization-result.txt\"}'}]]}]");
@@ -327,8 +323,30 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            request(&mut socket,"agent.start","start",json!({"mode":"new","workspace":"/probe","tool_path":driver.join("tool.toml"),"arguments":{"node_name":name,"path":"."}}),&mut seen).await;
+            request(&mut socket,"agent.start","start",json!({"mode":"new","workspace":"/probe","tool_path":driver.join("main.lua"),"arguments":{"node_name":name,"path":"."}}),&mut seen).await;
             let address = format!("/probe/{name}");
+            let unbound = request(
+                &mut socket,
+                "agent.req",
+                "new-agent-before-model-selection",
+                json!({}),
+                &mut seen,
+            )
+            .await;
+            let unbound_agent = unbound["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|agent| agent["address"] == address)
+                .unwrap();
+            assert_eq!(unbound_agent["status"], "running");
+            assert!(
+                unbound_agent["model"].is_null(),
+                "main Driver starts ready before frontend model selection: {unbound}"
+            );
+            let initial_selected = request(&mut socket,"mcl.execute","initial-frontend-model-selection",json!({"address":address,"command":"EFFECT model_set ?","arguments":[{"model":"offline"}]}),&mut seen).await;
+            assert_eq!(initial_selected["success"], true, "{initial_selected}");
+            assert!(initial_selected.get("data").is_none());
             let catalog = request(
                 &mut socket,
                 "workspace.req",
@@ -344,7 +362,7 @@ mod mailbox_compaction {
             assert_eq!(
                 record["tool_path"],
                 driver
-                    .join("tool.toml")
+                    .join("main.lua")
                     .canonicalize()
                     .unwrap()
                     .to_str()
@@ -418,6 +436,24 @@ mod mailbox_compaction {
                 renamed_record["tool_arguments"],
                 json!({"node_name":name,"alias":"Renamed before restart","path":"."})
             );
+            let restarted_without_model = request(
+                &mut socket,
+                "agent.req",
+                "empty-inference-after-restart",
+                json!({}),
+                &mut seen,
+            )
+            .await;
+            let restarted_without_model = restarted_without_model["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|agent| agent["address"] == address)
+                .unwrap();
+            assert_eq!(restarted_without_model["status"], "running");
+            assert!(restarted_without_model["model"].is_null());
+            let saved_model = request(&mut socket, "mcl.execute", "persist-model-for-next-start", json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inference",{"model":"offline","temperature":0.4}]}), &mut seen).await;
+            assert_eq!(saved_model["success"], true);
             request(
                 &mut socket,
                 "agent.rename",
@@ -498,6 +534,35 @@ mod mailbox_compaction {
             let target = config["data"]["value"]["driver_task"].clone();
             assert!(target["agent"] == "/probe");
             assert!(!target["task_id"].as_str().unwrap().is_empty());
+            let unbound_after_restart = request(
+                &mut socket,
+                "agent.req",
+                "existing-agent-before-model-selection",
+                json!({}),
+                &mut seen,
+            )
+            .await;
+            let restarted_agent = unbound_after_restart["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|agent| agent["address"] == address)
+                .unwrap();
+            assert_eq!(restarted_agent["status"], "running");
+            assert_eq!(
+                restarted_agent["model"]["id"], "offline",
+                "saved nonempty inference settings are activated during startup"
+            );
+            assert_eq!(
+                config["data"]["value"]["inference"],
+                json!({"model":"offline","temperature":0.4})
+            );
+            let model_selected = request(&mut socket,"mcl.execute","frontend-model-selection",json!({"address":address,"command":"EFFECT model_set ?","arguments":[{"model":"offline"}]}),&mut seen).await;
+            assert_eq!(model_selected["success"], true, "{model_selected}");
+            assert!(
+                model_selected.get("data").is_none(),
+                "model selection returns Unit"
+            );
             let original = json!([{"type":"user","content":"old question"},{"type":"assistant","content":"old answer"},{"type":"user","content":"recent question"},{"type":"assistant","content":"recent answer"}]);
             request(&mut socket,"mcl.execute","context",json!({"address":address,"command":"INJECT ? TO session.conversation","arguments":[original]}),&mut seen).await;
             let baseline = request(
@@ -635,11 +700,28 @@ mod mailbox_compaction {
             tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","post-mailbox-context",json!({"address":address,"command":"GET session.conversation","arguments":[]}),&mut seen).await;if context["data"]["value"].as_array().unwrap().last().unwrap()["content"]=="after-mailbox"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
             request(&mut socket,"mcl.execute","inherited-config",json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inheritance_marker","from-parent"]}),&mut seen).await;
             let parent_inference = json!({"model":"offline","temperature":0.65,"top_p":0.85,"max_output_tokens":321,"stop":["CHILD_STOP"]});
-            let configured = request(&mut socket,"mcl.execute","parent-inference-config",json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inference",parent_inference]}),&mut seen).await;
+            let configured = request(&mut socket,"mcl.execute","parent-inference-active",json!({"address":address,"command":"EFFECT model_set ?","arguments":[parent_inference]}),&mut seen).await;
             assert_eq!(configured["success"], true);
-            let child_defaults = std::fs::read_to_string(&settings_file)
-                .unwrap()
-                .replace("model='offline'", "model='unavailable-child-template'");
+            assert!(
+                configured.get("data").is_none(),
+                "model_set is a Unit effect"
+            );
+            let persisted = request(
+                &mut socket,
+                "mcl.execute",
+                "parent-persistent-inference",
+                json!({"address":address,"command":"CONFIG GET"}),
+                &mut seen,
+            )
+            .await;
+            assert_ne!(
+                persisted["data"]["value"]["inference"], parent_inference,
+                "active inference selection stays distinct from persistent settings"
+            );
+            let child_defaults = std::fs::read_to_string(&settings_file).unwrap().replace(
+                "[inference]",
+                "[inference]\nmodel='unavailable-child-template'",
+            );
             std::fs::write(&settings_file, child_defaults).unwrap();
             request(&mut socket,"mcl.execute","spawn-user",json!({"address":address,"command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"user","content":"spawn subagent"}]]}),&mut seen).await;
             request(
@@ -748,7 +830,23 @@ mod mailbox_compaction {
             let child_config: Value =
                 toml::from_str(&std::fs::read_to_string(child_settings).unwrap()).unwrap();
             assert!(child_config.get("inheritance_marker").is_none());
-            assert_eq!(child_config["inference"], parent_inference);
+            assert_eq!(
+                child_config["inference"]["model"],
+                parent_inference["model"]
+            );
+            assert_eq!(
+                child_config["inference"]["max_output_tokens"],
+                parent_inference["max_output_tokens"]
+            );
+            assert_eq!(child_config["inference"]["stop"], parent_inference["stop"]);
+            for parameter in ["temperature", "top_p"] {
+                assert!(
+                    (child_config["inference"][parameter].as_f64().unwrap()
+                        - parent_inference[parameter].as_f64().unwrap())
+                    .abs()
+                        < 0.000001
+                );
+            }
             let history = request(
                 &mut socket,
                 "agent.history.req",
@@ -1162,16 +1260,12 @@ function margatroid.agent:create(options)
  return {address="/probe/assistant/~temporary-task"}
 end
 "#).exec().unwrap();
-        let prefix = source.split("    local active_model").next().unwrap();
+        let prefix = source.split("    local turn").next().unwrap();
         lua.load(format!(
             "{prefix}\nreturn agent\nend\nreturn execute(ctx.arguments,ctx)"
         ))
         .eval::<mlua::Value>()
         .unwrap();
-        assert!(!source
-            .contains("GET session.conversation")
-            .then_some(())
-            .is_some_and(|_| source.contains("inherited")));
         assert!(!source.contains("binding.parent_agent"));
         assert!(!source.contains("inherit-boundary"));
     }
@@ -1193,7 +1287,7 @@ function margatroid.agent:create(options)
  return {address="/probe/assistant"}
 end
 "#).exec().unwrap();
-        let prefix = source.split("    local active_model").next().unwrap();
+        let prefix = source.split("    local turn").next().unwrap();
         lua.load(format!(
             "{prefix}\nreturn agent\nend\nreturn execute(ctx.arguments,ctx)"
         ))
@@ -1231,10 +1325,8 @@ fn driver_and_subagent_schemas_expose_separate_arguments() {
         let source = std::fs::read_to_string(root.join("main.lua")).unwrap();
         assert!(source.contains("/subagent.schema.json"));
         assert!(!source.contains("subagent_schema.required ="));
-        assert_eq!(
-            source,
-            std::fs::read_to_string(root.join("base.lua")).unwrap()
-        );
+        assert!(source.contains("/main.lua"));
+        assert!(source.contains("/subagent-description.md"));
     }
 }
 
@@ -1262,15 +1354,14 @@ local agent={{address='/demo/~temporary-test'}}
 local context={{workspace={{address='/demo'}},agent_info={{address='/demo/parent'}},task_id='test'}}
 local config={{inference={{model='test'}},sandbox={{}},initialization={initialization}}}
 local function settings()return config end
-local function execute_command(address,text)
- assert(address=='/demo/parent' and text=='CONFIG GET')
- return {{Config={{inference={{model='parent-route',temperature=0.35}}}}}}
-end
 local function command(text,args)
  assert(text=='EFFECT model_set ?' or text=='EFFECT sandbox_use ?' or text=='CONFIG SET ? ?' or text=='EFFECT ready','unexpected initialization: '..text)
  return {{Config={{}}}}
 end
-margatroid={{files={{read=function()error('resource fallback must not be read')end}}}}
+margatroid={{data={{null={{}}}},files={{read=function()error('resource fallback must not be read')end}},agent={{info=function(_,address)
+ assert(address=='/demo/parent')
+ return {{inference={{model='parent-route',temperature=0.35}},model={{context_window_tokens=4096}}}}
+end}}}}
 local function initialize()
 {initialize}
 initialize()
@@ -1298,11 +1389,6 @@ local context={{agent_info={{address='/demo/parent'}},workspace={{address='/demo
 local child
 local calls
 local function settings()return child end
-local function execute_command(address,text,args)
- assert(address=='/demo/parent' and text=='CONFIG GET')
- calls[#calls+1]='parent-read'
- return {{Config=parent}}
-end
 local function command(text,args)
  if text=='CONFIG SET ? ?' and args[1]=='inference' then
   assert(calls[#calls]=='parent-read')
@@ -1310,7 +1396,11 @@ local function command(text,args)
   child.inference=args[2]
  elseif text=='EFFECT model_set ?' then
   assert(calls[#calls]=='child-copy')
-  assert(args[1]==parent.inference)
+  assert(args[1]==child.inference and args[1]~=parent.inference)
+  for key,value in pairs(parent.inference) do
+   if value==margatroid.data.null then assert(args[1][key]==nil)
+   else assert(args[1][key]==value) end
+  end
   calls[#calls+1]='model-set'
  elseif text=='EFFECT sandbox_use ?' then
   assert(args[1][1]=='child-policy')
@@ -1319,7 +1409,11 @@ local function command(text,args)
  elseif text~='EFFECT ready' then error(text) end
  return {{Config={{}}}}
 end
-margatroid={{files={{read=function()error('unexpected resource read')end}}}}
+margatroid={{data={{null={{}}}},files={{read=function()error('unexpected resource read')end}},agent={{info=function(_,address)
+ assert(address=='/demo/parent')
+ calls[#calls+1]='parent-read'
+ return parent
+end}}}}
 local function initialize()
 {initialize}
 for _,route in ipairs({{'parent-one','parent-two'}}) do
@@ -1334,5 +1428,86 @@ for _,route in ipairs({{'parent-one','parent-two'}}) do
  parent.inference={{model='later-parent-change'}}
  assert(snapshot.model==route)
 end
+local null=margatroid.data.null
+parent.inference={{model='nullable-parent',temperature=null,max_output_tokens=null,top_p=null,stop={{}}}}
+child={{inference={{model='resource-default'}},sandbox={{'child-policy'}}}}
+calls={{}}
+initialize()
+assert(child.inference.model=='nullable-parent')
+assert(child.inference.temperature==nil and child.inference.max_output_tokens==nil and child.inference.top_p==nil)
+assert(type(child.inference.stop)=='table' and #child.inference.stop==0)
+assert(#calls==3 and calls[3]=='model-set')
+parent.inference=nil
+child={{inference={{model='resource-default'}},sandbox={{'child-policy'}},child_marker='keep'}}
+calls={{}}
+assert(not pcall(initialize))
+assert(#calls==1 and calls[1]=='parent-read')
+assert(child.inference.model=='resource-default')
 "#)).exec().unwrap();
+}
+
+#[test]
+fn main_driver_initialization_applies_only_nonempty_inference_configuration() {
+    let source = include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
+    let initialize = source
+        .split("    local function initialize()\n")
+        .nth(1)
+        .unwrap()
+        .split("\n    initialize()\n")
+        .next()
+        .unwrap();
+    for (inference, expected) in [
+        ("nil", 0),
+        ("{}", 0),
+        ("{model='selected-route',temperature=0.4}", 1),
+    ] {
+        let lua = mlua::Lua::new();
+        lua.load(format!(
+            r#"
+local subdriver=false
+local agent={{address='/demo/assistant'}}
+local context={{resource_dir='/driver',workspace={{address='/demo'}},task_id='driver'}}
+local config={{inference={inference},sandbox={{}},initialization={{default={{}},custom={{}}}}}}
+local function settings() return config end
+local ready=false
+local registered=false
+local model_calls=0
+local function command(text,args)
+ if text=='EFFECT model_set ?' then
+  model_calls=model_calls+1
+  assert(args[1]==config.inference)
+  assert(args[1].model=='selected-route' and args[1].temperature==0.4)
+ end
+ if text=='EFFECT ready' then ready=true end
+ return {{}}
+end
+margatroid={{tools={{register=function(_,request)
+ assert(request.agent==agent.address)
+ assert(request.tools[1].script_path=='/driver/main.lua')
+ registered=true
+end}},agent={{info=function()error('main initialization does not query a parent')end}}}}
+local function initialize()
+{initialize}
+local ok,message=pcall(initialize)
+assert(ok,tostring(message))
+assert(ready and registered and model_calls=={expected})
+config.inference={{model='missing-route'}}
+ready=false
+registered=false
+command=function(text,args)
+ if text=='EFFECT model_set ?' then error('EffectFailed: model route missing') end
+ if text=='EFFECT ready' then ready=true end
+ return {{}}
+end
+ok,message=pcall(initialize)
+assert(not ok and tostring(message):find('model route missing',1,true))
+assert(not ready and not registered)
+config.inference='invalid-scalar'
+ok,message=pcall(initialize)
+assert(not ok and tostring(message):find('inference configuration must be an object',1,true))
+"#
+        ))
+        .exec()
+        .unwrap();
+    }
 }

@@ -40,6 +40,7 @@ agent_sync_context(clients: Clients) -> AgentUpdateContext
     行为：创建AgentViews；AgentUpdateContext::new的World发布回调与public纯值回调共享同一AgentViews Arc。
         World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录/设置监控，SourcesClosing/Removed停止监控并返回完成等待。
 resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactory
+    工具公开投影字段为alias、description、input_schema、script_path、owner_task_id及binding；入口字段script_path取ToolEntry的实际脚本路径。
     行为：for_owner取得context.scoped(owner)，将ToolEntry映射为AgentPublicUpdate::Tools交给同一public回调。
 model_sync_binding(context: AgentUpdateContext) -> inference_core::ModelObserverFactory
 sandbox_sync_binding(context: AgentUpdateContext) -> sandbox_resource_core::SandboxObserverFactory

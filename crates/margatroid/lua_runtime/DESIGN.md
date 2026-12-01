@@ -472,6 +472,9 @@ LuaRuntimeConfig：执行预算
 NamespaceKind::Workspace
     name: "workspace"
     agents()--异步，只在执行能力安装后提供，工具端经RunnerFrame::WorkspaceAgents请求实时成员
+margatroid.agent:info(address: String) -> Future<Output = Value>
+    行为：执行阶段通过公共agent_info服务取得同Workspace目标Agent的一次实时快照；参数为完整Agent地址，工具worker及独立VM使用同一服务，具体读取由tool plugin组合领域组件。
+    返回：address、workspace、parent、task_id、project_root、state、turn；inference为实际激活参数或null，model为当前路由公共信息或null；tools包含描述和schema值及script_path，sandboxes为alias/path数组，sandbox与data_dir可为null。
 margatroid.agent:data_dir(address: String) -> Future<Output = String>
     行为：必须提供实际Agent完整Address，通过公共agent_data_dir服务按确切执行身份和同Workspace边界查询AgentStorage::data_dir；不创建目录，不读取配置正文，不公开临时目录。
 margatroid.context.workspace

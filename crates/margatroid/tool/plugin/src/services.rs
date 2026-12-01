@@ -71,8 +71,8 @@ async fn invoke(
   "tools_register"=>{
    let registration:tool_resource_core::RegisterToolsRequest=serde_json::from_value(arguments).map_err(failure)?;
    let checked=identity.clone();let source=identity.source;let instance=identity.instance.clone();let weak=Arc::downgrade(&sender);
-   let (task,path)=world(sender,move|world|{validate_execution(world,&checked)?;let task=world.get_component::<tool_core::LuaExecutionTask>(source).ok_or_else(||failure("execution task missing"))?;if world.get_component::<lua_runtime_core::DriverLuaVm>(source).is_none_or(|vm|vm.instance.start_id!=instance){return Err(failure("execution identity changed"));}Ok((task.handle.clone(),task.resource_dir.clone()))}).await?;
-   super::handler::register_from_execution(weak,source,identity.instance,task,path,registration).await.map_err(failure)?;Ok(Value::Null)
+   let task=world(sender,move|world|{validate_execution(world,&checked)?;let task=world.get_component::<tool_core::LuaExecutionTask>(source).ok_or_else(||failure("execution task missing"))?;if world.get_component::<lua_runtime_core::DriverLuaVm>(source).is_none_or(|vm|vm.instance.start_id!=instance){return Err(failure("execution identity changed"));}Ok(task.handle.clone())}).await?;
+   super::handler::register_from_execution(weak,source,identity.instance,task,registration).await.map_err(failure)?;Ok(Value::Null)
   }
   "task_return_result"|"task_append_output"|"task_replace_output"=>{
    world(sender,move|world|{validate_execution(world,&identity)?;let task=world.get_component::<tool_core::LuaExecutionTask>(identity.source).ok_or_else(||failure("execution task missing"))?;
@@ -112,7 +112,15 @@ async fn invoke(
     let agents=world(sender,move|world|{validate_execution(world,&identity)?;let agents=world.get_resource::<ExecutionBindings>().unwrap().diagnostics.lock().unwrap().get(&identity.instance).map(|agents|agents.values().cloned().collect::<Vec<_>>()).unwrap_or_default();Ok(agents.into_iter().map(|agent|{let context=bound_context(world,&agent);(agent,context)}).collect::<Vec<_>>())}).await?;
     let count=agents.len();for (agent,context) in agents{let mut record=record.clone();let mut full=record.context_json.take().unwrap_or_else(||json!({}));full.as_object_mut().ok_or_else(||failure("log context must be object"))?.extend(context.as_object().unwrap().clone());record.context_json=Some(full);tokio::task::spawn_blocking(move||storage_core::append_agent_log(&agent.storage,record)).await.map_err(failure)?.map_err(failure)?;}Ok(json!(count))
    }
-  "agent_data_dir"=>{
+  "agent_info" => {
+      let target = arguments.as_str().filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| failure("agent.info requires an Agent address"))?.to_owned();
+      world(sender, move |world| {
+        validate_execution(world, &identity)?;
+        agent_info(world, &identity, &target)
+      }).await
+   }
+   "agent_data_dir"=>{
      let target=arguments.as_str().filter(|value|!value.trim().is_empty()).ok_or_else(||failure("agent.data_dir requires an Agent address"))?.to_owned();
      world(sender,move|world|{
        validate_execution(world,&identity)?;
@@ -160,6 +168,95 @@ async fn invoke(
   _=>Err(failure(format!("unknown Lua host operation {method}"))),
  }
 }
+fn agent_info(
+    world: &World,
+    identity: &LuaExecutionIdentity,
+    target: &str,
+) -> Result<Value, LuaRuntimeError> {
+    use address::WorldAddressExt;
+    let entity = world.entity_by_address(target).map_err(failure)?;
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
+        .ok_or_else(|| failure("agent.info target is not an Agent"))?;
+    if agent.workspace() != identity.workspace {
+        return Err(failure("agent.info target outside Workspace"));
+    }
+    let required_address = |entity| {
+        world
+            .get_component::<address::Address>(entity)
+            .map(|value| value.as_str().to_owned())
+            .ok_or_else(|| failure("agent.info related entity address missing"))
+    };
+    let address = required_address(entity)?;
+    let workspace = required_address(agent.workspace())?;
+    let parent = required_address(agent.parent())?;
+    let inference = world.get_component::<inference_core::AgentInferenceConfig>(entity);
+    let parameters = inference.map(|config| config.parameters.clone());
+    let model = parameters.as_ref().and_then(|parameters| {
+        world
+            .get_resource::<inference_core::ModelRoutes>()?
+            .get(&parameters.model)
+            .map(|route| {
+                json!({
+                    "id": parameters.model,
+                    "model": route.model,
+                    "provider": route.provider,
+                    "api_type": route.api_type,
+                    "context_window_tokens": route.context_window_tokens,
+                    "thinking": route.thinking,
+                    "reasoning_effort": route.reasoning_effort,
+                })
+            })
+    });
+    let tools = world
+        .get_component::<tool_resource_core::Tools>(entity)
+        .into_iter()
+        .flat_map(tool_resource_core::Tools::iter)
+        .map(|(alias, entry)| {
+            json!({
+                "alias": alias,
+                "script_path": entry.script_path,
+                "description": entry.description,
+                "input_schema": entry.input_schema,
+                "owner_task_id": entry.owner_task_id,
+                "binding": entry.binding,
+            })
+        })
+        .collect::<Vec<_>>();
+    let sandboxes = world
+        .get_component::<sandbox_resource_core::Sandboxes>(entity)
+        .into_iter()
+        .flat_map(sandbox_resource_core::Sandboxes::iter)
+        .map(|(alias, path)| json!({"alias": alias, "path": path}))
+        .collect::<Vec<_>>();
+    let sandbox = world
+        .get_component::<sandbox_resource_core::SelectedSandbox>(entity)
+        .and_then(|selected| selected.alias.clone());
+    let data_dir = world
+        .get_component::<storage_core::AgentStorage>(entity)
+        .map(|storage| storage.data_dir().to_owned());
+    let state = match agent.state() {
+        agent_core::AgentState::Starting => "starting",
+        agent_core::AgentState::Running => "running",
+        agent_core::AgentState::Closing => "closing",
+    };
+    Ok(json!({
+        "address": address,
+        "workspace": workspace,
+        "parent": parent,
+        "task_id": agent.task_id(),
+        "project_root": agent.project_root(),
+        "state": state,
+        "turn": agent.turn(),
+        "inference": parameters,
+        "model": model,
+        "tools": tools,
+        "sandboxes": sandboxes,
+        "sandbox": sandbox,
+        "data_dir": data_dir,
+    }))
+}
+
 fn next() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

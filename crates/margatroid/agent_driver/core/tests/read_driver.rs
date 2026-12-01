@@ -24,7 +24,7 @@ impl Driver {
             }
         };
         let driver = Self { directory };
-        driver.write("base.lua", "return '你好'\n");
+        driver.write("main.lua", "return '你好'\n");
         driver.write("setting.toml", "");
         driver
     }
@@ -37,7 +37,7 @@ impl Driver {
         agent_driver_core::read_initial_settings(&self.directory.join("setting.toml"), limit)
     }
     fn path(&self) -> PathBuf {
-        self.directory.join("base.lua")
+        self.directory.join("main.lua")
     }
 
     fn read(&self) -> Result<agent_driver_core::AgentDriverInput, AgentDriverError> {
@@ -68,7 +68,7 @@ fn reads_complete_materials_without_resolving_dependencies() {
     driver.write("setting.toml", "[agent]\nname = '示例'\n");
     let input = driver.read().unwrap();
     assert_eq!(input.program, "return '你好'\n");
-    assert_eq!(input.origin, driver.directory.join("base.lua"));
+    assert_eq!(input.origin, driver.directory.join("main.lua"));
     assert_eq!(
         driver
             .initial(AgentDriverReadLimits::default().settings_bytes)
@@ -92,7 +92,7 @@ fn empty_settings_and_optional_model_parameters_are_valid() {
 #[test]
 fn every_file_is_required() {
     {
-        let name = "base.lua";
+        let name = "main.lua";
         let driver = Driver::new();
         let target = driver.directory.join(name);
         assert_eq!(target.parent(), Some(driver.directory.as_path()));
@@ -106,7 +106,7 @@ fn each_limit_accepts_exact_size_and_rejects_one_byte_less() {
     let driver = Driver::new();
     driver.write("setting.toml", "title = '界'\n");
     let exact = AgentDriverReadLimits {
-        program_bytes: fs::metadata(driver.directory.join("base.lua"))
+        program_bytes: fs::metadata(driver.directory.join("main.lua"))
             .unwrap()
             .len() as usize,
         settings_bytes: fs::metadata(driver.directory.join("setting.toml"))
@@ -143,7 +143,7 @@ fn zero_and_maximum_limits_do_not_overflow() {
         Err(AgentDriverError::TooLarge)
     );
     driver.write("setting.toml", "");
-    driver.write("base.lua", "");
+    driver.write("main.lua", "");
     assert!(
         read_driver(
             &driver.path(),
@@ -159,7 +159,7 @@ fn zero_and_maximum_limits_do_not_overflow() {
 #[test]
 fn rejects_invalid_utf8_in_every_file() {
     {
-        let name = "base.lua";
+        let name = "main.lua";
         let driver = Driver::new();
         driver.write(name, [0xff, 0xfe]);
         assert_eq!(driver.read(), Err(AgentDriverError::InvalidUtf8), "{name}");
@@ -212,7 +212,7 @@ fn rejects_empty_paths_and_directories_in_place_of_files() {
 fn rereads_materials_without_cache_and_does_not_modify_them() {
     let driver = Driver::new();
     let first = driver.read().unwrap();
-    driver.write("base.lua", "return 'updated'\n");
+    driver.write("main.lua", "return 'updated'\n");
     driver.write("setting.toml", "enabled = true\n");
     let second = driver.read().unwrap();
     assert_eq!(first.program, "return '你好'\n");
@@ -224,7 +224,7 @@ fn rereads_materials_without_cache_and_does_not_modify_them() {
         "enabled = true\n"
     );
     assert_eq!(
-        fs::read_to_string(driver.directory.join("base.lua")).unwrap(),
+        fs::read_to_string(driver.directory.join("main.lua")).unwrap(),
         second.program
     );
     assert_eq!(

@@ -15,7 +15,7 @@ Tool 领域把一次工具调用组织为可回复、可交互、可清理的任
 | `ToolExecuteResponse` | 把调用标识、文字、图片和失败状态交给调用者 |
 
 任务类型及结果结构见 [公开类型](core/src/types.rs)，请求入口见 [事件定义](core/src/events.rs)。
-注册工具调用使用 `Registered`，按资源清单路径执行使用 `Path`。
+注册工具调用使用 `Registered`，按main.lua脚本路径执行使用 `Path`。
 
 ## 跟随一次调用
 
