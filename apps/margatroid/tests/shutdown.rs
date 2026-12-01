@@ -205,7 +205,7 @@ function execute(arguments, context)
 end
 "#,
     );
-    shell_client::install_shell(&root.join("tools/margatroid/shutdown/dev"));
+    shell_client::install_shell(&root.join("tools/margatroid/shutdown/dev"), &root);
     let project = home.join("project");
     write(
         &project,
@@ -288,6 +288,7 @@ async fn shutdown_case(name: &str, repeat: bool) {
     drop(reservation);
     let child = Command::new(daemon_binary())
         .env("HOME", home.path())
+        .env_remove("MARGATROID_HOME")
         .stdin(Stdio::null())
         // A file cannot fill a pipe and stall the production event loop.
         .stdout(log.try_clone().unwrap())
@@ -494,6 +495,7 @@ fn bind_failure_reports_error_and_exits_without_success_banner() {
     let log = std::fs::File::create(&log_path).unwrap();
     let child = Command::new(daemon_binary())
         .env("HOME", home.path())
+        .env_remove("MARGATROID_HOME")
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -558,6 +560,7 @@ end
     drop(reservation);
     let child = Command::new(daemon_binary())
         .env("HOME", home.path())
+        .env_remove("MARGATROID_HOME")
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)

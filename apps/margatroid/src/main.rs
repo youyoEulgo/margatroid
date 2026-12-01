@@ -25,25 +25,77 @@ fn main() {
         std::process::exit(1);
     }
 }
-fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home =
-        std::env::var_os(home_variable).ok_or_else(|| format!("{home_variable} is not set"))?;
-    let options = ApplicationOptions {
-        data_root: PathBuf::from(home).join(".margatroid"),
-        runner_path: std::env::current_exe()?,
+fn margatroid_home() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+    let root = match std::env::var_os("MARGATROID_HOME") {
+        Some(value) => PathBuf::from(value),
+        None => {
+            let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            PathBuf::from(
+                std::env::var_os(variable).ok_or_else(|| format!("{variable} is not set"))?,
+            )
+            .join(".margatroid")
+        }
     };
-    let data_root = options.data_root.clone();
+    if !root.is_absolute() {
+        return Err("MARGATROID_HOME must be an absolute path".into());
+    }
+    Ok(root)
+}
+
+fn initialize_home(root: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
     for directory in [
         "",
+        "bin",
         "workspaces",
         "agent-drivers",
         "prompts",
         "sandboxes",
         "tools",
     ] {
-        std::fs::create_dir_all(data_root.join(directory))?;
+        std::fs::create_dir_all(root.join(directory))?;
     }
+    for (name, content) in [
+        ("config.toml", "[server]\nbind = \"127.0.0.1:3939\"\n"),
+        ("models.toml", "models = []\n"),
+    ] {
+        let path = root.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(content.as_bytes())?;
+                file.sync_all()?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::metadata(&path)?.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} must be a regular file", path.display()),
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let data_root = margatroid_home()?;
+    // Startup is still single-threaded; children inherit the resolved root, with PATH unchanged.
+    std::env::set_var("MARGATROID_HOME", &data_root);
+    let options = ApplicationOptions {
+        data_root,
+        runner_path: std::env::current_exe()?,
+    };
+    let data_root = options.data_root.clone();
+    initialize_home(&data_root)?;
     let mut app = build_app(options)?;
     tracing::info!(
         "margatroid: starting (data directory: {})",
@@ -159,4 +211,79 @@ fn listen_for_shutdown(
             request_shutdown(&stopping, &handle);
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_home_contains_empty_routes_and_only_runtime_structure() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("application");
+        initialize_home(&root).unwrap();
+        for directory in [
+            "bin",
+            "workspaces",
+            "agent-drivers",
+            "prompts",
+            "sandboxes",
+            "tools",
+        ] {
+            assert!(root.join(directory).is_dir());
+            assert_eq!(std::fs::read_dir(root.join(directory)).unwrap().count(), 0);
+        }
+        let config: toml::Value =
+            toml::from_str(&std::fs::read_to_string(root.join("config.toml")).unwrap()).unwrap();
+        assert_eq!(config["server"]["bind"].as_str(), Some("127.0.0.1:3939"));
+        let models: toml::Value =
+            toml::from_str(&std::fs::read_to_string(root.join("models.toml")).unwrap()).unwrap();
+        assert!(models["models"].as_array().unwrap().is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in ["config.toml", "models.toml"] {
+                assert_eq!(
+                    std::fs::metadata(root.join(name))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn initial_home_preserves_existing_files_and_only_fills_missing_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let custom = "[server]\nbind='127.0.0.1:0'\n";
+        std::fs::write(root.path().join("config.toml"), custom).unwrap();
+        initialize_home(root.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("config.toml")).unwrap(),
+            custom
+        );
+        let invalid = "existing invalid model document";
+        std::fs::write(root.path().join("models.toml"), invalid).unwrap();
+        initialize_home(root.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("models.toml")).unwrap(),
+            invalid
+        );
+    }
+
+    #[test]
+    fn initial_home_rejects_configuration_paths_that_are_directories() {
+        for name in ["config.toml", "models.toml"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join(name)).unwrap();
+            assert_eq!(
+                initialize_home(root.path()).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert!(root.path().join(name).is_dir());
+        }
+    }
 }

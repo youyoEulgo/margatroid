@@ -19,7 +19,7 @@ Tool 领域把一次工具调用组织为可回复、可交互、可清理的任
 
 ## 跟随一次调用
 
-1. 调用者提交请求；plugin 取得工具程序、schema、工作目录和沙箱策略。
+1. 调用者提交请求；plugin 取得工具程序、schema、工作目录和沙箱启动脚本路径。
 2. 宿主登记任务并启动独立 runner；Lua 加载程序，调用 `configure(arguments, context)`。
 3. 宿主确认配置，开放执行能力，再调用 `execute(arguments, context)`。
 4. Lua 用 `return_result` 交付原调用的一次回复，随后继续处理输入与输出。

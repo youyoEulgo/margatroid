@@ -1846,6 +1846,15 @@ fn retiring_a_source_discards_queued_terminal_frames_without_cancelling_other_ex
 }
 
 #[test]
+fn empty_model_routes_support_an_unconfigured_application() {
+    let routes = parse_model_routes("models = []\n").unwrap();
+    assert!(routes.entries().is_empty());
+    assert!(routes.get("default").is_none());
+    assert!(parse_model_routes("").is_err());
+    assert!(parse_model_routes("models = [{}]\n").is_err());
+}
+
+#[test]
 fn upstream_request_body_limit_has_machine_readable_details_in_full() {
     let base = "[[models]]\nid='route'\nmodel='model'\nprovider='openai'\napi_type='responses'\nbase_url='https://example.com/v1'\napi_key='key'\n";
     assert!(parse_model_routes(base).is_ok());

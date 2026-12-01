@@ -53,7 +53,7 @@ SandboxResourcePlugin
 公开，定义于sandbox_resource_core：
 ```text
 read_sandbox(path: &Path, limits: &SandboxReadLimits) -> Result<SandboxInput, SandboxResourceError>
-    行为：有界读取policy.json并校验UTF-8及非空JSON对象；不缓存正文，执行后端校验具体策略。
+    行为：有界读取main.sh并校验UTF-8及非空源码，返回SandboxInput {script, origin}；策略格式及具体后端由资源脚本管理。
 ```
 
 # components
@@ -162,12 +162,12 @@ SandboxObserverFactory：core通用回调构造能力
     for_owner(&self, owner: Entity) -> (SandboxChanged, SandboxSelectionChanged)
         行为：调用注入构造函数，不依赖client_core或其他业务core。
     impl Resource + Clone
-SandboxInput：本次沙箱策略
-    policy: serde_json::Value--JSON对象
+SandboxInput：本次沙箱脚本材料
+    script: String--非空UTF-8源码
     origin: PathBuf
 
 SandboxReadLimits：读取预算
-    policy_bytes: usize
+    script_bytes: usize
 Sandboxes::publish_current(&self)
     行为：克隆同一entries的完整alias/path后调用updates通用回调，不读取策略、不发ECS事件。
 
@@ -195,7 +195,7 @@ SandboxResourceErrorKind：错误类别，公开枚举
 ```text
 目标Entity
 ├── Sandboxes
-│   └── BTreeMap<alias, policy.json路径>
+│   └── BTreeMap<alias, main.sh路径>
 └── SelectedSandbox
     └── Option<alias>
 

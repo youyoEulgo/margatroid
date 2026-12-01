@@ -77,7 +77,7 @@ Address：实体节点地址，公开组件
 resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     行为：
         解析type:scope/name:tag，必须显式提供非空tag，不补齐默认值。
-        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，sandbox入口为policy.json；类型对应根目录由调用方提供。
+        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，sandbox入口为main.sh；类型对应根目录由调用方提供。
         规范化root与候选路径，要求候选仍位于root内且为真实普通文件。
         返回规范绝对路径；格式错误、越界、不存在或非文件时返回错误。
 

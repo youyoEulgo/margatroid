@@ -10,7 +10,7 @@ pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
         "driver" => "main.lua",
         "tool" => "main.lua",
         "prompt" => "prompt.toml",
-        "sandbox" => "policy.json",
+        "sandbox" => "main.sh",
         _ => return Err(AddressError::InvalidPart),
     };
     let root = canonicalize(root)?;

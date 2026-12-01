@@ -208,9 +208,9 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         使用entry.input_schema校验arguments
         按entry.script_path读取实际脚本执行；
         owner_task_id与binding放入context
-        Registered变体从SelectedSandbox及Sandboxes取得可选策略；Path仅使用发起者已具备的策略，无此组件时不附加策略，不扩张进程权限。
+        Registered变体从SelectedSandbox及Sandboxes取得可选脚本入口；Path仅使用发起者已具备的沙箱脚本，无此组件时直接启动worker，不扩张进程权限。
         模型参数不能覆盖宿主context标记
-        固定本次工具、策略路径和目录参数，准备owned执行材料，不跨await借用World。
+        固定本次工具、脚本路径和目录参数，准备owned执行材料，不跨await借用World。
         受理后ToolTask独立持有执行材料；之后Tools记录被删除不影响该任务。
         在plugin构造独立cleanup异步锁、cleanup_proven及TaskFinish回调，从ToolTasks.updates衍生同一来源的ToolTaskHandle，经统一Register入口登记，再把该能力克隆交给工作任务；
         通过send_async_closure提交launch_tool，失败通过原reply回复错误；
@@ -231,8 +231,8 @@ launch_tool(launch: ToolLaunchGuard) -> Future<Output = Result<ToolLaunchOutput,
 supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
     行为：
         blocking worker读取程序；Registered变体使用受理时固定的ToolEntry及Schema，Path变体按main.lua入口读取同目录description.md、input.schema.json及脚本，不依赖Tools记录；
-        sandbox_resource_core::read_sandbox读取策略，不重新读取工具定义。
-        校验arguments与本入口的有效schema、具体后端策略；
+        sandbox_resource_core::read_sandbox读取并校验沙箱脚本，取得规范入口路径。
+        校验arguments与本入口的有效schema，后端策略由资源脚本处理；
         检查本任务取消状态后启动run_runner，动态入口不读取注册schema作回退。配置及execute收到相同可信owner_task_id/binding/resource_dir，不接受arguments覆盖。
         接收runner的Return时通过共享句柄的原子return裁决交付结果，不结束runner；
         中止、错误与正常Return共用唯一回复端，不能在context另持独立可回复状态；
@@ -260,9 +260,9 @@ supervise_tool执行结束收口
     行为：受保护执行Future正常返回代表runner和临时目录清理路径已真实结束，即使业务结果为Err；panic被转换为CleanupFailed且不置cleanup_proven。
         完成cleanup_owner后才设置context.cleanup_proven=true，drop执行材料并请求handle.finish；TaskFinish异步等待本监督真正退出，不循环等待自己。
 
-run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, policy: Option<Value>) -> Future<Output = Result<(), ToolError>>
+run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, sandbox_script: Option<PathBuf>) -> Future<Output = Result<(), ToolError>>
     行为：
-        直接启动可信supervisor，传递执行材料及可选沙箱后端与策略。
+        直接启动可信supervisor，传递执行材料及可选规范沙箱脚本路径；--sandbox后只跟脚本路径。
         不建立内存cgroup、systemd scope或全局MemoryPool，不设置外部进程内存额度。
         独立writer任务串行写RunnerRequest和HostFrame，diagnostic_drain独立读取stderr；主select循环持续读取stdout及任务输入。
         RunnerFrame::Host立即加入FuturesUnordered pending_hosts，响应完成后经writer发送；不在stdout读取分支串行await Host调用，避免子Agent关闭期间停止泵送清理消息。
@@ -271,12 +271,8 @@ run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, policy: O
         清理失败保持监督，不以丢弃Future或收到Return冒充清理成功。
         Return不是进程终态；Stopped(cleanup_proven=true)、child.wait及writer/diagnostics实际join全部完成才作为执行清理证明。无证明时持续保留监督，不complete_cleanup。
 
-sandbox_diagnostic(bytes: &[u8]) -> Option<SandboxDiagnostic>
-    行为：只解析Landstrip空行分隔key=value诊断，接受internal/launch/usage及固定启动错误code白名单；message映射为预定义安全短句，不回显路径、URL、认证信息或任意工具stderr。
-diagnostic_drain<R: AsyncRead + Unpin>(pipe: R) -> Future<Output = Result<Option<SandboxDiagnostic>, ToolError>>
-    行为：并发持续排空真实stderr，仅保留最后8192字节用于EOF时识别安全启动故障，不创建日志存储；任意长诊断不阻塞stdout协议。
-with_sandbox_diagnostic(result: Result<(), ToolError>, diagnostic: Option<SandboxDiagnostic>) -> Result<(), ToolError>
-    行为：仅附加安全code与固定分类说明至已有失败，取消/超时不覆盖；正常结果不因stderr或权限拒绝记录而变失败。
+diagnostic_drain<R: AsyncRead + Unpin>(pipe: R) -> Future<Output = Result<(), ToolError>>
+    行为：以8192字节固定缓冲并发排空真实stderr至EOF，读取失败返回RunnerProtocolFailed；等待真实管道结束，后端专有诊断格式由资源脚本管理。
 
 SupervisorProcesses：工具监督的私有平台进程管理
     macOS tracker: MacProcessTracker
@@ -314,8 +310,8 @@ MacProcessTracker：macOS已观察进程集合
 supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
     行为：
         Linux与macOS入口建立SupervisorProcesses，解析可选sandbox参数，校验私有请求协议和Lua限额。
-        直接构造worker或sandbox命令；Linux受限命令明确为landstrip run --backend container -p policy -- worker；macOS使用Landstrip原生后端，worker启动前setpgid建立独立组。
-        worker stderr独立piped并由diagnostic_drain并发读取；后代清理、worker实际wait及管道结束后，已选沙箱且Configured尚未到达的失败附加安全启动原因，经原Stopped回复与日志链交付。
+        选中沙箱时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
+        worker stderr独立piped并由diagnostic_drain按固定缓冲持续读取至EOF；等待后代清理、worker实际wait及管道结束，原错误经Stopped回复与日志链交付，后端专用stderr格式留给资源脚本管理。
         传递Configured与原host/worker协议，等待终结结果、取消或退出信号；交换期间每20ms调用poll，跟踪错误进入CleanupFailed清理流程。
         Linux扫描、终止并回收收养的全部后代；macOS终止并确认已观察身份与worker组成员退出，最后等待worker及输出管道结束。
         平台清理完成后发送Stopped(cleanup_proven=true)；失败发送cleanup_proven=false并继续持有监督能力。
@@ -608,10 +604,6 @@ TaskFinish注入闭包：每次执行的独立清理能力
         持cleanup异步锁，已清理直接成功，否则等handle.wait_execution_ended并要求cleanup_proven；无runner清理证明返回CleanupFailed并保留任务。
         调用services::finish_task等待在途Agent创建并释放诊断/调用登记，再finish_children及retry_cleanups，全部成功才tasks.complete_cleanup。
         清理失败set_error并回复；下一次finish重新执行尚未完成清理，不缓存失败结果，不重跑工具业务。
-SandboxDiagnostic：plugin私有安全启动诊断
-    code: &'static str
-    message: &'static str
-    行为：仅持白名单code及固定说明，不保存原始stderr，非网络DTO。
 ToolContext：发送给工具worker的纯值
     agent_name: String
     agent_address: String
@@ -939,7 +931,7 @@ mecs全局异步设施
 └── supervise_tool
     ├── ToolExecutionContext
     │   └── 与ToolTasks同一原子return及清理能力
-    ├── 本次工具及策略材料
+    ├── 本次工具及沙箱脚本入口
     └── runner监督能力
         ├── 可信supervisor
         ├── 受限worker及后代

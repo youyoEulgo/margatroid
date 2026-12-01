@@ -1,6 +1,6 @@
 # tool_plugin：执行工具程序
 
-`tool_plugin` 把工具资源、Agent/Workspace 状态和沙箱策略组合为真实工具执行。
+`tool_plugin` 把工具资源、Agent/Workspace 状态和沙箱启动脚本组合为真实工具执行。
 它提供 `ToolPlugin` 与独立 `tool_runner`，使用 [tool_core](../core/README.md) 保存运行任务，
 使用 [lua_runtime_core](../../lua_runtime/core/README.md) 安装共享 Lua 宿主能力。
 依赖和 runner 构建目标见 [Cargo 清单](Cargo.toml)。
@@ -42,7 +42,7 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 
 ## 一次执行的所有权交接
 
-1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中策略的 owned 数据。
+1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中脚本的 owned 数据。
 2. 注册任务并启动监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
 3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 execute。
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
@@ -65,7 +65,7 @@ Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督�
 
 ## 平台与后续导航
 
-Linux监督器使用subreaper回收收养的后代，选中Landstrip 0.22.5沙箱时使用container后端。
+Linux监督器使用subreaper回收收养的后代。选中沙箱时通过 `/bin/sh main.sh <worker命令及参数>` 启动，未选中时直接运行worker；资源脚本自行选择隔离后端与策略。内置脚本显式export应用bin到PATH后使用Landstrip 0.22.5，Linux选择container。嵌入方安装ToolPlugin时为需要应用私有依赖的脚本提供MARGATROID_HOME；插件保持调用环境的PATH。
 macOS监督器为worker建立独立进程组，通过kqueue的fork/exit通知与libproc身份快照持续跟踪后代；清理时按进程唯一身份暂停、补扫、终止并确认退出。macOS清理保证覆盖已观察身份与可枚举的worker组成员，快速fork、退出和重归属之间存在系统跟踪竞态。直接worker、协议管道和监督任务均等待实际结束。
 
 - 完整 Return、Send、Read、Finish 交互：[执行测试](tests/execution.rs)。

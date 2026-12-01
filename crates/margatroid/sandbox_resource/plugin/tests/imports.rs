@@ -33,8 +33,8 @@ impl Fixture {
     fn entry(&self, name: &str) -> PathBuf {
         let directory = self.0.join(name);
         fs::create_dir(&directory).unwrap();
-        fs::write(directory.join("policy.json"), "{}").unwrap();
-        directory.join("policy.json")
+        fs::write(directory.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        directory.join("main.sh")
     }
 }
 
@@ -155,7 +155,7 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
     let fixture = Fixture::new();
     let first = fixture.entry("first");
     let broken = fixture.entry("broken");
-    fs::write(&broken, "invalid [").unwrap();
+    fs::write(&broken, "  ").unwrap();
     let mut app = app();
     let owner = app.world_mut().spawn();
     let mut collection = Sandboxes::new(crate::test_probe());
@@ -285,7 +285,7 @@ fn invalid_paths_do_not_create_collections() {
     let mut app = app();
     let owner = app.world_mut().spawn();
     for path in [
-        PathBuf::from("relative/policy.json"),
+        PathBuf::from("relative/main.sh"),
         fixture.0.join("missing"),
         fixture.0.clone(),
     ] {
@@ -324,7 +324,7 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
         .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    let limits = sandbox_resource_core::SandboxReadLimits { policy_bytes: 1 };
+    let limits = sandbox_resource_core::SandboxReadLimits { script_bytes: 1 };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
         .add_plugin(ClosurePlugin)

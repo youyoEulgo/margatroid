@@ -51,6 +51,8 @@ api_key = "application-supplied-key"
 context_window = "1m"
 ```
 
+首次启动的最简模型配置为 `models = []`，对应空路由集合。应用服务可先启动，实际推理前通过模型配置入口添加有效路由并选择模型。
+
 provider/API 的七种组合与消息表达条件见 [领域矩阵](../README.md)。`context_window` 支持 k/m/b/t 后缀，默认 1m；可选字段包含 `thinking` 和 `reasoning_effort`。文件读取上限为 1 MiB；配置错误、路由 id 缺失及组合错误以 `InferenceError` 返回。
 
 ## 一次调用的执行路径

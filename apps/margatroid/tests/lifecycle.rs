@@ -1,24 +1,136 @@
-use std::process::Command;
-#[test]
-fn daemon_creates_initial_directories_but_requires_explicit_configuration() {
-    let home = tempfile::tempdir().unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
-        .env(
-            if cfg!(windows) { "USERPROFILE" } else { "HOME" },
-            home.path(),
-        )
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("config"));
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_and_wait(command: &mut Command, root: &Path) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let config = format!("[server]\nbind='{address}'\n");
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(root.join("config.toml"), &config).unwrap();
+    let log = std::fs::File::create(root.parent().unwrap().join("daemon.log")).unwrap();
+    let mut child = Daemon(
+        command
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::net::TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok() {
+            break;
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "daemon exited before listening"
+        );
+        assert!(Instant::now() < deadline, "daemon did not become ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("config.toml")).unwrap(),
+        config
+    );
+    let models: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("models.toml")).unwrap()).unwrap();
+    assert!(models["models"].as_array().unwrap().is_empty());
     for directory in [
+        "bin",
         "workspaces",
         "agent-drivers",
         "prompts",
         "sandboxes",
         "tools",
     ] {
-        assert!(home.path().join(".margatroid").join(directory).is_dir());
+        assert!(root.join(directory).is_dir());
+        assert_eq!(std::fs::read_dir(root.join(directory)).unwrap().count(), 0);
     }
-    assert!(!home.path().join(".margatroid/models.toml").exists());
+    #[cfg(unix)]
+    {
+        assert!(Command::new("/bin/kill")
+            .args(["-TERM", &child.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "daemon did not shut down");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn daemon_initializes_missing_models_and_runtime_directories_with_default_home() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_margatroid"));
+    command
+        .env(
+            if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+            home.path(),
+        )
+        .env_remove("MARGATROID_HOME");
+    let root = home.path().join(".margatroid");
+    start_and_wait(&mut command, &root);
+    start_and_wait(&mut command, &root);
+}
+
+#[test]
+fn daemon_uses_explicit_application_home_without_requiring_user_home() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("application");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_margatroid"));
+    command
+        .env("MARGATROID_HOME", &root)
+        .env_remove("HOME")
+        .env_remove("USERPROFILE");
+    start_and_wait(&mut command, &root);
+    assert!(!directory.path().join(".margatroid").exists());
+}
+
+#[test]
+fn daemon_preserves_invalid_existing_configuration_and_reports_the_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("application");
+    std::fs::create_dir(&root).unwrap();
+    let invalid = "[invalid TOML document";
+    std::fs::write(root.join("config.toml"), invalid).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
+        .env("MARGATROID_HOME", &root)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("config"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("config.toml")).unwrap(),
+        invalid
+    );
+}
+
+#[test]
+fn daemon_rejects_relative_application_home_before_creating_directories() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
+        .current_dir(directory.path())
+        .env("MARGATROID_HOME", "relative")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("MARGATROID_HOME must be an absolute path"));
+    assert!(!directory.path().join("relative").exists());
 }

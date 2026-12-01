@@ -41,7 +41,7 @@ fn main() -> Result<(), address::AddressError> {
 | `driver` | `agent-drivers` | `main.lua` |
 | `tool` | `tools` | `main.lua` |
 | `prompt` | `prompts` | `prompt.toml` |
-| `sandbox` | `sandboxes` | `policy.json` |
+| `sandbox` | `sandboxes` | `main.sh` |
 
 例如，工具地址 `tool:margatroid/task-list:dev` 对应工具根目录下的 `margatroid/task-list/dev/main.lua`。文件解析逐层检查真实路径与资源根的包含关系。
 

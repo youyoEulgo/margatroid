@@ -881,7 +881,7 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
     fs::write(tool.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
     let sandbox = fixture.root.path().join("sandboxes/margatroid/policy/dev");
     fs::create_dir_all(&sandbox).unwrap();
-    fs::write(sandbox.join("policy.json"), "{}").unwrap();
+    fs::write(sandbox.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
     fixture
         .command("IMPORT MESSAGE prompt:margatroid/soul:dev AS soul", vec![])
         .await
@@ -2042,7 +2042,9 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
                         fs::write(directory.join("input.schema.json"), "{}").unwrap();
                         fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
                     }
-                    "sandbox" => fs::write(directory.join("policy.json"), "{}").unwrap(),
+                    "sandbox" => {
+                        fs::write(directory.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap()
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -3468,8 +3470,8 @@ async fn sandbox_use_initializes_missing_components_and_still_requires_real_alia
             .error_kind(),
         MclErrorKind::AliasMissing
     );
-    let path = fixture.root.path().join("existing-policy.json");
-    std::fs::write(&path, "{}").unwrap();
+    let path = fixture.root.path().join("existing-sandbox.sh");
+    std::fs::write(&path, "#!/bin/sh\nexec \"$@\"\n").unwrap();
     fixture
         .app
         .world_mut()

@@ -1241,7 +1241,7 @@ Unit结果为空对象 `{}`；其余变体提供对应的一项。具体消息�
   当前工具定义，每项包含alias、script_path、description、input_schema、owner_task_id和binding；后两项可为JSON null。
 
 - `sandboxes` : array · required <br>
-  已导入沙箱，每项为 `{alias: string, path: string}`。
+  已导入沙箱，每项为 `{alias: string, path: string}`，path为沙箱main.sh启动脚本的规范绝对路径。
 
 - `sandbox` : string · required · nullable <br>
   当前选择的沙箱别名或JSON null。

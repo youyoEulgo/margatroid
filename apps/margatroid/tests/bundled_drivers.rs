@@ -1,4 +1,7 @@
 use std::path::Path;
+#[path = "../../../crates/margatroid/tool/plugin/tests/support/shell_client.rs"]
+#[allow(dead_code)]
+mod shell_client;
 #[test]
 fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_contracts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources");
@@ -131,6 +134,12 @@ mod mailbox_compaction {
             std::fs::create_dir(&project).unwrap();
             let data = home.path().join(".margatroid");
             std::fs::create_dir(&data).unwrap();
+            std::fs::create_dir(data.join("bin")).unwrap();
+            std::fs::copy(
+                crate::shell_client::shell_client(),
+                data.join("bin/shell-client"),
+            )
+            .unwrap();
             for directory in ["tools", "prompts", "sandboxes", "skills"] {
                 std::os::unix::fs::symlink(resources.join(directory), data.join(directory))
                     .unwrap();
@@ -288,6 +297,7 @@ mod mailbox_compaction {
                         .unwrap_or_else(|| env!("CARGO_BIN_EXE_margatroid").into()),
                 )
                 .env("HOME", home.path())
+                .env_remove("MARGATROID_HOME")
                 .stdout(output.try_clone().unwrap())
                 .stderr(output)
                 .spawn()
@@ -1153,6 +1163,7 @@ mod mailbox_compaction {
                     .unwrap_or_else(|| env!("CARGO_BIN_EXE_margatroid").into()),
             )
             .env("HOME", home.path())
+            .env_remove("MARGATROID_HOME")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
