@@ -37,6 +37,8 @@ let workspace_updates = bindings.workspace;
 
 ## 状态、记录与来源
 
+工具状态投影保留alias、description、input_schema与script_path，并附带owner_task_id和binding。资源查询的driver与tool入口统一指向main.lua。
+
 状态投递使用来源版本和当前快照，同一来源的连续更新可以合并。持久消息、MCL与日志读取Agent存储的提交水位，按实际序号交付新增记录。Driver UI和模型配置有各自的文件监控。
 
 来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份。领域中已受理的任务继续沿各自的监督流程完成。

@@ -71,6 +71,10 @@ provider/API 的七种组合与消息表达条件见 [领域矩阵](../README.md
 
 HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`，details 保留 HTTP 状态及可用关联字段。诊断文本经认证信息清理及有界读取后交付。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
 
+`OpenAi<ResponsesRequest>` 在第三层选定OpenAI专用响应解码路径，识别兼容上游的 `response.metadata` 扩展事件：校验metadata对象和非空response_id后消费，随后继续正文、工具调用和终态处理。审核等供应商元数据在该适配边界释放。通用Responses格式解码继续按公共事件处理，未知事件返回ResponseInvalid，并附上有界、格式校验后的事件名。DeepSeek Responses使用通用格式路径。
+
+OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付。HTTP边界先清理实际认证值与URL，再应用4096字符预算；错误字段缺失时保留事件类型与通用失败说明。
+
 整体默认期限 180 秒，连接超时 30 秒，流开始后的读取空闲上限 60 秒；响应总量 128 MiB、单 SSE 事件 4 MiB。首响应等待采用整体剩余期限。
 
 ## 源码与测试导航

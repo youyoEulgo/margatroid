@@ -80,9 +80,9 @@ pub(crate) fn agents(world: &World) -> Vec<AgentStateDto> {
                             .iter()
                             .map(|(alias, entry)| AgentToolDto {
                                 alias: alias.clone(),
-                                path: entry.path.to_string_lossy().into_owned(),
                                 description: entry.description.clone(),
                                 input_schema: entry.input_schema.clone(),
+                                script_path: entry.script_path.to_string_lossy().into_owned(),
                                 owner_task_id: entry.owner_task_id.clone(),
                                 binding: entry.binding.clone(),
                             })

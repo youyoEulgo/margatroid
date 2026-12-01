@@ -108,7 +108,7 @@ pub(super) async fn persist_log(
         .unwrap_or_default();
     metadata.extend(serde_json::json!({"agent": context.agent_name, "turn": context.request.turn,
         "task_id": context.request.id, "call_id": context.request.call_id, "alias": context.request.alias,
-        "resource_path": context.tool_entry.path, "stage": record.stage}).as_object().unwrap().clone());
+        "resource_path": context.tool_entry.script_path, "stage": record.stage}).as_object().unwrap().clone());
     record.context_json = Some(Value::Object(metadata));
     let Some(storage) = context.storage.clone().filter(|s| s.is_open()) else {
         tracing::event!(tracing::Level::INFO, level=?record.level, message=%record.message, "unbound tool diagnostic");
@@ -243,7 +243,13 @@ pub(super) async fn report_host_failure(context: &mut ToolExecutionContext, fail
         message: failure.message.clone(),
         details_json: None,
         context_json: None,
-        origin: Some(context.tool_entry.path.to_string_lossy().into_owned()),
+        origin: Some(
+            context
+                .tool_entry
+                .script_path
+                .to_string_lossy()
+                .into_owned(),
+        ),
         raw_error: Some(failure.to_string()),
         traceback: None,
     };

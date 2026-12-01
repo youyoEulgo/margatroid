@@ -165,7 +165,7 @@ export interface ResourceItem {
 }
 export interface AgentTool {
   alias: string;
-  path: string;
+  script_path: string;
   description: string;
   input_schema: unknown;
   owner_task_id: string | null;
@@ -467,7 +467,7 @@ const agentInfo = (v: unknown): boolean =>
     (t) =>
       isRecord(t) &&
       string(t.alias) &&
-      string(t.path) &&
+      string(t.script_path) &&
       string(t.description) &&
       isRecord(t.input_schema) &&
       nullableString(t.owner_task_id) &&

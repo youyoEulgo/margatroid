@@ -235,7 +235,7 @@ AgentPublicUpdate
     Tools(Vec<PublicToolInfo>) | Sandboxes(Vec<(String, PathBuf)>) | Sandbox(Option<String>) | Model(Option<PublicModelInfo>)
 PublicToolInfo
     alias: String
-    path: PathBuf
+    script_path: PathBuf
     description: String
     input_schema: serde_json::Value
     owner_task_id: Option<String>

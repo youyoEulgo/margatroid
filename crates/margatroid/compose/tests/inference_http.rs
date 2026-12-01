@@ -326,16 +326,12 @@ impl Fixture {
     fn tool(&mut self, description: &str) {
         let directory = self.root.path().join("tool");
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join("tool.toml"),
-            format!("schema_version=1\ndescription='{description}'\n"),
-        )
-        .unwrap();
+        std::fs::write(directory.join("description.md"), description).unwrap();
         std::fs::write(directory.join("input.schema.json"), "{\"type\":\"object\"}").unwrap();
         std::fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() end").unwrap();
         let mut tools = Tools::new();
         tools
-            .insert("visible".into(), common::tool(directory.join("tool.toml")))
+            .insert("visible".into(), common::tool(directory.join("main.lua")))
             .unwrap();
         self.app.world_mut().insert_component(self.agent, tools);
     }
@@ -422,6 +418,69 @@ fn all_seven_provider_api_combinations_use_explicit_auth_endpoints_and_strict_st
 }
 
 #[test]
+fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
+    let metadata = json!({"type":"response.metadata","response_id":"response-test","metadata":{"openai_chatgpt_moderation_metadata":{"private":"adapter-only-metadata"}}});
+    let marker = "event: response.output_item.done\n";
+    let response_trace = trace("responses").replace(
+        marker,
+        &format!("event: response.metadata\ndata: {metadata}\n\n{marker}"),
+    );
+    assert!(response_trace.contains("adapter-only-metadata"));
+    for provider in ["openai", "deepseek"] {
+        let server = HttpServer::new(response_trace.clone());
+        let mut fixture = Fixture::new(&server.url, provider, "responses");
+        let (request, reply) = fixture.request("metadata-request");
+        let result = fixture.run(request, reply);
+        if provider == "openai" {
+            let response = result.unwrap();
+            assert_eq!(response.content.as_deref(), Some("ok"));
+            assert_eq!(response.stop_reason, InferenceStopReason::Completed);
+            assert_eq!(response.usage.as_ref().unwrap().output_tokens, 2);
+            assert!(
+                !serde_json::to_string(&response)
+                    .unwrap()
+                    .contains("metadata")
+            );
+        } else {
+            assert_eq!(result.unwrap_err().kind, Kind::ResponseInvalid);
+        }
+        fixture.idle();
+        let mut frames = Vec::new();
+        while let Ok(frame) = fixture.frames.try_recv() {
+            let client_core::ClientFrame::Text(text) = frame else {
+                panic!("inference must emit text frames")
+            };
+            assert!(!text.contains("adapter-only-metadata"));
+            assert!(!text.contains("moderation_metadata"));
+            frames.push(serde_json::from_str::<Value>(&text).unwrap());
+        }
+        let full = frames.last().unwrap();
+        assert_eq!(full["type"], "agent.message.full.sync");
+        assert_eq!(full["generation"], "metadata-request");
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["type"] == "agent.message.full.sync")
+                .count(),
+            1
+        );
+        if provider == "openai" {
+            assert_eq!(full["message"]["content"], "ok");
+            assert_eq!(full["message"]["stop_reason"], "completed");
+            assert!(full["error"].is_null());
+        } else {
+            assert_eq!(full["error"]["code"], "ResponseInvalid");
+        }
+        let (path, _, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(body["model"], "upstream-model");
+    }
+}
+
+#[test]
 fn tool_entries_are_read_fresh_and_inference_uses_cached_definitions() {
     let server = HttpServer::new(trace("chat_completions"));
     let mut fixture = Fixture::new(&server.url, "openai", "chat_completions");
@@ -441,7 +500,7 @@ fn tool_entries_are_read_fresh_and_inference_uses_cached_definitions() {
         assert_eq!(body["tools"][0]["function"]["description"], description);
         fixture.idle();
     }
-    let path = fixture.root.path().join("tool/tool.toml");
+    let path = fixture.root.path().join("tool/main.lua");
     assert_eq!(
         path.parent(),
         Some(fixture.root.path().join("tool").as_path())
@@ -1564,5 +1623,40 @@ fn inference_tag_reaches_chunk_and_full_but_never_the_provider_body() {
             }
         }
         assert!(saw_chunk && saw_full);
+    }
+}
+
+#[test]
+fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
+    for event in [
+        json!({"type":"error","code":"server_is_overloaded","message":"capacity exhausted Bearer private-test-key https://provider.invalid/debug"}),
+        json!({"type":"error","error":{"code":"server_is_overloaded","message":"capacity exhausted Bearer private-test-key https://provider.invalid/debug","debug":"private-payload-not-for-history"}}),
+        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"capacity exhausted Bearer private-test-key https://provider.invalid/debug","debug":"private-payload-not-for-history"}}}),
+    ] {
+        let server = HttpServer::new(format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\"}}\n\nevent: {}\ndata: {event}\n\n",
+            event["type"].as_str().unwrap()
+        ));
+        let mut fixture = Fixture::new(&server.url, "openai", "responses");
+        let (request, reply) = fixture.request("provider-error");
+        let failure = fixture.run(request, reply).unwrap_err();
+        assert_eq!(failure.kind, Kind::ResponseInvalid);
+        assert!(failure.message.contains("server_is_overloaded"));
+        assert!(failure.message.contains("capacity exhausted"));
+        assert!(!failure.message.contains("private-test-key"));
+        assert!(!failure.message.contains("provider.invalid"));
+        assert!(!failure.message.contains("private-payload-not-for-history"));
+        assert!(failure.details.is_none());
+        fixture.idle();
+        let mut found = false;
+        while let Ok(client_core::ClientFrame::Text(text)) = fixture.frames.try_recv() {
+            assert!(!text.contains("private-test-key"));
+            assert!(!text.contains("provider.invalid"));
+            if text.contains("agent.message.full.sync") {
+                assert!(text.contains("server_is_overloaded"));
+                found = true;
+            }
+        }
+        assert!(found);
     }
 }

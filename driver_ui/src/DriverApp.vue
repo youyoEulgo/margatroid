@@ -1332,10 +1332,10 @@ const conversationRows = computed<ConversationRow[]>(() => {
               >Abort pending</span
             >
             <div
-              v-if="selectedModel"
+              v-if="selectedAgent"
               ref="modelControl"
               class="composer-model"
-              :title="modelTitle"
+              :title="modelTitle || 'Choose a model'"
             >
               <button
                 type="button"
@@ -1345,7 +1345,9 @@ const conversationRows = computed<ConversationRow[]>(() => {
                 aria-haspopup="listbox"
                 @click="modelMenuOpen = !modelMenuOpen"
               >
-                <span class="composer-model-name">{{ selectedModel.id }}</span>
+                <span class="composer-model-name">{{
+                  selectedModel?.id ?? "Select model"
+                }}</span>
                 <ChevronDown
                   :class="[
                     'composer-model-caret',
@@ -1353,9 +1355,11 @@ const conversationRows = computed<ConversationRow[]>(() => {
                   ]"
                   :size="12"
                 />
-                <span class="composer-model-context">{{
-                  compactTokenNumber(selectedModel.context_window_tokens)
-                }}</span>
+                <span
+                  v-if="selectedModel"
+                  class="composer-model-context"
+                  >{{ compactTokenNumber(selectedModel.context_window_tokens) }}</span
+                >
               </button>
               <div v-if="modelMenuOpen" class="model-menu" role="listbox">
                 <button
@@ -1364,14 +1368,14 @@ const conversationRows = computed<ConversationRow[]>(() => {
                   type="button"
                   :class="[
                     'model-menu-item',
-                    { active: id === selectedModel.id },
+                    { active: id === selectedModel?.id },
                   ]"
                   role="option"
-                  :aria-selected="id === selectedModel.id"
+                  :aria-selected="id === selectedModel?.id"
                   @click="chooseModel(id)"
                 >
                   <span>{{ id }}</span>
-                  <Check v-if="id === selectedModel.id" :size="13" />
+                  <Check v-if="id === selectedModel?.id" :size="13" />
                 </button>
               </div>
             </div>

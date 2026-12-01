@@ -1,67 +1,1461 @@
-# Lua Runtime：程序、宿主与执行实例
+# Lua Runtime：margatroid 注入接口参考
 
-Lua Runtime 为工具 worker 和独立嵌入 VM 提供共享程序环境。
-[lua_runtime_core](core/README.md) 定义值、环境、宿主绑定与生命周期协议，
-[lua_runtime_plugin](plugin/README.md) 把独立 VM 接入 ECS 调度并监督线程结束。
-工具调用的独立 runner 由 [Tool](../tool/README.md) 管理。
+Lua工具worker与独立Driver VM通过全局对象 `margatroid` 调用宿主能力。本页按接口目录列出当前实现的调用形式、参数与返回值。
 
-## 从五个对象开始
+## 接口目录
 
-| 对象 | 生命周期中的角色 |
-| --- | --- |
-| `LuaProgram` | 保存程序源码与来源路径，供加载与诊断使用 |
-| `LuaEnvironment` | 保存宿主注入的值、回调和 require 模块 |
-| `Margatroid` | 把可信 context 与执行能力投影为 Lua 宿主对象 |
-| `LuaServices` | 把带执行身份的业务调用交给组合层 |
-| `DriverLuaVmInstance` | 以 owner 和 start_id 标识一次独立 VM 启动 |
+`-`表示分组，`*`表示属性或方法；左侧为短名，右侧为完整名称。
 
-公开类型见 [core 导出](core/src/lib.rs)，宿主对象见 [host](core/src/host.rs)。
-`HostKind` 表达 Driver 或 Tool 来源；具体能力由该次执行安装的回调提供。
+```text
+margatroid                         - margatroid
+  context                          * margatroid.context
+  log                              * margatroid:log
+  wait                             * margatroid:wait
+  wait_any                         * margatroid:wait_any
+  files                            - margatroid.files
+    read                           * margatroid.files:read
+    write                          * margatroid.files:write
+    list                           * margatroid.files:list
+    info                           * margatroid.files:info
+    create_directory               * margatroid.files:create_directory
+    matches                        * margatroid.files:matches
+  data                             - margatroid.data
+    null                           * margatroid.data.null
+    encode                         * margatroid.data:encode
+    decode                         * margatroid.data:decode
+    image_prepare                  * margatroid.data:image_prepare
+  text                             - margatroid.text
+    search                         * margatroid.text:search
+  process                          - margatroid.process
+    start                          * margatroid.process:start
+  http                             - margatroid.http
+    request                        * margatroid.http:request
+  mcl                              - margatroid.mcl
+    execute                        * margatroid.mcl:execute
+  agent                            - margatroid.agent
+    info                           * margatroid.agent:info
+    create                         * margatroid.agent:create
+    stop                           * margatroid.agent:stop
+    data_dir                       * margatroid.agent:data_dir
+  workspace                        - margatroid.workspace
+    agents                         * margatroid.workspace:agents
+  tools                            - margatroid.tools
+    register                       * margatroid.tools:register
+  task                             - margatroid.task
+    return_result                  * margatroid.task:return_result
+    append_output                  * margatroid.task:append_output
+    replace_output                 * margatroid.task:replace_output
+    read_output                    * margatroid.task:read_output
+    send                           * margatroid.task:send
+    receive                        * margatroid.task:receive
+    list                           * margatroid.task:list
+    finish                         * margatroid.task:finish
+Process                            - Process
+  write                            * process:write
+  read                             * process:read
+  read_stderr                      * process:read_stderr
+  wait                             * process:wait
+  close                            * process:close
+```
 
-## 一份程序的两个阶段
-
-程序定义 `configure(arguments, context)` 和 `execute(arguments, context)`。
-宿主加载一次程序，让 configure 使用上下文元数据和纯计算生成配置，
-确认 `timeout_ms` 后开放执行能力，并在同一 Lua 状态调用 execute。
-两阶段参数与 `margatroid.context.arguments` 使用真实参数快照，省略参数时使用空对象。
-
-下面展示适用于工具执行宿主的最小程序：
+## 程序阶段
 
 ```lua
 function configure(arguments, context)
-    return { timeout_ms = 30000 }
+    return {timeout_ms = 30000}
 end
 
 function execute(arguments, context)
-    local value = margatroid.data:decode("json", arguments.content)
-    margatroid.task:return_result(value)
+    local content = margatroid.files:read(arguments.path)
+    margatroid.task:return_result(content)
     margatroid.task:finish(context.task_id)
 end
 ```
 
-独立 VM 使用 `StartDriverLuaVm` 提交程序和环境，使用 `StopDriverLuaVm` 等待实例结束。
-它的 ready/wake 通知与线程交接可沿 [独立 VM 测试](plugin/tests/runtime.rs) 阅读。
-工具程序的回复与清理则沿 [Tool 执行测试](../tool/plugin/tests/execution.rs) 阅读。
+加载与configure阶段使用Lua纯计算、`margatroid.context`和`margatroid.data.null`；execute阶段使用本次宿主实际安装的全部方法。
 
-## 宿主能力如何到达脚本
+`configure` 返回 `{timeout_ms: integer}`：正整数为执行阶段存活毫秒数，0为持续存活至显式结束或自然退出。工具worker和独立VM都在配置确认后开放执行回调，沿用同一Lua状态。
 
-`margatroid.context` 提供来源与参数的独立值；业务身份由宿主保留的 `LuaExecutionIdentity` 决定。
-文件、数据、文本、进程和 HTTP 由共享 host 模块提供，MCL、Agent、Workspace、工具注册与任务控制由回调组合。
-`LuaServices::call` 携带 source、workspace、address、instance 和取消 token，组合层据此验证业务目标。
-任务 list 返回当前调用 Agent 中已回复且仍活动的摘要；输出消费通过 read_output 显式推进。
-完整命名空间与实际调用示例见 [core 开发入口](core/README.md)。
+## margatroid.context
 
-## 执行结束时发生什么
+当前执行的独立上下文快照。
 
-独立 VM 的 Lua 状态在受监督线程中运行，取消和自然退出进入统一资源收口。
-进程 registry 回收本次执行的子进程，HTTP context 等待在途请求释放，日志等待已提交写入完成。
-plugin 等待真实线程 join，再移除 VM 组件；与实际工具任务匹配的执行继续等待任务绑定的子资源清理。
-执行来源可关联 AgentStorage 时，诊断存入该 Agent；其余执行使用现有 tracing。
+读取：
 
-## 继续阅读
+```lua
+local context = margatroid.context
+```
 
-- 值桥接、环境构建与宿主回调：[core](core/README.md)。
-- 安装、Start/Stop、ready 与线程监督：[plugin](plugin/README.md)。
-- 工具调用与后台交互：[Tool](../tool/README.md)。
-- 入门组织参考：[SQLite 核心对象与调用过程](https://www.sqlite.org/cintro.html)。
-- 异步执行背景：[Tokio 任务与所有权](https://tokio.rs/tokio/tutorial/spawning)。
+返回：object
+
+共同字段：
+
+- `kind` : `"tool"` 或 `"driver"` · required <br>
+  当前执行宿主类型
+
+- `arguments` : `Value` · required <br>
+  本次执行参数，默认空对象
+
+- `task_id` : `string` · required <br>
+  工具任务ID或独立VM启动ID
+
+- `resource_dir` : `string` · required <br>
+  当前脚本所在资源目录
+
+- `project_root` : `string` · optional <br>
+  当前实际工作目录
+
+
+工具worker补充字段：
+
+- `call_id` : `string` · required <br>
+  原始工具调用ID
+
+- `alias` : `string` · required <br>
+  实际调用的工具别名
+
+- `agent_address` : `string` · optional <br>
+  以Agent为宿主时的地址
+
+- `agent_info` : `{name: string, address: string}` · optional <br>
+  以Agent为宿主时的身份快照
+
+- `workspace` : `Object` · optional <br>
+  有Workspace能力时的工作区信息，含 `address`、`alias`、`project_root`
+
+- `turn` : `string` · optional <br>
+  本次显式关联的回合
+
+- `owner_agent` : `string` · optional <br>
+  动态工具所属任务的Agent地址
+
+- `owner_task_id` : `string` · optional <br>
+  动态工具所属任务ID
+
+- `binding` : `Value` · optional <br>
+  注册时提供的工具私有绑定
+
+
+独立VM额外提供 `task_address: string`，取自实际执行来源地址；`resource_dir` 取自 `LuaProgram.origin` 的父目录。其余字段来自装配方提供的 `execution_context` 或 `agent_info`，具体能力按该VM安装的回调提供。
+
+通过当前资源目录可以显式引用自己的脚本和定义文件：
+
+```lua
+local script = margatroid.context.resource_dir .. "/main.lua"
+```
+
+## margatroid:log
+
+记录日志并等待提交或宿主诊断完成。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid:log(level, message, details)
+```
+
+参数：
+
+- `level` : string · required <br>
+  `Possible values` : debug、info、warn、error。日志级别。
+
+- `message` : string · required <br>
+  日志正文。
+
+- `details` : object · optional <br>
+  结构化详情，空 `{}` 按对象处理。
+
+返回：
+
+`()`。
+
+绑定Agent的记录进入对应Agent存储和提交探针，其余来源使用tracing。来源、执行阶段和脚本位置由宿主补充。
+
+## margatroid:wait
+
+等待同一Workspace内目标Agent的wake通知。
+
+Lua -> host
+
+调用：
+
+```lua
+local value = margatroid:wait(address)
+```
+
+参数：
+
+- `address` : string · required <br>
+  目标Agent绝对节点地址。
+
+返回：
+
+JSON null。
+
+执行取消或目标关闭进入Lua错误路径。
+
+## margatroid:wait_any
+
+并发等待具名操作，返回首个完成项。
+
+Lua -> host
+
+调用：
+
+```lua
+local name, value = margatroid:wait_any(operations)
+```
+
+参数：
+
+- `operations` : object<function> · required <br>
+  至少一项，键为名称、值为零参数Lua函数。
+
+返回：
+
+- `name` : string · required <br>
+  完成项的名称。
+
+- `value` : any · required <br>
+  该函数返回的单个Lua结果。
+
+
+其余等待Future释放，首个完成项的错误沿Lua错误传播。
+
+example:
+
+```lua
+local source, value = margatroid:wait_any({
+    output = function() return process:read() end,
+    input = function() return margatroid.task:receive() end,
+})
+```
+
+## margatroid.files:read
+
+读取文件完整原始内容。
+
+Lua -> host
+
+调用：
+
+```lua
+local content = margatroid.files:read(path)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  文件或目录路径；相对路径基于本次project_root，绝对路径使用原路径。
+
+返回：
+
+bytes，文件内容。
+
+## margatroid.files:write
+
+创建或覆盖文件。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.files:write(path, content)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  文件或目录路径；相对路径基于本次project_root，绝对路径使用原路径。
+
+- `content` : bytes · required <br>
+  完整写入内容。
+
+返回：
+
+`()`。
+
+文件操作受当前执行环境和沙箱约束，父目录由create_directory准备。
+
+## margatroid.files:list
+
+列出目录的直接子项，按名称排序。
+
+Lua -> host
+
+调用：
+
+```lua
+local entries = margatroid.files:list(path)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  文件或目录路径；相对路径基于本次project_root，绝对路径使用原路径。
+
+返回：
+
+array<FileEntry>。字段见 [FileEntry](#fileentry)。
+
+## margatroid.files:info
+
+读取查询项的metadata与可解析真实路径。
+
+Lua -> host
+
+调用：
+
+```lua
+local info = margatroid.files:info(path)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  文件或目录路径；相对路径基于本次project_root，绝对路径使用原路径。
+
+返回：
+
+object，字段见 [FileInfo](#fileinfo)。
+
+## margatroid.files:create_directory
+
+创建目录，已有目录视为成功。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.files:create_directory(path, recursive)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  文件或目录路径；相对路径基于本次project_root，绝对路径使用原路径。
+
+- `recursive` : boolean · required <br>
+  true递归创建父目录，false创建当前一级目录。
+
+返回：
+
+`()`。
+
+## margatroid.files:matches
+
+对路径字符串执行glob匹配。
+
+Lua -> host
+
+调用：
+
+```lua
+local matched = margatroid.files:matches(path, pattern)
+```
+
+参数：
+
+- `path` : bytes · required <br>
+  待匹配路径。
+
+- `pattern` : string · required <br>
+  globset模式；反斜杠用于glob转义，`!`按字面字符处理。
+
+返回：
+
+boolean。
+
+路径位于工作目录内时，以工作目录相对路径匹配；包含 `/` 的模式按路径匹配，其余模式按文件名匹配。
+
+## margatroid.data.null
+
+JSON null哨兵，可在加载、configure及execute阶段读取。
+
+读取：
+
+```lua
+local null = margatroid.data.null
+```
+
+返回：JSON null值。
+
+example:
+
+```lua
+local text = margatroid.data:encode("json", {
+    turn = margatroid.data.null,
+    tag = "compact",
+})
+```
+
+## margatroid.data:encode
+
+将值编码为指定格式。
+
+Lua -> host
+
+调用：
+
+```lua
+local content = margatroid.data:encode(format, value)
+```
+
+参数：
+
+- `format` : string · required <br>
+  `Possible values` : json、yaml、toml、base64。
+
+- `value` : Value | bytes · required <br>
+  JSON、YAML、TOML接收结构化值；base64接收原始字节。
+
+返回：
+
+bytes。JSON、YAML、TOML返回编码文本，base64返回标准Base64文本。
+
+TOML根值要求对象。对象键为字符串，数组键为从1开始的连续整数，数值要求有限。
+
+## margatroid.data:decode
+
+解析编码内容并保留对象、数组和null身份。
+
+Lua -> host
+
+调用：
+
+```lua
+local value = margatroid.data:decode(format, content)
+```
+
+参数：
+
+- `format` : string · required <br>
+  `Possible values` : json、yaml、toml、base64。
+
+- `content` : bytes · required <br>
+  待解析内容。JSON、YAML、TOML按UTF-8解析。
+
+返回：
+
+JSON、YAML、TOML返回Value；base64返回原始bytes。
+
+TOML日期时间转换为字符串，YAML按单文档和字符串对象键解析。普通Lua空表 `{}` 在通用值桥接中视为数组；显式空对象可用 `margatroid.data:decode("json", "{}")` 创建。日志details这类对象专用参数将普通空表视为对象。
+
+## margatroid.data:image_prepare
+
+生成等比缩小的图片预览，动画使用首帧。
+
+Lua -> host
+
+调用：
+
+```lua
+local preview = margatroid.data:image_prepare(content, options)
+```
+
+参数：
+
+- `content` : bytes · required <br>
+  PNG、JPEG、GIF或WebP原始图片。
+
+- `options` : object · optional <br>
+  预览设置，字段见 [ImageOptions](#imageoptions)。
+
+返回：
+
+object，字段见 [ImagePreview](#imagepreview)。
+
+透明图编码为无损WebP，其余图编码为JPEG；按最长边和目标体积调整质量及尺寸，较小图片保持原尺寸上限。
+
+## margatroid.text:search
+
+按顺序返回全部正则匹配项。
+
+Lua -> host
+
+调用：
+
+```lua
+local matches = margatroid.text:search(pattern, content)
+```
+
+参数：
+
+- `pattern` : string · required <br>
+  Rust regex字节模式。
+
+- `content` : bytes · required <br>
+  待搜索内容。
+
+返回：
+
+array<TextMatch>，每项包含start和end，字段见 [TextMatch](#textmatch)。
+
+偏移从0开始、以字节计，end为排他界。Lua字符串截取时转换为相应的1起始下标。
+
+## margatroid.process:start
+
+按实际路径启动本次执行拥有的进程，建立stdin、stdout与stderr管道。
+
+Lua -> host
+
+调用：
+
+```lua
+local process = margatroid.process:start(program, arguments)
+```
+
+参数：
+
+- `program` : string · required <br>
+  绝对可执行路径或相对project_root的路径。
+
+- `arguments` : array<string> · required <br>
+  完整参数数组，空参数使用 `{}`。
+
+返回：
+
+Process userdata，句柄方法见目录的Process分组。
+
+进程以project_root为工作目录并继承执行环境。需要按PATH选择程序时，由脚本先确定实际可执行文件路径。执行收口时registry等待全部持有的直接进程结束；工具监督器按各平台的管理范围处理后代。
+
+## process:write
+
+向进程stdin写入全部字节。
+
+Lua -> host
+
+调用：
+
+```lua
+process:write(content)
+```
+
+参数：
+
+- `content` : bytes · required <br>
+  待写入的完整字节。
+
+返回：
+
+`()`。
+
+一次write在等待期间被抢占后，重试使用相同的完整字节，宿主从已记录偏移继续。
+
+## process:read
+
+读取进程stdout的下一块。
+
+Lua -> host
+
+调用：
+
+```lua
+local chunk = process:read()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+object，字段见 [ProcessChunk](#processchunk)。
+
+每次最多读取8192字节，EOF由空data和eof=true表示。
+
+## process:read_stderr
+
+读取进程stderr的下一块。
+
+Lua -> host
+
+调用：
+
+```lua
+local chunk = process:read_stderr()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+object，字段见 [ProcessChunk](#processchunk)。
+
+每次最多读取8192字节，EOF由空data和eof=true表示。
+
+## process:wait
+
+等待直接子进程退出。
+
+Lua -> host
+
+调用：
+
+```lua
+local status = process:wait()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+object，字段见 [ProcessStatus](#processstatus)。
+
+退出状态由共享监督发布，可供多个等待者读取。
+
+## process:close
+
+请求终止直接子进程，等待退出并关闭管道。
+
+Lua -> host
+
+调用：
+
+```lua
+process:close()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+`()`。
+
+## margatroid.http:request
+
+执行一次HTTP请求，状态码和正文原样交给脚本。
+
+Lua -> host
+
+调用：
+
+```lua
+local response = margatroid.http:request(options)
+```
+
+参数：
+
+- `options` : object · required <br>
+  请求配置，字段见 [HttpOptions](#httpoptions)。
+
+返回：
+
+object，字段见 [HttpResponse](#httpresponse)。
+
+HTTP采用直连与单次请求策略。重定向由脚本根据返回值显式处理，响应正文按传输字节交付，压缩内容由调用方解释。每次执行最多8个在途请求；请求正文最大8MiB，请求与响应头分别受128项和64KiB预算约束。Host、Content-Length、Transfer-Encoding、Connection、Upgrade、Proxy-Authorization、Proxy-Connection、Keep-Alive、TE、Trailer由传输层管理。超时、传输、容量和取消通过Lua错误交付。
+
+example:
+
+```lua
+local response = margatroid.http:request({
+    url = "https://example.com/api",
+    method = "POST",
+    headers = {{name = "Content-Type", value = "application/json"}},
+    body = margatroid.data:encode("json", {query = "hello"}),
+})
+```
+
+## margatroid.mcl:execute
+
+执行一条MCL指令，等待原始命令回复。
+
+Lua -> host
+
+调用：
+
+```lua
+local result = margatroid.mcl:execute(address, instruction, arguments)
+```
+
+参数：
+
+- `address` : string · required <br>
+  目标Agent绝对节点地址。
+
+- `instruction` : string · required <br>
+  一条MCL指令。
+
+- `arguments` : array<Value> · optional <br>
+  问号对应的参数数组，默认空数组。
+
+返回：
+
+object，结果变体见 [MclResult](#mclresult)。
+
+调用核对实际来源与目标Workspace。推理领域错误可作为Inference.message.type="error"交付，stop_reason为error；MCL业务错误通过Error值返回。宿主传输、取消及目标解析错误进入Lua错误路径。
+
+## margatroid.agent:info
+
+获取目标Agent当前运行信息和实际生效的模型配置。
+
+Lua -> host
+
+调用：
+
+```lua
+local info = margatroid.agent:info(address)
+```
+
+参数：
+
+- `address` : string · required <br>
+  同一Workspace内目标Agent的绝对节点地址。
+
+返回：
+
+object，字段见 [AgentInfo](#agentinfo)。查询在World闭包内取得一次状态快照，当前推理参数来自AgentInferenceConfig，模型公共信息按对应路由读取。参数和模型通过 `inference`、`model` 分别表达；尚待选模时两项为JSON null，路由缺失时model为JSON null。
+
+example:
+
+```lua
+local info = margatroid.agent:info(context.agent_info.address)
+if type(info.model) == "table" then
+    local window = info.model.context_window_tokens
+    margatroid:log("info", "active model", {
+        id = info.model.id,
+        context_window_tokens = window,
+    })
+end
+```
+
+## margatroid.agent:create
+
+创建或复用Agent，将关闭能力绑定到当前创建任务。
+
+Lua -> host
+
+调用：
+
+```lua
+local agent = margatroid.agent:create(options)
+```
+
+参数：
+
+- `options` : object · required <br>
+  创建参数，字段见 [AgentCreateOptions](#agentcreateoptions)。
+
+返回：
+
+- `address` : string · required <br>
+  已装配Agent的绝对节点地址。
+
+
+、提交Workspace登记、装配实体并将关闭能力绑定到本次创建任务。返回时已取得Agent地址，业务ready由Driver随后执行。普通节点复用要求节点、父归属与Driver脚本来源一致；临时节点每次分配独立身份。
+
+## margatroid.agent:stop
+
+受理目标Agent的停止请求。
+
+Lua -> host
+
+调用：
+
+```lua
+local result = margatroid.agent:stop(address)
+```
+
+参数：
+
+- `address` : string · required <br>
+  同一Workspace内目标Agent的绝对节点地址。
+
+返回：
+
+object，空对象 `{}`。
+
+目标创建任务及其绑定Agent由独立监督继续完成关闭。需要等待业务关闭的调用方使用相应任务或生命周期接口观察实际收口。
+
+## margatroid.agent:data_dir
+
+取得Agent实际存储目录。
+
+Lua -> host
+
+调用：
+
+```lua
+local path = margatroid.agent:data_dir(address)
+```
+
+参数：
+
+- `address` : string · required <br>
+  同一Workspace内目标Agent的绝对节点地址。
+
+返回：
+
+string，实际存储目录的路径。
+
+## margatroid.workspace:agents
+
+列出本次执行Workspace中的当前Agent实体。
+
+Lua -> host
+
+调用：
+
+```lua
+local agents = margatroid.workspace:agents()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+array<AgentSummary>，字段见 [AgentSummary](#agentsummary)。
+
+## margatroid.tools:register
+
+按原子批次注入工具定义。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.tools:register(registration)
+```
+
+参数：
+
+- `registration` : object · required <br>
+  字段见 [ToolRegistration](#toolregistration)。
+
+返回：
+
+EffectResult。
+
+描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，已受理调用继续由各自监督收口。
+
+example:
+
+```lua
+margatroid.tools:register({
+    agent = child.address,
+    tools = {{
+        alias = "example",
+        description_path = context.resource_dir .. "/description.md",
+        input_schema = {type = "object", properties = {}},
+        script_path = context.resource_dir .. "/main.lua",
+    }},
+})
+```
+
+## margatroid.task:return_result
+
+向原工具调用交付结果一次。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:return_result(value)
+```
+
+参数：
+
+- `value` : Value · required <br>
+  结果值或 [ToolResult](#toolresult) 信封。
+
+返回：
+
+EffectResult。
+
+交付后任务可以继续执行和接收交互，重复回复返回AlreadyReturned。
+
+## margatroid.task:append_output
+
+追加一项输出缓存。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:append_output(value)
+```
+
+参数：
+
+- `value` : Value · required <br>
+  待追加的值。
+
+返回：
+
+EffectResult。
+
+输出窗口保留最近内容。
+
+## margatroid.task:replace_output
+
+替换输出窗口并设置replaced标记。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:replace_output(value)
+```
+
+参数：
+
+- `value` : Value · required <br>
+  替换后的缓存值。
+
+返回：
+
+EffectResult。
+
+读取方在replaced=true时先清空旧显示。
+
+## margatroid.task:read_output
+
+读取目标任务的增量缓存。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:read_output(target)
+```
+
+参数：
+
+- `target` : TaskReference | string · required <br>
+  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+
+返回：
+
+object，字段见 [TaskReadResult](#taskreadresult)。
+
+读取推进共享游标并消费replaced标记；多个读取者共享同一消费位置，相邻字符串拼接。
+
+## margatroid.task:send
+
+将值投递到目标输入队列。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:send(target, value)
+```
+
+参数：
+
+- `target` : TaskReference | string · required <br>
+  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+
+- `value` : Value · required <br>
+  由目标执行程序解释的输入值。
+
+返回：
+
+EffectResult。
+
+返回时输入已入队。
+
+## margatroid.task:receive
+
+等待并取得本次任务的下一项输入。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:receive()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+Value，保留JSON null及数组、对象身份。
+
+输入关闭或执行取消进入Lua错误路径。
+
+## margatroid.task:list
+
+列出当前来源已return且仍存续的任务。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:list()
+```
+
+参数：
+
+零参数。
+
+返回：
+
+array<TaskListEntry>，字段见 [TaskListEntry](#tasklistentry)。
+
+结果按任务ID排序；查询保持输出游标和替换标记。
+
+## margatroid.task:finish
+
+请求结束目标任务并等待实际清理。
+
+Lua -> host
+
+调用：
+
+```lua
+margatroid.task:finish(target)
+```
+
+参数：
+
+- `target` : TaskReference | string · required <br>
+  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+
+返回：
+
+其他任务清理完成后返回EffectResult；自身任务通过执行控制结束。
+
+finish触发取消、作用域撤销和真实清理。完成后任务从集合移除，后续定位返回TaskMissing。
+
+## FileInfo
+
+文件查询结果。
+
+- `path` : bytes · required <br>
+  查询项的绝对路径。
+
+- `resolved_path` : bytes · optional <br>
+  解析成功时提供规范化真实路径。
+
+- `kind` : string · required <br>
+  `Possible values` : file、directory、symlink、other。查询项自身类型。
+
+- `size` : integer · required <br>
+  metadata字节数。
+
+- `modified_at_ns` : integer · optional <br>
+  Unix epoch纳秒修改时间，可表达时提供。
+
+## FileEntry
+
+目录直接子项，包含FileInfo的全部字段。
+
+- `name` : bytes · required <br>
+  子项名称。
+
+## ImageOptions
+
+图片预览设置，省略字段采用默认值。
+
+- `max_dimension` : integer · optional <br>
+  正整数，默认1280。
+
+- `target_bytes` : integer · optional <br>
+  正整数，默认307200。
+
+- `quality` : integer · optional <br>
+  范围1至100，默认80。
+
+## ImagePreview
+
+编码后的图片预览。
+
+- `data` : bytes · required <br>
+  预览图片内容。
+
+- `media_type` : string · required <br>
+  `Possible values` : image/jpeg、image/webp。
+
+- `width` : integer · required <br>
+  预览宽度。
+
+- `height` : integer · required <br>
+  预览高度。
+
+- `original_width` : integer · required <br>
+  原图宽度。
+
+- `original_height` : integer · required <br>
+  原图高度。
+
+- `original_bytes` : integer · required <br>
+  原始内容长度。
+
+## TextMatch
+
+单个正则匹配的字节范围。
+
+- `start` : integer · required <br>
+  从0开始的起始偏移。
+
+- `end` : integer · required <br>
+  排他结束偏移。
+
+## ProcessChunk
+
+一次进程管道读取结果。
+
+- `data` : bytes · required <br>
+  本次读取内容，最多8192字节。
+
+- `eof` : boolean · required <br>
+  true表示已到EOF。
+
+## ProcessStatus
+
+直接子进程的退出状态。
+
+- `exit_code` : integer · optional <br>
+  普通退出时提供；信号终止时读取为nil。
+
+- `signal` : integer · optional <br>
+  Unix宿主在信号终止时提供信号编号。
+
+## HttpOptions
+
+HTTP请求参数。
+
+- `url` : string · required <br>
+  带host的HTTP或HTTPS绝对URL，认证放入headers。
+
+- `method` : string · optional <br>
+  `Possible values` : GET、HEAD、POST、PUT、PATCH、DELETE、OPTIONS。默认GET。
+
+- `headers` : array<HttpHeader> · optional <br>
+  默认空数组，重复头使用多项表达。
+
+- `body` : bytes · optional <br>
+  请求正文，适用于POST、PUT、PATCH、DELETE、OPTIONS。
+
+- `timeout_ms` : integer · optional <br>
+  范围1至120000，默认30000，并受执行剩余期限约束。
+
+- `max_response_bytes` : integer · optional <br>
+  正整数，默认8MiB，最大16MiB。
+
+## HttpHeader
+
+HTTP请求头或响应头。
+
+- `name` : string · required <br>
+  头名称。
+
+- `value` : bytes · required <br>
+  头值。
+
+## HttpResponse
+
+HTTP响应。
+
+- `status` : integer · required <br>
+  HTTP状态码，包括3xx、4xx及5xx。
+
+- `headers` : array<HttpHeader> · required <br>
+  响应头，保留多值。
+
+- `body` : bytes · required <br>
+  完整响应正文。
+
+## MclResult
+
+MCL返回对象采用以下结果变体。
+
+- `Turn` : string · optional <br>
+  回合结果。
+
+- `Config` : object · optional <br>
+  配置或模型公共信息。
+
+- `Array` : object · optional <br>
+  消息数组结果，含 `Message: array<object>`。
+
+- `Inference` : object · optional <br>
+  含 `message: object` 与 `stop_reason: string`。
+
+- `Import` : object · optional <br>
+  含 `kind: string` 与 `alias: string`。
+
+- `BlockSnapshots` : object · optional <br>
+  块快照结果，其结构随MCL操作定义。
+
+- `Error` : object · optional <br>
+  含 `type="error"`、`message: string` 和 `request_id: string`。
+
+Unit结果为空对象 `{}`；其余变体提供对应的一项。具体消息与快照字段见 [MCL结果定义](../mcl/core/src/types.rs)。
+
+## AgentInfo
+
+目标Agent的一次运行快照。
+
+- `address` : string · required <br>
+  Agent绝对节点地址。
+
+- `workspace` : string · required <br>
+  所属Workspace的绝对节点地址。
+
+- `parent` : string · required <br>
+  实际父实体的绝对节点地址。
+
+- `task_id` : string · required <br>
+  创建该Agent的任务ID。
+
+- `project_root` : string · required <br>
+  Agent实际工作目录。
+
+- `state` : string · required <br>
+  `Possible values` : starting、running、closing。
+
+- `turn` : string · required · nullable <br>
+  当前回合ID或JSON null。
+
+- `inference` : object · required · nullable <br>
+  当前生效的 [InferenceParameters](#inferenceparameters)；尚待选模时为JSON null。
+
+- `model` : object · required · nullable <br>
+  当前路由的 [ActiveModelInfo](#activemodelinfo)；尚待选模或路由缺失时为JSON null。
+
+- `tools` : array · required <br>
+  当前工具定义，每项包含alias、script_path、description、input_schema、owner_task_id和binding；后两项可为JSON null。
+
+- `sandboxes` : array · required <br>
+  已导入沙箱，每项为 `{alias: string, path: string}`。
+
+- `sandbox` : string · required · nullable <br>
+  当前选择的沙箱别名或JSON null。
+
+- `data_dir` : string · required · nullable <br>
+  已挂载存储的实际目录，存储待装配时为JSON null。
+
+## InferenceParameters
+
+Agent实际生效的通用推理参数。
+
+- `model` : string · required <br>
+  模型路由ID，对应models.toml的id。
+
+- `temperature` : number · required · nullable <br>
+  温度采样参数或JSON null。
+
+- `max_output_tokens` : integer · required · nullable <br>
+  最大输出token数或JSON null。
+
+- `top_p` : number · required · nullable <br>
+  核采样参数或JSON null。
+
+- `stop` : array<string> · required <br>
+  停止字符串集合，默认空数组。
+
+`EFFECT model_set ?` 更新这份运行配置并返回Unit；持久设置由CONFIG指令管理。
+
+## ActiveModelInfo
+
+当前路由的安全模型元数据，认证由推理适配边界管理。
+
+- `id` : string · required <br>
+  模型路由ID。
+
+- `model` : string · required <br>
+  上游实际模型名。
+
+- `provider` : string · required <br>
+  厂商标识。
+
+- `api_type` : string · required <br>
+  API格式标识。
+
+- `context_window_tokens` : integer · required <br>
+  上下文窗口token数。
+
+- `thinking` : string · required · nullable <br>
+  路由思考选项或JSON null。
+
+- `reasoning_effort` : string · required · nullable <br>
+  路由推理强度选项或JSON null。
+
+## AgentCreateOptions
+
+Agent创建参数。
+
+- `node_name` : string · optional <br>
+  普通Agent节点名；省略时创建临时Agent。
+
+- `alias` : string · optional <br>
+  展示别名。
+
+- `project_root` : string · required <br>
+  实际工作目录的绝对路径，位于创建来源工作范围内。
+
+- `config_path` : string · required <br>
+  初始设置TOML文件的绝对路径。
+
+- `ui_path` : string · required <br>
+  Driver UI目录绝对路径。
+
+## AgentSummary
+
+当前Workspace内的Agent实体摘要。
+
+- `address` : string · required <br>
+  Agent绝对节点地址。
+
+- `state` : string · required <br>
+  `Possible values` : starting、running、closing。
+
+- `name` : string · optional <br>
+  工具worker提供此附加字段，取地址末段。
+
+独立VM的通用业务服务提供address和state。
+
+## ToolRegistration
+
+工具注入批次。
+
+- `agent` : string · optional <br>
+  目标Agent地址；省略时使用实际调用来源。
+
+- `tools` : array<InjectedTool> · required <br>
+  本次原子登记的定义列表。
+
+## InjectedTool
+
+单项工具定义。
+
+- `alias` : string · required <br>
+  工具别名。
+
+- `script_path` : string · required <br>
+  实际脚本绝对路径。
+
+- `description` : string · optional <br>
+  直接描述值，与description_path二选一。
+
+- `description_path` : string · optional <br>
+  UTF-8描述文件绝对路径，与description二选一。
+
+- `input_schema` : object · optional <br>
+  直接JSON Schema对象，与schema_path二选一。
+
+- `schema_path` : string · optional <br>
+  Schema文件绝对路径，与input_schema二选一。
+
+- `lifetime` : TaskReference · optional <br>
+  绑定的真实任务作用域，使用对象形式。
+
+- `binding` : Value · optional <br>
+  调用工具时交给context的私有数据。
+
+## TaskReference
+
+任务定位对象；任务方法也接受当前来源的ID字符串。
+
+- `agent` : string · optional <br>
+  同一Workspace内的显式来源地址；省略时为当前调用来源。
+
+- `task_id` : string · required <br>
+  目标任务ID。
+
+example:
+
+```lua
+local current = "task-id"
+local reference = {task_id = "task-id"}
+local explicit = {agent = "/demo/assistant", task_id = "id"}
+```
+
+## ToolResult
+
+显式工具结果信封。
+
+- `ok` : boolean · required <br>
+  true表示成功，false表示失败。
+
+- `content` : string · required <br>
+  结果正文。
+
+- `images` : array<ToolImage> · optional <br>
+  成功结果可携带图片。
+
+普通结果值中，字符串作为正文，其余JSON值编码为正文。
+
+## ToolImage
+
+工具结果图片。
+
+- `media_type` : string · required <br>
+  `Possible values` : image/png、image/jpeg、image/gif、image/webp。
+
+- `data` : string · required <br>
+  标准Base64编码的图片内容。
+
+## TaskReadResult
+
+共享游标之后的任务输出。
+
+- `replaced` : boolean · required <br>
+  true表示先清空旧显示，再应用本次output。
+
+- `output` : array<Value> · required <br>
+  共享游标之后的保留缓存，相邻字符串拼接。
+
+- `error` : object · nullable · required <br>
+  当前ToolError，或JSON null。
+
+## TaskListEntry
+
+已return且仍存续任务的摘要。
+
+- `task_id` : string · required <br>
+  任务ID。
+
+- `tool_name` : string · required <br>
+  实际调用的工具别名。
+
+- `has_unread_output` : boolean · required <br>
+  缓存或替换通知的可读状态。
+
+- `error` : object · nullable · required <br>
+  当前ToolError，或JSON null。
+
+列表查询保留共享读取游标。进程运行状态由实际生命周期决定。
+
+## ToolError
+
+任务输出和列表中的结构化工具错误。
+
+- `kind` : string · required <br>
+  工具领域错误分类，例如TaskMissing、ExecutionFailed、CleanupFailed。
+
+- `message` : string · required <br>
+  错误说明。
+
+## 源码与接入
+
+- [共享对象与完整方法表](core/src/host.rs)
+- [文件方法](core/src/host/files.rs)、[数据转换](core/src/host/data.rs)、[图片](core/src/host/image.rs)、[文本](core/src/host/text.rs)
+- [进程句柄](core/src/host/process.rs)、[HTTP参数及响应](core/src/host/http.rs)
+- [工具worker回调](../tool/plugin/src/handler.rs)、[业务服务](../tool/plugin/src/services.rs)
+- [独立VM回调](plugin/src/handler.rs)
+- [Rust核心类型与接入](core/README.md)、[独立VM装配](plugin/README.md)、[实现设计](DESIGN.md)

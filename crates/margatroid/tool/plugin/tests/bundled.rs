@@ -31,7 +31,7 @@ fn imported_entry(path: &std::path::Path) -> ToolEntry {
     let tool = read_tool(path).unwrap();
     ToolEntry {
         owner_agent: None,
-        path: tool.origin,
+        script_path: tool.origin,
         description: tool.description,
         input_schema: tool.input_schema,
         owner_task_id: None,
@@ -121,11 +121,7 @@ impl Fixture {
         if alias == "bash" || alias == "bash-exec" || program.contains("/shell.lua") {
             shell_client::install_shell(&directory);
         }
-        std::fs::write(
-            directory.join("tool.toml"),
-            "schema_version=1\ndescription='test'\n",
-        )
-        .unwrap();
+        std::fs::write(directory.join("description.md"), "test").unwrap();
         std::fs::write(directory.join("input.schema.json"), "{}").unwrap();
         std::fs::write(directory.join("main.lua"), program).unwrap();
         if !self.app.world().contains_component::<Tools>(self.agent) {
@@ -137,7 +133,7 @@ impl Fixture {
             .world_mut()
             .get_component_mut::<Tools>(self.agent)
             .unwrap()
-            .insert(alias.into(), imported_entry(&directory.join("tool.toml")))
+            .insert(alias.into(), imported_entry(&directory.join("main.lua")))
             .unwrap();
     }
 
@@ -231,12 +227,12 @@ impl Fixture {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../resources/tools/margatroid")
             .join(alias)
-            .join("dev/tool.toml")
+            .join("dev/main.lua")
             .canonicalize()
             .unwrap();
         let directory = self.root.path().join("resources").join(alias);
         shell_client::copy_resource(path.parent().unwrap(), &directory);
-        let path = directory.join("tool.toml");
+        let path = directory.join("main.lua");
         if !self.app.world().contains_component::<Tools>(self.agent) {
             self.app
                 .world_mut()

@@ -99,7 +99,7 @@ pub enum AgentPublicUpdate {
 #[derive(Clone, Debug)]
 pub struct PublicToolInfo {
     pub alias: String,
-    pub path: std::path::PathBuf,
+    pub script_path: std::path::PathBuf,
     pub description: String,
     pub input_schema: serde_json::Value,
     pub owner_task_id: Option<String>,

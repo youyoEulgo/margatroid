@@ -183,7 +183,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
                 ));
             }
             ToolEntry {
-                path,
+                script_path: path,
                 description: String::new(),
                 input_schema: json!({}),
                 owner_task_id: None,
@@ -338,7 +338,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         &handle,
         &request.id,
         request.agent,
-        &tool_entry.path,
+        &tool_entry.script_path,
         &request.arguments,
     );
     let context = ToolExecutionContext {
@@ -454,22 +454,21 @@ fn complete_reply(
 async fn supervise_tool(mut context: ToolExecutionContext) {
     let handle = context.handle.clone();
     let result = std::panic::AssertUnwindSafe(async {
-        let tool_path = context.tool_entry.path.clone();
+        let entry = context.tool_entry.clone();
         let sandbox_path = context.sandbox_path.clone();
         let path_entry = context.path_entry;
-        let read = tokio::task::spawn_blocking(move || {
+        let (program, policy, definition) = tokio::task::spawn_blocking(move || {
             let definition = if path_entry {
                 Some(
-                    tool_resource_core::read_tool(&tool_path)
-                        .map_err(|e| error(Kind::ReadFailed, e.to_string()))?,
+                    tool_resource_core::read_tool(&entry.script_path)
+                        .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))?,
                 )
             } else {
                 None
             };
-            let program = if let Some(input) = &definition {
-                input.program.clone()
-            } else {
-                read_program(&tool_path)?
+            let program = match &definition {
+                Some(input) => input.program.clone(),
+                None => read_program(&entry.script_path)?,
             };
             let policy = sandbox_path
                 .map(|path| {
@@ -479,22 +478,22 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 })
                 .transpose()?;
             Ok::<_, ToolError>((program, policy, definition))
-        });
-        let (program, policy, definition) = read
-            .await
-            .map_err(|_| error(Kind::TaskPanicked, "tool resource reader failed"))??;
+        })
+        .await
+        .map_err(|_| error(Kind::TaskPanicked, "tool resource reader failed"))??;
         if let Some(input) = definition {
-            context.tool_entry.input_schema = input.input_schema;
             context.tool_entry.description = input.description;
+            context.tool_entry.input_schema = input.input_schema;
+            context.tool_entry.script_path = input.script_path;
         }
-        let canonical = tokio::fs::canonicalize(&context.tool_entry.path)
+        let canonical = tokio::fs::canonicalize(&context.tool_entry.script_path)
             .await
-            .map_err(|e| error(Kind::ReadFailed, e.to_string()))?;
-        context.tool_entry.path = canonical.clone();
+            .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))?;
+        context.tool_entry.script_path = canonical.clone();
         *context
             .trusted_path
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = canonical;
+            .unwrap_or_else(|failure| failure.into_inner()) = canonical;
         validate_arguments(&context.tool_entry.input_schema, &context.request.arguments)?;
         if context.handle.cancel_token().is_cancelled() {
             return Err(error(
@@ -521,8 +520,9 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 workspace: context.workspace.clone(),
                 owner_agent: context.tool_entry.owner_agent.clone(),
                 turn: context.request.turn.clone(),
-                source_origin: resource_dir(&context.tool_entry.path)?
-                    .join("main.lua")
+                source_origin: context
+                    .tool_entry
+                    .script_path
                     .to_string_lossy()
                     .into_owned(),
                 task_id: context.request.id.clone(),
@@ -530,7 +530,7 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 alias: context.request.alias.clone(),
                 owner_task_id: context.tool_entry.owner_task_id.clone(),
                 binding: context.tool_entry.binding.clone(),
-                resource_dir: resource_dir(&context.tool_entry.path)?.to_owned(),
+                resource_dir: resource_dir(&context.tool_entry.script_path)?.to_owned(),
                 project_root: context.project_root.clone(),
                 temp_dir: temporary.path().to_owned(),
             },
@@ -634,17 +634,13 @@ fn validate_arguments(schema: &Value, arguments: &Value) -> Result<(), ToolError
 
 fn resource_dir(path: &Path) -> Result<&Path, ToolError> {
     path.parent()
-        .ok_or_else(|| error(Kind::ReadFailed, "tool manifest has no resource directory"))
+        .ok_or_else(|| error(Kind::ReadFailed, "tool script has no resource directory"))
 }
 
 fn read_program(path: &Path) -> Result<String, ToolError> {
     use std::io::Read;
-    let mut file = std::fs::File::open(if path.extension().is_some_and(|ext| ext == "lua") {
-        path.to_path_buf()
-    } else {
-        resource_dir(path)?.join("main.lua")
-    })
-    .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))?;
@@ -788,7 +784,6 @@ pub(crate) async fn inject_tools(
         context.request.agent,
         context.request.id.clone(),
         context.handle.clone(),
-        context.tool_entry.path.clone(),
         registration,
     )
     .await
@@ -798,16 +793,49 @@ pub(crate) async fn register_from_execution(
     source: core_plugin::Entity,
     task_id: String,
     invocation: ToolTaskHandle,
-    path: PathBuf,
     registration: RegisterToolsRequest,
 ) -> Result<(), ToolError> {
+    // Load all explicit files before publication; the final World phase revalidates
+    // the invocation, target and lifetime and publishes the entire batch atomically.
+    let checked = invocation.clone();
+    let checked_id = task_id.clone();
+    in_world(&weak, move |world| {
+        ensure_invocation(world, source, &checked_id, &checked)
+    })
+    .await?;
+    let definitions = tokio::task::spawn_blocking(move || {
+        let mut definitions = Vec::new();
+        for definition in registration.tools {
+            let (description, input_schema) =
+                tool_resource_core::read_injected_definition(&definition)
+                    .map_err(|failure| error(Kind::InvalidDefinition, failure.to_string()))?;
+            if !definition.script_path.is_absolute()
+                || definition
+                    .script_path
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+            {
+                return Err(error(
+                    Kind::InvalidDefinition,
+                    "script_path must be absolute without traversal",
+                ));
+            }
+            let script_path = std::fs::canonicalize(&definition.script_path)
+                .map_err(|failure| error(Kind::InvalidDefinition, failure.to_string()))?;
+            read_program(&script_path)?;
+            definitions.push((definition, description, input_schema, script_path));
+        }
+        Ok::<_, ToolError>((registration.agent, definitions))
+    })
+    .await
+    .map_err(|_| error(Kind::TaskPanicked, "tool registration reader failed"))??;
     let dispatch = weak.clone();
     in_world(&dispatch, move |world| {
         ensure_invocation(world, source, &task_id, &invocation)?;
-        let target = resolve_agent(world, source, registration.agent.as_deref())?;
+        let target = resolve_agent(world, source, definitions.0.as_deref())?;
         let mut entries = Vec::new();
         let mut registrations = Vec::new();
-        for definition in registration.tools {
+        for (definition, description, input_schema, script_path) in definitions.1 {
             let mut owner_task_id = None;
             let mut owner_agent = None;
             if let Some(owner) = definition.lifetime {
@@ -846,9 +874,9 @@ pub(crate) async fn register_from_execution(
             entries.push((
                 definition.alias,
                 ToolEntry {
-                    path: path.clone(),
-                    description: definition.description,
-                    input_schema: definition.input_schema,
+                    description,
+                    input_schema,
+                    script_path,
                     owner_task_id,
                     owner_agent,
                     binding: definition.binding,
@@ -2532,7 +2560,7 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             .map_err(lua_failure)?,
         )
         .map_err(lua_failure)?;
-    for method in ["agent_create", "agent_data_dir", "wait"] {
+    for method in ["agent_create", "agent_info", "agent_data_dir", "wait"] {
         let bridge = bridge.clone();
         callbacks
             .set(
@@ -3044,11 +3072,7 @@ mod world_sender_tests {
         for stage in ["before", "after"] {
             let (mut app, _sender, mut context) = injection_fixture();
             let directory = tempfile::tempdir().unwrap();
-            std::fs::write(
-                directory.path().join("tool.toml"),
-                "schema_version=1\ndescription='test'\n",
-            )
-            .unwrap();
+            std::fs::write(directory.path().join("description.md"), "test").unwrap();
             std::fs::write(directory.path().join("main.lua"), "function execute() end").unwrap();
             let runner = directory.path().join("fake-runner.py");
             std::fs::write(
@@ -3067,7 +3091,8 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             )
             .unwrap();
             std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
-            context.tool_entry.path = directory.path().join("tool.toml");
+            context.tool_entry.script_path = directory.path().join("main.lua");
+            context.tool_entry.input_schema = json!({});
             context.runner_path = runner;
             context.project_root = directory.path().to_path_buf();
             context.request.arguments = json!({"__test_supervisor_panic":stage});
@@ -3150,18 +3175,25 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             "",
         )
         .unwrap();
+        std::fs::write(storage_root.path().join("description.md"), "test").unwrap();
+        std::fs::write(storage_root.path().join("input.schema.json"), "{}").unwrap();
+        std::fs::write(
+            storage_root.path().join("main.lua"),
+            "function execute() end",
+        )
+        .unwrap();
         app.world_mut().insert_resource(TestStorageDirectory {
             _directory: storage_root,
         });
         let context = ToolExecutionContext {
-            storage: Some(storage),
+            storage: Some(storage.clone()),
             agent_name: "test".into(),
             agent_address: "/agents/test/source-dev".into(),
             workspace: json!({"address":"/workspace-test-unit-dev","name":"test","project_root":"/project"}),
             diagnostic_received: false,
             path_entry: false,
             cleanup_proven: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            trusted_path: Arc::new(Mutex::new(PathBuf::from("/resource/tool.toml"))),
+            trusted_path: Arc::new(Mutex::new(PathBuf::from("/resource/main.lua"))),
             request: crate::types::ToolInvocation {
                 id: "caller".into(),
                 agent,
@@ -3172,9 +3204,9 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             },
             tool_entry: ToolEntry {
                 owner_agent: None,
-                path: PathBuf::from("/resource/tool.toml"),
                 description: "source".into(),
-                input_schema: serde_json::json!({}),
+                input_schema: json!({}),
+                script_path: storage.settings_path().parent().unwrap().join("main.lua"),
                 owner_task_id: None,
                 binding: None,
             },
@@ -3193,18 +3225,27 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
 
     async fn world_action<T>(app: &mut App, action: impl std::future::Future<Output = T>) -> T {
         tokio::pin!(action);
-        if let Some(result) = action.as_mut().now_or_never() {
-            return result;
+        loop {
+            if let Some(result) = action.as_mut().now_or_never() {
+                return result;
+            }
+            app.tick();
+            tokio::task::yield_now().await;
         }
-        app.tick();
-        action.await
     }
 
-    fn definition(alias: &str, owner: Option<&str>) -> InjectedToolDefinition {
+    fn definition(
+        context: &ToolExecutionContext,
+        alias: &str,
+        owner: Option<&str>,
+    ) -> InjectedToolDefinition {
         InjectedToolDefinition {
             alias: alias.into(),
-            description: "injected".into(),
-            input_schema: serde_json::json!({}),
+            description: Some("injected".into()),
+            input_schema: Some(json!({})),
+            description_path: None,
+            schema_path: None,
+            script_path: context.tool_entry.script_path.clone(),
             lifetime: owner.map(|id| TaskReference {
                 agent: None,
                 task_id: id.into(),
@@ -3217,7 +3258,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     async fn static_injection_survives_caller_cleanup() {
         let (mut app, _sender, context) = injection_fixture();
         let omitted: InjectedToolDefinition = serde_json::from_value(serde_json::json!({
-            "alias": "static", "description": "static", "input_schema": {},
+            "alias": "static", "description": "static", "input_schema": {}, "script_path": context.tool_entry.script_path,
             "binding": {"method": "echo"}
         }))
         .unwrap();
@@ -3235,7 +3276,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             .get("static")
             .unwrap();
         assert_eq!(entry.owner_task_id, None);
-        assert_eq!(entry.path, context.tool_entry.path);
+        assert_eq!(entry.script_path, context.tool_entry.script_path);
         assert_eq!(entry.binding, Some(serde_json::json!({"method": "echo"})));
         assert!(context.handle.cancel_token().is_cancelled());
     }
@@ -3261,7 +3302,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             .unwrap();
         world_action(
             &mut app,
-            inject_test(&context, vec![definition("owned", Some("other"))]),
+            inject_test(&context, vec![definition(&context, "owned", Some("other"))]),
         )
         .await
         .unwrap();
@@ -3316,24 +3357,24 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         let (mut app, _sender, context) = injection_fixture();
         world_action(
             &mut app,
-            inject_test(&context, vec![definition("existing", None)]),
+            inject_test(&context, vec![definition(&context, "existing", None)]),
         )
         .await
         .unwrap();
         let original = snapshot(app.world(), context.request.agent);
         for (bad, kind) in [
             (
-                definition("missing", Some("missing-owner")),
+                definition(&context, "missing", Some("missing-owner")),
                 Kind::TaskMissing,
             ),
             (
-                definition("existing", Some("caller")),
+                definition(&context, "existing", Some("caller")),
                 Kind::InvalidDefinition,
             ),
         ] {
             let failure = world_action(
                 &mut app,
-                inject_test(&context, vec![definition("new", None), bad]),
+                inject_test(&context, vec![definition(&context, "new", None), bad]),
             )
             .await
             .unwrap_err();
@@ -3361,8 +3402,8 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             inject_test(
                 &context,
                 vec![
-                    definition("new", None),
-                    definition("cancelled-owned", Some("cancelled")),
+                    definition(&context, "new", None),
+                    definition(&context, "cancelled-owned", Some("cancelled")),
                 ],
             ),
         )
@@ -3373,7 +3414,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         context.handle.cancel();
         let failure = world_action(
             &mut app,
-            inject_test(&context, vec![definition("new", None)]),
+            inject_test(&context, vec![definition(&context, "new", None)]),
         )
         .await
         .unwrap_err();
@@ -3432,9 +3473,9 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
                 "test".into(),
                 ToolEntry {
                     owner_agent: None,
-                    path: root.path().join("tool.toml"),
                     description: "test".into(),
-                    input_schema: serde_json::json!({}),
+                    input_schema: json!({}),
+                    script_path: root.path().join("main.lua"),
                     owner_task_id: None,
                     binding: None,
                 },
@@ -3568,9 +3609,9 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     }
 
     #[test]
-    fn program_reads_main_lua_beside_the_manifest_without_a_byte_limit() {
+    fn program_reads_the_explicit_script_without_a_byte_limit() {
         let root = tempfile::tempdir().unwrap();
-        let manifest = root.path().join("tool.toml");
+        let manifest = root.path().join("main.lua");
         // Neither a manifest nor a registration schema is needed at execution time.
         let program = format!("-- {}\nreturn 1", "x".repeat(1024 * 1024));
         std::fs::write(root.path().join("main.lua"), &program).unwrap();
@@ -3579,7 +3620,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         std::fs::write(root.path().join("main.lua"), [0xff]).unwrap();
         assert_eq!(read_program(&manifest).unwrap_err().kind, Kind::ReadFailed);
         assert_eq!(
-            read_program(&root.path().join("missing/tool.toml"))
+            read_program(&root.path().join("missing/main.lua"))
                 .unwrap_err()
                 .kind,
             Kind::ReadFailed

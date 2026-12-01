@@ -34,7 +34,7 @@ WorldToolResourceExt：工具入口扩展，公开trait
             从该Agent的Tools按alias借用记录，不跨Agent查询。
     tool_path(&self, owner: Entity, alias: &str) -> Result<&Path, ToolResourceError>
         行为：
-            借用同一ToolEntry.path。
+            借用同一ToolEntry.script_path。
     impl WorldToolResourceExt for World
 ```
 
@@ -47,9 +47,6 @@ ToolResourcePlugin：工具路径登记插件
             行为：
                 检查异步设施，拒绝重复安装；
                 安装tool_resource_system。
-
-ToolResourceSyncBinding = ProbeFactory<Vec<(String, ToolEntry)>>--定义于plugin
-    行为：由plugin取得对象同步来源，将发布能力通过Tools.observe注入，不作为core构造参数。
 ```
 
 ## 函数
@@ -58,10 +55,18 @@ ToolResourceSyncBinding = ProbeFactory<Vec<(String, ToolEntry)>>--定义于plugi
 ```text
 read_tool(path: &Path) -> Result<ToolInput, ToolResourceError>
     行为：
-        完整读取tool.toml、input.schema.json、main.lua，不额外限制文件字节数
-        validate 清单版本、非空描述、JSON对象schema、无外部引用、Lua UTF-8
-        return ToolInput
-        仅读取，不执行程序
+        path是main.lua入口；规范化脚本并核对入口目录，解析同目录description.md与input.schema.json后调用read_tool_files。
+read_injected_definition(definition: &InjectedToolDefinition) -> Result<(String,Value), ToolResourceError>
+    行为：校验script_path为绝对路径；description与description_path恰有一个、input_schema与schema_path恰有一个；直接值检查或读取对应文件，返回有效描述和schema；文件路径要求绝对且无父跳转。
+read_tool_files(description_path: &Path, schema_path: &Path, script_path: &Path) -> Result<ToolInput, ToolResourceError>
+    行为：要求三个显式路径绝对且无父目录跳转；分别规范化普通文件路径，可来自不同目录。读取描述与schema，通过read_tool_definition校验，再读取UTF-8脚本，返回完整临时材料。
+read_description(path: &Path) -> Result<String, ToolResourceError>
+    行为：读取完整UTF-8文本，空白描述返回InvalidDefinition。
+read_input_schema(path: &Path) -> Result<Value, ToolResourceError>
+    行为：读取UTF-8 JSON，校验对象schema、外部引用与schema语法，返回完整值。
+read_tool_definition(description_path: &Path, schema_path: &Path) -> Result<(String,Value), ToolResourceError>
+    行为：依次读取描述与schema，返回定义；调用方在blocking worker执行。
+
 ```
 
 # components
@@ -86,9 +91,9 @@ Tools：通用工具集合，tool_resource_core公开组件
             调用同一insert_batch入口，成功后publish_current。
     insert_batch(&mut self, entries: Vec<(String, ToolEntry)>) -> Result<(), ToolResourceError>
         行为：
-            同一入口校验整批schema/path/alias后原子提交；非空成功批次调用publish_current，失败不修改集合。
+            同一入口校验整批描述/schema/脚本路径/alias后原子提交；非空成功批次调用publish_current，失败不修改集合。
     insert_registered_batch(&mut self, entries: Vec<(String, ToolEntry)>, registrations: Vec<RegistrationBinding>) -> Result<(), ToolResourceError>
-        行为：insert_batch复用此入口；整批校验alias/path/description/schema及绑定可用性，再同时提交entries与凭证并发布完整公共列表一次。
+        行为：insert_batch复用此入口；整批校验alias、script_path绝对路径、描述/schema及绑定可用性，再同时提交entries与凭证并发布完整公共列表一次。
     remove(&mut self, alias: &str) -> Option<ToolEntry>
         行为：删除指定项并释放凭证，实际变化才发布，不扫描任务owner。
     revoke(&mut self, alias: &str, id: RegistrationId)
@@ -147,7 +152,7 @@ handle_import(world: &mut World, request: ImportTool)
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
     行为：
         require owner有效且未cancel
-        success: Tools.insert(alias, ToolEntry{description, input_schema, path, owner_task_id=None, owner_agent=None, binding=None})
+        success: Tools.insert(alias, ToolEntry{description, input_schema, script_path, owner_task_id=None, owner_agent=None, binding=None})
         reply 登记结果
 ```
 
@@ -157,7 +162,7 @@ validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, 
     行为：
         await spawn_blocking(验证规范路径和文件; read_tool)
         丢弃此次程序正文
-        return ImportOutput(context, path, description, input_schema)
+        return ImportOutput(context, description, input_schema, script_path)
 ```
 
 # types
@@ -167,7 +172,7 @@ validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, 
 私有：
 ```text
 ImportContext：导入上下文--owner、alias、path、cancel和原reply
-ImportOutput：校验成功载荷--ImportContext、规范入口路径、description及input_schema；不保存程序正文
+ImportOutput：校验成功载荷--ImportContext、规范化script_path、description和input_schema；脚本正文在校验后释放
 ImportError：校验失败载荷--ImportContext及ToolResourceError
 ```
 
@@ -178,27 +183,33 @@ ImportError：校验失败载荷--ImportContext及ToolResourceError
 公开：
 ```text
 ToolEntry：工具记录
-    path: PathBuf--工具执行资源入口；MCP注入的记录都指向mcp_register
     description: String
     input_schema: serde_json::Value
+    script_path: PathBuf
     owner_task_id: Option<String>--生命周期任务id，来自已解析实际任务
     owner_agent: Option<String>--生命周期Agent的规范公开地址
     binding: Option<serde_json::Value>--工具自己的不透明路由数据，例如远端工具名
 
 InjectedToolDefinition：注入项
     alias: String
-    description: String
-    input_schema: serde_json::Value
+    description: Option<String>
+    description_path: Option<PathBuf>
+    input_schema: Option<Value>
+    schema_path: Option<PathBuf>
+    script_path: PathBuf
     lifetime: Option<TaskReference>--省略不绑定发起者，指定实际任务作用域
     binding: Option<serde_json::Value>
     行为：
-        宿主填path为当前工具资源，owner_task_id/owner_agent由lifetime实际解析得到
+        script_path必填；描述与schema分别在直接值及文件路径中选择一个来源，注册时物化定义；owner_task_id/owner_agent由lifetime实际解析得到
 
 ToolInput：本次工具材料
     description: String
     input_schema: serde_json::Value
     program: String
-    origin: PathBuf
+    origin: PathBuf--本次script_path副本
+    description_path: PathBuf
+    schema_path: PathBuf
+    script_path: PathBuf
 Tools::publish_current(&self)
     行为：从同一entries克隆完整公开记录后调用已登记的updates回调；None时不发布，不影响集合操作。core不依赖client_core、不发事件或借用World。
 
@@ -243,7 +254,7 @@ ToolResourceErrorKind：错误类别，公开枚举
 Agent Entity
 └── Tools
     └── BTreeMap<alias, ToolEntry>
-        ├── description、input_schema、path
+        ├── description、input_schema、script_path
         └── owner_task_id、binding
 
 导入闭包

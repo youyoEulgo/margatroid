@@ -227,6 +227,11 @@ read_provider(client:reqwest::Client,request:ProviderHttpRequest,cancel:Cancella
         不向前端发送，不维护另一份最终正文；
         发送失败或取消后退出并释放连接。
 
+safe_stream_error(failure: InferenceError, secrets: &[String]) -> InferenceError
+    行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind及已有details。
+safe_error_field(value: &str, secrets: &[String], limit: usize) -> String
+    行为：按完整认证值替换后清理URL与控制字符，最后按字符预算截断。
+
 read_provider_status_error(response: reqwest::Response, cancel: &CancellationToken, read_deadline: Duration, secrets: &[String]) -> Future<Output = InferenceError>
     行为：在既有期限和64KiB诊断读取预算内读取非成功响应，取消保留Cancelled；将实际状态、响应头、读取到的正文及截断/断流事实交给format_provider_status_error。
 format_provider_status_error(status: StatusCode, headers: &HeaderMap, body: &[u8], diagnostic: Option<&str>, secrets: &[String]) -> InferenceError
@@ -320,7 +325,24 @@ ProviderFragment：格式归一后的分片，私有枚举
 ResponseAccumulator::accept(fragment) -> Result<Option<(bool,String)>>--实际接受的正文/思考变化，序号由StreamGate维护
 ResponseAccumulator::response(&self) -> Result<InferenceResponse>--从唯一累积器取得响应与终态，不存在第二份AcceptedResponse
 ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、usage及停止原因；不含replay、api_format或原生厂商内容块
-FormatDecoder：SSE解析状态--跨字节缓冲、协议索引及完整结束校验，不另存最终正文，不把签名或加密重放材料转为领域分片
+FormatDecoder：公共API格式的SSE解析状态--跨字节缓冲、协议索引、格式事件及完整结束校验
+    responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>>
+        行为：response.created建立开始状态；公共Responses事件形成正文、工具、usage及终态分片。未知事件返回ResponseInvalid，附最多128字节、以response.开头且仅含ASCII字母数字及._-的事件名；其余名称使用固定占位说明。
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：以始终返回false的事件消费函数委托公共解析。
+    push_with(&mut self, chunk: &[u8], consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    finish_with(self, consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    line_with(&mut self, line: &[u8], consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    dispatch_with(&mut self, consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+        行为：由本次已选适配器提供事件消费函数；公共解析先完成字节预算、JSON、event/type一致性、终态和Responses开始状态校验，再调用消费函数；被消费的事件返回空分片，其余事件交回公共格式处理。finish_with继续要求完整终态。
+ProviderDecoder：本次请求明确选择的响应解码路径，私有枚举
+    Format(FormatDecoder)
+    OpenAiResponses(FormatDecoder)
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：Format委托公共格式解码；OpenAiResponses向公共解析绑定OpenAi<ResponsesRequest>::consume_event。保留同一FormatDecoder的缓冲、开始和终态状态。
+    #[cfg(test)] format(&self) -> ApiFormat--测试读取选定路径的公共API格式
 
 ApiFormat：格式，私有枚举
     ChatCompletions | Messages | Responses
@@ -368,12 +390,15 @@ OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商ha
         行为：
             仅OpenAi<ChatCompletionsRequest>、OpenAi<ResponsesRequest>、Anthropic<MessagesRequest>、DeepSeek<ChatCompletionsRequest>、DeepSeek<MessagesRequest>、DeepSeek<ResponsesRequest>、OpenRouter<ChatCompletionsRequest>实现process；
             以有类型字段处理厂商选项、鉴权和端点，附上同一组合选择的响应解码器；消息可表达性差异在此第三层处理。
+            OpenAi<ResponsesRequest>选定ProviderDecoder::OpenAiResponses；其余具体handler按自身ApiFormat选定ProviderDecoder::Format。
             OpenAi<ResponsesRequest>对reasoning-only assistant保留其消息位置，输出role=assistant、content=""；缺失与空正文在此明确补成空字符串，不需要工具调用或专有reasoning item才能准入。
             不支持这种空assistant的Responses厂商在各自handler中从本次HTTP输入投影剔除该reasoning-only项，不统一影响OpenAi，也不删除原始领域消息。
             不支持独立历史reasoning的组合不发送该字段；正文或工具调用非空时必须保留并正常转换，不能因有reasoning就剔除整个assistant。
             Chat/Messages的能力映射同样属于各自组合：OpenAi<ChatCompletionsRequest>保留原来的reasoning-only拒绝，正常assistant省略reasoning_content；DeepSeek Chat按thinking选项决定独立reasoning_content，OpenRouter Chat保留该字段。
             Anthropic及DeepSeek Messages在各自handler拒绝无法形成文本或工具块的纯思考项，通过后再合并相邻assistant块；这些原有厂商策略不提前放进通用层。
             不依据URL或模型名猜测行为，不再以reasoning-only作为所有组合的统一失败条件。
+    OpenAi<ResponsesRequest>::consume_event(kind: &str, value: &Value) -> Result<bool>
+        行为：response.metadata要求metadata对象及非空response_id，校验成功返回true，由选定的专用解码路径消费；error和response.failed分别从顶层或嵌套error对象提取code/message字符串，形成ResponseInvalid错误，交HTTP边界脱敏；其余事件返回false。供应商审核元数据在此第三层释放，共享领域消息及累积器继续仅持有通用内容。
 ApiAdapter：显式组合分派，私有枚举
     OpenAiChat(OpenAi<ChatCompletionsRequest>)
     OpenAiResponses(OpenAi<ResponsesRequest>)
@@ -387,9 +412,10 @@ ApiAdapter：显式组合分派，私有枚举
     process_request(&self, request: ApiRequest) -> Result<ProviderHttpRequest, InferenceError>
         行为：配对ApiAdapter与具体ApiRequest，调用对应泛型handler.process；格式不匹配明确失败。
     约束：不以通用VendorAdapter在JSON对象上修补差异，不用ApiRequest枚举变体充当泛型T。
-ProviderHttpRequest：HTTP请求--method、url、headers、body及格式响应解码器
+ProviderHttpRequest：HTTP请求--method、url、headers、body及本次厂商/API组合选择的响应解码器
+    decoder: ProviderDecoder
     行为：
-        响应沿请求所选组合逆向归一，不再单独按配置猜解码器。
+        响应沿请求所选组合逆向归一，具体厂商process交付配套解码路径。
         分片仍进入唯一累积器。
 ```
 

@@ -33,14 +33,10 @@ impl Fixture {
     fn entry(&self, name: &str) -> PathBuf {
         let directory = self.0.join(name);
         fs::create_dir(&directory).unwrap();
-        fs::write(
-            directory.join("tool.toml"),
-            "schema_version = 1\ndescription = 'sample'\n",
-        )
-        .unwrap();
+        fs::write(directory.join("description.md"), "sample").unwrap();
         fs::write(directory.join("input.schema.json"), "{}").unwrap();
         fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result(1) end").unwrap();
-        directory.join("tool.toml")
+        directory.join("main.lua")
     }
 }
 
@@ -117,9 +113,9 @@ fn await_validation(app: &mut App) {
 fn entry(path: PathBuf) -> ToolEntry {
     ToolEntry {
         owner_agent: None,
-        path,
         description: "old".into(),
         input_schema: serde_json::json!({}),
+        script_path: path,
         owner_task_id: None,
         binding: None,
     }
@@ -147,16 +143,12 @@ fn publishes_complete_definition_and_rejects_duplicate_alias() {
         .get("sample")
         .unwrap()
         .clone();
-    assert_eq!(recorded.path, first.canonicalize().unwrap());
+    assert_eq!(recorded.script_path, first.canonicalize().unwrap());
     assert_eq!(recorded.description, "sample");
     assert_eq!(recorded.input_schema, serde_json::json!({}));
     assert_eq!(recorded.owner_task_id, None);
     assert_eq!(recorded.binding, None);
-    fs::write(
-        first.parent().unwrap().join("tool.toml"),
-        "schema_version=1\ndescription='changed'",
-    )
-    .unwrap();
+    fs::write(first.parent().unwrap().join("description.md"), "changed").unwrap();
     fs::write(first.parent().unwrap().join("input.schema.json"), "[]").unwrap();
     fs::write(first.parent().unwrap().join("main.lua"), "changed").unwrap();
     let (request, mut reply) = import_request(owner, "sample", second);
@@ -168,7 +160,7 @@ fn publishes_complete_definition_and_rejects_duplicate_alias() {
     let tools = app.world().get_component::<Tools>(owner).unwrap();
     assert_eq!(tools.get("sample"), Some(&recorded));
     assert_eq!(
-        tools.get("other").unwrap().path,
+        tools.get("other").unwrap().script_path,
         PathBuf::from("/unopened/other")
     );
 }
@@ -178,7 +170,7 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
     let fixture = Fixture::new();
     let first = fixture.entry("first");
     let broken = fixture.entry("broken");
-    fs::write(&broken, "invalid [").unwrap();
+    fs::write(broken.with_file_name("input.schema.json"), "invalid [").unwrap();
     let mut app = app();
     let owner = app.world_mut().spawn();
     let mut collection = Tools::new();
@@ -196,7 +188,7 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
             .get_component::<Tools>(owner)
             .unwrap()
             .get("sample")
-            .map(|entry| entry.path.as_path()),
+            .map(|entry| entry.script_path.as_path()),
         Some(first.as_path())
     );
 }
@@ -232,7 +224,7 @@ fn cancellation_after_validation_prevents_publication_and_preserves_old_path() {
             .get_component::<Tools>(owner)
             .unwrap()
             .get("sample")
-            .map(|entry| entry.path.as_path()),
+            .map(|entry| entry.script_path.as_path()),
         Some(old.as_path())
     );
 }
@@ -314,7 +306,7 @@ fn invalid_paths_do_not_create_collections() {
     let mut app = app();
     let owner = app.world_mut().spawn();
     for path in [
-        PathBuf::from("relative/tool.toml"),
+        PathBuf::from("relative/main.lua"),
         fixture.0.join("missing"),
         fixture.0.clone(),
     ] {
@@ -384,7 +376,7 @@ fn canonicalizes_a_real_entry_symlink_before_publication() {
             .get_component::<Tools>(owner)
             .unwrap()
             .get("sample")
-            .map(|entry| entry.path.as_path()),
+            .map(|entry| entry.script_path.as_path()),
         Some(entry.canonicalize().unwrap().as_path())
     );
 }

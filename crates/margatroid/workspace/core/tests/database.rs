@@ -52,7 +52,7 @@ impl Fixture {
         let rec = self.prepare(
             &op,
             Some(node),
-            "/tools/driver/tool.toml",
+            "/tools/driver/main.lua",
             json!({"node_name":node}),
         );
         fs::create_dir(self.db.agent_directory(&rec).unwrap()).unwrap();
@@ -71,7 +71,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
     let rec = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/tool.toml",
+        "/tools/driver/main.lua",
         json!({"node_name":"coder"}),
     );
     assert!(!watch.has_changed().unwrap());
@@ -87,7 +87,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
     let unchanged = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/tool.toml",
+        "/tools/driver/main.lua",
         json!({"node_name":"coder"}),
     );
     f.db.commit_agent(&op, unchanged).unwrap();
@@ -100,7 +100,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/driver/tool.toml".into(),
+            "/tools/driver/main.lua".into(),
             json!({"node_name":"coder","path":"src"}),
         )
         .unwrap();
@@ -122,12 +122,12 @@ fn different_driver_parent_or_materials_cannot_take_over_existing_node() {
     for (parent, driver, expected) in [
         (
             "/demo",
-            "/tools/other/tool.toml",
+            "/tools/other/main.lua",
             WorkspaceErrorKind::DriverMismatch,
         ),
         (
             "/demo/parent",
-            "/tools/driver/tool.toml",
+            "/tools/driver/main.lua",
             WorkspaceErrorKind::ParentMismatch,
         ),
     ] {
@@ -148,10 +148,10 @@ fn different_driver_parent_or_materials_cannot_take_over_existing_node() {
     let mut candidate = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/tool.toml",
+        "/tools/driver/main.lua",
         json!({"changed":true}),
     );
-    candidate.tool_path = "/tools/other/tool.toml".into();
+    candidate.tool_path = "/tools/other/main.lua".into();
     assert_eq!(
         kind(f.db.commit_agent(&op, candidate)),
         WorkspaceErrorKind::InvalidRequest
@@ -692,7 +692,7 @@ fn alias_updates_cover_temporary_archived_and_missing_records() {
     let f = Fixture::new();
     let key = "~temporary-0123456789abcdef0123456789abcdef";
     let op = f.db.try_operation(key).unwrap();
-    let temporary = f.prepare(&op, None, "/tools/driver/tool.toml", json!({}));
+    let temporary = f.prepare(&op, None, "/tools/driver/main.lua", json!({}));
     fs::create_dir(f.db.agent_directory(&temporary).unwrap()).unwrap();
     f.db.commit_agent(&op, temporary.clone()).unwrap();
     drop(op);
@@ -743,7 +743,7 @@ fn alias_update_cannot_race_a_prepared_registration_or_archive() {
     let prepared = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/tool.toml",
+        "/tools/driver/main.lua",
         record.tool_arguments.clone(),
     );
     assert_eq!(

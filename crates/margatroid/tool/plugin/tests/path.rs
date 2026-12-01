@@ -27,18 +27,14 @@ fn app() -> App {
 fn tool(root: &Path, name: &str, code: &str) -> std::path::PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("tool.toml"),
-        "schema_version=1\ndescription='Driver test'\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join("description.md"), "Driver test").unwrap();
     std::fs::write(dir.join("input.schema.json"), "{\"type\":\"object\"}").unwrap();
     std::fs::write(
         dir.join("main.lua"),
         format!("function configure() return {{timeout_ms=30000}} end\n{code}"),
     )
     .unwrap();
-    dir.join("tool.toml")
+    dir.join("main.lua")
 }
 fn execute(
     app: &mut App,

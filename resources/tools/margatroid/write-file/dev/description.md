@@ -1,0 +1,1 @@
+Write UTF-8 text to an absolute or project-root-relative path, replacing the complete file if it exists. Content is limited to 16 MiB; empty text creates or truncates an empty file. Optionally create missing parent directories. Returns a JSON object containing resolved path, bytes written, and replaced=true.

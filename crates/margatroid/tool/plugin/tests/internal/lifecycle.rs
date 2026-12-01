@@ -177,7 +177,7 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
                 "dynamic".into(),
                 ToolEntry {
                     owner_agent: None,
-                    path: root.path().join("tool.toml"),
+                    script_path: root.path().join("main.lua"),
                     description: "dynamic tool".into(),
                     input_schema: json!({"type":"object","required":["value"]}),
                     owner_task_id: Some("owner".into()),

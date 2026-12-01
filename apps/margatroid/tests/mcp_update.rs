@@ -109,6 +109,61 @@ fn save_failure_preserves_old_configuration_and_next_update_can_locate_it() {
 }
 
 #[test]
+fn discovered_tools_and_updater_use_the_explicit_resource_script() {
+    let (lua, _) = fixture();
+    let source = include_str!("../../../resources/tools/margatroid/mcp-register/dev/main.lua");
+    let prefix = source.split("\nfunction execute(").next().unwrap();
+    let register: mlua::Function = lua
+        .load(format!("{prefix}\nreturn register_server"))
+        .eval()
+        .unwrap();
+    lua.globals()
+        .set("register_server_for_test", register)
+        .unwrap();
+    lua.load(r#"
+        margatroid.process={};margatroid.tools={}
+        local process={}
+        function margatroid.process:start(path,args)
+            assert(path=='/resource/bin/mcp-client')
+            return process
+        end
+        function process:write(frame) assert(decode(frame).operation=='register') end
+        function process:read()
+            return {data=encode({id='new',result={tools={{name='remote.tool',description='remote description',inputSchema={type='object'}}}}})..'\n',eof=false}
+        end
+        local step=0
+        function margatroid:wait_any(operations)
+            step=step+1
+            if step==1 then operations.write();return 'write' end
+            if step==2 then return 'stdout',operations.stdout() end
+            error('test registration completed')
+        end
+        local registered
+        function margatroid.tools:register(request)
+            registered=request.tools
+            assert(#registered==2)
+            for _,tool in ipairs(registered) do
+                assert(tool.script_path=='/resource/main.lua')
+                assert(type(tool.description)=='string' and type(tool.input_schema)=='table')
+                assert(tool.description_path==nil and tool.schema_path==nil)
+                assert(tool.lifetime.task_id=='new')
+            end
+            assert(registered[1].alias=='new_remote_tool')
+            assert(registered[1].description=='remote description')
+            assert(registered[1].binding.kind=='mcp_tool')
+            assert(registered[2].alias=='new_update' and registered[2].binding.kind=='mcp_update')
+        end
+        local returned
+        function margatroid.task:return_result(value) returned=decode(value) end
+        local state={pending={}}
+        methods.prepare(new_args,ctx,state)
+        local ok,err=pcall(register_server_for_test,new_args,ctx,state)
+        assert(not ok and tostring(err):find('test registration completed',1,true))
+        assert(registered and returned.task_id=='new' and writes==1)
+    "#).exec().unwrap();
+}
+
+#[test]
 fn first_registration_deduplicates_replay_and_only_remote_calls_have_short_deadline() {
     let (lua, _) = fixture();
     lua.load(

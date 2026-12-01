@@ -75,9 +75,9 @@ pub(crate) fn handle_import_result(world: &mut World, result: Result<ImportOutpu
             output.context,
             Ok(ToolEntry {
                 owner_agent: None,
-                path: output.path,
                 description: output.description,
                 input_schema: output.input_schema,
+                script_path: output.script_path,
                 owner_task_id: None,
                 binding: None,
             }),
@@ -151,7 +151,7 @@ async fn validate_import(context: ImportContext) -> Result<ImportOutput, ImportE
             ToolResourceError::new(kind, error.to_string()).with_path(&path)
         })?;
         let input = read_tool(&canonical)?;
-        Ok((canonical, input.description, input.input_schema))
+        Ok((input.description, input.input_schema, input.script_path))
     });
     let result = match worker.await {
         Ok(result) => result,
@@ -162,11 +162,11 @@ async fn validate_import(context: ImportContext) -> Result<ImportOutput, ImportE
         .with_path(&context.path)),
     };
     match result {
-        Ok((path, description, input_schema)) => Ok(ImportOutput {
+        Ok((description, input_schema, script_path)) => Ok(ImportOutput {
             context,
-            path,
             description,
             input_schema,
+            script_path,
         }),
         Err(error) => Err(ImportError { context, error }),
     }

@@ -10,11 +10,10 @@ compaction action or advanced editor.
 - Shared protocol/store/components: `../ui/src` (aliased as `@`)
 - Entry: `src/main.ts` and `src/DriverApp.vue`
 - Build: `bun run build`
-- Outputs:
-  - `../resources/agent-drivers/local/coder/latest/subagent-ui/index.html`
-  - `../resources/agent-drivers/local/reviewer/latest/subagent-ui/index.html`
+- Output:
+  - `../resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html`
 
 The project reuses `../ui/node_modules` (created as a symlink by the build) so
 Vue, Pinia and the shared modules resolve to one runtime copy. `driver_ui`
-builds only the full Driver UI; this project builds only the two subagent UI
-resources.
+builds only the full Driver UI; this project builds only the assistant subagent UI
+resource.

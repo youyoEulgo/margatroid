@@ -206,7 +206,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         turn=Some(id)必须非空且Agent为Running、当前有效turn与id匹配；失效或不匹配返回保留call_id/alias的中止工具结果，不注册任务、不启动闭包或进程。
         Registered变体entry = Tools.get(request.alias) or return 对应工具错误
         使用entry.input_schema校验arguments
-        按entry.path执行；
+        按entry.script_path读取实际脚本执行；
         owner_task_id与binding放入context
         Registered变体从SelectedSandbox及Sandboxes取得可选策略；Path仅使用发起者已具备的策略，无此组件时不附加策略，不扩张进程权限。
         模型参数不能覆盖宿主context标记
@@ -230,7 +230,7 @@ launch_tool(launch: ToolLaunchGuard) -> Future<Output = Result<ToolLaunchOutput,
 
 supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
     行为：
-        blocking worker读取程序；Registered变体使用受理时固定的ToolEntry及Schema，Path变体读取实际入口的Tool定义、Schema及程序，不依赖Tools记录；
+        blocking worker读取程序；Registered变体使用受理时固定的ToolEntry及Schema，Path变体按main.lua入口读取同目录description.md、input.schema.json及脚本，不依赖Tools记录；
         sandbox_resource_core::read_sandbox读取策略，不重新读取工具定义。
         校验arguments与本入口的有效schema、具体后端策略；
         检查本任务取消状态后启动run_runner，动态入口不读取注册schema作回退。配置及execute收到相同可信owner_task_id/binding/resource_dir，不接受arguments覆盖。
@@ -248,6 +248,13 @@ supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
         后台异常记录于对应任务error，未回复调用按实际错误完成。
         清理失败及时交付CleanupFailed；
         保持未finish并保留本次runner管理能力继续清理，不标记已finish。
+
+read_program(path: &Path) -> Result<String, ToolError>
+    行为：读取指定script_path的UTF-8脚本正文，IO或编码错误返回ReadFailed。
+register_from_execution(weak: Weak<WorldClosureSender>, source: Entity, task_id: String, invocation: ToolTaskHandle, registration: RegisterToolsRequest) -> Future<Output=Result<(),ToolError>>
+    行为：先在World核对真实调用身份，再由blocking worker通过read_injected_definition取得每项description和schema值、规范script_path并读取脚本；结果返回World再次核对调用、目标和lifetime。
+        lifetime凭证沿既有TaskScope绑定撤销闭包，最后insert_registered_batch原子发布description/input_schema/script_path及归属、binding。失败整批释放待登记凭证，现有条目保持。
+        注册脚本来自显式script_path，实际执行上下文以该脚本父目录为resource_dir。
 
 supervise_tool执行结束收口
     行为：受保护执行Future正常返回代表runner和临时目录清理路径已真实结束，即使业务结果为Err；panic被转换为CleanupFailed且不置cleanup_proven。
@@ -445,6 +452,13 @@ margatroid.process:start(program: String, arguments: Vec<String>) -> Future<Outp
 margatroid.mcl:execute(target: String, instruction: String, arguments: Option<Vec<Value>>) -> Future<Value>
     行为：工具worker通过RunnerFrame::Host转发公共服务，宿主绑定实际ToolTaskHandle.execution_id及取消能力；与自动Lua使用同一LuaServices，原MCL队列/审计/oneshot保留。
         mcl_value把MclValue::Unit显式投影为空JSON对象{}，其他成功值保持原结构，MCL Error保持{Error=...}；不以nil/null表示无数据成功。
+margatroid.agent:info(address: String) -> Future<Value>
+    行为：工具worker经RunnerFrame::Host转交同一LuaServices；服务验证实际执行身份，在一次World闭包内按完整Address唯一定位Agent，核对同Workspace并读取快照。
+agent_info(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>
+    行为：读取Agent的workspace、parent、task_id、project_root、state和turn；相关节点地址要求实际存在。
+        inference读取AgentInferenceConfig.parameters；model按当前路由生成安全公共字段，缺失配置或路由时对应字段为null。
+        tools读取登记描述、schema、script_path及任务绑定，sandboxes读取alias/path；sandbox读取当前选择，data_dir读取实际AgentStorage目录，可选组件缺失时分别交付空集合或null。
+        同一闭包内完成快照读取，执行过程保持来源身份、配置、集合与游标原值。
 margatroid.agent:stop(target: String) -> Future<Value>
     行为：核对实际来源，调用agent_core::StopAgent定位目标创建任务；使用独立受监督请求并在调用者任务之外等待原reply，不能让目标Driver的execute等待自身所属任务finish。
         Lua返回{}仅表示关闭请求已接受，任务最终清理仍由外部监督确认；网络或外部事件调用者可直接等待StopAgent.reply的实际完成。

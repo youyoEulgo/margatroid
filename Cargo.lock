@@ -2845,6 +2845,7 @@ dependencies = [
  "core_plugin",
  "futures-util",
  "image",
+ "inference_core",
  "jsonschema",
  "lua_runtime_core",
  "mcl_core",
@@ -2873,7 +2874,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
- "toml",
 ]
 
 [[package]]

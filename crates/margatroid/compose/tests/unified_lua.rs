@@ -39,8 +39,10 @@ function execute(args,context)
  command('EFFECT ready')
  if args.append then command('INJECT ? TO saved.messages',{{{type='user',content=args.append}}}) end
  if args.model then
-  local model=command('EFFECT model_set ?',{{model='offline'}}).Config
-  assert(model.context_window_tokens==128000)
+  local result=command('EFFECT model_set ?',{{model='offline'}})
+  assert(margatroid.data:encode('json',result)=='{}')
+  local model=margatroid.agent:info(agent.address).model
+  assert(model.id=='offline' and model.context_window_tokens==128000)
  end
  margatroid.task:return_result(agent.address)
  margatroid.task:receive()
@@ -138,8 +140,8 @@ impl Harness {
         let folder = PathBuf::from(format!("tools/probe/{name}/dev"));
         write(
             self.root.path(),
-            folder.join("tool.toml"),
-            "schema_version=1\ndescription='Agent lifecycle driver'\n",
+            folder.join("description.md"),
+            "Agent lifecycle driver",
         );
         write(
             self.root.path(),
@@ -157,7 +159,7 @@ impl Harness {
             folder.join("ui/index.html"),
             "<main>driver-ui</main>",
         );
-        self.root.path().join(folder).join("tool.toml")
+        self.root.path().join(folder).join("main.lua")
     }
     pub fn execute(
         &mut self,

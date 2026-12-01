@@ -1,0 +1,1 @@
+List immediate directory entries using an absolute or project-root-relative path. Returns a JSON array sorted by name, with name, path, and kind (file, directory, symlink, or other). Empty directories return []. Does not recurse. Listings exceeding the shell output budget fail explicitly.
