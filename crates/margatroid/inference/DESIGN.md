@@ -162,7 +162,7 @@ inference_system(world: &mut World)
 read_model_config(path: &Path) -> Result<String,InferenceError>
     行为：blocking调用方有界读取UTF-8，最多1MiB，不做模型语义校验。
 parse_model_routes(source: &str) -> Result<ModelRoutes,InferenceError>
-    行为：解析非空models列表，校验唯一id、model/api_key、HTTP前缀、provider/api_type适配组合及context_window，构造完整路由；错误文本不含凭据。
+    行为：解析显式models列表，空列表构造空路由集合；逐项校验唯一id、model/api_key、HTTP前缀、provider/api_type适配组合及context_window，构造完整路由，错误文本经凭据隔离。
 load_model_routes(path: &Path) -> Result<ModelRoutes,InferenceError>
     行为：read_model_config后parse_model_routes，不查询历史快照。
 model_config_file(path: PathBuf) -> ModelConfigFile

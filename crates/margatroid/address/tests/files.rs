@@ -53,7 +53,7 @@ fn all_four_global_layouts_resolve_to_real_absolute_entries() {
         ("driver", "agent-drivers", "main.lua"),
         ("tool", "tools", "main.lua"),
         ("prompt", "prompts", "prompt.toml"),
-        ("sandbox", "sandboxes", "policy.json"),
+        ("sandbox", "sandboxes", "main.sh"),
     ] {
         let expected = fixture.file(&format!(
             ".margatroid/{directory}/margatroid/sample/dev/{entry}"

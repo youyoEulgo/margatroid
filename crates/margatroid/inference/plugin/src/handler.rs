@@ -55,12 +55,6 @@ pub(crate) fn load_model_routes(path: &Path) -> Result<ModelRoutes, InferenceErr
 fn parse_model_routes(source: &str) -> Result<ModelRoutes, InferenceError> {
     let document: ModelRouteDocument = toml::from_str(source)
         .map_err(|_| error(Kind::InvalidModelRoute, "invalid model route configuration"))?;
-    if document.models.is_empty() {
-        return Err(error(
-            Kind::InvalidModelRoute,
-            "model route configuration is empty",
-        ));
-    }
     let mut entries = BTreeMap::new();
     for config in document.models {
         if config.id.trim().is_empty()

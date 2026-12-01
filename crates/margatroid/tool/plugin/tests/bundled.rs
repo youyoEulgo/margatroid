@@ -54,13 +54,41 @@ impl Fixture {
     fn with_limits(limits: ToolExecutionLimits) -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let mut app = App::new();
+        let runner = {
+            use std::os::unix::fs::PermissionsExt;
+            let home = root.path().join("application home");
+            let bin = home.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            if let Some(landstrip) = std::env::var_os("PATH").and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|path| path.join("landstrip"))
+                    .find(|path| path.is_file())
+            }) {
+                std::os::unix::fs::symlink(landstrip, bin.join("landstrip")).unwrap();
+            }
+            let runner = root.path().join("runner-with-home.sh");
+            let quote = |path: &std::path::Path| {
+                format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+            };
+            std::fs::write(
+                &runner,
+                format!(
+                    "#!/bin/sh\nexport MARGATROID_HOME={}\nexport PATH=/usr/bin:/bin\nexec {} \"$@\"\n",
+                    quote(&home),
+                    quote(std::path::Path::new(env!("CARGO_BIN_EXE_tool_runner")))
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
+            runner
+        };
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(ClosurePlugin)
             .add_closure_system(RuntimePlugin::UPDATE)
             .add_plugin(
                 ToolPlugin::new()
-                    .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
+                    .with_runner_path(runner)
                     .with_limits(limits),
             );
         storage_fixture::config_system(&mut app);
@@ -119,7 +147,7 @@ impl Fixture {
         let directory = self.root.path().join(alias);
         std::fs::create_dir_all(&directory).unwrap();
         if alias == "bash" || alias == "bash-exec" || program.contains("/shell.lua") {
-            shell_client::install_shell(&directory);
+            shell_client::install_shell(&directory, &self.root.path().join("application home"));
         }
         std::fs::write(directory.join("description.md"), "test").unwrap();
         std::fs::write(directory.join("input.schema.json"), "{}").unwrap();
@@ -231,7 +259,11 @@ impl Fixture {
             .canonicalize()
             .unwrap();
         let directory = self.root.path().join("resources").join(alias);
-        shell_client::copy_resource(path.parent().unwrap(), &directory);
+        shell_client::copy_resource(
+            path.parent().unwrap(),
+            &directory,
+            &self.root.path().join("application home"),
+        );
         let path = directory.join("main.lua");
         if !self.app.world().contains_component::<Tools>(self.agent) {
             self.app
@@ -282,7 +314,7 @@ impl Fixture {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../resources/sandboxes/margatroid")
             .join(name)
-            .join("dev/policy.json")
+            .join("dev/main.sh")
             .canonicalize()
             .unwrap();
         let mut entries = Sandboxes::new(crate::test_probe());

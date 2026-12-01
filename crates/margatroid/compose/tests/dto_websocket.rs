@@ -978,7 +978,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     );
     sandboxes.insert(
         "read_only".into(),
-        harness.root.path().join("private/read-only/policy.json"),
+        harness.root.path().join("private/read-only/main.sh"),
     );
     harness
         .app
@@ -1070,7 +1070,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     }
     assert_eq!(
         agent["sandboxes"],
-        json!([{"alias":"read_only","path":harness.root.path().join("private/read-only/policy.json")} ])
+        json!([{"alias":"read_only","path":harness.root.path().join("private/read-only/main.sh")} ])
     );
     assert_eq!(agent["sandbox"], "read_only");
     assert_eq!(
@@ -1859,7 +1859,7 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
             },
         )
         .unwrap();
-    let path = harness.root.path().join("probe/policy.json");
+    let path = harness.root.path().join("probe/main.sh");
     harness
         .app
         .world_mut()
@@ -2887,7 +2887,7 @@ fn resource_query_fixture(h: &mut Harness) {
         ("tools/other/coder/dev", "main.lua"),
         ("agent-drivers/team/driver/dev", "main.lua"),
         ("prompts/team/context/dev", "prompt.toml"),
-        ("sandboxes/team/safe/dev", "policy.json"),
+        ("sandboxes/team/safe/dev", "main.sh"),
     ] {
         let directory = h.root.path().join(folder);
         std::fs::create_dir_all(&directory).unwrap();

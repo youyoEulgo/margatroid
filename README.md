@@ -10,17 +10,18 @@ Margatroid 是一个 Agent 运行框架。它提供 Workspace、Agent 生命周�
 git clone https://github.com/youyoEulgo/margatroid.git
 cd margatroid
 ./install.sh
-./target/release/margatroid
+"$HOME/.local/bin/margatroid"
 ```
 
-安装脚本会编译并安装程序、部署资源及辅助二进制、生成首次配置；已有配置默认保留。模型配置中的API地址、模型和密钥需自行填写。
+安装脚本使用Bash 3及以上版本，负责编译程序、检查并部署资源和依赖。首次启动时，主程序补齐缺失目录、最简服务配置和空模型列表；已有内容继续保留。开始推理前，在模型配置中填写有效的API地址、模型与凭据。
 
 ### 数据目录
 
-应用将数据保存在用户主目录的 `.margatroid` 中，会创建主目录和下列初始子目录；配置和资源由安装脚本部署。
+`MARGATROID_HOME` 指定应用主目录，采用绝对路径；省略时使用用户主目录下的 `.margatroid`。运行时创建缺失的bin与资源目录，将缺失的config.toml初始化为回环监听配置、models.toml初始化为 `models = []`，并向子进程传递解析后的 `MARGATROID_HOME`。构建、资源部署与依赖下载由独立安装脚本执行。
 
 ```text
-~/.margatroid/
+$MARGATROID_HOME/
+├── bin/
 ├── config.toml
 ├── models.toml
 ├── workspaces/
@@ -30,7 +31,7 @@ cd margatroid
 └── tools/
 ```
 
-四类资源目录对应仓库 `resources/` 中的同名目录。
+主程序安装到用户可执行目录 `~/.local/bin/margatroid`。四类资源目录对应仓库 `resources/` 中的同名目录。共用辅助程序tool_runner、Landstrip与shell-client位于应用主目录bin；MCP专用mcp-client位于mcp-register资源的dev/bin，由所属资源按自身路径调用。
 
 服务配置示例，端口仅为示例值：
 
@@ -39,7 +40,7 @@ cd margatroid
 bind = "127.0.0.1:3939"
 ```
 
-`models.toml` 至少配置一个有效路由。以下仅展示格式，使用前替换地址、模型和凭据：
+首次启动的 `models.toml` 使用空模型列表。开始推理前配置至少一个有效路由；以下展示添加路由的完整文件格式，使用前替换地址、模型和凭据：
 
 ```toml
 [[models]]
@@ -53,11 +54,15 @@ api_key = "YOUR_API_KEY"
 
 ### 沙箱
 
-可信 supervisor 在沙箱外管理子进程，选中策略时通过 Landstrip 启动受限 worker。Landstrip按平台使用原生后端：Linux显式选择container，macOS使用Seatbelt。当前工具监督与PTY的平台适配情况见[工具运行说明](crates/margatroid/tool/plugin/README.md)。
+可信supervisor在沙箱外管理子进程，选中沙箱后执行 `/bin/sh main.sh <worker命令及参数>`；脚本通过 `"$@"` 接收完整参数数组，并用 `exec` 交给自己的隔离程序。保持原始PATH；依赖私有二进制的脚本显式设置：
 
-当前验证版本为 Landstrip 0.22.5
+```sh
+export PATH="${MARGATROID_HOME:?}/bin${PATH:+:$PATH}"
+```
 
-默认从 `PATH` 查找 Landstrip；`MARGATROID_SANDBOX_BACKEND` 可指定其可执行文件路径。
+内置资源使用Landstrip 0.22.5，Linux选择container，macOS使用Seatbelt。资源自行读取同目录policy.json；宿主只认识main.sh入口。安装器将共享依赖放入 `$MARGATROID_HOME/bin`，版本匹配时保留现有Landstrip。沙箱选择为空时，supervisor直接运行原始worker命令。平台适配见[工具运行说明](crates/margatroid/tool/plugin/README.md)。
+
+read-only资源允许读取应用bin与tools资源树，应用模型配置及Workspace数据继续按私有目录规则隔离。
 
 ## 资源与扩展
 

@@ -162,7 +162,7 @@ IMPORT TOOL tool:margatroid/task-list:dev AS task_list
 
 ## IMPORT SANDBOX
 
-登记沙箱策略alias，供sandbox_use选择。
+登记沙箱启动脚本alias，供sandbox_use选择。
 
 调用：
 
@@ -173,12 +173,12 @@ IMPORT SANDBOX sandbox:scope/name:tag AS alias
 参数：
 
 - `locator` : string · required <br>
-  完整sandbox资源标识，入口为policy.json。
+  完整sandbox资源标识，入口为main.sh。
 
 - `alias` : identifier · required <br>
   当前目标Agent中的沙箱别名。
 
-返回：Import，kind为Sandbox。策略在导入时校验，后续执行按登记路径读取。
+返回：Import，kind为Sandbox。导入时校验UTF-8脚本，工具执行时通过 `/bin/sh` 调用登记入口，将原始worker命令按参数数组传入。策略文件由该脚本自行管理。
 
 example:
 
@@ -545,7 +545,7 @@ EFFECT sandbox_use ?
 - `arguments[0]` : array<string> · required <br>
   零项或一项。单项选择已导入沙箱，空数组清空当前选择。
 
-返回：Unit。实际工具执行读取所选策略文件。
+返回：Unit。实际工具执行调用所选启动脚本；空选择直接启动worker。
 
 example arguments:
 

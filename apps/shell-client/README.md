@@ -14,7 +14,7 @@
 cargo build --release -p shell-client
 ```
 
-产物为 `target/release/shell-client`，安装器将其复制到 bash 与 bash-exec 的 `dev/bin`。
+产物为 `target/release/shell-client`，安装器将共享程序部署到 `$MARGATROID_HOME/bin/shell-client`；bash与bash-exec通过MARGATROID_HOME构造绝对路径调用。
 调用方建立进程管道，每次发送一个以换行结束的 UTF-8 JSON 对象，并逐行读取响应。
 首个请求选择 `exec` 或 `terminal`；调用方保持 stdin 开启直至操作结束或主动关闭。
 

@@ -116,16 +116,16 @@ fn cloned_import_requests_share_a_single_reply() {
 }
 
 #[test]
-fn reads_fresh_json_objects_without_enforcing_backend_schema() {
+fn reads_fresh_shell_source_without_interpreting_resource_policy() {
     let fixture = Fixture::new();
-    let path = fixture.write("policy.json", r#"{"custom_backend":{"enabled":true}}"#);
+    let path = fixture.write("main.sh", "#!/bin/sh\nexec custom_backend \"$@\"\n");
     let first = read_sandbox(&path, &SandboxReadLimits::default()).unwrap();
     assert_eq!(first.origin, path.canonicalize().unwrap());
-    fixture.write("policy.json", "{}");
+    fixture.write("main.sh", "exec \"$@\"");
     let second = read_sandbox(&path, &SandboxReadLimits::default()).unwrap();
-    assert!(second.policy.as_object().unwrap().is_empty());
-    assert!(first.policy.get("custom_backend").is_some());
-    assert_eq!(path, fixture.path("policy.json"));
+    assert_eq!(second.script, "exec \"$@\"");
+    assert!(first.script.contains("custom_backend"));
+    assert_eq!(path, fixture.path("main.sh"));
     fs::remove_file(&path).unwrap();
     assert_eq!(
         read_sandbox(&path, &SandboxReadLimits::default())
@@ -136,18 +136,18 @@ fn reads_fresh_json_objects_without_enforcing_backend_schema() {
 }
 
 #[test]
-fn validates_nonempty_object_utf8_and_exact_byte_budget() {
+fn validates_nonempty_script_utf8_and_exact_byte_budget() {
     let fixture = Fixture::new();
-    let path = fixture.write("policy.json", "{}");
-    assert!(read_sandbox(&path, &SandboxReadLimits { policy_bytes: 2 }).is_ok());
+    let path = fixture.write("main.sh", "{}");
+    assert!(read_sandbox(&path, &SandboxReadLimits { script_bytes: 2 }).is_ok());
     assert_eq!(
-        read_sandbox(&path, &SandboxReadLimits { policy_bytes: 1 })
+        read_sandbox(&path, &SandboxReadLimits { script_bytes: 1 })
             .unwrap_err()
             .kind,
         Kind::TooLarge
     );
-    for source in ["", " ", "[]", "null", "42", "{invalid}"] {
-        fixture.write("policy.json", source);
+    for source in ["", " ", "\n\t"] {
+        fixture.write("main.sh", source);
         assert_eq!(
             read_sandbox(&path, &SandboxReadLimits::default())
                 .unwrap_err()
@@ -155,7 +155,7 @@ fn validates_nonempty_object_utf8_and_exact_byte_budget() {
             Kind::InvalidDefinition
         );
     }
-    fixture.write("policy.json", [0xff]);
+    fixture.write("main.sh", [0xff]);
     assert_eq!(
         read_sandbox(&path, &SandboxReadLimits::default())
             .unwrap_err()
@@ -171,11 +171,11 @@ fn validates_nonempty_object_utf8_and_exact_byte_budget() {
 }
 
 #[test]
-fn selecting_checks_registered_alias_but_does_not_open_policy() {
+fn selecting_checks_registered_alias_but_does_not_open_script() {
     let mut world = World::new();
     let owner = world.spawn();
     let mut entries = Sandboxes::new(crate::test_probe());
-    entries.insert("safe".into(), PathBuf::from("/missing/policy.json"));
+    entries.insert("safe".into(), PathBuf::from("/missing/main.sh"));
     world.insert_component(owner, entries);
     world.insert_component(owner, SelectedSandbox::new(None, test_probe()));
     world.sandbox_select(owner, Some("safe".into())).unwrap();

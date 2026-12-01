@@ -11,15 +11,12 @@ use tokio::io::AsyncWriteExt;
 use tool_core::ToolExecutionLimits;
 
 #[tokio::test]
-async fn unavailable_selected_backend_never_falls_back_to_unrestricted_worker() {
+async fn missing_selected_script_never_falls_back_to_unrestricted_worker() {
     let root = tempfile::tempdir().unwrap();
-    let policy = root.path().join("policy.json");
-    std::fs::write(&policy, "{}").unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
         .arg("--margatroid-tool-supervisor")
         .arg("--sandbox")
-        .arg(root.path().join("missing-backend"))
-        .arg(&policy)
+        .arg(root.path().join("missing-sandbox.sh"))
         .current_dir(root.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -56,24 +53,14 @@ async fn unavailable_selected_backend_never_falls_back_to_unrestricted_worker() 
 }
 
 #[tokio::test]
-async fn sandbox_startup_failure_preserves_safe_backend_diagnostic_without_raw_stderr() {
-    use std::os::unix::fs::PermissionsExt;
+async fn sandbox_startup_failure_reports_generic_error_without_raw_stderr() {
     let root = tempfile::tempdir().unwrap();
-    let backend = root.path().join("fake-landstrip");
-    let argv_check = if cfg!(target_os = "linux") {
-        "[ \"$1\" = run ] && [ \"$2\" = --backend ] && [ \"$3\" = container ] && [ \"$4\" = -p ]"
-    } else {
-        "[ \"$1\" = run ] && [ \"$2\" = -p ]"
-    };
-    std::fs::write(&backend, format!("#!/bin/sh\n{argv_check} || exit 42\nprintf 'arbitrary private API_KEY=do-not-report\\n\\nkind=internal\\ncode=INTERNAL_ERROR\\nmessage=unsupported guest exit\\n\\n' >&2\nexit 1\n")).unwrap();
-    std::fs::set_permissions(&backend, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let policy = root.path().join("policy.json");
-    std::fs::write(&policy, "{}").unwrap();
+    let script = root.path().join("sandbox wrapper.sh");
+    std::fs::write(&script, "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$2\" = --margatroid-tool-worker ] || exit 42\nprintf 'arbitrary private API_KEY=do-not-report\\n\\nkind=internal\\ncode=INTERNAL_ERROR\\nmessage=unsupported guest exit\\n\\n' >&2\nexit 1\n").unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
         .arg("--margatroid-tool-supervisor")
         .arg("--sandbox")
-        .arg(&backend)
-        .arg(&policy)
+        .arg(&script)
         .current_dir(root.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -101,11 +88,8 @@ async fn sandbox_startup_failure_preserves_safe_backend_diagnostic_without_raw_s
     let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(frame["frame"]["cleanup_proven"], true);
     let error = &frame["frame"]["result"]["Err"];
-    let message = error["message"].as_str().unwrap();
-    assert!(
-        message.contains("sandbox INTERNAL_ERROR: unsupported guest exit"),
-        "{error}"
-    );
+    assert_eq!(error["kind"], "ExecutionFailed");
+    assert_eq!(error["message"], "worker exited without terminal frame");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("do-not-report"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("do-not-report"));
 }
@@ -217,4 +201,87 @@ time.sleep(0.5)
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test]
+async fn sandbox_script_preserves_original_argv_pipes_and_working_directory() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("sandbox resource with spaces");
+    std::fs::create_dir_all(&directory).unwrap();
+    let script = directory.join("main.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$2" = --margatroid-tool-worker ]
+printf '%s\n' "$PWD" > wrapper.cwd
+printf '%s\n' "$PATH" > wrapper.path
+exec "$@"
+"#,
+    )
+    .unwrap();
+    let test_path = "/usr/bin:/bin";
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
+        .arg("--margatroid-tool-supervisor")
+        .arg("--sandbox")
+        .arg(&script)
+        .env("PATH", test_path)
+        .env("MARGATROID_HOME", root.path().join("private home"))
+        .current_dir(&directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    async fn send(input: &mut tokio::process::ChildStdin, value: Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        input.write_all(&bytes).await.unwrap();
+    }
+    send(&mut input,json!({
+        "protocol_version":1,
+        "program":"function configure() return {timeout_ms=30000} end function execute(arguments) margatroid.task:return_result(arguments); margatroid.task:receive() end",
+        "arguments":{"message":"spaces ' and $ preserved"},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":directory},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"script-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":directory,"project_root":directory,"temp_dir":root.path()},
+        "limits":ToolExecutionLimits::default()
+    })).await;
+    let mut returned = false;
+    tokio::time::timeout(Duration::from_secs(10),async {
+        while let Some(line)=lines.next_line().await.unwrap() {
+            let wire:Value=serde_json::from_str(&line).unwrap();let frame=&wire["frame"];
+            match frame["type"].as_str().unwrap() {
+                "configured" => send(&mut input,json!({"protocol_version":1,"frame":{"type":"configured"}})).await,
+                "return" => {
+                    assert_eq!(frame["value"]["message"],"spaces ' and $ preserved");returned=true;
+                    send(&mut input,json!({"protocol_version":1,"frame":{"type":"response","request_id":frame["request_id"],"result":{"Ok":null}}})).await;
+                    send(&mut input,json!({"protocol_version":1,"frame":{"type":"cancel"}})).await;
+                }
+                "stopped" => {assert_eq!(frame["cleanup_proven"],true);break;}
+                other => panic!("unexpected frame {other}: {frame}"),
+            }
+        }
+    }).await.unwrap();
+    drop(input);
+    assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert!(returned);
+    assert_eq!(
+        std::fs::read_to_string(directory.join("wrapper.cwd"))
+            .unwrap()
+            .trim(),
+        directory.to_str().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join("wrapper.path"))
+            .unwrap()
+            .trim(),
+        test_path
+    );
 }

@@ -822,7 +822,7 @@ fn resource(kind: &str) -> Value {
         "driver" => "main.lua",
         "tool" => "main.lua",
         "prompt" => "prompt.toml",
-        _ => "policy.json",
+        _ => "main.sh",
     };
     let path = format!("/resources/{kind}/margatroid/sample/dev/{entry}");
     json!({"address":format!("{kind}:margatroid/sample:dev"),"type":kind,"scope":"margatroid","name":"sample","tag":"dev","path":path,"tool_path":if kind=="tool"{Value::String(path)}else{Value::Null}})

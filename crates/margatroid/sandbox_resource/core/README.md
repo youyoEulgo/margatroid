@@ -1,6 +1,6 @@
 # sandbox_resource_core
 
-本 crate 提供沙箱路径集合、当前选择、通用变化回调、同步策略读取及导入协议。
+本 crate 提供沙箱路径集合、当前选择、通用变化回调、同步脚本读取及导入协议。
 依赖 `core_plugin` 与通用库；文件 I/O 由 `read_sandbox` 实际完成。
 
 ## 主要对象
@@ -10,14 +10,14 @@
 | `Sandboxes` | `new(updates)` 创建集合，`get`、`insert`、`remove`、`iter` 管理路径 |
 | `SelectedSandbox` | `new(alias, updates)` 创建选择，`set` 修改可选 alias |
 | `SandboxObserverFactory` | `for_owner` 生成列表与选择变化回调 |
-| `SandboxInput` | 本次读取的 JSON `policy` 与规范 `origin` |
-| `SandboxReadLimits` | 策略字节预算，默认 8 MiB |
+| `SandboxInput` | 本次读取的 Shell `script` 与规范 `origin` |
+| `SandboxReadLimits` | 脚本字节预算，默认 8 MiB |
 | `WorldSandboxResourceExt` | `sandbox_path` 查询路径，`sandbox_select` 验证并提交选择 |
 | `ImportSandbox` | 携带 owner、alias、路径、取消令牌和共享回复端的事件 |
 
 ## 最小读取流程
 
-准备 UTF-8 JSON 对象策略文件，然后调用同步入口：
+准备非空UTF-8 Shell脚本，然后调用同步入口：
 
 ```rust
 use std::path::Path;
@@ -29,8 +29,8 @@ fn load(entry: &Path) -> Result<SandboxInput, SandboxResourceError> {
 ```
 
 读取器规范化入口并确认普通文件，在打开后和读取过程中检查预算。
-超出预算返回 `TooLarge`，UTF-8、JSON 解析及对象类型错误由错误枚举表达。
-具体执行后端的策略字段校验由使用方完成。
+超出预算返回 `TooLarge`，UTF-8错误和空脚本分别返回 `InvalidUtf8` 与 `InvalidDefinition`。
+策略文件和后端参数由脚本自行管理，脚本在执行方以 `/bin/sh` 启动。
 异步使用方将该同步调用安排到 blocking worker，并等待实际完成。
 
 ## 集合、选择与回调

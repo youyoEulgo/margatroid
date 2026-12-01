@@ -21,7 +21,7 @@ impl Fixture {
             "driver" => "main.lua",
             "tool" => "main.lua",
             "prompt" => "prompt.toml",
-            "sandbox" => "policy.json",
+            "sandbox" => "main.sh",
             _ => unreachable!(),
         };
         let path = roots
@@ -121,6 +121,29 @@ fn driver_and_tool_resources_share_the_main_lua_entry() {
     let tool = values.iter().find(|r| r.address.kind == "tool").unwrap();
     assert_eq!(tool.tool_path.as_ref(), Some(&tool.path));
 }
+#[test]
+fn sandbox_resources_expose_only_the_launch_script_entry() {
+    let f = Fixture::new();
+    let script = f.entry("sandbox", "a", "wrapped", "dev");
+    let policy_only = f.roots().sandbox.join("a/policy-only/dev");
+    std::fs::create_dir_all(&policy_only).unwrap();
+    std::fs::write(policy_only.join("policy.json"), "{}").unwrap();
+    std::fs::write(script.with_file_name("private-policy.json"), "opaque").unwrap();
+    let values = query_resources(
+        &f.roots(),
+        &ResourceQuery {
+            resource_type: Some("sandbox".into()),
+            scope: None,
+            name: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].address.to_string(), "sandbox:a/wrapped:dev");
+    assert_eq!(values[0].path, script.canonicalize().unwrap());
+    assert!(values[0].tool_path.is_none());
+}
+
 #[test]
 fn missing_roots_and_incomplete_entries_are_empty_without_creating_files() {
     let f = Fixture::new();
