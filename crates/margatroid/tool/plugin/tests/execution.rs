@@ -61,6 +61,24 @@ impl Fixture {
 
     fn with_runner(limits: ToolExecutionLimits, runner: &std::path::Path) -> Self {
         let root = tempfile::tempdir().unwrap();
+        let runner = {
+            use std::os::unix::fs::PermissionsExt;
+            let quote = |path: &std::path::Path| {
+                format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+            };
+            let wrapper = root.path().join("runner-with-home.sh");
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nexport MARGATROID_HOME={}\nexec {} \"$@\"\n",
+                    quote(&root.path().join("application home")),
+                    quote(runner)
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+            wrapper
+        };
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
@@ -134,7 +152,7 @@ impl Fixture {
         let directory = self.root.path().join(alias);
         std::fs::create_dir_all(&directory).unwrap();
         if alias == "bash" || alias == "bash-exec" || program.contains("/shell.lua") {
-            shell_client::install_shell(&directory);
+            shell_client::install_shell(&directory, &self.root.path().join("application home"));
         }
         std::fs::write(directory.join("description.md"), "test").unwrap();
         std::fs::write(directory.join("input.schema.json"), "{}").unwrap();
@@ -869,13 +887,13 @@ fn execution_timeout_still_reaps_a_background_vm_after_return() {
 }
 
 #[test]
-fn selected_sandbox_is_read_fresh_and_invalid_policy_never_starts_tool() {
+fn selected_sandbox_is_read_fresh_and_invalid_utf8_never_starts_tool() {
     let mut fixture = Fixture::new();
     fixture.tool("safe", "function execute(args,context) margatroid.task:append_output('must-not-run'); margatroid.task:return_result('unsafe'); margatroid.task:finish(margatroid.context.task_id) end");
-    let policy = fixture.root.path().join("policy.json");
-    std::fs::write(&policy, "[]").unwrap();
+    let script = fixture.root.path().join("main.sh");
+    std::fs::write(&script, [0xff]).unwrap();
     let mut sandboxes = sandbox_resource_core::Sandboxes::new(crate::test_probe());
-    sandboxes.insert("selected".into(), policy);
+    sandboxes.insert("selected".into(), script);
     fixture
         .app
         .world_mut()

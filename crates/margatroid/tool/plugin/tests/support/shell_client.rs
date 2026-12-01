@@ -55,20 +55,20 @@ pub fn shell_client() -> &'static Path {
     })
 }
 
-/// Preserve the resource layout while installing a test-built executable.
-pub fn install_shell(resource: &Path) {
-    std::fs::create_dir_all(resource.join("bin")).unwrap();
+/// Copy the resource script and install its shared executable in the application home.
+pub fn install_shell(resource: &Path, application_home: &Path) {
+    std::fs::create_dir_all(application_home.join("bin")).unwrap();
     std::fs::copy(
         workspace_root().join("resources/tools/margatroid/bash/dev/shell.lua"),
         resource.join("shell.lua"),
     )
     .unwrap();
-    std::fs::copy(shell_client(), resource.join("bin/shell-client")).unwrap();
+    std::fs::copy(shell_client(), application_home.join("bin/shell-client")).unwrap();
 }
 
 // This shared module also serves integration binaries that create only Lua fixtures.
 #[allow(dead_code)]
-pub fn copy_resource(source: &Path, destination: &Path) {
+pub fn copy_resource(source: &Path, destination: &Path, application_home: &Path) {
     std::fs::create_dir_all(destination).unwrap();
     for entry in std::fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();
@@ -76,18 +76,17 @@ pub fn copy_resource(source: &Path, destination: &Path) {
         if entry.file_type().unwrap().is_dir() {
             // Packaged executables are installed only for resources that own them.
             if entry.file_name() != "bin" {
-                copy_resource(&entry.path(), &target);
+                copy_resource(&entry.path(), &target, application_home);
             }
         } else {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
-    if source.join("bin").is_dir()
-        && source
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|alias| alias == "bash" || alias == "bash-exec")
+    if source
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|alias| alias == "bash" || alias == "bash-exec")
     {
-        install_shell(destination);
+        install_shell(destination, application_home);
     }
 }

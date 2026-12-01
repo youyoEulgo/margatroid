@@ -34,9 +34,20 @@ main()
 
 私有：
 ```text
+margatroid_home() -> Result<PathBuf, Error>
+    行为：显式MARGATROID_HOME要求绝对路径；省略时读取HOME或Windows USERPROFILE并拼接.margatroid，结果要求绝对路径。
+
+initialize_home(root: &Path) -> IoResult<()>
+    行为：
+        create_dir_all创建根、bin、workspaces、agent-drivers、prompts、sandboxes、tools
+        对config.toml、models.toml分别以create_new创建；Unix使用0600权限，写入后sync_all
+        config初值为server.bind=127.0.0.1:3939；models初值为models=[]
+        已存在普通文件保留原始内容，由各领域加载器校验；路径为目录等类型时返回InvalidInput
+
 run() -> Result<(), Error>
     行为：
-        从HOME定位.margatroid，构造ApplicationOptions
+        在运行时和App线程创建前解析margatroid_home并设置进程MARGATROID_HOME；PATH保持启动环境。构造ApplicationOptions，data_root取该根，runner_path取current_exe
+        initialize_home(data_root)仅补齐缺失运行结构和最小配置
         app = compose::build_app(options)；启动和退出诊断直接走tracing，遵守配置级别与过滤
         创建信号监听运行时，安装listen_for_shutdown
         app.run_until(stopping.load)

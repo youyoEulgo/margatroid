@@ -144,25 +144,18 @@ pub fn read_sandbox(
     limits: &SandboxReadLimits,
 ) -> Result<SandboxInput, SandboxResourceError> {
     let origin = canonical_file(path)?;
-    let source = read_text(&origin, limits.policy_bytes)?;
+    let source = read_text(&origin, limits.script_bytes)?;
     if source.trim().is_empty() {
         return Err(SandboxResourceError::new(
             Kind::InvalidDefinition,
-            "sandbox policy must be nonempty",
+            "sandbox script must be nonempty",
         )
         .with_path(&origin));
     }
-    let policy: serde_json::Value = serde_json::from_str(&source).map_err(|error| {
-        SandboxResourceError::new(Kind::InvalidDefinition, error.to_string()).with_path(&origin)
-    })?;
-    if !policy.is_object() {
-        return Err(SandboxResourceError::new(
-            Kind::InvalidDefinition,
-            "sandbox policy must be a JSON object",
-        )
-        .with_path(&origin));
-    }
-    Ok(SandboxInput { policy, origin })
+    Ok(SandboxInput {
+        script: source,
+        origin,
+    })
 }
 
 pub type SandboxChanged = std::sync::Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>;

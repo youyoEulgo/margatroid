@@ -16,7 +16,8 @@ return function(context)
     end
 
     local function open(request, limit)
-        local process = margatroid.process:start(context.resource_dir .. "/bin/shell-client", {})
+        local home = assert(os.getenv("MARGATROID_HOME"), "MARGATROID_HOME is required")
+        local process = margatroid.process:start(home .. "/bin/shell-client", {})
         local state = {
             buffer = "", frames = {}, writes = { margatroid.data:encode("json", request) .. "\n" },
             stdout_open = true, stderr_open = true, finished = false,
