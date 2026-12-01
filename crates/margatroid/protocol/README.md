@@ -46,7 +46,7 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 | `AgentUiBundleDto` | 带revision和文件内容的Driver UI资源集合 |
 | `ProtocolError` / `ProtocolErrorDto` | Rust错误与网络错误载荷 |
 
-完整变体和字段集中在 [types.rs](src/types.rs)。节点地址使用 `/demo/assistant` 这类绝对路径，文件资源地址使用 `tool:margatroid/task-list:dev` 这类完整标识。
+工具投影 `AgentToolDto` 包含alias、description、input_schema、script_path及任务归属字段；script_path为实际Lua脚本的绝对路径。完整变体和字段集中在 [types.rs](src/types.rs)。节点地址使用 `/demo/assistant` 这类绝对路径，文件资源地址使用 `tool:margatroid/task-list:dev` 这类完整标识。
 
 ## 流式生成与历史记录
 

@@ -1193,3 +1193,56 @@ async fn stopping_standalone_vm_releases_inflight_http_response() {
     server.join().unwrap();
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn agent_info_standalone_bridge_preserves_target_identity_and_null_model() {
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    let original = fixture
+        .app
+        .world()
+        .get_resource::<LuaServices>()
+        .unwrap()
+        .clone();
+    let expected_source = fixture.owner;
+    let expected_workspace = fixture.workspace;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    fixture.app.world_mut().insert_resource(LuaServices::new(move |identity,method,args| {
+        let original=original.clone();let recorded=recorded.clone();
+        Box::pin(async move {
+            if method=="agent_info" {
+                assert_eq!(identity.source,expected_source);
+                assert_eq!(identity.workspace,expected_workspace);
+                assert_eq!(identity.address,"/test/runtime");
+                assert!(!identity.instance.is_empty());
+                recorded.lock().unwrap().push(args.clone());
+                if args!="/test/runtime" {
+                    return Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"target rejected"));
+                }
+                Ok(json!({"address":"/test/runtime","workspace":"/test","parent":"/test","task_id":"owner-task","project_root":"/project","state":"running","turn":null,"inference":null,"model":null,"tools":[],"sandboxes":[],"sandbox":null,"data_dir":null}))
+            } else {
+                original.call(identity,method,args).await
+            }
+        })
+    }));
+    let instance = fixture
+        .start(
+            r#"
+        local info=margatroid.agent:info('/test/runtime')
+        assert(info.address=='/test/runtime' and info.workspace=='/test')
+        assert(info.inference==margatroid.data.null and info.model==margatroid.data.null)
+        assert(info.turn==margatroid.data.null and #info.tools==0)
+        assert(not pcall(function()margatroid.agent:info('/foreign')end))
+        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        margatroid:wait('/test/runtime')
+    "#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![json!("/test/runtime"), json!("/foreign")]
+    );
+    fixture.stop(instance).await.unwrap();
+    fixture.close().await;
+}

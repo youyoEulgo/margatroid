@@ -311,6 +311,7 @@ local function register_server(arguments, context, state)
             end
             definitions[#definitions + 1] = {
                 alias = alias, description = description,
+                script_path = context.resource_dir .. "/main.lua",
                 input_schema = tool.inputSchema, lifetime = {task_id=context.task_id},
                 binding = { kind = "mcp_tool", remote_tool = tool.name,
                     agent = context.agent_info.address, task_id = context.task_id },
@@ -319,6 +320,7 @@ local function register_server(arguments, context, state)
         aliases[#aliases + 1] = update_alias
         definitions[#definitions + 1] = {
             alias = update_alias,
+            script_path = context.resource_dir .. "/main.lua",
             description = "Replace this MCP server connection with complete new server and alias_prefix parameters, and replace its saved startup registration. Closes the old server task before connecting the new one.",
             input_schema = state.update_schema, lifetime = {task_id = context.task_id},
             binding = {kind = "mcp_update", agent = context.agent_info.address,

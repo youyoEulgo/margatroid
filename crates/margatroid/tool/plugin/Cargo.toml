@@ -11,6 +11,7 @@ tool_core = { path = "../core" }
 lua_runtime_core = { path = "../../lua_runtime/core" }
 storage_core = { path = "../../storage/core" }
 agent_core = { path = "../../agent/core" }
+inference_core = { path = "../../inference/core" }
 workspace_core = { path = "../../workspace/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 sandbox_resource_core = { path = "../../sandbox_resource/core" }

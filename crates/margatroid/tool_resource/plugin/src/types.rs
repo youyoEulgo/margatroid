@@ -22,9 +22,9 @@ pub(crate) struct ImportContext {
 #[derive(Clone)]
 pub(crate) struct ImportOutput {
     pub context: ImportContext,
-    pub path: PathBuf,
     pub description: String,
     pub input_schema: serde_json::Value,
+    pub script_path: PathBuf,
 }
 
 #[derive(Clone)]

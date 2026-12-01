@@ -1242,9 +1242,9 @@ pub struct AgentModelDto {
 #[serde(deny_unknown_fields)]
 pub struct AgentToolDto {
     pub alias: String,
-    pub path: String,
     pub description: String,
     pub input_schema: Value,
+    pub script_path: String,
     pub owner_task_id: Option<String>,
     pub binding: Option<Value>,
 }

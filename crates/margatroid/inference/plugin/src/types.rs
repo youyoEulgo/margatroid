@@ -106,6 +106,38 @@ pub(crate) struct CallBuilder {
     pub arguments: String,
 }
 
+pub(crate) enum ProviderDecoder {
+    Format(FormatDecoder),
+    OpenAiResponses(FormatDecoder),
+}
+
+impl ProviderDecoder {
+    #[cfg(test)]
+    pub(crate) fn format(&self) -> ApiFormat {
+        match self {
+            Self::Format(decoder) | Self::OpenAiResponses(decoder) => decoder.format,
+        }
+    }
+
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
+        match self {
+            Self::Format(decoder) => decoder.push(chunk),
+            Self::OpenAiResponses(decoder) => {
+                decoder.push_with(chunk, OpenAi::<ResponsesRequest>::consume_event)
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<Vec<ProviderFragment>> {
+        match self {
+            Self::Format(decoder) => decoder.finish(),
+            Self::OpenAiResponses(decoder) => {
+                decoder.finish_with(OpenAi::<ResponsesRequest>::consume_event)
+            }
+        }
+    }
+}
+
 pub(crate) struct FormatDecoder {
     pub format: ApiFormat,
     pub buffer: Vec<u8>,
@@ -164,7 +196,7 @@ pub(crate) struct ProviderHttpRequest {
     pub url: Url,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
-    pub decoder: FormatDecoder,
+    pub decoder: ProviderDecoder,
 }
 impl ProviderHttpRequest {
     fn new(
@@ -172,7 +204,7 @@ impl ProviderHttpRequest {
         url: Url,
         headers: HeaderMap,
         body: Vec<u8>,
-        decoder: FormatDecoder,
+        decoder: ProviderDecoder,
     ) -> Self {
         Self {
             method,
@@ -845,12 +877,45 @@ impl OpenAi<ChatCompletionsRequest> {
             &request,
             "/chat/completions",
             false,
-            ApiFormat::ChatCompletions,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
         )
     }
 }
 
 impl OpenAi<ResponsesRequest> {
+    fn consume_event(kind: &str, value: &Value) -> Result<bool> {
+        match kind {
+            "response.metadata" => {
+                if !value["metadata"].is_object() || event_string(value, "response_id")?.is_empty()
+                {
+                    return Err(decode("invalid OpenAI Responses metadata event"));
+                }
+                Ok(true)
+            }
+            "error" | "response.failed" => {
+                let failure = if kind == "response.failed" {
+                    &value["response"]["error"]
+                } else if value["error"].is_object() {
+                    &value["error"]
+                } else {
+                    value
+                };
+                let mut message = format!("provider reported stream failure ({kind})");
+                for field in ["code", "message"] {
+                    if let Some(text) = failure[field].as_str().filter(|text| !text.is_empty()) {
+                        message.push_str(": ");
+                        message.push_str(text);
+                    }
+                }
+                Err(InferenceError::new(
+                    InferenceErrorKind::ResponseInvalid,
+                    message,
+                ))
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn process(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest> {
         let input = request
             .input
@@ -872,7 +937,7 @@ impl OpenAi<ResponsesRequest> {
             },
             "/responses",
             false,
-            ApiFormat::Responses,
+            ProviderDecoder::OpenAiResponses(FormatDecoder::new(ApiFormat::Responses)),
         )
     }
 }
@@ -913,8 +978,12 @@ impl Anthropic<MessagesRequest> {
             }
         }
         request.merge_adjacent_assistants();
-        self.transport
-            .prepare(&request, "/messages", true, ApiFormat::Messages)
+        self.transport.prepare(
+            &request,
+            "/messages",
+            true,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Messages)),
+        )
     }
 }
 
@@ -941,7 +1010,7 @@ impl DeepSeek<ChatCompletionsRequest> {
             },
             "/chat/completions",
             false,
-            ApiFormat::ChatCompletions,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
         )
     }
 }
@@ -963,8 +1032,12 @@ impl DeepSeek<MessagesRequest> {
             }
         }
         request.merge_adjacent_assistants();
-        self.transport
-            .prepare(&request, "/messages", true, ApiFormat::Messages)
+        self.transport.prepare(
+            &request,
+            "/messages",
+            true,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Messages)),
+        )
     }
 }
 
@@ -985,7 +1058,7 @@ impl DeepSeek<ResponsesRequest> {
             },
             "/responses",
             false,
-            ApiFormat::Responses,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Responses)),
         )
     }
 }
@@ -999,7 +1072,7 @@ impl OpenRouter<ChatCompletionsRequest> {
             },
             "/chat/completions",
             false,
-            ApiFormat::ChatCompletions,
+            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
         )
     }
 }
@@ -1010,7 +1083,7 @@ impl Transport {
         request: &T,
         suffix: &str,
         messages_auth: bool,
-        format: ApiFormat,
+        decoder: ProviderDecoder,
     ) -> Result<ProviderHttpRequest> {
         let url = Url::parse(&format!(
             "{}{}",
@@ -1056,7 +1129,7 @@ impl Transport {
             url,
             headers,
             body,
-            FormatDecoder::new(format),
+            decoder,
         ))
     }
 }
@@ -1451,6 +1524,14 @@ impl FormatDecoder {
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
+        self.push_with(chunk, |_, _| Ok(false))
+    }
+
+    fn push_with(
+        &mut self,
+        chunk: &[u8],
+        consume_event: fn(&str, &Value) -> Result<bool>,
+    ) -> Result<Vec<ProviderFragment>> {
         self.bytes = self.bytes.saturating_add(chunk.len());
         if self.bytes > MAX_RESPONSE_BYTES {
             return Err(InferenceError::new(
@@ -1462,7 +1543,7 @@ impl FormatDecoder {
         let mut output = Vec::new();
         while let Some(index) = self.buffer.iter().position(|&byte| byte == b'\n') {
             let line = self.buffer.drain(..=index).collect::<Vec<_>>();
-            output.extend(self.line(&line[..line.len() - 1])?);
+            output.extend(self.line_with(&line[..line.len() - 1], consume_event)?);
         }
         if self.buffer.len().saturating_add(self.data.len()) > MAX_MESSAGE_BYTES {
             return Err(InferenceError::new(
@@ -1473,23 +1554,34 @@ impl FormatDecoder {
         Ok(output)
     }
 
-    pub fn finish(mut self) -> Result<Vec<ProviderFragment>> {
+    pub fn finish(self) -> Result<Vec<ProviderFragment>> {
+        self.finish_with(|_, _| Ok(false))
+    }
+
+    fn finish_with(
+        mut self,
+        consume_event: fn(&str, &Value) -> Result<bool>,
+    ) -> Result<Vec<ProviderFragment>> {
         let mut output = Vec::new();
         if !self.buffer.is_empty() {
             let line = std::mem::take(&mut self.buffer);
-            output.extend(self.line(&line)?);
+            output.extend(self.line_with(&line, consume_event)?);
         }
-        output.extend(self.dispatch()?);
+        output.extend(self.dispatch_with(consume_event)?);
         if !self.terminal {
             return Err(incomplete("provider stream ended without terminal event"));
         }
         Ok(output)
     }
 
-    fn line(&mut self, line: &[u8]) -> Result<Vec<ProviderFragment>> {
+    fn line_with(
+        &mut self,
+        line: &[u8],
+        consume_event: fn(&str, &Value) -> Result<bool>,
+    ) -> Result<Vec<ProviderFragment>> {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
-            return self.dispatch();
+            return self.dispatch_with(consume_event);
         }
         if line.starts_with(b":") {
             return Ok(vec![]);
@@ -1514,7 +1606,10 @@ impl FormatDecoder {
         Ok(vec![])
     }
 
-    fn dispatch(&mut self) -> Result<Vec<ProviderFragment>> {
+    fn dispatch_with(
+        &mut self,
+        consume_event: fn(&str, &Value) -> Result<bool>,
+    ) -> Result<Vec<ProviderFragment>> {
         let data = std::mem::take(&mut self.data);
         let event = std::mem::take(&mut self.event);
         if data.is_empty() {
@@ -1542,6 +1637,12 @@ impl FormatDecoder {
         let kind = event_string(&value, "type")?;
         if !event.is_empty() && event != kind {
             return Err(decode("SSE event and payload type disagree"));
+        }
+        if self.format == ApiFormat::Responses && !self.started && kind != "response.created" {
+            return Err(decode("Responses event before response.created"));
+        }
+        if consume_event(kind, &value)? {
+            return Ok(vec![]);
         }
         if kind == "error" || kind == "response.failed" {
             return Err(decode("provider reported stream failure"));
@@ -1899,9 +2000,6 @@ impl FormatDecoder {
             self.started = true;
             return Ok(vec![]);
         }
-        if !self.started {
-            return Err(decode("Responses event before response.created"));
-        }
         match kind {
             "response.in_progress" => Ok(vec![]),
             "response.output_item.added" => {
@@ -2131,7 +2229,21 @@ impl FormatDecoder {
                 }
                 Ok(vec![])
             }
-            _ => Err(decode("unsupported Responses event")),
+            _ => {
+                let name = if kind.len() <= 128
+                    && kind.starts_with("response.")
+                    && kind.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    }) {
+                    kind
+                } else {
+                    "<invalid event name>"
+                };
+                Err(InferenceError::new(
+                    InferenceErrorKind::ResponseInvalid,
+                    format!("unsupported Responses event: {name}"),
+                ))
+            }
         }
     }
 }

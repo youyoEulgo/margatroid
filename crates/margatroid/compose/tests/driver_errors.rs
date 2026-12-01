@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::oneshot;
 
 const ASSISTANT: &str =
-    include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/base.lua");
+    include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
 
 #[derive(Default)]
 struct Commands {
@@ -92,6 +92,7 @@ impl Fixture {
             match method.as_str(){
                 "execution_finished"|"tools_register"|"task_return_result"=>Ok(json!({})),
                 "agent_create"=>Ok(json!({"address":"/unit/driver-errors"})),
+                "agent_info"=>Ok(json!({"address":"/unit/driver-errors","model":{"context_window_tokens":4096}})),
                 "wait"=>{let(tx,rx)=oneshot::channel();closures.send(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());});let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
                 "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
                 "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:identity.source,source_address:identity.address,source_instance:Some(identity.instance),target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
@@ -136,7 +137,7 @@ impl Fixture {
                         config.insert("initialization".into(),toml::Value::try_from(initialization).unwrap());
                         MclValue::Config(config)
                     }
-                } else if text=="EFFECT model_set ?"{MclValue::Config(toml::from_str("context_window_tokens=4096").unwrap())
+                } else if text=="EFFECT model_set ?"{MclValue::Unit
                 } else if text == "GET session.conversation" {
                     MclValue::Array(MessageArray::Message(state.conversation.clone()))
                 } else if text == "EFFECT block_snapshot ?" {
@@ -304,7 +305,13 @@ async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
             let mut fixture = Fixture::new();
             let instance = fixture.start(source).await.unwrap();
             fixture.settle().await;
-            fixture.commands.lock().unwrap().fail = Some(stage.into());
+            {
+                let mut state = fixture.commands.lock().unwrap();
+                state.fail = Some(stage.into());
+                if stage == "CONFIG GET" {
+                    state.inference_responses.push_back(json!({"type":"assistant","content":"done","stop_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}));
+                }
+            }
             fixture.wake(&instance);
             let exits = fixture.exits.clone();
             fixture
@@ -358,7 +365,11 @@ async fn lua_programming_errors_are_logged_by_host_and_exit_without_script_recov
         let mut fixture = Fixture::new();
         let instance = fixture.start(source).await.unwrap();
         fixture.settle().await;
-        fixture.commands.lock().unwrap().malformed_config = true;
+        {
+            let mut state = fixture.commands.lock().unwrap();
+            state.malformed_config = true;
+            state.inference_responses.push_back(json!({"type":"assistant","content":"done","stop_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}));
+        }
         fixture.wake(&instance);
         let exits = fixture.exits.clone();
         fixture
@@ -469,7 +480,6 @@ async fn compaction_snapshots_before_replacement_and_preserves_context_on_snapsh
             let prefix = source.split("\n    initialize()\n").next().unwrap();
             let program = format!(
                 r#"{prefix}
-active_model = {{context_window_tokens=4096}}
 local before = #command("GET session.conversation").Array.Message
 assert(maybe_compact({{}}) == false)
 local needed = maybe_compact({{usage = {{input_tokens = {tokens}, output_tokens = 0}}}})
@@ -484,7 +494,6 @@ if needed then
 end
 local marker = {{type = "user", content = "probe-ok"}}
 command("EFFECT history_append ?", {{{{marker}}}})
-active_model = {{context_window_tokens=4096}}
 command("EFFECT ready")
 margatroid:wait(agent.address)
 end
@@ -600,7 +609,6 @@ async fn compact_returns_error_or_compact_without_history_or_context_updates_unt
         let prefix = source.split("\n    initialize()\n").next().unwrap();
         let program = format!(
             r#"{prefix}
-active_model={{context_window_tokens=4096}}
 local failed=compact()
 assert(failed.type=="error" and failed.message=="provider connection refused")
 assert(#command("GET session.conversation").Array.Message==4)
@@ -654,7 +662,6 @@ async fn manual_compaction_without_earlier_context_returns_and_records_error_wit
         let prefix = source.split("\n    initialize()\n").next().unwrap();
         let program = format!(
             r#"{prefix}
-active_model={{context_window_tokens=4096}}
 local result=compact()
 assert(result.type=="error" and result.message=="No earlier context to compact")
 process_compaction(result)

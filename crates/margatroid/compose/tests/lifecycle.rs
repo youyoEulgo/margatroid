@@ -170,7 +170,7 @@ async fn mount(
             "/demo".into(),
             Some(node.into()),
             Some("Agent".into()),
-            "/test/driver/tool.toml".into(),
+            "/test/driver/main.lua".into(),
             json!({"node_name":node}),
         )
         .unwrap();
@@ -259,11 +259,7 @@ end
 "#;
 fn driver(root: &Path) -> PathBuf {
     let dir = root.join("tools/probe/driver/dev");
-    write(
-        &dir,
-        "tool.toml",
-        "schema_version=1\nname='driver'\ndescription='Create a persistent test Agent'\n",
-    );
+    write(&dir, "description.md", "Create a persistent test Agent");
     write(
         &dir,
         "input.schema.json",
@@ -272,7 +268,7 @@ fn driver(root: &Path) -> PathBuf {
     write(&dir, "main.lua", DRIVER);
     write(&dir, "setting.toml", "");
     write(&dir, "ui/index.html", "<html>Agent</html>");
-    dir.join("tool.toml")
+    dir.join("main.lua")
 }
 async fn launch(app: &mut App, workspace: Entity, path: Option<PathBuf>) -> ToolExecuteResponse {
     let (tx, mut rx) = oneshot::channel::<Result<ToolExecuteResponse, ToolError>>();

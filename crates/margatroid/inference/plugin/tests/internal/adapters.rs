@@ -77,7 +77,11 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
         }
         let encoded = adapter.encode(domain()).unwrap();
         let outbound = adapter.process_request(encoded).unwrap();
-        assert_eq!(outbound.decoder.format, format);
+        assert_eq!(outbound.decoder.format(), format);
+        assert_eq!(
+            matches!(&outbound.decoder, ProviderDecoder::OpenAiResponses(_)),
+            vendor == Vendor::OpenAi && format == ApiFormat::Responses
+        );
     }
     for (vendor, format) in [
         (Vendor::OpenAi, ApiFormat::Messages),

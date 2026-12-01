@@ -152,7 +152,7 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
         ("process", &["start"]),
         ("http", &["request"]),
         ("mcl", &["execute"]),
-        ("agent", &["create"]),
+        ("agent", &["create", "stop", "data_dir", "info"]),
         ("workspace", &["agents"]),
         ("tools", &["register"]),
         (
@@ -175,7 +175,7 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
             .iter()
             .map(|(_, methods)| methods.len())
             .sum::<usize>(),
-        24
+        27
     );
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, object) = host(kind);

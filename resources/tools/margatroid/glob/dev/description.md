@@ -1,0 +1,1 @@
+Find files matching a glob, including hidden and ignored files while excluding version-control metadata directories. Returns up to 100 paths ordered by modification time, newest first, with an omitted-file count. Paths containing CR or LF show escaped characters. Narrow the search if shell output exceeds its budget.

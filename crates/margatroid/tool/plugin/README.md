@@ -34,7 +34,7 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 }
 ```
 
-随后发送 `ToolExecuteRequest::Path { initiator, path, arguments, reply }` 并推进应用调度，
+随后发送 `ToolExecuteRequest::Path { initiator, path, arguments, reply }`，其中path为工具的main.lua绝对路径，并推进应用调度，
 从 reply 读取结果，继续等待任务集合清空；测试同时演示真实 schema 校验。
 注册入口的调用、原调用 ID 和 alias 关联见 [执行测试](tests/execution.rs)。
 `ToolPlugin::new()` 选择当前程序同目录的 runner；`with_schedule` 接受 UPDATE 或 POST_UPDATE。
@@ -54,7 +54,9 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 
 ## 来源身份与业务能力
 
-工具的真实资源路径、任务实例和 binding 由宿主放入 context，参数按该工具 schema 解释。
+工具记录保存description与input_schema值及script_path。Registered按登记的schema快照校验，每次执行读取script_path；Path按main.lua定位同目录description.md与input.schema.json。context.resource_dir取实际脚本父目录，source_origin为实际脚本路径。
+
+动态注册要求显式script_path。描述支持description字符串或description_path文件，schema支持input_schema值或schema_path文件，每对来源选择一项。异步worker读取并校验材料，World阶段复核执行身份、目标及lifetime，再原子发布整批值快照。
 `install_lua_services` 建立带 `LuaExecutionIdentity` 的服务边界，在 World 闭包中核对来源与目标。
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。

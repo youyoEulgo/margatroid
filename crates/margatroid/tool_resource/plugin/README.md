@@ -17,7 +17,7 @@
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 给出完整可执行流程：
 
 1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`、`ClosurePlugin`，为 `RuntimePlugin::UPDATE` 调用 `add_closure_system`，再安装 `ToolResourcePlugin`。
-2. 创建 owner，准备工具目录的绝对入口路径。
+2. 创建 owner，准备工具目录main.lua的绝对入口路径。
 3. 创建 oneshot channel，把 sender 包装为 `Arc<Mutex<Option<_>>>`，构造 `ImportTool`。
 4. 调用 `world.emit_event(request)`，持续驱动 App，接收 oneshot 的最终结果。
 5. 成功后借用 owner 的 `Tools`，通过 alias 取得路径、描述和 schema。
@@ -32,7 +32,7 @@
 同步文件校验规则见 [core 文档](../core/README.md)。
 
 Handler 先认领回复端，在 `spawn_blocking` 中规范化路径并调用 `read_tool`。
-异步服务等待 worker 完成，交回规范路径、描述和 schema。
+异步服务等待 worker 完成，交回规范script_path、描述和schema；Tools保存本次定义快照。
 结果入口再次核对完整 Entity 与取消状态，创建所需 `Tools`，再经 `insert` 登记。
 导入记录的任务归属和 binding 均为 `None`；相同 alias 返回 `AliasConflict`。
 成功回复发生在集合发布之后，失败保留原有条目。

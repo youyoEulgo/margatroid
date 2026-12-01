@@ -50,7 +50,7 @@ mod linux {
                 let entry = entry.unwrap();
                 let name = entry.file_name();
                 if entry.file_type().unwrap().is_file()
-                    && (name == "tool.toml"
+                    && (name == "description.md"
                         || name == "input.schema.json"
                         || entry
                             .path()
@@ -60,14 +60,14 @@ mod linux {
                     std::fs::copy(entry.path(), resource.join(name)).unwrap();
                 }
             }
-            let imported = read_tool(&resource.join("tool.toml")).unwrap();
+            let imported = read_tool(&resource.join("main.lua")).unwrap();
             let mut tools = Tools::new();
             tools
                 .insert(
                     "skill_register".into(),
                     ToolEntry {
                         owner_agent: None,
-                        path: imported.origin,
+                        script_path: imported.origin,
                         description: imported.description,
                         input_schema: imported.input_schema,
                         owner_task_id: None,
@@ -430,7 +430,7 @@ mod linux {
         let definitions = f.tools();
         assert_eq!(definitions.len(), 2);
         let entry = definitions.get(ALIAS).unwrap();
-        assert_eq!(entry.path, f.resource.join("tool.toml"));
+        assert_eq!(entry.script_path, f.resource.join("main.lua"));
         assert_eq!(entry.owner_task_id, None);
         assert_eq!(entry.description, DESCRIPTION);
         let binding = entry.binding.as_ref().unwrap();

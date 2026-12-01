@@ -38,14 +38,14 @@ fn main() -> Result<(), address::AddressError> {
 
 | 类型 | `ResourceRoots` 下的目录 | 入口文件 |
 | --- | --- | --- |
-| `driver` | `agent-drivers` | `base.lua` |
-| `tool` | `tools` | `tool.toml` |
+| `driver` | `agent-drivers` | `main.lua` |
+| `tool` | `tools` | `main.lua` |
 | `prompt` | `prompts` | `prompt.toml` |
 | `sandbox` | `sandboxes` | `policy.json` |
 
-例如，工具地址 `tool:margatroid/task-list:dev` 对应工具根目录下的 `margatroid/task-list/dev/tool.toml`。文件解析逐层检查真实路径与资源根的包含关系。
+例如，工具地址 `tool:margatroid/task-list:dev` 对应工具根目录下的 `margatroid/task-list/dev/main.lua`。文件解析逐层检查真实路径与资源根的包含关系。
 
-`query_resources` 接收 `ResourceRoots` 和 `ResourceQuery`，完成一次资源枚举。筛选项为类型、作用域和名称，结果包含全部匹配标签，并按地址各段排序。每条 `ResourceFile` 包含资源地址、入口路径及可选的工具启动清单路径。异步调用方通过 blocking worker 执行这类文件系统操作。
+`query_resources` 接收 `ResourceRoots` 和 `ResourceQuery`，完成一次资源枚举。筛选项为类型、作用域和名称，结果包含全部匹配标签，并按地址各段排序。每条 `ResourceFile` 包含资源地址、入口路径及可选的工具脚本路径。异步调用方通过 blocking worker 执行这类文件系统操作。
 
 ## 接口与示例
 

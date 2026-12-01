@@ -71,28 +71,29 @@ impl Tools {
                     Kind::AliasConflict,
                     format!("alias {alias} is already registered"),
                 )
-                .with_path(&entry.path));
+                .with_path(&entry.script_path));
             }
-            if !entry.path.is_absolute()
-                || entry
-                    .path
+            let path = &entry.script_path;
+            if !path.is_absolute()
+                || path
                     .components()
                     .any(|part| matches!(part, PathComponent::ParentDir))
             {
                 return Err(ToolResourceError::new(
                     Kind::InvalidPath,
-                    "entry path must be absolute without parent traversal",
+                    "tool file path must be absolute without parent traversal",
                 )
-                .with_path(&entry.path));
+                .with_path(path));
             }
             if entry.description.trim().is_empty() {
                 return Err(ToolResourceError::new(
                     Kind::InvalidDefinition,
                     "description must be nonempty",
                 )
-                .with_path(&entry.path));
+                .with_path(&entry.script_path));
             }
-            validate_schema(&entry.input_schema).map_err(|error| error.with_path(&entry.path))?;
+            validate_schema(&entry.input_schema)
+                .map_err(|error| error.with_path(&entry.script_path))?;
         }
         if entries.is_empty() {
             return Ok(());

@@ -170,7 +170,7 @@ async fn mount(
             "/demo".into(),
             Some(node.into()),
             Some("Agent".into()),
-            "/test/driver/tool.toml".into(),
+            "/test/driver/main.lua".into(),
             json!({"node_name":node}),
         )
         .unwrap();
@@ -261,7 +261,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
             vec![json!({"model":"offline"})]
         )
         .await,
-        MclValue::Config(_)
+        MclValue::Unit
     ));
     for ready in [false, true] {
         if ready {

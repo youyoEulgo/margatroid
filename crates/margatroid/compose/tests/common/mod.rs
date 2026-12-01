@@ -5,7 +5,7 @@ pub fn tool(path: impl AsRef<Path>) -> ToolEntry {
     let input = read_tool(path.as_ref()).unwrap();
     ToolEntry {
         owner_agent: None,
-        path: input.origin,
+        script_path: input.origin,
         description: input.description,
         input_schema: input.input_schema,
         owner_task_id: None,

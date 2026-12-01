@@ -1985,3 +1985,228 @@ async fn execution_tags_are_only_delivery_metadata_and_never_enter_provider_http
         assert!(failed["message"].get("tag").is_none());
     }
 }
+
+fn responses_provider_decoder(provider: &str) -> ProviderDecoder {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = provider.into();
+    selected.api_type = "responses".into();
+    build_request(
+        DomainRequest {
+            messages: request().messages,
+            tools: vec![],
+            config: request().config,
+        },
+        &selected,
+    )
+    .unwrap()
+    .decoder
+}
+
+fn decode_provider_events(
+    mut decoder: ProviderDecoder,
+    events: &[Value],
+) -> Result<InferenceResponse, InferenceError> {
+    let trace = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    let mut accumulator = ResponseAccumulator::default();
+    for byte in trace.as_bytes() {
+        for fragment in decoder.push(&[*byte])? {
+            accumulator.accept(fragment)?;
+        }
+    }
+    for fragment in decoder.finish()? {
+        accumulator.accept(fragment)?;
+    }
+    accumulator.response()
+}
+
+#[test]
+fn responses_metadata_is_consumed_without_changing_content_or_terminal() {
+    let metadata = json!({"type":"response.metadata","response_id":"response-test","sequence_number":4,"metadata":{"openai_chatgpt_moderation_metadata":{"private_marker":"adapter-only-metadata"}}});
+    let events = vec![
+        json!({"type":"response.created","response":{"id":"response-test"}}),
+        metadata.clone(),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+        json!({"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"你"}),
+        metadata.clone(),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"好"}),
+        json!({"type":"response.output_text.done","output_index":0,"text":"你好"}),
+        json!({"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"你好"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"你好"}]}}),
+        json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}),
+    ];
+    let result = decode_provider_events(responses_provider_decoder("openai"), &events).unwrap();
+    assert_eq!(result.content.as_deref(), Some("你好"));
+    assert_eq!(result.stop_reason, InferenceStopReason::Completed);
+    assert_eq!(result.usage.unwrap().output_tokens, 2);
+    assert_eq!(
+        decode_provider_events(
+            responses_provider_decoder("openai"),
+            &events[..events.len() - 1]
+        )
+        .unwrap_err()
+        .kind,
+        Kind::ResponseIncomplete
+    );
+    let mut after_terminal = events.clone();
+    after_terminal.push(metadata.clone());
+    assert_eq!(
+        decode_provider_events(responses_provider_decoder("openai"), &after_terminal)
+            .unwrap_err()
+            .kind,
+        Kind::ResponseInvalid
+    );
+    assert_eq!(
+        decode_provider_events(responses_provider_decoder("openai"), &[metadata])
+            .unwrap_err()
+            .kind,
+        Kind::ResponseInvalid
+    );
+    let encoded = serde_json::to_string(
+        &decode_provider_events(responses_provider_decoder("openai"), &events).unwrap(),
+    )
+    .unwrap();
+    assert!(!encoded.contains("adapter-only-metadata"));
+    assert!(!encoded.contains("moderation_metadata"));
+}
+
+#[test]
+fn responses_metadata_requires_an_object_and_response_identifier() {
+    for event in [
+        json!({"type":"response.metadata","response_id":"response-test","metadata":null}),
+        json!({"type":"response.metadata","response_id":"response-test","metadata":[]}),
+        json!({"type":"response.metadata","response_id":"","metadata":{}}),
+        json!({"type":"response.metadata","metadata":{}}),
+    ] {
+        let events = [json!({"type":"response.created"}), event];
+        assert_eq!(
+            decode_provider_events(responses_provider_decoder("openai"), &events)
+                .unwrap_err()
+                .kind,
+            Kind::ResponseInvalid
+        );
+    }
+}
+
+#[test]
+fn responses_metadata_is_isolated_to_openai_responses() {
+    let events = [
+        json!({"type":"response.created"}),
+        json!({"type":"response.metadata","response_id":"response-test","metadata":{}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"ok"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"ok"}]}}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ];
+    assert_eq!(
+        decode_events(ApiFormat::Responses, &events)
+            .unwrap_err()
+            .kind,
+        Kind::ResponseInvalid
+    );
+    assert_eq!(
+        decode_provider_events(responses_provider_decoder("deepseek"), &events)
+            .unwrap_err()
+            .kind,
+        Kind::ResponseInvalid
+    );
+    assert_eq!(
+        decode_provider_events(responses_provider_decoder("openai"), &events)
+            .unwrap()
+            .stop_reason,
+        InferenceStopReason::Completed
+    );
+
+    let mut decoder = responses_provider_decoder("openai");
+    decoder
+        .push(b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n")
+        .unwrap();
+    let mismatched = format!("event: response.output_text.delta\ndata: {}\n\n", events[1]);
+    assert_eq!(
+        decoder.push(mismatched.as_bytes()).err().unwrap().kind,
+        Kind::ResponseInvalid
+    );
+}
+
+#[test]
+fn unsupported_responses_events_report_only_a_bounded_safe_event_name() {
+    let events = [
+        json!({"type":"response.created"}),
+        json!({"type":"response.future_event","private":"not-for-diagnostics"}),
+    ];
+    let failure = decode_events(ApiFormat::Responses, &events).unwrap_err();
+    let specialized_failure =
+        decode_provider_events(responses_provider_decoder("openai"), &events).unwrap_err();
+    assert_eq!(specialized_failure.kind, Kind::ResponseInvalid);
+    assert!(specialized_failure
+        .message
+        .contains("response.future_event"));
+    assert!(failure.message.contains("response.future_event"));
+    assert!(!failure.message.contains("not-for-diagnostics"));
+    for name in [
+        "https://user:private@host/event?api_key=secret".to_owned(),
+        "response.".to_owned() + &"x".repeat(1000),
+    ] {
+        let events = [json!({"type":"response.created"}), json!({"type":name})];
+        let failure = decode_events(ApiFormat::Responses, &events).unwrap_err();
+        assert!(failure.message.contains("<invalid event name>"));
+        assert!(!failure.message.contains("api_key"));
+        assert!(failure.message.len() < 128);
+    }
+}
+
+#[test]
+fn openai_failed_events_extract_only_error_code_and_message() {
+    for event in [
+        json!({"type":"error","code":"server_is_overloaded","message":"capacity exhausted","debug":"not-for-domain"}),
+        json!({"type":"error","error":{"code":"slow_down","message":"retry later","debug":"not-for-domain"}}),
+        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"capacity exhausted","debug":"not-for-domain"}}}),
+    ] {
+        let events = [json!({"type":"response.created"}), event];
+        let failure =
+            decode_provider_events(responses_provider_decoder("openai"), &events).unwrap_err();
+        assert_eq!(failure.kind, Kind::ResponseInvalid);
+        assert!(
+            failure.message.contains("server_is_overloaded")
+                || failure.message.contains("slow_down")
+        );
+        assert!(!failure.message.contains("not-for-domain"));
+        assert!(failure.details.is_none());
+        let generic = decode_events(ApiFormat::Responses, &events).unwrap_err();
+        assert_eq!(generic.message, "provider reported stream failure");
+        let deepseek =
+            decode_provider_events(responses_provider_decoder("deepseek"), &events).unwrap_err();
+        assert_eq!(deepseek.message, "provider reported stream failure");
+    }
+}
+
+#[test]
+fn stream_errors_redact_credentials_before_applying_message_budget() {
+    let key = "private-key-crossing-message-budget";
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")).unwrap(),
+    );
+    let secrets = provider_error_secrets(&headers);
+    let failure = InferenceError::new(
+        Kind::ResponseInvalid,
+        format!(
+            "{}{} https://provider.invalid/secret",
+            "x".repeat(MAX_STATUS_ERROR_BYTES - 8),
+            key
+        ),
+    );
+    let failure = safe_stream_error(failure, &secrets);
+    assert!(failure.message.chars().count() <= MAX_STATUS_ERROR_BYTES);
+    assert!(!failure.message.contains("private-"));
+    assert!(!failure.message.contains("provider.invalid"));
+}

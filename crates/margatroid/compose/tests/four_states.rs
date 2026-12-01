@@ -170,7 +170,7 @@ async fn mount(
             "/demo".into(),
             Some(node.into()),
             Some("Agent".into()),
-            "/test/driver/tool.toml".into(),
+            "/test/driver/main.lua".into(),
             json!({"node_name":node}),
         )
         .unwrap();

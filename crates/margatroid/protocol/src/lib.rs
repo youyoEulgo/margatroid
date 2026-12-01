@@ -705,6 +705,18 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                     if let Some(tools) = item.get("tools").and_then(Value::as_array) {
                         for tool in tools {
                             require_fields(tool, &["owner_task_id", "binding"])?;
+                            let script_path = tool["script_path"]
+                                .as_str()
+                                .ok_or_else(|| invalid("tool script path missing"))?;
+                            validate_absolute_path(script_path)?;
+                            if std::path::Path::new(script_path)
+                                .components()
+                                .any(|part| matches!(part, std::path::Component::ParentDir))
+                            {
+                                return Err(invalid(
+                                    "tool script path must identify an absolute resource entry",
+                                ));
+                            }
                             if !tool["input_schema"].is_object() {
                                 return Err(invalid("tool input_schema must be an object"));
                             }

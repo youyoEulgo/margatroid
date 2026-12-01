@@ -77,7 +77,7 @@ Address：实体节点地址，公开组件
 resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     行为：
         解析type:scope/name:tag，必须显式提供非空tag，不补齐默认值。
-        按资源类型的磁盘布局解析真实入口文件，类型对应根目录由调用方提供。
+        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，sandbox入口为policy.json；类型对应根目录由调用方提供。
         规范化root与候选路径，要求候选仍位于root内且为真实普通文件。
         返回规范绝对路径；格式错误、越界、不存在或非文件时返回错误。
 
@@ -85,7 +85,7 @@ query_resources(roots: &ResourceRoots, query: &ResourceQuery) -> Result<Vec<Reso
     行为：同步只读文件枚举，异步调用方在blocking worker执行；不读取程序、配置正文或创建任何目录。
         校验可选type只允许driver/tool/prompt/sandbox，scope与name遵循文件资源段规则；各条件精确匹配并取交集，省略条件不限，返回所有tag。
         仅扫描匹配的scope/name目录，跳过不完整入口、非法名称及越界链接；类型根不存在返回空列表，实际目录读取失败返回错误。
-        入口path沿resolve_file规则，tool的tool_path等于path，driver额外定位同目录tool.toml，无工具清单或其他类型时tool_path=None。
+        入口path沿resolve_file规则，driver与tool的tool_path均为Some(path)，prompt与sandbox的tool_path为None。
         结果按type/scope/name/tag稳定升序；每次查询读取当前文件系统，不保存索引、不建立监控、不发同步事件。
 ```
 

@@ -44,11 +44,7 @@ fn real_tool_worker_http_posts_binary_and_preserves_redirect_response() {
         stream.write_all(b"HTTP/1.1 302 Found\r\nContent-Length: 4\r\nLocation: http://127.0.0.1:1/should-not-follow\r\nX-Test: a\r\nX-Test: b\r\nConnection: close\r\n\r\n\x00\xffok").unwrap();
     });
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("tool.toml"),
-        "schema_version=1\ndescription='HTTP integration'\n",
-    )
-    .unwrap();
+    std::fs::write(root.path().join("description.md"), "HTTP integration").unwrap();
     std::fs::write(
         root.path().join("input.schema.json"),
         "{\"type\":\"object\"}",
@@ -79,7 +75,7 @@ fn real_tool_worker_http_posts_binary_and_preserves_redirect_response() {
     let (sender, mut reply) = oneshot::channel();
     app.world().emit_event(ToolExecuteRequest::Path {
         initiator: owner,
-        path: root.path().join("tool.toml"),
+        path: root.path().join("main.lua"),
         arguments: json!({"url":url}),
         reply: Arc::new(Mutex::new(Some(sender))),
     });

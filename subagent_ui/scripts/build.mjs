@@ -11,10 +11,6 @@ const targets = [
     root,
     "../resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html",
   ),
-  resolve(
-    root,
-    "../resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html",
-  ),
 ];
 
 const dependencies = join(root, "node_modules");

@@ -165,8 +165,8 @@ end
     );
     write(
         &root,
-        "tools/margatroid/shutdown/dev/tool.toml",
-        "schema_version=1\ndescription='test-owned persistent child process'\n",
+        "tools/margatroid/shutdown/dev/description.md",
+        "test-owned persistent child process",
     );
     write(
         &root,
@@ -224,15 +224,15 @@ wait
     );
     write(
         &root,
-        "agent-drivers/margatroid/shutdown/dev/tool.toml",
-        "schema_version=1\ndescription='shutdown Driver'\n",
+        "agent-drivers/margatroid/shutdown/dev/description.md",
+        "shutdown Driver",
     );
     write(
         &root,
         "agent-drivers/margatroid/shutdown/dev/input.schema.json",
         r#"{"type":"object","properties":{"node_name":{"type":"string"}},"required":["node_name"],"additionalProperties":false}"#,
     );
-    root.join("agent-drivers/margatroid/shutdown/dev/tool.toml")
+    root.join("agent-drivers/margatroid/shutdown/dev/main.lua")
 }
 
 async fn request(socket: &mut Socket, kind: &str, id: &str, message: Value) -> Value {
@@ -341,7 +341,7 @@ async fn shutdown_case(name: &str, repeat: bool) {
     );
     let created = request(&mut socket, "workspace.create", "create", json!({"address":"/shutdown","alias":"Shutdown test","project_root":home.path().join("project")})).await;
     assert_eq!(created["success"], true, "{created}");
-    let started = request(&mut socket, "agent.start", "start", json!({"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/tool.toml"),"arguments":{"node_name":"fixture"}})).await;
+    let started = request(&mut socket, "agent.start", "start", json!({"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/main.lua"),"arguments":{"node_name":"fixture"}})).await;
     assert_eq!(started["type"], "agent.start.result", "{started}");
     assert_eq!(started["success"], true, "{started}");
     let states = request(&mut socket, "agent.req", "agents", json!({})).await;
@@ -599,7 +599,7 @@ end
     if starting {
         socket
             .send(Message::Text(
-                json!({"type":"agent.start","id":"start","message":{"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/tool.toml"),"arguments":{"node_name":"fixture"}}})
+                json!({"type":"agent.start","id":"start","message":{"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/main.lua"),"arguments":{"node_name":"fixture"}}})
                     .to_string()
                     .into(),
             ))
@@ -620,7 +620,7 @@ end
             &mut socket,
             "agent.start",
             "start",
-            json!({"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/tool.toml"),"arguments":{"node_name":"fixture"}}),
+            json!({"mode":"new","workspace":"/shutdown","tool_path":home.path().join(".margatroid/agent-drivers/margatroid/shutdown/dev/main.lua"),"arguments":{"node_name":"fixture"}}),
         )
         .await;
         assert_eq!(response["success"], false, "{response}");

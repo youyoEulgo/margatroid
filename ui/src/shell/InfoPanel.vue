@@ -235,7 +235,7 @@ onMounted(async () => {
               <span>{{ tool.description }}</span>
             </summary>
             <p class="info-description">{{ tool.description }}</p>
-            <p class="info-path">{{ tool.path }}</p>
+            <p class="info-path">{{ tool.script_path }}</p>
             <p v-if="tool.owner_task_id" class="info-path">owner: {{ tool.owner_task_id }}</p>
             <pre v-if="tool.input_schema">{{ JSON.stringify(tool.input_schema, null, 2) }}</pre>
             <pre v-if="tool.binding !== null">{{ JSON.stringify(tool.binding, null, 2) }}</pre>

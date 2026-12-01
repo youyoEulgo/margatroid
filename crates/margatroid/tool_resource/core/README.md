@@ -8,7 +8,7 @@
 | 对象 | 用途与入口 |
 | --- | --- |
 | `Tools` | `new` 创建集合，`observe` 绑定变化回调，`get` / `iter` 查询可用条目 |
-| `ToolEntry` | 保存入口路径、描述、schema、任务归属和 binding，字段见 [types](src/types.rs) |
+| `ToolEntry` | 保存script_path、描述、schema、任务归属和 binding，字段见 [types](src/types.rs) |
 | `ToolInput` | `read_tool` 返回的临时读取材料，包含程序文本 |
 | `RegistrationId` / `RegistrationBinding` | 唯一注册凭证、guard 和可用性回调 |
 | `RegisterToolsRequest` | 动态工具请求；每项 `lifetime` 用 `TaskReference` 指定任务 |
@@ -17,7 +17,7 @@
 
 ## 最小读取流程
 
-准备包含有效清单、schema 和 Lua 文本的工具目录，然后调用：
+准备包含description.md、input.schema.json和main.lua的工具目录，然后调用：
 
 ```rust
 use std::path::Path;
@@ -29,10 +29,10 @@ fn description(entry: &Path) -> Result<String, ToolResourceError> {
 }
 ```
 
-读取器规范化入口并确认普通文件，读取同目录的 `input.schema.json` 与 `main.lua`。
-相邻文件的真实路径须位于入口父目录内，所有文件采用 UTF-8。
-清单要求 `schema_version = 1` 和包含有效文本的 `description`；schema 要求 JSON 对象，
-支持内部引用，并通过 `jsonschema` 编译校验。外部引用返回 `InvalidDefinition`。
+`read_tool`以main.lua为入口，读取同目录description.md与input.schema.json；相邻文件真实路径位于入口父目录内。
+`read_tool_files(description_path, schema_path, script_path)`接收三个显式绝对路径，分别规范化后读取，可来自各自的目录。
+所有文件采用UTF-8，描述要求有效文本；schema要求JSON对象，支持内部引用并通过jsonschema编译校验。外部引用返回InvalidDefinition。
+`read_tool_definition`仅读取描述和schema；`read_description`与`read_input_schema`分别提供单文件入口。
 
 ## 登记与生命周期
 
@@ -42,7 +42,7 @@ fn description(entry: &Path) -> Result<String, ToolResourceError> {
 `get` 和 `iter` 根据注册的可用性回调筛选条目，guard 随登记移除或集合销毁而释放。
 
 动态请求通过 `agent` 选择目标，每项 `lifetime` 记录任务引用；宿主解析后生成
-`ToolEntry` 的任务归属字段和 `RegistrationBinding`。具体字段以 [类型声明](src/types.rs)
+`ToolEntry`的任务归属字段和 `RegistrationBinding`。每项要求script_path；description与description_path选择一个，input_schema与schema_path选择一个。`read_injected_definition`在注册阶段解析两组来源并校验，集合保存描述和schema值的快照。具体字段以 [类型声明](src/types.rs)
 及 [集合实现](src/components.rs) 为准。
 
 ## 接口参考
