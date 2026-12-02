@@ -28,7 +28,9 @@ export interface WorkspaceConfig {
   cache: WorkspaceDefinition;
 }
 export interface ClientInfo {
-  address: string;
+  /** New servers return name; older running daemons returned address. */
+  name?: string;
+  address?: string;
   client_type: string;
 }
 export interface ProtocolError {
@@ -50,7 +52,7 @@ export interface UserImage {
   media_type: string;
   data: string;
 }
-export type AgentMessage = { sequence?: number } & (
+export type AgentMessage = { sequence?: number; tag?: AgentTag | string | null } & (
   | { type: 'system'; content: string }
   | { type: 'user'; content: string; data?: UserImage[] }
   | {
@@ -72,10 +74,18 @@ export type AgentMessage = { sequence?: number } & (
     }
   | { type: 'error'; message: string; request_id?: string }
   | { type: 'inject'; messages: AgentMessage[] }
+  | { type: 'tag'; tag: AgentTag }
 );
 export interface AgentCreator {
   address: string;
   task_id: string;
+}
+export interface AgentTag {
+  token?: string;
+  inference?: unknown;
+  compact?: unknown;
+  retry?: { attempt?: number; total?: number; delay_ms?: number } & Record<string, unknown>;
+  [key: string]: unknown;
 }
 export interface AgentState {
   workspace: WorkspaceRef;
@@ -315,7 +325,7 @@ type Page<T> = { id: string } & AgentTarget &
   );
 export type ServerMessage =
   | ({ type: 'connection.register.result'; id: string } & (
-      { success: true; client: { address: string; client_type: string } } | Failure
+      { success: true; client: ClientInfo } | Failure
     ))
   | ({ type: 'workspace.res'; id: string } & (
       { success: true; workspaces: WorkspaceSnapshot[] } | Failure
@@ -359,7 +369,7 @@ export type ServerMessage =
   | ({
       type: 'agent.message.chunk.sync';
       turn: string | null;
-      tag: string | null;
+      tag: AgentTag | string | null;
       generation: string;
       sequence: number;
       content: string;
@@ -368,7 +378,7 @@ export type ServerMessage =
   | ({
       type: 'agent.message.full.sync';
       turn: string | null;
-      tag: string | null;
+      tag: AgentTag | string | null;
       generation: string | null;
       history_sequence: number | null;
       message: AgentMessage;
@@ -390,6 +400,7 @@ export function errorMessage(value: unknown): string {
 }
 const string = (value: unknown): value is string => typeof value === 'string';
 const nullableString = (value: unknown): boolean => value === null || string(value);
+const nullableObject = (value: unknown): boolean => value === null || isRecord(value);
 const optionalNullableString = (value: unknown): boolean =>
   value === undefined || nullableString(value);
 const integer = (value: unknown): boolean =>
@@ -571,10 +582,13 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
     !isRecord(value) ||
     'replay' in value ||
     'images' in value ||
-    (value.sequence !== undefined && !integer(value.sequence))
+    (value.sequence !== undefined && !integer(value.sequence)) ||
+    (value.tag !== undefined && value.tag !== null && !isRecord(value.tag) && typeof value.tag !== 'string')
   )
     return false;
   switch (value.type) {
+    case 'tag':
+      return isRecord(value.tag);
     case 'system':
       return string(value.content);
     case 'user':
@@ -631,7 +645,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           reply &&
           (v.success === false
             ? v.client === undefined
-            : isRecord(v.client) && string(v.client.address) && string(v.client.client_type));
+            : isRecord(v.client) && (string(v.client.name) || string(v.client.address)) && string(v.client.client_type));
         break;
       case 'resource.res':
         valid =
@@ -733,7 +747,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           v.id === undefined &&
           target(v) &&
           nullableString(v.turn) &&
-          nullableString(v.tag) &&
+          (v.tag === undefined || nullableObject(v.tag) || string(v.tag)) &&
           string(v.generation) &&
           integer(v.sequence) &&
           string(v.content) &&
@@ -744,7 +758,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           v.id === undefined &&
           target(v) &&
           nullableString(v.turn) &&
-          nullableString(v.tag) &&
+          (v.tag === undefined || nullableObject(v.tag) || string(v.tag)) &&
           nullableString(v.generation) &&
           (v.history_sequence === null || integer(v.history_sequence)) &&
           isAgentMessage(v.message) &&

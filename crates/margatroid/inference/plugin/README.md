@@ -65,17 +65,19 @@ provider/API 的七种组合与消息表达条件见 [领域矩阵](../README.md
 
 完整测试使用本地 HTTP 服务捕获端点、认证头及请求体，再核对回复和任务结束，适合复制其装配与事件调用方式。
 
-`agent.message.chunk.sync` 携带相同 generation 下的递增 sequence、完整累计 `content` 与 `reasoning`。`agent.message.full.sync` 携带最终内部消息、`history_sequence=null` 和 nullable error。两种出口均携带执行 tag：普通推理为 `inference`，压缩为 `compact`，省略时为 `null`；有效 tag 为最多 512 字节、含可见字符且控制字符数量为零的字符串。
+`agent.message.chunk.sync` 携带相同 generation 下的递增 sequence、完整累计 `content` 与 `reasoning`。`agent.message.full.sync` 携带最终内部消息、`history_sequence=null` 和 nullable error。两种出口均携带本次请求固定的tag对象，省略时为null；完整assistant/error消息在提供tag时携带相同对象。tag内部字段由Driver定义，可使用token关联推理、压缩与重试；对象内容保留在消息元数据边界，厂商HTTP仅使用领域消息与参数。
 
 ## 错误、取消与预算
 
 取消同步冻结接受门，普通取消返回已接受正文及思考的 `completed`，工具调用与 usage 为空。来源替换使用 `retire_source()`，任务收口使用 `wait_finished()`；清理超预算返回 `CleanupFailed`，监督继续等待真实 join。
 
-HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`，details 保留 HTTP 状态及可用关联字段。诊断文本经认证信息清理及有界读取后交付。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
+全部HTTP失败在details中提供http_status，以及可用的provider_code、provider_type和request_id，供Driver按状态与机器字段决定后续处理。HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`。诊断文本经认证信息清理及有界读取后交付。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
 
 `OpenAi<ResponsesRequest>` 在第三层选定OpenAI专用响应解码路径，识别兼容上游的 `response.metadata` 扩展事件：校验metadata对象和非空response_id后消费，随后继续正文、工具调用和终态处理。审核等供应商元数据在该适配边界释放。通用Responses格式解码继续按公共事件处理，未知事件返回ResponseInvalid，并附上有界、格式校验后的事件名。DeepSeek Responses使用通用格式路径。
 
-OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付。HTTP边界先清理实际认证值与URL，再应用4096字符预算；错误字段缺失时保留事件类型与通用失败说明。
+OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付，details保留可用的provider_code、provider_type和request_id。HTTP边界先清理实际认证值与URL，再应用4096字符消息预算；机器字段分别采用48、48、96字符预算。错误字段缺失时保留事件类型与通用失败说明。
+
+结束原因由各API格式解码后统一为completed、tool_calls、length或content_filter。Chat使用stop/tool_calls/length/content_filter；Messages使用end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses从正常终态、输出类型、拒绝内容及明确的incomplete原因取得语义。未知或属于其他API的结束值返回ResponseInvalid；压缩和重试由Driver对象tag表达。
 
 整体默认期限 180 秒，连接超时 30 秒，流开始后的读取空闲上限 60 秒；响应总量 128 MiB、单 SSE 事件 4 MiB。首响应等待采用整体剩余期限。
 

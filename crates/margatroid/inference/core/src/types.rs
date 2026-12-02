@@ -216,7 +216,6 @@ pub enum InferenceMessage {
         #[serde(default, rename = "data")]
         images: Vec<InferenceImage>,
     },
-    #[serde(alias = "compact")]
     Assistant {
         reasoning: Option<String>,
         content: Option<String>,
@@ -281,7 +280,6 @@ pub enum InferenceStopReason {
     ToolCalls,
     Length,
     ContentFilter,
-    Other(String),
 }
 impl InferenceStopReason {
     pub fn as_str(&self) -> &str {
@@ -290,7 +288,6 @@ impl InferenceStopReason {
             Self::ToolCalls => "tool_calls",
             Self::Length => "length",
             Self::ContentFilter => "content_filter",
-            Self::Other(v) => v,
         }
     }
 }

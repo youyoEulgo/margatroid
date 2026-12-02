@@ -311,16 +311,11 @@ pub fn parse_instruction(input: &MclInstruction) -> Result<MclOperation, MclErro
                 if input
                     .arguments
                     .get(index)
-                    .and_then(serde_json::Value::as_str)
-                    .is_none_or(|tag| {
-                        tag.trim().is_empty()
-                            || tag.len() > 512
-                            || tag.chars().any(char::is_control)
-                    })
+                    .is_none_or(|tag| !tag.is_object() && !tag.is_null())
                 {
                     return Err(MclError::new(
                         MclErrorKind::ArgumentMismatch,
-                        "inference tag must be a nonempty string",
+                        "inference tag must be an object or null",
                     ));
                 }
             }

@@ -167,7 +167,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
                     value,
                     0,
                     &mut nodes,
-                    message.command.split_whitespace().next() != Some("CONFIG"),
+                    value.is_array() && message.command.split_whitespace().next() != Some("CONFIG"),
                 )?;
             }
         }
@@ -277,20 +277,18 @@ fn validate_value(
             }
         }
         Value::Object(values) => {
+            if inspect_images && values.get("type").and_then(Value::as_str) == Some("compact") {
+                return Err(invalid("compact message type has been removed"));
+            }
             if inspect_images
                 && values.get("type").and_then(Value::as_str).is_some_and(|t| {
                     matches!(
                         t,
-                        "system"
-                            | "user"
-                            | "assistant"
-                            | "compact"
-                            | "tool_call"
-                            | "inject"
-                            | "error"
+                        "system" | "user" | "assistant" | "tag" | "tool_call" | "inject" | "error"
                     )
                 })
             {
+                validate_agent_message_metadata(value)?;
                 if values.contains_key("replay")
                     || values.contains_key("images")
                     || values.contains_key("api_format")
@@ -322,8 +320,8 @@ fn validate_value(
                     return Err(invalid("message images exceed total size limit"));
                 }
             }
-            for value in values.values() {
-                validate_value(value, depth + 1, nodes, inspect_images)?;
+            for (key, value) in values {
+                validate_value(value, depth + 1, nodes, inspect_images && key != "tag")?;
             }
         }
         _ => (),
@@ -748,7 +746,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     }
     if matches!(kind, "agent.message.chunk.sync" | "agent.message.full.sync") {
         require_fields(value, &["tag"])?;
-        if !value["tag"].is_null() && !value["tag"].as_str().is_some_and(valid_request_id) {
+        if !value["tag"].is_null() && !value["tag"].is_object() {
             return Err(invalid("invalid generation tag"));
         }
     }
@@ -808,6 +806,12 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         let message = value
             .get("message")
             .ok_or_else(|| invalid("missing full message"))?;
+        if !value["generation"].is_null() {
+            let message_tag = message.get("tag").unwrap_or(&Value::Null);
+            if message_tag != &value["tag"] {
+                return Err(invalid("generated message tag mismatch"));
+            }
+        }
         if value.get("history_sequence").and_then(Value::as_u64)
             != message.get("sequence").and_then(Value::as_u64)
         {
@@ -866,6 +870,53 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     }
     Ok(())
 }
+fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| invalid("message must be an object"))?;
+    if fields.get("tag").is_some_and(|tag| !tag.is_object()) {
+        return Err(invalid("message tag must be an object"));
+    }
+    match fields.get("type").and_then(Value::as_str) {
+        Some("assistant") => {
+            if fields.get("stop_reason").is_some_and(|reason| {
+                !matches!(
+                    reason.as_str(),
+                    Some("completed" | "tool_calls" | "length" | "content_filter")
+                )
+            }) {
+                return Err(invalid("invalid assistant stop reason"));
+            }
+        }
+        Some("tag") => {
+            if !fields.get("tag").is_some_and(Value::is_object)
+                || fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "type" | "sequence" | "tag"))
+            {
+                return Err(invalid("pure tag message requires only tag metadata"));
+            }
+        }
+        Some("inject") => {
+            let messages = fields
+                .get("messages")
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid("inject messages must be an array"))?;
+            for message in messages {
+                if !matches!(
+                    message.get("type").and_then(Value::as_str),
+                    Some("system" | "user" | "assistant" | "tool_call")
+                ) {
+                    return Err(invalid("inject accepts only basic AgentMessage types"));
+                }
+                serde_json::from_value::<types::AgentMessageDto>(message.clone())
+                    .map_err(|_| invalid("invalid basic inject message"))?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
 fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> {
     match value {
         Value::Array(items) => {
@@ -874,12 +925,16 @@ fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> 
             }
         }
         Value::Object(fields) => {
+            if fields.get("type").and_then(Value::as_str) == Some("compact") {
+                return Err(invalid("compact message type has been removed"));
+            }
             if fields.get("type").and_then(Value::as_str).is_some_and(|t| {
                 matches!(
                     t,
-                    "system" | "user" | "assistant" | "compact" | "tool_call" | "inject" | "error"
+                    "system" | "user" | "assistant" | "tag" | "tool_call" | "inject" | "error"
                 )
             }) {
+                validate_agent_message_metadata(value)?;
                 if fields.contains_key("replay")
                     || fields.contains_key("api_format")
                     || fields.contains_key("images")
@@ -894,7 +949,10 @@ fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> 
                 }
             }
             for (key, item) in fields {
-                if !matches!(key.as_str(), "tool_arguments" | "input_schema" | "binding") {
+                if !matches!(
+                    key.as_str(),
+                    "tool_arguments" | "input_schema" | "binding" | "tag"
+                ) {
                     validate_internal_message_fields(item)?;
                 }
             }

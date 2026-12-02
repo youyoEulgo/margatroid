@@ -94,7 +94,7 @@ MCL业务错误在Lua边界以 `{Error={type="error",message=string,request_id=s
 
 单索引注入把消息插到非负索引元素之前，或负索引元素之后。`[0]`插到开头，`[-1]`追加到末尾。空字段读取 `[0]` 返回空数组；超出可选范围返回InvalidRange。
 
-完整内部消息对象包括system、user、assistant、compact、tool_call、inject和error。用户与工具图片使用 `data` 数组；工具调用参数在内部消息中使用JSON字符串。格式示例见 [协议消息定义](../protocol/README.md)。
+完整内部消息对象包括system、user、assistant、tool_call、error、inject和tag；所有类型支持Driver自定义的可选对象tag。inject仅包装system/user/assistant/tool_call四种基础消息，推理前按顺序展开；纯tag和error保留在历史与展示侧，实际推理内容剥离标签。用户与工具图片使用 `data` 数组；工具调用参数在内部消息中使用JSON字符串。格式示例见 [协议消息定义](../protocol/README.md)。
 
 ## IMPORT MESSAGE
 
@@ -448,12 +448,12 @@ EFFECT inference ? ? ?
 - `turn` : string · optional <br>
   第二个effect参数，通过问号显式传入。要求非空、包含可见字符、最多512字节且控制字符数为零；带第三tag参数时可传null表示自由调用。
 
-- `tag` : string · optional <br>
-  第三个effect参数，通过问号显式传入。要求非空、包含可见字符、最多512字节且控制字符数为零。
+- `tag` : object · optional · nullable <br>
+  第三个effect参数，通过问号显式传入。对象字段由Driver定义；null表示本次执行省略标签，消息标签保持在本地执行与历史边界。
 
 返回：Inference，字段为message和stop_reason。完成消息包含正文、reasoning、工具调用及可用usage；具体字段随返回消息类型提供。
 
-省略turn表示自由调用；显式turn要求目标为Running并匹配当前有效回合。目标Agent当前Tools的完整定义固定为本次请求快照。tag用于chunk/full顶层执行关联，Assistant普通推理使用inference，压缩使用compact。
+省略turn表示自由调用；显式turn要求目标为Running并匹配当前有效回合。目标Agent当前Tools的完整定义固定为本次请求快照。tag由Driver定义对象内容，用于chunk/full及最终assistant/error消息关联；压缩和重试通过纯标签历史消息表达。
 
 example:
 
@@ -462,7 +462,7 @@ EFFECT inference (msg.instructions, session.conversation) ? ?
 ```
 
 ```json
-["turn:example", "inference"]
+["turn:example", {"token":"inference-1"}]
 ```
 
 自由调用的压缩示例：
@@ -472,7 +472,7 @@ EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?
 ```
 
 ```json
-[null, "compact"]
+[null, {"token":"compact-1"}]
 ```
 
 第一个参数也为问号时，arguments先提供消息数组：
@@ -482,7 +482,7 @@ EFFECT inference ? ? ?
 ```
 
 ```json
-[[{"type":"user","content":"你好"}], null, "inference"]
+[[{"type":"user","content":"你好"}], null, {"token":"inference-1"}]
 ```
 
 ## EFFECT tool_call

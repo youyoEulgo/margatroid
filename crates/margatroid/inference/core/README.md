@@ -48,11 +48,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 完整执行时，调用方将上述消息与参数放入 `InferenceRequest`，同时提供 `id`、`agent`、`turn`、`tag`、`cancel` 和 `reply`。`reply` 类型为 `Arc<Mutex<Option<oneshot::Sender<Result<InferenceResponse, InferenceError>>>>>`。事件发送与应用驱动的完整写法见 [HTTP 接入测试](../../compose/tests/inference_http.rs)。
 
-`DomainRequest` 的三个字段分别为 `messages`、`tools`、`config`。执行身份和 tag 由 `InferenceRequest` 承载；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
+`DomainRequest` 的三个字段分别为 `messages`、`tools`、`config`。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
 
 ## 结果与任务控制
 
-`InferenceResponse` 的 `stop_reason` 为 `Completed`、`ToolCalls`、`Length`、`ContentFilter` 或 `Other(String)`。`empty_completed()` 返回空正文、空思考、空工具调用与空 usage 的普通完成结果。
+`InferenceResponse` 的 `stop_reason` 采用 `Completed`、`ToolCalls`、`Length`、`ContentFilter` 四种通用结束语义。适配器按具体API映射上游值，未知值返回ResponseInvalid；资源的压缩和重试状态由tag表达。`empty_completed()` 返回空正文、空思考、空工具调用与空 usage 的普通完成结果。
 
 `InferenceHandle::cancel()` 同步调用 `stop_stream` 后触发取消令牌；`wait_finished().await` 等待共享任务的真实结束，支持多个等待者。`retire_source()` 用于 Agent 关闭或来源替换时淘汰来源帧。`ActiveInference.current` 在受理与清理期间持有本次句柄。
 

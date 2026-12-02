@@ -46,9 +46,7 @@ const history = computed<InfoHistoryRow[]>(() =>
     turn: null,
     kind: entry.kind,
     content: entry.content,
-    payload:
-      entry.payload ??
-      { type: entry.messageType ?? entry.role, content: entry.content },
+    payload: entry.payload ?? { type: entry.messageType ?? entry.role, content: entry.content },
     created_at_ms: entry.timestamp,
   })),
 );
@@ -79,6 +77,7 @@ function historyPreview(message: InfoHistoryRow): string {
   }
   if (typeof payload.tool_name === 'string')
     return `${payload.tool_name} ${typeof payload.arguments === 'string' ? payload.arguments : ''}`.trim();
+  if (payload.type === 'tag') return `tag ${JSON.stringify(payload.tag ?? {})}`;
   if (Array.isArray(payload.messages)) return `inject ${payload.messages.length} message(s)`;
   if (typeof payload.content === 'string' && payload.content.trim())
     return payload.content.replace(/\s+/g, ' ');
@@ -280,7 +279,9 @@ onMounted(async () => {
                 formatRecordTime(message.created_at_ms, true)
               }}</span>
               <span class="info-badge">{{ messageType(message) }}</span>
-              <span class="info-history-seq">{{ message.sequence === null ? 'live' : `#${message.sequence}` }}</span>
+              <span class="info-history-seq">{{
+                message.sequence === null ? 'live' : `#${message.sequence}`
+              }}</span>
               <span class="info-history-text">{{ historyPreview(message) }}</span>
               <ChevronRight class="info-history-caret" :size="12" />
             </summary>

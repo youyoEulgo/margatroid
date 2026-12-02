@@ -57,6 +57,8 @@ worker 使用 `--margatroid-tool-worker`；参数解析、JSON 协议和子进�
 
 Landstrip检查先运行私有bin/landstrip的 `--version`，精确匹配 `landstrip 0.22.5` 且退出成功时保留现有文件。其余情况通过curl下载官方归档和SHA256摘要，用sha256sum或shasum校验，提取并部署到私有bin后验证版本，再执行doctor检查。下载阶段使用curl、tar及一种SHA256命令；Linux选择container后端，macOS使用平台后端。`--skip-landstrip`选择直接部署本地构建产物。
 
+脚本对失败退出输出红色ERROR和英文详情，列出阶段、编译状态、主程序替换状态及退出码；主程序已替换而后续失败时标明部分安装，成功时输出实际更新位置与最终完成提示。
+
 资源复制默认保留已有文件，`--update-resources`选择覆盖；共享shell-client与MCP专用helper均刷新为构建产物。写入通过同目录临时文件及rename完成，路径校验对符号链接返回错误。脚本实现见 [install.sh](../../install.sh)。
 
 ## 源码与测试导航

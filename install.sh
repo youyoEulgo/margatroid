@@ -9,8 +9,34 @@ UPDATE_RESOURCES=0
 WORK_DIR=''
 STAGING=''
 STAGING_PARENT=''
+INSTALL_STAGE='Arguments and installation paths'
+BUILD_STATE='not started'
+BINARY_UPDATED=0
 
-fail() { printf 'margatroid installer: %s\n' "$*" >&2; exit 1; }
+finish_install() {
+    local status="$?"
+    trap - EXIT
+    if (( status != 0 )); then
+        printf '\n\033[31mERROR\033[0m: Installation / update failed.\n' >&2
+        printf 'Failed stage: %s\nBuild status: %s\n' "$INSTALL_STAGE" "$BUILD_STATE" >&2
+        if (( BINARY_UPDATED )); then
+            printf 'Main executable was replaced: %s/margatroid\n' "$COMMAND_BIN_DIR" >&2
+            printf 'Remaining installation steps FAILED. Installation is incomplete.\n' >&2
+        else
+            printf 'Main executable was NOT updated. The previously installed version remains in place.\n' >&2
+
+        fi
+        printf 'Exit code: %s. See the error above; fix it and rerun install.sh.\n' "$status" >&2
+
+    fi
+    if declare -F cleanup >/dev/null; then cleanup || :; fi
+    exit "$status"
+}
+trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+fail() { printf '\033[31mERROR\033[0m: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
@@ -86,9 +112,6 @@ cleanup() {
     fi
     return 0
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 install_file() {
     local source="$1" target="$2" mode="$3" parent
@@ -146,11 +169,17 @@ case "$(uname -s)" in
 esac
 reject_symlinks "$DATA_ROOT"
 check_destination "$COMMAND_BIN_DIR/margatroid"
+INSTALL_STAGE='Compilation'
 if (( ! SKIP_BUILD )); then
     command -v cargo >/dev/null || fail 'Install the Rust toolchain first'
     printf 'Building Margatroid...\n'
+    BUILD_STATE='in progress'
     (cd -- "$PROJECT_ROOT" && cargo build --locked --release -p margatroid -p tool_plugin -p shell-client -p mcp-client --bins)
+    BUILD_STATE='completed; installation still pending'
+else
+    BUILD_STATE='skipped (--skip-build); using existing release artifacts'
 fi
+INSTALL_STAGE='Build artifact checks'
 for binary in margatroid tool_runner shell-client mcp-client; do
     [[ -f "$PROJECT_ROOT/target/release/$binary" && -x "$PROJECT_ROOT/target/release/$binary" ]] || fail "Missing executable build: $binary"
 done
@@ -158,8 +187,10 @@ for entry in ui/dist/index.html resources/agent-drivers/margatroid/assistant/dev
     [[ -f "$PROJECT_ROOT/$entry" ]] || fail "Missing precompiled UI: $entry"
 done
 # Validate destination paths before downloading or writing any installed files.
+INSTALL_STAGE='Installation destination checks (before executable replacement)'
 for directory in bin workspaces agent-drivers prompts sandboxes tools; do check_destination "$DATA_ROOT/$directory"; done
 
+INSTALL_STAGE='Landstrip dependency check, download and verification'
 if (( ! SKIP_LANDSTRIP )); then
     reject_symlinks "$BIN_DIR/landstrip"
     if matching_landstrip; then
@@ -218,11 +249,16 @@ if (( ! SKIP_LANDSTRIP )); then
 fi
 
 printf 'Installing executables and resources...\n'
+INSTALL_STAGE='Main executable installation'
 make_directory "$BIN_DIR"
 install_file "$PROJECT_ROOT/target/release/margatroid" "$COMMAND_BIN_DIR/margatroid" executable
+BINARY_UPDATED=1
+printf 'Main executable updated: %s/margatroid\n' "$COMMAND_BIN_DIR"
+INSTALL_STAGE='Shared helper installation'
 for binary in tool_runner shell-client; do
     install_file "$PROJECT_ROOT/target/release/$binary" "$BIN_DIR/$binary" executable
 done
+INSTALL_STAGE='Resource installation'
 shopt -s dotglob nullglob
 for directory in agent-drivers prompts sandboxes tools; do
     copy_resources "$PROJECT_ROOT/resources/$directory" "$DATA_ROOT/$directory"

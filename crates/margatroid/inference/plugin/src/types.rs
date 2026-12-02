@@ -59,7 +59,7 @@ pub(crate) struct StreamDelivery {
     pub id: String,
     pub agent: String,
     pub turn: Option<String>,
-    pub tag: Option<String>,
+    pub tag: Option<Value>,
     pub clients: Clients,
     pub source_alive: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -907,10 +907,28 @@ impl OpenAi<ResponsesRequest> {
                         message.push_str(text);
                     }
                 }
-                Err(InferenceError::new(
-                    InferenceErrorKind::ResponseInvalid,
-                    message,
-                ))
+                let mut details = serde_json::Map::new();
+                for (name, field) in [
+                    ("provider_code", "code"),
+                    ("provider_type", "type"),
+                    ("request_id", "request_id"),
+                ] {
+                    if field == "type" && kind == "error" && !value["error"].is_object() {
+                        continue;
+                    }
+                    if let Some(text) = failure[field].as_str().filter(|text| !text.is_empty()) {
+                        details.insert(name.into(), json!(text));
+                    }
+                }
+                if !details.contains_key("request_id") {
+                    if let Some(text) = value["request_id"].as_str().filter(|text| !text.is_empty())
+                    {
+                        details.insert("request_id".into(), json!(text));
+                    }
+                }
+                let mut failure = InferenceError::new(InferenceErrorKind::ResponseInvalid, message);
+                failure.details = (!details.is_empty()).then_some(Value::Object(details));
+                Err(failure)
             }
             _ => Ok(false),
         }
@@ -1490,15 +1508,22 @@ fn hash_matches(hash: &Sha256, text: &str) -> bool {
     hash.clone().finalize() == Sha256::digest(text.as_bytes())
 }
 
-fn stop_reason(value: &str) -> InferenceStopReason {
-    match value {
-        "stop" | "end_turn" | "stop_sequence" => InferenceStopReason::Completed,
-        "tool_calls" | "tool_use" => InferenceStopReason::ToolCalls,
-        "length" | "max_tokens" | "max_output_tokens" | "model_context_window_exceeded" => {
-            InferenceStopReason::Length
+fn stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason> {
+    match (format, value) {
+        (ApiFormat::ChatCompletions, "stop")
+        | (ApiFormat::Messages, "end_turn" | "stop_sequence") => Ok(InferenceStopReason::Completed),
+        (ApiFormat::ChatCompletions, "tool_calls") | (ApiFormat::Messages, "tool_use") => {
+            Ok(InferenceStopReason::ToolCalls)
         }
-        "content_filter" | "refusal" => InferenceStopReason::ContentFilter,
-        other => InferenceStopReason::Other(other.to_owned()),
+        (ApiFormat::ChatCompletions, "length")
+        | (ApiFormat::Messages, "max_tokens" | "model_context_window_exceeded")
+        | (ApiFormat::Responses, "max_output_tokens" | "model_context_window_exceeded") => {
+            Ok(InferenceStopReason::Length)
+        }
+        (ApiFormat::ChatCompletions, "content_filter")
+        | (ApiFormat::Messages, "refusal")
+        | (ApiFormat::Responses, "content_filter") => Ok(InferenceStopReason::ContentFilter),
+        _ => Err(decode("unsupported stop reason for API format")),
     }
 }
 
@@ -1717,10 +1742,12 @@ impl FormatDecoder {
                     .get("finish_reason")
                     .filter(|value| !value.is_null())
                     .map(|value| {
-                        value
-                            .as_str()
-                            .map(stop_reason)
-                            .ok_or_else(|| decode("invalid finish_reason"))
+                        stop_reason(
+                            ApiFormat::ChatCompletions,
+                            value
+                                .as_str()
+                                .ok_or_else(|| decode("invalid finish_reason"))?,
+                        )
                     })
                     .transpose()?;
                 if !empty_delta || repeated_reason.is_some_and(|reason| reason != *previous) {
@@ -1795,10 +1822,11 @@ impl FormatDecoder {
             }
             if let Some(reason) = choice.get("finish_reason").filter(|value| !value.is_null()) {
                 self.reason = Some(stop_reason(
+                    ApiFormat::ChatCompletions,
                     reason
                         .as_str()
                         .ok_or_else(|| decode("invalid finish_reason"))?,
-                ));
+                )?);
             }
         }
         Ok(output)
@@ -1974,7 +2002,10 @@ impl FormatDecoder {
                 if self.reason.is_some() || self.blocks.values().any(|block| !block.closed) {
                     return Err(decode("message_delta before block completion or duplicate"));
                 }
-                self.reason = Some(stop_reason(event_string(&value["delta"], "stop_reason")?));
+                self.reason = Some(stop_reason(
+                    ApiFormat::Messages,
+                    event_string(&value["delta"], "stop_reason")?,
+                )?);
                 Ok(vec![self.messages_usage(&value["usage"])?])
             }
             "message_stop" => {
@@ -2174,7 +2205,10 @@ impl FormatDecoder {
                     return Err(decode("Responses terminal status mismatch"));
                 }
                 let reason = if kind == "response.incomplete" {
-                    stop_reason(event_string(&response["incomplete_details"], "reason")?)
+                    stop_reason(
+                        ApiFormat::Responses,
+                        event_string(&response["incomplete_details"], "reason")?,
+                    )?
                 } else if self.refused {
                     InferenceStopReason::ContentFilter
                 } else if self

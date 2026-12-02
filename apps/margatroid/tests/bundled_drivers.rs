@@ -202,7 +202,7 @@ mod mailbox_compaction {
                         .any(|tool| tool["function"]["name"] == "subagent");
                     if last["content"] == "child failure" {
                         observed_child_failures.fetch_add(1, Ordering::AcqRel);
-                        socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+                        socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
                         continue;
                     }
                     let delta = if last["content"] == "spawn failing subagent" {
@@ -673,7 +673,9 @@ mod mailbox_compaction {
                 loop {
                     if let Some(value) = seen.iter().find(|value| {
                         value["type"] == "agent.message.full.sync"
-                            && value["message"]["type"] == "compact"
+                            && value["message"]["type"] == "assistant"
+                            && value["message"]["content"] == "manual summary"
+                            && value["message"]["tag"]["token"].is_string()
                     }) {
                         break value.clone();
                     }
@@ -686,8 +688,11 @@ mod mailbox_compaction {
             .await
             .unwrap();
             assert_eq!(compact["message"]["content"], "manual summary");
-            assert!(compact["message"]["sequence"].as_u64().unwrap() > 0);
-            assert!(compact["generation"].is_null());
+            assert!(seen.iter().any(|value| value["message"]["type"] == "tag"
+                && value["message"]["tag"]["compact"].is_object()
+                && value["message"]["tag"]["token"] == compact["message"]["tag"]["token"]));
+            assert!(compact["generation"].is_string());
+            assert_eq!(compact["tag"], compact["message"]["tag"]);
             tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","result-context",json!({"address":address,"command":"GET session.conversation","arguments":[]}),&mut seen).await;if context["data"]["value"][0]["content"]=="Conversation checkpoint:\nmanual summary"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
             let state = request(
                 &mut socket,
@@ -866,7 +871,9 @@ mod mailbox_compaction {
             )
             .await;
             let child_history = history["records"].as_array().unwrap();
-            assert_eq!(child_history.len(), 1);
+            assert_eq!(child_history.len(), 2);
+            assert_eq!(child_history[1]["payload"]["type"], "tag");
+            assert!(child_history[1]["payload"]["tag"]["inference"].is_object());
             assert_eq!(child_history[0]["payload"]["type"], "user");
             assert_eq!(child_history[0]["payload"]["content"], "child objective");
             assert!(child_history[0]["sequence"].as_u64().is_some());

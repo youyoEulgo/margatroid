@@ -32,6 +32,9 @@ pub(crate) fn split(message: &Value) -> Result<MessageRow, StorageError> {
             "message contains unsupported protocol fields",
         ));
     }
+    if object.get("tag").is_some_and(|value| !value.is_object()) {
+        return Err(err(K::InvalidRecord, "message tag must be an object"));
+    }
     let sequence = match object.remove("sequence") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -52,7 +55,15 @@ pub(crate) fn split(message: &Value) -> Result<MessageRow, StorageError> {
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .ok_or_else(|| err(K::InvalidRecord, "message content must be text"))?,
         ),
-        "assistant" | "compact" => {
+        "assistant" => {
+            if object.get("stop_reason").is_some_and(|reason| {
+                !matches!(
+                    reason.as_str(),
+                    Some("completed" | "tool_calls" | "length" | "content_filter")
+                )
+            }) {
+                return Err(err(K::InvalidRecord, "invalid assistant stop reason"));
+            }
             let mut text = Map::new();
             for key in ["reasoning", "content"] {
                 if let Some(value) = object.remove(key) {
@@ -73,9 +84,27 @@ pub(crate) fn split(message: &Value) -> Result<MessageRow, StorageError> {
                 .filter(Value::is_array)
                 .ok_or_else(|| err(K::InvalidRecord, "inject messages must be an array"))?;
             for message in nested.as_array().unwrap() {
+                if !matches!(
+                    message.get("type").and_then(Value::as_str),
+                    Some("system" | "user" | "assistant" | "tool_call")
+                ) {
+                    return Err(err(
+                        K::InvalidRecord,
+                        "inject accepts only system, user, assistant and tool_call messages",
+                    ));
+                }
                 split(message)?;
             }
             Some(encode(&nested)?)
+        }
+        "tag" => {
+            if !object.contains_key("tag") || object.keys().any(|key| key != "tag") {
+                return Err(err(
+                    K::InvalidRecord,
+                    "tag message requires only its tag object",
+                ));
+            }
+            Some(String::new())
         }
         "error" => Some(
             object
@@ -112,8 +141,9 @@ pub(crate) fn join(row: MessageRow, with_sequence: bool) -> Result<Value, Storag
     let mut reserved = vec!["type", "sequence", "tool_calls", "data", "replay", "images"];
     match row.role.as_str() {
         "system" | "user" | "tool_call" => reserved.push("content"),
-        "assistant" | "compact" => reserved.extend(["content", "reasoning"]),
+        "assistant" => reserved.extend(["content", "reasoning"]),
         "inject" => reserved.push("messages"),
+        "tag" => (),
         "error" => reserved.push("message"),
         _ => return Err(schema_err("invalid message role")),
     }
@@ -127,7 +157,7 @@ pub(crate) fn join(row: MessageRow, with_sequence: bool) -> Result<Value, Storag
         "system" | "user" | "tool_call" => {
             object.insert("content".into(), Value::String(content));
         }
-        "assistant" | "compact" => {
+        "assistant" => {
             let text: Map<String, Value> = serde_json::from_str(&content).map_err(schema_err)?;
             if text.keys().any(|k| k != "reasoning" && k != "content") {
                 return Err(schema_err("invalid assistant content"));
@@ -139,6 +169,11 @@ pub(crate) fn join(row: MessageRow, with_sequence: bool) -> Result<Value, Storag
                 "messages".into(),
                 serde_json::from_str(&content).map_err(schema_err)?,
             );
+        }
+        "tag" => {
+            if !content.is_empty() {
+                return Err(schema_err("tag message content must be empty"));
+            }
         }
         "error" => {
             object.insert("message".into(), Value::String(content));

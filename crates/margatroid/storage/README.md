@@ -46,6 +46,7 @@ TEMP Block 以运行 instance 与 Block 名为键保存在内存，快照同样�
 ## 选择合适的接口
 
 历史追加使用 `append_message_history`，返回带真实 sequence 的内部消息。
+支持system、user、assistant、tool_call、error、inject和tag七种消息。每种消息的tag为可选JSON对象；纯tag消息要求提供该对象，字段语义由Driver解释。inject.messages仅包含system、user、assistant和tool_call，并沿用各自的tag字段。标签作为元数据保存在payload中，历史、Block和快照读取时原样恢复。assistant的可选stop_reason限定为completed、tool_calls、length、content_filter，Driver过程状态由tag表达。消息映射与边界见 [消息存储实现](core/src/messages.rs) 和 [消息布局测试](core/tests/message_layout.rs)。
 Block 数组位置使用 `MessageSelection`，历史关联使用消息自身的 sequence。
 消息与 MCL 共用时间线，Agent 日志水位按其独立序列解释。
 分页使用排他 before/after 边界和正数 limit，结果按 sequence 升序返回。

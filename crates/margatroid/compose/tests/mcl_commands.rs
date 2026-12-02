@@ -986,11 +986,22 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
 }
 
 #[tokio::test]
-async fn inference_converts_legacy_message_shapes_and_preserves_unknown_stop_reason_history() {
+async fn mcl_rejects_unsupported_stop_reason_before_inference_projection() {
+    let mut fixture = Fixture::new();
+    let input = json!([{"type":"assistant","content":"bad","stop_reason":"cancelled"}]);
+    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
+    assert!(matches!(
+        fixture.command("EFFECT inference ?", vec![input]).await,
+        Err(_) | Ok(MclValue::Error(_))
+    ));
+}
+
+#[tokio::test]
+async fn inference_converts_supported_message_shapes_and_preserves_history() {
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
     fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let input = json!([user("question"), {"type": "assistant", "content": null, "tool_calls": [{"id": "call", "tool_name": "bash", "arguments": "{\"x\":1}"}]}, {"type": "tool_call", "tool_call_id": "call", "tool_name": "bash", "content": "done", "failed": false}, {"type": "assistant", "content": "cancelled fragment", "stop_reason": "cancelled"}]);
+    let input = json!([user("question"), {"type": "assistant", "content": null, "tool_calls": [{"id": "call", "tool_name": "bash", "arguments": "{\"x\":1}"}]}, {"type": "tool_call", "tool_call_id": "call", "tool_name": "bash", "content": "done", "failed": false}, {"type": "assistant", "content": "completed fragment"}]);
     let result = fixture
         .command("EFFECT inference ?", vec![input])
         .await
@@ -1002,13 +1013,21 @@ async fn inference_converts_legacy_message_shapes_and_preserves_unknown_stop_rea
     else {
         panic!("inference");
     };
-    assert_eq!(message["content"], "response");
     assert_eq!(stop_reason, "completed");
+    assert_eq!(message["content"], "response");
     let records = fixture.inference.lock().unwrap().clone();
+    assert_eq!(
+        records[0].messages[3],
+        InferenceMessage::Assistant {
+            reasoning: None,
+            content: Some("completed fragment".into()),
+            tool_calls: vec![]
+        }
+    );
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].messages.len(), 4);
     assert!(
-        matches!(&records[0].messages[3], InferenceMessage::Assistant { content, .. } if content.as_deref() == Some("cancelled fragment"))
+        matches!(&records[0].messages[3], InferenceMessage::Assistant { content, .. } if content.as_deref() == Some("completed fragment"))
     );
     assert!(
         matches!(&records[0].messages[1], InferenceMessage::Assistant { tool_calls, .. } if tool_calls[0].name == "bash" && tool_calls[0].arguments == json!({"x": 1}))
@@ -2120,11 +2139,7 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
             let recorded = fixture.inference.clone();
             tick_until(&mut fixture.app, || recorded.lock().unwrap().len() > index).await;
             let request = recorded.lock().unwrap()[index].clone();
-            assert_eq!(
-                request.tag.as_deref(),
-                Some("inference"),
-                "ordinary Driver inference must carry its own execution tag"
-            );
+            assert!(request.tag.as_ref().unwrap()["token"].is_string());
             // The reply can precede task exit: finish_turn must retain this handle
             // and Working state until the inference supervisor really exits.
             let (release, waiting) = oneshot::channel();
@@ -2205,7 +2220,8 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
             assert!(!cancel.is_cancelled());
             release.send(()).unwrap();
             active.wait_finished().await.unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            fixture.auto_inference.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while fixture
                 .app
                 .world()
@@ -3321,9 +3337,9 @@ async fn finishing_a_turn_does_not_wait_for_or_remove_unbound_inference() {
 }
 
 #[tokio::test]
-async fn compact_history_messages_are_assistant_aliases_at_the_inference_boundary() {
+async fn tagged_summaries_are_assistants_at_the_inference_boundary() {
     let mut fixture = Fixture::new();
-    let original = json!({"type":"compact","reasoning":"summary reasoning","content":"compressed","tool_calls":[],"request_id":"summary-generation"});
+    let original = json!({"type":"assistant","tag":{"token":"summary-token","compact":{}},"reasoning":"summary reasoning","content":"compressed","tool_calls":[],"request_id":"summary-generation"});
     fixture
         .command("EFFECT history_append ?", vec![json!([original.clone()])])
         .await
@@ -3495,5 +3511,80 @@ async fn sandbox_use_initializes_missing_components_and_still_requires_real_alia
     assert_eq!(
         *selections.lock().unwrap(),
         vec![Some("actual".into()), None]
+    );
+}
+
+#[tokio::test]
+async fn inference_unwraps_tagged_injections_and_excludes_pure_tags_and_errors() {
+    let mut fixture = Fixture::new();
+    let input = json!([
+        {"type":"tag","tag":{"token":"group","inference":{}}},
+        {"type":"system","content":"system","tag":{"private":"system-tag"}},
+        {"type":"inject","tag":{"container":"metadata"},"messages":[
+            {"type":"user","content":"question","tag":{"private":"user-tag"}},
+            {"type":"assistant","content":"answer","tool_calls":[],"tag":{"private":"assistant-tag"}}
+        ]},
+        {"type":"error","message":"old failure","tag":{"token":"old"}}
+    ]);
+    let correlation = json!({"token":"group","custom":{"step":1}});
+    fixture
+        .command("EFFECT history_append ?", vec![input.clone()])
+        .await
+        .unwrap();
+    let result = fixture
+        .command(
+            "EFFECT inference ? ? ?",
+            vec![input, Value::Null, correlation.clone()],
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(result,MclValue::Inference{message,..}if message["type"]=="assistant" && message["tag"]==correlation)
+    );
+    {
+        let requests = fixture.inference.lock().unwrap();
+        let request = requests.last().unwrap();
+        assert_eq!(request.tag, Some(correlation));
+        assert_eq!(request.messages.len(), 3);
+        let converted = serde_json::to_value(&request.messages).unwrap();
+        assert_eq!(converted[0]["type"], "system");
+        assert_eq!(converted[1]["type"], "user");
+        assert_eq!(converted[2]["type"], "assistant");
+        assert!(!converted.to_string().contains("tag"));
+    }
+    let count = fixture
+        .history()
+        .iter()
+        .filter(|record| record.kind != "mcl")
+        .count();
+    for nested in [
+        json!({"type":"inject","messages":[]}),
+        json!({"type":"tag","tag":{}}),
+        json!({"type":"error","message":"invalid nested"}),
+        json!({"type":"compact","content":"removed"}),
+    ] {
+        let invalid = json!([{"type":"inject","messages":[nested]}]);
+        assert_eq!(
+            fixture
+                .command("EFFECT history_append ?", vec![invalid.clone()])
+                .await
+                .error_kind(),
+            MclErrorKind::InvalidMessage
+        );
+        assert_eq!(
+            fixture
+                .command("EFFECT inference ?", vec![invalid])
+                .await
+                .error_kind(),
+            MclErrorKind::InvalidMessage
+        );
+    }
+    assert_eq!(
+        fixture
+            .history()
+            .iter()
+            .filter(|record| record.kind != "mcl")
+            .count(),
+        count
     );
 }
