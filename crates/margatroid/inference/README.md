@@ -54,7 +54,7 @@ core 依赖 mecs 与通用库；plugin 组合 Agent、Client、Tools 和 address
 
 可运行的完整例子见 [真实 HTTP 测试](../compose/tests/inference_http.rs)，其中包含配置文件、Agent、请求、应用 tick、回复及 HTTP 捕获。
 
-`turn=None` 表示自由调用；`Some(turn)` 要求 Running Agent 与当前回合匹配。tag 在本次 chunk/full 顶层标识执行用途，普通推理使用 `inference`，压缩使用 `compact`，省略值输出 `null`。tag 作用域为本次投递元数据。
+`turn=None` 表示自由调用；`Some(turn)` 要求 Running Agent 与当前回合匹配。tag是Driver自定义JSON对象，受理时固定，同一generation的chunk/full顶层携带同一对象，省略时输出null；完整assistant/error消息也携带已提供的tag。token、推理或压缩等字段的语义由Driver解释，厂商请求从纯领域消息构造。
 
 取消先关闭接受门并冻结已接受文本，再请求 worker 退出；普通取消返回 `completed`，工具调用与 usage 为空。`wait_finished()` 对应监督任务真实 join；清理超预算返回 `CleanupFailed` 并保留监督。
 

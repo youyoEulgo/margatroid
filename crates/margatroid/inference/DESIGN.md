@@ -118,7 +118,7 @@ InferenceRequest：推理请求，公开事件
     id: String
     agent: Entity
     turn: Option<String>
-    tag: Option<String>--执行标记，普通None、压缩Some("compact")，不进入领域消息或厂商请求
+    tag: Option<serde_json::Value>--可选Driver自定义对象，由本次请求固定并用于消息投影
     messages: Vec<InferenceMessage>
     config: InferenceParameters
     cancel: CancellationToken
@@ -174,12 +174,12 @@ handle_init_inference(world: &mut World, request: InitInference)
         不存在ActiveInference则挂载current=None的组件，已存在不覆盖；
         组件可查询后回复Ok(())，失败回复InferenceError。
 
-validate_execution_tag(tag: Option<&str>) -> Result<(), InferenceError>
-    行为：仅校验执行标记的值约束，保留合法字符串原始空白，不根据标记推导权限或请求语义。
+validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), InferenceError>
+    行为：None与对象值合法，其他JSON值返回InvalidParameters；对象内部字段由Driver定义。
 
 handle_inference(world: &mut World, request: InferenceRequest)
     行为：
-        校验tag为None或非空非全白、无控制字符且不超过512字节；非法返回InvalidParameters，不启动HTTP。tag不改变turn、取消或权限，不进入DomainRequest、InferenceMessage、响应内容或持久历史。
+        校验tag为None或JSON对象；非法返回InvalidParameters。tag作为独立元数据随StreamDelivery保存，DomainRequest与厂商请求仅持有实际推理内容。
         认领reply，检查完整Agent Entity、当前Agent.instance及本次生成来源租约、请求取消能力及所需运行组件；Closing拒绝普通请求。
         turn=None时为自由调用：Starting/Running可受理，不要求Agent已有turn，当前恰有turn也不隐式绑定。
         turn=Some(id)时要求非空、Agent为Running且当前有效turn与id一致；失效或不匹配沿原中止响应收口，不创建HTTP或监督任务。
@@ -228,7 +228,7 @@ read_provider(client:reqwest::Client,request:ProviderHttpRequest,cancel:Cancella
         发送失败或取消后退出并释放连接。
 
 safe_stream_error(failure: InferenceError, secrets: &[String]) -> InferenceError
-    行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind及已有details。
+    行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind，details仅选择provider_code/provider_type/request_id字符串并按48/48/96字符预算分别脱敏，空详情恢复None。
 safe_error_field(value: &str, secrets: &[String], limit: usize) -> String
     行为：按完整认证值替换后清理URL与控制字符，最后按字符预算截断。
 
@@ -236,7 +236,7 @@ read_provider_status_error(response: reqwest::Response, cancel: &CancellationTok
     行为：在既有期限和64KiB诊断读取预算内读取非成功响应，取消保留Cancelled；将实际状态、响应头、读取到的正文及截断/断流事实交给format_provider_status_error。
 format_provider_status_error(status: StatusCode, headers: &HeaderMap, body: &[u8], diagnostic: Option<&str>, secrets: &[String]) -> InferenceError
     行为：保留有界脱敏HTTP状态、上游message/type/code/request_id；HTTP413或精确payload_too_large_error、payload_too_large、request_too_large、request_body_too_large机器code/type归一RequestBodyTooLarge。
-        该类details含http_status以及可取得的request_id/provider_type/provider_code，不保存正文或认证值，不编造实际请求大小与供应商上限。泛化400、context_length_exceeded、空550、502继续ResponseStatus，不按任意文案猜测。
+        全部HTTP错误的details含http_status及可取得的request_id/provider_type/provider_code，各字符串在认证值与URL清理后采用96/48/48字符预算。正文仅用于有界诊断，实际请求大小和供应商上限按已知事实表达。其余HTTP失败保持ResponseStatus，Driver通过状态和机器字段决定重试。
 
 receive_stream(gate:Arc<Mutex<StreamGate>>,cancel:CancellationToken,delivery:&mut StreamDelivery,receiver:mpsc::Receiver<ProviderFragment>) -> Future<Output=Result<(),InferenceError>>
     行为：
@@ -267,7 +267,7 @@ push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &Inf
         生成agent.message.full.sync，携带address、turn、tag、generation及history_sequence=null，不输出消息sequence。
         成功转换为完整内部assistant：reasoning/content、tool_calls、usage、stop_reason及request_id；工具name映射tool_name、arguments JSON值编码成字符串，空可选字段省略。
         失败转换内部error消息并保留request_id、稳定code及可选details，full.error含code/message；不制造assistant正文或持久序号，不带replay/data。
-        只投影通用响应，不另建厂商内部消息或调用协议crate。
+        tag存在时将其克隆到完整assistant/error消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
 
 push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value)
     行为：编码一次具体有序帧，调用Clients.send_scoped直接选择当次webui投递；Full/Closed取消对应慢连接，不丢弃单个chunk后继续冒充完整流，不等待网络或改变领域推理结果。
@@ -296,7 +296,7 @@ StreamDelivery：前端出口，私有类型
     agent: String--wire中为address
     instance: String
     turn: Option<String>
-    tag: Option<String>--请求受理时固定，chunk/full顶层始终出现，None输出null
+    tag: Option<serde_json::Value>--请求受理时克隆固定，chunk/full顶层始终出现，None输出null；完整assistant/error消息在Some时携带同一对象
     clients: Clients
     source_alive: Arc<AtomicBool>--本次InferenceHandle持有的来源租约，不来自Agent字段；Agent关闭或实际来源替换时显式退休；普通取消与回合中止保留租约，允许同generation终态full
 InferenceLaunchOutput：已将监督任务交给共享句柄的启动事实
@@ -325,6 +325,9 @@ ProviderFragment：格式归一后的分片，私有枚举
 ResponseAccumulator::accept(fragment) -> Result<Option<(bool,String)>>--实际接受的正文/思考变化，序号由StreamGate维护
 ResponseAccumulator::response(&self) -> Result<InferenceResponse>--从唯一累积器取得响应与终态，不存在第二份AcceptedResponse
 ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、usage及停止原因；不含replay、api_format或原生厂商内容块
+stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason>
+    行为：按明确API格式映射标准结束值。ChatCompletions识别stop/tool_calls/length/content_filter；Messages识别end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses未完成原因识别max_output_tokens/model_context_window_exceeded/content_filter。未知或跨格式值返回ResponseInvalid。
+
 FormatDecoder：公共API格式的SSE解析状态--跨字节缓冲、协议索引、格式事件及完整结束校验
     responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>>
         行为：response.created建立开始状态；公共Responses事件形成正文、工具、usage及终态分片。未知事件返回ResponseInvalid，附最多128字节、以response.开头且仅含ASCII字母数字及._-的事件名；其余名称使用固定占位说明。
@@ -398,7 +401,7 @@ OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商ha
             Anthropic及DeepSeek Messages在各自handler拒绝无法形成文本或工具块的纯思考项，通过后再合并相邻assistant块；这些原有厂商策略不提前放进通用层。
             不依据URL或模型名猜测行为，不再以reasoning-only作为所有组合的统一失败条件。
     OpenAi<ResponsesRequest>::consume_event(kind: &str, value: &Value) -> Result<bool>
-        行为：response.metadata要求metadata对象及非空response_id，校验成功返回true，由选定的专用解码路径消费；error和response.failed分别从顶层或嵌套error对象提取code/message字符串，形成ResponseInvalid错误，交HTTP边界脱敏；其余事件返回false。供应商审核元数据在此第三层释放，共享领域消息及累积器继续仅持有通用内容。
+        行为：response.metadata要求metadata对象及非空response_id，校验成功返回true，由选定的专用解码路径消费；error和response.failed从顶层或嵌套error对象提取code/message形成ResponseInvalid，details保存可用provider_code/provider_type/request_id；顶层error事件的type仅为事件类型，provider_type取嵌套错误类型；请求关联优先错误对象再事件顶层；交HTTP边界脱敏；其余事件返回false。供应商审核元数据在此第三层释放，共享领域消息及累积器继续仅持有通用内容。
 ApiAdapter：显式组合分派，私有枚举
     OpenAiChat(OpenAi<ChatCompletionsRequest>)
     OpenAiResponses(OpenAi<ResponsesRequest>)
@@ -486,7 +489,7 @@ DomainRequest：拥有所有权的纯领域输入，不承载厂商或API协议�
 InferenceMessage：第一层推理领域的厂商无关消息契约，公开枚举；由AgentMessage经MCL映射而来，不含replay、api_format、签名块或加密重放载荷
     System { content: String }
     User { content: String, images: Vec<InferenceImage> }--JSON字段名为data，无images别名
-    Assistant { reasoning: Option<String>, content: Option<String>, tool_calls: Vec<InferenceToolCall> }--允许reasoning-only；反序列化接受compact别名，厂商转换统一assistant
+    Assistant { reasoning: Option<String>, content: Option<String>, tool_calls: Vec<InferenceToolCall> }--允许reasoning-only；本类型仅接受system/user/assistant/tool四类领域推理消息
         行为：原始reasoning只保存一份；换厂商、换API格式时从同一原始消息重新转换，不以某个请求投影反向改写领域值或持久历史。
     Tool { call_id: String, content: String, images: Vec<InferenceImage>, failed: bool }--JSON字段名为data
 
@@ -503,7 +506,8 @@ InferenceResponse：厂商无关成功响应，不保存请求格式或厂商原
     stop_reason: InferenceStopReason
 
 InferenceStopReason：停止原因，公开枚举
-    Completed | ToolCalls | Length | ContentFilter | Other(String)
+    Completed | ToolCalls | Length | ContentFilter
+    as_str(&self) -> &str--分别映射completed/tool_calls/length/content_filter
 ```
 
 # error
@@ -515,7 +519,7 @@ InferenceStopReason：停止原因，公开枚举
 InferenceError：执行错误
     kind: InferenceErrorKind
     message: String
-    details: Option<serde_json::Value>--可选机器可读安全详情；RequestBodyTooLarge包含http_status和可取得的request_id/provider_type/provider_code，不推测上游字节上限
+    details: Option<serde_json::Value>--可选机器可读安全详情；全部HTTP失败包含http_status及可取得的request_id/provider_type/provider_code；OpenAI流式失败保留可取得的机器错误字段
     new(kind, message) -> Self--details初始化None
     impl Display + std::error::Error
 

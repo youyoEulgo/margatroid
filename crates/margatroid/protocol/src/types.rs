@@ -277,7 +277,7 @@ pub enum ServerMessage {
         address: AddressDto,
 
         turn: Option<String>,
-        tag: Option<String>,
+        tag: Option<Value>,
         generation: String,
         sequence: u64,
         content: String,
@@ -287,7 +287,7 @@ pub enum ServerMessage {
         address: AddressDto,
 
         turn: Option<String>,
-        tag: Option<String>,
+        tag: Option<Value>,
         generation: Option<String>,
         history_sequence: Option<u64>,
         message: AgentMessageDto,
@@ -530,7 +530,7 @@ pub(crate) enum ServerWire {
         address: AddressDto,
 
         turn: Option<String>,
-        tag: Option<String>,
+        tag: Option<Value>,
         generation: String,
         sequence: u64,
         content: String,
@@ -541,7 +541,7 @@ pub(crate) enum ServerWire {
         address: AddressDto,
 
         turn: Option<String>,
-        tag: Option<String>,
+        tag: Option<Value>,
         generation: Option<String>,
         history_sequence: Option<u64>,
         message: AgentMessageDto,
@@ -1345,11 +1345,23 @@ pub enum AgentMessageDto {
     System {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
         content: String,
     },
     User {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
         content: String,
         #[serde(default)]
         data: Vec<UserImageDto>,
@@ -1357,6 +1369,12 @@ pub enum AgentMessageDto {
     Assistant {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1367,28 +1385,22 @@ pub enum AgentMessageDto {
         tool_calls: Vec<ToolCallDto>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<TokenUsageDto>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop_reason: Option<String>,
-    },
-    Compact {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reasoning: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content: Option<String>,
-        #[serde(default)]
-        tool_calls: Vec<ToolCallDto>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        usage: Option<TokenUsageDto>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "assistant_stop_reason"
+        )]
         stop_reason: Option<String>,
     },
     ToolCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
         tool_call_id: String,
         tool_name: String,
         content: String,
@@ -1399,12 +1411,24 @@ pub enum AgentMessageDto {
     Inject {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
-        #[serde(default)]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
+        #[serde(deserialize_with = "inject_messages")]
         messages: Vec<AgentMessageDto>,
     },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        tag: Option<serde_json::Map<String, Value>>,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
@@ -1413,16 +1437,58 @@ pub enum AgentMessageDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
     },
+    Tag {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sequence: Option<u64>,
+        tag: serde_json::Map<String, Value>,
+    },
+}
+fn assistant_stop_reason<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let reason = String::deserialize(deserializer)?;
+    if !matches!(
+        reason.as_str(),
+        "completed" | "tool_calls" | "length" | "content_filter"
+    ) {
+        return Err(serde::de::Error::custom("invalid assistant stop reason"));
+    }
+    Ok(Some(reason))
+}
+
+fn message_tag<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+fn inject_messages<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<AgentMessageDto>, D::Error> {
+    let messages = Vec::<AgentMessageDto>::deserialize(deserializer)?;
+    if messages.iter().any(|message| {
+        !matches!(
+            message,
+            AgentMessageDto::System { .. }
+                | AgentMessageDto::User { .. }
+                | AgentMessageDto::Assistant { .. }
+                | AgentMessageDto::ToolCall { .. }
+        )
+    }) {
+        return Err(serde::de::Error::custom(
+            "inject messages require a basic AgentMessage",
+        ));
+    }
+    Ok(messages)
 }
 impl AgentMessageDto {
     pub fn sequence(&self) -> Option<u64> {
         match self {
             Self::System { sequence, .. } => *sequence,
             Self::User { sequence, .. } => *sequence,
-            Self::Assistant { sequence, .. } | Self::Compact { sequence, .. } => *sequence,
+            Self::Assistant { sequence, .. } => *sequence,
             Self::ToolCall { sequence, .. } => *sequence,
             Self::Inject { sequence, .. } => *sequence,
-            Self::Error { sequence, .. } => *sequence,
+            Self::Error { sequence, .. } | Self::Tag { sequence, .. } => *sequence,
         }
     }
 }

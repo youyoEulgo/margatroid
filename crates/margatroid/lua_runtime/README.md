@@ -389,7 +389,7 @@ example:
 ```lua
 local text = margatroid.data:encode("json", {
     turn = margatroid.data.null,
-    tag = "compact",
+    tag = {token = "summary-1"},
 })
 ```
 

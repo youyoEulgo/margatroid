@@ -863,25 +863,26 @@ async fn execute_effect(
             };
             let tag = tag_parameter
                 .map(|parameter| match parameter {
-                    EffectParameter::Manual(index) => context
-                        .request
-                        .instruction
-                        .arguments
-                        .get(index)
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            error(
+                    EffectParameter::Manual(index) => {
+                        let tag = &context.request.instruction.arguments[index];
+                        if tag.is_null() {
+                            Ok(None)
+                        } else if tag.is_object() {
+                            Ok(Some(tag.clone()))
+                        } else {
+                            Err(error(
                                 MclErrorKind::ArgumentMismatch,
-                                "inference tag must be a nonempty string",
-                            )
-                        }),
+                                "inference tag must be an object or null",
+                            ))
+                        }
+                    }
                     _ => Err(error(
                         MclErrorKind::ArgumentMismatch,
                         "inference tag must be passed explicitly with ?",
                     )),
                 })
-                .transpose()?;
+                .transpose()?
+                .flatten();
             execute_inference(context, messages, turn, tag).await
         }
         "tool_call" => {
@@ -1209,12 +1210,10 @@ async fn execute_inference(
     context: &CommandContext,
     messages: Vec<Value>,
     turn: Option<String>,
-    tag: Option<String>,
+    tag: Option<Value>,
 ) -> Result<MclValue, MclError> {
-    let mut typed = Vec::new();
-    for message in messages {
-        typed.push(inference_message(message)?);
-    }
+    let typed = inference_messages(messages)?;
+    let response_tag = tag.clone();
     let request = context.request.clone();
     let cancel = context.cancel.clone();
     let expected_turn = turn;
@@ -1248,11 +1247,14 @@ async fn execute_inference(
         .await
         .map_err(|_| error(MclErrorKind::CleanupFailed, "inference reply was lost"))?
     {
-        Ok(response) => inference_result(response, &context.request.id),
+        Ok(response) => inference_result(response, &context.request.id, response_tag),
         Err(failed) => {
             let mut message = json!({"type":"error","code":format!("{:?}",failed.kind),"message":failed.to_string(),"request_id":context.request.id});
             if let Some(details) = failed.details {
                 message["details"] = details;
+            }
+            if let Some(tag) = response_tag {
+                message["tag"] = tag;
             }
             Ok(MclValue::Inference {
                 message,
@@ -1262,7 +1264,11 @@ async fn execute_inference(
     }
 }
 
-fn inference_result(response: InferenceResponse, request_id: &str) -> Result<MclValue, MclError> {
+fn inference_result(
+    response: InferenceResponse,
+    request_id: &str,
+    tag: Option<Value>,
+) -> Result<MclValue, MclError> {
     let stop_reason = response.stop_reason.as_str().to_owned();
     let calls = response.tool_calls.into_iter().map(|call| {
         Ok(json!({"id": call.id, "tool_name": call.name, "arguments": serde_json::to_string(&call.arguments).map_err(|failed| error(MclErrorKind::EffectFailed, failed.to_string()))?}))
@@ -1272,6 +1278,9 @@ fn inference_result(response: InferenceResponse, request_id: &str) -> Result<Mcl
         .as_object_mut()
         .unwrap()
         .retain(|_, value| !value.is_null());
+    if let Some(tag) = tag {
+        message["tag"] = tag;
+    }
     Ok(MclValue::Inference {
         message,
         stop_reason,
@@ -1454,6 +1463,33 @@ fn assistant_calls(message: &Value) -> Result<Vec<InferenceToolCall>, MclError> 
         .collect()
 }
 
+fn validate_message_tag(message: &Value) -> Result<(), MclError> {
+    if message.get("tag").is_some_and(|tag| !tag.is_object()) {
+        return Err(error(
+            MclErrorKind::InvalidMessage,
+            "message tag must be an object",
+        ));
+    }
+    Ok(())
+}
+
+fn inference_messages(messages: Vec<Value>) -> Result<Vec<InferenceMessage>, MclError> {
+    validate_messages(&messages)?;
+    let mut typed = Vec::new();
+    for message in messages {
+        match message["type"].as_str().unwrap() {
+            "inject" => {
+                for nested in message["messages"].as_array().unwrap() {
+                    typed.push(inference_message(nested.clone())?);
+                }
+            }
+            "tag" | "error" => {}
+            _ => typed.push(inference_message(message)?),
+        }
+    }
+    Ok(typed)
+}
+
 fn inference_message(mut message: Value) -> Result<InferenceMessage, MclError> {
     if message.get("replay").is_some() || message.get("images").is_some() {
         return Err(error(
@@ -1461,13 +1497,30 @@ fn inference_message(mut message: Value) -> Result<InferenceMessage, MclError> {
             "message contains removed replay or images fields",
         ));
     }
+    validate_message_tag(&message)?;
     let kind = message
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| error(MclErrorKind::InvalidMessage, "message type is missing"))?
         .to_owned();
-    if matches!(kind.as_str(), "assistant" | "compact") {
-        message["type"] = json!("assistant");
+    if !matches!(kind.as_str(), "system" | "user" | "assistant" | "tool_call") {
+        return Err(error(
+            MclErrorKind::InvalidMessage,
+            "message is not an inference content type",
+        ));
+    }
+    if kind == "assistant" {
+        if message.get("stop_reason").is_some_and(|reason| {
+            !matches!(
+                reason.as_str(),
+                Some("completed" | "tool_calls" | "length" | "content_filter")
+            )
+        }) {
+            return Err(error(
+                MclErrorKind::InvalidMessage,
+                "unsupported assistant stop reason",
+            ));
+        }
         let calls = assistant_calls(&message)?;
         message.as_object_mut().unwrap().insert(
             "tool_calls".into(),
@@ -1490,33 +1543,125 @@ fn inference_message(mut message: Value) -> Result<InferenceMessage, MclError> {
         object.insert("type".into(), json!("tool"));
         object.insert("call_id".into(), json!(call_id));
     }
+    let object = message.as_object_mut().unwrap();
+    object.retain(|key, _| match kind.as_str() {
+        "system" => matches!(key.as_str(), "type" | "content"),
+        "user" => matches!(key.as_str(), "type" | "content" | "data"),
+        "assistant" => matches!(
+            key.as_str(),
+            "type" | "reasoning" | "content" | "tool_calls"
+        ),
+        "tool_call" => matches!(
+            key.as_str(),
+            "type" | "call_id" | "content" | "data" | "failed"
+        ),
+        _ => false,
+    });
     serde_json::from_value(message)
         .map_err(|failed| error(MclErrorKind::InvalidMessage, failed.to_string()))
 }
 
 fn validate_messages(messages: &[Value]) -> Result<(), MclError> {
     for message in messages {
-        if message.get("type").and_then(Value::as_str) == Some("inject") {
-            let nested = message
-                .get("messages")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    error(
-                        MclErrorKind::InvalidMessage,
-                        "inject message must contain a message array",
-                    )
-                })?;
-            validate_messages(nested)?;
-        } else if message.get("type").and_then(Value::as_str) == Some("error") {
-            if message.get("message").and_then(Value::as_str).is_none() {
-                return Err(error(
-                    MclErrorKind::InvalidMessage,
-                    "error message must contain a message string",
-                ));
+        validate_message_tag(message)?;
+        match message.get("type").and_then(Value::as_str) {
+            Some("inject") => {
+                let nested = message
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        error(
+                            MclErrorKind::InvalidMessage,
+                            "inject message must contain a message array",
+                        )
+                    })?;
+                for item in nested {
+                    inference_message(item.clone())?;
+                }
             }
-        } else {
-            inference_message(message.clone())?;
+            Some("tag") => {
+                if !message.get("tag").is_some_and(Value::is_object)
+                    || message
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .any(|key| !matches!(key.as_str(), "type" | "tag" | "sequence"))
+                {
+                    return Err(error(
+                        MclErrorKind::InvalidMessage,
+                        "tag message requires only its tag object and optional sequence",
+                    ));
+                }
+            }
+            Some("error") => {
+                if message.get("message").and_then(Value::as_str).is_none() {
+                    return Err(error(
+                        MclErrorKind::InvalidMessage,
+                        "error message must contain a message string",
+                    ));
+                }
+            }
+            _ => {
+                inference_message(message.clone())?;
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod message_tag_tests {
+    use super::*;
+
+    #[test]
+    fn inference_projection_unwraps_inject_and_strips_driver_metadata() {
+        let messages = vec![
+            json!({"type":"tag","tag":{"token":"one","inference":{}}}),
+            json!({"type":"inject","tag":{"wrapper":"private"},"messages":[
+                {"type":"system","content":"instructions","tag":{"resource":"private"}},
+                {"type":"user","content":"question","sequence":42,"tag":{"token":"one"}}
+            ]}),
+            json!({"type":"error","message":"earlier failure","tag":{"token":"one"}}),
+            json!({"type":"assistant","content":"answer","request_id":"old","tag":{"token":"one"}}),
+            json!({"type":"tool_call","tool_call_id":"call-one","content":"result","tag":{"token":"one"}}),
+        ];
+        let typed = inference_messages(messages).unwrap();
+        assert_eq!(typed.len(), 4);
+        assert!(matches!(&typed[0], InferenceMessage::System{content} if content=="instructions"));
+        assert!(matches!(&typed[1], InferenceMessage::User{content,..} if content=="question"));
+        assert!(matches!(&typed[3], InferenceMessage::Tool{call_id,..} if call_id=="call-one"));
+        let serialized = serde_json::to_string(&typed).unwrap();
+        for metadata in ["tag", "sequence", "request_id", "private"] {
+            assert!(!serialized.contains(metadata));
+        }
+    }
+
+    #[test]
+    fn inject_accepts_only_base_content_messages_and_object_tags() {
+        for nested in [
+            json!({"type":"inject","messages":[]}),
+            json!({"type":"tag","tag":{}}),
+            json!({"type":"error","message":"failure"}),
+            json!({"type":"compact","content":"summary"}),
+        ] {
+            assert!(validate_messages(&[json!({"type":"inject","messages":[nested]})]).is_err());
+        }
+        for invalid in [json!(null), json!("compact"), json!([]), json!(1)] {
+            assert!(
+                validate_messages(&[json!({"type":"user","content":"text","tag":invalid})])
+                    .is_err()
+            );
+        }
+        assert!(validate_messages(&[json!({"type":"tag"})]).is_err());
+        assert!(
+            validate_messages(&[json!({"type":"tag","tag":{},"content":"not a tag field"})])
+                .is_err()
+        );
+        assert!(
+            validate_messages(&[json!({"type":"tag","tag":{},"request_id":"not a tag field"})])
+                .is_err()
+        );
+        assert!(validate_messages(&[json!({"type":"tag","tag":{}})]).is_ok());
+        assert!(validate_messages(&[json!({"type":"compact","content":"summary"})]).is_err());
+    }
 }

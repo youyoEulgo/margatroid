@@ -30,6 +30,7 @@ function execute(arguments, context)
     local turn
     local pending_tool_results = 0
     local subdriver_finished = false
+    local inference_sequence = 0
 
     local function command(text, arguments)
         return execute_command(agent.address, text, arguments)
@@ -45,8 +46,20 @@ function execute(arguments, context)
 
     local handle_error
 
-    local function enqueue_inference()
-        local message = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, "inference"}).Inference.message
+    local function inference_tag(kind, previous, value)
+        local tag = {}
+        for key, value in pairs(previous or {}) do tag[key] = value end
+        if tag.token == nil then
+            inference_sequence = inference_sequence + 1
+            tag.token = context.task_id .. ":inference:" .. inference_sequence
+        end
+        append_history({type = "tag", tag = {token = tag.token, [kind] = value or margatroid.data:decode("json", "{}")}})
+        return tag
+    end
+
+    local function enqueue_inference(previous_tag)
+        local tag = inference_tag("inference", previous_tag)
+        local message = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
         command("INJECT ? TO entry.pending[-1]", {{message}})
     end
 
@@ -76,11 +89,12 @@ function execute(arguments, context)
     end
 
     local function compact()
+        local tag = inference_tag("compact")
         local config = settings()
         local conversation = command("GET session.conversation").Array.Message
         local split = compaction_split(conversation, config.compaction.keep_messages)
         if split == 1 then
-            return {type = "error", message = "No earlier context to compact"}
+            return {type = "error", tag = tag, message = "No earlier context to compact"}
         end
 
         local earlier = {}
@@ -89,10 +103,7 @@ function execute(arguments, context)
         end
         command("INJECT ? TO msg.compact_context", {earlier})
         command("INJECT compact TO msg.compact_prompt")
-        local response = command("EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?", {margatroid.data.null, "compact"}).Inference
-        local message = response.message
-        if message.type == "assistant" then message.type = "compact" end
-        return message
+        return command("EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?", {margatroid.data.null, tag}).Inference.message
     end
 
     local function process_compaction(message)
@@ -101,7 +112,7 @@ function execute(arguments, context)
             return false
         end
         message = append_history(message)
-        if message.type ~= "compact" or message.stop_reason ~= "completed"
+        if message.type ~= "assistant" or message.stop_reason ~= "completed"
             or not message.content or message.content == "" then return false end
 
         local config = settings()
@@ -167,33 +178,85 @@ function execute(arguments, context)
     end
 
     handle_error = function(message, during_compaction)
-        if message.code == "RequestBodyTooLarge" then
-            margatroid:log("warn", message.message, {
-                code = message.code, request_id = message.request_id, details = message.details,
+        local function record_failure(failure)
+            failure = append_history(failure)
+            margatroid:log("warn", failure.message or "Inference failed", {
+                code = failure.code, request_id = failure.request_id,
+                details = failure.details, tag = failure.tag,
             })
-        else
-            message = append_history(message)
             if subdriver then
-                margatroid.task:append_output("[subagent error] " .. tostring(message.message or message.content or "unknown error"))
+                margatroid.task:append_output("[subagent error] " .. tostring(failure.message or "unknown error"))
             end
+            return failure
         end
+        local function retryable(failure)
+            if failure.code == "Timeout" or failure.code == "RequestFailed"
+                or failure.code == "ResponseIncomplete" then return true end
+            local details = type(failure.details) == "table" and failure.details or {}
+            if failure.code == "ResponseStatus" then
+                local status = details.http_status
+                return status == 408 or status == 425 or status == 429
+                    or status == 500 or status == 502 or status == 503 or status == 504
+            end
+            if failure.code == "ResponseInvalid" then
+                local temporary = {
+                    server_is_overloaded = true, slow_down = true,
+                    rate_limit_exceeded = true, server_error = true,
+                    temporarily_unavailable = true,
+                }
+                return temporary[details.provider_code] == true or temporary[details.provider_type] == true
+            end
+            return false
+        end
+
+        message = record_failure(message)
         if during_compaction then return end
         pending_tool_results = 0
-        if message.code == "RequestBodyTooLarge" and process_compaction(compact()) then
-            enqueue_inference()
-        else
-            finish_turn()
+        local tag = message.tag
+        for attempt = 1, 5 do
+            if message.code == "RequestBodyTooLarge" then
+                if not process_compaction(compact()) then
+                    finish_turn()
+                    return
+                end
+            elseif not retryable(message) then
+                finish_turn()
+                return
+            end
+
+            margatroid:log("warn", "Retrying inference", {
+                code = message.code, message = message.message,
+                request_id = message.request_id, details = message.details,
+                attempt = attempt, total = 5, delay_ms = 5000, tag = tag,
+            })
+            tag = inference_tag("retry", tag, {attempt = attempt, total = 5, delay_ms = 5000})
+            local timer = margatroid.process:start("/bin/sleep", {"5"})
+            local status = timer:wait()
+            timer:close()
+            if status.exit_code ~= 0 then
+                margatroid:log("error", "Inference retry wait failed", {attempt = attempt, tag = tag})
+                finish_turn()
+                return
+            end
+            local response = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
+            if response.type ~= "error" then
+                command("INJECT ? TO entry.pending[-1]", {{response}})
+                return
+            end
+            message = record_failure(response)
         end
+        margatroid:log("error", "Inference retries exhausted", {
+            code = message.code, message = message.message,
+            request_id = message.request_id, details = message.details,
+            total = 5, tag = tag,
+        })
+        finish_turn()
     end
 
     local function inject_context(message)
         for _, item in ipairs(message.messages or {}) do
-            if item.type == "inject" then
-                inject_context(item)
-            else
-                item = append_history(item)
-                command("INJECT ? TO session.conversation[-1]", {{item}})
-            end
+            item = append_history(item)
+            command("INJECT ? TO session.conversation[-1]", {{item}})
         end
     end
 

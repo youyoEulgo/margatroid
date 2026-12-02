@@ -3919,3 +3919,44 @@ textarea:focus-visible {
 .workspace-menu-confirm.workspace-menu-danger {
   color: var(--mg-error) !important;
 }
+
+/* Driver tag process groups: compacting / compacted / processing / retrying. */
+.message-tag-group {
+  border: 0;
+}
+
+.message-tag-group > summary {
+  color: var(--mg-text-secondary);
+  font-size: 14px;
+}
+
+.message-tag-group > summary > span {
+  margin-left: 6px;
+}
+
+.tag-group-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.tag-group-entry {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+  color: var(--mg-text-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.tag-group-role {
+  color: var(--mg-text-secondary);
+  font-family: var(--mg-font-mono);
+}
+
+.tag-group-text {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

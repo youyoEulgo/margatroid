@@ -34,8 +34,14 @@ struct Commands {
     snapshots: Vec<Vec<Value>>,
     inference_responses: VecDeque<Value>,
     compact_prefixes: Vec<Vec<Value>>,
-    inference_tags: Vec<Option<String>>,
+    inference_tags: Vec<Option<Value>>,
     inference_turns: Vec<Value>,
+    inference_labels: Vec<Option<String>>,
+    inference_times: Vec<Instant>,
+}
+
+fn inference_phases(state: &Commands) -> Vec<Option<String>> {
+    state.inference_labels.clone()
 }
 
 // Run the shipped drivers in a real Workspace Lua VM. The command responder is
@@ -114,16 +120,23 @@ impl Fixture {
                 state.calls.push(text.to_owned());
                 if text.starts_with("EFFECT inference ") {
                     state.inference_turns.push(request.instruction.arguments[0].clone());
+                    assert_eq!(request.instruction.arguments.len(), 2);
+                    assert!(request.instruction.arguments[1].is_object());
+                    assert!(request.instruction.arguments[1]["token"].is_string());
                     if text.contains("msg.compact_context") {
                         assert_eq!(text, "EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?");
-                        assert_eq!(request.instruction.arguments, vec![Value::Null, json!("compact")]);
-                        state.inference_tags.push(Some("compact".into()));
+                        assert_eq!(request.instruction.arguments[0], Value::Null);
                     } else {
                         assert_eq!(text, "EFFECT inference (msg.instructions, session.conversation) ? ?");
-                        assert_eq!(request.instruction.arguments.len(), 2);
-                        assert_eq!(request.instruction.arguments[1], "inference");
-                        state.inference_tags.push(Some("inference".into()));
                     }
+                    let label = state.history.iter().rev().find(|item| item["type"] == "tag" && item["tag"]["token"] == request.instruction.arguments[1]["token"]).map(|item| {
+                        if item["tag"].get("retry").is_some() { "retry".to_owned() }
+                        else if item["tag"].get("compact").is_some() { "compact".to_owned() }
+                        else { "inference".to_owned() }
+                    });
+                    state.inference_labels.push(label);
+                    state.inference_times.push(Instant::now());
+                    state.inference_tags.push(Some(request.instruction.arguments[1].clone()));
                 }
                 let failed = state.fail.as_deref() == Some(text) || state.recovery_fail.as_deref() == Some(text);
                 let result = if failed {
@@ -176,9 +189,10 @@ impl Fixture {
                     }
                     MclValue::Array(MessageArray::Message(recorded))
                 } else if text.starts_with("EFFECT inference ") && std::mem::take(&mut state.inference_error) {
-                    MclValue::Inference{message:json!({"type":"error","message":"provider connection refused","request_id":request.id}),stop_reason:"error".into()}
+                    MclValue::Inference{message:json!({"type":"error","message":"provider connection refused","request_id":request.id,"tag":request.instruction.arguments[1]}),stop_reason:"error".into()}
                 } else if text.starts_with("EFFECT inference ") {
-                    let message=state.inference_responses.pop_front().unwrap_or_else(||json!({"type":"assistant", "content":"done", "stop_reason":"completed"}));
+                    let mut message=state.inference_responses.pop_front().unwrap_or_else(||json!({"type":"assistant", "content":"done", "stop_reason":"completed"}));
+                    message["tag"] = request.instruction.arguments[1].clone();
                     let stop_reason=if message["type"]=="error"{"error"}else{"completed"}.into();
                     MclValue::Inference {message,stop_reason}
                 } else if text == "EFFECT start_turn" {
@@ -249,7 +263,7 @@ impl Fixture {
         self.drive(|| reply.try_recv().ok()).await
     }
     async fn drive<T>(&mut self, mut result: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(40);
         loop {
             self.app.tick();
             if let Some(result) = result() {
@@ -506,7 +520,7 @@ assert(needed == ({tokens} >= 4096 * 0.8))
 assert(#command("GET session.conversation").Array.Message == before)
 if needed then
     local result = compact()
-    assert(result.type == "compact" and result.content == "done")
+    assert(result.type == "assistant" and result.content == "done")
     assert(#command("GET session.conversation").Array.Message == before)
     process_compaction(result)
 end
@@ -563,11 +577,15 @@ end
                             .any(|c| c == "INJECT ? TO session.conversation")
                     );
                 } else {
-                    assert!(state.history.iter().any(
-                        |message| message["type"] == "compact" && message["content"] == "done"
-                    ));
+                    assert!(
+                        state
+                            .history
+                            .iter()
+                            .any(|message| message["type"] == "assistant"
+                                && message["content"] == "done")
+                    );
                     assert_eq!(state.snapshots, vec![original.clone()]);
-                    assert_eq!(state.inference_tags, vec![Some("compact".into())]);
+                    assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
                     assert_eq!(state.conversation.len(), 3);
                     assert_eq!(
                         state.conversation[0]["content"],
@@ -654,9 +672,10 @@ end
             let state = fixture.commands.lock().unwrap();
             assert_eq!(state.conversation, original);
             assert!(state.snapshots.is_empty());
-            assert_eq!(state.history.len(), 1);
-            assert_eq!(state.history[0]["type"], "error");
-            assert_eq!(state.history[0]["message"], "provider connection refused");
+            assert_eq!(state.history.len(), 2);
+            assert_eq!(state.history[0]["type"], "tag");
+            assert_eq!(state.history[1]["type"], "error");
+            assert_eq!(state.history[1]["message"], "provider connection refused");
             assert!(
                 !state
                     .calls
@@ -703,8 +722,9 @@ end
         let instance = fixture.start(&program).await.unwrap();
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.history.len(), 1);
-            assert_eq!(state.history[0]["type"], "error");
+            assert_eq!(state.history.len(), 2);
+            assert_eq!(state.history[0]["type"], "tag");
+            assert_eq!(state.history[1]["type"], "error");
             assert!(state.conversation.is_empty());
             assert!(state.snapshots.is_empty());
             assert!(
@@ -812,12 +832,14 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
         let state = fixture.commands.lock().unwrap();
         assert_eq!(state.compact_prefixes, vec![original[..4].to_vec()]);
         assert_eq!(state.snapshots, vec![original.clone()]);
+        assert_eq!(state.inference_tags[0], state.inference_tags[2]);
+        assert_ne!(state.inference_tags[0], state.inference_tags[1]);
         assert_eq!(
-            state.inference_tags,
+            inference_phases(&state),
             vec![
                 Some("inference".into()),
                 Some("compact".into()),
-                Some("inference".into())
+                Some("retry".into())
             ]
         );
         assert_eq!(
@@ -837,7 +859,9 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
             state
                 .history
                 .iter()
-                .filter(|message| message["type"] == "compact")
+                .filter(
+                    |message| message["type"] == "assistant" && message["content"] == "checkpoint"
+                )
                 .count(),
             1
         );
@@ -851,7 +875,7 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
             state
                 .history
                 .iter()
-                .all(|message| message["code"] != "RequestBodyTooLarge")
+                .any(|message| message["code"] == "RequestBodyTooLarge")
         );
         assert!(!state.working);
         let snapshot = state
@@ -889,7 +913,8 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
                 .record
                 .details_json
                 .as_ref()
-                .is_some_and(|details| details["code"] == "RequestBodyTooLarge"))
+                .is_some_and(|details| details["code"] == "RequestBodyTooLarge")
+                && log.record.message.starts_with("HTTP 413"))
             .count(),
         1
     );
@@ -930,14 +955,14 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             assert_eq!(state.conversation, original);
             assert!(state.snapshots.is_empty());
             assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
-            assert_eq!(state.inference_tags, vec![Some("compact".into())]);
+            assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
             assert!(state.inference_responses.is_empty());
             assert!(!state.working);
             assert!(
                 state
                     .history
                     .iter()
-                    .all(|message| message["code"] != "RequestBodyTooLarge")
+                    .any(|message| message["code"] == "RequestBodyTooLarge")
             );
             if summary["code"] == "ResponseStatus" {
                 assert!(
@@ -950,7 +975,7 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
         }
         fixture.settle().await;
         assert_eq!(
-            fixture.commands.lock().unwrap().inference_tags,
+            inference_phases(&fixture.commands.lock().unwrap()),
             vec![Some("compact".into())]
         );
         let logs = storage_core::read_agent_logs(
@@ -1006,15 +1031,15 @@ async fn oversized_body_without_earlier_context_finishes_without_inference_or_re
         assert!(state.compact_prefixes.is_empty());
         assert!(state.inference_tags.is_empty());
         assert!(!state.working);
-        assert_eq!(state.history.len(), 1);
-        assert_eq!(state.history[0]["message"], "No earlier context to compact");
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.history[2]["message"], "No earlier context to compact");
     }
     fixture.close(Some(instance)).await;
 }
 
 #[tokio::test]
 async fn other_errors_finish_without_compaction() {
-    for code in ["ResponseStatus", "ResponseInvalid", "RequestFailed"] {
+    for code in ["ResponseStatus", "ResponseInvalid", "InvalidParameters"] {
         let mut fixture = Fixture::new();
         let instance = fixture.start(ASSISTANT).await.unwrap();
         fixture.settle().await;
@@ -1080,8 +1105,8 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
         assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
         assert_eq!(state.snapshots, vec![original.clone()]);
         assert_eq!(
-            state.inference_tags,
-            vec![Some("compact".into()), Some("inference".into())]
+            inference_phases(&state),
+            vec![Some("compact".into()), Some("retry".into())]
         );
         assert_eq!(
             state.conversation[0]["content"],
@@ -1162,7 +1187,324 @@ async fn child_error_branch_records_and_forwards_each_error_once() {
                 .count(),
             1
         );
-        assert_eq!(state.inference_tags, vec![Some("inference".into())]);
+        assert_eq!(inference_phases(&state), vec![Some("inference".into())]);
     }
     fixture.close(Some(instance)).await;
+}
+
+fn retry_error(code: &str, details: Value, request_id: &str) -> Value {
+    json!({"type":"error","code":code,"message":format!("failure {request_id}"),"details":details,"request_id":request_id})
+}
+
+fn retry_markers(state: &Commands) -> Vec<&Value> {
+    state
+        .history
+        .iter()
+        .filter(|message| message["type"] == "tag" && message["tag"].get("retry").is_some())
+        .collect()
+}
+
+#[tokio::test]
+async fn transient_failures_wait_five_seconds_and_queue_success_with_the_original_tag() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    fixture.settle().await;
+    let original_tag = json!({"token":"persistent-retry-group","custom":{"opaque":[1,true]}});
+    {
+        let mut state = fixture.commands.lock().unwrap();
+        let mut failure = retry_error("Timeout", Value::Null, "original");
+        failure["tag"] = original_tag.clone();
+        state.pending.push_back(failure);
+        state.working = true;
+        state.inference_responses = VecDeque::from([
+            retry_error("RequestFailed", Value::Null, "retry-one"),
+            completed_summary("resumed after retry"),
+        ]);
+    }
+    let started = Instant::now();
+    fixture.app.world().driver_wake(&instance).unwrap();
+    let commands = fixture.commands.clone();
+    fixture
+        .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
+        .await;
+    {
+        let state = fixture.commands.lock().unwrap();
+        assert_eq!(
+            state.inference_tags,
+            vec![Some(original_tag.clone()), Some(original_tag.clone())]
+        );
+        assert_eq!(state.inference_turns, vec![Value::Null, Value::Null]);
+        assert_eq!(
+            inference_phases(&state),
+            vec![Some("retry".into()), Some("retry".into())]
+        );
+        assert!(state.inference_times[0].duration_since(started) >= Duration::from_secs(5));
+        assert!(
+            state.inference_times[1].duration_since(state.inference_times[0])
+                >= Duration::from_secs(5)
+        );
+        let markers = retry_markers(&state);
+        assert_eq!(markers.len(), 2);
+        for (index, marker) in markers.iter().enumerate() {
+            assert_eq!(marker["tag"]["token"], original_tag["token"]);
+            assert_eq!(
+                marker["tag"]["retry"],
+                json!({"attempt":index + 1,"total":5,"delay_ms":5000})
+            );
+        }
+        assert_eq!(
+            state
+                .history
+                .iter()
+                .filter(|message| message["type"] == "error")
+                .count(),
+            2
+        );
+        assert_eq!(
+            state
+                .history
+                .iter()
+                .filter(|message| message["content"] == "resumed after retry")
+                .count(),
+            1
+        );
+        assert!(state.pending.is_empty());
+        assert_eq!(state.finished, 1);
+    }
+    let logs = storage_core::read_agent_logs(
+        fixture
+            .app
+            .world()
+            .get_component::<storage_core::AgentStorage>(fixture.owner)
+            .unwrap(),
+        None,
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        logs.iter()
+            .filter(|entry| entry.record.message == "Retrying inference")
+            .count(),
+        2
+    );
+    fixture.close(Some(instance)).await;
+}
+
+#[tokio::test]
+async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    fixture.settle().await;
+    fixture.commands.lock().unwrap().inference_responses = (0..6)
+        .map(|attempt| {
+            retry_error(
+                "ResponseIncomplete",
+                Value::Null,
+                &format!("attempt-{attempt}"),
+            )
+        })
+        .collect();
+    fixture.wake(&instance);
+    let commands = fixture.commands.clone();
+    fixture
+        .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
+        .await;
+    {
+        let state = fixture.commands.lock().unwrap();
+        assert_eq!(state.inference_tags.len(), 6);
+        assert!(
+            state
+                .inference_tags
+                .iter()
+                .all(|tag| tag == &state.inference_tags[0])
+        );
+        assert!(
+            state
+                .inference_turns
+                .iter()
+                .all(|turn| turn == "driver-error-turn")
+        );
+        for pair in state.inference_times.windows(2) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(5));
+        }
+        assert_eq!(retry_markers(&state).len(), 5);
+        assert_eq!(
+            state
+                .history
+                .iter()
+                .filter(|message| message["type"] == "error")
+                .count(),
+            6
+        );
+        assert!(!state.working);
+        assert_eq!(state.finished, 1);
+        assert!(state.pending.is_empty());
+    }
+    let logs = storage_core::read_agent_logs(
+        fixture
+            .app
+            .world()
+            .get_component::<storage_core::AgentStorage>(fixture.owner)
+            .unwrap(),
+        None,
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        logs.iter()
+            .filter(|entry| entry.record.message == "Retrying inference")
+            .count(),
+        5
+    );
+    assert_eq!(
+        logs.iter()
+            .filter(|entry| entry.record.message == "Inference retries exhausted")
+            .count(),
+        1
+    );
+    fixture.close(Some(instance)).await;
+}
+
+#[tokio::test]
+async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_immediately() {
+    let mut cases = Vec::new();
+    for status in [408, 425, 429, 500, 502, 503, 504] {
+        cases.push(("ResponseStatus", json!({"http_status":status}), true));
+    }
+    for code in [
+        "server_is_overloaded",
+        "slow_down",
+        "rate_limit_exceeded",
+        "server_error",
+        "temporarily_unavailable",
+    ] {
+        cases.push(("ResponseInvalid", json!({"provider_code":code}), true));
+    }
+    cases.push((
+        "ResponseInvalid",
+        json!({"provider_type":"server_error"}),
+        true,
+    ));
+    for status in [400, 401, 403, 404, 413, 501] {
+        cases.push(("ResponseStatus", json!({"http_status":status}), false));
+    }
+    cases.extend([
+        (
+            "ResponseInvalid",
+            json!({"provider_code":"invalid_request_error"}),
+            false,
+        ),
+        ("ResponseInvalid", Value::Null, false),
+        ("InvalidParameters", Value::Null, false),
+    ]);
+    futures_util::future::join_all(cases.into_iter().map(
+        |(code, details, expected_retry)| async move {
+            let mut fixture = Fixture::new();
+            let instance = fixture.start(ASSISTANT).await.unwrap();
+            fixture.settle().await;
+            {
+                let mut state = fixture.commands.lock().unwrap();
+                state
+                    .pending
+                    .push_back(retry_error(code, details.clone(), "classified-error"));
+                state.working = true;
+            }
+            fixture.app.world().driver_wake(&instance).unwrap();
+            let commands = fixture.commands.clone();
+            fixture
+                .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
+                .await;
+            {
+                let state = fixture.commands.lock().unwrap();
+                assert_eq!(
+                    state.inference_tags.len(),
+                    usize::from(expected_retry),
+                    "{code}: {details}"
+                );
+                assert_eq!(
+                    retry_markers(&state).len(),
+                    usize::from(expected_retry),
+                    "{code}: {details}"
+                );
+                assert_eq!(
+                    state
+                        .history
+                        .iter()
+                        .filter(|message| message["type"] == "error")
+                        .count(),
+                    1
+                );
+                assert!(state.compact_prefixes.is_empty());
+                assert_eq!(state.finished, 1);
+            }
+            fixture.close(Some(instance)).await;
+        },
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn permanent_failure_during_retry_stops_without_waiting_for_the_remaining_attempts() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    fixture.settle().await;
+    {
+        let mut state = fixture.commands.lock().unwrap();
+        state.inference_responses = VecDeque::from([
+            retry_error("Timeout", Value::Null, "initial-timeout"),
+            retry_error(
+                "ResponseStatus",
+                json!({"http_status":401}),
+                "permanent-auth",
+            ),
+            completed_summary("must remain unused"),
+        ]);
+    }
+    fixture.wake(&instance);
+    let commands = fixture.commands.clone();
+    fixture
+        .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
+        .await;
+    {
+        let state = fixture.commands.lock().unwrap();
+        assert_eq!(state.inference_tags.len(), 2);
+        assert_eq!(retry_markers(&state).len(), 1);
+        assert_eq!(
+            state
+                .history
+                .iter()
+                .filter(|message| message["type"] == "error")
+                .count(),
+            2
+        );
+        assert_eq!(state.inference_responses.len(), 1);
+        assert_eq!(state.finished, 1);
+    }
+    fixture.close(Some(instance)).await;
+}
+
+#[tokio::test]
+async fn cancelling_driver_during_retry_wait_reaps_timer_and_does_not_start_another_inference() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    fixture.settle().await;
+    fixture
+        .commands
+        .lock()
+        .unwrap()
+        .inference_responses
+        .push_back(retry_error("Timeout", Value::Null, "cancelled-timeout"));
+    fixture.wake(&instance);
+    let commands = fixture.commands.clone();
+    fixture
+        .drive(|| (!retry_markers(&commands.lock().unwrap()).is_empty()).then_some(()))
+        .await;
+    fixture.settle().await;
+    let stopped = Instant::now();
+    fixture.close(Some(instance)).await;
+    assert!(stopped.elapsed() < Duration::from_secs(5));
+    let state = commands.lock().unwrap();
+    assert_eq!(state.inference_tags.len(), 1);
+    assert_eq!(retry_markers(&state).len(), 1);
+    assert_eq!(state.finished, 0);
 }

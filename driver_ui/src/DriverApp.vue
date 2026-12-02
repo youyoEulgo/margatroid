@@ -775,9 +775,145 @@ function isMcLRecord(message: ConversationEntry) {
 }
 
 const mclRecords = computed(() => selectedMclEntries.value);
-const conversationMessages = computed(() =>
-  visibleMessages.value.filter((message) => !isMcLRecord(message)),
-);
+
+interface TagGroupInfo {
+  token: string;
+  kind: "compact" | "inference";
+  status: "compacting" | "compacted" | "processing" | "retrying";
+  attempt: number | null;
+  total: number | null;
+  entries: ConversationEntry[];
+}
+type DisplayMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
+
+function tagToken(message: ConversationEntry): string | null {
+  const token = message.tag?.token;
+  return typeof token === "string" && token.trim() ? token : null;
+}
+function tagGroupLabel(group: TagGroupInfo | undefined): string {
+  if (!group) return "";
+  if (group.kind === "compact")
+    return group.status === "compacted" ? "Compacted" : "Compacting";
+  if (group.status === "retrying")
+    return group.total === null
+      ? "Retrying"
+      : `Retrying ${group.attempt ?? 1}/${group.total}`;
+  return "Processing";
+}
+function tagGroupEntryText(entry: ConversationEntry): string {
+  if (entry.role === "error") return entry.content;
+  if (entry.role === "tag")
+    return entry.tag ? JSON.stringify(entry.tag) : "tag";
+  if (entry.content.trim()) return entry.content;
+  if (entry.thinking.trim()) return entry.thinking;
+  return entry.messageType ?? entry.role;
+}
+
+const conversationMessages = computed<DisplayMessage[]>(() => {
+  const messages = visibleMessages.value.filter(
+    (message) => !isMcLRecord(message),
+  );
+  const groups = new Map<
+    string,
+    { entries: DisplayMessage[]; first: number }
+  >();
+  messages.forEach((message, index) => {
+    const token = tagToken(message);
+    if (!token) return;
+    const current = groups.get(token) ?? { entries: [], first: index };
+    current.entries.push(message);
+    groups.set(token, current);
+  });
+  if (!groups.size) return messages;
+
+  const summaries = new Map<string, DisplayMessage>();
+  for (const [token, group] of groups) {
+    const compact = group.entries.some((entry) => {
+      return isRecord(entry.tag) && "compact" in entry.tag;
+    });
+    const hasAssistant = group.entries.some(
+      (entry) => entry.role === "assistant" || entry.role === "compact",
+    );
+    const hasFullAssistant = group.entries.some(
+      (entry) =>
+        (entry.role === "assistant" || entry.role === "compact") &&
+        (entry.kind !== "stream" || entry.payload !== null),
+    );
+    let retryAttempt: number | null = null;
+    let retryTotal: number | null = null;
+    for (const entry of group.entries) {
+      const retry =
+        isRecord(entry.tag) && isRecord(entry.tag.retry)
+          ? entry.tag.retry
+          : null;
+      if (!retry) continue;
+      retryAttempt =
+        typeof retry.attempt === "number" ? retry.attempt : retryAttempt;
+      retryTotal = typeof retry.total === "number" ? retry.total : retryTotal;
+    }
+    const first = group.entries[0]!;
+    const status: TagGroupInfo["status"] = compact
+      ? hasFullAssistant
+        ? "compacted"
+        : "compacting"
+      : hasFullAssistant
+        ? "processing"
+        : retryAttempt !== null
+          ? "retrying"
+          : "processing";
+    summaries.set(token, {
+      ...first,
+      key: `tag:${token}`,
+      id: `tag:${token}`,
+      role: "tag",
+      kind: "tagGroup",
+      thinking: "",
+      content: "",
+      toolCalls: [],
+      failed: false,
+      timestamp: first.timestamp,
+      payload: null,
+      source: null,
+      messageType: "tag",
+      sequence: first.sequence,
+      toolCallId: null,
+      toolName: null,
+      tag: first.tag ?? null,
+      tagGroup: {
+        token,
+        kind: compact ? "compact" : "inference",
+        status,
+        attempt: retryAttempt,
+        total: retryTotal,
+        entries: group.entries,
+      },
+    });
+    if (!compact && hasAssistant) summaries.delete(token);
+  }
+
+  const emitted = new Set<string>();
+  const output: DisplayMessage[] = [];
+  for (const message of messages) {
+    const token = tagToken(message);
+    if (!token) {
+      output.push(message);
+      continue;
+    }
+    const group = groups.get(token)!;
+    const compact = group.entries.some(
+      (entry) => isRecord(entry.tag) && "compact" in entry.tag,
+    );
+    if (!emitted.has(token)) {
+      emitted.add(token);
+      const summary = summaries.get(token);
+      if (summary) output.push(summary);
+    }
+    if (compact) continue;
+    if (message.role === "tag" || message.role === "error") continue;
+    output.push(message);
+  }
+  return output;
+});
 
 watch(
   () => conversationMessages.value.length,
@@ -825,12 +961,13 @@ type RowKind =
   | "tool"
   | "toolResult"
   | "recordData"
+  | "tagGroup"
   | "meta";
 interface ConversationRow {
   key: string;
   role: ConversationEntry["role"];
   kind: RowKind;
-  message: ConversationEntry;
+  message: DisplayMessage;
   tool?: ConversationEntry["toolCalls"][number];
 }
 const conversationRows = computed<ConversationRow[]>(() => {
@@ -851,6 +988,10 @@ const conversationRows = computed<ConversationRow[]>(() => {
       if (message.images?.length) push("images");
       if (message.content) push("content");
       if (showsMeta(index)) push("meta");
+      return;
+    }
+    if (message.role === "tag") {
+      push("tagGroup");
       return;
     }
     if (message.role === "compact") {
@@ -1036,7 +1177,27 @@ const conversationRows = computed<ConversationRow[]>(() => {
             >
               <div class="message-body">
                 <details
-                  v-if="row.kind === 'compact'"
+                  v-if="row.kind === 'tagGroup'"
+                  class="message-disclosure message-tag-group"
+                >
+                  <summary>
+                    <span>{{ tagGroupLabel(row.message.tagGroup) }}</span>
+                  </summary>
+                  <div class="tag-group-entries">
+                    <div
+                      v-for="entry in row.message.tagGroup?.entries ?? []"
+                      :key="entry.key"
+                      class="tag-group-entry"
+                    >
+                      <span class="tag-group-role">{{ entry.role }}</span>
+                      <span class="tag-group-text">{{
+                        tagGroupEntryText(entry)
+                      }}</span>
+                    </div>
+                  </div>
+                </details>
+                <details
+                  v-else-if="row.kind === 'compact'"
                   class="message-disclosure message-compact"
                 >
                   <summary>Compacted context</summary>
@@ -1355,11 +1516,9 @@ const conversationRows = computed<ConversationRow[]>(() => {
                   ]"
                   :size="12"
                 />
-                <span
-                  v-if="selectedModel"
-                  class="composer-model-context"
-                  >{{ compactTokenNumber(selectedModel.context_window_tokens) }}</span
-                >
+                <span v-if="selectedModel" class="composer-model-context">{{
+                  compactTokenNumber(selectedModel.context_window_tokens)
+                }}</span>
               </button>
               <div v-if="modelMenuOpen" class="model-menu" role="listbox">
                 <button

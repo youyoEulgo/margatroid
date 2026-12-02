@@ -154,14 +154,9 @@ pub(crate) fn handle_init_inference(world: &mut World, request: InitInference) {
     let _ = reply.send(result);
 }
 
-fn validate_execution_tag(tag: Option<&str>) -> Result<(), InferenceError> {
-    if tag.is_some_and(|value| {
-        value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
-    }) {
-        return Err(error(
-            Kind::InvalidParameters,
-            "tag must be nonblank, contain no control characters and fit 512 bytes",
-        ));
+fn validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), InferenceError> {
+    if tag.is_some_and(|value| !value.is_object()) {
+        return Err(error(Kind::InvalidParameters, "tag must be an object"));
     }
     Ok(())
 }
@@ -176,7 +171,7 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
     else {
         return;
     };
-    if let Err(failure) = validate_execution_tag(request.tag.as_deref()) {
+    if let Err(failure) = validate_execution_tag(request.tag.as_ref()) {
         let _ = reply.send(Err(failure));
         return;
     }
@@ -687,6 +682,22 @@ fn provider_error_secrets(headers: &reqwest::header::HeaderMap) -> Vec<String> {
 
 fn safe_stream_error(mut failure: InferenceError, secrets: &[String]) -> InferenceError {
     failure.message = safe_error_field(&failure.message, secrets, MAX_STATUS_ERROR_BYTES);
+    failure.details = failure.details.and_then(|details| {
+        let mut safe = serde_json::Map::new();
+        for (name, limit) in [
+            ("provider_code", 48),
+            ("provider_type", 48),
+            ("request_id", 96),
+        ] {
+            if let Some(value) = details.get(name).and_then(serde_json::Value::as_str) {
+                let value = safe_error_field(value, secrets, limit);
+                if !value.is_empty() {
+                    safe.insert(name.into(), json!(value));
+                }
+            }
+        }
+        (!safe.is_empty()).then_some(serde_json::Value::Object(safe))
+    });
     failure
 }
 
@@ -881,22 +892,20 @@ fn format_provider_status_error(
         },
         output,
     );
-    if is_body_too_large {
-        let mut details = json!({"http_status": status.as_u16()});
-        for (name, value, limit) in [
-            ("request_id", request_id, 96),
-            ("provider_type", provider_type, 48),
-            ("provider_code", provider_code, 48),
-        ] {
-            if let Some(value) = value {
-                let value = safe_error_field(&value, secrets, limit);
-                if !value.is_empty() {
-                    details[name] = json!(value);
-                }
+    let mut details = json!({"http_status": status.as_u16()});
+    for (name, value, limit) in [
+        ("request_id", request_id, 96),
+        ("provider_type", provider_type, 48),
+        ("provider_code", provider_code, 48),
+    ] {
+        if let Some(value) = value {
+            let value = safe_error_field(&value, secrets, limit);
+            if !value.is_empty() {
+                details[name] = json!(value);
             }
         }
-        failure.details = Some(details);
     }
+    failure.details = Some(details);
     failure
 }
 
@@ -911,7 +920,7 @@ fn push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot) {
 }
 
 fn push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &InferenceError>) {
-    let (message, failure) = match result {
+    let (mut message, failure) = match result {
         Ok(response) => {
             let calls = response.tool_calls.iter().map(|call| {
                 json!({"id":call.id,"tool_name":call.name,"arguments":call.arguments.to_string()})
@@ -934,6 +943,9 @@ fn push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &
             )
         }
     };
+    if let Some(tag) = &delivery.tag {
+        message["tag"] = tag.clone();
+    }
     let frame = json!({"type":"agent.message.full.sync","address":delivery.agent,"turn":delivery.turn,"tag":delivery.tag,"generation":delivery.id,"history_sequence":null,"message":message,"error":failure});
     push_frame(delivery, frame);
 }
