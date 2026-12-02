@@ -162,7 +162,7 @@ async fn real_http_backlog_is_discarded_without_entering_a_frozen_gate() {
 async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_worker_join() {
     let (url, sender, server) = http_server().await;
     let mut request = request();
-    request.tag = Some("compact".into());
+    request.tag = Some(json!({"token":"cancel-token","compact":{}}));
     let cancel = request.cancel.clone();
     let gate = Arc::new(Mutex::new(StreamGate::default()));
     let (reply, mut received) = oneshot::channel();
@@ -235,7 +235,9 @@ async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_
         sent.push(frame_json(frame));
     }
     assert_eq!(sent.len(), 2);
-    assert!(sent.iter().all(|frame| frame["tag"] == "compact"));
+    assert!(sent
+        .iter()
+        .all(|frame| frame["tag"] == json!({"token":"cancel-token","compact":{}})));
     assert_eq!(sent[0]["type"], "agent.message.chunk.sync");
     assert_eq!(sent[0]["content"], "accepted");
     assert_eq!(sent[0]["reasoning"], "");
@@ -1911,36 +1913,42 @@ fn upstream_body_limit_classification_never_guesses_from_generic_failure() {
             &[],
         );
         assert_eq!(failure.kind, expected, "status={status}");
-        assert_eq!(
-            failure.details.is_some(),
-            expected == Kind::RequestBodyTooLarge
-        );
+        assert_eq!(failure.details.as_ref().unwrap()["http_status"], status);
     }
 }
 
 #[test]
-fn execution_tag_validation_preserves_valid_values() {
-    for tag in [None, Some("compact"), Some(" analysis ")] {
-        assert!(validate_execution_tag(tag).is_ok());
+fn execution_tag_validation_accepts_only_objects() {
+    assert!(validate_execution_tag(None).is_ok());
+    for tag in [
+        json!({}),
+        json!({"token":"x","retry":{"attempt":1,"total":5},"custom":[null,true,1]}),
+    ] {
+        assert!(validate_execution_tag(Some(&tag)).is_ok());
     }
-    for tag in ["", "   ", "\tcompact", "bad\n"] {
+    for tag in [
+        json!(null),
+        json!("compact"),
+        json!([]),
+        json!(1),
+        json!(true),
+    ] {
         assert_eq!(
-            validate_execution_tag(Some(tag)).unwrap_err().kind,
+            validate_execution_tag(Some(&tag)).unwrap_err().kind,
             Kind::InvalidParameters
         );
     }
-    assert_eq!(
-        validate_execution_tag(Some(&"a".repeat(513)))
-            .unwrap_err()
-            .kind,
-        Kind::InvalidParameters
-    );
-    assert!(validate_execution_tag(Some(&"a".repeat(512))).is_ok());
 }
 
 #[tokio::test]
-async fn execution_tags_are_only_delivery_metadata_and_never_enter_provider_http() {
-    for tag in [None, Some("compact".to_owned())] {
+async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
+    for tag in [
+        None,
+        Some(json!({})),
+        Some(
+            json!({"token":"private-correlation-token","retry":{"attempt":2,"total":5},"custom":[1,null]}),
+        ),
+    ] {
         let (url, sender, server, captured) = http_server_with_request().await;
         let mut request = request();
         request.tag = tag.clone();
@@ -1957,9 +1965,10 @@ async fn execution_tags_are_only_delivery_metadata_and_never_enter_provider_http
         drop(sender);
         let body = captured.await.unwrap();
         assert!(body.get("tag").is_none());
-        assert!(!body.to_string().contains("compact"));
+        assert!(!body.to_string().contains("private-correlation-token"));
         let (mut delivery, mut frames) = captured_delivery();
-        delivery.tag = tag.clone();
+        delivery.tag = request.tag.clone();
+        request.tag = Some(json!({"token":"changed-after-delivery"}));
         let gate = Arc::new(Mutex::new(StreamGate::default()));
         receive_stream(
             gate.clone(),
@@ -1980,7 +1989,7 @@ async fn execution_tags_are_only_delivery_metadata_and_never_enter_provider_http
             assert_eq!(frame["tag"], json!(tag));
             assert_eq!(frame["generation"], delivery.id);
         }
-        assert!(full["message"].get("tag").is_none());
+        assert_eq!(full["message"].get("tag"), tag.as_ref());
         push_full(
             &mut delivery,
             Err(&error(Kind::RequestFailed, "safe failure")),
@@ -1988,7 +1997,17 @@ async fn execution_tags_are_only_delivery_metadata_and_never_enter_provider_http
         let failed = frame_json(frames.recv().await.unwrap());
         assert_eq!(failed["tag"], json!(tag));
         assert_eq!(failed["message"]["type"], "error");
-        assert!(failed["message"].get("tag").is_none());
+        assert_eq!(failed["message"].get("tag"), tag.as_ref());
+    }
+}
+
+#[test]
+fn inference_domain_accepts_only_conversation_message_types() {
+    for kind in ["compact", "inject", "tag", "error"] {
+        assert!(serde_json::from_value::<inference_core::InferenceMessage>(
+            json!({"type":kind,"content":"value","messages":[],"tag":{}})
+        )
+        .is_err());
     }
 }
 
@@ -2185,7 +2204,11 @@ fn openai_failed_events_extract_only_error_code_and_message() {
                 || failure.message.contains("slow_down")
         );
         assert!(!failure.message.contains("not-for-domain"));
-        assert!(failure.details.is_none());
+        assert!(failure.details.as_ref().unwrap()["provider_code"].is_string());
+        assert_eq!(
+            failure.details.as_ref().unwrap().as_object().unwrap().len(),
+            1
+        );
         let generic = decode_events(ApiFormat::Responses, &events).unwrap_err();
         assert_eq!(generic.message, "provider reported stream failure");
         let deepseek =
@@ -2215,4 +2238,119 @@ fn stream_errors_redact_credentials_before_applying_message_budget() {
     assert!(failure.message.chars().count() <= MAX_STATUS_ERROR_BYTES);
     assert!(!failure.message.contains("private-"));
     assert!(!failure.message.contains("provider.invalid"));
+}
+
+#[test]
+fn every_http_failure_exposes_safe_status_and_machine_fields() {
+    for status in [400, 401, 403, 429, 500, 503] {
+        let body=br#"{"error":{"code":"machine_code","type":"machine_type","request_id":"request-correlation","message":"busy","unknown":"private-payload"}}"#;
+        let failure = format_provider_status_error(
+            reqwest::StatusCode::from_u16(status).unwrap(),
+            &Default::default(),
+            body,
+            None,
+            &[],
+        );
+        assert_eq!(failure.kind, Kind::ResponseStatus);
+        assert_eq!(
+            failure.details,
+            Some(
+                json!({"http_status":status,"provider_code":"machine_code","provider_type":"machine_type","request_id":"request-correlation"})
+            )
+        );
+        assert!(!serde_json::to_string(&failure)
+            .unwrap()
+            .contains("private-payload"));
+    }
+    let failure = format_provider_status_error(
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        &Default::default(),
+        b"",
+        None,
+        &[],
+    );
+    assert_eq!(failure.details, Some(json!({"http_status":429})));
+}
+
+#[test]
+fn stream_machine_details_are_vendor_bound_and_sanitized_at_http_boundary() {
+    let event = json!({"type":"response.failed","request_id":"outer-id","response":{"error":{"code":"server_is_overloaded","type":"server_error","message":"capacity exhausted","debug":"private-payload"}}});
+    let events = [json!({"type":"response.created"}), event];
+    let failure =
+        decode_provider_events(responses_provider_decoder("openai"), &events).unwrap_err();
+    assert_eq!(
+        failure.details,
+        Some(
+            json!({"provider_code":"server_is_overloaded","provider_type":"server_error","request_id":"outer-id"})
+        )
+    );
+    assert!(
+        decode_provider_events(responses_provider_decoder("deepseek"), &events)
+            .unwrap_err()
+            .details
+            .is_none()
+    );
+    let missing = [
+        json!({"type":"response.created"}),
+        json!({"type":"error","message":"failed"}),
+    ];
+    assert!(
+        decode_provider_events(responses_provider_decoder("openai"), &missing)
+            .unwrap_err()
+            .details
+            .is_none()
+    );
+
+    let secret = "actual-private-credential";
+    let mut failure = InferenceError::new(Kind::ResponseInvalid, "safe message");
+    failure.details = Some(
+        json!({"provider_code":format!("{}{}", "x".repeat(45),secret),"provider_type":format!("Bearer {secret}"),"request_id":"https://user:password@private.invalid/key","unknown":secret,"message":secret}),
+    );
+    let failure = safe_stream_error(failure, &[secret.into(), format!("Bearer {secret}")]);
+    let details = failure.details.unwrap();
+    assert_eq!(details.as_object().unwrap().len(), 3);
+    assert!(details["provider_code"].as_str().unwrap().chars().count() <= 48);
+    assert_eq!(details["request_id"], "[URL REDACTED]");
+    let encoded = details.to_string();
+    assert!(!encoded.contains("actual-private"));
+    assert!(!encoded.contains("private.invalid"));
+    assert!(!encoded.contains("unknown"));
+    assert!(!encoded.contains("message"));
+}
+
+#[test]
+fn unsupported_terminal_reasons_fail_in_each_stream_decoder() {
+    let traces = [
+        (
+            ApiFormat::ChatCompletions,
+            format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"retry"}]})
+            ),
+        ),
+        (
+            ApiFormat::Messages,
+            format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"compact"},"usage":{"output_tokens":0}})
+            ),
+        ),
+        (
+            ApiFormat::Responses,
+            format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"response.created"}),
+                json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"custom-finish"}}})
+            ),
+        ),
+    ];
+    for (format, trace) in traces {
+        let failure = FormatDecoder::new(format)
+            .push(trace.as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(failure.kind, Kind::ResponseInvalid);
+        assert!(failure.message.contains("stop reason"));
+    }
 }

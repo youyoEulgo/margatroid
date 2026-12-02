@@ -15,7 +15,7 @@ pub struct InferenceRequest {
     pub id: String,
     pub agent: Entity,
     pub turn: Option<String>,
-    pub tag: Option<String>,
+    pub tag: Option<serde_json::Value>,
     pub messages: Vec<InferenceMessage>,
     pub config: InferenceParameters,
     pub cancel: CancellationToken,

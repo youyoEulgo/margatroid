@@ -22,6 +22,7 @@ import {
   type AgentUiBundle,
   type TaskSnapshot,
   type AgentTool,
+  type AgentTag,
   type AgentLogRecord,
   type AgentMclRecord,
   type RangeQuery,
@@ -29,6 +30,14 @@ import {
 } from '@/types/protocol';
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
+
+function normalizeTag(value: unknown): AgentTag | null {
+  if (isRecord(value)) return value as AgentTag;
+  if (value === 'compact') return { compact: {} };
+  if (value === 'inference') return { inference: {} };
+  if (value === 'retry') return { retry: {} };
+  return null;
+}
 
 export type ConnectionStatus = 'offline' | 'connecting' | 'online';
 const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type']>> = {
@@ -43,7 +52,15 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'mcl.execute': 'mcl.execute.result',
   'model.config.update': 'model.config.update.result',
 };
-export type MessageRole = 'system' | 'user' | 'assistant' | 'compact' | 'tool' | 'error' | 'record';
+export type MessageRole =
+  | 'system'
+  | 'user'
+  | 'assistant'
+  | 'compact'
+  | 'tool'
+  | 'error'
+  | 'tag'
+  | 'record';
 export interface ToolResult {
   content: string;
   failed: boolean;
@@ -68,6 +85,7 @@ export interface ConversationEntry {
   sequence: number | null;
   toolCallId: string | null;
   toolName: string | null;
+  tag?: AgentTag | null;
   toolResults?: Map<string, ToolResult>;
 }
 export interface RuntimeLog {
@@ -79,7 +97,7 @@ export interface RuntimeLog {
   fields: { name: string; value: string }[];
 }
 interface StreamEntry extends ConversationEntry {
-  tag?: string | null;
+  tag?: AgentTag | null;
   lastSequence: number;
   completed: boolean;
   frozen: boolean;
@@ -238,7 +256,15 @@ function decodeMessage(
   message: AgentMessage,
 ): Pick<
   ConversationEntry,
-  'role' | 'thinking' | 'content' | 'toolCalls' | 'failed' | 'images' | 'toolCallId' | 'toolName'
+  | 'role'
+  | 'thinking'
+  | 'content'
+  | 'toolCalls'
+  | 'failed'
+  | 'images'
+  | 'toolCallId'
+  | 'toolName'
+  | 'tag'
 >[] {
   switch (message.type) {
     case 'inject':
@@ -255,6 +281,7 @@ function decodeMessage(
           images: message.type === 'user' ? message.data : undefined,
           toolCallId: null,
           toolName: null,
+          tag: normalizeTag(message.tag),
         },
       ];
     case 'assistant':
@@ -268,6 +295,7 @@ function decodeMessage(
           failed: false,
           toolCallId: null,
           toolName: null,
+          tag: normalizeTag(message.tag),
         },
       ];
     case 'tool_call':
@@ -281,6 +309,7 @@ function decodeMessage(
           images: message.data,
           toolCallId: message.tool_call_id,
           toolName: message.tool_name,
+          tag: normalizeTag(message.tag),
         },
       ];
     case 'error':
@@ -293,6 +322,20 @@ function decodeMessage(
           failed: true,
           toolCallId: null,
           toolName: null,
+          tag: normalizeTag(message.tag),
+        },
+      ];
+    case 'tag':
+      return [
+        {
+          role: 'tag',
+          thinking: '',
+          content: '',
+          toolCalls: [],
+          failed: false,
+          toolCallId: null,
+          toolName: null,
+          tag: normalizeTag(message.tag),
         },
       ];
   }
@@ -1493,18 +1536,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           lastSequence: -1,
           completed: false,
           frozen: false,
-          tag: event.tag,
+          tag: normalizeTag(event.tag),
         };
     // Chunk snapshots carry the complete text so far; replace, never append.
-    if (event.tag === 'compact') {
-      message.thinking = [event.reasoning, event.content].filter(Boolean).join('\n\n');
-      message.content = '';
-      message.toolCalls = [];
-    } else {
-      message.thinking = event.reasoning;
-      message.content = event.content;
-    }
-    message.tag = event.tag;
+    message.thinking = event.reasoning;
+    message.content = event.content;
+    message.tag = normalizeTag(event.tag);
     message.lastSequence = event.sequence;
     streams.value = new Map(streams.value).set(key, message);
   }
@@ -1705,30 +1742,27 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const row = decodeMessage(event.message)[0];
       if (row) {
         const old = streams.value.get(key);
-        const compact = event.tag === 'compact';
         streams.value = new Map(streams.value).set(key, {
           key,
           id: event.generation,
           workspaceKey: target.workspace,
           agent: target.agent,
-          role: compact ? 'assistant' : row.role,
-          thinking: compact
-            ? [row.thinking, row.content].filter(Boolean).join('\n\n')
-            : row.thinking,
-          content: compact ? '' : row.content,
-          toolCalls: compact ? [] : row.toolCalls,
+          role: row.role,
+          thinking: row.thinking,
+          content: row.content,
+          toolCalls: row.toolCalls,
           failed: row.failed || !!event.error,
-          images: compact ? undefined : row.images,
+          images: row.images,
           timestamp: old?.timestamp ?? currentMessageTime(),
           kind: 'stream',
           payload: event.message,
           source: null,
           messageType: event.message.type,
           sequence: null,
-          toolCallId: compact ? null : row.toolCallId,
-          toolName: compact ? null : row.toolName,
+          toolCallId: row.toolCallId,
+          toolName: row.toolName,
 
-          tag: event.tag,
+          tag: normalizeTag(event.tag ?? event.message.tag),
           lastSequence: old?.lastSequence ?? -1,
           completed: true,
           frozen: old?.frozen ?? false,

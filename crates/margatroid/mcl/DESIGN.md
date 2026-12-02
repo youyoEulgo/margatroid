@@ -200,14 +200,22 @@ explicit_turn(context: &CommandContext, parameter: Option<EffectParameter>) -> R
 explicit_inference_turn(context: &CommandContext, name: &str, arguments: &[EffectParameter]) -> Result<Option<String>, MclError>
     行为：仅inference恰好三参数且第二Manual原值为null时返回None；其余调用explicit_turn，审计与实际执行共用相同显式关联规则。
 
-execute_inference(context: &CommandContext, messages: Vec<Value>, turn: Option<String>, tag: Option<String>) -> Future<Output = Result<MclValue, MclError>>
-    行为：compact输入在inference_message中按assistant别名规范化，保留相同reasoning/content/tool_calls并映射为InferenceMessage::Assistant；不把compact角色发往厂商。转换消息与读取实际推理配置，经通用check_action后提交InferenceRequest；turn只来自本次effect明确提供的可选参数，不来自Agent当前状态快照；省略为None，空字符串或非字符串明确报参数错误。
-        inference可显式附加第三Manual参数tag；parse_instruction校验非空、非全白、无控制字符、最多512字节。带tag时第二Manual允许null表示无turn；旧两参数null仍拒绝，tool_call不支持第三参数。
-        tag原样放入InferenceRequest，不从turn或命令内容推断，不进入DomainRequest、MCL返回消息或历史；仅由推理网络出口投影到chunk/full顶层。
-        无turn也正常提交，不在MCL构造empty_completed或短路返回；Inference plugin决定生命周期、会话、权限及并发受理，Some(turn)额外要求当前有效且匹配，None为自由调用，并以原oneshot返回结果。
-        InferenceRequest的领域Err转换为MclValue::Inference { message: {type:"error",code:领域错误种类名称,message:原领域Display文本,request_id:原MCL id,details?:原领域结构化诊断}, stop_reason:"error" }，属于成功交付的推理错误消息，不转换顶层MclValue::Error或抛Lua异常。
-        上游明确请求体超限归一为RequestBodyTooLarge，details保留http_status及可选request_id，由Driver按code决定压缩恢复；MCL仅透传，不解析文案、不自行修改上下文或重试，不伪造本地字节上限。
-        正常响应仍由inference_result转换assistant；真实MCL参数/身份/权限/取消、配置缺失及oneshot丢失等执行通道错误保留原MclError，不伪造正常返回或自动重试。
+validate_message_tag(message: &Value) -> Result<(), MclError>
+    行为：消息tag字段存在时要求JSON对象。
+inference_messages(messages: Vec<Value>) -> Result<Vec<InferenceMessage>, MclError>
+    行为：validate_messages后按顺序展开inject.messages，跳过纯tag和error，将四种基础内容消息交inference_message。
+inference_message(message: Value) -> Result<InferenceMessage, MclError>
+    行为：接受system/user/assistant/tool_call，拒绝移除的replay和images字段；assistant工具调用转换为通用InferenceToolCall，tool_call改为Tool并从tool_call_id取得call_id。按实际内容类型保留type/content/reasoning/tool_calls/data/failed/call_id，剥离tag及历史元数据后反序列化。
+validate_messages(messages: &[Value]) -> Result<(), MclError>
+    行为：逐条校验可选对象tag；纯tag要求对象tag字段并仅允许type/tag/sequence；error要求message字符串；inject要求messages数组且每项直接通过inference_message，因而仅接受四种基础内容类型；其余直接校验基础消息。
+
+execute_inference(context: &CommandContext, messages: Vec<Value>, turn: Option<String>, tag: Option<Value>) -> Future<Output = Result<MclValue, MclError>>
+    行为：通过inference_messages脱壳，读取实际推理配置，经check_action后提交InferenceRequest；turn来自本次effect的显式参数，省略为None。
+        inference第三Manual参数tag接受对象或null；对象原样放入InferenceRequest，null表示省略。带第三参数时第二Manual允许null；tool_call保持原参数数量。
+        捕获tag快照，正常响应由inference_result生成assistant并附同tag；领域Err转换为带同tag的error消息及stop_reason=error。标签只属于本地消息与执行关联，DomainRequest继续只保存模型内容。
+        领域错误保留code、message、request_id及可用details；MCL参数/来源/权限/配置缺失及回复丢失仍通过原MclError通道交付。
+inference_result(response: InferenceResponse, request_id: &str, tag: Option<Value>) -> Result<MclValue, MclError>
+    行为：将正文、思考、工具调用、usage及stop_reason投影为assistant消息，移除null可选字段，附执行对象tag，返回Inference结果。
 
 execute_tools(context: &CommandContext, messages: Vec<Value>, turn: Option<String>) -> Future<Output = Result<MclValue, MclError>>
     行为：

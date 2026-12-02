@@ -66,7 +66,7 @@ app.add_plugin(RuntimePlugin::default())
 
 Tools 中保存导入时的 alias、description、input_schema 与 path；推理使用当前完整定义，工具执行读取登记路径并按登记 schema 校验。Prompt alias 在消息读取时按路径加载。
 
-省略 turn 为自由调用；显式 turn 交由领域实际受理入口校验。inference 的第三个参数为 tag，带 tag 时第二参数支持 `null`；普通推理使用 `inference`，压缩使用 `compact`，tag 随本次流投递。
+省略 turn 为自由调用；显式 turn 交由领域实际受理入口校验。inference 的第三个参数为 tag，带 tag 时第二参数支持 `null`；tag接受Driver自定义对象或null，随本次流和最终assistant/error消息传递。推理输入展开inject容器、跳过纯tag/error并剥离基础消息的标签。
 
 ## 回复与并发
 

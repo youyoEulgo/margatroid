@@ -369,3 +369,112 @@ fn request_body_has_no_hidden_local_text_limit() {
     };
     assert!(build_request(input.clone(), &route).unwrap().body.len() > 17 * 1024 * 1024);
 }
+
+#[test]
+fn stop_reasons_are_explicit_and_bound_to_their_api_format() {
+    for (format, raw, expected) in [
+        (
+            ApiFormat::ChatCompletions,
+            "stop",
+            InferenceStopReason::Completed,
+        ),
+        (
+            ApiFormat::ChatCompletions,
+            "tool_calls",
+            InferenceStopReason::ToolCalls,
+        ),
+        (
+            ApiFormat::ChatCompletions,
+            "length",
+            InferenceStopReason::Length,
+        ),
+        (
+            ApiFormat::ChatCompletions,
+            "content_filter",
+            InferenceStopReason::ContentFilter,
+        ),
+        (
+            ApiFormat::Messages,
+            "end_turn",
+            InferenceStopReason::Completed,
+        ),
+        (
+            ApiFormat::Messages,
+            "stop_sequence",
+            InferenceStopReason::Completed,
+        ),
+        (
+            ApiFormat::Messages,
+            "tool_use",
+            InferenceStopReason::ToolCalls,
+        ),
+        (
+            ApiFormat::Messages,
+            "max_tokens",
+            InferenceStopReason::Length,
+        ),
+        (
+            ApiFormat::Messages,
+            "model_context_window_exceeded",
+            InferenceStopReason::Length,
+        ),
+        (
+            ApiFormat::Messages,
+            "refusal",
+            InferenceStopReason::ContentFilter,
+        ),
+        (
+            ApiFormat::Responses,
+            "max_output_tokens",
+            InferenceStopReason::Length,
+        ),
+        (
+            ApiFormat::Responses,
+            "model_context_window_exceeded",
+            InferenceStopReason::Length,
+        ),
+        (
+            ApiFormat::Responses,
+            "content_filter",
+            InferenceStopReason::ContentFilter,
+        ),
+    ] {
+        assert_eq!(stop_reason(format, raw).unwrap(), expected);
+    }
+    for format in [
+        ApiFormat::ChatCompletions,
+        ApiFormat::Messages,
+        ApiFormat::Responses,
+    ] {
+        for raw in [
+            "custom-finish",
+            "compact",
+            "retry",
+            "cancelled",
+            "error",
+            "",
+        ] {
+            assert_eq!(
+                stop_reason(format, raw).unwrap_err().kind,
+                InferenceErrorKind::ResponseInvalid
+            );
+        }
+    }
+    for (format, raw) in [
+        (ApiFormat::ChatCompletions, "end_turn"),
+        (ApiFormat::Messages, "stop"),
+        (ApiFormat::Responses, "tool_use"),
+    ] {
+        assert_eq!(
+            stop_reason(format, raw).unwrap_err().kind,
+            InferenceErrorKind::ResponseInvalid
+        );
+    }
+    for raw in [
+        json!("compact"),
+        json!("cancelled"),
+        json!({"other":"custom"}),
+    ] {
+        assert!(serde_json::from_value::<InferenceStopReason>(raw).is_err());
+    }
+}

@@ -1576,7 +1576,7 @@ fn upstream_413_is_a_recoverable_request_body_error() {
 
 #[test]
 fn inference_tag_reaches_chunk_and_full_but_never_the_provider_body() {
-    for tag in [None, Some("compact".to_owned())] {
+    for tag in [None, Some(json!({"token":"compact-token","compact":{}}))] {
         let server = HttpServer::new(trace("responses"));
         let mut fixture = Fixture::new(&server.url, "deepseek", "responses");
         let (mut request, reply) = fixture.request("tagged-generation");
@@ -1607,10 +1607,11 @@ fn inference_tag_reaches_chunk_and_full_but_never_the_provider_body() {
             saw_chunk |= frame["type"] == "agent.message.chunk.sync";
             saw_full |= frame["type"] == "agent.message.full.sync";
             if let Some(message) = frame.get("message") {
-                assert!(
-                    message.get("tag").is_none(),
-                    "execution tag must not enter domain message"
-                );
+                if let Some(tag) = &tag {
+                    assert_eq!(&message["tag"], tag);
+                } else {
+                    assert!(message.get("tag").is_none());
+                }
             }
         }
         assert!(saw_chunk && saw_full);
@@ -1637,7 +1638,10 @@ fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
         assert!(!failure.message.contains("private-test-key"));
         assert!(!failure.message.contains("provider.invalid"));
         assert!(!failure.message.contains("private-payload-not-for-history"));
-        assert!(failure.details.is_none());
+        assert_eq!(
+            failure.details,
+            Some(json!({"provider_code":"server_is_overloaded"}))
+        );
         fixture.idle();
         let mut found = false;
         while let Ok(client_core::ClientFrame::Text(text)) = fixture.frames.try_recv() {

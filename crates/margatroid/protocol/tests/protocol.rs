@@ -501,13 +501,74 @@ fn returned_turn_and_free_generation_chunk_preserve_explicit_optional_associatio
 }
 
 #[test]
-fn compact_message_roundtrips_with_assistant_fields_and_keeps_compact_type() {
-    let raw = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":7,"message":{"type":"compact","sequence":7,"request_id":"summary-request","content":"summary","reasoning":"reason","tool_calls":[],"stop_reason":"completed"},"error":null});
-    let message: ServerMessage = serde_json::from_value(raw).unwrap();
-    let wire: Value = serde_json::from_str(&encode_server_message(&message).unwrap()).unwrap();
-    assert_eq!(wire["message"]["type"], "compact");
-    assert_eq!(wire["message"]["sequence"], 7);
-    assert_eq!(wire["message"]["content"], "summary");
+fn tagged_assistant_and_pure_tag_roundtrip_without_a_compact_variant() {
+    let tag = json!({"token":"summary-request","compact":{},"nested":{"type":"compact","data":[{"opaque":true}]}});
+    for message in [
+        json!({"type":"assistant","sequence":7,"tag":tag,"request_id":"summary-request","content":"summary","reasoning":"reason","tool_calls":[],"stop_reason":"completed"}),
+        json!({"type":"tag","sequence":7,"tag":tag}),
+    ] {
+        let raw = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":7,"message":message,"error":null});
+        let parsed: ServerMessage = serde_json::from_value(raw).unwrap();
+        let wire: Value = serde_json::from_str(&encode_server_message(&parsed).unwrap()).unwrap();
+        assert_eq!(wire["message"]["tag"], tag);
+        assert_eq!(wire["message"]["sequence"], 7);
+    }
+    assert!(
+        serde_json::from_value::<AgentMessageDto>(json!({"type":"compact","content":"summary"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn every_message_accepts_object_tags_and_inject_reuses_only_basic_variants() {
+    let tag = json!({"token":"group","custom":{"arbitrary":[true,null,{"type":"error","media_type":4,"data":[]}]}});
+    let messages = vec![
+        json!({"type":"system","content":"system","tag":tag}),
+        json!({"type":"user","content":"question","tag":tag}),
+        json!({"type":"assistant","content":"answer","tag":tag}),
+        json!({"type":"tool_call","tool_call_id":"id","tool_name":"tool","content":"result","failed":false,"tag":tag}),
+    ];
+    for mut message in messages.clone() {
+        assert!(serde_json::from_value::<AgentMessageDto>(message.clone()).is_ok());
+        message["tag"] = Value::Null;
+        assert!(serde_json::from_value::<AgentMessageDto>(message).is_err());
+    }
+    let valid = json!({"type":"inject","tag":tag,"messages":messages});
+    assert!(serde_json::from_value::<AgentMessageDto>(valid).is_ok());
+    for nested in [
+        json!({"type":"inject","messages":[]}),
+        json!({"type":"tag","tag":{}}),
+        json!({"type":"error","message":"failure"}),
+        json!({"type":"compact","content":"old"}),
+    ] {
+        assert!(
+            serde_json::from_value::<AgentMessageDto>(json!({"type":"inject","messages":[nested]}))
+                .is_err()
+        );
+    }
+    for invalid in [
+        json!({"type":"tag"}),
+        json!({"type":"tag","tag":null}),
+        json!({"type":"tag","tag":{},"content":"text"}),
+        json!({"type":"inject"}),
+    ] {
+        assert!(serde_json::from_value::<AgentMessageDto>(invalid).is_err());
+    }
+}
+
+#[test]
+fn generation_tags_are_objects_and_full_messages_keep_the_same_tag() {
+    let tag = json!({"token":"group","retry":{"attempt":1,"total":5}});
+    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":"turn","generation":"generation","history_sequence":null,"message":{"type":"error","tag":tag,"message":"failure"},"error":null});
+    assert!(serde_json::from_value::<ServerMessage>(raw.clone()).is_ok());
+    let mut invalid = raw.clone();
+    invalid["message"]["tag"] = json!({"token":"different"});
+    assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
+    for value in [json!("inference"), json!([]), json!(1), json!(true)] {
+        let mut invalid = raw.clone();
+        invalid["tag"] = value;
+        assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
+    }
 }
 
 #[test]
@@ -918,4 +979,13 @@ fn connection_identity_uses_names_and_only_the_webui_tag() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn standalone_mcl_object_arguments_and_nested_message_tags_are_opaque() {
+    let tag = json!({"type":"compact","data":[null,{"media_type":12}],"tag":"custom"});
+    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT inference (session.conversation) ? ?","arguments":[null,tag]})).is_ok());
+    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT history_append ?","arguments":[[{"type":"assistant","content":"answer","tag":tag}]]})).is_ok());
+    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":null,"generation":"g","history_sequence":null,"message":{"type":"assistant","content":"answer","tag":tag},"error":null});
+    assert!(serde_json::from_value::<ServerMessage>(raw).is_ok());
 }
