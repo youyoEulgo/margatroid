@@ -254,6 +254,14 @@ check_action(world,request,cancel)
 ```text
 
 -- 公开
+MclSource：命令来源，公开枚举
+    Entity { entity: Entity, address: String, instance: Option<String> }
+    External { identity: String, cancel: CancellationToken }
+    audit_identity(&self) -> &str
+        行为：实体来源返回真实节点地址，外部来源返回审计身份标识；外部标识按字符串记录。
+    instance(&self) -> Option<&str>
+        行为：实体来源读取可选执行实例，外部来源返回None。
+
 MclInstruction：输入指令
     text: String
     arguments: Vec<serde_json::Value>--按问号位置传入，配置参数不强制数组

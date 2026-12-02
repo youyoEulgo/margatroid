@@ -30,7 +30,7 @@ valid_request_id(id: &str) -> bool
     行为：检查非空白、无控制字符及512字节上限。
 
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
-    行为：检查当前目录52种严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。
+    行为：检查当前目录52种严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
         agent.ui.res成功必须出现可空ui，失败省略ui并提供error；agent.ui.sync始终出现ui及error，error非空时ui为null。
 
@@ -133,11 +133,11 @@ ClientMessage.id(&self) -> &str
     行为：返回该请求的id，不生成或改写。
 EmptyDto：空结构体
 RegisterConnectionDto
-    client_type: String
+    client_type: String--当前仅webui
     name: Option<String>
 ClientInfoDto
-    address: AddressDto
-    client_type: String
+    name: String
+    client_type: String--当前webui标签
 ResourceQueryDto
     resource_type: Option<String>--wire名type，仅driver/tool/prompt/sandbox
     scope: Option<String>

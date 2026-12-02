@@ -16,7 +16,7 @@
 
 服务端通过对应的响应类型交付查询结果，通过 `*.sync` 消息交付状态变化。响应携带请求ID；同步消息按地址、记录序号或生成ID关联来源。
 
-通常先发送 `connection.register` 建立客户端身份，再查询Workspace和Agent，随后发送MCL或生命周期操作。执行与实体查找由 [DTO层](../dto/README.md)完成。
+通常先发送 `connection.register`，以webui标签和可选名称建立连接身份；成功client返回name和client_type。连接记录由Clients Resource管理，Workspace与Agent承担节点寻址。随后查询Workspace和Agent，再发送MCL或生命周期操作。执行与实体查找由 [DTO层](../dto/README.md)完成。
 
 ## 在Rust中解析请求
 
