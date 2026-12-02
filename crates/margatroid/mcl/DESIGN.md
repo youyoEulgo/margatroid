@@ -86,9 +86,7 @@ MclQueue：目标Entity的命令队列，公开组件
 -- 公开
 MclCommand：命令请求，公开事件
     id: String
-    source: Entity--由网络或共享Lua宿主绑定的真实来源
-    source_address: String--调用入口必需显式提供自身真实地址；校验与source一致，MCL审计source不记录Entity编号；history_append消息无source
-    source_instance: Option<String>--自动Lua来源为执行start_id，工具来源为唯一task-instance，客户端为None；不引用Lua core类型
+    source: MclSource--实体来源或外部连接来源，按显式变体校验
     target: Entity
     instruction: MclInstruction
     cancel: CancellationToken
@@ -120,7 +118,7 @@ mcl_command_system(world: &mut World)
 -- crate公开
 handle_command(world: &mut World, request: MclCommand)
     行为：
-        核对来源和目标完整Entity、实际Lua执行实例、入队门及重复id；目标统一仅Starting/Running可接受，Closing拒绝，不按具体指令增加状态或turn受理条件。
+        核对实体来源的地址及实际Lua执行实例，或外部来源的身份与连接取消状态；校验目标Entity、入队门及重复id；目标统一仅Starting/Running可接受。
         入目标FIFO；
         拒绝通过reply返回错误。
 
@@ -135,6 +133,9 @@ handle_queue(world: &mut World, target: Entity)
 
 ```text
 -- 私有
+validate_source(world: &World, request: &MclCommand) -> Result<(), MclError>
+    行为：目标要求真实Agent及Starting/Running状态。Entity变体验证实体存活、Address与显式address一致，并校验instance对应ToolTasks或DriverLuaVm；External变体验证身份非空、最多512字节、字符合法且连接cancel保持活动。来源在入队及实际分派时各验证一次。
+
 execute_command(context: CommandContext) -> Future<Output = ()>
     行为：
         执行execute_operation并等待真实收口，取消时通知执行能力后继续等待，不以丢弃Future结束操作；

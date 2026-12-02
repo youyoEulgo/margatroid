@@ -1,4 +1,4 @@
-use crate::{MclError, MclInstruction, MclValue};
+use crate::{MclError, MclInstruction, MclSource, MclValue};
 use core_plugin::{Entity, Event};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -9,9 +9,7 @@ pub type MclReply = Arc<Mutex<Option<oneshot::Sender<Result<MclValue, MclError>>
 #[derive(Clone, Debug)]
 pub struct MclCommand {
     pub id: String,
-    pub source: Entity,
-    pub source_address: String,
-    pub source_instance: Option<String>,
+    pub source: MclSource,
     pub target: Entity,
     pub instruction: MclInstruction,
     pub cancel: CancellationToken,

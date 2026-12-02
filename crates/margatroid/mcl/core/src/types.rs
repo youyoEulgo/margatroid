@@ -4,6 +4,33 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+#[derive(Clone, Debug)]
+pub enum MclSource {
+    Entity {
+        entity: core_plugin::Entity,
+        address: String,
+        instance: Option<String>,
+    },
+    External {
+        identity: String,
+        cancel: tokio_util::sync::CancellationToken,
+    },
+}
+impl MclSource {
+    pub fn address(&self) -> &str {
+        match self {
+            Self::Entity { address, .. } => address,
+            Self::External { identity, .. } => identity,
+        }
+    }
+    pub fn instance(&self) -> Option<&str> {
+        match self {
+            Self::Entity { instance, .. } => instance.as_deref(),
+            Self::External { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MclInstruction {
     pub text: String,

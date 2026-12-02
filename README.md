@@ -87,6 +87,8 @@ Assistant默认初始化保存在资源的 `setting.toml`，每条指令为 `{co
 
 Assistant默认 `[inference]` 为空；初始化遇到空配置时跳过选模，由前端在首次推理前通过 `EFFECT model_set ?` 激活模型，已有非空配置时直接按该配置设置模型。子代理在初始化时通过 `margatroid.agent:info` 获取父Agent当前生效的推理配置，写入自己的配置后设置模型，沿用父Agent的模型选择和采样参数。自动压缩同样查询当前模型的上下文窗口。子代理使用独立对话，其余初始设置取自Driver资源模板。
 
+Assistant通过handle_error统一接收错误，当前对RequestBodyTooLarge调用同一套普通压缩，保留配置指定的近期消息；压缩成功后继续当前回合推理，其他错误及压缩失败结束当前回合。append_history只写入历史并返回带真实序号的消息，子代理正文输出由assistant分支负责，错误日志与子代理错误输出由handle_error负责。
+
 持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
 
 ## 许可证
