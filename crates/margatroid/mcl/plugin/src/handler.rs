@@ -46,18 +46,6 @@ pub(crate) fn respond(request: &MclCommand, result: Result<MclValue, MclError>) 
 }
 
 fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> {
-    if !world.is_alive(request.source) {
-        return Err(error(MclErrorKind::SourceInvalid, "MCL source is missing"));
-    }
-    if !world
-        .get_component::<Address>(request.source)
-        .is_some_and(|address| address.as_str() == request.source_address)
-    {
-        return Err(error(
-            MclErrorKind::SourceInvalid,
-            "MCL source address does not match its caller",
-        ));
-    }
     let agent = world
         .get_component::<Agent>(request.target)
         .ok_or_else(|| error(MclErrorKind::TargetMissing, "MCL target Agent is missing"))?;
@@ -67,10 +55,34 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
             "Agent is not accepting commands",
         ));
     }
-    if let Some(instance) = &request.source_instance {
+    let (source, source_address, source_instance) = match &request.source {
+        MclSource::Entity { entity, address, instance } => (*entity, address, instance),
+        MclSource::External { identity, cancel } => {
+            if identity.trim().is_empty() || identity.len() > 512 || identity.chars().any(char::is_control) {
+                return Err(error(MclErrorKind::SourceInvalid, "external MCL source identity is invalid"));
+            }
+            if cancel.is_cancelled() {
+                return Err(error(MclErrorKind::SourceInvalid, "external MCL source is closed"));
+            }
+            return Ok(());
+        }
+    };
+    if !world.is_alive(source) {
+        return Err(error(MclErrorKind::SourceInvalid, "MCL source is missing"));
+    }
+    if !world
+        .get_component::<Address>(source)
+        .is_some_and(|address| address.as_str() == source_address)
+    {
+        return Err(error(
+            MclErrorKind::SourceInvalid,
+            "MCL source address does not match its caller",
+        ));
+    }
+    if let Some(instance) = source_instance {
         if instance.starts_with("task-instance:") {
             let tasks = world
-                .get_component::<tool_core::ToolTasks>(request.source)
+                .get_component::<tool_core::ToolTasks>(source)
                 .ok_or_else(|| error(MclErrorKind::SourceInvalid, "source tasks missing"))?;
             let handle = tasks
                 .list()
@@ -84,9 +96,9 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
             return Ok(());
         }
         let vm = world
-            .get_component::<DriverLuaVm>(request.source)
+            .get_component::<DriverLuaVm>(source)
             .ok_or_else(|| error(MclErrorKind::SourceInvalid, "Driver source VM is missing"))?;
-        if vm.instance.owner != request.source || vm.instance.start_id != *instance {
+        if vm.instance.owner != source || vm.instance.start_id != *instance {
             return Err(error(
                 MclErrorKind::SourceInvalid,
                 "Driver source instance is stale",
@@ -248,9 +260,9 @@ async fn execute_command(mut context: CommandContext) {
         };
         let audit_turn=match &context.operation{MclOperation::Effect{name,arguments}if matches!(name.as_str(),"inference"|"tool_call")=>explicit_inference_turn(&context,name,arguments)?,_=>context.turn.clone()};
         let audit = storage(&context, StorageOperation::AppendHistory { records: vec![storage_core::HistoryRecord {
-            source: Some(request.source_address.clone()),
+            source: Some(request.source.address().to_owned()),
             turn: audit_turn, kind: "mcl".into(), content: request.instruction.text.clone(),
-            payload: json!({"id": request.id, "source_instance": request.source_instance, "text": request.instruction.text, "arguments": request.instruction.arguments, "succeeded": result.is_ok(), "error": result.as_ref().err()}), created_at_ms: None,
+            payload: json!({"id": request.id, "source_instance": request.source.instance(), "text": request.instruction.text, "arguments": request.instruction.arguments, "succeeded": result.is_ok(), "error": result.as_ref().err()}), created_at_ms: None,
         }] }, CancellationToken::new()).await;
         match audit {
             Ok(_) => result,
