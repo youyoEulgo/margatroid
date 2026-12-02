@@ -80,7 +80,7 @@ impl Fixture {
                 if args["target"]!="/test/runtime"{return Ok(json!({"Error":{"type":"error","message":"target mismatch"}}));}
                 let text=args["instruction"].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||invalid("instruction required"))?.to_owned();
                 let arguments=serde_json::from_value::<Vec<serde_json::Value>>(args["arguments"].clone()).map_err(|_|invalid("arguments must be array"))?;
-                let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:identity.source,source_address:identity.address,source_instance:Some(identity.instance),target:owner,instruction:mcl_core::MclInstruction{text,arguments},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});
+                let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text,arguments},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});
                 match rx.await {Ok(Ok(value))=>Ok(serde_json::to_value(value).unwrap()),other=>Ok(json!({"Error":{"type":"error","message":format!("{other:?}"),"request_id":"fixture-mcl"}}))}
             }else{let _=&closures;Err(invalid("unknown fixture service"))}
         })}));
@@ -93,11 +93,14 @@ impl Fixture {
                 .cloned()
                 .collect::<Vec<_>>();
             for command in commands {
-                assert_eq!(command.source_address, "/test/runtime");
+                let mcl_core::MclSource::Entity { entity: source, address, instance } = &command.source else {
+                    panic!("runtime fixture requires an entity source");
+                };
+                assert_eq!(address, "/test/runtime");
                 recorded.lock().unwrap().push(CommandRecord {
-                    source: command.source,
+                    source: *source,
 
-                    instance: command.source_instance.clone(),
+                    instance: instance.clone(),
                     target: command.target,
                     text: command.instruction.text.clone(),
                     arguments: command.instruction.arguments.clone(),
@@ -123,8 +126,8 @@ impl Fixture {
                 if command.instruction.text == "EFFECT ready" {
                     world
                         .driver_ready(&DriverLuaVmInstance {
-                            owner: command.source,
-                            start_id: command.source_instance.clone().unwrap(),
+                            owner: *source,
+                            start_id: instance.clone().unwrap(),
                         })
                         .unwrap();
                 }

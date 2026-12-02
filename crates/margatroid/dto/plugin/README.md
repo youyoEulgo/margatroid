@@ -41,7 +41,9 @@ let workspace_updates = bindings.workspace;
 
 状态投递使用来源版本和当前快照，同一来源的连续更新可以合并。持久消息、MCL与日志读取Agent存储的提交水位，按实际序号交付新增记录。Driver UI和模型配置有各自的文件监控。
 
-来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份。领域中已受理的任务继续沿各自的监督流程完成。
+客户端注册身份保存在共享Clients Resource的连接槽位，字段为connection_id、client_type与name。注册成功返回name和client_type，网络MCL使用独立External来源及该连接的取消token；Workspace与Agent继续按自己的实体地址定位。
+
+来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份并取消连接token。领域中已受理的任务继续沿各自的监督流程完成。
 
 ## 查阅实现
 

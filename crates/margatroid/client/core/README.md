@@ -34,7 +34,7 @@ async fn deliver() {
 
 `allocate` 创建容量为 128 的连接队列；`adopt` 可接入调用方创建的 sender。
 `claim` 返回在途请求 ticket，最后一个 ticket 释放时删除对应请求标识。
-通过选择器交付业务帧前，连接应完成身份登记。
+通过选择器交付业务帧前，连接应完成身份登记。ClientIdentity包含connection_id、client_type和name；commit_registration核对连接一致性、webui类型、有效且唯一的名称，并在同一注册表提交。
 
 ## 发布当前状态
 
@@ -46,7 +46,7 @@ async fn deliver() {
 
 ## 查阅与验证
 
-- [公开入口](src/lib.rs)：队列、同步上下文和 World 查询扩展。
+- [公开入口](src/lib.rs)：队列、共享注册表和同步上下文。
 - [共享槽位](src/shared.rs)：allocate、身份登记、选择与来源发布。
 - [出站队列](src/output.rs)：状态合并、worker 和容量错误。
 - [共享状态测试](tests/shared.rs)：当前状态和有序帧调用。

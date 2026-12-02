@@ -17,7 +17,7 @@ pub enum MclSource {
     },
 }
 impl MclSource {
-    pub fn address(&self) -> &str {
+    pub fn audit_identity(&self) -> &str {
         match self {
             Self::Entity { address, .. } => address,
             Self::External { identity, .. } => identity,

@@ -208,17 +208,19 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
     行为：
         从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。
         普通请求包装DtoRequest，中止包装AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
-        注册成功后Client领域已经原子发布身份；一次性回复不绕回DTO完成事件。
+        注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
+        网络MCL来源构造MclSource::External，identity取client:<connection_id>:<name>，长度最多512字节；取消能力取本连接ClientSender.cancel_token，并同时传入MclCommand.cancel。Lua宿主使用实际实体来源，与网络连接身份分开表达。
+        一次性回复沿原oneshot交付。
         workspace.create/delete按原reply转交CreateWorkspace/DeleteWorkspace；agent.start按Existing/New构造StartWorkspaceAgent<ToolExecuteResponse, ToolError>并原样转交reply，agent.stop/archive对应StopAgent/ArchiveAgent。
         不再接收workspace.start/stop/restart/update；workspace.rename只修改展示别名，不恢复旧地址重命名语义；agent.start只发起Driver工具调用，不在网络层准备Agent持久化组件或创建实体。
-        客户端断开仅结束网络等待，已受理业务由所属监督收口，不能丢弃已打开连接或待绑定实体。
+        客户端断开取消本连接token及网络等待，MCL来源受此token约束；已经受理的其他业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
 
 request<T, R, E>(ticket: Arc<RequestTicket>, route: &str, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static) -> (DtoRequest, ReplyFuture)
     行为：原接收端与纯投影组成ReplyFuture，原发送端交给具体领域。
 dispatch<T: IntoEvent>(world: &mut World, object: Box<dyn Any + Send>)
     行为：具体TryFrom后发送领域请求事件；这是业务请求受理，不承担sync中转。
-query<T, R>(world: &World, object: Box<dyn Any + Send>, read: impl FnOnce(&World, Entity, &T) -> Result<R, ProtocolErrorDto>)
+query<T, R>(world: &World, object: Box<dyn Any + Send>, read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>)
     行为：校验真实Client及目标后只读并完成原reply。
 records(world: &World, route: &str, object: Box<dyn Any + Send>)
     行为：克隆实际AgentStorage，由worker调用对应分页core函数，通过原reply返回，不建立监控。
@@ -232,10 +234,11 @@ check_ui_budget(address: &str, ui: &Option<AgentUiBundleDto>) -> Result<(), Prot
     行为：同时检查完整sync及最大合法id的res信封，超出映射DriverUiTooLarge。
 build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery
     行为：投影完整稳定UI集合或错误并编码一次，内容key去重；内部单调版本负责时序，摘要revision不作时间排序。
-client(world: &World, connection: ConnectionId) -> Result<Entity, ProtocolErrorDto>
+client(world: &World, connection: ConnectionId) -> Result<Arc<ClientIdentity>, ProtocolErrorDto>
+    行为：从World唯一Clients槽位取得registered身份与发送器，发送器有效且取消token存活时返回Arc身份；连接待注册、关闭或已取消时返回Unregistered。
 target(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto>
 agent(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto>
-    行为：使用实际连接身份与Address定位完整Entity；不解析网络Agent生命周期参数。
+    行为：target与agent按Address定位实际Workspace或Agent实体；连接身份由Clients共享槽位校验。
 deliver<R, E>(reply: &PreparedReply<R, E>, result: Result<R, E>)
 reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErrorDto)
     行为：只认领原oneshot发送端一次。

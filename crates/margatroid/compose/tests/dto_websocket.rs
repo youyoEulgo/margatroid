@@ -3,7 +3,7 @@ use agent_core::{Agent, WorldAgentExt};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::{AxumHandle, AxumPlugin};
-use client_core::{Client, ConnectionId, WorldClientExt};
+use client_core::{ClientSelector, Clients, ConnectionId};
 use client_plugin::ClientPlugin;
 use closure_plugin::{AppClosureExt, ClosurePlugin};
 use config_core::{LogLevel, MargatroidConfig};
@@ -268,29 +268,16 @@ impl Harness {
     }
 
     fn registered_connection(&self, registration: &Value) -> ConnectionId {
-        let address = registration["client"]["address"].as_str().unwrap();
+        let name = registration["client"]["name"].as_str().unwrap();
         self.app
             .world()
-            .query_with::<Client>()
-            .result()
+            .get_resource::<Clients>()
+            .unwrap()
+            .select(&[ClientSelector::Name(name.into())])
             .into_iter()
-            .find_map(|entity| {
-                (self
-                    .app
-                    .world()
-                    .get_component::<Address>(entity)
-                    .unwrap()
-                    .as_str()
-                    == address)
-                    .then(|| {
-                        self.app
-                            .world()
-                            .get_component::<Client>(entity)
-                            .unwrap()
-                            .connection_id
-                    })
-            })
-            .expect("registration must create a Client with the original connection")
+            .next()
+            .unwrap()
+            .0
     }
 
     // The native transport replies to Ping only after consuming the preceding
@@ -414,22 +401,25 @@ impl Harness {
 #[test]
 fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
     let mut harness = Harness::new();
+    let node_count = harness.app.world().query_with::<Address>().result().len();
     let mut socket = harness.connect();
     let registered = harness.register(&mut socket, "webui", "browser");
+    assert_eq!(
+        harness.app.world().query_with::<Address>().result().len(),
+        node_count
+    );
     let connection = harness.registered_connection(&registered);
     assert_eq!(registered["id"], "register");
     assert_eq!(registered["success"], true);
-    assert!(
-        registered["client"]["address"]
-            .as_str()
-            .unwrap()
-            .starts_with("/clients/webui/browser/")
-    );
-    assert!(registered["client"].get("name").is_none());
-    let (client, _) = harness
+    assert_eq!(registered["client"]["name"], "browser");
+    assert_eq!(registered["client"]["client_type"], "webui");
+    assert!(registered["client"].get("address").is_none());
+    let identity = harness
         .app
         .world()
-        .client_by_connection(connection)
+        .get_resource::<Clients>()
+        .unwrap()
+        .registered(connection)
         .unwrap();
     harness.command(&mut socket, "network-id", "CONFIG GET", json!([]));
     let reply = harness.next(&mut socket, |value| value["type"] == "mcl.execute.result");
@@ -438,15 +428,16 @@ fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
     assert_eq!(reply["data"]["kind"], "config");
     assert_eq!(reply["data"]["value"]["enabled"], true);
     assert!(reply.get("source").is_none() && reply.get("target").is_none());
-    assert_eq!(
-        harness
+    assert!(Arc::ptr_eq(
+        &identity,
+        &harness
             .app
             .world()
-            .client_by_connection(connection)
+            .get_resource::<Clients>()
             .unwrap()
-            .0,
-        client
-    );
+            .registered(connection)
+            .unwrap()
+    ));
     harness.request(&mut socket, "agent.mcl.req", "audit", harness.target());
     let audit = harness.next(&mut socket, |value| value["id"] == "audit");
     assert_eq!(audit["type"], "agent.mcl.res");
@@ -454,7 +445,7 @@ fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
     assert!(audit["records"].as_array().unwrap().iter().any(|entry| {
         entry["payload"]["id"].as_str().unwrap().starts_with("dto:")
             && entry["payload"]["id"] != "network-id"
-            && entry["source"] == registered["client"]["address"]
+            && entry["source"] == format!("client:{}:browser", connection.get())
             && entry.get("key").is_none()
     }));
     harness.request(
@@ -533,7 +524,17 @@ fn classified_sync_deduplicates_targets_and_never_leaks_to_other_clients() {
         Some("workspace.sync" | "agent.sync" | "agent.turn.sync" | "agent.task.sync")
     )));
     let mut terminal = harness.connect();
-    harness.register(&mut terminal, "cli", "terminal");
+    let rejected = harness.register(&mut terminal, "cli", "terminal");
+    assert_eq!(rejected["success"], false);
+    assert!(
+        harness
+            .app
+            .world()
+            .get_resource::<Clients>()
+            .unwrap()
+            .select(&[ClientSelector::Name("terminal".into())])
+            .is_empty()
+    );
     assert!(
         harness
             .collect(&mut terminal, 10)
@@ -1347,8 +1348,9 @@ fn native_service_shutdown_closes_registered_and_unregistered_connections() {
         || !harness
             .app
             .world()
-            .query_with::<client_core::Client>()
-            .result()
+            .get_resource::<Clients>()
+            .unwrap()
+            .select(&[ClientSelector::Broadcast])
             .is_empty()
     {
         harness.app.tick();
@@ -2085,7 +2087,14 @@ fn workspace_file_get_head_and_updates_use_actual_working_directory_without_agen
             .body,
         b"changed-actual-root"
     );
-    assert!(h.app.world().query_with::<Client>().result().is_empty());
+    assert!(
+        h.app
+            .world()
+            .get_resource::<Clients>()
+            .unwrap()
+            .select(&[ClientSelector::Broadcast])
+            .is_empty()
+    );
     assert!(
         h.app
             .world()
@@ -2496,7 +2505,15 @@ fn same_request_id_on_two_connections_and_late_disconnected_reply_are_isolated()
     );
     h.runtime.block_on(second.close(None)).unwrap();
     drop(second);
-    h.wait(|h| h.app.world().query_with::<Client>().result().len() == 1);
+    h.wait(|h| {
+        h.app
+            .world()
+            .get_resource::<Clients>()
+            .unwrap()
+            .select(&[ClientSelector::Broadcast])
+            .len()
+            == 1
+    });
     let sender = tool_reply(by_node("second"))
         .lock()
         .unwrap()

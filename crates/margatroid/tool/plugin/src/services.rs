@@ -161,7 +161,7 @@ async fn invoke(
     let entity=world.query_with::<address::Address>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&target)).ok_or_else(||failure("MCL target missing"))?;
     let agent=world.get_component::<agent_core::Agent>(entity).ok_or_else(||failure("MCL target is not Agent"))?;
     if agent.workspace()!=identity.workspace{return Err(failure("MCL target belongs to another Workspace"));}
-    world.send_event(mcl_core::MclCommand{id:format!("lua:{}:{}",identity.instance,next()),source:identity.source,source_address:identity.address,source_instance:Some(identity.instance),target:entity,instruction:mcl_core::MclInstruction{text,arguments:parameters},cancel:identity.cancel,reply:Arc::new(std::sync::Mutex::new(Some(tx)))});Ok(())
+    world.send_event(mcl_core::MclCommand{id:format!("lua:{}:{}",identity.instance,next()),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:entity,instruction:mcl_core::MclInstruction{text,arguments:parameters},cancel:identity.cancel,reply:Arc::new(std::sync::Mutex::new(Some(tx)))});Ok(())
    }).await?;
    tokio::select!{biased;_=cancel.cancelled()=>Err(failure("MCL cancelled")),result=rx=>{let value=result.map_err(failure)?.map_err(failure)?;Ok(mcl_value(value))}}
   }

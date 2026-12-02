@@ -100,7 +100,7 @@ impl Fixture {
                 "agent_info"=>Ok(json!({"address":"/unit/driver-errors","inference":{"model":"fixture"},"model":{"context_window_tokens":4096}})),
                 "wait"=>{let(tx,rx)=oneshot::channel();closures.send(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());});let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
                 "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
-                "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:identity.source,source_address:identity.address,source_instance:Some(identity.instance),target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
+                "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
                 _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"unknown service")),
             }
         })}));
@@ -193,7 +193,7 @@ impl Fixture {
                 };
                 drop(state);
                 if text == "EFFECT ready" && !failed {
-                    world.driver_ready(&DriverLuaVmInstance {owner:request.source, start_id:request.source_instance.clone().unwrap()}).unwrap();
+                    world.driver_ready(&DriverLuaVmInstance {owner:match &request.source {mcl_core::MclSource::Entity{entity,..}=>*entity,_=>panic!("expected entity source")}, start_id:request.source.instance().unwrap().to_owned()}).unwrap();
                 }
                 if let Some(reply) = request.reply.lock().unwrap().take() {
                     let _ = reply.send(Ok(result));

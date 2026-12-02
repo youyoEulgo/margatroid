@@ -43,13 +43,8 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
             }
         }
         ClientMessage::ConnectionRegister { message, .. } => {
-            if message.client_type.is_empty()
-                || message.client_type.len() > 128
-                || !message.client_type.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
-                })
-            {
-                return Err(invalid("invalid client_type"));
+            if message.client_type != "webui" {
+                return Err(invalid("client_type must be webui"));
             }
             if message
                 .name
@@ -727,12 +722,16 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         }
     }
     if kind == "connection.register.result" && value["success"] == true {
-        validate_address(
-            value["client"]["address"]
-                .as_str()
-                .ok_or_else(|| invalid("missing client address"))?,
-            "client",
-        )?;
+        let client = &value["client"];
+        if !client["name"]
+            .as_str()
+            .is_some_and(|name| logical_name(name, 512))
+        {
+            return Err(invalid("missing or invalid client name"));
+        }
+        if client["client_type"] != "webui" {
+            return Err(invalid("client_type must be webui"));
+        }
     }
     if kind == "agent.turn.sync" {
         require_fields(value, &["turn"])?;

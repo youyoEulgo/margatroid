@@ -9,7 +9,7 @@ use agent_core::{Agent, AgentState};
 #[cfg(test)]
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::WorldAsyncExt;
-use client_core::{ClientFrame, WorldClientExt};
+use client_core::ClientFrame;
 use core_plugin::World;
 use futures_util::{FutureExt, StreamExt};
 use inference_core::{
@@ -247,7 +247,10 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             .unwrap()
             .instance()
             .to_owned();
-        let clients = world.clients();
+        let clients = world
+            .get_resource::<client_core::Clients>()
+            .expect("Clients resource missing")
+            .clone();
         let runtime = world
             .get_resource::<HttpRuntime>()
             .expect("inference HTTP runtime missing");

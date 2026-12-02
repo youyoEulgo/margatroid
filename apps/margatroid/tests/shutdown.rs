@@ -323,7 +323,7 @@ async fn shutdown_case(name: &str, repeat: bool) {
         &mut socket,
         "connection.register",
         "register",
-        json!({"client_type":"cli","name":"shutdown-test"}),
+        json!({"client_type":"webui","name":"shutdown-test"}),
     )
     .await;
     assert_eq!(
@@ -594,7 +594,7 @@ end
         &mut socket,
         "connection.register",
         "register",
-        json!({"client_type":"cli","name":"non-running-shutdown"}),
+        json!({"client_type":"webui","name":"non-running-shutdown"}),
     )
     .await;
     let created=request(&mut socket,"workspace.create","create",json!({"address":"/shutdown","alias":"Shutdown test","project_root":home.path().join("project")})).await;

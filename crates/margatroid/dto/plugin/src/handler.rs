@@ -3,7 +3,7 @@ use address::WorldAddressExt;
 use agent_core::{Agent, WorldAgentExt};
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::WorldAsyncExt;
-use client_core::{ClientDisconnected, ClientFrame, ConnectionId, WorldClientExt};
+use client_core::{ClientDisconnected, ClientFrame, ClientIdentity, ConnectionId};
 use core_plugin::{Entity, World};
 use futures_util::{
     FutureExt,
@@ -126,18 +126,26 @@ pub(crate) fn deliver<R, E>(reply: &PreparedReply<R, E>, result: Result<R, E>) {
 fn reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErrorDto) {
     deliver(&request.reply, Err(E::boundary(failure)));
 }
-pub(crate) fn client(world: &World, connection: ConnectionId) -> Result<Entity, ProtocolErrorDto> {
-    world
-        .client_by_connection(connection)
-        .filter(|_| {
-            world
-                .get_resource::<Clients>()
-                .and_then(|clients| clients.get(connection))
-                .is_some_and(|sender| !sender.is_closed())
-        })
-        .map(|(e, _)| e)
-        .ok_or_else(|| error("Unregistered", "register this connection first"))
+pub(crate) fn client(
+    world: &World,
+    connection: ConnectionId,
+) -> Result<Arc<ClientIdentity>, ProtocolErrorDto> {
+    let clients = world
+        .get_resource::<Clients>()
+        .ok_or_else(|| error("Unregistered", "register this connection first"))?;
+    let sender = clients
+        .get(connection)
+        .filter(|sender| !sender.is_closed())
+        .ok_or_else(|| error("Unregistered", "register this connection first"))?;
+    let identity = clients
+        .registered(connection)
+        .ok_or_else(|| error("Unregistered", "register this connection first"))?;
+    if sender.cancel_token().is_cancelled() {
+        return Err(error("Unregistered", "register this connection first"));
+    }
+    Ok(identity)
 }
+
 fn target(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto> {
     let entity = world
         .entity_by_address(address)
@@ -467,19 +475,31 @@ converter!(
     |world: &World, r: &Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>| {
         let source = client(world, r.ticket.connection)?;
         let target = agent(world, &r.input.address)?;
-        let source_address = projection::address(world, source)
-            .ok_or_else(|| error("SourceMissing", "Client address is missing"))?;
+        let cancel = world
+            .get_resource::<Clients>()
+            .and_then(|clients| clients.get(r.ticket.connection))
+            .filter(|sender| !sender.is_closed())
+            .ok_or_else(|| error("Unregistered", "connection closed"))?
+            .cancel_token();
+        let audit_identity = format!("client:{}:{}", source.connection_id.get(), source.name);
+        if audit_identity.len() > 512 {
+            return Err(error(
+                "SourceInvalid",
+                "Client identity exceeds audit limit",
+            ));
+        }
         Ok(mcl_core::MclCommand {
             id: request_id(&r.ticket),
-            source,
-            source_address,
-            source_instance: None,
+            source: mcl_core::MclSource::External {
+                identity: audit_identity,
+                cancel: cancel.clone(),
+            },
             target,
             instruction: mcl_core::MclInstruction {
                 text: r.input.command.clone(),
                 arguments: r.input.arguments.clone(),
             },
-            cancel: CancellationToken::new(),
+            cancel,
             reply: r.reply.clone(),
         })
     }
@@ -487,7 +507,7 @@ converter!(
 fn query<T: Send + 'static, R: Send + 'static>(
     world: &World,
     object: Box<dyn Any + Send>,
-    read: impl FnOnce(&World, Entity, &T) -> Result<R, ProtocolErrorDto>,
+    read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>,
 ) {
     if let Ok(r) = object.downcast::<Prepared<T, R>>() {
         let result = client(world, r.ticket.connection).and_then(|e| read(world, e, &r.input));
@@ -835,7 +855,7 @@ async fn prepare_request(
             message,
             client_core::RegisteredClient,
             client_core::ClientError,
-            |v| Ok(json!({"client":{"address":v.address,"client_type":v.client_type}}))
+            |v| Ok(json!({"client":{"name":v.name,"client_type":v.client_type}}))
         ),
         ClientMessage::ModelConfigReq { .. } => build!((), String, ProtocolErrorDto, |content| Ok(
             json!({"content":content})
