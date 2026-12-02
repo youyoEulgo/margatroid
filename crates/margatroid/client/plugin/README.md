@@ -1,14 +1,14 @@
 # client_plugin
 
 `client_plugin` 在 mecs 中安装客户端登记与断连系统。
-它使用 client_core 的共享 Clients 槽位，并为成功登记的连接建立 Client 与 Address 组件。
+它使用client_core的共享Clients槽位，为成功登记的连接保存不可变ClientIdentity。
 
 ## 核心入口
 
 - `ClientPlugin::new()` 使用 RuntimePlugin 的 UPDATE 调度。
 - `with_schedule` 选择应用已建立的调度。
 - `RegisterClient` 携带请求标识、连接标识、客户端类型、可选名称和 oneshot 回复。
-- `ClientDisconnected` 驱动对应 Client 实体的清理。
+- `ClientDisconnected` 驱动对应连接注册记录的幂等清理。
 
 ## 安装并登记一个连接
 
@@ -17,7 +17,7 @@
 
 ```rust
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use client_plugin::{ClientPlugin, RegisterClient, WorldClientExt};
+use client_plugin::{ClientPlugin, Clients, RegisterClient};
 use core_plugin::App;
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +25,7 @@ fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(ClientPlugin::new());
-    let clients = app.world().clients();
+    let clients = app.world().get_resource::<Clients>().unwrap().clone();
     let (connection, _receiver, _cancel) = clients.allocate().unwrap();
     let (reply, mut result) = tokio::sync::oneshot::channel();
     app.world().send_event(RegisterClient {
@@ -38,15 +38,15 @@ fn main() {
     app.tick();
     app.tick();
     let registered = result.try_recv().unwrap().unwrap();
-    assert!(app.world().client_by_connection(connection).is_some());
-    assert!(app.world().is_alive(registered.client));
+    assert_eq!(clients.registered(connection).unwrap().name, "console");
+    assert_eq!(registered.name, "console");
 }
 ```
 
 ClientPlugin 使用 World 已有的 Clients resource；应用也可在安装前放入共享实例。
 名称省略时使用连接数字标识，名称按整个注册表检查唯一性。
-成功身份地址形如 `/clients/webui/console/1`，实际末段取连接标识。
-重复登记、重复名称、地址冲突或已关闭连接通过 ClientError 返回。
+成功结果包含name和client_type，当前client_type为webui。
+重复登记、重复名称、其他客户端类型或已关闭连接通过ClientError返回。
 
 连接退出时，传输层移除共享槽位并发送 ClientDisconnected。
 登记与断连竞争、失败回滚和默认名称示例见 [注册测试](tests/registration.rs)。
@@ -58,4 +58,4 @@ ClientPlugin 使用 World 已有的 Clients resource；应用也可在安装前�
 - [系统](src/system.rs)：事件消费。
 - [core 使用说明](../core/README.md) 与 [领域设计](../DESIGN.md)。
 
-运行 `cargo test -p client_plugin` 验证登记与寻址。
+运行 `cargo test -p client_plugin` 验证登记与连接清理。

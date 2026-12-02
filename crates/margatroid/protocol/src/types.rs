@@ -1144,7 +1144,7 @@ pub struct RegisterConnectionDto {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientInfoDto {
-    pub address: AddressDto,
+    pub name: String,
     pub client_type: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

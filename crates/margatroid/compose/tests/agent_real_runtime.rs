@@ -136,9 +136,11 @@ fn stale_task_source_cannot_execute_mcl_against_a_recreated_node() {
     let (tx, mut rx) = oneshot::channel();
     h.app.world().send_event(mcl_core::MclCommand {
         id: "stale-call".into(),
-        source: h.workspace,
-        source_address: "/demo".into(),
-        source_instance: Some(stale),
+        source: mcl_core::MclSource::Entity {
+            entity: h.workspace,
+            address: "/demo".into(),
+            instance: Some(stale),
+        },
         target: second,
         instruction: mcl_core::MclInstruction {
             text: "GET saved.messages".into(),

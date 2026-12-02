@@ -56,13 +56,26 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
         ));
     }
     let (source, source_address, source_instance) = match &request.source {
-        MclSource::Entity { entity, address, instance } => (*entity, address, instance),
+        MclSource::Entity {
+            entity,
+            address,
+            instance,
+        } => (*entity, address, instance),
         MclSource::External { identity, cancel } => {
-            if identity.trim().is_empty() || identity.len() > 512 || identity.chars().any(char::is_control) {
-                return Err(error(MclErrorKind::SourceInvalid, "external MCL source identity is invalid"));
+            if identity.trim().is_empty()
+                || identity.len() > 512
+                || identity.chars().any(char::is_control)
+            {
+                return Err(error(
+                    MclErrorKind::SourceInvalid,
+                    "external MCL source identity is invalid",
+                ));
             }
             if cancel.is_cancelled() {
-                return Err(error(MclErrorKind::SourceInvalid, "external MCL source is closed"));
+                return Err(error(
+                    MclErrorKind::SourceInvalid,
+                    "external MCL source is closed",
+                ));
             }
             return Ok(());
         }
@@ -260,7 +273,7 @@ async fn execute_command(mut context: CommandContext) {
         };
         let audit_turn=match &context.operation{MclOperation::Effect{name,arguments}if matches!(name.as_str(),"inference"|"tool_call")=>explicit_inference_turn(&context,name,arguments)?,_=>context.turn.clone()};
         let audit = storage(&context, StorageOperation::AppendHistory { records: vec![storage_core::HistoryRecord {
-            source: Some(request.source.address().to_owned()),
+            source: Some(request.source.audit_identity().to_owned()),
             turn: audit_turn, kind: "mcl".into(), content: request.instruction.text.clone(),
             payload: json!({"id": request.id, "source_instance": request.source.instance(), "text": request.instruction.text, "arguments": request.instruction.arguments, "succeeded": result.is_ok(), "error": result.as_ref().err()}), created_at_ms: None,
         }] }, CancellationToken::new()).await;

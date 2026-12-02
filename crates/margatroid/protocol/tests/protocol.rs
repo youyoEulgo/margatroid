@@ -153,7 +153,7 @@ fn all_thirty_one_server_types_round_trip_and_distinguish_sync_ids() {
         json!({"type":"model.config.res","id":"request-1","success":true,"content":"models=[]"}),
         json!({"type":"model.config.sync","content":null,"error":null}),
         json!({"type":"model.config.update.result","id":"request-1","success":true}),
-        json!({"type":"connection.register.result","id":"request-1","success":true,"client":{"address":"/clients/browser","client_type":"webui"}}),
+        json!({"type":"connection.register.result","id":"request-1","success":true,"client":{"name":"browser","client_type":"webui"}}),
         json!({"type":"workspace.res","id":"request-1","success":true,"workspaces":[]}),
         json!({"type":"workspace.sync","workspaces":[]}),
         json!({"type":"agent.res","id":"request-1","success":true,"agents":[]}),
@@ -171,7 +171,7 @@ fn all_thirty_one_server_types_round_trip_and_distinguish_sync_ids() {
         cases.push(json!({"type":kind,"id":"request-1","success":true,"address":"/demo/coder","records":[],"next_before_sequence":null,"next_after_sequence":null}));
     }
     cases.push(json!({"type":"agent.log.sync","address":"/demo/coder","records":[{"sequence":1,"created_at_ms":0,"level":"info","source":"driver","stage":"execute","message":"ready","details_json":null,"context_json":null,"origin":null,"raw_error":null,"traceback":null}]}));
-    cases.push(json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":2,"created_at_ms":0,"source":"/clients/browser","turn":null,"content":"CONFIG GET","payload":{"text":"CONFIG GET"}}]}));
+    cases.push(json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":2,"created_at_ms":0,"source":"client:1:browser","turn":null,"content":"CONFIG GET","payload":{"text":"CONFIG GET"}}]}));
     cases.push(json!({"type":"resource.res","id":"query","success":true,"resources":[]}));
     assert_eq!(cases.len(), 31);
     for raw in cases {
@@ -894,4 +894,28 @@ fn resources_use_tuple_order_and_allow_canonical_symlink_targets() {
     let mut reversed = value;
     reversed["resources"].as_array_mut().unwrap().reverse();
     assert!(serde_json::from_value::<ServerMessage>(reversed).is_err());
+}
+
+#[test]
+fn connection_identity_uses_names_and_only_the_webui_tag() {
+    for tag in ["cli", "driver", "diagnostic", "", "WEBUI"] {
+        let value = json!({"type":"connection.register","id":"r","message":{"client_type":tag,"name":"window"}});
+        assert!(parse_client_message(&value.to_string()).is_err(), "{value}");
+    }
+    let valid = json!({"type":"connection.register.result","id":"r","success":true,"client":{"name":"window","client_type":"webui"}});
+    assert!(serde_json::from_value::<ServerMessage>(valid.clone()).is_ok());
+    for client in [
+        json!({"address":"/clients/webui/window/1","client_type":"webui"}),
+        json!({"name":"window","address":"/clients/webui/window/1","client_type":"webui"}),
+        json!({"name":"window","client_type":"cli"}),
+        json!({"name":"","client_type":"webui"}),
+        json!({"name":"/window","client_type":"webui"}),
+    ] {
+        let mut value = valid.clone();
+        value["client"] = client;
+        assert!(
+            serde_json::from_value::<ServerMessage>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
 }

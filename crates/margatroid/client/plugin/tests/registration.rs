@@ -1,8 +1,7 @@
-use address::{Address, WorldAddressExt};
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use client_plugin::{
-    Client, ClientDisconnected, ClientError, ClientFrame, ClientPlugin, ClientSender, ConnectionId,
-    RegisterClient, RegisteredClient, WorldClientExt,
+    ClientDisconnected, ClientError, ClientFrame, ClientPlugin, ClientSelector, ClientSender,
+    Clients, ConnectionId, RegisterClient, RegisteredClient,
 };
 use core_plugin::App;
 use std::collections::BTreeMap;
@@ -22,16 +21,14 @@ impl Harness {
             senders: BTreeMap::new(),
         }
     }
+    fn clients(&self) -> Clients {
+        self.app.world().get_resource::<Clients>().unwrap().clone()
+    }
     fn connect(&mut self) -> (client_core::ClientReceiver, ConnectionId) {
         self.next += 1;
         let id = ConnectionId::new(self.next);
         let (sender, rx) = ClientSender::channel(8);
-        self.app
-            .world()
-            .get_resource::<client_core::Clients>()
-            .unwrap()
-            .adopt(id, sender.clone())
-            .unwrap();
+        self.clients().adopt(id, sender.clone()).unwrap();
         self.senders.insert(id, sender);
         (rx, id)
     }
@@ -65,36 +62,48 @@ impl Harness {
 }
 
 #[test]
-fn registration_has_an_independent_address_and_disconnect_destroys_both() {
+fn registration_and_disconnect_only_update_the_shared_registry() {
     let mut harness = Harness::new();
     let (socket, connection) = harness.connect();
+    let entity_count = harness.app.world().entity_count();
+    let shared = harness.clients();
     let registered = harness
         .register(connection, "register", "webui", Some("console"))
         .unwrap();
-    let world = harness.app.world();
-    let client = world.get_component::<Client>(registered.client).unwrap();
-    assert_eq!(client.name, "console");
-    let address = format!("/clients/webui/console/{}", connection.get());
     assert_eq!(
-        world.entity_by_address(&address).unwrap(),
-        registered.client
+        registered,
+        RegisteredClient {
+            name: "console".into(),
+            client_type: "webui".into()
+        }
     );
-    assert_eq!(
-        world.client_by_connection(connection).unwrap().0,
-        registered.client
-    );
+    let identity = shared.registered(connection).unwrap();
+    assert_eq!(identity.connection_id, connection);
+    assert_eq!(identity.name, "console");
+    assert!(shared.same_instance(&harness.clients()));
+    assert_eq!(harness.app.world().entity_count(), entity_count);
     harness.disconnect(socket, connection);
-    assert!(!harness.app.world().is_alive(registered.client));
-    assert!(!harness.app.world().address_exists(&address).unwrap());
+    assert!(shared.registered(connection).is_none());
+    assert!(shared.get(connection).is_none());
+    assert!(harness.senders[&connection].cancel_token().is_cancelled());
+    assert_eq!(harness.app.world().entity_count(), entity_count);
 }
 
 #[test]
-fn failed_registration_never_spawns_a_client() {
+fn failed_registration_preserves_connections_without_creating_entities() {
     let mut harness = Harness::new();
     let (socket, connection) = harness.connect();
+    let count = harness.app.world().entity_count();
     for (id, kind, name, error) in [
         ("", "webui", "valid", ClientError::InvalidRequest),
         ("type", "WebUI", "valid", ClientError::InvalidClientType),
+        ("type-cli", "cli", "valid", ClientError::InvalidClientType),
+        (
+            "type-future",
+            "driver",
+            "valid",
+            ClientError::InvalidClientType,
+        ),
         ("name", "webui", "../invalid", ClientError::InvalidName),
         ("empty", "webui", "", ClientError::InvalidName),
     ] {
@@ -102,56 +111,26 @@ fn failed_registration_never_spawns_a_client() {
             harness.register(connection, id, kind, Some(name)),
             Err(error)
         );
-        assert!(harness
-            .app
-            .world()
-            .query_with::<Client>()
-            .result()
-            .is_empty());
+        assert!(harness.clients().registered(connection).is_none());
+        assert!(harness.clients().get(connection).is_some());
+        assert_eq!(harness.app.world().entity_count(), count);
     }
     harness.disconnect(socket, connection);
 }
 
 #[test]
-fn occupied_address_is_rejected_without_overwriting_owner() {
+fn unrelated_world_entity_does_not_participate_in_registration() {
     let mut harness = Harness::new();
+    let entity = harness.app.world_mut().spawn();
+    let count = harness.app.world().entity_count();
     let (socket, connection) = harness.connect();
-    let blocker = harness.app.world_mut().spawn();
-    let value = format!("/clients/webui/console/{}", connection.get());
     harness
-        .app
-        .world_mut()
-        .insert_component(blocker, Address::new(&value).unwrap());
-    assert_eq!(
-        harness.register(connection, "register", "webui", Some("console")),
-        Err(ClientError::AddressConflict)
-    );
-    assert_eq!(
-        harness.app.world().entity_by_address(&value).unwrap(),
-        blocker
-    );
-    assert!(harness
-        .app
-        .world()
-        .client_by_connection(connection)
-        .is_none());
-    harness.disconnect(socket, connection);
-}
-
-#[test]
-fn source_identity_and_sender_snapshot_use_registered_components() {
-    let mut harness = Harness::new();
-    let (socket, connection) = harness.connect();
-    let registered = harness
-        .register(connection, "register", "webui", Some("original"))
+        .register(connection, "register", "webui", Some("console"))
         .unwrap();
-    let world = harness.app.world();
-    let (entity, client) = world.client_by_connection(connection).unwrap();
-    assert_eq!(entity, registered.client);
-    assert_eq!(client.name, "original");
-    assert_eq!(client.client_type, "webui");
-    assert_eq!(world.client_webui_senders().len(), 1);
+    assert_eq!(harness.app.world().entity_count(), count);
     harness.disconnect(socket, connection);
+    assert!(harness.app.world().is_alive(entity));
+    assert_eq!(harness.app.world().entity_count(), count);
 }
 
 #[test]
@@ -161,18 +140,14 @@ fn default_name_and_duplicate_registration_use_current_connection() {
     let registered = harness
         .register(connection, "register", "webui", None)
         .unwrap();
-    assert_eq!(
-        harness
-            .app
-            .world()
-            .get_component::<Client>(registered.client)
-            .unwrap()
-            .name,
-        connection.get().to_string()
-    );
+    assert_eq!(registered.name, connection.get().to_string());
     assert_eq!(
         harness.register(connection, "again", "webui", Some("other")),
         Err(ClientError::DuplicateClient)
+    );
+    assert_eq!(
+        harness.clients().registered(connection).unwrap().name,
+        registered.name
     );
     harness.disconnect(socket, connection);
 }
@@ -200,58 +175,80 @@ fn closed_receiver_rejects_registration_and_sender_reports_capacity() {
     drop(receiver);
     assert!(sender.is_closed());
     assert_eq!(
-        sender.try_send(ClientFrame::Text(String::new())),
-        Err(client_plugin::ClientSendError::Closed)
-    );
-    assert_eq!(
         harness.register(id, "closed", "webui", None),
         Err(ClientError::ConnectionMissing)
     );
 }
 
 #[test]
-fn duplicate_names_are_rejected_and_disconnect_is_idempotent() {
+fn duplicate_names_are_atomic_and_disconnect_releases_the_name() {
     let mut harness = Harness::new();
     let (first_rx, first) = harness.connect();
     let (second_rx, second) = harness.connect();
-    let registered = harness
+    harness
         .register(first, "first", "webui", Some("shared"))
         .unwrap();
     assert_eq!(
-        harness.register(second, "second", "cli", Some("shared")),
+        harness.register(second, "second", "webui", Some("shared")),
         Err(ClientError::DuplicateName)
     );
+    assert_eq!(harness.clients().registered(first).unwrap().name, "shared");
+    assert!(harness.clients().registered(second).is_none());
     harness.disconnect(first_rx, first);
     harness.app.world().send_event(ClientDisconnected {
         connection_id: first,
     });
     harness.app.tick();
     harness.app.tick();
-    assert!(!harness.app.world().is_alive(registered.client));
-    assert!(harness
+    harness
         .register(second, "retry", "webui", Some("shared"))
-        .is_ok());
+        .unwrap();
     harness.disconnect(second_rx, second);
 }
 
 #[test]
-fn webui_sender_snapshots_deduplicate_connection_ids_and_skip_closed_capabilities() {
+fn selectors_read_current_registered_slots_and_skip_closed_connections() {
     let mut harness = Harness::new();
     let (receiver, connection) = harness.connect();
-    let registered = harness
-        .register(connection, "register", "webui", None)
+    harness
+        .register(connection, "register", "webui", Some("console"))
         .unwrap();
-    let client = harness
-        .app
-        .world()
-        .get_component::<Client>(registered.client)
-        .unwrap()
-        .clone();
-    let duplicate = harness.app.world_mut().spawn();
-    harness.app.world_mut().insert_component(duplicate, client);
-    let snapshot = harness.app.world().client_webui_senders();
-    assert_eq!(snapshot.len(), 1);
+    let clients = harness.clients();
+    assert_eq!(
+        clients
+            .select(&[
+                ClientSelector::Broadcast,
+                ClientSelector::Type("webui".into()),
+                ClientSelector::Name("console".into())
+            ])
+            .len(),
+        1
+    );
+    assert!(clients
+        .select(&[ClientSelector::Type("cli".into())])
+        .is_empty());
+    let snapshot = clients.select(&[ClientSelector::Type("webui".into())]);
     drop(receiver);
-    assert!(snapshot[0].is_closed());
-    assert!(harness.app.world().client_webui_senders().is_empty());
+    assert!(snapshot[0].1.is_closed());
+    assert!(clients.select(&[ClientSelector::Broadcast]).is_empty());
+}
+
+#[test]
+fn cancelled_registration_reply_leaves_the_connection_unregistered() {
+    let mut harness = Harness::new();
+    let (receiver, connection) = harness.connect();
+    let (sender, result) = tokio::sync::oneshot::channel();
+    drop(result);
+    harness.app.world().send_event(RegisterClient {
+        id: "cancelled".into(),
+        connection_id: connection,
+        client_type: "webui".into(),
+        name: Some("unused".into()),
+        reply: std::sync::Arc::new(std::sync::Mutex::new(Some(sender))),
+    });
+    harness.app.tick();
+    harness.app.tick();
+    assert!(harness.clients().registered(connection).is_none());
+    assert!(harness.clients().get(connection).is_some());
+    harness.disconnect(receiver, connection);
 }

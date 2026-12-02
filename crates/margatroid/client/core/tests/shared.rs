@@ -6,14 +6,11 @@ use std::sync::{
 
 fn register(clients: &Clients, kind: &str) -> (ConnectionId, ClientReceiver) {
     let (id, receiver, _) = clients.allocate().unwrap();
-    let mut app = core_plugin::App::new();
-    let entity = app.world_mut().spawn();
     clients
         .commit_registration(
             id,
             Arc::new(ClientIdentity {
-                client: entity,
-                address: format!("client:{kind}/test:{}", id.get()),
+                connection_id: id,
                 client_type: kind.into(),
                 name: format!("test-{}", id.get()),
             }),
@@ -42,7 +39,7 @@ async fn changing_state_coalesces_in_one_existing_queue_and_late_clients_get_lat
     let clients = Clients::default();
     assert!(clients.same_instance(&clients.clone()));
     let (id, mut first) = register(&clients, "webui");
-    let (_, mut excluded) = register(&clients, "cli");
+    let (_, mut excluded, _) = clients.allocate().unwrap();
     let state = Arc::new(AtomicU64::new(0));
     let sync = context(clients.clone(), state.clone());
     for revision in 1..=10000 {
@@ -67,14 +64,11 @@ fn unregistered_and_removed_connections_are_never_selected() {
     assert!(clients.select(&[ClientSelector::Broadcast]).is_empty());
     assert!(clients.remove(id));
     assert!(!clients.remove(id));
-    let mut app = core_plugin::App::new();
-    let entity = app.world_mut().spawn();
     assert_eq!(
         clients.commit_registration(
             id,
             Arc::new(ClientIdentity {
-                client: entity,
-                address: "client:webui/stale:dev".into(),
+                connection_id: id,
                 client_type: "webui".into(),
                 name: "stale".into()
             })
@@ -164,4 +158,55 @@ async fn ordered_frames_are_not_replaced_by_state_coalescing() {
     );
     receiver.close().await;
     sync.close();
+}
+
+#[test]
+fn direct_registration_validates_connection_and_webui_identity_without_mutating_other_slots() {
+    let clients = Clients::default();
+    let (first, first_receiver, _) = clients.allocate().unwrap();
+    let (second, second_receiver, _) = clients.allocate().unwrap();
+    for (connection_id, client_type, name, expected) in [
+        (second, "webui", "valid", ClientError::InvalidRequest),
+        (first, "cli", "valid", ClientError::InvalidClientType),
+        (first, "webui", "../invalid", ClientError::InvalidName),
+    ] {
+        assert_eq!(
+            clients.commit_registration(
+                first,
+                Arc::new(ClientIdentity {
+                    connection_id,
+                    client_type: client_type.into(),
+                    name: name.into()
+                })
+            ),
+            Err(expected)
+        );
+        assert!(clients.registered(first).is_none());
+        assert!(clients.registered(second).is_none());
+    }
+    clients
+        .commit_registration(
+            first,
+            Arc::new(ClientIdentity {
+                connection_id: first,
+                client_type: "webui".into(),
+                name: "shared".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        clients.commit_registration(
+            second,
+            Arc::new(ClientIdentity {
+                connection_id: second,
+                client_type: "webui".into(),
+                name: "shared".into()
+            })
+        ),
+        Err(ClientError::DuplicateName)
+    );
+    assert_eq!(clients.registered(first).unwrap().name, "shared");
+    assert!(clients.registered(second).is_none());
+    drop(first_receiver);
+    drop(second_receiver);
 }

@@ -13,11 +13,10 @@ Margatroid领域实现契约；共享Client槽位与直接同步投递已实现�
 # 板块格式
 
 ```text
-# lib        client/core/src/lib.rs；client/plugin/src/lib.rs  查询扩展、共享槽位与安装
-# components client/core/src/components.rs                    已注册Client身份引用
+# lib        client/core/src/lib.rs；client/plugin/src/lib.rs  共享槽位与安装
 # events     client/core/src/events.rs                        注册和断连领域事件
 # system     client/plugin/src/system.rs                      事件路由
-# handler    client/plugin/src/handler.rs                     身份注册与销毁
+# handler    client/plugin/src/handler.rs                     连接身份注册与清理
 # types pub  client/core/src/types.rs、shared.rs、output.rs、probe.rs、probe_factory.rs  共享槽位与同步能力
 # error      client/core/src/error.rs                         注册、发送与编码错误
 ```
@@ -28,18 +27,11 @@ Margatroid领域实现契约；共享Client槽位与直接同步投递已实现�
 
 公开，定义于client_core：
 ```text
-WorldClientExt
-    client_by_connection(&self, connection: ConnectionId) -> Option<(Entity, &Client)>
-        行为：查询完整Client Entity及其不可变身份引用。
-    clients(&self) -> Clients
-        行为：克隆World中唯一Clients共享槽位，不克隆注册表内容，不把World带入异步线程。
-    impl WorldClientExt for World
-
 Clients：Client领域Resource及网络/异步任务共用能力
     inner: Arc<ClientSlots>
     default() -> Self
     same_instance(&self, other: &Self) -> bool
-    allocate(&self) -> Result<(ConnectionId, ClientReceiver, CancellationToken), ClientError>
+    allocate(&self) -> Option<(ConnectionId, ClientReceiver, CancellationToken)>
         行为：分配不复用ConnectionId、每连接唯一有界出站队列、取消能力及请求登记集合，插入尚未注册槽位。
     claim(&self, connection: ConnectionId, id: &str) -> Option<Arc<RequestTicket>>
         行为：登记连接内唯一在途id，ticket释放时移除；不维护第二张网络连接表。
@@ -51,7 +43,7 @@ Clients：Client领域Resource及网络/异步任务共用能力
     select(&self, targets: &[ClientSelector]) -> Vec<(ConnectionId, ClientSender)>
         行为：短读锁筛选当前已注册且未关闭/取消的槽位，匹配Type、Name或Broadcast，按ConnectionId去重；释放锁后才编码或入队。
     commit_registration(&self, connection: ConnectionId, identity: Arc<ClientIdentity>) -> Result<(), ClientError>
-        行为：同一写锁验证槽位仍存在、sender未关闭、未注册及名称未占用，再同时发布身份与名称索引。
+        行为：核对identity.connection_id与参数一致、client_type为webui及名称有效；同一写锁验证槽位仍存在、sender存活、单次注册及名称唯一，再同时发布身份与名称索引。
     remove(&self, connection: ConnectionId) -> bool
         行为：先从共享表和名称索引移除并取消该槽位，停止其后续选择；重复移除无操作。
     initialize(&self, connection: ConnectionId)
@@ -115,14 +107,7 @@ ClientPluginInstalled：安装标记，Resource
 
 ## 类型
 
-公开：
-```text
-Client：已注册客户端的World身份组件
-    connection_id: ConnectionId
-    identity: Arc<ClientIdentity>
-    impl Component + Clone + Debug
-    行为：identity与共享槽位引用同一个不可变对象；不另存可独立修改的type/name/sender副本。
-```
+本领域以Clients Resource持有连接身份。
 
 # events
 
@@ -142,7 +127,7 @@ RegisterClient
 ClientDisconnected
     connection_id: ConnectionId
     impl Event + Clone + Debug
-    行为：传输任务已移除共享槽位后恰好通知一次World身份清理，包括从未注册的连接；这是连接生命周期事件，不承担sync中转。
+    行为：传输任务移除共享槽位后通知连接记录清理，包括尚待注册的连接；沿同一Clients实例幂等处理。
 ```
 
 # system
@@ -175,20 +160,16 @@ crate公开：
 handle_client_registration(world: &mut World, request: &RegisterClient)
     行为：认领原reply，调用register_client；成功后initialize当前连接，再通过原oneshot回复；回复丢失时只清理本次注册。
 handle_client_disconnect(world: &mut World, event: &ClientDisconnected)
-    行为：幂等移除共享槽位，销毁对应Client Entity和Address；不撤销已受理命令。
+    行为：幂等移除共享连接槽位并取消其发送能力。
 ```
 
 私有：
 ```text
-register_client(world: &mut World, request: &RegisterClient) -> Result<RegisteredClient, ClientError>
+register_client(world: &World, request: &RegisterClient) -> Result<RegisteredClient, ClientError>
     行为：
-        校验请求id、client_type、名称和当前真实槽位，名称缺省为连接id。
-        检查Address未占用，创建Entity与不可变ClientIdentity并挂载Client及Address。
-        调用Clients.commit_registration原子复检槽位、重复身份及名称；失败销毁本次Entity，不留下半注册身份。
-        断连与注册交错时以共享槽位存在性和取消状态裁决，旧连接不能复活；返回原RegisteredClient纯值。
-        initialize使用来源当前版本，后续publish同样按当前接收者筛选；二者并发不允许旧快照覆盖新版本。
-valid_client_type(value: &str) -> bool
-    行为：非空，只含小写ASCII字母、数字、下划线或短横线。
+        校验请求id、webui类型和名称，名称缺省为连接id。
+        构造connection_id、client_type及name组成的不可变ClientIdentity，调用Clients.commit_registration统一复核及提交。
+        返回RegisteredClient{name,client_type}。initialize在提交成功后通过同一共享槽位发送匹配的状态来源。
 valid_client_name(value: &str) -> bool
     行为：非空，不是点或双点，不含控制字符、斜杠、反斜杠或冒号。
 ```
@@ -201,8 +182,7 @@ valid_client_name(value: &str) -> bool
 ```text
 ConnectionId：不复用的newtype(u64)，Copy + Clone + Debug + Eq + Hash + Ord + Display
 ClientIdentity
-    client: Entity
-    address: String
+    connection_id: ConnectionId
     client_type: String
     name: String
     impl Clone + Debug
@@ -279,8 +259,7 @@ ClientReceiver
     impl Drop：请求取消，正常网络退出先await close。
 
 RegisteredClient
-    client: Entity
-    address: String
+    name: String
     client_type: String
     impl Clone + Debug + PartialEq + Eq
 ```
@@ -293,7 +272,7 @@ RegisteredClient
 ```text
 ClientError
     InvalidRequest | InvalidClientType | InvalidName | DuplicateName
-    DuplicateClient | ConnectionMissing | AddressConflict
+    DuplicateClient | ConnectionMissing
 ClientSendError
     Full | Closed
 ClientPrepareError
@@ -313,7 +292,7 @@ compose创建唯一Clients
     └── SyncContext / scoped有序发送
         └── 同一个Arc<ClientSlots>
             ├── 未注册及已注册ClientSlot
-            │   ├── 同一ClientIdentity Arc（与Client组件共享）
+            │   ├── 同一ClientIdentity Arc（与请求执行来源共享）
             │   └── ClientSender → 每连接唯一有界队列
             └── 可独立读取的状态来源索引（不保存每连接整份JSON副本）
 

@@ -1624,15 +1624,12 @@ fn captured_delivery() -> (StreamDelivery, client_core::ClientReceiver) {
     let delivery = delivery();
     let id = client_core::ConnectionId::new(1);
     delivery.clients.adopt(id, sender).unwrap();
-    let mut app = core_plugin::App::new();
-    let client = app.world_mut().spawn();
     delivery
         .clients
         .commit_registration(
             id,
             Arc::new(client_core::ClientIdentity {
-                client,
-                address: "client:webui/capture:1".into(),
+                connection_id: id,
                 client_type: "webui".into(),
                 name: "capture".into(),
             }),

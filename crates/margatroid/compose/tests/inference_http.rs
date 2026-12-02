@@ -190,22 +190,13 @@ impl Fixture {
             let clients = client_core::Clients::default();
             let id = client_core::ConnectionId::new(1);
             clients.adopt(id, frames_sender).unwrap();
-            let client = app.world_mut().spawn();
             let identity = std::sync::Arc::new(client_core::ClientIdentity {
-                client,
-                address: "client:webui/inference-fixture:1".into(),
+                connection_id: id,
                 client_type: "webui".into(),
                 name: "inference-fixture".into(),
             });
             clients.commit_registration(id, identity.clone()).unwrap();
             app.world_mut().insert_resource(clients);
-            app.world_mut().insert_component(
-                client,
-                client_core::Client {
-                    connection_id: id,
-                    identity,
-                },
-            );
         }
         let workspace = app.world_mut().spawn();
         app.world_mut()

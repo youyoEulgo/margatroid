@@ -1,5 +1,5 @@
 use crate::{ClientError, ClientFrame, ClientReceiver, ClientSender, ConnectionId};
-use core_plugin::{Entity, Resource};
+use core_plugin::Resource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -11,8 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientIdentity {
-    pub client: Entity,
-    pub address: String,
+    pub connection_id: ConnectionId,
     pub client_type: String,
     pub name: String,
 }
@@ -118,6 +117,22 @@ impl Clients {
         id: ConnectionId,
         identity: Arc<ClientIdentity>,
     ) -> Result<(), ClientError> {
+        if identity.connection_id != id {
+            return Err(ClientError::InvalidRequest);
+        }
+        if identity.client_type != "webui" {
+            return Err(ClientError::InvalidClientType);
+        }
+        if identity.name.trim().is_empty()
+            || identity.name.len() > 512
+            || matches!(identity.name.as_str(), "." | "..")
+            || identity
+                .name
+                .chars()
+                .any(|character| character.is_control() || matches!(character, '/' | '\\' | ':'))
+        {
+            return Err(ClientError::InvalidName);
+        }
         let mut registry = self.inner.registry.write().unwrap();
         let entry = registry
             .entries

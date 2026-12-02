@@ -535,15 +535,17 @@ impl Fixture {
         let (sender, receiver) = oneshot::channel();
         self.app.world().send_event(MclCommand {
             id,
-            source,
-            source_address: self
-                .app
-                .world()
-                .get_component::<address::Address>(source)
-                .unwrap()
-                .as_str()
-                .to_owned(),
-            source_instance,
+            source: mcl_core::MclSource::Entity {
+                entity: source,
+                address: self
+                    .app
+                    .world()
+                    .get_component::<address::Address>(source)
+                    .unwrap()
+                    .as_str()
+                    .to_owned(),
+                instance: source_instance,
+            },
             target,
             instruction: MclInstruction {
                 text: text.into(),
@@ -2234,9 +2236,11 @@ async fn callers_must_supply_their_own_address_before_any_mcl_side_effect() {
         let (sender, mut receiver) = oneshot::channel();
         fixture.app.world().send_event(MclCommand {
             id: format!("bad-source-{index}"),
-            source: fixture.client,
-            source_address: source_address.into(),
-            source_instance: None,
+            source: mcl_core::MclSource::Entity {
+                entity: fixture.client,
+                address: source_address.into(),
+                instance: None,
+            },
             target: fixture.owner,
             instruction: MclInstruction {
                 text: "CONFIG SET ? ?".into(),
@@ -3171,15 +3175,17 @@ async fn tool_call_projects_calls_from_a_message_and_rejects_the_old_assistant_e
     let (tx, mut rx) = oneshot::channel();
     fixture.app.world().emit_event(MclCommand {
         id: "old-envelope".into(),
-        source: fixture.client,
-        source_address: fixture
-            .app
-            .world()
-            .get_component::<address::Address>(fixture.client)
-            .unwrap()
-            .as_str()
-            .into(),
-        source_instance: None,
+        source: mcl_core::MclSource::Entity {
+            entity: fixture.client,
+            address: fixture
+                .app
+                .world()
+                .get_component::<address::Address>(fixture.client)
+                .unwrap()
+                .as_str()
+                .into(),
+            instance: None,
+        },
         target: fixture.owner,
         instruction: MclInstruction {
             text: "EFFECT tool_call ?".into(),

@@ -2,9 +2,9 @@ mod handler;
 mod system;
 
 pub use client_core::{
-    Client, ClientDisconnected, ClientError, ClientFrame, ClientIdentity, ClientReceiver,
+    ClientDisconnected, ClientError, ClientFrame, ClientIdentity, ClientReceiver,
     ClientRegistrationReply, ClientSelector, ClientSendError, ClientSender, Clients, ConnectionId,
-    RegisterClient, RegisteredClient, WorldClientExt,
+    RegisterClient, RegisteredClient,
 };
 
 use app_runtime_plugin::RuntimePlugin;

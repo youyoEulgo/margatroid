@@ -6,9 +6,9 @@ World、网络适配与异步领域观察共享同一个 `Clients` 槽位，
 
 ## 核心概念
 
-- `ConnectionId` 标识一次传输连接；`Client` 组件提供 World 中的身份与实体寻址。
+- `ConnectionId` 标识一次传输连接，注册身份保存在共享Clients槽位。
 - `Clients` 保存连接发送器、注册身份、在途请求与状态来源，clone 共享同一实例。
-- `ClientIdentity` 保存登记后的实体、地址、类型和名称。
+- `ClientIdentity` 保存登记后的连接标识、类型和名称，当前类型为webui。
 - `ClientSelector` 按类型、名称或广播选择当前接收者。
 - `ClientSender` / `ClientReceiver` 为传输 writer 提供有界出站队列。
 - `SyncContext` 为当前状态提供快照准备、编码、revision 发布与来源关闭能力。
@@ -16,11 +16,11 @@ World、网络适配与异步领域观察共享同一个 `Clients` 槽位，
 ## 一次连接的生命周期
 
 网络入口先调用 `Clients::allocate`，取得连接标识、接收器和取消令牌。
-登记请求经 `RegisterClient` 提交给 ClientPlugin；系统校验类型和名称、创建实体，
-再把同一身份写入共享槽位。成功登记后初始化符合选择条件的当前状态来源。
+登记请求经 `RegisterClient` 提交给ClientPlugin；系统校验webui类型和名称，
+在同一共享注册表提交不可变身份。成功登记后初始化符合选择条件的当前状态来源。
 
 业务更新通过同一 Clients 选择身份并入队；writer 从 receiver 取出消息后写入传输。
-传输结束时移除槽位并提交 `ClientDisconnected`，插件清理对应 World 实体。
+传输结束时移除槽位并提交 `ClientDisconnected`，插件幂等清理同一连接注册记录。
 完整登记与断连的可运行调用见 [注册测试](plugin/tests/registration.rs)。
 
 ## 选择交付方式

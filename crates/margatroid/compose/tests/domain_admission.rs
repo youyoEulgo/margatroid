@@ -222,14 +222,16 @@ async fn command(
     let (tx, mut rx) = oneshot::channel();
     app.world().emit_event(MclCommand {
         id: format!("command:{text}"),
-        source,
-        source_address: app
-            .world()
-            .get_component::<Address>(source)
-            .unwrap()
-            .as_str()
-            .into(),
-        source_instance: None,
+        source: mcl_core::MclSource::Entity {
+            entity: source,
+            address: app
+                .world()
+                .get_component::<Address>(source)
+                .unwrap()
+                .as_str()
+                .into(),
+            instance: None,
+        },
         target,
         instruction: MclInstruction {
             text: text.into(),
