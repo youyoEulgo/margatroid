@@ -1351,6 +1351,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         content: String,
     },
     User {
@@ -1362,6 +1369,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         content: String,
         #[serde(default)]
         data: Vec<UserImageDto>,
@@ -1375,6 +1389,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1401,6 +1422,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         tool_call_id: String,
         tool_name: String,
         content: String,
@@ -1417,6 +1445,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         #[serde(deserialize_with = "inject_messages")]
         messages: Vec<AgentMessageDto>,
     },
@@ -1429,6 +1464,13 @@ pub enum AgentMessageDto {
             deserialize_with = "message_tag"
         )]
         tag: Option<serde_json::Map<String, Value>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
+
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
@@ -1441,6 +1483,12 @@ pub enum AgentMessageDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sequence: Option<u64>,
         tag: serde_json::Map<String, Value>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "message_tag"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
     },
 }
 fn assistant_stop_reason<'de, D: serde::Deserializer<'de>>(
@@ -1494,6 +1542,8 @@ impl AgentMessageDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+// Keep the typed wire value inline; message metadata increases its largest variant.
+#[allow(clippy::large_enum_variant)]
 pub enum MclExecuteDataDto {
     Turn { value: String },
     Messages { value: Vec<AgentMessageDto> },

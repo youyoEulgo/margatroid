@@ -204,25 +204,57 @@ pub struct DomainRequest {
     pub messages: Vec<InferenceMessage>,
     pub tools: Vec<InferenceToolDefinition>,
     pub config: InferenceParameters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_extension: Option<String>,
 }
+fn optional_extension<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    serde_json::Map::<String, Value>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InferenceMessage {
     System {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_extension"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
         content: String,
     },
     User {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_extension"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
         content: String,
         #[serde(default, rename = "data")]
         images: Vec<InferenceImage>,
     },
     Assistant {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_extension"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
         reasoning: Option<String>,
         content: Option<String>,
         #[serde(default)]
         tool_calls: Vec<InferenceToolCall>,
     },
     Tool {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_extension"
+        )]
+        extension: Option<serde_json::Map<String, Value>>,
         call_id: String,
         content: String,
         #[serde(default, rename = "data")]
@@ -261,6 +293,14 @@ pub struct InferenceResponse {
     pub tool_calls: Vec<InferenceToolCall>,
     pub usage: Option<InferenceUsage>,
     pub stop_reason: InferenceStopReason,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_extension"
+    )]
+    pub extension: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_extension: Option<String>,
 }
 impl InferenceResponse {
     pub fn empty_completed() -> Self {
@@ -270,6 +310,8 @@ impl InferenceResponse {
             tool_calls: vec![],
             usage: None,
             stop_reason: InferenceStopReason::Completed,
+            extension: None,
+            session_extension: None,
         }
     }
 }

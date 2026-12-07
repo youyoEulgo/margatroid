@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use address::Address;
-use agent_core::{Agent, AgentState};
+use agent_core::{Agent, AgentState, WorldAgentExt};
 #[cfg(test)]
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::WorldAsyncExt;
@@ -220,13 +220,14 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
                 input_schema: entry.input_schema.clone(),
             })
             .collect();
+        let session_extension = agent.session_extension().map(str::to_owned);
         let http_request = if model_config.is_none() {
             let route = world
                 .get_resource::<ModelRoutes>()
                 .and_then(|routes| routes.get(&request.config.model))
                 .ok_or_else(|| error(Kind::ModelRouteMissing, "model route not found"))?;
             Some(build_request(
-                prepare_domain(&request, route, tools.clone())?,
+                prepare_domain(&request, route, tools.clone(), session_extension.clone())?,
                 route,
             )?)
         } else {
@@ -253,24 +254,28 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             http_request,
             model_config,
             tools,
+            session_extension,
             agent_address,
             agent_instance,
             clients,
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
             runtime.client.clone(),
             runtime.schedule.clone(),
+            Arc::downgrade(&runtime.world),
         ))
     })();
     let (
         http_request,
         model_config,
         tools,
+        session_extension,
         agent_address,
         agent_instance,
         clients,
         source_alive,
         client,
         schedule,
+        world_access,
     ) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -294,7 +299,7 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         agent,
         request_id: request_id.clone(),
         source: source_alive.clone(),
-        instance: agent_instance,
+        instance: agent_instance.clone(),
     };
     let context = InferenceContext {
         cleanup_notification: None,
@@ -311,6 +316,9 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         http_request,
         model_config,
         tools,
+        session_extension,
+        agent_instance,
+        world: world_access,
         deadline,
         client,
         gate,
@@ -430,6 +438,7 @@ fn prepare_domain(
     request: &InferenceRequest,
     route: &ModelRoute,
     tools: Vec<InferenceToolDefinition>,
+    session_extension: Option<String>,
 ) -> Result<DomainRequest, InferenceError> {
     let mut config = request.config.clone();
     config.model = route.model.clone();
@@ -437,6 +446,7 @@ fn prepare_domain(
         messages: request.messages.clone(),
         tools,
         config,
+        session_extension,
     };
     normalize(&mut request)?;
     Ok(request)
@@ -455,7 +465,7 @@ async fn supervise_inference(mut context: InferenceContext) {
             if context.request.cancel.is_cancelled() || context.gate.lock().unwrap_or_else(|error|error.into_inner()).closed{return Ok(frozen_response(&context.gate));}
             if tokio::time::Instant::now()>=deadline{return Err(error(Kind::Timeout,"model configuration read exhausted inference deadline"));}
             let route=routes.get(&context.request.config.model).ok_or_else(||error(Kind::ModelRouteMissing,"model route not found"))?;
-            context.http_request=Some(build_request(prepare_domain(&context.request,route,std::mem::take(&mut context.tools))?,route)?);
+            context.http_request=Some(build_request(prepare_domain(&context.request,route,std::mem::take(&mut context.tools),context.session_extension.clone())?,route)?);
         }
         let request = context.http_request.take().expect("inference HTTP request prepared before launch");
         let upstream = CancellationToken::new();
@@ -515,10 +525,67 @@ async fn supervise_inference(mut context: InferenceContext) {
         let result = context.gate.lock().unwrap_or_else(|error| error.into_inner()).accumulator.response()?;
         Ok(result)
     }).catch_unwind().await.unwrap_or_else(|_| Err(error(Kind::CleanupFailed, "inference supervisor panicked before cleanup confirmation")));
+    let result = match result {
+        Ok(response) => {
+            if let Some(value) = response.session_extension.clone() {
+                match commit_session_extension(&context, value).await {
+                    Ok(()) => Ok(response),
+                    Err(failure) => Err(failure),
+                }
+            } else {
+                Ok(response)
+            }
+        }
+        Err(failure) => Err(failure),
+    };
     finish_inference(&mut context, result);
     if let Some((events, notification)) = context.cleanup_notification.take() {
         events.send_event(notification);
     }
+}
+
+async fn commit_session_extension(
+    context: &InferenceContext,
+    value: String,
+) -> Result<(), InferenceError> {
+    let agent = context.request.agent;
+    let instance = context.agent_instance.clone();
+    let request_id = context.request.id.clone();
+    let cancel = context.request.cancel.clone();
+    let source = context.delivery.source_alive.clone();
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let sender = context
+        .world
+        .upgrade()
+        .ok_or_else(|| error(Kind::Cancelled, "inference runtime retired"))?;
+    sender.send(move |world| {
+        let current = !cancel.is_cancelled()
+            && source.load(std::sync::atomic::Ordering::Acquire)
+            && world
+                .get_component::<Agent>(agent)
+                .is_some_and(|component| {
+                    component.instance() == instance && component.state() != AgentState::Closing
+                })
+            && world
+                .get_component::<ActiveInference>(agent)
+                .and_then(|active| active.current.as_ref())
+                .is_some_and(|handle| {
+                    handle.request_id == request_id
+                        && Arc::ptr_eq(&handle.source_lease(), &source)
+                        && !handle.cancel.is_cancelled()
+                });
+        let outcome = if current {
+            world
+                .agent_set_session_extension(agent, &instance, Some(value))
+                .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))
+        } else {
+            Err(error(Kind::Cancelled, "stale inference session extension"))
+        };
+        let _ = reply.send(outcome);
+    });
+    result
+        .await
+        .map_err(|_| error(Kind::CleanupFailed, "session extension commit reply closed"))?
 }
 
 fn finish_inference(
@@ -546,6 +613,8 @@ fn frozen_response(gate: &Arc<Mutex<StreamGate>>) -> InferenceResponse {
         tool_calls: vec![],
         usage: None,
         stop_reason: InferenceStopReason::Completed,
+        extension: None,
+        session_extension: None,
     }
 }
 
@@ -943,6 +1012,11 @@ fn push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &
             )
         }
     };
+    if let Ok(response) = result {
+        if let Some(extension) = &response.extension {
+            message["extension"] = serde_json::Value::Object(extension.clone());
+        }
+    }
     if let Some(tag) = &delivery.tag {
         message["tag"] = tag.clone();
     }

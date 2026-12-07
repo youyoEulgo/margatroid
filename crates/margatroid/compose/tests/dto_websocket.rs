@@ -896,6 +896,8 @@ fn original_mcl_reply_keeps_request_identity_and_invalid_input_never_echoes_secr
         .take()
         .unwrap()
         .send(Ok(InferenceResponse {
+            extension: None,
+            session_extension: None,
             reasoning: None,
             content: Some("old-private-result".into()),
             tool_calls: vec![],

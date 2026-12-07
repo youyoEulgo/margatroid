@@ -101,3 +101,84 @@ fn resource_probe_scope_is_retired_when_actual_agent_runtime_stops() {
     );
     assert_eq!(values.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn session_extensions_are_instance_bound_and_publish_only_actual_changes() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let mut world = World::new();
+    let entity = agent(&mut world);
+    let count = Arc::new(AtomicUsize::new(0));
+    let observed = count.clone();
+    world.insert_resource(agent_core::AgentUpdateContext::new(
+        move |_, _, _| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            vec![]
+        },
+        |_, _| {},
+    ));
+    let instance = world
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .instance()
+        .to_owned();
+    assert!(world
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .session_extension()
+        .is_none());
+    world
+        .agent_set_session_extension(entity, &instance, Some("opaque-session".into()))
+        .unwrap();
+    world
+        .agent_set_session_extension(entity, &instance, Some("opaque-session".into()))
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        world
+            .get_component::<Agent>(entity)
+            .unwrap()
+            .session_extension(),
+        Some("opaque-session")
+    );
+    assert_eq!(
+        world
+            .agent_set_session_extension(entity, "stale", Some("bad".into()))
+            .unwrap_err()
+            .kind,
+        AgentErrorKind::StateRejected
+    );
+    assert_eq!(
+        world
+            .get_component::<Agent>(entity)
+            .unwrap()
+            .session_extension(),
+        Some("opaque-session")
+    );
+    world
+        .agent_set_session_extension(entity, &instance, None)
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    world.agent_begin_close(entity).unwrap();
+    assert_eq!(
+        world
+            .agent_set_session_extension(entity, &instance, Some("late".into()))
+            .unwrap_err()
+            .kind,
+        AgentErrorKind::StateRejected
+    );
+    assert!(world
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .session_extension()
+        .is_none());
+    world.despawn(entity);
+    let next = agent(&mut world);
+    assert!(world
+        .get_component::<Agent>(next)
+        .unwrap()
+        .session_extension()
+        .is_none());
+}

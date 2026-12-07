@@ -7,12 +7,16 @@ fn domain() -> DomainRequest {
             InferenceMessage::User {
                 content: "prompt".into(),
                 images: vec![],
+
+                extension: None,
             },
             InferenceMessage::Assistant {
                 reasoning: Some("local thought".into()),
 
                 content: Some("answer".into()),
                 tool_calls: vec![],
+
+                extension: None,
             },
         ],
         tools: vec![],
@@ -23,6 +27,7 @@ fn domain() -> DomainRequest {
             top_p: None,
             stop: vec![],
         },
+        session_extension: None,
     }
 }
 
@@ -170,14 +175,14 @@ fn all_common_formats_accept_reasoning_only_before_vendor_policy() {
             .expect("common conversion must not apply vendor rejection");
         match &request {
             ApiRequest::Responses(request) => assert!(
-                matches!(&request.input[1],ResponsesInput::ReasoningOnly{reasoning,content}if reasoning=="local thought" && content.is_none())
+                matches!(&request.input[1].message,ResponsesInput::ReasoningOnly{reasoning,content}if reasoning=="local thought" && content.is_none())
             ),
             ApiRequest::ChatCompletions(request) => assert_eq!(
                 serde_json::to_value(request).unwrap()["messages"][1]["reasoning_content"],
                 "local thought"
             ),
             ApiRequest::Messages(request) => assert!(
-                matches!(&request.messages[1],MessagesMessage::Assistant(assistant)if assistant.reasoning.as_deref()==Some("local thought") && assistant.content.is_empty())
+                matches!(&request.messages[1].message,MessagesMessage::Assistant(assistant)if assistant.reasoning.as_deref()==Some("local thought") && assistant.content.is_empty())
             ),
         }
         assert_eq!(input.messages, original);
@@ -192,10 +197,14 @@ fn responses_vendor_projection_pads_openai_and_drops_deepseek_without_touching_d
             reasoning: Some("interrupted private thought".into()),
             content,
             tool_calls: vec![],
+
+            extension: None,
         };
         input.messages.push(InferenceMessage::User {
             content: "continue".into(),
             images: vec![],
+
+            extension: None,
         });
         let original = input.messages.clone();
         let openai = adapter(Vendor::OpenAi, ApiFormat::Responses);
@@ -253,16 +262,22 @@ fn responses_keep_visible_text_and_tool_pairs_even_with_reasoning_or_empty_conte
                 name: "read_file".into(),
                 arguments: json!({"path":"a.txt"}),
             }],
+
+            extension: None,
         },
         InferenceMessage::Tool {
             call_id: "call-1".into(),
             content: "tool output".into(),
             images: vec![],
             failed: false,
+
+            extension: None,
         },
         InferenceMessage::User {
             content: "continue".into(),
             images: vec![],
+
+            extension: None,
         },
     ]);
     let original = input.messages.clone();
@@ -300,6 +315,8 @@ fn empty_assistant_without_reasoning_is_still_invalid_domain_input() {
         reasoning: None,
         content: Some(String::new()),
         tool_calls: vec![],
+
+        extension: None,
     };
     assert!(ResponsesRequest::try_from(input).is_err());
 }
@@ -332,12 +349,16 @@ fn domain_media_serializes_once_under_data_without_provider_fields() {
         InferenceMessage::User {
             content: "user".into(),
             images: vec![image.clone()],
+
+            extension: None,
         },
         InferenceMessage::Tool {
             call_id: "call".into(),
             content: "result".into(),
             images: vec![image],
             failed: false,
+
+            extension: None,
         },
     ] {
         let json = serde_json::to_value(&message).unwrap();
@@ -366,6 +387,8 @@ fn request_body_has_no_hidden_local_text_limit() {
     input.messages[0] = InferenceMessage::User {
         content: "x".repeat(17 * 1024 * 1024),
         images: vec![],
+
+        extension: None,
     };
     assert!(build_request(input.clone(), &route).unwrap().body.len() > 17 * 1024 * 1024);
 }
@@ -476,5 +499,171 @@ fn stop_reasons_are_explicit_and_bound_to_their_api_format() {
         json!({"other":"custom"}),
     ] {
         assert!(serde_json::from_value::<InferenceStopReason>(raw).is_err());
+    }
+}
+
+#[test]
+fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
+    let opaque = json!({"type":"vendor-owned", "nested":{"signature":"opaque-signature"}, "tag":[1,null,true]}).as_object().unwrap().clone();
+    for (vendor, format) in [
+        (Vendor::OpenAi, ApiFormat::ChatCompletions),
+        (Vendor::OpenAi, ApiFormat::Responses),
+        (Vendor::Anthropic, ApiFormat::Messages),
+        (Vendor::DeepSeek, ApiFormat::ChatCompletions),
+        (Vendor::DeepSeek, ApiFormat::Messages),
+        (Vendor::DeepSeek, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::ChatCompletions),
+    ] {
+        let handler = adapter(vendor, format);
+        let mut plain = domain();
+        plain.messages = vec![
+            InferenceMessage::System {
+                content: "system".into(),
+                extension: None,
+            },
+            InferenceMessage::User {
+                content: "first".into(),
+                images: vec![],
+                extension: None,
+            },
+            InferenceMessage::User {
+                content: "second".into(),
+                images: vec![],
+                extension: None,
+            },
+            InferenceMessage::Assistant {
+                reasoning: None,
+                content: Some("answer".into()),
+                tool_calls: vec![],
+                extension: None,
+            },
+            InferenceMessage::Assistant {
+                reasoning: None,
+                content: Some("continued".into()),
+                tool_calls: vec![],
+                extension: None,
+            },
+        ];
+        let expected = handler
+            .process_request(handler.encode(plain.clone()).unwrap())
+            .unwrap()
+            .body;
+        let mut extended = plain;
+        extended.session_extension = Some("opaque-session-state".into());
+        for message in &mut extended.messages {
+            match message {
+                InferenceMessage::System { extension, .. }
+                | InferenceMessage::User { extension, .. }
+                | InferenceMessage::Assistant { extension, .. }
+                | InferenceMessage::Tool { extension, .. } => *extension = Some(opaque.clone()),
+            }
+        }
+        let encoded = handler.encode(extended).unwrap();
+        match &encoded {
+            ApiRequest::ChatCompletions(request) => {
+                assert_eq!(
+                    request.session_extension.as_deref(),
+                    Some("opaque-session-state")
+                );
+                assert!(request
+                    .messages
+                    .iter()
+                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+            }
+            ApiRequest::Messages(request) => {
+                assert_eq!(
+                    request.session_extension.as_deref(),
+                    Some("opaque-session-state")
+                );
+                assert!(request
+                    .system
+                    .iter()
+                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+                assert_eq!(request.messages.len(), 4);
+                assert!(request
+                    .messages
+                    .iter()
+                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+            }
+            ApiRequest::Responses(request) => {
+                assert_eq!(
+                    request.session_extension.as_deref(),
+                    Some("opaque-session-state")
+                );
+                assert!(request
+                    .input
+                    .iter()
+                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+            }
+        }
+        let native = handler.process_request(encoded).unwrap().body;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&native).unwrap(),
+            serde_json::from_slice::<Value>(&expected).unwrap(),
+            "{vendor:?}/{format:?}"
+        );
+        let native = String::from_utf8(native).unwrap();
+        assert!(!native.contains("opaque-signature"));
+        assert!(!native.contains("opaque-session-state"));
+        assert!(!native.contains("extension"));
+    }
+}
+
+#[test]
+fn responses_split_items_and_media_projection_keep_source_extensions() {
+    let extension = json!({"opaque":{"id":"original"}})
+        .as_object()
+        .unwrap()
+        .clone();
+    let mut input = domain();
+    input.messages = vec![
+        InferenceMessage::Assistant {
+            reasoning: None,
+            content: Some("answer".into()),
+            tool_calls: vec![InferenceToolCall {
+                id: "call".into(),
+                name: "read".into(),
+                arguments: json!({}),
+            }],
+            extension: Some(extension.clone()),
+        },
+        InferenceMessage::Tool {
+            call_id: "call".into(),
+            content: "result".into(),
+            images: vec![],
+            failed: false,
+            extension: Some(extension.clone()),
+        },
+    ];
+    let request = ResponsesRequest::try_from(input).unwrap();
+    assert_eq!(request.input.len(), 3);
+    assert!(request
+        .input
+        .iter()
+        .all(|item| item.extension.as_ref() == Some(&extension)));
+}
+
+#[test]
+fn domain_message_extensions_are_optional_objects_and_roundtrip_without_interpretation() {
+    for value in [
+        json!({"type":"system","content":"system"}),
+        json!({"type":"user","content":"user"}),
+        json!({"type":"assistant","content":"assistant"}),
+        json!({"type":"tool","call_id":"call","content":"result"}),
+    ] {
+        assert!(serde_json::from_value::<InferenceMessage>(value.clone()).is_ok());
+        let mut extended = value.clone();
+        extended["extension"] = json!({"type":"native","data":[null,{"signature":"opaque"}]});
+        let parsed: InferenceMessage = serde_json::from_value(extended.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["extension"],
+            extended["extension"]
+        );
+        extended["extension"] = json!({});
+        assert!(serde_json::from_value::<InferenceMessage>(extended.clone()).is_ok());
+        for invalid in [Value::Null, json!(false), json!("raw"), json!([])] {
+            extended["extension"] = invalid;
+            assert!(serde_json::from_value::<InferenceMessage>(extended.clone()).is_err());
+        }
     }
 }

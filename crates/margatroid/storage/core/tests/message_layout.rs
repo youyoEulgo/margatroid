@@ -528,3 +528,132 @@ fn assistant_standard_stop_reasons_roundtrip_and_invalid_batches_are_atomic() {
         StorageErrorKind::SchemaMismatch
     );
 }
+
+#[test]
+fn extensions_roundtrip_all_roles_and_remain_single_payload_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = open(directory.path());
+    let extension = json!({"provider":"example","value":{"type":"compact","tag":null,"data":[{"media_type":42}],"replay":{"opaque":true}}});
+    let mut messages = vec![
+        json!({"type":"system","content":"instructions"}),
+        json!({"type":"user","content":"question"}),
+        json!({"type":"assistant","content":"answer","tool_calls":[]}),
+        json!({"type":"tool_call","tool_call_id":"call","tool_name":"read","content":"result","failed":false}),
+        json!({"type":"error","message":"failure"}),
+        json!({"type":"inject","messages":[{"type":"user","content":"nested","extension":{"inner":true}}]}),
+        json!({"type":"tag","tag":{"token":"group"}}),
+    ];
+    for message in &mut messages {
+        message["extension"] = extension.clone();
+    }
+    let saved = append_message_history(&storage, &messages, None).unwrap();
+    let db = Connection::open(directory.path().join("state.sqlite")).unwrap();
+    for (index, message) in saved.iter().enumerate() {
+        assert_eq!(message["extension"], extension);
+        let payload: String = db
+            .query_row(
+                "SELECT payload FROM agent_messages WHERE sequence=?1",
+                [index as i64 + 1],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let payload: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["extension"], extension);
+        assert!(payload.get("type").is_none());
+        assert!(payload.get("content").is_none());
+    }
+    execute_storage(
+        &storage,
+        StorageOperation::CreateBlock {
+            name: "session".into(),
+            fields: vec!["messages".into()],
+            instance: None,
+        },
+    )
+    .unwrap();
+    execute_storage(
+        &storage,
+        StorageOperation::ReplaceMessages {
+            sources: vec![MessageSource::Literal(saved.clone())],
+            target: selector(),
+        },
+    )
+    .unwrap();
+    snapshot_block(&storage, "session", None).unwrap();
+    execute_storage(
+        &storage,
+        StorageOperation::ReplaceMessages {
+            sources: vec![MessageSource::Literal(vec![])],
+            target: selector(),
+        },
+    )
+    .unwrap();
+    restore_block(&storage, "session", None, 1).unwrap();
+    drop(db);
+    drop(storage);
+    let reopened = open(directory.path());
+    assert_eq!(
+        execute_storage(
+            &reopened,
+            StorageOperation::ReadMessages {
+                selectors: vec![selector()]
+            }
+        )
+        .unwrap(),
+        StorageValue::Messages(saved.clone())
+    );
+    let StorageValue::HistoryEntries(history) =
+        execute_storage(&reopened, StorageOperation::ReadAgentMessages).unwrap()
+    else {
+        panic!("history")
+    };
+    assert_eq!(
+        history
+            .into_iter()
+            .map(|row| row.record.payload)
+            .collect::<Vec<_>>(),
+        saved
+    );
+}
+
+#[test]
+fn invalid_extensions_reject_the_entire_history_batch_and_persisted_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = open(directory.path());
+    for extension in [Value::Null, json!("opaque"), json!([]), json!(1)] {
+        let batch = [
+            json!({"type":"user","content":"first"}),
+            json!({"type":"assistant","content":"second","extension":extension}),
+        ];
+        assert_eq!(
+            append_message_history(&storage, &batch, None)
+                .unwrap_err()
+                .kind,
+            StorageErrorKind::InvalidRecord
+        );
+    }
+    let db = Connection::open(directory.path().join("state.sqlite")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM agent_messages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    append_message_history(
+        &storage,
+        &[json!({"type":"tag","tag":{},"extension":{}})],
+        None,
+    )
+    .unwrap();
+    db.execute(
+        r#"UPDATE agent_messages SET payload='{"tag":{},"extension":null}'"#,
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        execute_storage(&storage, StorageOperation::ReadAgentMessages)
+            .unwrap_err()
+            .kind,
+        StorageErrorKind::SchemaMismatch
+    );
+}

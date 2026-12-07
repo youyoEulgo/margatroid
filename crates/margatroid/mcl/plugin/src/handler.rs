@@ -1281,6 +1281,9 @@ fn inference_result(
     if let Some(tag) = tag {
         message["tag"] = tag;
     }
+    if let Some(extension) = response.extension {
+        message["extension"] = Value::Object(extension);
+    }
     Ok(MclValue::Inference {
         message,
         stop_reason,
@@ -1470,6 +1473,15 @@ fn validate_message_tag(message: &Value) -> Result<(), MclError> {
             "message tag must be an object",
         ));
     }
+    if message
+        .get("extension")
+        .is_some_and(|extension| !extension.is_object())
+    {
+        return Err(error(
+            MclErrorKind::InvalidMessage,
+            "message extension must be an object",
+        ));
+    }
     Ok(())
 }
 
@@ -1544,18 +1556,21 @@ fn inference_message(mut message: Value) -> Result<InferenceMessage, MclError> {
         object.insert("call_id".into(), json!(call_id));
     }
     let object = message.as_object_mut().unwrap();
-    object.retain(|key, _| match kind.as_str() {
-        "system" => matches!(key.as_str(), "type" | "content"),
-        "user" => matches!(key.as_str(), "type" | "content" | "data"),
-        "assistant" => matches!(
-            key.as_str(),
-            "type" | "reasoning" | "content" | "tool_calls"
-        ),
-        "tool_call" => matches!(
-            key.as_str(),
-            "type" | "call_id" | "content" | "data" | "failed"
-        ),
-        _ => false,
+    object.retain(|key, _| {
+        key == "extension"
+            || match kind.as_str() {
+                "system" => matches!(key.as_str(), "type" | "content"),
+                "user" => matches!(key.as_str(), "type" | "content" | "data"),
+                "assistant" => matches!(
+                    key.as_str(),
+                    "type" | "reasoning" | "content" | "tool_calls"
+                ),
+                "tool_call" => matches!(
+                    key.as_str(),
+                    "type" | "call_id" | "content" | "data" | "failed"
+                ),
+                _ => false,
+            }
     });
     serde_json::from_value(message)
         .map_err(|failed| error(MclErrorKind::InvalidMessage, failed.to_string()))
@@ -1581,11 +1596,9 @@ fn validate_messages(messages: &[Value]) -> Result<(), MclError> {
             }
             Some("tag") => {
                 if !message.get("tag").is_some_and(Value::is_object)
-                    || message
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .any(|key| !matches!(key.as_str(), "type" | "tag" | "sequence"))
+                    || message.as_object().unwrap().keys().any(|key| {
+                        !matches!(key.as_str(), "type" | "tag" | "sequence" | "extension")
+                    })
                 {
                     return Err(error(
                         MclErrorKind::InvalidMessage,
@@ -1627,7 +1640,9 @@ mod message_tag_tests {
         ];
         let typed = inference_messages(messages).unwrap();
         assert_eq!(typed.len(), 4);
-        assert!(matches!(&typed[0], InferenceMessage::System{content} if content=="instructions"));
+        assert!(
+            matches!(&typed[0], InferenceMessage::System{content,..} if content=="instructions")
+        );
         assert!(matches!(&typed[1], InferenceMessage::User{content,..} if content=="question"));
         assert!(matches!(&typed[3], InferenceMessage::Tool{call_id,..} if call_id=="call-one"));
         let serialized = serde_json::to_string(&typed).unwrap();

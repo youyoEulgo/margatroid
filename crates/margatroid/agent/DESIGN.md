@@ -56,6 +56,8 @@ WorldAgentExt：Agent状态和回合的统一更新入口
         行为：仅Running且turn匹配时清空并通知Changed，调用方plugin再取消该回合执行。
     agent_set_turn(&mut self, entity: Entity, turn: Option<String>) -> Result<(), AgentError>
         行为：统一校验并提交turn改变，实际变化后经同一探针发布，不绕过状态与turn约束。
+    agent_set_session_extension(&mut self, entity: Entity, instance: &str, value: Option<String>) -> Result<(), AgentError>
+        行为：核对Agent仍为指定运行实例且状态为Starting或Running；以不透明可选字符串替换session_extension，实际变化经publish_changed调用同一更新上下文，None清除，重复相同值保持原状。
     agent_state(&self, entity: Entity) -> Result<&AgentState, AgentError>
     agent_begin_close(&mut self, entity: Entity) -> Result<(), AgentError>
         行为：调用Agent.begin_close，状态实际改变后notify(Changed)，同步关闭ready/wake并清turn。
@@ -87,12 +89,14 @@ Agent：Agent自身运行组件
     project_root: PathBuf--Driver传入并经校验的完整实际工作目录
     state: AgentState--启动、运行、关闭
     turn: Option<String>--当前回合，仅约束显式携带turn的调用
+    session_extension: Option<String>--运行实例内的会话级不透明数据，初值None
     ready: tokio::sync::watch::Sender<AgentReadyState>--初始化Pending，关闭时立即置Closed
     wake: Arc<Mutex<AgentWakeSlot>>--wake槽位，独立于Driver Lua VM
     new(workspace: Entity, parent: Entity, task_id: String, project_root: PathBuf) -> Self
         行为：同步创建唯一instance、Starting、turn=None及两个槽位；不读取文件或其他领域组件。
     instance(&self) -> &str
         行为：返回本次运行身份；不能由旧调用方覆盖。
+    session_extension(&self) -> Option<&str>--读取当前运行会话的不透明扩展
     task_owner(&self) -> (Entity, &str)
         行为：返回parent及task_id，只定位真实创建任务，不从地址字符串猜测任务归属。
     mark_ready(&mut self) -> Result<bool, AgentError>--crate私有

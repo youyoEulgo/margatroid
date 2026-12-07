@@ -79,7 +79,9 @@ impl Plugin for InferencePlugin {
                 .insert_resource(handler::model_config_file(path));
         }
         app.world_mut().insert_resource(self.routes);
+        let world = std::sync::Arc::new(app.world().closure_sender(&self.schedule));
         app.world_mut().insert_resource(HttpRuntime {
+            world,
             client,
             schedule: self.schedule.clone(),
         });

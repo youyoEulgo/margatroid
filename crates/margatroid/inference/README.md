@@ -65,3 +65,6 @@ core 依赖 mecs 与通用库；plugin 组合 Agent、Client、Tools 和 address
 - [具体转换测试](plugin/tests/internal/adapters.rs)：七种组合、reasoning 和媒体投影。
 - [流与取消测试](plugin/tests/internal/stream.rs)：累计快照、tag、协议终态、错误与清理。
 - [工具定义测试](plugin/tests/internal/tool_contract.rs)：受理快照及大工具目录。
+
+
+会话扩展由Agent运行组件保存为可选字符串，推理受理时取得快照；消息扩展以可选JSON对象随领域消息和具体API消息传递。通用转换仅保留扩展；每个具体API请求的session_extension及ApiMessage扩展在原生HTTP序列化边界跳过。本次基础设施改造维持已有七种适配行为。响应扩展沿唯一分片/累积器返回，成功会话更新先复核Agent实例、来源及当前请求并提交World，再交付原回复。
