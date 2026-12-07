@@ -268,17 +268,17 @@ AgentTaskDto
 
 ```text
 AgentMessageDto：厂商无关消息枚举
-    System { sequence: Option<u64>, tag: Option<Map<String,Value>>, content: String }
-    User { sequence: Option<u64>, tag: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
-    Assistant { sequence: Option<u64>, tag: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
-    ToolCall { sequence: Option<u64>, tag: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
-    Inject { sequence: Option<u64>, tag: Option<Map<String,Value>>, messages: Vec<AgentMessageDto> }
-    Error { sequence: Option<u64>, tag: Option<Map<String,Value>>, message: String, request_id: Option<String>, code: Option<String>, details: Option<Value> }
-    Tag { sequence: Option<u64>, tag: Map<String,Value> }
-    行为：JSON type为system/user/assistant/tool_call/inject/error/tag；可选tag省略时使用None，提供时通过message_tag要求对象；Tag的tag对象必填。sequence存在时要求真实正整数形状。
-        inject_messages复用本枚举解码，再限制为System/User/Assistant/ToolCall四种；messages必填，保持原顺序及各项自有tag。
-        标签对象内部按任意JSON值保存，协议只进行结构预算校验。纯Tag仅提供type、sequence及tag。
-        data为媒体数组，reasoning和content各保存一份；codec按sequence/role/content/data/tool_call/payload重建，payload仅保存剩余字段及一份tag。
+    System { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String }
+    User { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
+    Assistant { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
+    ToolCall { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
+    Inject { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, messages: Vec<AgentMessageDto> }
+    Error { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, message: String, request_id: Option<String>, code: Option<String>, details: Option<Value> }
+    Tag { sequence: Option<u64>, tag: Map<String,Value>, extension: Option<Map<String,Value>> }
+    行为：JSON type为system/user/assistant/tool_call/inject/error/tag；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象；Tag的tag对象必填。sequence存在时要求真实正整数形状。
+        inject_messages复用本枚举解码，再限制为System/User/Assistant/ToolCall四种；messages必填，保持原顺序及各项自有tag与extension。
+        标签对象内部按任意JSON值保存，协议只进行结构预算校验。extension载荷同样只进行结构预算校验。纯Tag提供type、sequence、tag及可选extension。
+        data为媒体数组，reasoning和content各保存一份；codec按sequence/role/content/data/tool_call/payload重建，payload仅保存剩余字段及各一份tag和extension。
 assistant_stop_reason(deserializer: D) -> Result<Option<String>,D::Error>
     行为：字段存在时要求completed、tool_calls、length或content_filter字符串，返回Some；字段省略时使用None。
 message_tag(deserializer: D) -> Result<Option<Map<String,Value>>,D::Error>
@@ -286,9 +286,9 @@ message_tag(deserializer: D) -> Result<Option<Map<String,Value>>,D::Error>
 inject_messages(deserializer: D) -> Result<Vec<AgentMessageDto>,D::Error>
     行为：解码消息数组后核对四种基础类型，其余类型返回解码错误。
 validate_agent_message_metadata(value: &Value) -> Result<(),ProtocolError>
-    行为：校验tag对象、纯Tag字段与inject基础消息范围，Assistant的stop_reason要求四种标准值；完整tag载荷保持资源自定义语义。
+    行为：校验tag及extension对象、纯Tag字段与inject基础消息范围，Assistant的stop_reason要求四种标准值；完整tag与extension载荷保持各自不透明语义。
 validate_value(value: &Value, depth: usize, nodes: &mut usize, inspect_images: bool) -> Result<(),ProtocolError>
-    行为：累计结构深度及节点预算。MCL每项参数始终校验结构；数组参数且首关键字为非CONFIG时核对消息与媒体形状。独立对象参数作为业务值，仅进行结构预算；消息tag对象内部同样只作结构校验。
+    行为：累计结构深度及节点预算。MCL每项参数始终校验结构；数组参数且首关键字为非CONFIG时核对消息与媒体形状。独立对象参数作为业务值，仅进行结构预算；消息tag与extension对象内部同样只作结构校验。
 
 UserImageDto
     media_type: String

@@ -91,6 +91,8 @@ Assistant在每次普通推理或压缩前向历史追加纯tag消息，以Drive
 
 Assistant通过handle_error统一接收错误。请求体超限先调用普通压缩；超时、连接失败、断流、HTTP 408/425/429/500/502/503/504及上游明确的临时繁忙错误按5秒间隔重试，最多5次。每次等待前写入同token的retry标签，包含attempt、total和delay_ms，并记录日志；成功响应进入entry.pending继续正常处理，不可重试、压缩失败或次数耗尽则结束当前回合。摘要调用自身的错误由当前压缩流程记录并返回。append_history只写入历史并返回带真实序号的消息，子代理正文输出由assistant分支负责，错误日志与子代理错误输出由handle_error负责。
 
+Agent的session_extension保存当前运行实例的可选会话字符串；消息extension为可选对象，随历史、Block与快照保存在已有payload中。推理与具体API请求类型携带扩展供专用层读取，现有厂商序列化保持原行为；当前实现仅提供保存与透传基础能力。
+
 持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
 
 ## 许可证

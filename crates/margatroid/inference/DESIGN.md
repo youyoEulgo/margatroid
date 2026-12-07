@@ -207,7 +207,7 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
         有ModelConfigFile时先await load，从最新校验结果按request.config.model查找路由，然后prepare_domain/build_request；不存在id或文件损坏明确失败，不使用旧ModelRoutes继续推理。
         文件worker真实返回后复检取消、关闭接受门及受理时起算deadline，失效不发HTTP；已构造请求后文件变化不改本次owned请求。
         无文件服务则取受理时已有http_request。
-        建立有界mpsc::channel<ProviderFragment>并启动read_provider。
+        建立有界mpsc::channel<ProviderFragment>并启动read_provider。成功响应提供session_extension时先await commit_session_extension，再调用finish_inference。
         完成响应时仅校验调用ID、名称和参数的结构，不校验名称是否已提供给模型。
         运行receive_stream，以其累积器作为唯一内容结果来源。
         正常结束校验协议终态；
@@ -259,13 +259,17 @@ push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
         发送发生在累积器提交之后且接受门锁外，慢连接不阻塞累积器；队列Full/Closed按既有规则关闭受影响连接，不因单帧字节数关闭连接，不截断累计文本或回退为增量。
         生成结束仍经push_full发送原完整消息及终态，chunk不携带半成品tool_calls、usage、stop_reason或持久序号。
 
+prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
+    行为：复制请求内容与通用参数，使用route.model，携带会话字符串快照并调用normalize。
+commit_session_extension(context: &InferenceContext, value: String) -> Future<Output = Result<(),InferenceError>>
+    行为：升级Weak提交能力；World闭包验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id和同一来源Arc后调用WorldAgentExt::agent_set_session_extension；等待实际提交回复。旧来源拒绝写回。
 finish_inference(context: &mut InferenceContext, result: Result<InferenceResponse, InferenceError>)
     行为：关闭接受门，认领唯一reply时先调用push_full投影本次完整结果，再通过原oneshot发送result；不写历史或确认持久化。
 
 push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &InferenceError>)
     行为：
         生成agent.message.full.sync，携带address、turn、tag、generation及history_sequence=null，不输出消息sequence。
-        成功转换为完整内部assistant：reasoning/content、tool_calls、usage、stop_reason及request_id；工具name映射tool_name、arguments JSON值编码成字符串，空可选字段省略。
+        成功转换为完整内部assistant，提供extension时附入消息，会话扩展只提交World：reasoning/content、tool_calls、usage、stop_reason及request_id；工具name映射tool_name、arguments JSON值编码成字符串，空可选字段省略。
         失败转换内部error消息并保留request_id、稳定code及可选details，full.error含code/message；不制造assistant正文或持久序号，不带replay/data。
         tag存在时将其克隆到完整assistant/error消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
 
@@ -278,7 +282,7 @@ build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpReq
         调用adapter.encode(input)经TryFrom完成领域消息到三种通用API格式的转换，再调用adapter.process_request进入对应厂商handler特化并生成HTTP请求；
         通用格式转换与厂商特化是两个独立职责，不能在通用层按某一家厂商的限制提前拒绝其他组合可处理的消息；
         不从URL或模型名猜测，不使用通用JSON请求壳修补或未知组合回退；
-        输入DomainRequest保持厂商无关，不向消息、结果或历史添加格式状态。
+        输入DomainRequest持有通用内容和不透明扩展，具体厂商负责后续解释；当前HTTP序列化继续仅输出已有标准内容。
         具体厂商process完成最终HTTP body序列化后直接进入HTTP发送，不设置本地请求体大小检查或max_request_bytes配置。上游明确拒绝请求体超限时，由状态错误归一化返回RequestBodyTooLarge，Driver按code恢复。
         不在转换层改写上下文或压缩，Driver根据错误code决定恢复。原隐藏请求128MiB、单条文本4MiB、全文本16MiB大小拦截删除，语义及图片合法性校验保留。
 ```
@@ -289,7 +293,8 @@ build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpReq
 
 ```text
 -- 私有
-InferenceContext：请求执行材料--原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
+HttpRuntime：HTTP客户端、schedule及world: Arc<WorldClosureSender>，World持有的共享提交能力
+InferenceContext：请求执行材料--session_extension: Option<String>、agent_instance: String、world: Weak<WorldClosureSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
 
 StreamDelivery：前端出口，私有类型
     id: String--生成关联，wire中为generation，不是前端请求id
@@ -320,11 +325,13 @@ ProviderFragment：格式归一后的分片，私有枚举
     Reasoning(String)
     ToolCallDelta { index: usize, id: Option<String>, name: Option<String>, arguments: String }
     Usage(InferenceUsage)
+    Extension(Map<String,Value>)
+    SessionExtension(String)
     Finished(InferenceStopReason)
 
 ResponseAccumulator::accept(fragment) -> Result<Option<(bool,String)>>--实际接受的正文/思考变化，序号由StreamGate维护
 ResponseAccumulator::response(&self) -> Result<InferenceResponse>--从唯一累积器取得响应与终态，不存在第二份AcceptedResponse
-ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、usage及停止原因；不含replay、api_format或原生厂商内容块
+ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、usage、停止原因及可选extension/session_extension；扩展按现有响应预算计量
 stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason>
     行为：按明确API格式映射标准结束值。ChatCompletions识别stop/tool_calls/length/content_filter；Messages识别end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses未完成原因识别max_output_tokens/model_context_window_exceeded/content_filter。未知或跨格式值返回ResponseInvalid。
 
@@ -355,7 +362,18 @@ ApiRequest：具体格式请求，私有枚举
     ChatCompletions(ChatCompletionsRequest)
     Messages(MessagesRequest)
     Responses(ResponsesRequest)
-ChatCompletionsRequest / MessagesRequest / ResponsesRequest：插件自有具体格式结构体，不是共享领域类型或通用JSON壳
+ApiMessage<T>：具体API消息及透明序列化的扩展包装
+    message: T--serde flatten仅序列化标准消息
+    extension: Option<Map<String,Value>>--serde skip
+    new(message: T, extension: Option<Map<String,Value>>) -> Self
+ChatCompletionsRequest / MessagesRequest / ResponsesRequest：插件自有具体格式结构体
+    session_extension: Option<String>--三种请求均serde skip
+    ChatCompletionsRequest.messages: Vec<ApiMessage<ChatMessage>>
+    MessagesRequest.system: Vec<ApiMessage<Value>>
+    MessagesRequest.messages: Vec<ApiMessage<MessagesMessage>>
+    ResponsesRequest.input: Vec<ApiMessage<ResponsesInput>>
+serialize_messages<S: Serializer>(messages: &[ApiMessage<MessagesMessage>], serializer: S) -> Result<S::Ok,S::Error>
+    行为：仅序列化message，合并相邻同角色content，保留既有Messages原生布局；API材料中的扩展来源保持独立。
     impl TryFrom<DomainRequest> for ChatCompletionsRequest
     impl TryFrom<DomainRequest> for MessagesRequest
     impl TryFrom<DomainRequest> for ResponsesRequest
@@ -386,7 +404,7 @@ ResponsesInput：第二层Responses输入，私有枚举
 ResponsesHttpRequest<'a>：第三层Responses HTTP序列化值
     request: &'a ResponsesRequest--flatten公共字段，公共input不直接序列化
     input: Vec<serde_json::Value>--由明确的厂商handler生成最终输入项
-    行为：通用ResponsesRequest持有Vec<ResponsesInput>，最终HTTP输入只能由对应厂商process形成，不使用任意JSON对象补丁。
+    行为：通用ResponsesRequest持有Vec<ApiMessage<ResponsesInput>>，具体厂商process从标准message构造HTTP输入，扩展保持原样直到此边界。
 OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商handler
     T：具体ChatCompletionsRequest、MessagesRequest或ResponsesRequest，不是ApiRequest枚举变体。
     process(&self, request: T) -> Result<ProviderHttpRequest, InferenceError>
@@ -480,30 +498,33 @@ ModelRoute：配置路由
     thinking: Option<String>
     reasoning_effort: Option<String>
 
-DomainRequest：拥有所有权的纯领域输入，不承载厂商或API协议状态
+DomainRequest：拥有所有权的领域输入，明确内容与不透明扩展分离
     messages: Vec<InferenceMessage>
     tools: Vec<InferenceToolDefinition>
     config: InferenceParameters--编码前model替换为上游模型名
+    session_extension: Option<String>--实际Agent会话字符串快照
     约束：不含provider、api_type、URL、密钥、HTTP材料、Entity、turn、执行句柄或channel；不并建第二份共享请求。
 
-InferenceMessage：第一层推理领域的厂商无关消息契约，公开枚举；由AgentMessage经MCL映射而来，不含replay、api_format、签名块或加密重放载荷
-    System { content: String }
-    User { content: String, images: Vec<InferenceImage> }--JSON字段名为data，无images别名
-    Assistant { reasoning: Option<String>, content: Option<String>, tool_calls: Vec<InferenceToolCall> }--允许reasoning-only；本类型仅接受system/user/assistant/tool四类领域推理消息
+InferenceMessage：第一层推理领域消息，公开枚举；由AgentMessage经MCL映射，四个变体均带可选extension对象，通用转换保留原始扩展
+    System { content: String, extension: Option<Map<String,Value>> }
+    User { content: String, images: Vec<InferenceImage>, extension: Option<Map<String,Value>> }--JSON字段名为data，无images别名
+    Assistant { reasoning: Option<String>, content: Option<String>, tool_calls: Vec<InferenceToolCall>, extension: Option<Map<String,Value>> }--允许reasoning-only；本类型仅接受system/user/assistant/tool四类领域推理消息
         行为：原始reasoning只保存一份；换厂商、换API格式时从同一原始消息重新转换，不以某个请求投影反向改写领域值或持久历史。
-    Tool { call_id: String, content: String, images: Vec<InferenceImage>, failed: bool }--JSON字段名为data
+    Tool { call_id: String, content: String, images: Vec<InferenceImage>, failed: bool, extension: Option<Map<String,Value>> }--JSON字段名为data
 
 InferenceToolDefinition：本次工具定义--name、description、input_schema
 InferenceToolCall：模型调用--id、name、arguments
 InferenceImage：图片--media_type、标准base64 data
 InferenceUsage：用量--input_tokens、output_tokens、可选cache_hit_tokens
 
-InferenceResponse：厂商无关成功响应，不保存请求格式或厂商原生内容块
+InferenceResponse：成功响应，通用语义与不透明消息/会话扩展分别持有
     reasoning: Option<String>--可读思考唯一副本，不随签名/回放再次保存
     content: Option<String>
     tool_calls: Vec<InferenceToolCall>
     usage: Option<InferenceUsage>
     stop_reason: InferenceStopReason
+    extension: Option<Map<String,Value>>
+    session_extension: Option<String>--None保持现值，Some字符串表示替换
 
 InferenceStopReason：停止原因，公开枚举
     Completed | ToolCalls | Length | ContentFilter

@@ -651,6 +651,8 @@ async fn tick_until(app: &mut App, condition: impl Fn() -> bool) {
 
 fn response() -> InferenceResponse {
     InferenceResponse {
+        extension: None,
+        session_extension: None,
         reasoning: Some("reason".into()),
         content: Some("response".into()),
         tool_calls: vec![],
@@ -1019,6 +1021,7 @@ async fn inference_converts_supported_message_shapes_and_preserves_history() {
     assert_eq!(
         records[0].messages[3],
         InferenceMessage::Assistant {
+            extension: None,
             reasoning: None,
             content: Some("completed fragment".into()),
             tool_calls: vec![]
@@ -3587,4 +3590,91 @@ async fn inference_unwraps_tagged_injections_and_excludes_pure_tags_and_errors()
             .count(),
         count
     );
+}
+
+#[tokio::test]
+async fn inference_extensions_survive_history_and_projection_without_becoming_tags() {
+    let mut fixture = Fixture::new();
+    fixture.auto_inference.store(false, Ordering::Release);
+    let opaque = json!({"type":"compact","tag":"provider-private","nested":{"data":[1,null]},"signature":"opaque-signature"});
+    let input = json!([
+        {"type":"tag","tag":{"token":"extension-group"},"extension":{"marker":true}},
+        {"type":"system","content":"system","tag":{"display":1},"extension":opaque},
+        {"type":"inject","extension":{"container":true},"messages":[
+            {"type":"user","content":"question","tag":{"display":2},"extension":opaque},
+            {"type":"assistant","content":"answer","tool_calls":[{"id":"extension-call","tool_name":"visible","arguments":"{}"}],"tag":{"display":3},"extension":opaque},
+            {"type":"tool_call","tool_call_id":"extension-call","tool_name":"visible","content":"result","failed":false,"tag":{"display":4},"extension":opaque}
+        ]},
+        {"type":"error","message":"old error","extension":{"error":true}}
+    ]);
+    let stored = messages(
+        fixture
+            .command("EFFECT history_append ?", vec![input.clone()])
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stored[1]["extension"], opaque);
+    assert_eq!(stored[2]["messages"][2]["extension"], opaque);
+    let tag = json!({"token":"extension-group"});
+    let mut pending = fixture.enqueue(
+        "EFFECT inference ? ? ?",
+        vec![input.clone(), Value::Null, tag.clone()],
+    );
+    let recorded = fixture.inference.clone();
+    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
+    let request = fixture.inference.lock().unwrap().last().unwrap().clone();
+    assert_eq!(request.messages.len(), 4);
+    let projected = serde_json::to_value(&request.messages).unwrap();
+    for item in projected.as_array().unwrap() {
+        assert_eq!(item["extension"], opaque);
+        assert!(item.get("tag").is_none());
+        assert!(item.get("sequence").is_none());
+    }
+    assert!(
+        matches!(&request.messages[3],InferenceMessage::Tool{call_id,..}if call_id=="extension-call")
+    );
+    let output_extension =
+        json!({"vendor":"synthetic","items":[{"type":"reasoning","signature":"reply-opaque"}]});
+    let mut reply = response();
+    reply.extension = Some(output_extension.as_object().unwrap().clone());
+    reply.session_extension = Some("session-only-state".into());
+    request
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(reply))
+        .unwrap();
+    let result = drive(&mut fixture.app, &mut pending).await.unwrap();
+    let MclValue::Inference { message, .. } = result else {
+        panic!("inference result")
+    };
+    assert_eq!(message["extension"], output_extension);
+    assert_eq!(message["tag"], tag);
+    assert!(message.get("session_extension").is_none());
+    let stored_reply = messages(
+        fixture
+            .command("EFFECT history_append ?", vec![json!([message])])
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stored_reply[0]["extension"], output_extension);
+    let before = fixture.inference.lock().unwrap().len();
+    for bad in [Value::Null, json!("opaque"), json!([]), json!(1)] {
+        let invalid = json!([{"type":"user","content":"invalid","extension":bad}]);
+        assert!(matches!(
+            fixture
+                .command("EFFECT inference ?", vec![invalid.clone()])
+                .await,
+            Err(_) | Ok(MclValue::Error(_))
+        ));
+        assert!(matches!(
+            fixture
+                .command("EFFECT history_append ?", vec![invalid])
+                .await,
+            Err(_) | Ok(MclValue::Error(_))
+        ));
+    }
+    assert_eq!(fixture.inference.lock().unwrap().len(), before);
 }

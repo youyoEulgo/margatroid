@@ -96,6 +96,8 @@ MCL业务错误在Lua边界以 `{Error={type="error",message=string,request_id=s
 
 完整内部消息对象包括system、user、assistant、tool_call、error、inject和tag；所有类型支持Driver自定义的可选对象tag。inject仅包装system/user/assistant/tool_call四种基础消息，推理前按顺序展开；纯tag和error保留在历史与展示侧，实际推理内容剥离标签。用户与工具图片使用 `data` 数组；工具调用参数在内部消息中使用JSON字符串。格式示例见 [协议消息定义](../protocol/README.md)。
 
+所有消息还支持可选的extension对象。历史与Block按原值保存；推理脱壳保留基础消息自己的extension，容器扩展仅属于容器。通用转换携带该不透明对象，具体厂商请求当前保持原格式。推理结果提供extension时，MCL将其附到assistant消息；会话扩展字符串由推理层按Agent实例提交，消息结果只包含消息级扩展。
+
 ## IMPORT MESSAGE
 
 登记提示词资源alias，供GET、INJECT和推理表达式读取。

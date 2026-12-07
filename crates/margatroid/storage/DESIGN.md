@@ -194,7 +194,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 
 私有，定义于storage_core::messages：
     split(message) -> MessageRow
-        行为：识别system、user、assistant、tool_call、error、inject、tag七种type，提取真实sequence、role及内容/data/tool_calls列；每种消息的可选tag要求对象且只存payload一次，assistant提供stop_reason时只接受completed、tool_calls、length和content_filter。inject.messages仅接受四种基础对话消息并逐项复用split校验。纯tag只接受type、tag及可选sequence，tag必填对象、content存空字符串；其余元数据仅存payload。replay、images及compact类型返回InvalidRecord。
+        行为：识别system、user、assistant、tool_call、error、inject、tag七种type，提取真实sequence、role及内容/data/tool_calls列；每种消息的可选tag和extension要求对象且各只存payload一次，assistant提供stop_reason时只接受completed、tool_calls、length和content_filter。inject.messages仅接受四种基础对话消息并逐项复用split校验。纯tag只接受type、tag及可选sequence和extension，tag必填对象、content存空字符串；其余元数据仅存payload。replay、images及compact类型返回InvalidRecord。
     from_row(row, offset) -> MessageRow
         行为：从sequence、role、content、data、tool_call、payload六列读取，不把position当sequence
     join(row, with_sequence) -> Value
@@ -224,7 +224,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     Block文件：<管理库完整路径>.blocks/<Block逻辑名>/timeline.sqlite及snapshot_<id>.sqlite
         一个Block固定一个可写timeline数据库；每次快照从当前工作库完整复制一个只读数据库，不轮换工作文件
         一张子项表对应一个Block子项，每条消息为position INTEGER PRIMARY KEY、sequence可空、role、content、data可空、tool_call可空、payload
-        role保存内部type；system/user/tool_call结果content为原文本；assistant content为{reasoning,content}JSON；inject content为四种基础消息组成的messages数组JSON；error message映射content；tag content为空字符串，tag对象仅保存在payload。
+        role保存内部type；system/user/tool_call结果content为原文本；assistant content为{reasoning,content}JSON；inject content为四种基础消息组成的messages数组JSON；error message映射content；tag content为空字符串，tag和extension对象各自仅保存在payload。
         data及tool_calls分别存JSON到data与tool_call列，tag及其他元数据进入payload；sequence引用真实历史序号；读取重建完整内部消息并按split重新校验。
         快照及恢复均按完整数据库文件操作，所有子项表与库内状态自然一起保留，不逐子项重建或按当前定义补表
         position表达当前数组顺序，不充当跨快照稳定消息ID；负索引和范围仍按既有数组语义计算

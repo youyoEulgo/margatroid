@@ -88,3 +88,8 @@ OpenAI Responses的流式error和response.failed由厂商特化提取code/messag
 - [流测试](tests/internal/stream.rs)：真实 HTTP、取消、真实 join、累计快照和 tag。
 - [工具定义测试](tests/internal/tool_contract.rs)：当前 Tools 快照及完整大目录。
 - [工具结果校验](tests/internal/call_validation.rs)：结构完整性及安全诊断。
+
+
+扩展基础设施沿既有三层边界传递：InferenceMessage.extension对应ApiMessage<T>.extension；具体请求持有session_extension快照，两个字段均以serde skip保留在厂商处理边界。Messages在API材料中保留带扩展的消息来源边界，最终序列化时合并同角色内容，保持既有原生请求布局。当前各厂商处理器继续既有协议行为。
+
+ProviderFragment::Extension与SessionExtension通过唯一累积器传递响应更新，二者计入现有响应字节预算。完整消息投影只带消息extension，Agent会话字符串只提交给World。HttpRuntime持有Arc<WorldClosureSender>，执行材料仅持Weak，排队启动保持无自持队列环；成功会话更新等待实际World提交，再发送full和原oneshot回复。取消、来源退役、实例或请求替换及Closing均拒绝会话写回。

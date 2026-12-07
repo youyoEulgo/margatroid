@@ -36,9 +36,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         messages: vec![InferenceMessage::User {
             content: "请回答 hello".into(),
             images: vec![],
+            extension: None,
         }],
         tools: vec![],
         config,
+        session_extension: None,
     };
     let encoded = serde_json::to_value(&input)?;
     assert_eq!(encoded["messages"][0]["type"], "user");
@@ -48,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 完整执行时，调用方将上述消息与参数放入 `InferenceRequest`，同时提供 `id`、`agent`、`turn`、`tag`、`cancel` 和 `reply`。`reply` 类型为 `Arc<Mutex<Option<oneshot::Sender<Result<InferenceResponse, InferenceError>>>>>`。事件发送与应用驱动的完整写法见 [HTTP 接入测试](../../compose/tests/inference_http.rs)。
 
-`DomainRequest` 的三个字段分别为 `messages`、`tools`、`config`。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
+`DomainRequest` 包含 `messages`、`tools`、`config`，以及从实际Agent取得的可选 `session_extension` 字符串快照。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
 
 ## 结果与任务控制
 
@@ -66,3 +68,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - [Agent 组件](src/components.rs)：当前推理及模型公共投影。
 - [错误类型](src/error.rs)：错误分类、说明与结构化 details。
 - [真实 HTTP 调用](../../compose/tests/inference_http.rs) 与 [句柄收口测试](../plugin/tests/internal/stream.rs)。
+
+
+消息的可选 `extension` 为JSON对象，接收时要求对象且保留内部自定义字段；每种InferenceMessage均携带该数据。InferenceResponse以相同字段返回消息扩展，并以独立的session_extension字段表示可选会话更新。响应会话字段的None表示保持现值，Some字符串表示替换值，包括空字符串。empty_completed的两类扩展均为None。

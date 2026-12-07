@@ -119,3 +119,43 @@ fn assistant_stop_reasons_are_standard_and_driver_tags_stay_opaque() {
     value["message"]["tag"] = opaque;
     roundtrip(&value);
 }
+
+#[test]
+fn extensions_are_optional_objects_on_all_seven_message_types() {
+    let extension =
+        json!({"type":"compact","tag":null,"data":[{"media_type":42}],"replay":{"opaque":true}});
+    let messages = [
+        json!({"type":"system","content":"instructions"}),
+        json!({"type":"user","content":"question","data":[]}),
+        json!({"type":"assistant","content":"answer","tool_calls":[]}),
+        json!({"type":"tool_call","tool_call_id":"call","tool_name":"read","content":"result","data":[],"failed":false}),
+        json!({"type":"error","message":"failure"}),
+        json!({"type":"inject","messages":[{"type":"user","content":"nested","data":[],"extension":{"inner":true}}]}),
+        json!({"type":"tag","tag":{"token":"group"}}),
+    ];
+    for mut message in messages {
+        message["extension"] = extension.clone();
+        message["sequence"] = json!(1);
+        let decoded: margatroid_protocol::AgentMessageDto =
+            serde_json::from_value(message.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), message);
+        let mut value = full();
+        value["generation"] = Value::Null;
+        value["tag"] = Value::Null;
+        value["history_sequence"] = json!(1);
+        value["message"] = message.clone();
+        roundtrip(&value);
+        for invalid in [Value::Null, json!("value"), json!([]), json!(false)] {
+            let mut invalid_message = message.clone();
+            invalid_message["extension"] = invalid;
+            assert!(
+                serde_json::from_value::<margatroid_protocol::AgentMessageDto>(
+                    invalid_message.clone()
+                )
+                .is_err()
+            );
+            value["message"] = invalid_message;
+            assert!(serde_json::from_value::<ServerMessage>(value.clone()).is_err());
+        }
+    }
+}

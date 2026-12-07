@@ -255,6 +255,7 @@ impl Fixture {
                 turn: Some("turn".into()),
                 tag: None,
                 messages: vec![InferenceMessage::User {
+                    extension: None,
                     content: "hello".into(),
                     images: vec![],
                 }],
@@ -570,6 +571,7 @@ fn tool_result_images_keep_each_formats_native_or_deferred_layout() {
         let mut fixture = Fixture::new(&server.url, provider, format);
         let (mut request, reply) = fixture.request("images");
         request.messages.push(InferenceMessage::Assistant {
+            extension: None,
             content: None,
             reasoning: None,
             tool_calls: vec![InferenceToolCall {
@@ -579,6 +581,7 @@ fn tool_result_images_keep_each_formats_native_or_deferred_layout() {
             }],
         });
         request.messages.push(InferenceMessage::Tool {
+            extension: None,
             call_id: "call".into(),
             content: "result".into(),
             images: vec![InferenceImage {
@@ -929,10 +932,12 @@ fn inference_uses_agent_lifetime_without_requiring_or_interpreting_a_driver_vm()
 fn historical_reasoning_fixture() -> Vec<InferenceMessage> {
     vec![
         InferenceMessage::User {
+            extension: None,
             content: "previous question".into(),
             images: vec![],
         },
         InferenceMessage::Assistant {
+            extension: None,
             reasoning: Some("local historical reasoning stays intact".into()),
             content: Some("previous answer".into()),
             tool_calls: vec![InferenceToolCall {
@@ -942,12 +947,14 @@ fn historical_reasoning_fixture() -> Vec<InferenceMessage> {
             }],
         },
         InferenceMessage::Tool {
+            extension: None,
             call_id: "prior-call".into(),
             content: "previous tool result".into(),
             images: vec![],
             failed: false,
         },
         InferenceMessage::User {
+            extension: None,
             content: "continue".into(),
             images: vec![],
         },
@@ -1046,6 +1053,7 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
         assert_eq!(result.reasoning.as_deref(), Some("thought"));
         assert!(!serde_json::to_string(&result).unwrap().contains(marker));
         let original = InferenceMessage::Assistant {
+            extension: None,
             reasoning: result.reasoning,
             content: result.content,
             tool_calls: result.tool_calls,
@@ -1107,6 +1115,7 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
             let (mut request, reply) = second.request("second-round");
             request.messages.push(restored.clone());
             request.messages.push(InferenceMessage::User {
+                extension: None,
                 content: "next".into(),
                 images: vec![],
             });
@@ -1465,15 +1474,18 @@ fn responses_continuation_projects_reasoning_only_per_vendor_over_real_http() {
         let config = std::fs::read_to_string(&config_path).unwrap();
         let history = vec![
             InferenceMessage::User {
+                extension: None,
                 content: "start reasoning".into(),
                 images: vec![],
             },
             InferenceMessage::Assistant {
+                extension: None,
                 reasoning: Some("reasoning accepted before interruption".into()),
                 content,
                 tool_calls: vec![],
             },
             InferenceMessage::User {
+                extension: None,
                 content: "continue after interruption".into(),
                 images: vec![],
             },
@@ -1653,5 +1665,84 @@ fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
             }
         }
         assert!(found);
+    }
+}
+
+#[test]
+fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_an_adapter_rule() {
+    for (provider, format) in [
+        ("openai", "chat_completions"),
+        ("openai", "responses"),
+        ("anthropic", "messages"),
+    ] {
+        let server = HttpServer::new(trace(format));
+        let mut fixture = Fixture::new(&server.url, provider, format);
+        let instance = fixture
+            .app
+            .world()
+            .get_component::<agent_core::Agent>(fixture.agent)
+            .unwrap()
+            .instance()
+            .to_owned();
+        agent_core::WorldAgentExt::agent_set_session_extension(
+            fixture.app.world_mut(),
+            fixture.agent,
+            &instance,
+            Some("session-extension-private-marker".into()),
+        )
+        .unwrap();
+        let (mut request, reply) = fixture.request("extension-projection");
+        let extension=json!({"type":"compact","opaque":"provider-private-extension-marker","nested":{"tag":"vendor-private"}}).as_object().unwrap().clone();
+        request.messages = vec![
+            InferenceMessage::System {
+                content: "system".into(),
+                extension: Some(extension.clone()),
+            },
+            InferenceMessage::User {
+                content: "question".into(),
+                images: vec![],
+                extension: Some(extension.clone()),
+            },
+            InferenceMessage::Assistant {
+                reasoning: None,
+                content: Some("answer".into()),
+                tool_calls: vec![],
+                extension: Some(extension.clone()),
+            },
+            InferenceMessage::User {
+                content: "continue".into(),
+                images: vec![],
+                extension: Some(extension.clone()),
+            },
+        ];
+        let local = request.messages.clone();
+        let result = fixture.run(request, reply).unwrap();
+        assert_eq!(result.content.as_deref(), Some("ok"));
+        let (_, _, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        let encoded = body.to_string();
+        assert!(!encoded.contains("provider-private-extension-marker"));
+        assert!(!encoded.contains("vendor-private"));
+        assert!(!encoded.contains("session_extension"));
+        assert!(!encoded.contains("session-extension-private-marker"));
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .get_component::<agent_core::Agent>(fixture.agent)
+                .unwrap()
+                .session_extension(),
+            Some("session-extension-private-marker")
+        );
+        assert!(!encoded.contains("extension"));
+        assert_eq!(
+            local[0],
+            InferenceMessage::System {
+                content: "system".into(),
+                extension: Some(extension)
+            }
+        );
     }
 }

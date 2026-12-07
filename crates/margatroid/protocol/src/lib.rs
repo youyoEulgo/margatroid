@@ -321,7 +321,12 @@ fn validate_value(
                 }
             }
             for (key, value) in values {
-                validate_value(value, depth + 1, nodes, inspect_images && key != "tag")?;
+                validate_value(
+                    value,
+                    depth + 1,
+                    nodes,
+                    inspect_images && key != "tag" && key != "extension",
+                )?;
             }
         }
         _ => (),
@@ -877,6 +882,12 @@ fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
     if fields.get("tag").is_some_and(|tag| !tag.is_object()) {
         return Err(invalid("message tag must be an object"));
     }
+    if fields
+        .get("extension")
+        .is_some_and(|extension| !extension.is_object())
+    {
+        return Err(invalid("message extension must be an object"));
+    }
     match fields.get("type").and_then(Value::as_str) {
         Some("assistant") => {
             if fields.get("stop_reason").is_some_and(|reason| {
@@ -892,7 +903,7 @@ fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
             if !fields.get("tag").is_some_and(Value::is_object)
                 || fields
                     .keys()
-                    .any(|key| !matches!(key.as_str(), "type" | "sequence" | "tag"))
+                    .any(|key| !matches!(key.as_str(), "type" | "sequence" | "tag" | "extension"))
             {
                 return Err(invalid("pure tag message requires only tag metadata"));
             }
@@ -951,7 +962,7 @@ fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> 
             for (key, item) in fields {
                 if !matches!(
                     key.as_str(),
-                    "tool_arguments" | "input_schema" | "binding" | "tag"
+                    "tool_arguments" | "input_schema" | "binding" | "tag" | "extension"
                 ) {
                     validate_internal_message_fields(item)?;
                 }

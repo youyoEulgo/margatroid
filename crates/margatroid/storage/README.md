@@ -59,3 +59,5 @@ Block 数组位置使用 `MessageSelection`，历史关联使用消息自身的 
 管理库要求 schema v5，持久 Block 要求 schema v2，结构冲突返回 `SchemaMismatch`。
 完整接入与边界案例可从 [core 测试](core/tests/storage.rs)、
 [快照测试](core/tests/snapshots.rs) 和 [插件请求测试](plugin/tests/plugin.rs) 进入。
+
+每类AgentMessage支持可选的extension JSON对象，字段内容在存储边界保持不透明，与Driver标签tag独立。extension复用payload保存一份，历史、Block、重开和快照恢复均原样保留；纯tag及inject容器也可携带自己的extension，内部基础消息分别保留各自extension。该能力只提供保存与传递，实际厂商解释和会话更新由后续具体适配实现承担。

@@ -15,6 +15,7 @@ pub struct Agent {
     pub(crate) project_root: PathBuf,
     pub(crate) state: AgentState,
     pub(crate) turn: Option<String>,
+    pub(crate) session_extension: Option<String>,
     pub(crate) ready: watch::Sender<AgentReadyState>,
     pub(crate) wake: Arc<Mutex<AgentWakeSlot>>,
 }
@@ -28,6 +29,7 @@ impl Agent {
             project_root,
             state: AgentState::Starting,
             turn: None,
+            session_extension: None,
             ready: watch::channel(AgentReadyState::Pending).0,
             wake: Arc::new(Mutex::new(AgentWakeSlot::new())),
         }
@@ -55,6 +57,9 @@ impl Agent {
     }
     pub fn turn(&self) -> &Option<String> {
         &self.turn
+    }
+    pub fn session_extension(&self) -> Option<&str> {
+        self.session_extension.as_deref()
     }
     pub fn ready_receiver(&self) -> watch::Receiver<AgentReadyState> {
         self.ready.subscribe()

@@ -38,12 +38,38 @@ pub trait WorldAgentExt {
     fn agent_finish_turn(&mut self, entity: Entity, turn: &str) -> Result<(), AgentError>;
     fn agent_abort_turn(&mut self, entity: Entity, turn: &str) -> Result<(), AgentError>;
     fn agent_set_turn(&mut self, entity: Entity, turn: Option<String>) -> Result<(), AgentError>;
+    fn agent_set_session_extension(
+        &mut self,
+        entity: Entity,
+        instance: &str,
+        value: Option<String>,
+    ) -> Result<(), AgentError>;
     fn agent_begin_close(&mut self, entity: Entity) -> Result<(), AgentError>;
 }
 fn missing() -> AgentError {
     AgentError::new(AgentErrorKind::AgentMissing, "Agent entity missing")
 }
 impl WorldAgentExt for World {
+    fn agent_set_session_extension(
+        &mut self,
+        e: Entity,
+        instance: &str,
+        value: Option<String>,
+    ) -> Result<(), AgentError> {
+        let agent = self.get_component_mut::<Agent>(e).ok_or_else(missing)?;
+        if agent.instance() != instance || agent.state() == AgentState::Closing {
+            return Err(AgentError::new(
+                AgentErrorKind::StateRejected,
+                "session extension requires the active Agent instance",
+            ));
+        }
+        let changed = agent.session_extension != value;
+        if changed {
+            agent.session_extension = value;
+            sync::publish_changed(self, e);
+        }
+        Ok(())
+    }
     fn agent_state(&self, e: Entity) -> Result<&AgentState, AgentError> {
         self.get_component::<Agent>(e)
             .map(|a| &a.state)

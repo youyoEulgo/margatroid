@@ -35,6 +35,12 @@ pub(crate) fn split(message: &Value) -> Result<MessageRow, StorageError> {
     if object.get("tag").is_some_and(|value| !value.is_object()) {
         return Err(err(K::InvalidRecord, "message tag must be an object"));
     }
+    if object
+        .get("extension")
+        .is_some_and(|value| !value.is_object())
+    {
+        return Err(err(K::InvalidRecord, "message extension must be an object"));
+    }
     let sequence = match object.remove("sequence") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -98,7 +104,9 @@ pub(crate) fn split(message: &Value) -> Result<MessageRow, StorageError> {
             Some(encode(&nested)?)
         }
         "tag" => {
-            if !object.contains_key("tag") || object.keys().any(|key| key != "tag") {
+            if !object.contains_key("tag")
+                || object.keys().any(|key| key != "tag" && key != "extension")
+            {
                 return Err(err(
                     K::InvalidRecord,
                     "tag message requires only its tag object",

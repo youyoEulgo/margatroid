@@ -48,6 +48,8 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 
 工具投影 `AgentToolDto` 包含alias、description、input_schema、script_path及任务归属字段；script_path为实际Lua脚本的绝对路径。完整变体和字段集中在 [types.rs](src/types.rs)。节点地址使用 `/demo/assistant` 这类绝对路径，文件资源地址使用 `tool:margatroid/task-list:dev` 这类完整标识。
 
+每类AgentMessage可提供extension对象，用于保留消息扩展语义；省略表示缺省，字段存在时要求JSON对象。协议按通用结构预算处理扩展内部内容，保存与传递保持原值。extension与Driver展示标签tag独立，具体厂商回放属于对应适配层的后续实现。
+
 assistant的stop_reason仅表达completed、tool_calls、length和content_filter四种标准结束原因。Driver定义的压缩、重试等过程状态保存在tag对象，tag内部字段保持不透明。MCL推理结果包装层的stop_reason="error"专用于错误结果交付。
 
 ## 流式生成与历史记录

@@ -27,6 +27,7 @@ pub(crate) const FRAGMENT_CAPACITY: usize = 32;
 pub(crate) struct HttpRuntime {
     pub client: reqwest::Client,
     pub schedule: String,
+    pub world: Arc<closure_plugin::WorldClosureSender>,
 }
 impl Resource for HttpRuntime {}
 
@@ -45,6 +46,9 @@ pub(crate) struct InferenceContext {
     pub http_request: Option<ProviderHttpRequest>,
     pub model_config: Option<inference_core::ModelConfigFile>,
     pub tools: Vec<inference_core::InferenceToolDefinition>,
+    pub session_extension: Option<String>,
+    pub agent_instance: String,
+    pub world: std::sync::Weak<closure_plugin::WorldClosureSender>,
     pub deadline: tokio::time::Instant,
     pub client: reqwest::Client,
     pub gate: Arc<Mutex<StreamGate>>,
@@ -86,6 +90,12 @@ pub(crate) enum ProviderFragment {
         arguments: String,
     },
     Usage(InferenceUsage),
+    #[allow(dead_code)]
+    // Opaque extension channel; current native decoders deliberately leave it unused.
+    Extension(serde_json::Map<String, Value>),
+    #[allow(dead_code)]
+    // Vendor state update channel; no vendor interpretation is enabled in this change.
+    SessionExtension(String),
     Finished(InferenceStopReason),
 }
 
@@ -96,6 +106,8 @@ pub(crate) struct ResponseAccumulator {
     pub calls: BTreeMap<usize, CallBuilder>,
     pub usage: Option<InferenceUsage>,
     pub reason: Option<InferenceStopReason>,
+    pub extension: Option<serde_json::Map<String, Value>>,
+    pub session_extension: Option<String>,
     pub bytes: usize,
 }
 
@@ -253,9 +265,26 @@ impl ApiFormat {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub(crate) struct ApiMessage<T> {
+    #[serde(flatten)]
+    pub message: T,
+    #[serde(skip)]
+    pub extension: Option<serde_json::Map<String, Value>>,
+}
+impl<T> ApiMessage<T> {
+    fn new(message: T, extension: Option<serde_json::Map<String, Value>>) -> Self {
+        Self { message, extension }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct ChatCompletionsRequest {
+    #[serde(skip)]
+    #[allow(dead_code)]
+    // Carried to concrete processors for opaque vendor use, never emitted as an API field.
+    pub(crate) session_extension: Option<String>,
     pub(crate) model: String,
-    pub(crate) messages: Vec<ChatMessage>,
+    pub(crate) messages: Vec<ApiMessage<ChatMessage>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tools: Vec<Value>,
     pub(crate) stream: bool,
@@ -270,12 +299,42 @@ pub(crate) struct ChatCompletionsRequest {
     pub(crate) stop: Vec<String>,
 }
 
+fn serialize_messages<S: serde::Serializer>(
+    messages: &[ApiMessage<MessagesMessage>],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut output: Vec<Value> = Vec::new();
+    for item in messages {
+        let value = serde_json::to_value(&item.message).map_err(serde::ser::Error::custom)?;
+        if let Some(previous) = output
+            .last_mut()
+            .filter(|previous| previous["role"] == value["role"])
+        {
+            let content = value["content"]
+                .as_array()
+                .ok_or_else(|| serde::ser::Error::custom("invalid Messages content"))?;
+            previous["content"]
+                .as_array_mut()
+                .ok_or_else(|| serde::ser::Error::custom("invalid Messages content"))?
+                .extend(content.iter().cloned());
+        } else {
+            output.push(value);
+        }
+    }
+    output.serialize(serializer)
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct MessagesRequest {
+    #[serde(skip)]
+    #[allow(dead_code)]
+    // Carried to concrete processors for opaque vendor use, never emitted as an API field.
+    pub(crate) session_extension: Option<String>,
     pub(crate) model: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) system: Vec<Value>,
-    pub(crate) messages: Vec<MessagesMessage>,
+    pub(crate) system: Vec<ApiMessage<Value>>,
+    #[serde(serialize_with = "serialize_messages")]
+    pub(crate) messages: Vec<ApiMessage<MessagesMessage>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tools: Vec<Value>,
     pub(crate) stream: bool,
@@ -290,9 +349,13 @@ pub(crate) struct MessagesRequest {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ResponsesRequest {
+    #[serde(skip)]
+    #[allow(dead_code)]
+    // Carried to concrete processors for opaque vendor use, never emitted as an API field.
+    pub(crate) session_extension: Option<String>,
     pub(crate) model: String,
     #[serde(skip)]
-    pub(crate) input: Vec<ResponsesInput>,
+    pub(crate) input: Vec<ApiMessage<ResponsesInput>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tools: Vec<Value>,
     pub(crate) stream: bool,
@@ -357,14 +420,15 @@ pub(crate) fn validated_message_sizes(message: &InferenceMessage) -> Result<(usi
         .map_err(|_| invalid("invalid message"))?
         .len();
     let text = match message {
-        InferenceMessage::User { content, images } if !images.is_empty() => {
-            serde_json::to_vec(&InferenceMessage::User {
-                content: content.clone(),
-                images: vec![],
-            })
-            .map_err(|_| invalid("invalid message"))?
-            .len()
-        }
+        InferenceMessage::User {
+            content, images, ..
+        } if !images.is_empty() => serde_json::to_vec(&InferenceMessage::User {
+            content: content.clone(),
+            images: vec![],
+            extension: None,
+        })
+        .map_err(|_| invalid("invalid message"))?
+        .len(),
         InferenceMessage::Tool { images, .. } if !images.is_empty() => {
             let mut text_only = message.clone();
             if let InferenceMessage::Tool { images, .. } = &mut text_only {
@@ -410,9 +474,19 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
         let mut pending = HashSet::new();
         let mut image_blocks = Vec::new();
         for message in request.messages {
+            let extension = match &message {
+                InferenceMessage::System { extension, .. }
+                | InferenceMessage::User { extension, .. }
+                | InferenceMessage::Assistant { extension, .. }
+                | InferenceMessage::Tool { extension, .. } => extension.clone(),
+            };
             let value = match message {
-                InferenceMessage::System { content } => json!({"role":"system","content":content}),
-                InferenceMessage::User { content, images } => {
+                InferenceMessage::System { content, .. } => {
+                    json!({"role":"system","content":content})
+                }
+                InferenceMessage::User {
+                    content, images, ..
+                } => {
                     json!({"role":"user","content":user_content(content, images, ApiFormat::ChatCompletions)})
                 }
                 InferenceMessage::Assistant {
@@ -422,10 +496,10 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                     ..
                 } => {
                     pending.extend(tool_calls.iter().map(|call| call.id.clone()));
-                    messages.push(ChatMessage::Assistant(ChatAssistant {
+                    messages.push(ApiMessage::new(ChatMessage::Assistant(ChatAssistant {
                         role: "assistant", content, reasoning_content: reasoning,
                         tool_calls: tool_calls.into_iter().map(|call|json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}})).collect(),
-                    }));
+                    }), extension));
                     continue;
                 }
 
@@ -450,28 +524,41 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                     json!({"role":"tool","tool_call_id":call_id,"content":content})
                 }
             };
-            messages.push(ChatMessage::Other(value));
+            messages.push(ApiMessage::new(ChatMessage::Other(value), extension));
             if pending.is_empty() && !image_blocks.is_empty() {
-                messages.push(ChatMessage::Other(
-                    json!({"role":"user","content":std::mem::take(&mut image_blocks)}),
+                messages.push(ApiMessage::new(
+                    ChatMessage::Other(
+                        json!({"role":"user","content":std::mem::take(&mut image_blocks)}),
+                    ),
+                    None,
                 ));
             }
         }
-        Ok(Self { model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
+        Ok(Self { session_extension: request.session_extension, model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
     }
 }
 
-fn merge_message(messages: &mut Vec<MessagesMessage>, role: &str, blocks: Vec<Value>) {
-    if let Some(MessagesMessage::Other(last)) = messages
+fn merge_message(
+    messages: &mut Vec<ApiMessage<MessagesMessage>>,
+    role: &str,
+    blocks: Vec<Value>,
+    extension: Option<serde_json::Map<String, Value>>,
+) {
+    if let Some(last) = messages
         .last_mut()
-        .filter(|last| matches!(last,MessagesMessage::Other(value) if value["role"]==role))
+        .filter(|last| extension.is_none() && last.extension.is_none())
     {
-        last["content"].as_array_mut().unwrap().extend(blocks);
-    } else {
-        messages.push(MessagesMessage::Other(
-            json!({"role":role,"content":blocks}),
-        ));
+        if let MessagesMessage::Other(value) = &mut last.message {
+            if value["role"] == role {
+                value["content"].as_array_mut().unwrap().extend(blocks);
+                return;
+            }
+        }
     }
+    messages.push(ApiMessage::new(
+        MessagesMessage::Other(json!({"role":role,"content":blocks})),
+        extension,
+    ));
 }
 
 impl TryFrom<DomainRequest> for MessagesRequest {
@@ -488,22 +575,34 @@ impl TryFrom<DomainRequest> for MessagesRequest {
         let mut system = Vec::new();
         let mut messages = Vec::new();
         for message in request.messages {
+            let extension = match &message {
+                InferenceMessage::System { extension, .. }
+                | InferenceMessage::User { extension, .. }
+                | InferenceMessage::Assistant { extension, .. }
+                | InferenceMessage::Tool { extension, .. } => extension.clone(),
+            };
             match message {
-                InferenceMessage::System { content } => {
+                InferenceMessage::System { content, .. } => {
                     if !messages.is_empty() {
                         return Err(invalid(
                             "Messages cannot preserve interleaved system messages",
                         ));
                     }
-                    system.push(json!({"type":"text","text":content}));
+                    system.push(ApiMessage::new(
+                        json!({"type":"text","text":content}),
+                        extension,
+                    ));
                 }
-                InferenceMessage::User { content, images } => merge_message(
+                InferenceMessage::User {
+                    content, images, ..
+                } => merge_message(
                     &mut messages,
                     "user",
                     user_content(content, images, ApiFormat::Messages)
                         .as_array()
                         .unwrap()
                         .clone(),
+                    extension,
                 ),
                 InferenceMessage::Assistant {
                     reasoning,
@@ -518,11 +617,14 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                     for call in tool_calls {
                         blocks.push(json!({"type":"tool_use","id":call.id,"name":call.name,"input":call.arguments}));
                     }
-                    messages.push(MessagesMessage::Assistant(MessagesAssistant {
-                        role: "assistant",
-                        content: blocks,
-                        reasoning,
-                    }));
+                    messages.push(ApiMessage::new(
+                        MessagesMessage::Assistant(MessagesAssistant {
+                            role: "assistant",
+                            content: blocks,
+                            reasoning,
+                        }),
+                        extension,
+                    ));
                 }
                 InferenceMessage::Tool {
                     call_id,
@@ -536,10 +638,11 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                     vec![
                         json!({"type":"tool_result","tool_use_id":call_id,"content":if images.is_empty() { json!(content) } else { user_content(content, images, ApiFormat::Messages) },"is_error":failed}),
                     ],
+                    extension,
                 ),
             }
         }
-        Ok(Self { model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
+        Ok(Self { session_extension: request.session_extension, model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
     }
 }
 
@@ -552,12 +655,18 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
         }
         let mut input = Vec::new();
         for message in request.messages {
+            let extension = match &message {
+                InferenceMessage::System { extension, .. }
+                | InferenceMessage::User { extension, .. }
+                | InferenceMessage::Assistant { extension, .. }
+                | InferenceMessage::Tool { extension, .. } => extension.clone(),
+            };
             match message {
-                InferenceMessage::System { content } => {
-                    input.push(ResponsesInput::Item(json!({"role":"system","content":content})))
+                InferenceMessage::System { content, .. } => {
+                    input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"system","content":content})), extension))
                 }
-                InferenceMessage::User { content, images } => {
-                    input.push(ResponsesInput::Item(json!({"role":"user","content":user_content(content, images, ApiFormat::Responses)})))
+                InferenceMessage::User { content, images, .. } => {
+                    input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"user","content":user_content(content, images, ApiFormat::Responses)})), extension))
                 }
                 InferenceMessage::Assistant {
                     reasoning,
@@ -566,14 +675,14 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                     ..
                 } => {
                     if content.as_ref().is_none_or(String::is_empty) && tool_calls.is_empty() {
-                        input.push(ResponsesInput::ReasoningOnly { reasoning: reasoning.unwrap_or_default(), content });
+                        input.push(ApiMessage::new(ResponsesInput::ReasoningOnly { reasoning: reasoning.unwrap_or_default(), content }, extension));
                         continue;
                     }
                     if let Some(content) = content.filter(|text|!text.is_empty()) {
-                        input.push(ResponsesInput::Item(json!({"role":"assistant","content":[{"type":"output_text","text":content}]})));
+                        input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"assistant","content":[{"type":"output_text","text":content}]})), extension.clone()));
                     }
                     for call in tool_calls {
-                        input.push(ResponsesInput::Item(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments.to_string()})));
+                        input.push(ApiMessage::new(ResponsesInput::Item(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":call.arguments.to_string()})), extension.clone()));
                     }
                 }
                 InferenceMessage::Tool {
@@ -581,12 +690,12 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                     content,
                     images,
                     ..
-                } => input.push(ResponsesInput::Item(
+                } => input.push(ApiMessage::new(ResponsesInput::Item(
                     json!({"type":"function_call_output","call_id":call_id,"output":user_content(content, images, ApiFormat::Responses)}),
-                )),
+                ), extension)),
             }
         }
-        Ok(Self { model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
+        Ok(Self { session_extension: request.session_extension, model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
     }
 }
 
@@ -862,7 +971,7 @@ impl ApiAdapter {
 impl OpenAi<ChatCompletionsRequest> {
     fn process(&self, mut request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
         for message in &mut request.messages {
-            if let ChatMessage::Assistant(assistant) = message {
+            if let ChatMessage::Assistant(assistant) = &mut message.message {
                 if assistant.content.as_ref().is_none_or(String::is_empty)
                     && assistant.tool_calls.is_empty()
                 {
@@ -938,7 +1047,7 @@ impl OpenAi<ResponsesRequest> {
         let input = request
             .input
             .iter()
-            .map(|item| match item {
+            .map(|item| match &item.message {
                 ResponsesInput::Item(value) => value.clone(),
                 ResponsesInput::ReasoningOnly { reasoning, content } => {
                     debug_assert!(
@@ -962,18 +1071,22 @@ impl OpenAi<ResponsesRequest> {
 
 impl MessagesRequest {
     fn merge_adjacent_assistants(&mut self) {
-        let mut messages = Vec::with_capacity(self.messages.len());
+        let mut messages: Vec<ApiMessage<MessagesMessage>> = Vec::new();
         for message in std::mem::take(&mut self.messages) {
-            match message {
-                MessagesMessage::Assistant(assistant) => {
-                    if let Some(MessagesMessage::Assistant(previous)) = messages.last_mut() {
-                        previous.content.extend(assistant.content);
-                    } else {
-                        messages.push(MessagesMessage::Assistant(assistant));
+            if message.extension.is_none() {
+                if let MessagesMessage::Assistant(assistant) = &message.message {
+                    if let Some(previous) = messages
+                        .last_mut()
+                        .filter(|previous| previous.extension.is_none())
+                    {
+                        if let MessagesMessage::Assistant(previous) = &mut previous.message {
+                            previous.content.extend(assistant.content.clone());
+                            continue;
+                        }
                     }
                 }
-                other => messages.push(other),
             }
+            messages.push(message);
         }
         self.messages = messages;
     }
@@ -982,7 +1095,7 @@ impl MessagesRequest {
 impl Anthropic<MessagesRequest> {
     fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
         for message in &request.messages {
-            if let MessagesMessage::Assistant(assistant) = message {
+            if let MessagesMessage::Assistant(assistant) = &message.message {
                 if assistant.content.is_empty()
                     && assistant
                         .reasoning
@@ -1013,7 +1126,7 @@ impl DeepSeek<ChatCompletionsRequest> {
             .as_ref()
             .is_some_and(|option| option.r#type == "disabled");
         for message in &mut request.messages {
-            if let ChatMessage::Assistant(assistant) = message {
+            if let ChatMessage::Assistant(assistant) = &mut message.message {
                 assistant.reasoning_content = if !disabled || !assistant.tool_calls.is_empty() {
                     Some(assistant.reasoning_content.take().unwrap_or_default())
                 } else {
@@ -1036,7 +1149,7 @@ impl DeepSeek<ChatCompletionsRequest> {
 impl DeepSeek<MessagesRequest> {
     fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
         for message in &request.messages {
-            if let MessagesMessage::Assistant(assistant) = message {
+            if let MessagesMessage::Assistant(assistant) = &message.message {
                 if assistant.content.is_empty()
                     && assistant
                         .reasoning
@@ -1064,7 +1177,7 @@ impl DeepSeek<ResponsesRequest> {
         let input = request
             .input
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|item| match &item.message {
                 ResponsesInput::Item(value) => Some(value.clone()),
                 ResponsesInput::ReasoningOnly { .. } => None,
             })
@@ -1202,6 +1315,7 @@ pub(crate) fn normalize(request: &mut DomainRequest) -> Result<()> {
                 content,
                 reasoning,
                 tool_calls,
+                ..
             } => {
                 if !pending.is_empty()
                     || (content.as_ref().is_none_or(String::is_empty)
@@ -1342,7 +1456,12 @@ pub(crate) fn build_request(
 impl ResponseAccumulator {
     pub fn accept(&mut self, fragment: ProviderFragment) -> Result<Option<(bool, String)>> {
         let size = match &fragment {
-            ProviderFragment::Content(value) | ProviderFragment::Reasoning(value) => value.len(),
+            ProviderFragment::Content(value)
+            | ProviderFragment::Reasoning(value)
+            | ProviderFragment::SessionExtension(value) => value.len(),
+            ProviderFragment::Extension(value) => serde_json::to_vec(value)
+                .map_err(|_| decode("invalid response extension"))?
+                .len(),
             ProviderFragment::ToolCallDelta {
                 id,
                 name,
@@ -1400,6 +1519,14 @@ impl ResponseAccumulator {
                         "tool call exceeds budget",
                     ));
                 }
+                Ok(None)
+            }
+            ProviderFragment::Extension(extension) => {
+                self.extension = Some(extension);
+                Ok(None)
+            }
+            ProviderFragment::SessionExtension(extension) => {
+                self.session_extension = Some(extension);
                 Ok(None)
             }
             ProviderFragment::Usage(usage) => {
@@ -1465,6 +1592,8 @@ impl ResponseAccumulator {
             content: (!self.content.is_empty()).then(|| self.content.clone()),
             reasoning: (!self.reasoning.is_empty()).then(|| self.reasoning.clone()),
             tool_calls: calls,
+            extension: self.extension.clone(),
+            session_extension: self.session_extension.clone(),
             usage: self.usage.clone(),
             stop_reason: reason,
         })
