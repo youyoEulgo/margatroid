@@ -118,34 +118,614 @@ pub(crate) struct CallBuilder {
     pub arguments: String,
 }
 
+// Private vendor replay metadata; only the selected concrete adapter interprets it.
+#[derive(Clone)]
+struct ReplaySource {
+    provider: String,
+    api: ApiFormat,
+    model: String,
+    scope: String,
+    prefix: String,
+}
+impl ReplaySource {
+    fn envelope(&self, guard: Value, items: Vec<Value>) -> serde_json::Map<String, Value> {
+        json!({"version":1,"provider":self.provider,"api":self.api.as_str(),"model":self.model,"scope":self.scope,"prefix":self.prefix,"guard":guard,"items":items}).as_object().unwrap().clone()
+    }
+    fn matches(&self, extension: &serde_json::Map<String, Value>, guard: &Value) -> bool {
+        extension.get("version") == Some(&json!(1))
+            && extension.get("provider") == Some(&json!(self.provider))
+            && extension.get("api") == Some(&json!(self.api.as_str()))
+            && extension.get("model") == Some(&json!(self.model))
+            && extension.get("scope") == Some(&json!(self.scope))
+            && extension.get("guard") == Some(guard)
+            && extension.get("prefix") == Some(&json!(self.prefix))
+    }
+}
+
+pub(crate) struct NativeDecoder {
+    decoder: FormatDecoder,
+    capture: NativeCapture,
+}
+impl NativeDecoder {
+    fn new(api: ApiFormat, provider: &str, model: &str, scope: String, prefix: String) -> Self {
+        Self {
+            decoder: FormatDecoder::new(api),
+            capture: NativeCapture::new(ReplaySource {
+                provider: provider.into(),
+                api,
+                model: model.into(),
+                scope,
+                prefix,
+            }),
+        }
+    }
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
+        let capture = &mut self.capture;
+        let fragments = self
+            .decoder
+            .push_with(chunk, |kind, value| capture.observe(kind, value))?;
+        self.capture.accept(fragments)
+    }
+    fn finish(mut self) -> Result<Vec<ProviderFragment>> {
+        let capture = &mut self.capture;
+        let fragments = self
+            .decoder
+            .finish_with(|kind, value| capture.observe(kind, value))?;
+        self.capture.accept(fragments)
+    }
+}
+
+struct NativeCapture {
+    source: ReplaySource,
+    items: BTreeMap<usize, Value>,
+    content_bytes: usize,
+    reasoning_bytes: usize,
+    content_hash: Sha256,
+    reasoning_hash: Sha256,
+    chat_reasoning: String,
+    calls: BTreeMap<usize, (String, String, String)>,
+}
+impl NativeCapture {
+    fn new(source: ReplaySource) -> Self {
+        Self {
+            source,
+            items: BTreeMap::new(),
+            content_bytes: 0,
+            reasoning_bytes: 0,
+            content_hash: Sha256::new(),
+            reasoning_hash: Sha256::new(),
+            chat_reasoning: String::new(),
+            calls: BTreeMap::new(),
+        }
+    }
+    fn observe(&mut self, kind: &str, value: &mut Value) -> Result<bool> {
+        if self.source.provider == "openai"
+            && self.source.api == ApiFormat::Responses
+            && OpenAi::<ResponsesRequest>::consume_event(kind, value)?
+        {
+            return Ok(true);
+        }
+        match self.source.api {
+            ApiFormat::Responses => match kind {
+                "response.output_item.added" => {
+                    let index = event_index(value, "output_index")?;
+                    let item = &value["item"];
+                    validate_native_fields(item)?;
+                    let mut native = json!({"type":item["type"],"content_segments":[],"reasoning_segments":[],"content_parts":{},"summary_parts":{},"reasoning_parts":{}});
+                    copy_native_fields(
+                        item,
+                        &mut native,
+                        &[
+                            "id",
+                            "status",
+                            "phase",
+                            "call_id",
+                            "name",
+                            "encrypted_content",
+                        ],
+                    );
+                    self.items.insert(index, native);
+                }
+                "response.output_text.delta"
+                | "response.refusal.delta"
+                | "response.reasoning_summary_text.delta"
+                | "response.reasoning_text.delta" => {
+                    let index = event_index(value, "output_index")?;
+                    let text = event_string(value, "delta")?;
+                    let reasoning = kind.contains("reasoning");
+                    if let Some(item) = self.items.get_mut(&index) {
+                        let (field, offset) = if reasoning {
+                            ("reasoning_segments", &mut self.reasoning_bytes)
+                        } else {
+                            ("content_segments", &mut self.content_bytes)
+                        };
+                        item[field]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!([*offset, text.len()]));
+                        let (parts, part_index, part_type) = match kind {
+                            "response.output_text.delta" => {
+                                ("content_parts", value.get("content_index"), "output_text")
+                            }
+                            "response.refusal.delta" => {
+                                ("content_parts", value.get("content_index"), "refusal")
+                            }
+                            "response.reasoning_summary_text.delta" => {
+                                ("summary_parts", value.get("summary_index"), "summary_text")
+                            }
+                            _ => (
+                                "reasoning_parts",
+                                value.get("content_index"),
+                                "reasoning_text",
+                            ),
+                        };
+                        let part_index = match part_index {
+                            Some(value) => value
+                                .as_u64()
+                                .filter(|index| *index < 256)
+                                .ok_or_else(|| decode("invalid native content part index"))?,
+                            None => 0,
+                        };
+                        let part = item[parts]
+                            .as_object_mut()
+                            .unwrap()
+                            .entry(part_index.to_string())
+                            .or_insert_with(|| json!({"type":part_type,"segments":[]}));
+                        if part["type"] != part_type {
+                            return Err(decode("native content part changed type"));
+                        }
+                        part["segments"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!([*offset, text.len()]));
+                        *offset += text.len();
+                        if kind == "response.refusal.delta" {
+                            item["refusal"] = json!(true);
+                        }
+                        if reasoning {
+                            item["reasoning_kind"] =
+                                json!(if kind == "response.reasoning_text.delta" {
+                                    "reasoning_text"
+                                } else {
+                                    "summary_text"
+                                });
+                        }
+                    }
+                }
+                "response.output_item.done" => {
+                    validate_native_fields(&value["item"])?;
+                    if let Some(item) = self.items.get_mut(&event_index(value, "output_index")?) {
+                        copy_native_fields(
+                            &value["item"],
+                            item,
+                            &[
+                                "id",
+                                "status",
+                                "phase",
+                                "call_id",
+                                "name",
+                                "encrypted_content",
+                            ],
+                        );
+                    }
+                }
+                "response.completed" | "response.incomplete" => {
+                    if let Some(output) = value["response"]["output"].as_array() {
+                        for (index, item) in output.iter().enumerate() {
+                            validate_native_fields(item)?;
+                            if let Some(native) = self.items.get_mut(&index) {
+                                copy_native_fields(
+                                    item,
+                                    native,
+                                    &[
+                                        "id",
+                                        "status",
+                                        "phase",
+                                        "call_id",
+                                        "name",
+                                        "encrypted_content",
+                                    ],
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => (),
+            },
+            ApiFormat::Messages => match kind {
+                "content_block_start" => {
+                    let index = event_index(value, "index")?;
+                    let block = &value["content_block"];
+                    validate_native_fields(block)?;
+                    let mut native =
+                        json!({"type":block["type"],"content_segments":[],"reasoning_segments":[]});
+                    copy_native_fields(block, &mut native, &["signature", "data", "id", "name"]);
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        native["content_segments"] = json!([[self.content_bytes, text.len()]]);
+                        self.content_bytes += text.len();
+                    }
+                    if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                        native["reasoning_segments"] = json!([[self.reasoning_bytes, text.len()]]);
+                        self.reasoning_bytes += text.len();
+                    }
+                    self.items.insert(index, native);
+                }
+                "content_block_delta" => {
+                    if let Some(item) = self.items.get_mut(&event_index(value, "index")?) {
+                        let delta = &value["delta"];
+                        validate_native_fields(delta)?;
+                        if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
+                            let mut combined = item["signature"].as_str().unwrap_or("").to_owned();
+                            combined.push_str(signature);
+                            item["signature"] = json!(combined);
+                        }
+                        let text = delta
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(|s| (s, false))
+                            .or_else(|| {
+                                delta
+                                    .get("thinking")
+                                    .and_then(Value::as_str)
+                                    .map(|s| (s, true))
+                            });
+                        if let Some((text, reasoning)) = text {
+                            let (field, offset) = if reasoning {
+                                ("reasoning_segments", &mut self.reasoning_bytes)
+                            } else {
+                                ("content_segments", &mut self.content_bytes)
+                            };
+                            item[field]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!([*offset, text.len()]));
+                            *offset += text.len();
+                        }
+                    }
+                }
+                _ => (),
+            },
+            ApiFormat::ChatCompletions => self.observe_chat(value)?,
+        }
+        if serde_json::to_vec(&self.items)
+            .map_err(|_| decode("invalid native replay metadata"))?
+            .len()
+            > MAX_MESSAGE_BYTES
+        {
+            return Err(InferenceError::new(
+                InferenceErrorKind::ResponseTooLarge,
+                "native replay metadata exceeds budget",
+            ));
+        }
+        Ok(false)
+    }
+    fn observe_chat(&mut self, value: &mut Value) -> Result<()> {
+        let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) else {
+            return Ok(());
+        };
+        for choice in choices {
+            let delta = if choice.get("delta").is_some() {
+                &mut choice["delta"]
+            } else {
+                &mut choice["message"]
+            };
+            let Some(delta) = delta.as_object_mut() else {
+                continue;
+            };
+            let (field, original) =
+                selected_chat_reasoning(delta)?.unwrap_or(("reasoning_content", ""));
+            let original = original.to_owned();
+            self.chat_reasoning.push_str(&original);
+            if self.chat_reasoning.len() > MAX_MESSAGE_BYTES {
+                return Err(InferenceError::new(
+                    InferenceErrorKind::ResponseTooLarge,
+                    "native reasoning exceeds budget",
+                ));
+            }
+            if !original.is_empty() {
+                let item = self
+                    .items
+                    .entry(0)
+                    .or_insert_with(|| json!({"type":"chat","reasoning_field":field,"details":[]}));
+                item["reasoning_field"] = json!(field);
+            }
+            if !original.is_empty() {
+                delta.insert("reasoning_content".into(), json!(original));
+                delta.remove("reasoning");
+                delta.remove("reasoning_text");
+            }
+            if let Some(opaque) = delta
+                .remove("reasoning_opaque")
+                .filter(|value| !value.is_null())
+            {
+                if !opaque.is_string() {
+                    return Err(decode("invalid opaque reasoning"));
+                }
+                let item = self
+                    .items
+                    .entry(0)
+                    .or_insert_with(|| json!({"type":"chat","reasoning_field":field,"details":[]}));
+                item["reasoning_opaque"] = opaque;
+            }
+            if let Some(details) = delta
+                .remove("reasoning_details")
+                .filter(|value| !value.is_null())
+            {
+                for detail in details
+                    .as_array()
+                    .ok_or_else(|| decode("invalid reasoning details"))?
+                {
+                    let kind = event_string(detail, "type")?;
+                    let mut native = json!({"type":kind});
+                    for field in ["id", "format", "signature"] {
+                        if let Some(value) = detail.get(field).filter(|value| !value.is_null()) {
+                            if !value.is_string() {
+                                return Err(decode("invalid reasoning detail string field"));
+                            }
+                            native[field] = value.clone();
+                        }
+                    }
+                    if let Some(index) = detail.get("index").filter(|value| !value.is_null()) {
+                        if !index.is_u64() {
+                            return Err(decode("invalid reasoning detail index"));
+                        }
+                        native["index"] = index.clone();
+                    }
+                    match kind {
+                        "reasoning.text" | "reasoning.summary" => {
+                            let field = if kind == "reasoning.text" {
+                                "text"
+                            } else {
+                                "summary"
+                            };
+                            let text = match detail.get(field).filter(|value| !value.is_null()) {
+                                Some(value) => value
+                                    .as_str()
+                                    .ok_or_else(|| decode("invalid reasoning detail text"))?,
+                                None if kind == "reasoning.text"
+                                    && detail["signature"]
+                                        .as_str()
+                                        .is_some_and(|signature| !signature.is_empty()) =>
+                                {
+                                    ""
+                                }
+                                None => return Err(decode("missing reasoning detail text")),
+                            };
+                            native["_text"] = json!(text);
+                        }
+                        "reasoning.encrypted" => {
+                            native["data"] = json!(event_string(detail, "data")?);
+                        }
+                        _ => return Err(decode("unsupported reasoning detail type")),
+                    }
+                    let item = self.items.entry(0).or_insert_with(
+                        || json!({"type":"chat","reasoning_field":field,"details":[]}),
+                    );
+                    let saved = item["details"].as_array_mut().unwrap();
+                    let merge = saved.last_mut().filter(|last| {
+                        kind != "reasoning.encrypted"
+                            && last["type"] == kind
+                            && (last.get("index").is_none()
+                                || native.get("index").is_none()
+                                || last["index"] == native["index"])
+                    });
+                    if let Some(last) = merge {
+                        let mut text = last["_text"].as_str().unwrap_or("").to_owned();
+                        text.push_str(native["_text"].as_str().unwrap_or(""));
+                        last["_text"] = json!(text);
+                        for field in ["id", "format", "index", "signature"] {
+                            if last.get(field).is_none_or(Value::is_null) {
+                                if let Some(value) = native.get(field) {
+                                    last[field] = value.clone();
+                                }
+                            }
+                        }
+                    } else {
+                        saved.push(native);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn finish_chat_details(&mut self) -> Result<Vec<ProviderFragment>> {
+        let mut fragments = Vec::new();
+        if let Some(details) = self
+            .items
+            .get_mut(&0)
+            .and_then(|item| item.get_mut("details"))
+            .and_then(Value::as_array_mut)
+        {
+            for detail in details {
+                if let Some(text) = detail.as_object_mut().unwrap().remove("_text") {
+                    let text = text
+                        .as_str()
+                        .ok_or_else(|| decode("invalid pending reasoning detail"))?;
+                    let offset = if let Some(offset) = self.chat_reasoning.find(text) {
+                        offset
+                    } else {
+                        let offset = self.chat_reasoning.len();
+                        self.chat_reasoning.push_str(text);
+                        self.reasoning_hash.update(text.as_bytes());
+                        fragments.push(ProviderFragment::Reasoning(text.into()));
+                        offset
+                    };
+                    detail["segments"] = json!([[offset, text.len()]]);
+                }
+            }
+        }
+        if self.chat_reasoning.len() > MAX_MESSAGE_BYTES {
+            return Err(InferenceError::new(
+                InferenceErrorKind::ResponseTooLarge,
+                "native reasoning exceeds budget",
+            ));
+        }
+        Ok(fragments)
+    }
+    fn accept(&mut self, fragments: Vec<ProviderFragment>) -> Result<Vec<ProviderFragment>> {
+        let mut output = Vec::with_capacity(fragments.len() + 1);
+        for fragment in fragments {
+            match &fragment {
+                ProviderFragment::Content(text) => self.content_hash.update(text.as_bytes()),
+                ProviderFragment::Reasoning(text) => self.reasoning_hash.update(text.as_bytes()),
+                ProviderFragment::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    let entry = self
+                        .calls
+                        .entry(*index)
+                        .or_insert_with(|| (String::new(), String::new(), String::new()));
+                    if let Some(id) = id {
+                        entry.0 = id.clone();
+                    }
+                    if let Some(name) = name {
+                        entry.1 = name.clone();
+                    }
+                    entry.2.push_str(arguments);
+                    if entry.2.len() > MAX_MESSAGE_BYTES {
+                        return Err(InferenceError::new(
+                            InferenceErrorKind::ResponseTooLarge,
+                            "native tool arguments exceed budget",
+                        ));
+                    }
+                }
+                ProviderFragment::Finished(_) => {
+                    if self.source.api == ApiFormat::ChatCompletions {
+                        output.extend(self.finish_chat_details()?);
+                    }
+                    let guard = json!({"content":format!("{:x}",self.content_hash.clone().finalize()),"reasoning":format!("{:x}",self.reasoning_hash.clone().finalize()),"calls":self.calls.values().map(|(id,name,arguments)|json!({"id":id,"name":name,"arguments":text_hash(&serde_json::from_str::<Value>(arguments).map(|value|value.to_string()).unwrap_or_else(|_|arguments.clone()))})).collect::<Vec<_>>()});
+                    let extension = self
+                        .source
+                        .envelope(guard, self.items.values().cloned().collect());
+                    if serde_json::to_vec(&extension)
+                        .map_err(|_| decode("invalid native replay metadata"))?
+                        .len()
+                        > MAX_MESSAGE_BYTES
+                    {
+                        return Err(InferenceError::new(
+                            InferenceErrorKind::ResponseTooLarge,
+                            "native replay metadata exceeds budget",
+                        ));
+                    }
+                    output.push(ProviderFragment::Extension(extension));
+                }
+                _ => (),
+            }
+            output.push(fragment);
+        }
+        Ok(output)
+    }
+}
+fn validate_native_fields(source: &Value) -> Result<()> {
+    if !source.is_object() {
+        return Err(decode("invalid native content item"));
+    }
+    for key in [
+        "id",
+        "status",
+        "phase",
+        "call_id",
+        "name",
+        "encrypted_content",
+        "signature",
+        "data",
+    ] {
+        if source
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !value.is_string())
+        {
+            return Err(decode("invalid native string metadata"));
+        }
+    }
+    if source
+        .get("phase")
+        .and_then(Value::as_str)
+        .is_some_and(|phase| !matches!(phase, "commentary" | "final_answer"))
+    {
+        return Err(decode("unsupported native message phase"));
+    }
+    if source
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| !matches!(status, "in_progress" | "completed" | "incomplete"))
+    {
+        return Err(decode("unsupported native item status"));
+    }
+    Ok(())
+}
+fn copy_native_fields(source: &Value, target: &mut Value, fields: &[&str]) {
+    for field in fields {
+        if let Some(value) = source.get(*field).filter(|value| !value.is_null()) {
+            target[*field] = value.clone();
+        }
+    }
+}
+fn replay_text(item: &Value, key: &str, text: &str) -> Option<String> {
+    let mut combined = String::new();
+    for segment in item[key].as_array()? {
+        let offset = usize::try_from(segment[0].as_u64()?).ok()?;
+        let length = usize::try_from(segment[1].as_u64()?).ok()?;
+        combined.push_str(text.get(offset..offset.checked_add(length)?)?);
+    }
+    Some(combined)
+}
+
 pub(crate) enum ProviderDecoder {
-    Format(FormatDecoder),
-    OpenAiResponses(FormatDecoder),
+    OpenAiResponses(NativeDecoder),
+    OpenAiChat(NativeDecoder),
+    DeepSeekChat(NativeDecoder),
+    DeepSeekResponses(NativeDecoder),
+    DeepSeekMessages(NativeDecoder),
+    OpenRouterChat(NativeDecoder),
+    AnthropicMessages(NativeDecoder),
+    OpenRouterResponses(NativeDecoder),
+    OpenRouterMessages(NativeDecoder),
 }
 
 impl ProviderDecoder {
     #[cfg(test)]
     pub(crate) fn format(&self) -> ApiFormat {
         match self {
-            Self::Format(decoder) | Self::OpenAiResponses(decoder) => decoder.format,
+            Self::OpenAiResponses(decoder)
+            | Self::AnthropicMessages(decoder)
+            | Self::OpenRouterResponses(decoder)
+            | Self::OpenRouterMessages(decoder)
+            | Self::OpenAiChat(decoder)
+            | Self::DeepSeekChat(decoder)
+            | Self::OpenRouterChat(decoder)
+            | Self::DeepSeekResponses(decoder)
+            | Self::DeepSeekMessages(decoder) => decoder.decoder.format,
         }
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
         match self {
-            Self::Format(decoder) => decoder.push(chunk),
-            Self::OpenAiResponses(decoder) => {
-                decoder.push_with(chunk, OpenAi::<ResponsesRequest>::consume_event)
-            }
+            Self::OpenAiResponses(decoder)
+            | Self::AnthropicMessages(decoder)
+            | Self::OpenRouterResponses(decoder)
+            | Self::OpenRouterMessages(decoder)
+            | Self::OpenAiChat(decoder)
+            | Self::DeepSeekChat(decoder)
+            | Self::OpenRouterChat(decoder)
+            | Self::DeepSeekResponses(decoder)
+            | Self::DeepSeekMessages(decoder) => decoder.push(chunk),
         }
     }
 
     pub(crate) fn finish(self) -> Result<Vec<ProviderFragment>> {
         match self {
-            Self::Format(decoder) => decoder.finish(),
-            Self::OpenAiResponses(decoder) => {
-                decoder.finish_with(OpenAi::<ResponsesRequest>::consume_event)
-            }
+            Self::OpenAiResponses(decoder)
+            | Self::AnthropicMessages(decoder)
+            | Self::OpenRouterResponses(decoder)
+            | Self::OpenRouterMessages(decoder)
+            | Self::OpenAiChat(decoder)
+            | Self::DeepSeekChat(decoder)
+            | Self::OpenRouterChat(decoder)
+            | Self::DeepSeekResponses(decoder)
+            | Self::DeepSeekMessages(decoder) => decoder.finish(),
         }
     }
 }
@@ -270,15 +850,32 @@ pub(crate) struct ApiMessage<T> {
     pub message: T,
     #[serde(skip)]
     pub extension: Option<serde_json::Map<String, Value>>,
+    #[serde(skip)]
+    source_index: usize,
+    #[serde(skip)]
+    source_guard: Option<Value>,
+    #[serde(skip)]
+    source_prefix: String,
+    #[serde(skip)]
+    source_reasoning: Option<String>,
 }
 impl<T> ApiMessage<T> {
     fn new(message: T, extension: Option<serde_json::Map<String, Value>>) -> Self {
-        Self { message, extension }
+        Self {
+            message,
+            extension,
+            source_index: 0,
+            source_guard: None,
+            source_prefix: String::new(),
+            source_reasoning: None,
+        }
     }
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ChatCompletionsRequest {
+    #[serde(skip)]
+    replay_prefix: String,
     #[serde(skip)]
     #[allow(dead_code)]
     // Carried to concrete processors for opaque vendor use, never emitted as an API field.
@@ -327,6 +924,8 @@ fn serialize_messages<S: serde::Serializer>(
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct MessagesRequest {
     #[serde(skip)]
+    replay_prefix: String,
+    #[serde(skip)]
     #[allow(dead_code)]
     // Carried to concrete processors for opaque vendor use, never emitted as an API field.
     pub(crate) session_extension: Option<String>,
@@ -349,6 +948,8 @@ pub(crate) struct MessagesRequest {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ResponsesRequest {
+    #[serde(skip)]
+    replay_prefix: String,
     #[serde(skip)]
     #[allow(dead_code)]
     // Carried to concrete processors for opaque vendor use, never emitted as an API field.
@@ -381,6 +982,14 @@ pub(crate) struct ChatAssistant {
     content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_opaque: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reasoning_details: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<Value>,
 }
@@ -466,6 +1075,75 @@ fn user_content(content: String, images: Vec<InferenceImage>, format: ApiFormat)
     json!(parts)
 }
 
+fn selected_chat_reasoning(
+    delta: &serde_json::Map<String, Value>,
+) -> Result<Option<(&'static str, &str)>> {
+    let mut selected = None;
+    for field in ["reasoning_content", "reasoning", "reasoning_text"] {
+        if let Some(value) = delta.get(field).filter(|value| !value.is_null()) {
+            let text = value
+                .as_str()
+                .ok_or_else(|| decode("invalid Chat reasoning text"))?;
+            if selected.is_none() && !text.is_empty() {
+                selected = Some((field, text));
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn text_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn message_prefixes(
+    messages: &[InferenceMessage],
+    tools: &[inference_core::InferenceToolDefinition],
+) -> (Vec<String>, String) {
+    let mut hasher = Sha256::new();
+    let tools = serde_json::to_vec(tools).expect("finite validated tools");
+    hasher.update((tools.len() as u64).to_be_bytes());
+    hasher.update(tools);
+    let mut prefixes = Vec::with_capacity(messages.len());
+    for message in messages {
+        prefixes.push(format!("{:x}", hasher.clone().finalize()));
+        let mut value = serde_json::to_value(message).expect("finite validated message");
+        value.as_object_mut().unwrap().remove("extension");
+        let bytes = serde_json::to_vec(&value).expect("finite message");
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    }
+    (prefixes, format!("{:x}", hasher.finalize()))
+}
+
+fn message_guard(message: &InferenceMessage) -> Value {
+    let (content, reasoning, calls) = match message {
+        InferenceMessage::Assistant {content,reasoning,tool_calls,..} => (
+            content.as_deref().unwrap_or(""), reasoning.as_deref().unwrap_or(""),
+            tool_calls.iter().map(|call|json!({"id":call.id,"name":call.name,"arguments":text_hash(&call.arguments.to_string())})).collect::<Vec<_>>()
+        ),
+        InferenceMessage::System {content,..} | InferenceMessage::User {content,..} | InferenceMessage::Tool {content,..} => (content.as_str(),"",vec![]),
+    };
+    json!({"content":text_hash(content),"reasoning":text_hash(reasoning),"calls":calls})
+}
+
+fn bind_sources<T>(
+    messages: &mut [ApiMessage<T>],
+    index: usize,
+    guard: &Value,
+    reasoning: Option<String>,
+    prefix: &str,
+) {
+    for message in messages.iter_mut() {
+        message.source_index = index;
+        message.source_guard = Some(guard.clone());
+        message.source_prefix = prefix.to_owned();
+    }
+    if let Some(first) = messages.first_mut() {
+        first.source_reasoning = reasoning;
+    }
+}
+
 impl TryFrom<DomainRequest> for ChatCompletionsRequest {
     type Error = InferenceError;
     fn try_from(mut request: DomainRequest) -> Result<Self> {
@@ -473,7 +1151,14 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
         let mut messages = Vec::new();
         let mut pending = HashSet::new();
         let mut image_blocks = Vec::new();
-        for message in request.messages {
+        let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
+        for (source_index, message) in request.messages.into_iter().enumerate() {
+            let first = messages.len();
+            let guard = message_guard(&message);
+            let source_reasoning = match &message {
+                InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
+                _ => None,
+            };
             let extension = match &message {
                 InferenceMessage::System { extension, .. }
                 | InferenceMessage::User { extension, .. }
@@ -497,9 +1182,16 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                 } => {
                     pending.extend(tool_calls.iter().map(|call| call.id.clone()));
                     messages.push(ApiMessage::new(ChatMessage::Assistant(ChatAssistant {
-                        role: "assistant", content, reasoning_content: reasoning,
+                        role: "assistant", content, reasoning_content: reasoning, reasoning:None,reasoning_text:None,reasoning_opaque:None,reasoning_details:vec![],
                         tool_calls: tool_calls.into_iter().map(|call|json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}})).collect(),
                     }), extension));
+                    bind_sources(
+                        &mut messages[first..],
+                        source_index,
+                        &guard,
+                        source_reasoning,
+                        &prefixes[source_index],
+                    );
                     continue;
                 }
 
@@ -533,8 +1225,15 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                     None,
                 ));
             }
+            bind_sources(
+                &mut messages[first..],
+                source_index,
+                &guard,
+                source_reasoning,
+                &prefixes[source_index],
+            );
         }
-        Ok(Self { session_extension: request.session_extension, model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
+        Ok(Self { replay_prefix, session_extension: request.session_extension, model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
     }
 }
 
@@ -574,7 +1273,14 @@ impl TryFrom<DomainRequest> for MessagesRequest {
         }
         let mut system = Vec::new();
         let mut messages = Vec::new();
-        for message in request.messages {
+        let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
+        for (source_index, message) in request.messages.into_iter().enumerate() {
+            let first = messages.len();
+            let guard = message_guard(&message);
+            let source_reasoning = match &message {
+                InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
+                _ => None,
+            };
             let extension = match &message {
                 InferenceMessage::System { extension, .. }
                 | InferenceMessage::User { extension, .. }
@@ -641,8 +1347,15 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                     extension,
                 ),
             }
+            bind_sources(
+                &mut messages[first..],
+                source_index,
+                &guard,
+                source_reasoning,
+                &prefixes[source_index],
+            );
         }
-        Ok(Self { session_extension: request.session_extension, model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
+        Ok(Self { replay_prefix, session_extension: request.session_extension, model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
     }
 }
 
@@ -654,7 +1367,14 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
             return Err(invalid("Responses cannot encode stop sequences"));
         }
         let mut input = Vec::new();
-        for message in request.messages {
+        let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
+        for (source_index, message) in request.messages.into_iter().enumerate() {
+            let first = input.len();
+            let guard = message_guard(&message);
+            let source_reasoning = match &message {
+                InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
+                _ => None,
+            };
             let extension = match &message {
                 InferenceMessage::System { extension, .. }
                 | InferenceMessage::User { extension, .. }
@@ -676,7 +1396,8 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                 } => {
                     if content.as_ref().is_none_or(String::is_empty) && tool_calls.is_empty() {
                         input.push(ApiMessage::new(ResponsesInput::ReasoningOnly { reasoning: reasoning.unwrap_or_default(), content }, extension));
-                        continue;
+                        bind_sources(&mut input[first..], source_index, &guard, source_reasoning, &prefixes[source_index]);
+                    continue;
                     }
                     if let Some(content) = content.filter(|text|!text.is_empty()) {
                         input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"assistant","content":[{"type":"output_text","text":content}]})), extension.clone()));
@@ -694,8 +1415,15 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                     json!({"type":"function_call_output","call_id":call_id,"output":user_content(content, images, ApiFormat::Responses)}),
                 ), extension)),
             }
+            bind_sources(
+                &mut input[first..],
+                source_index,
+                &guard,
+                source_reasoning,
+                &prefixes[source_index],
+            );
         }
-        Ok(Self { session_extension: request.session_extension, model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
+        Ok(Self { replay_prefix, session_extension: request.session_extension, model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
     }
 }
 
@@ -703,12 +1431,14 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
 enum ThinkingMode {
     Enabled,
     Disabled,
+    Adaptive,
 }
 impl ThinkingMode {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "enabled" => Some(Self::Enabled),
             "disabled" => Some(Self::Disabled),
+            "adaptive" => Some(Self::Adaptive),
             _ => None,
         }
     }
@@ -716,6 +1446,7 @@ impl ThinkingMode {
         match self {
             Self::Enabled => "enabled",
             Self::Disabled => "disabled",
+            Self::Adaptive => "adaptive",
         }
     }
 }
@@ -750,7 +1481,10 @@ impl Vendor {
                     Self::DeepSeek,
                     ApiFormat::ChatCompletions | ApiFormat::Messages | ApiFormat::Responses
                 )
-                | (Self::OpenRouter, ApiFormat::ChatCompletions)
+                | (
+                    Self::OpenRouter,
+                    ApiFormat::ChatCompletions | ApiFormat::Responses | ApiFormat::Messages
+                )
         )
     }
 }
@@ -758,6 +1492,51 @@ impl Vendor {
 pub(crate) struct Transport {
     base_url: Url,
     api_key: String,
+    reasoning_scope: String,
+}
+
+#[derive(Default, Serialize)]
+struct OpenAiChatOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
+}
+#[derive(Default, Serialize)]
+struct ResponsesOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<ResponseReasoningOptions>,
+}
+#[derive(Serialize)]
+struct ResponseReasoningOptions {
+    effort: String,
+    summary: &'static str,
+}
+
+#[derive(Default, Serialize)]
+struct AnthropicOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<AnthropicThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<AnthropicOutputConfig>,
+}
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicThinking {
+    Enabled {
+        budget_tokens: u32,
+        display: &'static str,
+    },
+    Disabled,
+    Adaptive {
+        display: &'static str,
+    },
+}
+#[derive(Serialize)]
+struct AnthropicOutputConfig {
+    effort: String,
 }
 
 #[derive(Default, Serialize)]
@@ -781,7 +1560,8 @@ struct OpenRouterOptions {
 
 #[derive(Serialize)]
 struct RouterReasoning {
-    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
 }
@@ -796,11 +1576,13 @@ struct VendorRequest<'a, T, O> {
 
 pub(crate) struct OpenAi<T> {
     transport: Transport,
+    reasoning_effort: Option<String>,
     request: std::marker::PhantomData<T>,
 }
 
 pub(crate) struct Anthropic<T> {
     transport: Transport,
+    options: AnthropicOptions,
     request: std::marker::PhantomData<T>,
 }
 
@@ -824,6 +1606,8 @@ pub(crate) enum ApiAdapter {
     DeepSeekMessages(DeepSeek<MessagesRequest>),
     DeepSeekResponses(DeepSeek<ResponsesRequest>),
     OpenRouterChat(OpenRouter<ChatCompletionsRequest>),
+    OpenRouterResponses(OpenRouter<ResponsesRequest>),
+    OpenRouterMessages(OpenRouter<MessagesRequest>),
 }
 
 pub(crate) fn build_adapter(
@@ -840,51 +1624,115 @@ pub(crate) fn build_adapter(
             "provider API key contains an invalid control character",
         ));
     }
-    if !(matches!(vendor, Vendor::DeepSeek | Vendor::OpenRouter)
-        && format == ApiFormat::ChatCompletions)
+    let openai_options = vendor == Vendor::OpenAi;
+    let router_options = vendor == Vendor::OpenRouter && format == ApiFormat::ChatCompletions;
+    let anthropic_options = vendor == Vendor::Anthropic && format == ApiFormat::Messages;
+    let deepseek_options = vendor == Vendor::DeepSeek && format == ApiFormat::ChatCompletions;
+    if !openai_options
+        && !router_options
+        && !anthropic_options
+        && !deepseek_options
         && (route.thinking.is_some() || route.reasoning_effort.is_some())
     {
         return Err(invalid(
-            "thinking/reasoning_effort options are supported only for DeepSeek/OpenRouter chat_completions",
+            "thinking options are unsupported for the selected provider/API format",
         ));
     }
     let thinking = route
         .thinking
-        .map(|value| {
-            ThinkingMode::parse(value)
-                .ok_or_else(|| invalid("thinking must be enabled or disabled"))
-        })
+        .map(|value| ThinkingMode::parse(value).ok_or_else(|| invalid("unsupported thinking mode")))
         .transpose()?;
-    let reasoning_effort = match (thinking, route.reasoning_effort) {
-        (Some(ThinkingMode::Enabled), Some("high")) => Some("high".to_owned()),
-        (Some(ThinkingMode::Enabled), Some("max")) if vendor == Vendor::DeepSeek => {
-            Some("max".to_owned())
+    if thinking == Some(ThinkingMode::Adaptive) && !anthropic_options {
+        return Err(invalid("adaptive thinking requires Anthropic Messages"));
+    }
+    let reasoning_effort = if openai_options || router_options {
+        if route.reasoning_effort.is_some_and(|effort| {
+            !matches!(
+                effort,
+                "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+            )
+        }) {
+            return Err(invalid("unsupported reasoning effort"));
         }
-        (Some(ThinkingMode::Enabled), None) => {
-            return Err(invalid("enabled thinking requires reasoning_effort"));
+        if thinking == Some(ThinkingMode::Disabled)
+            && route
+                .reasoning_effort
+                .is_some_and(|effort| effort != "none")
+        {
+            return Err(invalid("disabled thinking conflicts with reasoning effort"));
         }
-        (_, None) => None,
-        _ => {
+        route.reasoning_effort.map(str::to_owned)
+    } else if anthropic_options {
+        if route
+            .reasoning_effort
+            .is_some_and(|effort| !matches!(effort, "low" | "medium" | "high" | "max"))
+        {
+            return Err(invalid("unsupported Anthropic reasoning effort"));
+        }
+        if route.reasoning_effort.is_some() && thinking != Some(ThinkingMode::Adaptive) {
             return Err(invalid(
-                "reasoning_effort requires enabled thinking: DeepSeek supports high/max; OpenRouter supports high",
+                "Anthropic reasoning effort requires explicit adaptive thinking",
             ));
+        }
+        route.reasoning_effort.map(str::to_owned)
+    } else {
+        match (thinking, route.reasoning_effort) {
+            (Some(ThinkingMode::Enabled), Some("high" | "max")) if deepseek_options => {
+                route.reasoning_effort.map(str::to_owned)
+            }
+            (Some(ThinkingMode::Enabled), None) => {
+                return Err(invalid(
+                    "enabled DeepSeek thinking requires reasoning effort",
+                ))
+            }
+            (_, None) => None,
+            _ => {
+                return Err(invalid(
+                    "DeepSeek reasoning effort requires enabled thinking and high or max",
+                ))
+            }
         }
     };
     let transport = Transport {
         base_url: route.base_url.clone(),
         api_key: route.api_key.to_owned(),
+        reasoning_scope: format!("{:?}:{:?}", route.thinking, route.reasoning_effort),
     };
     let request = std::marker::PhantomData;
     Ok(match (vendor, format) {
-        (Vendor::OpenAi, ApiFormat::ChatCompletions) => {
-            ApiAdapter::OpenAiChat(OpenAi { transport, request })
-        }
+        (Vendor::OpenAi, ApiFormat::ChatCompletions) => ApiAdapter::OpenAiChat(OpenAi {
+            transport,
+            reasoning_effort: match route.thinking {
+                Some("disabled") => Some("none".into()),
+                Some("enabled") => Some(route.reasoning_effort.unwrap_or("medium").into()),
+                _ => route.reasoning_effort.map(str::to_owned),
+            },
+            request,
+        }),
         (Vendor::OpenAi, ApiFormat::Responses) => ApiAdapter::OpenAiResponses(OpenAi {
             transport,
+            reasoning_effort: match route.thinking {
+                Some("disabled") => Some("none".into()),
+                Some("enabled") => Some(route.reasoning_effort.unwrap_or("medium").into()),
+                _ => route.reasoning_effort.map(str::to_owned),
+            },
             request: std::marker::PhantomData,
         }),
         (Vendor::Anthropic, ApiFormat::Messages) => ApiAdapter::AnthropicMessages(Anthropic {
             transport,
+            options: AnthropicOptions {
+                thinking: thinking.map(|mode| match mode {
+                    ThinkingMode::Enabled => AnthropicThinking::Enabled {
+                        budget_tokens: 1024,
+                        display: "summarized",
+                    },
+                    ThinkingMode::Disabled => AnthropicThinking::Disabled,
+                    ThinkingMode::Adaptive => AnthropicThinking::Adaptive {
+                        display: "summarized",
+                    },
+                }),
+                output_config: reasoning_effort.map(|effort| AnthropicOutputConfig { effort }),
+            },
             request: std::marker::PhantomData,
         }),
         (Vendor::DeepSeek, ApiFormat::ChatCompletions) => ApiAdapter::DeepSeekChat(DeepSeek {
@@ -911,14 +1759,28 @@ pub(crate) fn build_adapter(
             ApiAdapter::OpenRouterChat(OpenRouter {
                 transport,
                 options: OpenRouterOptions {
-                    reasoning: thinking.map(|mode| RouterReasoning {
-                        enabled: mode == ThinkingMode::Enabled,
-                        effort: reasoning_effort,
-                    }),
+                    reasoning: if thinking.is_some() || reasoning_effort.is_some() {
+                        Some(RouterReasoning {
+                            enabled: thinking.map(|mode| mode == ThinkingMode::Enabled),
+                            effort: reasoning_effort,
+                        })
+                    } else {
+                        None
+                    },
                 },
                 request,
             })
         }
+        (Vendor::OpenRouter, ApiFormat::Responses) => ApiAdapter::OpenRouterResponses(OpenRouter {
+            transport,
+            options: OpenRouterOptions::default(),
+            request: std::marker::PhantomData,
+        }),
+        (Vendor::OpenRouter, ApiFormat::Messages) => ApiAdapter::OpenRouterMessages(OpenRouter {
+            transport,
+            options: OpenRouterOptions::default(),
+            request: std::marker::PhantomData,
+        }),
         _ => return Err(invalid("provider does not support the selected API format")),
     })
 }
@@ -929,12 +1791,12 @@ impl ApiAdapter {
             Self::OpenAiChat(_) | Self::DeepSeekChat(_) | Self::OpenRouterChat(_) => {
                 Ok(ApiRequest::ChatCompletions(request.try_into()?))
             }
-            Self::AnthropicMessages(_) | Self::DeepSeekMessages(_) => {
-                Ok(ApiRequest::Messages(request.try_into()?))
-            }
-            Self::OpenAiResponses(_) | Self::DeepSeekResponses(_) => {
-                Ok(ApiRequest::Responses(request.try_into()?))
-            }
+            Self::AnthropicMessages(_)
+            | Self::DeepSeekMessages(_)
+            | Self::OpenRouterMessages(_) => Ok(ApiRequest::Messages(request.try_into()?)),
+            Self::OpenAiResponses(_)
+            | Self::DeepSeekResponses(_)
+            | Self::OpenRouterResponses(_) => Ok(ApiRequest::Responses(request.try_into()?)),
         }
     }
 
@@ -961,6 +1823,12 @@ impl ApiAdapter {
             (Self::OpenRouterChat(handler), ApiRequest::ChatCompletions(request)) => {
                 handler.process(request)
             }
+            (Self::OpenRouterResponses(handler), ApiRequest::Responses(request)) => {
+                handler.process(request)
+            }
+            (Self::OpenRouterMessages(handler), ApiRequest::Messages(request)) => {
+                handler.process(request)
+            }
             _ => Err(invalid(
                 "request format does not match the selected API adapter",
             )),
@@ -968,9 +1836,352 @@ impl ApiAdapter {
     }
 }
 
+fn replay_parts(item: &Value, key: &str, text: &str) -> Option<Vec<Value>> {
+    let mut parts = item[key]
+        .as_object()?
+        .iter()
+        .map(|(index, part)| Some((index.parse::<usize>().ok()?, part)))
+        .collect::<Option<Vec<_>>>()?;
+    parts.sort_by_key(|(index, _)| *index);
+    parts
+        .into_iter()
+        .map(|(_, part)| {
+            let text = replay_text(part, "segments", text)?;
+            Some(if part["type"] == "refusal" {
+                json!({"type":"refusal","refusal":text})
+            } else if part["type"] == "output_text" {
+                json!({"type":"output_text","text":text,"annotations":[]})
+            } else {
+                json!({"type":part["type"],"text":text})
+            })
+        })
+        .collect()
+}
+
+fn response_input(request: &ResponsesRequest, source: &ReplaySource) -> Result<Vec<Value>> {
+    let mut output = Vec::new();
+    let mut position = 0;
+    while position < request.input.len() {
+        let first = position;
+        let index = request.input[first].source_index;
+        while position < request.input.len() && request.input[position].source_index == index {
+            position += 1;
+        }
+        let group = &request.input[first..position];
+        let extension = group[0].extension.as_ref();
+        let guard = group[0].source_guard.as_ref();
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut calls = BTreeMap::new();
+        for item in group {
+            if let Some(text) = &item.source_reasoning {
+                reasoning.push_str(text);
+            }
+            match &item.message {
+                ResponsesInput::Item(value) if value["role"] == "assistant" => {
+                    for part in value["content"].as_array().into_iter().flatten() {
+                        if let Some(text) = part["text"].as_str() {
+                            content.push_str(text);
+                        }
+                    }
+                }
+                ResponsesInput::Item(value) if value["type"] == "function_call" => {
+                    calls.insert(
+                        value["call_id"].as_str().unwrap_or("").to_owned(),
+                        value.clone(),
+                    );
+                }
+                _ => (),
+            }
+        }
+        if let (Some(extension), Some(guard)) = (extension, guard) {
+            if (ReplaySource {
+                prefix: group[0].source_prefix.clone(),
+                ..source.clone()
+            })
+            .matches(extension, guard)
+            {
+                if let Some(items) = extension.get("items").and_then(Value::as_array) {
+                    let mut replay = Vec::new();
+                    let mut valid = true;
+                    for item in items {
+                        let mut native = json!({"type":item["type"]});
+                        copy_native_fields(
+                            item,
+                            &mut native,
+                            &[
+                                "id",
+                                "status",
+                                "phase",
+                                "call_id",
+                                "name",
+                                "encrypted_content",
+                            ],
+                        );
+                        match item["type"].as_str() {
+                            Some("message") => {
+                                let Some(text) = replay_text(item, "content_segments", &content)
+                                else {
+                                    valid = false;
+                                    break;
+                                };
+                                native["role"] = json!("assistant");
+                                native["status"] = json!("completed");
+                                native["content"] = if let Some(parts) =
+                                    replay_parts(item, "content_parts", &content)
+                                {
+                                    json!(parts)
+                                } else if item["refusal"] == true {
+                                    json!([{"type":"refusal","refusal":text}])
+                                } else {
+                                    json!([{"type":"output_text","text":text,"annotations":[]}])
+                                };
+                            }
+                            Some("reasoning") => {
+                                let Some(text) =
+                                    replay_text(item, "reasoning_segments", &reasoning)
+                                else {
+                                    valid = false;
+                                    break;
+                                };
+                                if item.get("summary_parts").is_some() {
+                                    native["summary"] =
+                                        json!(replay_parts(item, "summary_parts", &reasoning)
+                                            .ok_or_else(|| invalid(
+                                                "invalid native summary layout"
+                                            ))?);
+                                    if item["reasoning_parts"]
+                                        .as_object()
+                                        .is_some_and(|parts| !parts.is_empty())
+                                    {
+                                        native["content"] = json!(replay_parts(
+                                            item,
+                                            "reasoning_parts",
+                                            &reasoning
+                                        )
+                                        .ok_or_else(|| invalid(
+                                            "invalid native reasoning layout"
+                                        ))?);
+                                    }
+                                } else if item["reasoning_kind"] == "reasoning_text" {
+                                    native["content"] =
+                                        json!([{"type":"reasoning_text","text":text}]);
+                                    native["summary"] = json!([]);
+                                } else {
+                                    native["summary"] = if text.is_empty() {
+                                        json!([])
+                                    } else {
+                                        json!([{"type":"summary_text","text":text}])
+                                    };
+                                }
+                            }
+                            Some("function_call") => {
+                                let Some(call) =
+                                    item["call_id"].as_str().and_then(|id| calls.get(id))
+                                else {
+                                    valid = false;
+                                    break;
+                                };
+                                native["arguments"] = call["arguments"].clone();
+                                native["name"] = call["name"].clone();
+                            }
+                            _ => {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        replay.push(native);
+                    }
+                    if valid && !replay.is_empty() {
+                        output.extend(replay);
+                        continue;
+                    }
+                }
+            }
+        }
+        for item in group {
+            let mut value = match &item.message {
+                ResponsesInput::Item(value) => value.clone(),
+                ResponsesInput::ReasoningOnly { content, reasoning } => {
+                    if !reasoning.is_empty() && content.as_ref().is_none_or(String::is_empty) {
+                        return Err(invalid("Responses cannot encode reasoning-only assistant history without matching native metadata"));
+                    }
+                    json!({"role":"assistant","content":content.as_deref().unwrap_or("")})
+                }
+            };
+            if value["role"] == "assistant" && value["content"].is_array() {
+                value["type"] = json!("message");
+                value["status"] = json!("completed");
+                value["id"] = json!(format!("msg_margatroid_{index}"));
+                for part in value["content"].as_array_mut().unwrap() {
+                    part["annotations"] = json!([]);
+                }
+            }
+            output.push(value);
+        }
+    }
+    Ok(output)
+}
+
+fn restore_anthropic_message(
+    message: &mut ApiMessage<MessagesMessage>,
+    source: &ReplaySource,
+) -> Result<()> {
+    let MessagesMessage::Assistant(assistant) = &mut message.message else {
+        return Ok(());
+    };
+    let valid = message
+        .extension
+        .as_ref()
+        .zip(message.source_guard.as_ref())
+        .filter(|(extension, guard)| {
+            ReplaySource {
+                prefix: message.source_prefix.clone(),
+                ..source.clone()
+            }
+            .matches(extension, guard)
+        });
+    let Some((extension, _)) = valid else {
+        if assistant.content.is_empty()
+            && assistant
+                .reasoning
+                .as_ref()
+                .is_some_and(|text| !text.is_empty())
+        {
+            return Err(invalid("Messages provider cannot encode reasoning-only assistant history without a matching thinking signature"));
+        }
+        return Ok(());
+    };
+    let Some(items) = extension.get("items").and_then(Value::as_array) else {
+        return Err(invalid("invalid native Messages replay layout"));
+    };
+    let content = assistant
+        .content
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<String>();
+    let reasoning = assistant.reasoning.as_deref().unwrap_or("");
+    let calls = assistant
+        .content
+        .iter()
+        .filter(|part| part["type"] == "tool_use")
+        .map(|part| (part["id"].as_str().unwrap_or(""), part))
+        .collect::<BTreeMap<_, _>>();
+    let mut restored = Vec::new();
+    for item in items {
+        let native = match item["type"].as_str() {
+            Some("text") => {
+                json!({"type":"text","text":replay_text(item,"content_segments",&content).ok_or_else(||invalid("invalid native text replay range"))?})
+            }
+            Some("thinking") => {
+                let signature = item["signature"]
+                    .as_str()
+                    .filter(|signature| !signature.is_empty())
+                    .ok_or_else(|| invalid("native thinking signature is missing"))?;
+                json!({"type":"thinking","thinking":replay_text(item,"reasoning_segments",reasoning).ok_or_else(||invalid("invalid native thinking replay range"))?,"signature":signature})
+            }
+            Some("redacted_thinking") => {
+                json!({"type":"redacted_thinking","data":event_string(item,"data")?})
+            }
+            Some("tool_use") => calls
+                .get(item["id"].as_str().unwrap_or(""))
+                .ok_or_else(|| invalid("native tool replay association missing"))?
+                .to_owned()
+                .clone(),
+            _ => return Err(invalid("unsupported native Messages replay block")),
+        };
+        restored.push(native);
+    }
+    assistant.content = restored;
+    Ok(())
+}
+
+fn restore_chat_message(
+    message: &mut ApiMessage<ChatMessage>,
+    source: &ReplaySource,
+) -> Result<()> {
+    let ChatMessage::Assistant(assistant) = &mut message.message else {
+        return Ok(());
+    };
+    let Some((extension, guard)) = message
+        .extension
+        .as_ref()
+        .zip(message.source_guard.as_ref())
+    else {
+        return Ok(());
+    };
+    let source = ReplaySource {
+        prefix: message.source_prefix.clone(),
+        ..source.clone()
+    };
+    if !source.matches(extension, guard) {
+        return Ok(());
+    };
+    let Some(native) = extension
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item["type"] == "chat"))
+    else {
+        return Ok(());
+    };
+    let reasoning = assistant.reasoning_content.as_deref().unwrap_or("");
+    for detail in native["details"].as_array().into_iter().flatten() {
+        let mut value = json!({"type":detail["type"]});
+        copy_native_fields(
+            detail,
+            &mut value,
+            &["id", "format", "index", "signature", "data"],
+        );
+        match detail["type"].as_str() {
+            Some("reasoning.text") => {
+                value["text"] = json!(replay_text(detail, "segments", reasoning)
+                    .ok_or_else(|| invalid("invalid native reasoning detail range"))?)
+            }
+            Some("reasoning.summary") => {
+                value["summary"] = json!(replay_text(detail, "segments", reasoning)
+                    .ok_or_else(|| invalid("invalid native reasoning summary range"))?)
+            }
+            Some("reasoning.encrypted") => (),
+            _ => return Err(invalid("unsupported native reasoning detail")),
+        }
+        assistant.reasoning_details.push(value);
+    }
+    assistant.reasoning_opaque = native
+        .get("reasoning_opaque")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if native["reasoning_field"] == "reasoning" {
+        assistant.reasoning = assistant.reasoning_content.take();
+    }
+    if native["reasoning_field"] == "reasoning_text" {
+        assistant.reasoning_text = assistant.reasoning_content.take();
+    }
+    Ok(())
+}
+
+fn cache_key(session: Option<&str>) -> Option<String> {
+    session.map(text_hash)
+}
+fn bind_openai_cache(request: &mut ProviderHttpRequest, key: Option<&str>) -> Result<()> {
+    if let Some(key) = key {
+        let value = HeaderValue::from_str(key).map_err(|_| invalid("invalid cache identity"))?;
+        request.headers.insert("session_id", value.clone());
+        request.headers.insert("x-client-request-id", value);
+    }
+    Ok(())
+}
+
 impl OpenAi<ChatCompletionsRequest> {
     fn process(&self, mut request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
+        let source = ReplaySource {
+            provider: "openai".into(),
+            api: ApiFormat::ChatCompletions,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
         for message in &mut request.messages {
+            restore_chat_message(message, &source)?;
             if let ChatMessage::Assistant(assistant) = &mut message.message {
                 if assistant.content.as_ref().is_none_or(String::is_empty)
                     && assistant.tool_calls.is_empty()
@@ -979,15 +2190,38 @@ impl OpenAi<ChatCompletionsRequest> {
                         "OpenAI Chat Completions cannot encode reasoning-only assistant history",
                     ));
                 }
-                assistant.reasoning_content = None;
+                if assistant.reasoning_details.is_empty()
+                    && assistant.reasoning_opaque.is_none()
+                    && assistant.reasoning.is_none()
+                    && assistant.reasoning_text.is_none()
+                {
+                    assistant.reasoning_content = None;
+                }
             }
         }
-        self.transport.prepare(
-            &request,
+        debug_assert_eq!(request.replay_prefix.len(), 64);
+        let key = cache_key(request.session_extension.as_deref());
+        let options = OpenAiChatOptions {
+            prompt_cache_key: key.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+        };
+        let mut outbound = self.transport.prepare(
+            &VendorRequest {
+                request: &request,
+                options: &options,
+            },
             "/chat/completions",
             false,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
-        )
+            ProviderDecoder::OpenAiChat(NativeDecoder::new(
+                ApiFormat::ChatCompletions,
+                "openai",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
+        )?;
+        bind_openai_cache(&mut outbound, key.as_deref())?;
+        Ok(outbound)
     }
 }
 
@@ -1043,29 +2277,47 @@ impl OpenAi<ResponsesRequest> {
         }
     }
 
-    fn process(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest> {
-        let input = request
-            .input
-            .iter()
-            .map(|item| match &item.message {
-                ResponsesInput::Item(value) => value.clone(),
-                ResponsesInput::ReasoningOnly { reasoning, content } => {
-                    debug_assert!(
-                        !reasoning.is_empty() && content.as_ref().is_none_or(String::is_empty)
-                    );
-                    json!({"role":"assistant","content":content.as_deref().unwrap_or("")})
-                }
-            })
-            .collect();
-        self.transport.prepare(
-            &ResponsesHttpRequest {
-                request: &request,
-                input,
+    fn process(&self, mut request: ResponsesRequest) -> Result<ProviderHttpRequest> {
+        let source = ReplaySource {
+            provider: "openai".into(),
+            api: ApiFormat::Responses,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        let input = response_input(&request, &source)?;
+        let key = cache_key(request.session_extension.as_deref());
+        request.include = vec!["reasoning.encrypted_content".into()];
+        let options = ResponsesOptions {
+            prompt_cache_key: key.clone(),
+            reasoning: self
+                .reasoning_effort
+                .clone()
+                .map(|effort| ResponseReasoningOptions {
+                    effort,
+                    summary: "auto",
+                }),
+        };
+        let mut outbound = self.transport.prepare(
+            &VendorRequest {
+                request: &ResponsesHttpRequest {
+                    request: &request,
+                    input,
+                },
+                options: &options,
             },
             "/responses",
             false,
-            ProviderDecoder::OpenAiResponses(FormatDecoder::new(ApiFormat::Responses)),
-        )
+            ProviderDecoder::OpenAiResponses(NativeDecoder::new(
+                ApiFormat::Responses,
+                "openai",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
+        )?;
+        bind_openai_cache(&mut outbound, key.as_deref())?;
+        Ok(outbound)
     }
 }
 
@@ -1094,26 +2346,58 @@ impl MessagesRequest {
 
 impl Anthropic<MessagesRequest> {
     fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
-        for message in &request.messages {
-            if let MessagesMessage::Assistant(assistant) = &message.message {
-                if assistant.content.is_empty()
-                    && assistant
-                        .reasoning
-                        .as_ref()
-                        .is_some_and(|text| !text.is_empty())
+        if matches!(
+            self.options.thinking,
+            Some(AnthropicThinking::Enabled { .. })
+        ) && request.max_tokens <= 1024
+        {
+            return Err(invalid(
+                "enabled Anthropic thinking requires max_output_tokens greater than 1024",
+            ));
+        }
+        let source = ReplaySource {
+            provider: "anthropic".into(),
+            api: ApiFormat::Messages,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        for message in &mut request.messages {
+            restore_anthropic_message(message, &source)?;
+        }
+        request.merge_adjacent_assistants();
+        if let Some(system) = request.system.last_mut() {
+            system.message["cache_control"] = json!({"type":"ephemeral"});
+        }
+        if let Some(tool) = request.tools.last_mut() {
+            tool["cache_control"] = json!({"type":"ephemeral"});
+        }
+        if let Some(last) = request.messages.iter_mut().rev().find(
+            |item| matches!(&item.message,MessagesMessage::Other(value)if value["role"]=="user"),
+        ) {
+            if let MessagesMessage::Other(value) = &mut last.message {
+                if let Some(block) = value["content"]
+                    .as_array_mut()
+                    .and_then(|parts| parts.last_mut())
                 {
-                    return Err(invalid(
-                        "Messages provider cannot encode reasoning-only assistant history without fabricating signed thinking",
-                    ));
+                    block["cache_control"] = json!({"type":"ephemeral"});
                 }
             }
         }
-        request.merge_adjacent_assistants();
         self.transport.prepare(
-            &request,
+            &VendorRequest {
+                request: &request,
+                options: &self.options,
+            },
             "/messages",
             true,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Messages)),
+            ProviderDecoder::AnthropicMessages(NativeDecoder::new(
+                ApiFormat::Messages,
+                "anthropic",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
         )
     }
 }
@@ -1125,8 +2409,19 @@ impl DeepSeek<ChatCompletionsRequest> {
             .thinking
             .as_ref()
             .is_some_and(|option| option.r#type == "disabled");
+        let source = ReplaySource {
+            provider: "deepseek".into(),
+            api: ApiFormat::ChatCompletions,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
         for message in &mut request.messages {
+            restore_chat_message(message, &source)?;
             if let ChatMessage::Assistant(assistant) = &mut message.message {
+                if assistant.reasoning.is_some() || assistant.reasoning_text.is_some() {
+                    continue;
+                }
                 assistant.reasoning_content = if !disabled || !assistant.tool_calls.is_empty() {
                     Some(assistant.reasoning_content.take().unwrap_or_default())
                 } else {
@@ -1141,47 +2436,55 @@ impl DeepSeek<ChatCompletionsRequest> {
             },
             "/chat/completions",
             false,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
+            ProviderDecoder::DeepSeekChat(NativeDecoder::new(
+                ApiFormat::ChatCompletions,
+                "deepseek",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
         )
     }
 }
 
 impl DeepSeek<MessagesRequest> {
     fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
-        for message in &request.messages {
-            if let MessagesMessage::Assistant(assistant) = &message.message {
-                if assistant.content.is_empty()
-                    && assistant
-                        .reasoning
-                        .as_ref()
-                        .is_some_and(|text| !text.is_empty())
-                {
-                    return Err(invalid(
-                        "Messages provider cannot encode reasoning-only assistant history without fabricating signed thinking",
-                    ));
-                }
-            }
+        let source = ReplaySource {
+            provider: "deepseek".into(),
+            api: ApiFormat::Messages,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        for message in &mut request.messages {
+            restore_anthropic_message(message, &source)?;
         }
         request.merge_adjacent_assistants();
         self.transport.prepare(
             &request,
             "/messages",
             true,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Messages)),
+            ProviderDecoder::DeepSeekMessages(NativeDecoder::new(
+                ApiFormat::Messages,
+                "deepseek",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
         )
     }
 }
 
 impl DeepSeek<ResponsesRequest> {
     fn process(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest> {
-        let input = request
-            .input
-            .iter()
-            .filter_map(|item| match &item.message {
-                ResponsesInput::Item(value) => Some(value.clone()),
-                ResponsesInput::ReasoningOnly { .. } => None,
-            })
-            .collect();
+        let source = ReplaySource {
+            provider: "deepseek".into(),
+            api: ApiFormat::Responses,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        let input = response_input(&request, &source)?;
         self.transport.prepare(
             &ResponsesHttpRequest {
                 request: &request,
@@ -1189,26 +2492,165 @@ impl DeepSeek<ResponsesRequest> {
             },
             "/responses",
             false,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::Responses)),
+            ProviderDecoder::DeepSeekResponses(NativeDecoder::new(
+                ApiFormat::Responses,
+                "deepseek",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
         )
     }
 }
 
 impl OpenRouter<ChatCompletionsRequest> {
-    fn process(&self, request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
-        self.transport.prepare(
+    fn process(&self, mut request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
+        let source = ReplaySource {
+            provider: "openrouter".into(),
+            api: ApiFormat::ChatCompletions,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        for message in &mut request.messages {
+            restore_chat_message(message, &source)?;
+        }
+        let key = cache_key(request.session_extension.as_deref());
+        let mut outbound = self.transport.prepare(
             &VendorRequest {
                 request: &request,
                 options: &self.options,
             },
             "/chat/completions",
             false,
-            ProviderDecoder::Format(FormatDecoder::new(ApiFormat::ChatCompletions)),
-        )
+            ProviderDecoder::OpenRouterChat(NativeDecoder::new(
+                ApiFormat::ChatCompletions,
+                "openrouter",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
+        )?;
+        if let Some(key) = key {
+            outbound.headers.insert(
+                "x-session-id",
+                HeaderValue::from_str(&key).map_err(|_| invalid("invalid cache identity"))?,
+            );
+        }
+        Ok(outbound)
+    }
+}
+
+impl OpenRouter<ResponsesRequest> {
+    fn process(&self, mut request: ResponsesRequest) -> Result<ProviderHttpRequest> {
+        let source = ReplaySource {
+            provider: "openrouter".into(),
+            api: ApiFormat::Responses,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        let input = response_input(&request, &source)?;
+        let key = cache_key(request.session_extension.as_deref());
+        request.include = vec!["reasoning.encrypted_content".into()];
+        let options = ResponsesOptions {
+            prompt_cache_key: key.clone(),
+            reasoning: None,
+        };
+        let mut outbound = self.transport.prepare(
+            &VendorRequest {
+                request: &ResponsesHttpRequest {
+                    request: &request,
+                    input,
+                },
+                options: &options,
+            },
+            "/responses",
+            false,
+            ProviderDecoder::OpenRouterResponses(NativeDecoder::new(
+                ApiFormat::Responses,
+                "openrouter",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
+        )?;
+        if let Some(key) = key {
+            outbound.headers.insert(
+                "x-session-id",
+                HeaderValue::from_str(&key).map_err(|_| invalid("invalid cache identity"))?,
+            );
+        }
+        Ok(outbound)
+    }
+}
+impl OpenRouter<MessagesRequest> {
+    fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
+        let source = ReplaySource {
+            provider: "openrouter".into(),
+            api: ApiFormat::Messages,
+            model: request.model.clone(),
+            scope: self.transport.scope(),
+            prefix: request.replay_prefix.clone(),
+        };
+        for message in &mut request.messages {
+            restore_anthropic_message(message, &source)?;
+        }
+        request.merge_adjacent_assistants();
+        if let Some(system) = request.system.last_mut() {
+            system.message["cache_control"] = json!({"type":"ephemeral"});
+        }
+        if let Some(tool) = request.tools.last_mut() {
+            tool["cache_control"] = json!({"type":"ephemeral"});
+        }
+        if let Some(message) = request.messages.iter_mut().rev().find(
+            |item| matches!(&item.message,MessagesMessage::Other(value)if value["role"]=="user"),
+        ) {
+            if let MessagesMessage::Other(value) = &mut message.message {
+                if let Some(block) = value["content"]
+                    .as_array_mut()
+                    .and_then(|parts| parts.last_mut())
+                {
+                    block["cache_control"] = json!({"type":"ephemeral"});
+                }
+            }
+        }
+        let mut outbound = self.transport.prepare(
+            &request,
+            "/messages",
+            true,
+            ProviderDecoder::OpenRouterMessages(NativeDecoder::new(
+                ApiFormat::Messages,
+                "openrouter",
+                &request.model,
+                self.transport.scope(),
+                request.replay_prefix.clone(),
+            )),
+        )?;
+        if let Some(key) = cache_key(request.session_extension.as_deref()) {
+            outbound.headers.insert(
+                "x-session-id",
+                HeaderValue::from_str(&key).map_err(|_| invalid("invalid cache identity"))?,
+            );
+        }
+        Ok(outbound)
     }
 }
 
 impl Transport {
+    fn scope(&self) -> String {
+        let mut hash = Sha256::new();
+        for field in [
+            self.base_url.as_str(),
+            self.api_key.as_str(),
+            self.reasoning_scope.as_str(),
+        ] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field.as_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
+
     fn prepare<T: Serialize>(
         &self,
         request: &T,
@@ -1677,6 +3119,7 @@ impl FormatDecoder {
         }
     }
 
+    #[cfg(test)]
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
         self.push_with(chunk, |_, _| Ok(false))
     }
@@ -1684,7 +3127,7 @@ impl FormatDecoder {
     fn push_with(
         &mut self,
         chunk: &[u8],
-        consume_event: fn(&str, &Value) -> Result<bool>,
+        mut consume_event: impl FnMut(&str, &mut Value) -> Result<bool>,
     ) -> Result<Vec<ProviderFragment>> {
         self.bytes = self.bytes.saturating_add(chunk.len());
         if self.bytes > MAX_RESPONSE_BYTES {
@@ -1697,7 +3140,7 @@ impl FormatDecoder {
         let mut output = Vec::new();
         while let Some(index) = self.buffer.iter().position(|&byte| byte == b'\n') {
             let line = self.buffer.drain(..=index).collect::<Vec<_>>();
-            output.extend(self.line_with(&line[..line.len() - 1], consume_event)?);
+            output.extend(self.line_with(&line[..line.len() - 1], &mut consume_event)?);
         }
         if self.buffer.len().saturating_add(self.data.len()) > MAX_MESSAGE_BYTES {
             return Err(InferenceError::new(
@@ -1708,20 +3151,21 @@ impl FormatDecoder {
         Ok(output)
     }
 
+    #[cfg(test)]
     pub fn finish(self) -> Result<Vec<ProviderFragment>> {
         self.finish_with(|_, _| Ok(false))
     }
 
     fn finish_with(
         mut self,
-        consume_event: fn(&str, &Value) -> Result<bool>,
+        mut consume_event: impl FnMut(&str, &mut Value) -> Result<bool>,
     ) -> Result<Vec<ProviderFragment>> {
         let mut output = Vec::new();
         if !self.buffer.is_empty() {
             let line = std::mem::take(&mut self.buffer);
-            output.extend(self.line_with(&line, consume_event)?);
+            output.extend(self.line_with(&line, &mut consume_event)?);
         }
-        output.extend(self.dispatch_with(consume_event)?);
+        output.extend(self.dispatch_with(&mut consume_event)?);
         if !self.terminal {
             return Err(incomplete("provider stream ended without terminal event"));
         }
@@ -1731,7 +3175,7 @@ impl FormatDecoder {
     fn line_with(
         &mut self,
         line: &[u8],
-        consume_event: fn(&str, &Value) -> Result<bool>,
+        consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>,
     ) -> Result<Vec<ProviderFragment>> {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
@@ -1762,7 +3206,7 @@ impl FormatDecoder {
 
     fn dispatch_with(
         &mut self,
-        consume_event: fn(&str, &Value) -> Result<bool>,
+        consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>,
     ) -> Result<Vec<ProviderFragment>> {
         let data = std::mem::take(&mut self.data);
         let event = std::mem::take(&mut self.event);
@@ -1783,27 +3227,30 @@ impl FormatDecoder {
             self.terminal = true;
             return Ok(vec![ProviderFragment::Finished(reason)]);
         }
-        let value: Value =
+        let mut value: Value =
             serde_json::from_slice(&data).map_err(|_| decode("invalid provider SSE JSON"))?;
         if self.format == ApiFormat::ChatCompletions {
+            if consume_event("chat.completion.chunk", &mut value)? {
+                return Ok(vec![]);
+            }
             return self.chat_event(&value);
         }
-        let kind = event_string(&value, "type")?;
+        let kind = event_string(&value, "type")?.to_owned();
         if !event.is_empty() && event != kind {
             return Err(decode("SSE event and payload type disagree"));
         }
         if self.format == ApiFormat::Responses && !self.started && kind != "response.created" {
             return Err(decode("Responses event before response.created"));
         }
-        if consume_event(kind, &value)? {
+        if consume_event(&kind, &mut value)? {
             return Ok(vec![]);
         }
         if kind == "error" || kind == "response.failed" {
             return Err(decode("provider reported stream failure"));
         }
         match self.format {
-            ApiFormat::Messages => self.messages_event(kind, &value),
-            ApiFormat::Responses => self.responses_event(kind, &value),
+            ApiFormat::Messages => self.messages_event(&kind, &value),
+            ApiFormat::Responses => self.responses_event(&kind, &value),
             _ => unreachable!(),
         }
     }
@@ -1888,16 +3335,12 @@ impl FormatDecoder {
                 .get("delta")
                 .or_else(|| choice.get("message"))
                 .ok_or_else(|| decode("Chat delta missing"))?;
-            if let Some(text) = delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-                .filter(|value| !value.is_null())
-            {
-                output.push(ProviderFragment::Reasoning(
-                    text.as_str()
-                        .ok_or_else(|| decode("invalid Chat reasoning"))?
-                        .to_owned(),
-                ));
+            if let Some((_, text)) = selected_chat_reasoning(
+                delta
+                    .as_object()
+                    .ok_or_else(|| decode("invalid Chat delta"))?,
+            )? {
+                output.push(ProviderFragment::Reasoning(text.to_owned()));
             }
             if let Some(text) = delta.get("content").filter(|value| !value.is_null()) {
                 output.push(ProviderFragment::Content(

@@ -3,7 +3,7 @@ use closure_plugin::WorldClosureExt;
 use lua_runtime_core::DriverLuaVm;
 #[path = "tool_contract.rs"]
 mod tool_contract;
-use inference_core::InferenceParameters;
+use inference_core::{InferenceMessage, InferenceParameters};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
@@ -645,6 +645,14 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     assert!(waiting.as_mut().now_or_never().is_none());
     app.tick();
     assert!(waiting.as_mut().now_or_never().is_none());
+    // While the worker is blocked, cleanup must wait asynchronously rather than
+    // creating another cleanup event on each update.
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+        app.tick();
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    }
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while !app
@@ -661,7 +669,8 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     })
     .await
     .unwrap();
-    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    // Actual join and enqueueing its one completion closure are separate steps.
+    // The closure may already be queued when is_finished becomes observable.
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             app.tick();
@@ -674,6 +683,8 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     })
     .await
     .unwrap();
+    app.tick();
+    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
 }
 
 #[test]
@@ -744,6 +755,555 @@ fn decode_events(format: ApiFormat, events: &[Value]) -> Result<InferenceRespons
         accumulator.accept(fragment)?;
     }
     accumulator.response()
+}
+
+fn native_input(
+    messages: Vec<inference_core::InferenceMessage>,
+    selected: &ModelRoute,
+) -> DomainRequest {
+    let mut config = request().config;
+    config.model = selected.model.clone();
+    DomainRequest {
+        messages,
+        tools: vec![],
+        config,
+        session_extension: None,
+    }
+}
+
+fn decode_native(selected: &ModelRoute, events: &[Value]) -> InferenceResponse {
+    let mut decoder = build_request(native_input(request().messages, selected), selected)
+        .unwrap()
+        .decoder;
+    let mut accumulator = ResponseAccumulator::default();
+    let trace = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect::<String>();
+    for byte in trace.bytes() {
+        for fragment in decoder.push(&[byte]).unwrap() {
+            accumulator.accept(fragment).unwrap();
+        }
+    }
+    for fragment in decoder.finish().unwrap() {
+        accumulator.accept(fragment).unwrap();
+    }
+    accumulator.response().unwrap()
+}
+
+fn native_assistant(response: InferenceResponse) -> inference_core::InferenceMessage {
+    inference_core::InferenceMessage::Assistant {
+        reasoning: response.reasoning,
+        content: response.content,
+        tool_calls: response.tool_calls,
+        extension: response.extension,
+    }
+}
+
+fn native_tool_result() -> InferenceMessage {
+    InferenceMessage::Tool {
+        call_id: "call-id".into(),
+        content: "tool result".into(),
+        images: vec![],
+        failed: false,
+        extension: None,
+    }
+}
+
+fn decode_native_chat(
+    selected: &ModelRoute,
+    deltas: &[Value],
+) -> Result<InferenceResponse, InferenceError> {
+    let mut decoder = build_request(native_input(request().messages, selected), selected)?.decoder;
+    let mut trace = deltas
+        .iter()
+        .map(|delta| {
+            format!(
+                "data: {}\n\n",
+                json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]})
+            )
+        })
+        .collect::<String>();
+    trace.push_str(&format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
+    ));
+    let mut accumulator = ResponseAccumulator::default();
+    for byte in trace.bytes() {
+        for fragment in decoder.push(&[byte])? {
+            accumulator.accept(fragment)?;
+        }
+    }
+    for fragment in decoder.finish()? {
+        accumulator.accept(fragment)?;
+    }
+    accumulator.response()
+}
+
+#[test]
+fn native_chat_details_and_opaque_sse_preserve_exact_payload_without_duplicate_reasoning() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = "openrouter".into();
+    let deltas = vec![
+        json!({"reasoning":"visible-thoughtvisible-summary","reasoning_opaque":"opaque-copilot","reasoning_details":[
+            {"type":"reasoning.text","id":"text-id","index":0,"format":"vendor-v1","text":"visible-thought"},
+            {"type":"reasoning.text","index":0,"signature":"signed-detail"},
+            {"type":"reasoning.summary","id":"summary-id","index":1,"summary":"visible-summary"},
+            {"type":"reasoning.encrypted","id":"cipher-id","index":2,"data":"encrypted-detail"}
+        ]}),
+        json!({"content":"answer","tool_calls":[{"index":0,"id":"call-id","function":{"name":"lookup","arguments":"{\"q\":"}}]}),
+        json!({"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}),
+    ];
+    let response = decode_native_chat(&selected, &deltas).unwrap();
+    assert_eq!(
+        response.reasoning.as_deref(),
+        Some("visible-thoughtvisible-summary")
+    );
+    let extension = serde_json::to_string(&response.extension).unwrap();
+    assert!(!extension.contains("visible-thought"));
+    assert!(!extension.contains("visible-summary"));
+    assert!(extension.contains("encrypted-detail"));
+    let messages = vec![
+        request().messages.remove(0),
+        native_assistant(response),
+        native_tool_result(),
+    ];
+    let body: Value = serde_json::from_slice(
+        &build_request(native_input(messages.clone(), &selected), &selected)
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    let assistant = &body["messages"][1];
+    assert_eq!(
+        assistant["reasoning_details"],
+        json!([
+            {"type":"reasoning.text","id":"text-id","index":0,"format":"vendor-v1","text":"visible-thought","signature":"signed-detail"},
+            {"type":"reasoning.summary","id":"summary-id","index":1,"summary":"visible-summary"},
+            {"type":"reasoning.encrypted","id":"cipher-id","index":2,"data":"encrypted-detail"}
+        ])
+    );
+    assert_eq!(assistant["reasoning_opaque"], "opaque-copilot");
+    assert_eq!(assistant["reasoning"], "visible-thoughtvisible-summary");
+    assert!(assistant.get("reasoning_content").is_none());
+    assert_eq!(assistant["tool_calls"][0]["id"], "call-id");
+    assert_eq!(body["messages"][2]["tool_call_id"], "call-id");
+    for mutation in [
+        "prefix",
+        "content",
+        "reasoning",
+        "tool",
+        "provider",
+        "model",
+        "key",
+        "url",
+    ] {
+        let mut changed = messages.clone();
+        let mut target = selected.clone();
+        match mutation {
+            "prefix" => {
+                if let InferenceMessage::User { content, .. } = &mut changed[0] {
+                    *content = "changed context".into();
+                }
+            }
+            "content" => {
+                if let InferenceMessage::Assistant { content, .. } = &mut changed[1] {
+                    *content = Some("edited answer".into());
+                }
+            }
+            "reasoning" => {
+                if let InferenceMessage::Assistant { reasoning, .. } = &mut changed[1] {
+                    *reasoning = Some("edited thought".into());
+                }
+            }
+            "tool" => {
+                if let InferenceMessage::Assistant { tool_calls, .. } = &mut changed[1] {
+                    tool_calls[0].arguments = json!({"q":2});
+                }
+            }
+            "provider" => target.provider = "deepseek".into(),
+            "model" => target.model = "another-model".into(),
+            "key" => target.api_key = "another-account".into(),
+            "url" => target.base_url = "http://another.invalid/v1".into(),
+            _ => unreachable!(),
+        }
+        let body: Value = serde_json::from_slice(
+            &build_request(native_input(changed, &target), &target)
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        let assistant = &body["messages"][1];
+        assert!(
+            assistant.get("reasoning_details").is_none(),
+            "{mutation}: {body}"
+        );
+        assert!(
+            assistant.get("reasoning_opaque").is_none(),
+            "{mutation}: {body}"
+        );
+        assert_eq!(assistant["tool_calls"][0]["id"], "call-id");
+        assert_eq!(body["messages"][2]["tool_call_id"], "call-id");
+        assert_eq!(
+            assistant["content"],
+            if mutation == "content" {
+                "edited answer"
+            } else {
+                "answer"
+            }
+        );
+    }
+    let error = decode_native_chat(
+        &selected,
+        &[json!({"reasoning_details":[{"type":"reasoning.unknown","data":"unsupported"}]})],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, Kind::ResponseInvalid);
+}
+
+#[test]
+fn native_chat_reasoning_details_deduplicate_before_after_and_with_plain_deltas() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = "openrouter".into();
+    let raw = json!({"reasoning":"unique-reasoning"});
+    let detail = json!({"reasoning_details":[{"type":"reasoning.text","text":"unique-reasoning","signature":"opaque-signature"}]});
+    for mut deltas in [
+        vec![raw.clone(), detail.clone()],
+        vec![detail.clone(), raw.clone()],
+        vec![
+            json!({"reasoning":"unique-reasoning","reasoning_details":[{"type":"reasoning.text","text":"unique-reasoning","signature":"opaque-signature"}]}),
+        ],
+        vec![detail],
+    ] {
+        deltas.push(json!({"content":"answer","tool_calls":[{"index":0,"id":"call-id","function":{"name":"lookup","arguments":"{}"}}]}));
+        let response = decode_native_chat(&selected, &deltas).unwrap();
+        assert_eq!(response.reasoning.as_deref(), Some("unique-reasoning"));
+        let extension = serde_json::to_string(&response.extension).unwrap();
+        assert!(!extension.contains("unique-reasoning"));
+        assert!(!extension.contains("_text"));
+        let messages = vec![
+            request().messages.remove(0),
+            native_assistant(response),
+            native_tool_result(),
+        ];
+        let body: Value = serde_json::from_slice(
+            &build_request(native_input(messages, &selected), &selected)
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        assert_eq!(
+            body["messages"][1]["reasoning_details"],
+            json!([{"type":"reasoning.text","text":"unique-reasoning","signature":"opaque-signature"}])
+        );
+    }
+    for malformed in [
+        json!({"reasoning":17}),
+        json!({"reasoning_content":17}),
+        json!({"reasoning_opaque":{}}),
+        json!({"reasoning_details":{}}),
+        json!({"reasoning_details":[{"type":"reasoning.text","text":17}]}),
+        json!({"reasoning_details":[{"type":"reasoning.text","text":"t","signature":17}]}),
+        json!({"reasoning_details":[{"type":"reasoning.summary"}]}),
+        json!({"reasoning_details":[{"type":"reasoning.encrypted","data":17}]}),
+        json!({"reasoning_details":[{"type":"reasoning.text","text":"t","index":-1}]}),
+    ] {
+        assert_eq!(
+            decode_native_chat(&selected, std::slice::from_ref(&malformed))
+                .unwrap_err()
+                .kind,
+            Kind::ResponseInvalid,
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn native_responses_multipart_summary_reasoning_text_and_refusal_keep_separate_layouts() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.api_type = "responses".into();
+    let reason = json!({"type":"reasoning","id":"reason-parts","encrypted_content":"opaque-parts","summary":[{"type":"summary_text","text":"summary-a"},{"type":"summary_text","text":"summary-b"}],"content":[{"type":"reasoning_text","text":"reasoning-c"}]});
+    let message = json!({"type":"message","id":"message-parts","phase":"final_answer","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer-a","annotations":[]},{"type":"refusal","refusal":"refusal-b"},{"type":"output_text","text":"answer-c","annotations":[]}]});
+    let events = vec![
+        json!({"type":"response.created"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"reason-parts","summary":[]}}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"summary-a"}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"summary-b"}),
+        json!({"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"reasoning-c"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":reason}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"message-parts","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"answer-a"}),
+        json!({"type":"response.refusal.delta","output_index":1,"content_index":1,"delta":"refusal-b"}),
+        json!({"type":"response.output_text.delta","output_index":1,"content_index":2,"delta":"answer-c"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":message}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ];
+    let response = decode_native(&selected, &events);
+    assert_eq!(
+        response.reasoning.as_deref(),
+        Some("summary-asummary-breasoning-c")
+    );
+    assert_eq!(
+        response.content.as_deref(),
+        Some("answer-arefusal-banswer-c")
+    );
+    let messages = vec![request().messages.remove(0), native_assistant(response)];
+    let body: Value = serde_json::from_slice(
+        &build_request(native_input(messages, &selected), &selected)
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(body["input"][1], reason);
+    assert_eq!(body["input"][2], message);
+    for (field, malformed) in [
+        ("id", json!(17)),
+        ("phase", json!("unsupported")),
+        ("status", json!(false)),
+        ("encrypted_content", json!({})),
+    ] {
+        let mut item = json!({"type":"reasoning","id":"reason-parts","summary":[]});
+        item[field] = malformed;
+        let trace = [
+            json!({"type":"response.created"}),
+            json!({"type":"response.output_item.added","output_index":0,"item":item}),
+        ];
+        let decoder = build_request(native_input(request().messages, &selected), &selected)
+            .unwrap()
+            .decoder;
+        assert_eq!(
+            decode_provider_events(decoder, &trace).unwrap_err().kind,
+            Kind::ResponseInvalid,
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn native_responses_sse_roundtrip_preserves_item_order_ids_phase_and_tool_association() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.api_type = "responses".into();
+    let events = vec![
+        json!({"type":"response.created"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"prefix-id","phase":"commentary","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"前缀"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"prefix-id","content":[{"type":"output_text","text":"前缀"}]}}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"reasoning","id":"reason-id","summary":[],"encrypted_content":"opaque-cipher"}}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"唯一思考"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","id":"reason-id","summary":[{"type":"summary_text","text":"唯一思考"}]}}),
+        json!({"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"function-id","call_id":"call-id","name":"lookup","arguments":""}}),
+        json!({"type":"response.function_call_arguments.delta","output_index":2,"delta":"{\"q\":1}"}),
+        json!({"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"function-id","call_id":"call-id","name":"lookup","arguments":"{\"q\":1}"}}),
+        json!({"type":"response.output_item.added","output_index":3,"item":{"type":"message","id":"answer-id","phase":"final_answer","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":3,"delta":"答案"}),
+        json!({"type":"response.output_item.done","output_index":3,"item":{"type":"message","id":"answer-id","content":[{"type":"output_text","text":"答案"}]}}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ];
+    let response = decode_native(&selected, &events);
+    assert_eq!(response.content.as_deref(), Some("前缀答案"));
+    assert_eq!(response.reasoning.as_deref(), Some("唯一思考"));
+    let opaque = serde_json::to_string(&response.extension).unwrap();
+    assert!(opaque.contains("opaque-cipher"));
+    assert!(!opaque.contains("唯一思考"));
+    assert!(!opaque.contains("前缀"));
+    let assistant = native_assistant(response);
+    let messages = vec![
+        request().messages.remove(0),
+        assistant.clone(),
+        native_tool_result(),
+    ];
+    let encoded = build_request(native_input(messages.clone(), &selected), &selected).unwrap();
+    let body: Value = serde_json::from_slice(&encoded.body).unwrap();
+    assert_eq!(
+        &body["input"].as_array().unwrap()[1..5],
+        &[
+            json!({"type":"message","id":"prefix-id","phase":"commentary","role":"assistant","status":"completed","content":[{"type":"output_text","text":"前缀","annotations":[]}]}),
+            json!({"type":"reasoning","id":"reason-id","encrypted_content":"opaque-cipher","summary":[{"type":"summary_text","text":"唯一思考"}]}),
+            json!({"type":"function_call","id":"function-id","call_id":"call-id","name":"lookup","arguments":"{\"q\":1}"}),
+            json!({"type":"message","id":"answer-id","phase":"final_answer","role":"assistant","status":"completed","content":[{"type":"output_text","text":"答案","annotations":[]}]}),
+        ]
+    );
+    for mutation in [
+        "prefix",
+        "content",
+        "reasoning",
+        "arguments",
+        "model",
+        "key",
+        "url",
+        "provider",
+    ] {
+        let mut target = selected.clone();
+        let mut changed = messages.clone();
+        if mutation == "prefix" {
+            if let InferenceMessage::User { content, .. } = &mut changed[0] {
+                *content = "changed context".into();
+            }
+        }
+        if let inference_core::InferenceMessage::Assistant {
+            content,
+            reasoning,
+            tool_calls,
+            ..
+        } = &mut changed[1]
+        {
+            match mutation {
+                "content" => *content = Some("edited answer".into()),
+                "reasoning" => *reasoning = Some("edited thought".into()),
+                "arguments" => tool_calls[0].arguments = json!({"q":2}),
+                "model" => target.model = "other-model".into(),
+                "key" => target.api_key = "other-key".into(),
+                "url" => target.base_url = "http://another.invalid/v1".into(),
+                "provider" => target.provider = "deepseek".into(),
+                "prefix" => (),
+                _ => unreachable!(),
+            }
+        }
+        let body: Value = serde_json::from_slice(
+            &build_request(native_input(changed, &target), &target)
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        assert!(
+            !body.to_string().contains("opaque-cipher"),
+            "{mutation}: {body}"
+        );
+        assert!(body.to_string().contains("call-id"), "{mutation}: {body}");
+        assert!(body.to_string().contains(if mutation == "content" {
+            "edited answer"
+        } else {
+            "前缀答案"
+        }));
+    }
+}
+
+#[test]
+fn native_messages_sse_roundtrip_preserves_signed_redacted_text_tool_order_and_rejects_unsigned_thinking(
+) {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = "anthropic".into();
+    selected.api_type = "messages".into();
+    let events = vec![
+        json!({"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"visible-prefix"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"独份思考"}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"signed-"}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"opaque"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"redacted-opaque"}}),
+        json!({"type":"content_block_stop","index":2}),
+        json!({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"call-id","name":"lookup","input":{}}}),
+        json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"q\":1}"}}),
+        json!({"type":"content_block_stop","index":3}),
+        json!({"type":"content_block_start","index":4,"content_block":{"type":"text","text":"suffix"}}),
+        json!({"type":"content_block_stop","index":4}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}),
+        json!({"type":"message_stop"}),
+    ];
+    let response = decode_native(&selected, &events);
+    assert_eq!(response.reasoning.as_deref(), Some("独份思考"));
+    assert_eq!(response.content.as_deref(), Some("visible-prefixsuffix"));
+    let opaque = serde_json::to_string(&response.extension).unwrap();
+    assert!(!opaque.contains("独份思考"));
+    assert!(!opaque.contains("visible-prefix"));
+    let assistant = native_assistant(response);
+    let messages = vec![
+        request().messages.remove(0),
+        assistant,
+        native_tool_result(),
+    ];
+    let body: Value = serde_json::from_slice(
+        &build_request(native_input(messages.clone(), &selected), &selected)
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    let blocks = body["messages"][1]["content"].as_array().unwrap().clone();
+    assert_eq!(
+        body["messages"][2]["content"][0]["cache_control"],
+        json!({"type":"ephemeral"})
+    );
+    assert_eq!(
+        blocks,
+        vec![
+            json!({"type":"text","text":"visible-prefix"}),
+            json!({"type":"thinking","thinking":"独份思考","signature":"signed-opaque"}),
+            json!({"type":"redacted_thinking","data":"redacted-opaque"}),
+            json!({"type":"tool_use","id":"call-id","name":"lookup","input":{"q":1}}),
+            json!({"type":"text","text":"suffix"}),
+        ]
+    );
+    for mutation in ["prefix", "content", "key", "model", "url"] {
+        let mut target = selected.clone();
+        let mut changed = messages.clone();
+        match mutation {
+            "prefix" => {
+                if let InferenceMessage::User { content, .. } = &mut changed[0] {
+                    *content = "changed context".into();
+                }
+            }
+            "content" => {
+                if let inference_core::InferenceMessage::Assistant { content, .. } = &mut changed[1]
+                {
+                    *content = Some("edited".into());
+                }
+            }
+            "key" => target.api_key = "other-account".into(),
+            "model" => target.model = "other-model".into(),
+            "url" => target.base_url = "http://another.invalid/v1".into(),
+            _ => unreachable!(),
+        }
+        let body: Value = serde_json::from_slice(
+            &build_request(native_input(changed, &target), &target)
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        assert!(!body.to_string().contains("signed-opaque"));
+        assert!(!body.to_string().contains("redacted-opaque"));
+        assert!(!body.to_string().contains("独份思考"));
+        assert!(body.to_string().contains("call-id"));
+    }
+    let unsigned = events
+        .into_iter()
+        .filter(|event| event["delta"]["type"] != "signature_delta")
+        .collect::<Vec<_>>();
+    let unsigned = native_assistant(decode_native(&selected, &unsigned));
+    let error = build_request(
+        native_input(
+            vec![request().messages.remove(0), unsigned, native_tool_result()],
+            &selected,
+        ),
+        &selected,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind, Kind::InvalidParameters);
+    assert!(error.message.contains("signature"));
+    let reasoning_only = InferenceMessage::Assistant {
+        reasoning: Some("must not become text".into()),
+        content: None,
+        tool_calls: vec![],
+        extension: None,
+    };
+    let error = build_request(
+        native_input(
+            vec![request().messages.remove(0), reasoning_only],
+            &selected,
+        ),
+        &selected,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind, Kind::InvalidParameters);
+    assert!(error.message.contains("signature"));
 }
 
 #[test]
@@ -845,7 +1405,7 @@ fn responses_reasoning_is_generic_and_encrypted_items_do_not_escape_adapter() {
         serde_json::from_slice(&build_request(input, &selected).unwrap().body).unwrap();
     assert_eq!(body["input"][0]["role"], "user");
     assert_eq!(body["input"][1]["content"][0]["text"], "answer");
-    assert!(!body.to_string().contains("encrypted"));
+    assert!(!body.to_string().contains("\"encrypted_content\":"));
     assert_eq!(body["store"], false);
     assert!(body.get("previous_response_id").is_none());
 }
@@ -2600,4 +3160,184 @@ fn opaque_response_extensions_share_the_existing_byte_budget() {
         assert!(accumulator.extension.is_none());
         assert!(accumulator.session_extension.is_none());
     }
+}
+
+fn replay_input(response: InferenceResponse) -> DomainRequest {
+    DomainRequest {
+        messages: vec![
+            InferenceMessage::User {
+                content: "hello".into(),
+                images: vec![],
+                extension: None,
+            },
+            InferenceMessage::Assistant {
+                reasoning: response.reasoning,
+                content: response.content,
+                tool_calls: response.tool_calls,
+                extension: response.extension,
+            },
+            InferenceMessage::User {
+                content: "continue".into(),
+                images: vec![],
+                extension: None,
+            },
+        ],
+        tools: vec![],
+        config: InferenceParameters {
+            model: "model".into(),
+            ..request().config
+        },
+        session_extension: Some("stable-parity-session".into()),
+    }
+}
+
+fn native_decoder(selected: &ModelRoute) -> ProviderDecoder {
+    build_request(
+        DomainRequest {
+            messages: request().messages,
+            tools: vec![],
+            config: InferenceParameters {
+                model: selected.model.clone(),
+                ..request().config
+            },
+            session_extension: Some("stable-parity-session".into()),
+        },
+        selected,
+    )
+    .unwrap()
+    .decoder
+}
+
+#[test]
+fn responses_native_reasoning_and_item_identity_replay_only_for_matching_source_and_semantics() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.api_type = "responses".into();
+    let events = [
+        json!({"type":"response.created","response":{"id":"resp-native"}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs-native","summary":[]}}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"visible thought"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs-native","summary":[{"type":"summary_text","text":"visible thought"}],"encrypted_content":"opaque-encrypted-parity"}}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg-native","role":"assistant","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":1,"delta":"visible answer"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg-native","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"visible answer","annotations":[]}]}}),
+        json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":128,"output_tokens":16,"input_tokens_details":{"cached_tokens":96}}}}),
+    ];
+    let response = decode_provider_events(native_decoder(&selected), &events).unwrap();
+    assert_eq!(response.reasoning.as_deref(), Some("visible thought"));
+    assert_eq!(response.content.as_deref(), Some("visible answer"));
+    assert_eq!(response.usage.as_ref().unwrap().cache_hit_tokens, Some(96));
+    let extension =
+        serde_json::to_string(response.extension.as_ref().expect("native reply extension"))
+            .unwrap();
+    assert!(extension.contains("opaque-encrypted-parity"));
+    assert!(!extension.contains("visible thought"));
+    assert!(!extension.contains("visible answer"));
+    let input = replay_input(response);
+    let original = input.clone();
+    let body: Value =
+        serde_json::from_slice(&build_request(input.clone(), &selected).unwrap().body).unwrap();
+    assert_eq!(body["input"][1]["type"], "reasoning");
+    assert_eq!(body["input"][1]["id"], "rs-native");
+    assert_eq!(
+        body["input"][1]["encrypted_content"],
+        "opaque-encrypted-parity"
+    );
+    assert_eq!(body["input"][2]["id"], "msg-native");
+    assert_eq!(body["input"][2]["phase"], "final_answer");
+    assert_eq!(body["input"][2]["content"][0]["text"], "visible answer");
+    assert_eq!(input, original);
+    for changed in [
+        "model",
+        "endpoint",
+        "credential",
+        "api",
+        "provider",
+        "content",
+        "reasoning",
+    ] {
+        let mut target = selected.clone();
+        let mut edited = input.clone();
+        match changed {
+            "model" => edited.config.model = "different-model".into(),
+            "endpoint" => target.base_url = "http://different.invalid/v1".into(),
+            "credential" => target.api_key = "different-secret".into(),
+            "api" => target.api_type = "chat_completions".into(),
+            "provider" => target.provider = "deepseek".into(),
+            "content" => {
+                if let InferenceMessage::Assistant { content, .. } = &mut edited.messages[1] {
+                    *content = Some("edited answer".into());
+                }
+            }
+            "reasoning" => {
+                if let InferenceMessage::Assistant { reasoning, .. } = &mut edited.messages[1] {
+                    *reasoning = Some("edited thought".into());
+                }
+            }
+            _ => unreachable!(),
+        }
+        let encoded = build_request(edited, &target).unwrap();
+        let body: Value = serde_json::from_slice(&encoded.body).unwrap();
+        assert!(
+            !body.to_string().contains("opaque-encrypted-parity"),
+            "{changed}: {body}"
+        );
+        assert!(
+            body.to_string().contains(if changed == "content" {
+                "edited answer"
+            } else {
+                "visible answer"
+            }),
+            "{changed}: {body}"
+        );
+    }
+}
+
+#[test]
+fn anthropic_thinking_signature_and_redacted_blocks_replay_only_in_the_original_scope() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = "anthropic".into();
+    selected.api_type = "messages".into();
+    let events = [
+        json!({"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":4,"output_tokens":0,"cache_read_input_tokens":8}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"visible thought"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque-signature-parity"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque-redacted-parity"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"visible answer"}}),
+        json!({"type":"content_block_stop","index":2}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}),
+        json!({"type":"message_stop"}),
+    ];
+    let response = decode_provider_events(native_decoder(&selected), &events).unwrap();
+    assert_eq!(response.reasoning.as_deref(), Some("visible thought"));
+    assert_eq!(response.content.as_deref(), Some("visible answer"));
+    assert_eq!(response.usage.as_ref().unwrap().cache_hit_tokens, Some(8));
+    let extension = serde_json::to_string(response.extension.as_ref().unwrap()).unwrap();
+    assert!(extension.contains("opaque-signature-parity"));
+    assert!(extension.contains("opaque-redacted-parity"));
+    assert!(!extension.contains("visible thought"));
+    assert!(!extension.contains("visible answer"));
+    let input = replay_input(response);
+    let body: Value =
+        serde_json::from_slice(&build_request(input.clone(), &selected).unwrap().body).unwrap();
+    let parts = body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(
+        parts[0],
+        json!({"type":"thinking","thinking":"visible thought","signature":"opaque-signature-parity"})
+    );
+    assert_eq!(
+        parts[1],
+        json!({"type":"redacted_thinking","data":"opaque-redacted-parity"})
+    );
+    assert_eq!(parts[2]["type"], "text");
+    assert_eq!(parts[2]["text"], "visible answer");
+    selected.api_key = "other-account".into();
+    let encoded = build_request(input, &selected).unwrap();
+    let body: Value = serde_json::from_slice(&encoded.body).unwrap();
+    assert!(!body.to_string().contains("opaque-signature-parity"));
+    assert!(!body.to_string().contains("opaque-redacted-parity"));
+    assert!(body.to_string().contains("visible answer"));
 }

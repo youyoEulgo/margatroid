@@ -207,6 +207,13 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         {
             return Err(error(Kind::InferenceBusy, "an inference is already active"));
         }
+        let agent = world.get_component::<Agent>(request.agent).unwrap();
+        if agent.session_extension().is_none() {
+            let instance = agent.instance().to_owned();
+            world
+                .agent_set_session_extension(request.agent, &instance, Some(instance.clone()))
+                .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))?;
+        }
         let model_config = world
             .get_resource::<inference_core::ModelConfigFile>()
             .cloned();
@@ -220,7 +227,11 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
                 input_schema: entry.input_schema.clone(),
             })
             .collect();
-        let session_extension = agent.session_extension().map(str::to_owned);
+        let session_extension = world
+            .get_component::<Agent>(request.agent)
+            .unwrap()
+            .session_extension()
+            .map(str::to_owned);
         let http_request = if model_config.is_none() {
             let route = world
                 .get_resource::<ModelRoutes>()

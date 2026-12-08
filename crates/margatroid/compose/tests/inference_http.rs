@@ -330,7 +330,7 @@ impl Fixture {
 }
 
 #[test]
-fn all_seven_provider_api_combinations_use_explicit_auth_endpoints_and_strict_streams() {
+fn all_nine_provider_api_combinations_use_explicit_auth_endpoints_and_strict_streams() {
     for (provider, format) in [
         ("openai", "chat_completions"),
         ("openai", "responses"),
@@ -339,6 +339,8 @@ fn all_seven_provider_api_combinations_use_explicit_auth_endpoints_and_strict_st
         ("deepseek", "messages"),
         ("deepseek", "responses"),
         ("openrouter", "chat_completions"),
+        ("openrouter", "responses"),
+        ("openrouter", "messages"),
     ] {
         let server = HttpServer::new(trace(format));
         let mut fixture = Fixture::new(&server.url, provider, format);
@@ -405,6 +407,22 @@ fn all_seven_provider_api_combinations_use_explicit_auth_endpoints_and_strict_st
         if format == "responses" {
             assert_eq!(body["store"], false);
             assert!(body.get("previous_response_id").is_none());
+        }
+        if provider == "openrouter" && format != "chat_completions" {
+            let headers = headers.to_ascii_lowercase();
+            let session = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("x-session-id:").map(str::trim))
+                .expect("OpenRouter session affinity header");
+            assert_eq!(session.len(), 64);
+            assert!(
+                session
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+            if format == "responses" {
+                assert_eq!(body["prompt_cache_key"], session);
+            }
         }
     }
 }
@@ -664,13 +682,13 @@ fn route_configuration_rejects_unknown_combinations_options_and_secret_urls() {
     for (provider, format, extra) in [
         ("openai", "messages", ""),
         ("anthropic", "responses", ""),
-        ("openrouter", "responses", ""),
+        ("openrouter", "unknown", ""),
         ("unknown", "chat_completions", ""),
         ("openai", "chat_completions", "unknown_option=true"),
         (
             "openai",
             "chat_completions",
-            "thinking='enabled'\nreasoning_effort='high'",
+            "thinking='enabled'\nreasoning_effort='unsupported'",
         ),
     ] {
         std::fs::write(&path, format!("[[models]]\nid='route'\nmodel='model'\nprovider='{provider}'\napi_type='{format}'\nbase_url='http://127.0.0.1:1/v1'\napi_key='SECRET-KEY'\n{extra}\n")).unwrap();
@@ -971,6 +989,8 @@ fn historical_reasoning_is_format_adapted_without_rewriting_local_messages() {
         ("deepseek", "messages"),
         ("deepseek", "responses"),
         ("openrouter", "chat_completions"),
+        ("openrouter", "responses"),
+        ("openrouter", "messages"),
     ] {
         let server = HttpServer::new(trace(format));
         let mut fixture = Fixture::new(&server.url, provider, format);
@@ -997,7 +1017,7 @@ fn historical_reasoning_is_format_adapted_without_rewriting_local_messages() {
             assert!(encoded.contains("continue"), "{body}");
             assert_eq!(messages, snapshot);
             assert!(!encoded.contains("signature"));
-            assert!(!encoded.contains("encrypted_content"));
+            assert!(!encoded.contains("\"encrypted_content\":"));
             if format != "chat_completions" || provider == "openai" {
                 assert!(!encoded.contains("local historical reasoning stays intact"));
             } else {
@@ -1008,7 +1028,7 @@ fn historical_reasoning_is_format_adapted_without_rewriting_local_messages() {
 }
 
 #[test]
-fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
+fn native_response_extensions_survive_storage_replay_at_source_and_do_not_cross_accounts_or_apis() {
     for (provider, format, events, marker) in [
         (
             "anthropic",
@@ -1026,7 +1046,7 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
             "roundtrip-signature",
         ),
         (
-            "deepseek",
+            "openai",
             "responses",
             vec![
                 json!({"type":"response.created"}),
@@ -1040,7 +1060,10 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
             ],
             "roundtrip-encrypted",
         ),
-    ] {
+    ].into_iter().flat_map(|(provider, format, events, marker)| [
+        (provider, format, events.clone(), marker),
+        ("openrouter", format, events, marker),
+    ]) {
         let response_trace = events
             .into_iter()
             .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
@@ -1051,9 +1074,12 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
         let result = first.run(request, reply).unwrap();
         first.idle();
         assert_eq!(result.reasoning.as_deref(), Some("thought"));
-        assert!(!serde_json::to_string(&result).unwrap().contains(marker));
+        let opaque = serde_json::to_string(&result.extension).unwrap();
+        assert!(opaque.contains(marker));
+        assert!(!opaque.contains("thought"));
+        assert!(!opaque.contains("answer"));
         let original = InferenceMessage::Assistant {
-            extension: None,
+            extension: result.extension,
             reasoning: result.reasoning,
             content: result.content,
             tool_calls: result.tool_calls,
@@ -1102,6 +1128,22 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
         };
         let restored: InferenceMessage = serde_json::from_value(stored[0].clone()).unwrap();
         assert_eq!(original, restored);
+        let _ = first_server.received.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (mut request, reply) = first.request("same-source-replay");
+        request.messages.push(restored.clone());
+        first.run(request, reply).unwrap();
+        first.idle();
+        let (_, _, body) = first_server.received.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(body.to_string().contains(marker));
+        assert_eq!(body.to_string().matches("thought").count(), 1);
+        assert!(body.to_string().contains("answer"));
+        if format == "responses" {
+            assert_eq!(body["input"][1]["id"], "roundtrip-reason");
+            assert_eq!(body["input"][1]["summary"], json!([{"type":"summary_text","text":"thought"}]));
+            assert_eq!(body["store"], false);
+        } else {
+            assert_eq!(body["messages"][1]["content"][0], json!({"type":"thinking","thinking":"thought","signature":"roundtrip-signature"}));
+        }
         for target in [
             format,
             if format == "messages" {
@@ -1111,7 +1153,8 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
             },
         ] {
             let server = HttpServer::new(trace(target));
-            let mut second = Fixture::new(&server.url, "deepseek", target);
+            let target_provider = if target == "messages" { "anthropic" } else { "openai" };
+            let mut second = Fixture::new(&server.url, target_provider, target);
             let (mut request, reply) = second.request("second-round");
             request.messages.push(restored.clone());
             request.messages.push(InferenceMessage::User {
@@ -1120,6 +1163,7 @@ fn new_response_reasoning_remains_generic_across_storage_and_api_switches() {
                 images: vec![],
             });
             second.run(request, reply).unwrap();
+            second.idle();
             let (_, _, body) = server
                 .received
                 .recv_timeout(Duration::from_secs(1))
@@ -1466,7 +1510,7 @@ fn model_configuration_api_reads_replaces_and_syncs_external_edits_without_agent
 }
 
 #[test]
-fn responses_continuation_projects_reasoning_only_per_vendor_over_real_http() {
+fn responses_unsigned_reasoning_only_history_fails_before_http_without_mutating_messages() {
     for content in [None, Some(String::new())] {
         let server = HttpServer::new(trace("responses"));
         let mut fixture = Fixture::new(&server.url, "openai", "responses");
@@ -1491,7 +1535,7 @@ fn responses_continuation_projects_reasoning_only_per_vendor_over_real_http() {
             },
         ];
         let original = serde_json::to_value(&history).unwrap();
-        for (index, provider) in ["openai", "deepseek", "openai"].into_iter().enumerate() {
+        for (index, provider) in ["openai", "deepseek", "openrouter"].into_iter().enumerate() {
             std::fs::write(
                 &config_path,
                 config.replace("provider='openai'", &format!("provider='{provider}'")),
@@ -1500,38 +1544,10 @@ fn responses_continuation_projects_reasoning_only_per_vendor_over_real_http() {
             let (mut request, reply) = fixture.request(&format!("continued-{index}"));
             request.messages = history.clone();
             let observed = request.clone();
-            let response = fixture.run(request, reply).unwrap();
-            assert_eq!(response.content.as_deref(), Some("ok"));
+            let error = fixture.run(request, reply).unwrap_err();
+            assert_eq!(error.kind, Kind::InvalidParameters);
             fixture.idle();
-            let (path, headers, body) = server
-                .received
-                .recv_timeout(Duration::from_secs(3))
-                .unwrap();
-            assert_eq!(path, "/v1/responses");
-            assert!(
-                headers
-                    .to_lowercase()
-                    .contains("authorization: bearer private-test-key")
-            );
-            let expected = if provider == "openai" {
-                json!([
-                    {"role":"user","content":"start reasoning"},
-                    {"role":"assistant","content":""},
-                    {"role":"user","content":"continue after interruption"}
-                ])
-            } else {
-                json!([
-                    {"role":"user","content":"start reasoning"},
-                    {"role":"user","content":"continue after interruption"}
-                ])
-            };
-            assert_eq!(body["input"], expected, "{provider}");
-            assert_eq!(body["store"], false);
-            assert!(
-                !body
-                    .to_string()
-                    .contains("reasoning accepted before interruption")
-            );
+            assert!(server.received.try_recv().is_err());
             assert_eq!(serde_json::to_value(&observed.messages).unwrap(), original);
             assert_eq!(serde_json::to_value(&history).unwrap(), original);
         }
@@ -1744,5 +1760,147 @@ fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_a
                 extension: Some(extension)
             }
         );
+    }
+}
+
+#[test]
+fn responses_cache_affinity_is_agent_scoped_and_stable_across_request_metadata() {
+    let server = HttpServer::new(trace("responses"));
+    let mut first = Fixture::new(&server.url, "openai", "responses");
+    let mut cache_key = None;
+    for (index, turn) in [(0, Some("turn")), (1, None), (2, Some("another-turn"))] {
+        use agent_core::WorldAgentExt;
+        first
+            .app
+            .world_mut()
+            .agent_set_turn(first.agent, turn.map(str::to_owned))
+            .unwrap();
+        let (mut request, reply) = first.request(&format!("cache-attempt-{index}"));
+        request.turn = turn.map(str::to_owned);
+        request.tag =
+            Some(json!({"token":format!("driver-token-{index}"),"retry":{"attempt":index}}));
+        first.run(request, reply).unwrap();
+        first.idle();
+        let (_, headers, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        let current = body["prompt_cache_key"]
+            .as_str()
+            .expect("stable cache routing key");
+        assert_eq!(current.len(), 64);
+        assert!(
+            current
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        assert_eq!(body["store"], false);
+        let lower_headers = headers.to_ascii_lowercase();
+        assert!(
+            lower_headers
+                .lines()
+                .any(|line| line.trim() == format!("session_id: {current}"))
+        );
+        assert!(
+            lower_headers
+                .lines()
+                .any(|line| line.trim() == format!("x-client-request-id: {current}"))
+        );
+        assert!(!body.to_string().contains("driver-token"));
+        assert!(!headers.contains("driver-token"));
+        if let Some(previous) = &cache_key {
+            assert_eq!(current, previous);
+        } else {
+            cache_key = Some(current.to_owned());
+        }
+    }
+    let mut second = Fixture::new(&server.url, "openai", "responses");
+    let (request, reply) = second.request("another-agent");
+    second.run(request, reply).unwrap();
+    second.idle();
+    let (_, _, body) = server
+        .received
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert_ne!(body["prompt_cache_key"].as_str(), cache_key.as_deref());
+}
+
+#[test]
+fn chat_vendor_reasoning_tool_deltas_and_cache_usage_roundtrip_with_exact_request_keys() {
+    for (provider, reasoning_field, cache) in [
+        (
+            "deepseek",
+            "reasoning_content",
+            json!({"prompt_cache_hit_tokens":9}),
+        ),
+        (
+            "openrouter",
+            "reasoning",
+            json!({"prompt_tokens_details":{"cached_tokens":9}}),
+        ),
+    ] {
+        let mut delta = json!({"tool_calls":[{"index":0,"id":"native-call","function":{"name":"lookup","arguments":"{\"q\":"}}]});
+        delta[reasoning_field] = json!("single thought");
+        let mut usage = json!({"prompt_tokens":12,"completion_tokens":4});
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(cache.as_object().unwrap().clone());
+        let response_trace = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
+            json!({"choices":[{"index":0,"delta":{"content":"answer","tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}),
+            json!({"choices":[],"usage":usage})
+        );
+        let server = HttpServer::new(response_trace);
+        let mut fixture = Fixture::new(&server.url, provider, "chat_completions");
+        let (request, reply) = fixture.request("native-chat");
+        let response = fixture.run(request, reply).unwrap();
+        fixture.idle();
+        assert_eq!(response.reasoning.as_deref(), Some("single thought"));
+        assert_eq!(response.content.as_deref(), Some("answer"));
+        assert_eq!(response.tool_calls[0].id, "native-call");
+        assert_eq!(response.tool_calls[0].arguments, json!({"q":1}));
+        assert_eq!(response.usage.as_ref().unwrap().cache_hit_tokens, Some(9));
+        assert_eq!(response.usage.as_ref().unwrap().input_tokens, 12);
+        assert_eq!(response.stop_reason, InferenceStopReason::ToolCalls);
+        let _ = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        let (mut request, reply) = fixture.request("native-chat-replay");
+        request.messages.push(InferenceMessage::Assistant {
+            reasoning: response.reasoning,
+            content: response.content,
+            tool_calls: response.tool_calls,
+            extension: response.extension,
+        });
+        request.messages.push(InferenceMessage::Tool {
+            call_id: "native-call".into(),
+            content: "result".into(),
+            images: vec![],
+            failed: false,
+            extension: None,
+        });
+        fixture.run(request, reply).unwrap();
+        fixture.idle();
+        let (_, _, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(body["messages"][1][reasoning_field], "single thought");
+        let other_field = if reasoning_field == "reasoning" {
+            "reasoning_content"
+        } else {
+            "reasoning"
+        };
+        assert!(body["messages"][1].get(other_field).is_none());
+        assert_eq!(body["messages"][1]["tool_calls"][0]["id"], "native-call");
+        assert_eq!(
+            body["messages"][1]["tool_calls"][0]["function"]["arguments"],
+            "{\"q\":1}"
+        );
+        assert_eq!(body["messages"][2]["tool_call_id"], "native-call");
+        assert!(body.get("prompt_cache_key").is_none());
     }
 }

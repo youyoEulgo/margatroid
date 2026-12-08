@@ -55,6 +55,8 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
         (Vendor::DeepSeek, ApiFormat::Messages),
         (Vendor::DeepSeek, ApiFormat::Responses),
         (Vendor::OpenRouter, ApiFormat::ChatCompletions),
+        (Vendor::OpenRouter, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::Messages),
     ] {
         let adapter = adapter(vendor, format);
         match &adapter {
@@ -79,6 +81,12 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
             ApiAdapter::OpenRouterChat(handler) => {
                 let _: &OpenRouter<ChatCompletionsRequest> = handler;
             }
+            ApiAdapter::OpenRouterResponses(handler) => {
+                let _: &OpenRouter<ResponsesRequest> = handler;
+            }
+            ApiAdapter::OpenRouterMessages(handler) => {
+                let _: &OpenRouter<MessagesRequest> = handler;
+            }
         }
         let encoded = adapter.encode(domain()).unwrap();
         let outbound = adapter.process_request(encoded).unwrap();
@@ -92,8 +100,6 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
         (Vendor::OpenAi, ApiFormat::Messages),
         (Vendor::Anthropic, ApiFormat::ChatCompletions),
         (Vendor::Anthropic, ApiFormat::Responses),
-        (Vendor::OpenRouter, ApiFormat::Messages),
-        (Vendor::OpenRouter, ApiFormat::Responses),
     ] {
         assert!(build_adapter(
             vendor,
@@ -168,6 +174,8 @@ fn all_common_formats_accept_reasoning_only_before_vendor_policy() {
         (Vendor::DeepSeek, ApiFormat::Messages),
         (Vendor::DeepSeek, ApiFormat::Responses),
         (Vendor::OpenRouter, ApiFormat::ChatCompletions),
+        (Vendor::OpenRouter, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::Messages),
     ] {
         let adapter = adapter(vendor, format);
         let request = adapter
@@ -190,62 +198,32 @@ fn all_common_formats_accept_reasoning_only_before_vendor_policy() {
 }
 
 #[test]
-fn responses_vendor_projection_pads_openai_and_drops_deepseek_without_touching_domain() {
+fn responses_reject_unsigned_reasoning_only_without_touching_domain() {
     for content in [None, Some(String::new())] {
         let mut input = domain();
         input.messages[1] = InferenceMessage::Assistant {
             reasoning: Some("interrupted private thought".into()),
             content,
             tool_calls: vec![],
-
             extension: None,
         };
         input.messages.push(InferenceMessage::User {
             content: "continue".into(),
             images: vec![],
-
             extension: None,
         });
-        let original = input.messages.clone();
-        let openai = adapter(Vendor::OpenAi, ApiFormat::Responses);
-        let deepseek = adapter(Vendor::DeepSeek, ApiFormat::Responses);
-        for (provider, expected) in [
-            (
-                &openai,
-                json!([
-                    {"role":"user","content":"prompt"},
-                    {"role":"assistant","content":""},
-                    {"role":"user","content":"continue"}
-                ]),
-            ),
-            (
-                &deepseek,
-                json!([
-                    {"role":"user","content":"prompt"},
-                    {"role":"user","content":"continue"}
-                ]),
-            ),
-            (
-                &openai,
-                json!([
-                    {"role":"user","content":"prompt"},
-                    {"role":"assistant","content":""},
-                    {"role":"user","content":"continue"}
-                ]),
-            ),
-        ] {
-            let common = provider.encode(input.clone()).unwrap();
-            let http = provider.process_request(common).unwrap();
-            let body: Value = serde_json::from_slice(&http.body).unwrap();
-            assert_eq!(body["input"], expected);
-            assert_eq!(body["store"], false);
-            assert!(!String::from_utf8(http.body)
-                .unwrap()
-                .contains("interrupted private thought"));
-            assert_eq!(
-                input.messages, original,
-                "vendor switching must always start from original messages"
-            );
+        let original = input.clone();
+        for vendor in [Vendor::OpenAi, Vendor::DeepSeek, Vendor::OpenRouter] {
+            let provider = adapter(vendor, ApiFormat::Responses);
+            let result = provider.process_request(provider.encode(input.clone()).unwrap());
+            assert!(matches!(
+                result,
+                Err(InferenceError {
+                    kind: InferenceErrorKind::InvalidParameters,
+                    ..
+                })
+            ));
+            assert_eq!(input, original);
         }
     }
 }
@@ -291,7 +269,7 @@ fn responses_keep_visible_text_and_tool_pairs_even_with_reasoning_or_empty_conte
         assert_eq!(items.len(), 5);
         assert_eq!(
             items[1],
-            json!({"role":"assistant","content":[{"type":"output_text","text":"answer"}]})
+            json!({"type":"message","id":"msg_margatroid_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}]})
         );
         assert_eq!(
             items[2],
@@ -513,6 +491,8 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
         (Vendor::DeepSeek, ApiFormat::Messages),
         (Vendor::DeepSeek, ApiFormat::Responses),
         (Vendor::OpenRouter, ApiFormat::ChatCompletions),
+        (Vendor::OpenRouter, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::Messages),
     ] {
         let handler = adapter(vendor, format);
         let mut plain = domain();
@@ -597,8 +577,10 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
             }
         }
         let native = handler.process_request(encoded).unwrap().body;
+        let mut actual: Value = serde_json::from_slice(&native).unwrap();
+        actual.as_object_mut().unwrap().remove("prompt_cache_key");
         assert_eq!(
-            serde_json::from_slice::<Value>(&native).unwrap(),
+            actual,
             serde_json::from_slice::<Value>(&expected).unwrap(),
             "{vendor:?}/{format:?}"
         );
@@ -665,5 +647,211 @@ fn domain_message_extensions_are_optional_objects_and_roundtrip_without_interpre
             extended["extension"] = invalid;
             assert!(serde_json::from_value::<InferenceMessage>(extended.clone()).is_err());
         }
+    }
+}
+
+#[test]
+fn explicit_anthropic_thinking_modes_respect_the_callers_output_limit() {
+    let url = Url::parse("http://localhost/v1").unwrap();
+    for (mode, effort, expected) in [
+        (
+            "enabled",
+            None,
+            json!({"type":"enabled","budget_tokens":1024,"display":"summarized"}),
+        ),
+        ("disabled", None, json!({"type":"disabled"})),
+        (
+            "adaptive",
+            Some("high"),
+            json!({"type":"adaptive","display":"summarized"}),
+        ),
+    ] {
+        let adapter = build_adapter(
+            Vendor::Anthropic,
+            ApiFormat::Messages,
+            ProviderRouteInput {
+                base_url: &url,
+                api_key: "key",
+                thinking: Some(mode),
+                reasoning_effort: effort,
+            },
+        )
+        .unwrap();
+        let mut input = domain();
+        input.config.max_output_tokens = Some(2048);
+        let outbound = adapter
+            .process_request(adapter.encode(input.clone()).unwrap())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&outbound.body).unwrap();
+        assert_eq!(body["thinking"], expected);
+        assert_eq!(body["max_tokens"], 2048);
+        assert_eq!(
+            body.get("output_config"),
+            effort.map(|effort| json!({"effort":effort})).as_ref()
+        );
+        if mode == "enabled" {
+            input.config.max_output_tokens = Some(1024);
+            assert!(matches!(
+                adapter.process_request(adapter.encode(input).unwrap()),
+                Err(InferenceError {
+                    kind: InferenceErrorKind::InvalidParameters,
+                    ..
+                })
+            ));
+        }
+    }
+    for effort in ["low", "medium", "high", "max"] {
+        assert!(build_adapter(
+            Vendor::Anthropic,
+            ApiFormat::Messages,
+            ProviderRouteInput {
+                base_url: &url,
+                api_key: "key",
+                thinking: Some("adaptive"),
+                reasoning_effort: Some(effort)
+            }
+        )
+        .is_ok());
+    }
+    assert!(build_adapter(
+        Vendor::Anthropic,
+        ApiFormat::Messages,
+        ProviderRouteInput {
+            base_url: &url,
+            api_key: "key",
+            thinking: Some("enabled"),
+            reasoning_effort: Some("high")
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn openrouter_effort_does_not_require_an_implicit_thinking_mode() {
+    let url = Url::parse("http://localhost/v1").unwrap();
+    for effort in ["none", "minimal", "low", "medium", "high", "xhigh"] {
+        let adapter = build_adapter(
+            Vendor::OpenRouter,
+            ApiFormat::ChatCompletions,
+            ProviderRouteInput {
+                base_url: &url,
+                api_key: "key",
+                thinking: None,
+                reasoning_effort: Some(effort),
+            },
+        )
+        .unwrap();
+        let outbound = adapter
+            .process_request(adapter.encode(domain()).unwrap())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&outbound.body).unwrap();
+        assert_eq!(body["reasoning"], json!({"effort":effort}));
+    }
+    assert!(build_adapter(
+        Vendor::OpenRouter,
+        ApiFormat::ChatCompletions,
+        ProviderRouteInput {
+            base_url: &url,
+            api_key: "key",
+            thinking: Some("disabled"),
+            reasoning_effort: Some("high")
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn native_chat_reasoning_text_is_single_copy_and_replays_its_original_field() {
+    let handler = adapter(Vendor::OpenRouter, ApiFormat::ChatCompletions);
+    let mut original = domain();
+    original.messages.truncate(1);
+    let mut outbound = handler
+        .process_request(handler.encode(original.clone()).unwrap())
+        .unwrap();
+    let event = json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning_text":"thought","content":"answer"},"finish_reason":null}]});
+    let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+    let mut accumulator = ResponseAccumulator::default();
+    for fragment in outbound
+        .decoder
+        .push(format!("data: {event}\n\ndata: {terminal}\n\ndata: [DONE]\n\n").as_bytes())
+        .unwrap()
+    {
+        accumulator.accept(fragment).unwrap();
+    }
+    for fragment in outbound.decoder.finish().unwrap() {
+        accumulator.accept(fragment).unwrap();
+    }
+    let response = accumulator.response().unwrap();
+    assert_eq!(response.reasoning.as_deref(), Some("thought"));
+    assert!(!serde_json::to_string(&response.extension)
+        .unwrap()
+        .contains("thought"));
+    original.messages.push(InferenceMessage::Assistant {
+        reasoning: response.reasoning,
+        content: response.content,
+        tool_calls: response.tool_calls,
+        extension: response.extension,
+    });
+    let outbound = handler
+        .process_request(handler.encode(original).unwrap())
+        .unwrap();
+    let body: Value = serde_json::from_slice(&outbound.body).unwrap();
+    assert_eq!(body["messages"][1]["reasoning_text"], "thought");
+    assert!(body["messages"][1].get("reasoning_content").is_none());
+}
+
+#[test]
+fn chat_reasoning_uses_the_first_nonempty_field_for_capture_and_replay() {
+    for (delta, field) in [
+        (
+            json!({"reasoning_content":null,"reasoning":"keep","content":"answer"}),
+            "reasoning",
+        ),
+        (
+            json!({"reasoning_content":"","reasoning":"keep","content":"answer"}),
+            "reasoning",
+        ),
+        (
+            json!({"reasoning_content":null,"reasoning":"","reasoning_text":"keep","content":"answer"}),
+            "reasoning_text",
+        ),
+        (
+            json!({"reasoning_content":"keep","reasoning":"ignored","content":"answer"}),
+            "reasoning_content",
+        ),
+    ] {
+        let handler = adapter(Vendor::OpenRouter, ApiFormat::ChatCompletions);
+        let mut original = domain();
+        original.messages.truncate(1);
+        let mut outbound = handler
+            .process_request(handler.encode(original.clone()).unwrap())
+            .unwrap();
+        let event = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+        let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+        let mut accumulator = ResponseAccumulator::default();
+        for fragment in outbound
+            .decoder
+            .push(format!("data: {event}\n\ndata: {terminal}\n\ndata: [DONE]\n\n").as_bytes())
+            .unwrap()
+        {
+            accumulator.accept(fragment).unwrap();
+        }
+        for fragment in outbound.decoder.finish().unwrap() {
+            accumulator.accept(fragment).unwrap();
+        }
+        let response = accumulator.response().unwrap();
+        assert_eq!(response.reasoning.as_deref(), Some("keep"));
+        original.messages.push(InferenceMessage::Assistant {
+            reasoning: response.reasoning,
+            content: response.content,
+            tool_calls: response.tool_calls,
+            extension: response.extension,
+        });
+        let outbound = handler
+            .process_request(handler.encode(original).unwrap())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&outbound.body).unwrap();
+        assert_eq!(body["messages"][1][field], "keep");
+        assert!(!body["messages"][1].to_string().contains("ignored"));
     }
 }
