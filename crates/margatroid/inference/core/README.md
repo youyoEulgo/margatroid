@@ -52,13 +52,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `DomainRequest` 包含 `messages`、`tools`、`config`，以及从实际Agent取得的可选 `session_extension` 字符串快照。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
 
+`ModelRoute.provider_config: Option<serde_json::Value>` 是不透明路由配置载体，由插件的具体厂商工厂以拒绝未知字段的类型解释。它与 provider、api_type、base_url、api_key 一起仅用于路由执行；`PublicModelInfo` 继续提供安全模型字段。`DomainRequest` 和 `InferenceMessage` 沿用厂商无关结构。api_key 是否必需由具体工厂校验；原有九种组合要求非空，Bedrock 要求为空并从显式 provider_config.auth 读取 AWS 凭据。完整配置见 [插件说明](../plugin/README.md)。
+
 ## 结果与任务控制
 
 `InferenceResponse` 的 `stop_reason` 采用 `Completed`、`ToolCalls`、`Length`、`ContentFilter` 四种通用结束语义。适配器按具体API映射上游值，未知值返回ResponseInvalid；资源的压缩和重试状态由tag表达。`empty_completed()` 返回空正文、空思考、空工具调用与空 usage 的普通完成结果。
 
 `InferenceHandle::cancel()` 同步调用 `stop_stream` 后触发取消令牌；`wait_finished().await` 等待共享任务的真实结束，支持多个等待者。`retire_source()` 用于 Agent 关闭或来源替换时淘汰来源帧。`ActiveInference.current` 在受理与清理期间持有本次句柄。
 
-`AgentInferenceConfig::set(parameters, routes)` 更新参数并发布当前模型投影；`ModelRoutes::replace(entries, configs)` 刷新路由并逐一发布。`PublicModelInfo` 包含模型标识、provider、API、上下文窗口和思考选项；认证材料留在路由执行侧。
+`AgentInferenceConfig::set(parameters, routes)` 更新参数并发布当前模型投影；`ModelRoutes::replace(entries, configs)` 刷新路由并逐一发布。`PublicModelInfo` 包含模型标识、provider、API、上下文窗口和思考选项；认证材料及 `provider_config` 留在路由执行侧。
 
 ## 源码与测试导航
 

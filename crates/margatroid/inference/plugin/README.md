@@ -1,6 +1,6 @@
 # inference_plugin
 
-`inference_plugin` 将 [inference_core](../core/README.md) 的一次推理请求接到模型 HTTP/SSE，并向 Client 投递累计文本与最终消息。接入者提供模型文件、mecs 运行设施和具备相应组件的 Agent。
+`inference_plugin` 将 [inference_core](../core/README.md) 的一次推理请求接到模型 HTTP、SSE 或 AWS EventStream，并向 Client 投递累计文本与最终消息。接入者提供模型文件、mecs 运行设施和具备相应组件的 Agent。
 
 ## 核心对象
 
@@ -47,13 +47,145 @@ model = "gpt-4.1"
 provider = "openai"
 api_type = "responses"
 base_url = "https://api.openai.com/v1"
-api_key = "application-supplied-key"
+api_key = "..."
 context_window = "1m"
 ```
 
 首次启动的最简模型配置为 `models = []`，对应空路由集合。应用服务可先启动，实际推理前通过模型配置入口添加有效路由并选择模型。
 
-provider/API 的九种组合与消息表达条件见 [领域矩阵](../README.md)。`context_window` 支持 k/m/b/t 后缀，默认 1m；可选字段包含 `thinking` 和 `reasoning_effort`。文件读取上限为 1 MiB；配置错误、路由 id 缺失及组合错误以 `InferenceError` 返回。
+provider/API 的十六种组合及十种参考 KnownApi 映射与消息表达条件见 [领域矩阵](../README.md)。`context_window` 支持 k/m/b/t 后缀，默认 1m；可选字段包含 `thinking`、`reasoning_effort` 和 `provider_config`。文件读取上限为 1 MiB；配置错误、路由 id 缺失及组合错误以 `InferenceError` 返回。
+
+
+`provider_config` 由各厂商工厂按具体类型解析并拒绝未知字段，core 将其作为不透明值传递。以下为完整路由条目；使用时填入实际模型、端点及有效凭据，`"..."` 仅表示待填的秘密值。
+
+```toml
+[[models]]
+id = "azure"
+provider = "azure"
+api_type = "responses"
+base_url = "https://example.openai.azure.com/openai/v1"
+model = "gpt-4.1"
+api_key = "..."
+[models.provider_config]
+deployment = "my-deployment"
+api_version = "v1"
+auth_mode = "api_key"
+endpoint_mode = "v1"
+developer_role = false
+
+[[models]]
+id = "codex"
+provider = "codex"
+api_type = "responses"
+base_url = "https://chatgpt.com/backend-api/codex"
+model = "gpt-5.4"
+api_key = "..."
+[models.provider_config]
+account_id = "my-account-id"
+transport = "sse"
+supports_max_output_tokens = true
+developer_role = true
+
+[[models]]
+id = "google"
+provider = "google"
+api_type = "generate_content"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+model = "gemini-2.5-pro"
+api_key = "..."
+[models.provider_config]
+tool_choice = "AUTO"
+[models.provider_config.capabilities]
+images = true
+thinking_budget = true
+[models.provider_config.thinking]
+include_thoughts = true
+budget_tokens = 8192
+
+[[models]]
+id = "google-level"
+provider = "google"
+api_type = "generate_content"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+model = "gemini-3-pro-preview"
+api_key = "..."
+[models.provider_config]
+tool_choice = "VALIDATED"
+[models.provider_config.capabilities]
+images = true
+function_call_ids = true
+multimodal_function_response = true
+require_thought_signatures = true
+thinking_level = true
+strict_tools = true
+[models.provider_config.thinking]
+include_thoughts = true
+level = "HIGH"
+
+[[models]]
+id = "vertex"
+provider = "vertex"
+api_type = "generate_content"
+base_url = "https://us-central1-aiplatform.googleapis.com/v1"
+model = "gemini-2.5-pro"
+api_key = "..."
+[models.provider_config]
+auth = "access_token"
+endpoint_scope = "project"
+project = "my-project"
+location = "us-central1"
+publisher = "google"
+[models.provider_config.google.capabilities]
+images = true
+
+[[models]]
+id = "bedrock"
+provider = "bedrock"
+api_type = "converse"
+base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
+model = "anthropic.claude-sonnet-4-20250514-v1:0"
+[models.provider_config]
+region = "us-east-1"
+[models.provider_config.auth]
+type = "sig_v4"
+access_key_id = "..."
+secret_access_key = "..."
+session_token = "..."
+
+[[models]]
+id = "mistral"
+provider = "mistral"
+api_type = "chat_completions"
+base_url = "https://api.mistral.ai"
+model = "mistral-large-latest"
+api_key = "..."
+[models.provider_config]
+cache_retention = "short"
+tool_choice = "auto"
+
+[[models]]
+id = "pi"
+provider = "pi"
+api_type = "pi_messages"
+base_url = "https://pi.example.com"
+model = "my-model"
+api_key = "..."
+[models.provider_config]
+reasoning = "medium"
+cache_retention = "short"
+tool_choice = "auto"
+debug = false
+```
+
+Azure 必须提供 `deployment`、`api_version`、`auth_mode`；`auth_mode=api_key` 发送 `api-key`，`bearer_token` 发送 Bearer。v1 是当前支持的端点模式，直接向完整 `base_url` 追加 `/responses?api-version=...`；deployment 写入请求体 model。Codex 必须提供 `account_id`，route `api_key` 为应用取得的有效 access token，发送 `chatgpt-account-id`、`OpenAI-Beta: responses=experimental` 和 `originator: margatroid`；完整 API prefix 直接追加 `/responses`。`transport=sse` 为当前支持的传输。会话摘要写入 `prompt_cache_key`、`session-id` 和 `x-client-request-id`。两者可用 `developer_role` 将 system 输入投影为 developer；Codex 可选 `service_tier=auto/default/flex/scale/priority/fast/ultrafast`。Azure/Codex thinking 与 effort 的关系沿用显式 enabled/disabled，effort 接受 `none/minimal/low/medium/high/xhigh/max`。SSE 消费完整 Responses 流。当前适配器使用应用显式供应的有效 access token；OAuth 登录、token 刷新、WebSocket 连接及连接增量复用需要应用另行实现。
+
+Google 使用 `x-goog-api-key`；参考配置显式使用 `/v1beta`，适配器直接向完整 prefix 追加 `/models/{model}:streamGenerateContent?alt=sse`。Google 配置的 `capabilities` 有 `images`、`function_call_ids`、`multimodal_function_response`、`require_thought_signatures`、`thinking_budget`、`thinking_level`、`strict_tools`，默认全 false。`thinking` 可含 `include_thoughts`（默认 false）、`budget_tokens`（至少 -1）或 `level=MINIMAL/LOW/MEDIUM/HIGH/XHIGH`；budget/level 互斥且需相应能力。`tool_choice=AUTO/NONE/ANY/VALIDATED`，其中 VALIDATED 要求 `capabilities.strict_tools=true`，可选 `cached_content`。Google/Vertex 使用此处的 typed thinking 配置，提供 route `thinking/reasoning_effort` 会失败。
+
+Vertex 将上述 Google 配置放在 `provider_config.google`。`auth=api_key`（默认）发送 `x-goog-api-key`，`auth=access_token` 以 route `api_key` 发送 Bearer。`endpoint_scope=project`（默认）要求 project/location，路径为 `/projects/{project}/locations/{location}/publishers/{publisher}/models/{model}:streamGenerateContent?alt=sse`；`collection` 模式直接使用 `/publishers/{publisher}/models/{model}:streamGenerateContent?alt=sse`，此时 project/location 必须省略，publisher 默认 google。适配器消费有效 token；ADC、profile、浏览器 OAuth 登录及 token 刷新由应用完成。
+
+Bedrock 的 `api_key` 省略或为空，所有凭据放在明确的 `provider_config.auth`。长期或临时 AWS 凭据使用上例 `sig_v4`，长期凭据省略 session_token；Bearer 模式为 `{type="bearer",token="..."}`。显式 region 参与 SigV4 `bedrock` service 签名；URL 追加 `/model/{encoded-model}/converse-stream`，响应为 `application/vnd.amazon.eventstream`。环境变量、AWS profile、SSO 及凭据刷新由应用完成。当前配置拒绝 route `thinking/reasoning_effort`，已有 reasoning 从同源原生扩展恢复。可选 `provider_config.cache={system=true,tools=true,last_user=true,ttl="1h"}` 显式选择缓存点；三个布尔值默认 false，ttl 接受 default（默认）或 1h。system 在末个系统块后、tools 在末个工具定义后、last_user 在最后 user 消息末尾追加原生 cachePoint。配置省略时保持原请求；选择的目标不存在时明确失败。缓存策略参与来源 scope，前文 prefix 仍按原始领域消息及工具定义计算。
+
+Mistral 向 origin 或 gateway prefix 直接追加 `/v1/chat/completions`，Pi 追加 `/messages`，二者均使用 Bearer。Mistral 配置可含 `prompt_mode=reasoning`、`reasoning_effort=none/low/medium/high/max`、`cache_retention=none/short/long` 和 `tool_choice=auto/none/any/required`；tool_choice 也可为 `{type="function",function={name="my_tool"}}`。route thinking 接受 enabled/reasoning/disabled/off，effort 可在 route 或 provider_config 配置一次。失败工具结果按参考行为在原 content 前加 `[tool error] `，保留原文空白，媒体保持原调用关联并进入原生 tool content。非 none 缓存策略将会话摘要写入 `prompt_cache_key` 与 `x-affinity`。Pi 配置可含 `reasoning=minimal/low/medium/high/xhigh/max`（省略表示未启用）、相同 cache_retention、`tool_choice=auto/none/required` 或上述指定函数对象、`debug`（默认 false，true 追加 `?debug=1`）。Pi route thinking 明确失败，route reasoning_effort 与配置 reasoning 二选一；Pi options 使用 temperature、maxTokens 及会话摘要 sessionId。
 
 ## 一次调用的执行路径
 
@@ -71,19 +203,20 @@ provider/API 的九种组合与消息表达条件见 [领域矩阵](../README.md
 
 取消同步冻结接受门，普通取消返回已接受正文及思考的 `completed`，工具调用与 usage 为空。来源替换使用 `retire_source()`，任务收口使用 `wait_finished()`；清理超预算返回 `CleanupFailed`，监督继续等待真实 join。
 
-全部HTTP失败在details中提供http_status，以及可用的provider_code、provider_type和request_id，供Driver按状态与机器字段决定后续处理。HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`。诊断文本经认证信息清理及有界读取后交付。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
+全部HTTP失败在details中提供http_status，以及可用的provider_code、provider_type和request_id，供Driver按状态与机器字段决定后续处理。HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`。诊断文本经认证信息清理及有界读取后交付；清理覆盖实际 Authorization、Azure api-key、Google x-goog-api-key 及 AWS 临时凭据、access key ID 等实际认证头值。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
 
-九种具体厂商处理器各自选择对应的 `ProviderDecoder` 原生变体并持有 `NativeDecoder`，复用 `FormatDecoder` 的字节缓冲、协议校验与终态处理，在厂商边界捕获原生项元数据及通用文本区间。OpenAI Responses 路径同时识别 `response.metadata`：校验 metadata 对象和非空 response_id 后消费。通用 Responses 未知事件返回 `ResponseInvalid` 并附上有界事件名。
+原有九种具体厂商处理器各自选择对应的 `ProviderDecoder` 原生变体并持有 `NativeDecoder`，复用 `FormatDecoder` 的字节缓冲、协议校验与终态处理，在厂商边界捕获原生项元数据及通用文本区间。OpenAI Responses 路径同时识别 `response.metadata`：校验 metadata 对象和非空 response_id 后消费。通用 Responses 未知事件返回 `ResponseInvalid` 并附上有界事件名。
 
 OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付，details保留可用的provider_code、provider_type和request_id。HTTP边界先清理实际认证值与URL，再应用4096字符消息预算；机器字段分别采用48、48、96字符预算。错误字段缺失时保留事件类型与通用失败说明。
 
 结束原因由各API格式解码后统一为completed、tool_calls、length或content_filter。Chat使用stop/tool_calls/length/content_filter；Messages使用end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses从正常终态、输出类型、拒绝内容及明确的incomplete原因取得语义。未知或属于其他API的结束值返回ResponseInvalid；压缩和重试由Driver对象tag表达。
 
-整体默认期限 180 秒，连接超时 30 秒，流开始后的读取空闲上限 60 秒；响应总量 128 MiB、单 SSE 事件 4 MiB。首响应等待采用整体剩余期限。
+整体默认期限 180 秒，连接超时 30 秒，流开始后的读取空闲上限 60 秒；响应总量 128 MiB、单 SSE 事件或 AWS EventStream 帧 4 MiB。首响应等待采用整体剩余期限。
 
 ## 源码与测试导航
 
 - [安装入口](src/lib.rs)、[事件系统](src/system.rs)、[受理与监督](src/handler.rs)、[具体转换及解码](src/types.rs)。
+- [Google/Vertex](src/google.rs)、[Bedrock](src/bedrock.rs)、[Azure/Codex](src/responses_providers.rs)、[Mistral](src/mistral.rs)、[Pi](src/pi.rs)：同一 src 目录中的私有模块，持有对应 typed 配置、具体处理器及原生解码状态。
 - [适配测试](tests/internal/adapters.rs)：具体处理器、跨格式消息与 reasoning-only。
 - [流测试](tests/internal/stream.rs)：真实 HTTP、原生 Responses/Messages 顺序与来源校验、取消、真实 join、累计快照和 tag。
 - [工具定义测试](tests/internal/tool_contract.rs)：当前 Tools 快照及完整大目录。
@@ -92,7 +225,7 @@ OpenAI Responses的流式error和response.failed由厂商特化提取code/messag
 
 ## 参考行为、缓存与原生扩展
 
-行为参考版本及许可见 [Inference README](../README.md#行为参考版本)。具体格式请求由 `TryFrom<DomainRequest>` 构造；`ApiAdapter` 按显式 provider/API 分派有类型的厂商 `process`，由具体处理器组合格式字段、原生选项、认证、端点及响应解码器。
+行为参考版本及许可见 [Inference README](../README.md#行为参考版本)。具体格式请求由 `TryFrom<DomainRequest>` 构造；`ApiAdapter` 按显式 provider/API 分派有类型的厂商 `process_request`，由具体处理器组合格式字段、原生选项、认证、端点及响应解码器。
 
 受理时为尚无会话字符串的 Agent 保存 `Agent::instance()`，沿用已有值并冻结本次快照。OpenAI Chat/Responses 对完整会话字符串计算 SHA-256，64 位小写十六进制结果同时用于请求体 `prompt_cache_key` 与 `session_id`、`x-client-request-id` 请求头。Anthropic Messages 的末个 system 块、末个工具及最后 user 消息末块使用 ephemeral 缓存标记。
 
@@ -109,3 +242,8 @@ Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasonin
 `InferenceMessage.extension` 对应 `ApiMessage<T>.extension`；具体请求携带 `session_extension`，这些字段通过 `serde skip` 留在特化边界。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入移除 extension 后的原始领域消息前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
 
 ProviderFragment::Extension与SessionExtension通过唯一累积器传递响应更新，二者计入现有响应字节预算。完整消息投影只带消息extension，Agent会话字符串只提交给World。HttpRuntime持有Arc<WorldClosureSender>，执行材料仅持Weak，排队启动保持无自持队列环；成功会话更新等待实际World提交，再发送full和原oneshot回复。取消、来源退役、实例或请求替换及Closing均拒绝会话写回。
+
+
+Azure/Codex 的原生 Responses 扩展沿用 `items` 布局；Codex 解码身份为 `provider=openai-codex`，其 `response.done` 按 response.status 映射合法终态。Google/Vertex 扩展使用 `parts` 保存文本区间、函数 wire ID 和 thought signature，scope 绑定端点、认证、typed 配置及资源前缀，会话 seed 的变化保持该来源作用域。Mistral 使用 `parts` 与可选 response_id，Pi 使用 `blocks` 与 `metadata`，各自同时核对版本、来源、前文及内容摘要；签名和原生响应元数据按具体协议保存，可读正文和思考继续引用领域消息的唯一文本。Mistral/Pi scope 将端点摘要、实际 key 及解析 route 选项后的有效 typed 配置再次编码计算摘要，扩展仅保存该摘要。Google 连续同类型分片保留最后非空签名，同时保留独立签名块及必要边界。
+
+通用 normalize 对非空 extension 保持不透明，允许无通用正文、思考或工具调用的 assistant 进入实际厂商边界。边界恢复后必须含合法可表达内容：Pi 的空 thinking 仅在同源原生块 `redacted=true` 且签名非空时合法；Google 的同源真实 signature-only part、Messages redacted-only 块及 Responses encrypted-only 项各自按对应来源恢复。空对象、错误来源或未知 opaque 对象不能绕过目标的空消息校验。

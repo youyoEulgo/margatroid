@@ -40,7 +40,14 @@ Inference protocol behavior references
 Margatroid's Rust inference adapters reimplement protocol behavior with reference
 to @earendil-works/pi-ai 1.8.0 and the DeepSeek Harness patch applied to that
 package. The reference covers request conversion, provider-specific protocol
-fields, response decoding, and cache/session behavior. The Rust implementation
+fields, response decoding, and cache/session behavior across all ten KnownApi
+wire protocols: openai-completions, openai-responses, anthropic-messages,
+azure-openai-responses, openai-codex-responses, google-generative-ai, google-vertex,
+bedrock-converse-stream, mistral-conversations, and pi-messages. Margatroid maps
+these reference names to six request formats and sixteen explicit provider/API
+combinations. Authentication uses application-supplied credentials; model catalog
+and credential-acquisition workflows have their own implementation scope.
+The Rust implementation
 is maintained in this repository; these references identify the behavioral
 sources rather than a vendored copy of the complete pi-ai or DeepSeek Harness
 source trees.

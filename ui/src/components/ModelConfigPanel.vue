@@ -8,7 +8,10 @@ import {
   MODEL_PROVIDERS,
   parseModelConfig,
   serializeModelConfig,
+  providerNeedsConfig,
   supportedApiTypes,
+  thinkingOptions,
+  effortOptions,
   validateModelRoute,
   type ModelRoute,
 } from '@/lib/modelConfig';
@@ -34,6 +37,10 @@ function blankRoute(): ModelRoute {
     contextWindow: '1m',
     thinking: '',
     reasoningEffort: '',
+    providerConfig: null,
+    providerConfigText: '',
+    extra: {},
+    providerConfigJsonError: null,
   };
 }
 
@@ -74,23 +81,21 @@ function removeRoute(index: number) {
   markDirty();
 }
 
-function advancedSupported(route: ModelRoute) {
-  return (
-    (route.provider === 'deepseek' || route.provider === 'openrouter') &&
-    route.apiType === 'chat_completions'
-  );
-}
-
 function clearUnsupportedAdvanced(route: ModelRoute) {
-  if (!advancedSupported(route)) {
-    route.thinking = '';
-    route.reasoningEffort = '';
-  }
+  if (!thinkingOptions(route).includes(route.thinking)) route.thinking = '';
+  if (!effortOptions(route).includes(route.reasoningEffort)) route.reasoningEffort = '';
 }
 
 function providerChanged(route: ModelRoute) {
   const supported = supportedApiTypes(route.provider);
   if (!supported.includes(route.apiType)) route.apiType = supported[0] ?? 'chat_completions';
+  if (providerNeedsConfig(route.provider)) {
+    route.providerConfig = {};
+    route.providerConfigText = '{}';
+  } else {
+    route.providerConfig = null;
+    route.providerConfigText = '';
+  }
   clearUnsupportedAdvanced(route);
   markDirty();
 }
@@ -101,9 +106,36 @@ function apiTypeChanged(route: ModelRoute) {
 }
 
 function thinkingChanged(route: ModelRoute) {
-  if (route.thinking !== 'enabled') route.reasoningEffort = '';
-  else if (!route.reasoningEffort) route.reasoningEffort = 'high';
+  if (!thinkingOptions(route).includes(route.thinking)) route.thinking = '';
+  if (!effortOptions(route).includes(route.reasoningEffort)) route.reasoningEffort = '';
+  if (
+    route.provider === 'deepseek' &&
+    route.apiType === 'chat_completions' &&
+    route.thinking === 'enabled' &&
+    !route.reasoningEffort
+  )
+    route.reasoningEffort = 'high';
   markDirty();
+}
+
+function parseProviderConfig(route: ModelRoute): boolean {
+  route.providerConfigJsonError = null;
+  if (!route.providerConfigText.trim()) {
+    route.providerConfig = null;
+    return true;
+  }
+  try {
+    const parsed: unknown = JSON.parse(route.providerConfigText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      route.providerConfigJsonError = 'provider_config must be a JSON object.';
+      return false;
+    }
+    route.providerConfig = parsed as Record<string, unknown>;
+    return true;
+  } catch {
+    route.providerConfigJsonError = 'provider_config must be valid JSON.';
+    return false;
+  }
 }
 
 function reload() {
@@ -126,17 +158,25 @@ function useServerVersion() {
 async function save() {
   if (!canSave.value) return;
   rowError.value = null;
-  if (!routes.value.length) {
-    notice.value = 'At least one model route is required.';
-    return;
-  }
+  const ids = new Set<string>();
   for (const [index, route] of routes.value.entries()) {
+    if (!parseProviderConfig(route)) {
+      rowError.value = index;
+      notice.value = route.providerConfigJsonError ?? 'Invalid provider_config.';
+      return;
+    }
     const error = validateModelRoute(route);
     if (error) {
       rowError.value = index;
       notice.value = error;
       return;
     }
+    if (ids.has(route.id)) {
+      rowError.value = index;
+      notice.value = 'Route id must be unique across the file.';
+      return;
+    }
+    ids.add(route.id);
   }
   saving.value = true;
   notice.value = '';
@@ -229,7 +269,7 @@ async function save() {
               @input="markDirty"
             />
           </label>
-          <label class="model-route-wide">
+          <label v-if="route.provider !== 'bedrock'" class="model-route-wide">
             <span>API key</span>
             <input
               v-model="route.apiKey"
@@ -239,6 +279,9 @@ async function save() {
               @input="markDirty"
             />
           </label>
+          <p v-else class="field-hint model-route-wide">
+            Bedrock credentials are configured in provider_config.auth.
+          </p>
           <label>
             <span>Context window</span>
             <input
@@ -252,9 +295,9 @@ async function save() {
             <span>Thinking</span>
             <FormSelect
               v-model="route.thinking"
-              :options="['', 'enabled', 'disabled']"
+              :options="thinkingOptions(route)"
               placeholder="default"
-              :disabled="!advancedSupported(route)"
+              :disabled="thinkingOptions(route).length <= 1"
               @change="thinkingChanged(route)"
             />
           </label>
@@ -262,11 +305,33 @@ async function save() {
             <span>Reasoning effort</span>
             <FormSelect
               v-model="route.reasoningEffort"
-              :options="['', 'high', 'max']"
+              :options="effortOptions(route)"
               placeholder="default"
-              :disabled="!advancedSupported(route) || route.thinking !== 'enabled'"
+              :disabled="
+                effortOptions(route).length <= 1 ||
+                (route.provider === 'deepseek' && route.thinking !== 'enabled')
+              "
               @change="markDirty"
             />
+          </label>
+          <label
+            v-if="providerNeedsConfig(route.provider) || route.providerConfigText"
+            class="model-route-wide"
+          >
+            <span>provider_config (JSON)</span>
+            <textarea
+              v-model="route.providerConfigText"
+              class="field-input schema-json"
+              spellcheck="false"
+              placeholder="{}"
+              @input="
+                parseProviderConfig(route);
+                markDirty();
+              "
+            ></textarea>
+            <small v-if="route.providerConfigJsonError" class="form-error">{{
+              route.providerConfigJsonError
+            }}</small>
           </label>
         </div>
       </article>

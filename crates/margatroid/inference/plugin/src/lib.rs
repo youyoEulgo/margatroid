@@ -1,4 +1,9 @@
+mod bedrock;
+mod google;
 mod handler;
+mod mistral;
+mod pi;
+mod responses_providers;
 mod system;
 mod types;
 

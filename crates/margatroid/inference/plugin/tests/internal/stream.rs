@@ -76,6 +76,7 @@ fn route(url: String) -> ModelRoute {
         api_type: "chat_completions".into(),
         base_url: url,
         api_key: "test".into(),
+        provider_config: None,
         context_window_tokens: 1000,
         thinking: None,
         reasoning_effort: None,
@@ -2858,6 +2859,47 @@ fn stream_errors_redact_credentials_before_applying_message_budget() {
     assert!(failure.message.chars().count() <= MAX_STATUS_ERROR_BYTES);
     assert!(!failure.message.contains("private-"));
     assert!(!failure.message.contains("provider.invalid"));
+}
+
+#[test]
+fn stream_errors_redact_each_provider_credential_and_preserve_safe_machine_fields() {
+    for (header, value, secret) in [
+        ("api-key", "azure-private-fixture-key", "azure-private-fixture-key"),
+        ("x-goog-api-key", "google-private-fixture-key", "google-private-fixture-key"),
+        ("x-amz-security-token", "aws-private-fixture-session", "aws-private-fixture-session"),
+        (
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIDFIXTUREONLY/20261208/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-date, Signature=fixture-signature",
+            "AKIDFIXTUREONLY",
+        ),
+    ] {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::HeaderName::from_bytes(header.as_bytes()).unwrap(),
+            reqwest::header::HeaderValue::from_str(value).unwrap(),
+        );
+        let secrets = provider_error_secrets(&headers);
+        let mut failure = InferenceError::new(
+            Kind::ResponseInvalid,
+            format!("provider reported stream failure: busy; credential {secret}"),
+        );
+        failure.details = Some(json!({
+            "provider_code":"server_is_overloaded",
+            "provider_type":"server_error",
+            "request_id":format!("request-{secret}"),
+        }));
+        let safe = safe_stream_error(failure, &secrets);
+        assert_eq!(safe.kind, Kind::ResponseInvalid);
+        assert_eq!(safe.message, "provider reported stream failure: busy; credential [REDACTED]");
+        assert_eq!(safe.details, Some(json!({
+            "provider_code":"server_is_overloaded",
+            "provider_type":"server_error",
+            "request_id":"request-[REDACTED]",
+        })));
+        let serialized = serde_json::to_string(&safe).unwrap();
+        assert!(!serialized.contains(secret), "{header}");
+        assert!(!serialized.contains(value), "{header}");
+    }
 }
 
 #[test]
