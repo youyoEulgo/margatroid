@@ -184,6 +184,7 @@ handle_inference(world: &mut World, request: InferenceRequest)
         turn=None时为自由调用：Starting/Running可受理，不要求Agent已有turn，当前恰有turn也不隐式绑定。
         turn=Some(id)时要求非空、Agent为Running且当前有效turn与id一致；失效或不匹配沿原中止响应收口，不创建HTTP或监督任务。
         两种调用均执行ActiveInference检查，保留同Agent单个活跃推理限制，不用无turn绕过推理互斥。
+        通过请求id及当前活跃推理校验后，Agent.session_extension为None时，以当前Agent.instance()字符串经agent_set_session_extension初始化；已有值沿用，取得owned快照交给本次DomainRequest。
         取得ModelConfigFile来源能力；真实文件插件不从启动快照选择执行路由。仅显式内存测试没有文件服务时沿用注入ModelRoutes。
         直接遍历当前Agent的Tools，以每条记录的alias、description及input_schema构造本次工具定义。
         将本次owned工具定义快照与请求交付监督闭包，文件型来源的HTTP请求在重新读文件后才构造。
@@ -282,7 +283,7 @@ build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpReq
         调用adapter.encode(input)经TryFrom完成领域消息到三种通用API格式的转换，再调用adapter.process_request进入对应厂商handler特化并生成HTTP请求；
         通用格式转换与厂商特化是两个独立职责，不能在通用层按某一家厂商的限制提前拒绝其他组合可处理的消息；
         不从URL或模型名猜测，不使用通用JSON请求壳修补或未知组合回退；
-        输入DomainRequest持有通用内容和不透明扩展，具体厂商负责后续解释；当前HTTP序列化继续仅输出已有标准内容。
+        输入DomainRequest持有通用内容和不透明扩展，具体厂商解释匹配的原生布局及缓存身份，生成最终HTTP字段与配套解码器。
         具体厂商process完成最终HTTP body序列化后直接进入HTTP发送，不设置本地请求体大小检查或max_request_bytes配置。上游明确拒绝请求体超限时，由状态错误归一化返回RequestBodyTooLarge，Driver按code恢复。
         不在转换层改写上下文或压缩，Driver根据错误code决定恢复。原隐藏请求128MiB、单条文本4MiB、全文本16MiB大小拦截删除，语义及图片合法性校验保留。
 ```
@@ -299,7 +300,6 @@ InferenceContext：请求执行材料--session_extension: Option<String>、agent
 StreamDelivery：前端出口，私有类型
     id: String--生成关联，wire中为generation，不是前端请求id
     agent: String--wire中为address
-    instance: String
     turn: Option<String>
     tag: Option<serde_json::Value>--请求受理时克隆固定，chunk/full顶层始终出现，None输出null；完整assistant/error消息在Some时携带同一对象
     clients: Clients
@@ -341,18 +341,74 @@ FormatDecoder：公共API格式的SSE解析状态--跨字节缓冲、协议索�
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：以始终返回false的事件消费函数委托公共解析。
-    push_with(&mut self, chunk: &[u8], consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
-    finish_with(self, consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
-    line_with(&mut self, line: &[u8], consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
-    dispatch_with(&mut self, consume_event: fn(&str, &Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    push_with(&mut self, chunk: &[u8], consume_event: impl FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    finish_with(self, consume_event: impl FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    line_with(&mut self, line: &[u8], consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
+    dispatch_with(&mut self, consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
         行为：由本次已选适配器提供事件消费函数；公共解析先完成字节预算、JSON、event/type一致性、终态和Responses开始状态校验，再调用消费函数；被消费的事件返回空分片，其余事件交回公共格式处理。finish_with继续要求完整终态。
 ProviderDecoder：本次请求明确选择的响应解码路径，私有枚举
-    Format(FormatDecoder)
-    OpenAiResponses(FormatDecoder)
+    OpenAiChat(NativeDecoder)
+    DeepSeekChat(NativeDecoder)
+    OpenAiResponses(NativeDecoder)
+    AnthropicMessages(NativeDecoder)
+    OpenRouterChat(NativeDecoder)
+    OpenRouterResponses(NativeDecoder)
+    OpenRouterMessages(NativeDecoder)
+    DeepSeekResponses(NativeDecoder)
+    DeepSeekMessages(NativeDecoder)
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：Format委托公共格式解码；OpenAiResponses向公共解析绑定OpenAi<ResponsesRequest>::consume_event。保留同一FormatDecoder的缓冲、开始和终态状态。
+        行为：九条原生路径委托NativeDecoder，在同一FormatDecoder中观察原生事件并保留公共缓冲、开始及终态校验。
     #[cfg(test)] format(&self) -> ApiFormat--测试读取选定路径的公共API格式
+
+ReplaySource：具体厂商原生扩展的来源
+    provider: String
+    api: ApiFormat
+    model: String
+    scope: String--Transport::scope生成端点、API key及路由thinking/effort配置的长度前缀SHA-256摘要
+    prefix: String--工具定义及原始领域消息前缀的长度前缀SHA-256摘要，消息序列化时移除extension
+    envelope(&self, guard: Value, items: Vec<Value>) -> Map<String,Value>
+        行为：返回version=1、provider、api、model、scope、prefix、guard和items对象。
+    matches(&self, extension: &Map<String,Value>, guard: &Value) -> bool
+        行为：逐项比较version、provider、api、model、scope、prefix及guard。
+NativeDecoder
+    decoder: FormatDecoder
+    capture: NativeCapture
+    new(api: ApiFormat, provider: &str, model: &str, scope: String, prefix: String) -> Self
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：公共解析调用capture.observe观察事件，再将通用分片交capture.accept。
+NativeCapture
+    source: ReplaySource
+    items: BTreeMap<usize,Value>
+    content_bytes: usize
+    reasoning_bytes: usize
+    content_hash: Sha256
+    reasoning_hash: Sha256
+    chat_reasoning: String--单次流解码材料
+    calls: BTreeMap<usize,(String,String,String)>
+    observe(&mut self, kind: &str, value: &mut Value) -> Result<bool>
+        行为：OpenAI Responses先调用consume_event；Responses校验原生字段并记录item身份、status、phase、call_id、name、encrypted_content及文本区间；按content_index/summary_index维护content_parts/summary_parts/reasoning_parts，每个part保留type及segments，索引必须小于256，同索引类型变化返回ResponseInvalid。Messages校验字段后记录块type、signature、data、id、name及区间，signature delta追加。Chat调用observe_chat；原生布局按4MiB预算校验，其余事件返回false交公共格式解码。
+    observe_chat(&mut self, value: &mut Value) -> Result<()>
+        行为：按reasoning_content/reasoning/reasoning_text顺序读取delta或完整message的首个非null字段，保存原字段选择；reasoning_text转换为公共reasoning_content后交格式解码。移出reasoning_opaque及reasoning_details，校验opaque字符串、详情类型及id/format/signature/index。text/summary按类型及index合并相邻片段，签名单独到达的text可为空；encrypted保留data；未知详情返回ResponseInvalid。
+    finish_chat_details(&mut self) -> Result<Vec<ProviderFragment>>
+        行为：详情明文在单次chat_reasoning中查找，缺失则追加并产出Reasoning；将临时_text替换为segments字节区间，校验4MiB思考预算。
+    accept(&mut self, fragments: Vec<ProviderFragment>) -> Result<Vec<ProviderFragment>>
+        行为：正文及思考更新哈希；工具调用累积id/name/arguments并校验4MiB参数预算；Chat在Finished前调用finish_chat_details；生成guard与扩展，guard含正文/思考SHA-256及工具id/name/规范JSON参数SHA-256，扩展按4MiB校验后产出Extension，再交原Finished。
+replay_text(item: &Value, key: &str, text: &str) -> Option<String>
+    行为：逐个读取[offset,length]字节区间，检查整数、溢出及UTF-8边界，拼合原生文本。
+validate_native_fields(source: &Value) -> Result<()>
+    行为：要求对象，id/status/phase/call_id/name/encrypted_content/signature/data若非null则要求字符串；phase仅commentary/final_answer，status仅in_progress/completed/incomplete；错误返回ResponseInvalid。
+copy_native_fields(source: &Value, target: &mut Value, fields: &[&str])
+    行为：按指定键复制存在且非null的原生字段。
+replay_parts(item: &Value, key: &str, text: &str) -> Option<Vec<Value>>
+    行为：解析parts对象键为usize并按数字升序排列，从segments还原文本；refusal生成refusal字段，output_text生成text与annotations=[]，其余保留type/text。
+message_prefixes(messages: &[InferenceMessage], tools: &[InferenceToolDefinition]) -> (Vec<String>, String)
+    行为：先以工具定义JSON的长度及字节更新SHA-256，再逐条记录当前前缀摘要，移除消息extension后以消息JSON长度及字节继续更新；返回每条消息之前的摘要及完整输入摘要。
+message_guard(message: &InferenceMessage) -> Value
+    行为：正文及思考分别计算SHA-256，缺失值采用空字符串；assistant调用保留id/name并对JSON参数计算SHA-256，形成content/reasoning/calls对象。
+selected_chat_reasoning(delta: &Map<String, Value>) -> Result<Option<(&'static str, &str)>>
+    行为：按reasoning_content、reasoning、reasoning_text顺序选择首个非空字符串；各字段允许省略及null，其余提供值要求字符串；原生捕获与通用解码共用选择规则。
 
 ApiFormat：格式，私有枚举
     ChatCompletions | Messages | Responses
@@ -365,8 +421,13 @@ ApiRequest：具体格式请求，私有枚举
 ApiMessage<T>：具体API消息及透明序列化的扩展包装
     message: T--serde flatten仅序列化标准消息
     extension: Option<Map<String,Value>>--serde skip
+    source_index: usize--serde skip，原始领域消息索引
+    source_guard: Option<Value>--serde skip，原始内容校验
+    source_prefix: String--serde skip，原始领域前缀摘要
+    source_reasoning: Option<String>--serde skip，单次转换材料
     new(message: T, extension: Option<Map<String,Value>>) -> Self
 ChatCompletionsRequest / MessagesRequest / ResponsesRequest：插件自有具体格式结构体
+    replay_prefix: String--三种请求均serde skip，工具定义及完整输入上下文摘要
     session_extension: Option<String>--三种请求均serde skip
     ChatCompletionsRequest.messages: Vec<ApiMessage<ChatMessage>>
     MessagesRequest.system: Vec<ApiMessage<Value>>
@@ -390,6 +451,10 @@ ChatAssistant：私有有类型值
     role: &'static str--assistant
     content: Option<String>
     reasoning_content: Option<String>--公共映射保留；具体厂商在第三层决定发送或省略
+    reasoning: Option<String>--原生Chat还原所选字段
+    reasoning_text: Option<String>--原生Chat还原所选第三种字段
+    reasoning_opaque: Option<String>--具体Chat边界的原生字段
+    reasoning_details: Vec<Value>--具体Chat边界的原生详情
     tool_calls: Vec<serde_json::Value>
 MessagesMessage：第二层Messages消息，私有枚举
     Assistant(MessagesAssistant)
@@ -409,17 +474,66 @@ OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商ha
     T：具体ChatCompletionsRequest、MessagesRequest或ResponsesRequest，不是ApiRequest枚举变体。
     process(&self, request: T) -> Result<ProviderHttpRequest, InferenceError>
         行为：
-            仅OpenAi<ChatCompletionsRequest>、OpenAi<ResponsesRequest>、Anthropic<MessagesRequest>、DeepSeek<ChatCompletionsRequest>、DeepSeek<MessagesRequest>、DeepSeek<ResponsesRequest>、OpenRouter<ChatCompletionsRequest>实现process；
+            OpenAi<ChatCompletionsRequest>、OpenAi<ResponsesRequest>、Anthropic<MessagesRequest>、DeepSeek<ChatCompletionsRequest>、DeepSeek<MessagesRequest>、DeepSeek<ResponsesRequest>、OpenRouter<ChatCompletionsRequest>、OpenRouter<ResponsesRequest>、OpenRouter<MessagesRequest>实现process；
             以有类型字段处理厂商选项、鉴权和端点，附上同一组合选择的响应解码器；消息可表达性差异在此第三层处理。
-            OpenAi<ResponsesRequest>选定ProviderDecoder::OpenAiResponses；其余具体handler按自身ApiFormat选定ProviderDecoder::Format。
-            OpenAi<ResponsesRequest>对reasoning-only assistant保留其消息位置，输出role=assistant、content=""；缺失与空正文在此明确补成空字符串，不需要工具调用或专有reasoning item才能准入。
-            不支持这种空assistant的Responses厂商在各自handler中从本次HTTP输入投影剔除该reasoning-only项，不统一影响OpenAi，也不删除原始领域消息。
+            九种handler各自选定同厂商同格式的NativeDecoder枚举变体，ReplaySource绑定明确provider/API/model/scope/prefix。
+            三种Responses handler调用response_input，来源匹配时还原原生项；纯思考且缺少可用原生布局时返回InvalidParameters。
             不支持独立历史reasoning的组合不发送该字段；正文或工具调用非空时必须保留并正常转换，不能因有reasoning就剔除整个assistant。
-            Chat/Messages的能力映射同样属于各自组合：OpenAi<ChatCompletionsRequest>保留原来的reasoning-only拒绝，正常assistant省略reasoning_content；DeepSeek Chat按thinking选项决定独立reasoning_content，OpenRouter Chat保留该字段。
-            Anthropic及DeepSeek Messages在各自handler拒绝无法形成文本或工具块的纯思考项，通过后再合并相邻assistant块；这些原有厂商策略不提前放进通用层。
+            三种Chat先调用restore_chat_message；OpenAi<ChatCompletionsRequest>保留reasoning-only拒绝，正常assistant在无已还原详情、opaque、reasoning及reasoning_text字段时省略reasoning_content；DeepSeek Chat保留已还原reasoning/reasoning_text，其余按thinking选项决定独立reasoning_content；OpenRouter Chat保留字段并附x-session-id。
+            三种Messages调用restore_anthropic_message还原来源匹配的原生块，纯思考需有效thinking签名，通过后合并相邻assistant块。
             不依据URL或模型名猜测行为，不再以reasoning-only作为所有组合的统一失败条件。
+            OpenAI Chat/Responses对会话字符串计算cache_key，写入prompt_cache_key并调用bind_openai_cache设置session_id/x-client-request-id；Chat写reasoning_effort，Responses写reasoning.effort/summary=auto及include=[reasoning.encrypted_content]。
+            OpenAI路由thinking=enabled时采用显式effort或默认medium，disabled采用none；effort支持none/minimal/low/medium/high/xhigh。
+            Anthropic Messages在末个system块、末个工具定义、最后user消息末块写入cache_control.type=ephemeral。
+            Anthropic Messages按AnthropicOptions发送thinking及output_config；Enabled预算固定1024、display=summarized，本次max_tokens<=1024返回InvalidParameters；Disabled仅发送type=disabled；Adaptive发送type=adaptive、display=summarized，effort仅在显式adaptive下接受low/medium/high/max。
+            OpenRouter Responses使用同格式response_input，选定OpenRouterResponses原生解码器，以bearer发送/responses，写prompt_cache_key和x-session-id；OpenRouter Messages调用restore_anthropic_message、合并相邻assistant，设置与Anthropic相同缓存块，以x-api-key及anthropic-version发送/messages并附x-session-id，选定OpenRouterMessages原生解码器。两者ReplaySource.provider均为openrouter。
     OpenAi<ResponsesRequest>::consume_event(kind: &str, value: &Value) -> Result<bool>
         行为：response.metadata要求metadata对象及非空response_id，校验成功返回true，由选定的专用解码路径消费；error和response.failed从顶层或嵌套error对象提取code/message形成ResponseInvalid，details保存可用provider_code/provider_type/request_id；顶层error事件的type仅为事件类型，provider_type取嵌套错误类型；请求关联优先错误对象再事件顶层；交HTTP边界脱敏；其余事件返回false。供应商审核元数据在此第三层释放，共享领域消息及累积器继续仅持有通用内容。
+response_input(request: &ResponsesRequest, source: &ReplaySource) -> Result<Vec<Value>>
+    行为：按source_index分组，来源及guard匹配时按items区间还原message/reasoning/function_call；message优先还原content_parts，reasoning分别还原summary_parts及reasoning_parts，保留part原始类型和数字索引顺序；原生布局有效且非空则使用还原项，其余按公共消息投影。公共assistant正文项补type=message、status=completed、msg_margatroid_<index>及annotations=[]；无法还原的纯思考返回InvalidParameters。
+restore_anthropic_message(message: &mut ApiMessage<MessagesMessage>, source: &ReplaySource) -> Result<()>
+    行为：仅处理assistant；来源不匹配则保留公共正文及工具，纯思考返回InvalidParameters；匹配时按items顺序还原text/thinking/redacted_thinking/tool_use，校验区间、实际signature及工具关联，失败返回InvalidParameters。
+restore_chat_message(message: &mut ApiMessage<ChatMessage>, source: &ReplaySource) -> Result<()>
+    行为：仅处理assistant；来源和guard匹配时查找type=chat的item，按segments从单份reasoning还原text/summary详情，保留encrypted data及id/format/index/signature，再还原opaque和原reasoning字段选择；无匹配来源直接保持公共值，非法详情或区间返回InvalidParameters。
+cache_key(session: Option<&str>) -> Option<String>
+    行为：对完整字符串计算SHA-256小写64位十六进制摘要，None保持None。
+bind_openai_cache(request: &mut ProviderHttpRequest, key: Option<&str>) -> Result<()>
+    行为：Some摘要写入session_id及x-client-request-id请求头。
+OpenAiChatOptions：具体Chat厂商字段，私有Serialize结构
+    prompt_cache_key: Option<String>
+    reasoning_effort: Option<String>
+ResponsesOptions：具体Responses厂商字段，私有Serialize结构
+    prompt_cache_key: Option<String>
+    reasoning: Option<ResponseReasoningOptions>
+ResponseReasoningOptions
+    effort: String
+    summary: &'static str
+AnthropicOptions
+    thinking: Option<AnthropicThinking>
+    output_config: Option<AnthropicOutputConfig>
+AnthropicThinking：以type标记序列化
+    Enabled { budget_tokens: u32, display: &'static str }
+    Disabled
+    Adaptive { display: &'static str }
+AnthropicOutputConfig
+    effort: String
+OpenRouterOptions
+    reasoning: Option<RouterReasoning>
+RouterReasoning
+    enabled: Option<bool>--仅显式thinking生成
+    effort: Option<String>--none/minimal/low/medium/high/xhigh，可独立配置
+    约束：OpenAI与OpenRouter的disabled加非none effort返回InvalidModelRoute；adaptive仅Anthropic Messages接受；DeepSeek Chat enabled要求high/max；其余组合提供thinking/effort返回InvalidModelRoute。
+VendorRequest<'a,T,O>：私有Serialize组合
+    request: &'a T--flatten具体格式字段
+    options: &'a O--flatten具体厂商字段
+Transport
+    base_url: Url
+    api_key: String
+    reasoning_scope: String--路由thinking/effort的Debug字符串组合
+    scope(&self) -> String
+        行为：对base_url、api_key、reasoning_scope依次加入字节长度前缀及字节，返回SHA-256小写十六进制摘要。
+    prepare<T: Serialize>(&self, request: &T, suffix: &str, messages_auth: bool, decoder: ProviderDecoder) -> Result<ProviderHttpRequest>
+        行为：拼接端点及suffix；Messages鉴权设置x-api-key与anthropic-version=2023-06-01，其余设置bearer；附JSON及SSE头并序列化有类型请求，交付所选decoder。
 ApiAdapter：显式组合分派，私有枚举
     OpenAiChat(OpenAi<ChatCompletionsRequest>)
     OpenAiResponses(OpenAi<ResponsesRequest>)
@@ -428,6 +542,8 @@ ApiAdapter：显式组合分派，私有枚举
     DeepSeekMessages(DeepSeek<MessagesRequest>)
     DeepSeekResponses(DeepSeek<ResponsesRequest>)
     OpenRouterChat(OpenRouter<ChatCompletionsRequest>)
+    OpenRouterResponses(OpenRouter<ResponsesRequest>)
+    OpenRouterMessages(OpenRouter<MessagesRequest>)
     encode(&self, request: DomainRequest) -> Result<ApiRequest, InferenceError>
         行为：仅按ApiFormat调用对应TryFrom<DomainRequest>，同格式不同厂商得到相同的公共转换结果；不再构造携带厂商能力的EncodeInput，不修改原始领域消息或持久历史。
     process_request(&self, request: ApiRequest) -> Result<ProviderHttpRequest, InferenceError>

@@ -70,4 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - [真实 HTTP 调用](../../compose/tests/inference_http.rs) 与 [句柄收口测试](../plugin/tests/internal/stream.rs)。
 
 
-消息的可选 `extension` 为JSON对象，接收时要求对象且保留内部自定义字段；每种InferenceMessage均携带该数据。InferenceResponse以相同字段返回消息扩展，并以独立的session_extension字段表示可选会话更新。响应会话字段的None表示保持现值，Some字符串表示替换值，包括空字符串。empty_completed的两类扩展均为None。
+## 通用内容与扩展
+
+每种 `InferenceMessage` 的可选 `extension` 为 JSON 对象，接收时校验对象类型并保留内部字段。`DomainRequest.session_extension` 是实际 Agent 会话字符串快照；插件在首次有效受理时以 `Agent::instance()` 初始化空缺值，后续 turn 和重试沿用。core 将这些值作为不透明数据交给具体协议转换。
+
+`InferenceResponse.extension` 返回消息扩展，独立的 `session_extension` 表示可选会话更新：`None` 保持现值，`Some` 字符串替换现值，包括空字符串。`empty_completed()` 的两类扩展均为 `None`。正文与可读思考各保存一份，厂商签名、原生项布局及缓存策略由 [插件边界](../plugin/README.md) 解释。

@@ -33,3 +33,100 @@ When redistributing this component or substantial portions of it, retain its
 copyright notice and the full license text in vendor/vt100/LICENSE. This NOTICE
 summarizes the component's provenance and modifications; it does not replace
 that license.
+
+Inference protocol behavior references
+--------------------------------------
+
+Margatroid's Rust inference adapters reimplement protocol behavior with reference
+to @earendil-works/pi-ai 1.8.0 and the DeepSeek Harness patch applied to that
+package. The reference covers request conversion, provider-specific protocol
+fields, response decoding, and cache/session behavior. The Rust implementation
+is maintained in this repository; these references identify the behavioral
+sources rather than a vendored copy of the complete pi-ai or DeepSeek Harness
+source trees.
+
+pi-ai reference:
+- Package: @earendil-works/pi-ai 1.8.0
+- Upstream: https://github.com/earendil-works/pi
+- Tag: v1.8.0
+- License source: https://github.com/earendil-works/pi/blob/v1.8.0/LICENSE
+
+MIT License
+
+Copyright (c) 2026 Earendil Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The earlier behavioral reference to pi-ai 1.3.0 retains its original notice:
+https://github.com/earendil-works/pi/blob/v1.3.0/LICENSE
+
+MIT License
+
+Copyright (c) 2025 Mario Zechner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+DeepSeek Harness reference:
+- Version: 0.2.3-alpha.4
+- Revision: da0d9842537f4ce472691d53ad9467eaa5a0b0a8
+- Upstream: https://github.com/deepseek-ai/deepseek-harness
+- Patch: patches/@earendil-works__pi-ai@1.8.0.patch
+- Patch SHA-256:
+  ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da
+- Fixed reference package: /tmp/margatroid-pi-reference-hfbkk3cp/pi-ai
+- Fixed reference patch:
+  /tmp/margatroid-pi-reference-hfbkk3cp/@earendil-works__pi-ai@1.8.0.patch
+
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

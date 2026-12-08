@@ -148,7 +148,7 @@ fn completed_trace(format: &str) -> String {
 }
 
 fn assert_definitions(body: &Value, format: &str, aliases: &[&str]) {
-    let expected = aliases.iter().map(|alias| {
+    let mut expected = aliases.iter().map(|alias| {
         let item = entry(alias, None);
         match format {
             "messages" => json!({"name": alias, "description": item.description, "input_schema": item.input_schema}),
@@ -156,6 +156,11 @@ fn assert_definitions(body: &Value, format: &str, aliases: &[&str]) {
             _ => json!({"type":"function", "function":{"name":alias, "description":item.description, "parameters":item.input_schema}}),
         }
     }).collect::<Vec<_>>();
+    if format == "messages" {
+        if let Some(tool) = expected.last_mut() {
+            tool["cache_control"] = json!({"type":"ephemeral"});
+        }
+    }
     assert_eq!(body["tools"], json!(expected));
     assert!(!body.to_string().contains("private_binding"));
     assert!(!body.to_string().contains("owner_task_id"));
