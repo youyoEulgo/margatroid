@@ -38,11 +38,65 @@ fn adapter(vendor: Vendor, format: ApiFormat) -> ApiAdapter {
         ProviderRouteInput {
             base_url: &Url::parse("http://localhost/v1").unwrap(),
             api_key: "key",
+            provider_config: None,
             thinking: None,
             reasoning_effort: None,
         },
     )
     .unwrap()
+}
+
+#[test]
+fn opaque_only_assistants_require_a_native_representation_at_the_target_boundary() {
+    for (vendor, format) in [
+        (Vendor::OpenAi, ApiFormat::ChatCompletions),
+        (Vendor::OpenAi, ApiFormat::Responses),
+        (Vendor::Anthropic, ApiFormat::Messages),
+        (Vendor::DeepSeek, ApiFormat::ChatCompletions),
+        (Vendor::DeepSeek, ApiFormat::Messages),
+        (Vendor::DeepSeek, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::ChatCompletions),
+        (Vendor::OpenRouter, ApiFormat::Responses),
+        (Vendor::OpenRouter, ApiFormat::Messages),
+    ] {
+        let mut input = domain();
+        input.messages[1] = InferenceMessage::Assistant {
+            reasoning: None,
+            content: None,
+            tool_calls: vec![],
+            extension: Some(
+                json!({"foreign_opaque":"payload"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        };
+        assert!(normalize(&mut input.clone()).is_ok());
+        let handler = adapter(vendor, format);
+        let result = handler
+            .encode(input)
+            .and_then(|request| handler.process_request(request));
+        assert!(
+            matches!(
+                result,
+                Err(InferenceError {
+                    kind: InferenceErrorKind::InvalidParameters,
+                    ..
+                })
+            ),
+            "{vendor:?}/{format:?}"
+        );
+    }
+    for extension in [None, Some(serde_json::Map::new())] {
+        let mut input = domain();
+        input.messages[1] = InferenceMessage::Assistant {
+            reasoning: None,
+            content: None,
+            tool_calls: vec![],
+            extension,
+        };
+        assert!(normalize(&mut input).is_err());
+    }
 }
 
 #[test]
@@ -87,6 +141,29 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
             ApiAdapter::OpenRouterMessages(handler) => {
                 let _: &OpenRouter<MessagesRequest> = handler;
             }
+            ApiAdapter::Google(handler) => {
+                let _: &crate::google::Google<crate::google::GoogleGenerateContentRequest> =
+                    handler;
+            }
+            ApiAdapter::Vertex(handler) => {
+                let _: &crate::google::Vertex<crate::google::GoogleGenerateContentRequest> =
+                    handler;
+            }
+            ApiAdapter::Bedrock(handler) => {
+                let _: &crate::bedrock::Bedrock<crate::bedrock::ConverseRequest> = handler;
+            }
+            ApiAdapter::Pi(handler) => {
+                let _: &crate::pi::Pi<crate::pi::PiMessagesRequest> = handler;
+            }
+            ApiAdapter::Mistral(handler) => {
+                let _: &crate::mistral::Mistral<ChatCompletionsRequest> = handler;
+            }
+            ApiAdapter::Azure(handler) => {
+                let _: &crate::responses_providers::Azure<ResponsesRequest> = handler;
+            }
+            ApiAdapter::Codex(handler) => {
+                let _: &crate::responses_providers::Codex<ResponsesRequest> = handler;
+            }
         }
         let encoded = adapter.encode(domain()).unwrap();
         let outbound = adapter.process_request(encoded).unwrap();
@@ -107,6 +184,7 @@ fn supported_matrix_has_concrete_handlers_and_bound_decoders() {
             ProviderRouteInput {
                 base_url: &Url::parse("http://localhost/v1").unwrap(),
                 api_key: "key",
+                provider_config: None,
                 thinking: None,
                 reasoning_effort: None,
             }
@@ -192,6 +270,11 @@ fn all_common_formats_accept_reasoning_only_before_vendor_policy() {
             ApiRequest::Messages(request) => assert!(
                 matches!(&request.messages[1].message,MessagesMessage::Assistant(assistant)if assistant.reasoning.as_deref()==Some("local thought") && assistant.content.is_empty())
             ),
+            ApiRequest::GenerateContent(_)
+            | ApiRequest::Converse(_)
+            | ApiRequest::PiMessages(_) => {
+                panic!("the original nine combinations must retain their common request formats")
+            }
         }
         assert_eq!(input.messages, original);
     }
@@ -357,6 +440,7 @@ fn request_body_has_no_hidden_local_text_limit() {
         api_type: "responses".into(),
         base_url: "http://127.0.0.1:1/v1".into(),
         api_key: "key".into(),
+        provider_config: None,
         context_window_tokens: 1000,
         thinking: None,
         reasoning_effort: None,
@@ -575,6 +659,11 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
                     .iter()
                     .all(|item| item.extension.as_ref() == Some(&opaque)));
             }
+            ApiRequest::GenerateContent(_)
+            | ApiRequest::Converse(_)
+            | ApiRequest::PiMessages(_) => {
+                panic!("the original nine combinations must retain their common request formats")
+            }
         }
         let native = handler.process_request(encoded).unwrap().body;
         let mut actual: Value = serde_json::from_slice(&native).unwrap();
@@ -672,6 +761,7 @@ fn explicit_anthropic_thinking_modes_respect_the_callers_output_limit() {
             ProviderRouteInput {
                 base_url: &url,
                 api_key: "key",
+                provider_config: None,
                 thinking: Some(mode),
                 reasoning_effort: effort,
             },
@@ -707,6 +797,7 @@ fn explicit_anthropic_thinking_modes_respect_the_callers_output_limit() {
             ProviderRouteInput {
                 base_url: &url,
                 api_key: "key",
+                provider_config: None,
                 thinking: Some("adaptive"),
                 reasoning_effort: Some(effort)
             }
@@ -719,6 +810,7 @@ fn explicit_anthropic_thinking_modes_respect_the_callers_output_limit() {
         ProviderRouteInput {
             base_url: &url,
             api_key: "key",
+            provider_config: None,
             thinking: Some("enabled"),
             reasoning_effort: Some("high")
         }
@@ -736,6 +828,7 @@ fn openrouter_effort_does_not_require_an_implicit_thinking_mode() {
             ProviderRouteInput {
                 base_url: &url,
                 api_key: "key",
+                provider_config: None,
                 thinking: None,
                 reasoning_effort: Some(effort),
             },
@@ -753,6 +846,7 @@ fn openrouter_effort_does_not_require_an_implicit_thinking_mode() {
         ProviderRouteInput {
             base_url: &url,
             api_key: "key",
+            provider_config: None,
             thinking: Some("disabled"),
             reasoning_effort: Some("high")
         }

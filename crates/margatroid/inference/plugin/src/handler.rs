@@ -61,7 +61,6 @@ fn parse_model_routes(source: &str) -> Result<ModelRoutes, InferenceError> {
             || config.id.len() > 256
             || config.id.chars().any(char::is_control)
             || config.model.trim().is_empty()
-            || config.api_key.trim().is_empty()
         {
             return Err(error(
                 Kind::InvalidModelRoute,
@@ -90,6 +89,7 @@ fn parse_model_routes(source: &str) -> Result<ModelRoutes, InferenceError> {
                 api_key: &config.api_key,
                 thinking: config.thinking.as_deref(),
                 reasoning_effort: config.reasoning_effort.as_deref(),
+                provider_config: config.provider_config.as_ref(),
             },
         )?;
         let context_window_tokens = parse_context_window(config.context_window.as_deref())?;
@@ -102,6 +102,7 @@ fn parse_model_routes(source: &str) -> Result<ModelRoutes, InferenceError> {
             context_window_tokens,
             thinking: config.thinking,
             reasoning_effort: config.reasoning_effort,
+            provider_config: config.provider_config,
         };
         if entries.insert(config.id, route).is_some() {
             return Err(error(Kind::InvalidModelRoute, "duplicate model route id"));
@@ -739,7 +740,13 @@ const MAX_STATUS_ERROR_BYTES: usize = 4096;
 
 fn provider_error_secrets(headers: &reqwest::header::HeaderMap) -> Vec<String> {
     let mut secrets = Vec::new();
-    for name in ["authorization", "x-api-key"] {
+    for name in [
+        "authorization",
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "x-amz-security-token",
+    ] {
         for value in headers.get_all(name) {
             if let Ok(value) = value.to_str() {
                 if !value.is_empty() {
@@ -748,6 +755,15 @@ fn provider_error_secrets(headers: &reqwest::header::HeaderMap) -> Vec<String> {
                         if let Some((_, credential)) = value.split_once(char::is_whitespace) {
                             if !credential.trim().is_empty() {
                                 secrets.push(credential.trim().to_owned());
+                            }
+                            for field in credential.split(',') {
+                                if let Some(identity) = field.trim().strip_prefix("Credential=") {
+                                    if let Some(access_key) =
+                                        identity.split('/').next().filter(|key| !key.is_empty())
+                                    {
+                                        secrets.push(access_key.to_owned());
+                                    }
+                                }
                             }
                         }
                     }

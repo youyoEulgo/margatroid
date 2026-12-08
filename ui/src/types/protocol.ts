@@ -52,7 +52,11 @@ export interface UserImage {
   media_type: string;
   data: string;
 }
-export type AgentMessage = { sequence?: number; tag?: AgentTag | string | null } & (
+export type AgentMessage = {
+  sequence?: number;
+  tag?: AgentTag | string | null;
+  extension?: Record<string, unknown> | null;
+} & (
   | { type: 'system'; content: string }
   | { type: 'user'; content: string; data?: UserImage[] }
   | {
@@ -583,7 +587,8 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
     'replay' in value ||
     'images' in value ||
     (value.sequence !== undefined && !integer(value.sequence)) ||
-    (value.tag !== undefined && value.tag !== null && !isRecord(value.tag) && typeof value.tag !== 'string')
+    (value.tag !== undefined && value.tag !== null && !isRecord(value.tag) && typeof value.tag !== 'string') ||
+    (value.extension !== undefined && value.extension !== null && !isRecord(value.extension))
   )
     return false;
   switch (value.type) {

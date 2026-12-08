@@ -2157,6 +2157,7 @@ fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state()
         api_type: "responses".into(),
         base_url: "https://private.invalid/v1".into(),
         api_key: "do-not-expose-this-key".into(),
+        provider_config: Some(json!({"private_provider_option":"do-not-expose-provider-config"})),
         context_window_tokens: window,
         thinking: None,
         reasoning_effort: None,
@@ -2185,6 +2186,8 @@ fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state()
         let info: Value = serde_json::from_str(&response.content).unwrap();
         assert!(!response.content.contains("do-not-expose-this-key"));
         assert!(!response.content.contains("private.invalid"));
+        assert!(!response.content.contains("do-not-expose-provider-config"));
+        assert!(!response.content.contains("provider_config"));
         f.removed(id);
         info
     };

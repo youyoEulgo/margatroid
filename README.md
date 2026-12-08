@@ -49,8 +49,10 @@ provider = "openai"
 api_type = "responses"
 base_url = "https://api.openai.com/v1"
 model = "YOUR_MODEL"
-api_key = "YOUR_API_KEY"
+api_key = "..."
 ```
+
+推理支持 DSH / pi-ai 1.8.0 的十种 `KnownApi` wire 协议，通过六种具体请求格式和十六种显式 provider/API 组合接入。`provider_config` 由各厂商边界以具体类型解释，Azure/Codex、Google/Vertex、Bedrock、Mistral 与 Pi 的端点及凭据配置见 [推理配置说明](crates/margatroid/inference/plugin/README.md)。应用提供有效凭据及显式模型能力；模型目录、ADC/profile 与 OAuth 登录、token 刷新由应用管理。
 
 ### 沙箱
 

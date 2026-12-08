@@ -162,7 +162,7 @@ inference_system(world: &mut World)
 read_model_config(path: &Path) -> Result<String,InferenceError>
     行为：blocking调用方有界读取UTF-8，最多1MiB，不做模型语义校验。
 parse_model_routes(source: &str) -> Result<ModelRoutes,InferenceError>
-    行为：解析显式models列表，空列表构造空路由集合；逐项校验唯一id、model/api_key、HTTP前缀、provider/api_type适配组合及context_window，构造完整路由，错误文本经凭据隔离。
+    行为：解析显式models列表，空列表构造空路由集合；逐项校验唯一id、model、HTTP前缀、provider/api_type适配组合及context_window；把api_key及provider_config交具体厂商工厂校验鉴权和有类型选项，构造完整路由，错误文本经凭据隔离。
 load_model_routes(path: &Path) -> Result<ModelRoutes,InferenceError>
     行为：read_model_config后parse_model_routes，不查询历史快照。
 model_config_file(path: PathBuf) -> ModelConfigFile
@@ -224,10 +224,12 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
 
 read_provider(client:reqwest::Client,request:ProviderHttpRequest,cancel:CancellationToken,sender:mpsc::Sender<ProviderFragment>) -> Future<Output = Result<(), InferenceError>>
     行为：
-        执行HTTP并有界解析SSE，按顺序发送ProviderFragment；
+        执行HTTP，将任意网络字节块交请求所选ProviderDecoder有界解析SSE或AWS二进制EventStream，按顺序发送ProviderFragment；
         不向前端发送，不维护另一份最终正文；
         发送失败或取消后退出并释放连接。
 
+provider_error_secrets(headers: &HeaderMap) -> Vec<String>
+    行为：收集实际authorization/x-api-key/api-key/x-goog-api-key/x-amz-security-token及Bearer值、SigV4 Credential中的access key ID，按长度降序去重，供HTTP与decoder错误清理。
 safe_stream_error(failure: InferenceError, secrets: &[String]) -> InferenceError
     行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind，details仅选择provider_code/provider_type/request_id字符串并按48/48/96字符预算分别脱敏，空详情恢复None。
 safe_error_field(value: &str, secrets: &[String], limit: usize) -> String
@@ -280,7 +282,7 @@ push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value)
 build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpRequest, InferenceError>
     行为：
         按route明确的Vendor及ApiFormat构造支持的ApiAdapter；
-        调用adapter.encode(input)经TryFrom完成领域消息到三种通用API格式的转换，再调用adapter.process_request进入对应厂商handler特化并生成HTTP请求；
+        调用adapter.encode(input)经TryFrom完成领域消息到六种具体API格式的转换，再调用adapter.process_request进入对应厂商handler特化并生成HTTP请求；
         通用格式转换与厂商特化是两个独立职责，不能在通用层按某一家厂商的限制提前拒绝其他组合可处理的消息；
         不从URL或模型名猜测，不使用通用JSON请求壳修补或未知组合回退；
         输入DomainRequest持有通用内容和不透明扩展，具体厂商解释匹配的原生布局及缓存身份，生成最终HTTP字段与配套解码器。
@@ -335,7 +337,8 @@ ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、us
 stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason>
     行为：按明确API格式映射标准结束值。ChatCompletions识别stop/tool_calls/length/content_filter；Messages识别end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses未完成原因识别max_output_tokens/model_context_window_exceeded/content_filter。未知或跨格式值返回ResponseInvalid。
 
-FormatDecoder：公共API格式的SSE解析状态--跨字节缓冲、协议索引、格式事件及完整结束校验
+FormatDecoder：公共Chat/Messages/Responses格式的SSE解析状态--跨字节缓冲、协议索引、格式事件及完整结束校验
+    codex_events: bool--仅NativeDecoder的provider=openai-codex启用；response.done按response.status归一completed/incomplete，failed/cancelled与未知状态失败
     responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>>
         行为：response.created建立开始状态；公共Responses事件形成正文、工具、usage及终态分片。未知事件返回ResponseInvalid，附最多128字节、以response.开头且仅含ASCII字母数字及._-的事件名；其余名称使用固定占位说明。
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
@@ -356,9 +359,16 @@ ProviderDecoder：本次请求明确选择的响应解码路径，私有枚举
     OpenRouterMessages(NativeDecoder)
     DeepSeekResponses(NativeDecoder)
     DeepSeekMessages(NativeDecoder)
+    AzureResponses(NativeDecoder)
+    CodexResponses(NativeDecoder)
+    Google(GoogleDecoder)
+    Vertex(GoogleDecoder)
+    Bedrock(BedrockDecoder)
+    Mistral(MistralDecoder)
+    Pi(PiDecoder)
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：九条原生路径委托NativeDecoder，在同一FormatDecoder中观察原生事件并保留公共缓冲、开始及终态校验。
+        行为：原有九条路径及Azure/Codex委托NativeDecoder，在同一FormatDecoder观察原生事件并保留公共缓冲、开始及终态校验；Google/Vertex、Bedrock、Mistral、Pi分别委托对应具体decoder的push/finish。
     #[cfg(test)] format(&self) -> ApiFormat--测试读取选定路径的公共API格式
 
 ReplaySource：具体厂商原生扩展的来源
@@ -411,13 +421,20 @@ selected_chat_reasoning(delta: &Map<String, Value>) -> Result<Option<(&'static s
     行为：按reasoning_content、reasoning、reasoning_text顺序选择首个非空字符串；各字段允许省略及null，其余提供值要求字符串；原生捕获与通用解码共用选择规则。
 
 ApiFormat：格式，私有枚举
-    ChatCompletions | Messages | Responses
+    ChatCompletions | Messages | Responses | GenerateContent | Converse | PiMessages
+    as_str(&self) -> &str--chat_completions/messages/responses/generate_content/converse/pi_messages
+normalize(request: &mut DomainRequest) -> Result<()>
+    行为：校验通用参数、消息、工具定义、工具关联及媒体；正文、思考和调用均空的assistant在extension为非空对象时保留，None或空对象仍失败；本函数不解释opaque载荷。目标具体handler必须恢复并验证真实原生内容，错误来源或无关扩展不能使空消息通过厂商边界。
 Vendor：厂商，私有枚举
-    OpenAi | Anthropic | DeepSeek | OpenRouter
+    OpenAi | Anthropic | DeepSeek | OpenRouter | Azure | Codex | Google | Vertex | Bedrock | Mistral | Pi
+    supports(&self, format: ApiFormat) -> bool--原九种及Azure/Responses、Codex/Responses、Google/GenerateContent、Vertex/GenerateContent、Bedrock/Converse、Mistral/ChatCompletions、Pi/PiMessages
 ApiRequest：具体格式请求，私有枚举
     ChatCompletions(ChatCompletionsRequest)
     Messages(MessagesRequest)
     Responses(ResponsesRequest)
+    GenerateContent(GoogleGenerateContentRequest)
+    Converse(ConverseRequest)
+    PiMessages(PiMessagesRequest)
 ApiMessage<T>：具体API消息及透明序列化的扩展包装
     message: T--serde flatten仅序列化标准消息
     extension: Option<Map<String,Value>>--serde skip
@@ -544,11 +561,175 @@ ApiAdapter：显式组合分派，私有枚举
     OpenRouterChat(OpenRouter<ChatCompletionsRequest>)
     OpenRouterResponses(OpenRouter<ResponsesRequest>)
     OpenRouterMessages(OpenRouter<MessagesRequest>)
+    Azure(Azure<ResponsesRequest>)
+    Codex(Codex<ResponsesRequest>)
+    Google(Google<GoogleGenerateContentRequest>)
+    Vertex(Vertex<GoogleGenerateContentRequest>)
+    Bedrock(Bedrock<ConverseRequest>)
+    Mistral(Mistral<ChatCompletionsRequest>)
+    Pi(Pi<PiMessagesRequest>)
     encode(&self, request: DomainRequest) -> Result<ApiRequest, InferenceError>
         行为：仅按ApiFormat调用对应TryFrom<DomainRequest>，同格式不同厂商得到相同的公共转换结果；不再构造携带厂商能力的EncodeInput，不修改原始领域消息或持久历史。
     process_request(&self, request: ApiRequest) -> Result<ProviderHttpRequest, InferenceError>
-        行为：配对ApiAdapter与具体ApiRequest，调用对应泛型handler.process；格式不匹配明确失败。
+        行为：配对ApiAdapter与具体ApiRequest，调用原有九种handler.process或新增七种handler.process_request；格式不匹配明确失败。
     约束：不以通用VendorAdapter在JSON对象上修补差异，不用ApiRequest枚举变体充当泛型T。
+ProviderRouteInput<'a>：具体厂商工厂输入
+    base_url: &'a Url
+    api_key: &'a str
+    provider_config: Option<&'a Value>
+    thinking: Option<&'a str>
+    reasoning_effort: Option<&'a str>
+build_adapter(vendor: Vendor, format: ApiFormat, route: ProviderRouteInput) -> Result<ApiAdapter>
+    行为：先拒绝不支持组合及api_key控制字符。新增七组合调用各具体new(route)并将配置错误归一InvalidModelRoute；原有九组合拒绝provider_config且要求非空api_key，再校验原有thinking/effort并构造具体handler及Transport。所有转换只创建本次owned材料。
+
+-- 同一src目录的私有modules，lib.rs声明mod，不改变core/plugin依赖方向
+-- google.rs
+GoogleCapabilities：Default全部false，deny_unknown_fields
+    images/function_call_ids/multimodal_function_response/require_thought_signatures/thinking_budget/thinking_level/strict_tools: bool
+GoogleThinking
+    include_thoughts: bool--默认false
+    budget_tokens: Option<i32>--至少-1
+    level: Option<GoogleThinkingLevel>--Minimal/Low/Medium/High/Xhigh，wire大写
+GoogleConfig：Default及deny_unknown_fields
+    capabilities: GoogleCapabilities
+    thinking: Option<GoogleThinking>
+    tool_choice: Option<GoogleToolChoice>--Auto/None/Any/Validated，wire大写
+    cached_content: Option<String>
+VertexConfig：Default及deny_unknown_fields
+    google: GoogleConfig
+    auth: VertexAuth--ApiKey默认；AccessToken
+    project/location/publisher: Option<String>--publisher默认google
+    endpoint_scope: VertexEndpointScope--Project默认；Collection
+GoogleGenerateContentRequest：camelCase序列化的具体请求
+    contents: Vec<GoogleContent>--role及Vec<GooglePart>
+    system_instruction: Option<GoogleSystemInstruction>--仅parts
+    tools: Vec<GoogleTool>--function_declarations(name,description,parameters_json_schema)
+    generation_config: GoogleGenerationConfig--temperature/max_output_tokens/top_p/stop_sequences及可选thinking_config
+    tool_config: Option<GoogleToolConfig>--function_calling_config.mode
+    cached_content: Option<String>
+    model: String / sources: Vec<GoogleSource> / prefix: String / session_extension: Option<String>--serde skip
+    TryFrom<DomainRequest> -> Result<Self>
+        行为：normalize后计算移除extension的工具及消息前缀；leading system进systemInstruction；user文本与inlineData、assistant的thought/text/functionCall、tool的functionResponse按调用名关联保留。记录assistant来源索引、guard、prefix与opaque extension供具体边界；中途system、无关联工具明确失败。工具Schema按schema位置递归转换const为enum。
+GooglePart：text/thought/thought_signature/function_call/function_response/inline_data可选字段
+GoogleFunctionCall：name:String,args:Value,id:Option<String>,native_wire_id:Option<String>--最后一项serde skip
+GoogleFunctionResponse：name:String,response:GoogleFunctionOutput(Output{output}|Error{error}),id:Option<String>,parts:Vec<GoogleImagePart>
+GoogleNativePart：Text{reasoning,start,len,signature} | Call{index,wire_id,signature} | Signature{signature}
+GoogleNativeEnvelope：version/provider/api/model/scope/prefix/guard/parts；只存单份领域正文/思考的区间及原生元数据；scope绑定endpoint/auth/typedoptions/resourceprefix，session_extension不参与作用域
+GoogleTransport
+    base: Url / credential: String / bearer: bool / config: GoogleConfig
+    provider: &'static str / api: &'static str / resource_prefix: String / scope: String
+    prepare(&self, request: GoogleGenerateContentRequest, vertex: bool) -> Result<ProviderHttpRequest>
+        行为：按显式能力校验图片、函数ID和签名；核对source与guard恢复原生parts，签名要求不能由模型名推断；恢复后拒绝无实际native parts的空消息，同源真实signature-only part保留。工具图片按multimodal_function_response进入functionResponse.parts或带函数名与原call_id标记的后续user内容。写入typed thinking/tool config/cached content，构造streamGenerateContent?alt=sse及x-goog-api-key或Bearer，选择Google或Vertex decoder。
+Google<GoogleGenerateContentRequest> / Vertex<GoogleGenerateContentRequest>
+    transport: GoogleTransport / request: PhantomData<GoogleGenerateContentRequest>
+    new(route: ProviderRouteInput) -> Result<Self>
+        行为：解析对应denyunknown配置并validate_config，拒绝route thinking/effort，budget/level互斥且要求capability，VALIDATED要求strict_tools。Google使用显式base及models前缀；Vertex按明确project/collection组成resource_prefix，project要求project/location，collection拒绝两者；认证按显式模式使用有效credential，不获取或刷新凭据。
+    process_request(&self, request: GoogleGenerateContentRequest) -> Result<ProviderHttpRequest>
+        行为：分别委托transport.prepare(request,false/true)。
+GoogleDecoder
+    buffer/data: Vec<u8> / bytes: usize / reason: Option<InferenceStopReason>
+    provider/api/model/scope/prefix: String / content/reasoning: Sha256 / content_len/reasoning_len: usize
+    parts: Vec<GoogleNativePart> / calls: Vec<InferenceToolCall> / ids: HashSet<String> / response_id: Option<String>
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：有界SSE按candidate parts解码正文、thought、functionCall、签名、usage和finishReason；维护文本区间及原生call ID元数据；连续同类型跨事件片段按最后非空签名聚合，同事件独立签名块、signed到unsigned边界、跨事件不同非空签名保持分段；返回唯一累积器分片与opaque extension；未知结束值、非法签名、缺终态或截断明确失败。
+
+-- bedrock.rs
+ConverseRequest
+    model: String / replay_prefix: String--serde skip
+    messages: Vec<ConverseMessage>--role、content及serde skip replay:Option<ReplayInput>
+    system: Vec<ConverseContent>
+    inference_config: InferenceConfig--max_tokens/temperature/top_p/stop_sequences
+    tool_config: Option<ToolConfig>--tools[].toolSpec(name,description,inputSchema.json)
+    TryFrom<DomainRequest> -> Result<Self>
+        行为：normalize；只将leading system转独立system，user图片转原生ImageBlock，assistant工具转ToolUse，tool转user角色ToolResult及success/error状态，相邻工具结果合并；保留调用ID并验证1..64字母数字下划线连字符。空白正文、空user/tool、中途system失败。assistant reasoning只留于本次ReplayInput等待来源校验。
+ConverseContent：Text(String) | Image(ImageBlock) | ToolUse(ToolUse) | ToolResult(ToolResult) | ReasoningContent(ReasoningContent) | CachePoint(CachePoint)
+ReasoningContent：ReasoningText{text,signature:Option<String>} | RedactedContent(String)
+ReplayInput：extension/guard/prefix/text/reasoning，本次转换owned材料
+ReplayBlock：kind/content_segments/reasoning_segments/signature/redacted/id，仅原生区间与元数据
+BedrockConfig：region:String,auth:BedrockAuth,cache:Option<CachePolicy>，deny_unknown_fields
+CachePolicy：system/tools/last_user:bool默认false,ttl:CacheTtl(Default默认|OneHour)，deny_unknown_fields
+    apply(&self,request:&mut ConverseRequest) -> Result<()>
+        行为：显式选中system/tools/last_user时，分别在末系统块、末工具定义、最后user内容追加typed CachePoint；选中目标不存在失败。default不发送ttl，1h发送ttl=1h。
+CachePoint：kind:CachePointType(Default)--wire type=default；ttl:Option<CacheTtl>
+ToolEntry：ToolSpec(ToolSpec) | CachePoint(CachePoint)，原生union
+BedrockAuth：Bearer{token} | SigV4{access_key_id,secret_access_key,session_token:Option<String>}，type标记snake_case
+Bedrock<ConverseRequest>
+    base_url: Url / config: BedrockConfig / scope: String / request: PhantomData<ConverseRequest>
+    new(route: ProviderRouteInput) -> Result<Self>
+        行为：要求显式region/auth及空route.api_key，拒绝route thinking/effort与URL userinfo/query/fragment；校验非空credential并按端点、region、规范序列化的cache配置及auth身份计算scope。
+    process_request(&self, request: ConverseRequest) -> Result<ProviderHttpRequest>
+        行为：来源、prefix、guard匹配后restore_blocks，区间完整覆盖正文/思考且工具关联齐备；缺同源reasoning明确失败。可选cache.apply后序列化typed请求并调用/model/{encoded-model}/converse-stream，Accept为application/vnd.amazon.eventstream；按auth用Bearer或sign_request签名，临时凭据附x-amz-security-token，选择BedrockDecoder。
+sign_request(url,headers,body,region,access_key,secret,token,date) -> Result<()>
+    行为：为POST规范化路径、排序查询及headers，计算body SHA256及日期/region/bedrock/aws4_request HMAC链，写host/x-amz-date/x-amz-content-sha256及AWS4-HMAC-SHA256 Authorization。
+BedrockDecoder
+    source: ReplaySource / buffer: Vec<u8> / bytes: usize / started: bool / reason: Option<InferenceStopReason> / metadata: bool
+    blocks: BTreeMap<usize,StreamBlock> / content/reasoning: String / usage: Option<InferenceUsage>
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：任意chunk组装AWS帧，有界校验大端total/header长度及prelude CRC/message CRC；解析typed headers和JSON payload，按messageStart/contentBlockStart/Delta/Stop/messageStop/metadata顺序生成通用分片和源绑定扩展。unknown事件、异常、坏CRC、截断、缺stop/metadata或未知结束值失败；签名/redacted不复制明文reasoning。
+
+-- responses_providers.rs
+AzureConfig：deployment:String,api_version:String,auth_mode:AzureAuth(ApiKey|BearerToken),endpoint_mode:AzureEndpoint(V1默认),developer_role:bool默认false；denyunknown
+CodexConfig：account_id:String,transport:CodexTransport(Sse默认),supports_max_output_tokens:bool默认true,service_tier:Option<ServiceTier>,developer_role:bool默认true；denyunknown
+ServiceTier：Auto|Default|Flex|Scale|Priority|Fast|Ultrafast
+ResponsesTransport：base_url:Url,credential:String,scope:String
+    new(route:&ProviderRouteInput,config:&impl Serialize) -> Result<Self>
+        行为：验证显式HTTP prefix无userinfo/query/fragment、非空合法credential；scope对端点、credential、thinking/effort与typed配置作长度前缀SHA256。
+    source(provider,request:&ResponsesRequest) -> ReplaySource
+        行为：绑定原始route.model及完整prefix；Azure deployment仅作为wire model。
+Azure<ResponsesRequest> / Codex<ResponsesRequest>
+    transport: ResponsesTransport / config: AzureConfig或CodexConfig / reasoning: Option<ReasoningOptions> / request: PhantomData<ResponsesRequest>
+    new(route: ProviderRouteInput) -> Result<Self>
+        行为：解析必需typed config；deployment/api_version/account_id要求非空、无控制字符且最多256字节；校验enabled/disabled及none/minimal/low/medium/high/xhigh/max effort，disabled冲突失败。
+    process_request(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest>
+        行为：prepare_input先调用response_input按来源恢复原生项，可选system改developer及function_call status=completed。force_stateless_stream设置stream=true/store=false/include encrypted及max至少16。Azure替换wire model为deployment，使用api-key或Bearer发送完整prefix+/responses?api-version；Codex拒绝top_p及显式不支持的max，以Bearer及chatgpt-account-id、originator、OpenAI-Beta发送prefix+/responses，附text.verbosity=low/tool_choice=auto/parallel_tool_calls=true及service_tier。会话SHA256用于prompt_cache_key及Codex session-id/x-client-request-id。分别选择AzureResponses/CodexResponses NativeDecoder，保留原生身份、phase/status和加密项。
+
+-- mistral.rs
+MistralConfig：prompt_mode:Option<PromptMode(Reasoning)>,reasoning_effort:Option<Effort(None|Low|Medium|High|Max)>,cache_retention:Option<CacheRetention(None|Short|Long)>,tool_choice:Option<ToolChoice>；denyunknown
+Mistral<ChatCompletionsRequest>
+    base:Url / key:String / config:MistralConfig / marker:PhantomData<ChatCompletionsRequest>
+    new(route: ProviderRouteInput) -> Result<Self>
+        行为：解析typed配置、校验Bearer credential；route thinking enabled/reasoning映射prompt_mode，disabled/off不启用，重复配置失败；route effort与config effort二选一。
+    process_request(&self, request: ChatCompletionsRequest) -> Result<ProviderHttpRequest>
+        行为：以IdMap可逆映射工具ID并从实际调用取得工具名；assistant正文/thinking转换为typed原生内容块，匹配Source后按区间恢复签名布局。工具失败加固定[tool error]前缀并保留原文空白，工具图片回到对应tool内容。WireRequest序列化model/messages/tools/stream/temperature/max_tokens/top_p/stop及typed选项，非none缓存采用会话SHA256 prompt_cache_key与x-affinity，Bearer调用base+/v1/chat/completions并选择MistralDecoder。
+Source：provider/api/model/scope/prefix: String
+    new(provider,api,model,base,prefix) -> Self--scope先取base URL SHA256
+    bind(&mut self,key:&str,config:&impl Serialize) -> Result<()>--scope/key/typed config tuple序列化后再SHA256绑定认证配置
+    matches(&self,extension,guard,prefix) -> bool--校验version、provider/api/model/scope/prefix及内容摘要
+    envelope(&self,content,reasoning,calls) -> Map<String,Value>--创建version=1来源及领域message_guard；明文仅用于计算摘要
+RawSse：Mistral/Pi私有共用的有界SSE字节缓冲
+    pending:Vec<u8> / data:Vec<String> / total:usize / after_cr:bool / seen_line:bool
+    push(&mut self,chunk:&[u8],eof:bool) -> Result<Vec<Value>>--按CR/LF及空行组装多行data，首行允许BOM，忽略[DONE]，解码JSON交具体协议
+MistralDecoder
+    sse:RawSse / source:Source / content/reasoning:String / parts:Vec<Value>
+    calls:BTreeMap<usize,StreamCall> / finished:bool / response_id:Option<String>
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：解析typed text/thinking/tool_calls增量，严格校验JSON参数及ID关联，映射finish_reason与usage，捕获签名及区间扩展；EOF必须已有合法finish_reason，单独[DONE]不足以完成。
+
+-- pi.rs
+PiConfig：reasoning:Option<Reasoning(Minimal|Low|Medium|High|Xhigh|Max)>,cache_retention:Option<CacheRetention>,tool_choice:Option<ToolChoice>,debug:bool默认false；denyunknown
+PiMessagesRequest
+    model:String / context:TranscriptContext{messages:Vec<TranscriptMessage>} / options:Options / replay_prefix:String--最后一项serde skip
+    TryFrom<DomainRequest> -> Result<Self>
+        行为：normalize后拒绝top_p/stop；将system/user/assistant/tool映射到独立Transcript Message，工具定义放首system.toolsAdded，必要时创建空内容system承载tools。assistant以typed Text/Thinking/ToolCall及初始metadata表达，timestamp=0，usage初值0；工具结果按真实调用找名称，failed进入isError，媒体使用原生image。Options携带temperature/maxTokens及会话SHA256 sessionId。
+TranscriptMessage：wire:Message(flatten),extension/guard/prefix(serde skip)
+Message：System{content,tools_added,tools_removed,timestamp} | User{content,timestamp} | Assistant{content:Vec<AssistantPart>,metadata:AssistantMetadata} | ToolResult{tool_call_id,tool_name,content,is_error,timestamp}
+AssistantPart：Text{text,text_signature} | Thinking{thinking,thinking_signature,redacted} | ToolCall{PiToolCall}
+AssistantMetadata：api/provider/model/usage/stop_reason/timestamp及response_id/response_model/provider_thinking_level/diagnostics
+NativeBlock：Text{segments,signature} | Thinking{segments,signature,redacted} | Tool{index,signature,namespace}；仅区间与原生元数据
+Pi<PiMessagesRequest>
+    base:Url / key:String / config:PiConfig / marker:PhantomData<PiMessagesRequest>
+    new(route: ProviderRouteInput) -> Result<Self>
+        行为：解析typed配置及Bearer credential，拒绝route thinking，route effort映射reasoning且不得与config重复。
+    process_request(&self, request: PiMessagesRequest) -> Result<ProviderHttpRequest>
+        行为：核对Source、guard及prefix后恢复blocks与metadata；区间完整覆盖领域正文/思考并校验调用索引。纯redacted空thinking要求同源、非空signature且redacted=true；错源或无关opaque的空assistant明确失败。将typed配置写options，POST base+/messages，debug=true附debug=1，选择PiDecoder。
+PiDecoder：RawSse、Source、model/started/terminal、blocks、content/reasoning及calls
+    push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
+    finish(self) -> Result<Vec<ProviderFragment>>
+        行为：按自有start/text_*/thinking_*/toolcall_*/done/error事件解析typed块与metadata，工具参数及索引严格校验，沿唯一ProviderFragment通道交付文本、工具、usage、标准终态及opaque扩展；done保留usage、responseId/responseModel/providerThinkingLevel及rewrite诊断，error按aborted映射Cancelled、error映射ResponseInvalid且不保存错误metadata；EOF要求done或明确error，单独[DONE]不足以完成。
+
 ProviderHttpRequest：HTTP请求--method、url、headers、body及本次厂商/API组合选择的响应解码器
     decoder: ProviderDecoder
     行为：
@@ -613,6 +794,7 @@ ModelRoute：配置路由
     context_window_tokens: u64
     thinking: Option<String>
     reasoning_effort: Option<String>
+    provider_config: Option<serde_json::Value>--不透明配置，仅具体厂商工厂解释，不进入PublicModelInfo
 
 DomainRequest：拥有所有权的领域输入，明确内容与不透明扩展分离
     messages: Vec<InferenceMessage>
@@ -680,6 +862,8 @@ World
 
 supervise_inference
 ├── read_provider
+│   ├── ProviderHttpRequest
+│   │   └── ProviderDecoder（NativeDecoder / GoogleDecoder / BedrockDecoder / MistralDecoder / PiDecoder）
 │   └── mpsc::Sender<ProviderFragment>
 ├── receive_stream
 │   ├── mpsc::Receiver<ProviderFragment>

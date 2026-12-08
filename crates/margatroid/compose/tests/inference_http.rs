@@ -33,7 +33,12 @@ struct HttpServer {
 }
 
 impl HttpServer {
-    fn new(trace: String) -> Self {
+    fn new(trace: impl Into<Vec<u8>>) -> Self {
+        Self::with_content_type(trace, "text/event-stream")
+    }
+
+    fn with_content_type(trace: impl Into<Vec<u8>>, content_type: &'static str) -> Self {
+        let trace = trace.into();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -84,11 +89,11 @@ impl HttpServer {
                     .to_owned();
                 let _ = sender.send((path, header, serde_json::from_slice(&body).unwrap()));
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    trace.len(),
-                    trace
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    trace.len()
                 );
                 let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(&trace);
             }
         });
         Self {
@@ -161,9 +166,24 @@ impl Fixture {
     }
 
     fn build(url: &str, provider: &str, api_type: &str, dto: bool) -> Self {
+        Self::build_with_provider_config(url, provider, api_type, dto, "")
+    }
+
+    fn build_with_provider_config(
+        url: &str,
+        provider: &str,
+        api_type: &str,
+        dto: bool,
+        provider_config: &str,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("models.toml");
-        std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='private-test-key'\ncontext_window='128k'\n")).unwrap();
+        let api_key = if provider == "bedrock" {
+            ""
+        } else {
+            "private-test-key"
+        };
+        std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='{api_key}'\ncontext_window='128k'\n{provider_config}\n")).unwrap();
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(ClosurePlugin)
@@ -676,6 +696,335 @@ fn invalid_turn_and_stale_entity_never_find_a_replacement_by_address() {
 }
 
 #[test]
+fn toml_provider_configuration_reaches_http_adapter_without_entering_domain_or_body_auth() {
+    for (provider, format, config, expected_path, expected_auth, expected_field, expected_value) in [
+        (
+            "azure",
+            "responses",
+            "[models.provider_config]\ndeployment='configured-deployment'\napi_version='2025-04-01-preview'\nauth_mode='api_key'",
+            "/v1/responses?api-version=2025-04-01-preview",
+            "api-key: private-test-key",
+            "model",
+            json!("configured-deployment"),
+        ),
+        (
+            "codex",
+            "responses",
+            "[models.provider_config]\naccount_id='private-configured-account'",
+            "/v1/responses",
+            "chatgpt-account-id: private-configured-account",
+            "model",
+            json!("upstream-model"),
+        ),
+        (
+            "mistral",
+            "chat_completions",
+            "[models.provider_config]\nprompt_mode='reasoning'",
+            "/v1/chat/completions",
+            "authorization: bearer private-test-key",
+            "prompt_mode",
+            json!("reasoning"),
+        ),
+    ] {
+        let server = HttpServer::new(trace(format));
+        let base = if provider == "mistral" {
+            server.url.strip_suffix("/v1").unwrap()
+        } else {
+            &server.url
+        };
+        let mut fixture =
+            Fixture::build_with_provider_config(base, provider, format, false, config);
+        let route = fixture
+            .app
+            .world()
+            .get_resource::<inference_core::ModelRoutes>()
+            .unwrap()
+            .get("route")
+            .unwrap();
+        assert!(route.provider_config.is_some());
+        let (request, reply) = fixture.request("provider-config");
+        let domain = serde_json::to_string(&inference_core::DomainRequest {
+            messages: request.messages.clone(),
+            tools: vec![],
+            config: request.config.clone(),
+            session_extension: None,
+        })
+        .unwrap();
+        assert!(!domain.contains("provider_config"));
+        assert!(!domain.contains("private-configured-account"));
+        assert!(!domain.contains("private-test-key"));
+        assert_eq!(
+            fixture.run(request, reply).unwrap().content.as_deref(),
+            Some("ok")
+        );
+        let (path, headers, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(path, expected_path, "{provider}");
+        assert!(
+            headers.to_ascii_lowercase().contains(expected_auth),
+            "{provider}: {headers}"
+        );
+        assert_eq!(body[expected_field], expected_value, "{provider}");
+        let body = body.to_string();
+        for private in [
+            "provider_config",
+            "private-test-key",
+            "private-configured-account",
+            "api_version",
+            "auth_mode",
+        ] {
+            assert!(!body.contains(private), "{provider}: unexpected {private}");
+        }
+    }
+}
+
+#[test]
+fn google_vertex_bedrock_and_pi_complete_real_http_with_their_native_wire_protocols() {
+    let google = format!(
+        "data: {}\n\n",
+        json!({
+            "candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":2}
+        })
+    )
+    .into_bytes();
+    let pi = [
+        json!({"type":"start"}),
+        json!({"type":"text_start","contentIndex":0}),
+        json!({"type":"text_delta","contentIndex":0,"delta":"ok"}),
+        json!({"type":"text_end","contentIndex":0,"content":"ok"}),
+        json!({"type":"done","reason":"stop","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}),
+    ].into_iter().map(|event| format!("data: {event}\n\n")).collect::<String>().into_bytes();
+    let bedrock = [
+        ("messageStart", json!({"role":"assistant"})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":0,"delta":{"text":"ok"}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":0})),
+        ("messageStop", json!({"stopReason":"end_turn"})),
+        (
+            "metadata",
+            json!({"usage":{"inputTokens":1,"outputTokens":2},"metrics":{"latencyMs":5}}),
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(kind, body)| aws_event_frame(kind, body))
+    .collect::<Vec<_>>();
+    for (provider, format, config, trace, content_type, path, auth) in [
+        (
+            "google",
+            "generate_content",
+            "[models.provider_config]",
+            google.clone(),
+            "text/event-stream",
+            "/v1/models/upstream-model:streamGenerateContent?alt=sse",
+            "x-goog-api-key: private-test-key",
+        ),
+        (
+            "vertex",
+            "generate_content",
+            "[models.provider_config]\nendpoint_scope='collection'\nauth='api_key'",
+            google,
+            "text/event-stream",
+            "/v1/publishers/google/models/upstream-model:streamGenerateContent?alt=sse",
+            "x-goog-api-key: private-test-key",
+        ),
+        (
+            "bedrock",
+            "converse",
+            "[models.provider_config]\nregion='us-east-1'\n[models.provider_config.auth]\ntype='bearer'\ntoken='private-bedrock-token'",
+            bedrock,
+            "application/vnd.amazon.eventstream",
+            "/v1/model/upstream-model/converse-stream",
+            "authorization: bearer private-bedrock-token",
+        ),
+        (
+            "pi",
+            "pi_messages",
+            "[models.provider_config]\ndebug=true",
+            pi,
+            "text/event-stream",
+            "/v1/messages?debug=1",
+            "authorization: bearer private-test-key",
+        ),
+    ] {
+        let server = HttpServer::with_content_type(trace, content_type);
+        let mut fixture =
+            Fixture::build_with_provider_config(&server.url, provider, format, false, config);
+        let (request, reply) = fixture.request("native-wire");
+        let response = fixture.run(request, reply).unwrap();
+        assert_eq!(response.content.as_deref(), Some("ok"), "{provider}");
+        assert_eq!(
+            response.stop_reason,
+            InferenceStopReason::Completed,
+            "{provider}"
+        );
+        assert_eq!(response.usage.unwrap().output_tokens, 2, "{provider}");
+        let (actual_path, headers, body) = server
+            .received
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(actual_path, path, "{provider}");
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains(auth), "{provider}: {headers}");
+        let accept = if provider == "bedrock" {
+            "application/vnd.amazon.eventstream"
+        } else {
+            "text/event-stream"
+        };
+        assert!(
+            headers.contains(&format!("accept: {accept}")),
+            "{provider}: {headers}"
+        );
+        assert!(!body.to_string().contains("provider_config"), "{provider}");
+        assert!(!body.to_string().contains("private-test-key"), "{provider}");
+        assert!(
+            !body.to_string().contains("private-bedrock-token"),
+            "{provider}"
+        );
+        match provider {
+            "google" | "vertex" => assert_eq!(body["contents"][0]["parts"][0]["text"], "hello"),
+            "bedrock" => assert_eq!(body["messages"][0]["content"][0]["text"], "hello"),
+            "pi" => assert_eq!(body["context"]["messages"][0]["content"], "hello"),
+            _ => unreachable!(),
+        }
+        let mut full = false;
+        while let Ok(frame) = fixture.frames.try_recv() {
+            let client_core::ClientFrame::Text(text) = frame else {
+                panic!("expected text frame")
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "agent.message.full.sync" {
+                full = true;
+                assert_eq!(frame["message"]["content"], "ok", "{provider}");
+                assert!(frame["error"].is_null(), "{provider}");
+            }
+            assert!(!text.contains("private-test-key"), "{provider}");
+            assert!(!text.contains("private-bedrock-token"), "{provider}");
+        }
+        assert!(full, "{provider}");
+    }
+}
+
+fn aws_event_frame(kind: &str, body: Value) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb88320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+    let mut headers = Vec::new();
+    for (name, value) in [
+        (":message-type", "event"),
+        (":event-type", kind),
+        (":content-type", "application/json"),
+    ] {
+        headers.push(name.len() as u8);
+        headers.extend_from_slice(name.as_bytes());
+        headers.push(7); // AWS EventStream string header type.
+        headers.extend_from_slice(&(value.len() as u16).to_be_bytes());
+        headers.extend_from_slice(value.as_bytes());
+    }
+    let body = serde_json::to_vec(&body).unwrap();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&((16 + headers.len() + body.len()) as u32).to_be_bytes());
+    frame.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&crc32(&frame).to_be_bytes());
+    frame.extend(headers);
+    frame.extend(body);
+    frame.extend_from_slice(&crc32(&frame).to_be_bytes());
+    frame
+}
+
+#[test]
+fn route_config_keeps_original_api_keys_required_and_accepts_explicit_bedrock_auth_without_one() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("models.toml");
+    for (provider, format) in [
+        ("openai", "chat_completions"),
+        ("openai", "responses"),
+        ("anthropic", "messages"),
+        ("deepseek", "chat_completions"),
+        ("deepseek", "messages"),
+        ("deepseek", "responses"),
+        ("openrouter", "chat_completions"),
+        ("openrouter", "responses"),
+        ("openrouter", "messages"),
+    ] {
+        for key in ["", "api_key=''\n", "api_key='   '\n"] {
+            std::fs::write(&path, format!("[[models]]\nid='route'\nmodel='model'\nprovider='{provider}'\napi_type='{format}'\nbase_url='http://127.0.0.1:1/v1'\n{key}")).unwrap();
+            let error = InferencePlugin::open(&path).err().unwrap();
+            assert_eq!(error.kind, Kind::InvalidModelRoute, "{provider}/{format}");
+        }
+    }
+    for auth in [
+        "type='bearer'\ntoken='fixture-bedrock-token'",
+        "type='sig_v4'\naccess_key_id='AKIDFIXTUREONLY'\nsecret_access_key='fixture-secret-access-key'\nsession_token='fixture-session-token'",
+    ] {
+        std::fs::write(&path, format!("[[models]]\nid='route'\nmodel='model'\nprovider='bedrock'\napi_type='converse'\nbase_url='http://127.0.0.1:1/v1'\n[models.provider_config]\nregion='us-east-1'\n[models.provider_config.auth]\n{auth}\n")).unwrap();
+        assert!(InferencePlugin::open(&path).is_ok(), "{auth}");
+    }
+}
+
+#[test]
+fn route_provider_config_validation_rejects_wrong_shapes_and_missing_explicit_controls() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("models.toml");
+    for (provider, format, config) in [
+        (
+            "openai",
+            "responses",
+            "provider_config={unexpected='private-provider-value'}",
+        ),
+        (
+            "google",
+            "generate_content",
+            "provider_config='private-provider-value'",
+        ),
+        (
+            "google",
+            "generate_content",
+            "provider_config={unexpected='private-provider-value'}",
+        ),
+        (
+            "vertex",
+            "generate_content",
+            "provider_config={auth='access_token'}",
+        ),
+        (
+            "azure",
+            "responses",
+            "provider_config={deployment='private-provider-value'}",
+        ),
+        ("codex", "responses", "provider_config={account_id=''}"),
+        (
+            "bedrock",
+            "converse",
+            "provider_config={region='us-east-1'}",
+        ),
+        (
+            "mistral",
+            "chat_completions",
+            "provider_config={unexpected='private-provider-value'}",
+        ),
+    ] {
+        std::fs::write(&path, format!("[[models]]\nid='route'\nmodel='model'\nprovider='{provider}'\napi_type='{format}'\nbase_url='http://127.0.0.1:1/v1'\napi_key='private-test-key'\n{config}\n")).unwrap();
+        let error = InferencePlugin::open(&path).err().unwrap();
+        let encoded = serde_json::to_string(&error).unwrap();
+        assert_eq!(error.kind, Kind::InvalidModelRoute, "{provider}");
+        assert!(!encoded.contains("private-provider-value"), "{provider}");
+        assert!(!encoded.contains("private-test-key"), "{provider}");
+    }
+}
+
+#[test]
 fn route_configuration_rejects_unknown_combinations_options_and_secret_urls() {
     let root = tempfile::tempdir().unwrap();
     let path: PathBuf = root.path().join("models.toml");
@@ -1064,7 +1413,7 @@ fn native_response_extensions_survive_storage_replay_at_source_and_do_not_cross_
         (provider, format, events.clone(), marker),
         ("openrouter", format, events, marker),
     ]) {
-        let response_trace = events
+        let response_trace: String = events
             .into_iter()
             .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
             .collect();

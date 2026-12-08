@@ -1033,6 +1033,9 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
                     api_type: "responses".into(),
                     base_url: "https://private-endpoint.invalid".into(),
                     api_key: "private-model-key".into(),
+                    provider_config: Some(
+                        json!({"private_provider_option":"private-provider-value"}),
+                    ),
                     context_window_tokens: 8192,
                     thinking: Some("enabled".into()),
                     reasoning_effort: Some("high".into()),
@@ -1082,6 +1085,8 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     );
     assert!(!state.to_string().contains("private-model-key"));
     assert!(!state.to_string().contains("private-endpoint"));
+    assert!(!state.to_string().contains("private-provider-value"));
+    assert!(!state.to_string().contains("provider_config"));
     assert!(
         agent.get("turn").is_none()
             && agent.get("tasks").is_none()
@@ -1130,6 +1135,8 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     );
     assert!(sync["agents"][0]["sandbox"].is_null());
     assert!(!sync.to_string().contains("private-model-key"));
+    assert!(!sync.to_string().contains("private-provider-value"));
+    assert!(!sync.to_string().contains("provider_config"));
     harness.request(&mut socket, "agent.req", "updated-resources", json!({}));
     let updated = harness.next(&mut socket, |value| value["id"] == "updated-resources");
     assert_eq!(updated["agents"], sync["agents"]);
