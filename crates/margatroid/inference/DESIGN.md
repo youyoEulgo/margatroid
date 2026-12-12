@@ -184,7 +184,7 @@ handle_inference(world: &mut World, request: InferenceRequest)
         turn=None时为自由调用：Starting/Running可受理，不要求Agent已有turn，当前恰有turn也不隐式绑定。
         turn=Some(id)时要求非空、Agent为Running且当前有效turn与id一致；失效或不匹配沿原中止响应收口，不创建HTTP或监督任务。
         两种调用均执行ActiveInference检查，保留同Agent单个活跃推理限制，不用无turn绕过推理互斥。
-        通过请求id及当前活跃推理校验后，Agent.session_extension为None时，以当前Agent.instance()字符串经agent_set_session_extension初始化；已有值沿用，取得owned快照交给本次DomainRequest。
+        通过请求id及当前活跃推理校验后，分别取得Agent.session_identity()与可选session_extension的owned快照交给DomainRequest；不初始化或改写会话状态。实际选择的路由来源写入InferenceContext.session_source，在HTTP启动前固定。
         取得ModelConfigFile来源能力；真实文件插件不从启动快照选择执行路由。仅显式内存测试没有文件服务时沿用注入ModelRoutes。
         直接遍历当前Agent的Tools，以每条记录的alias、description及input_schema构造本次工具定义。
         将本次owned工具定义快照与请求交付监督闭包，文件型来源的HTTP请求在重新读文件后才构造。
@@ -262,10 +262,10 @@ push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
         发送发生在累积器提交之后且接受门锁外，慢连接不阻塞累积器；队列Full/Closed按既有规则关闭受影响连接，不因单帧字节数关闭连接，不截断累计文本或回退为增量。
         生成结束仍经push_full发送原完整消息及终态，chunk不携带半成品tool_calls、usage、stop_reason或持久序号。
 
-prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
-    行为：复制请求内容与通用参数，使用route.model，携带会话字符串快照并调用normalize。
+prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_identity: String, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
+    行为：复制请求内容与通用参数，使用route.model，携带独立稳定身份与不透明会话状态快照并调用normalize。
 commit_session_extension(context: &InferenceContext, value: String) -> Future<Output = Result<(),InferenceError>>
-    行为：升级Weak提交能力；World闭包验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id和同一来源Arc后调用WorldAgentExt::agent_set_session_extension；等待实际提交回复。旧来源拒绝写回。
+    行为：用context.session_source包装响应value为SessionEnvelope字符串，来源缺失返回InvalidRequest；升级Weak提交能力；World闭包验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id和同一来源Arc后调用WorldAgentExt::agent_set_session_extension；Agent插件回调负责数据库先于内存更新，等待实际提交回复。旧来源拒绝写回。
 finish_inference(context: &mut InferenceContext, result: Result<InferenceResponse, InferenceError>)
     行为：关闭接受门，认领唯一reply时先调用push_full投影本次完整结果，再通过原oneshot发送result；不写历史或确认持久化。
 
@@ -279,8 +279,9 @@ push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &Inf
 push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value)
     行为：编码一次具体有序帧，调用Clients.send_scoped直接选择当次webui投递；Full/Closed取消对应慢连接，不丢弃单个chunk后继续冒充完整流，不等待网络或改变领域推理结果。
 
-build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpRequest, InferenceError>
+build_request(input: DomainRequest, route: &ModelRoute) -> Result<ProviderHttpRequest, InferenceError>
     行为：
+        先用SessionSource::from_route(route).unwrap校验并解包input.session_extension；非法envelope返回InvalidRequest，来源不匹配仅在本次输入置None，不改写Agent保存值。
         按route明确的Vendor及ApiFormat构造支持的ApiAdapter；
         调用adapter.encode(input)经TryFrom完成领域消息到六种具体API格式的转换，再调用adapter.process_request进入对应厂商handler特化并生成HTTP请求；
         通用格式转换与厂商特化是两个独立职责，不能在通用层按某一家厂商的限制提前拒绝其他组合可处理的消息；
@@ -297,7 +298,17 @@ build_request(input: DomainRequest, route: ModelRoute) -> Result<ProviderHttpReq
 ```text
 -- 私有
 HttpRuntime：HTTP客户端、schedule及world: Arc<WorldClosureSender>，World持有的共享提交能力
-InferenceContext：请求执行材料--session_extension: Option<String>、agent_instance: String、world: Weak<WorldClosureSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
+InferenceContext：请求执行材料--session_identity: String、session_extension: Option<String>、session_source: Option<SessionSource>（实际HTTP路由启动前捕获）、agent_instance: String、world: Weak<WorldClosureSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
+
+SessionSource：私有会话状态来源，Serialize/Deserialize，deny_unknown_fields
+    provider/api/model/scope: String
+    from_route(route: &ModelRoute) -> Self
+        行为：provider/api/model来自显式路由；scope为(base_url,api_key,provider_config,thinking,reasoning_effort)的JSON元组编码SHA256小写十六进制，不保存原始凭据。
+    wrap(&self, value: String) -> String--序列化version=1的SessionEnvelope
+    unwrap(&self, stored: Option<&str>) -> Result<Option<String>>
+        行为：None返回None；严格反序列化SessionEnvelope，version必须为1、来源字段非空、scope必须64位小写十六进制，否则InvalidRequest；source相等才返回Some(value)，包括空字符串，否则None。
+SessionEnvelope：私有持久格式，Serialize/Deserialize，deny_unknown_fields
+    version: u32 / source: SessionSource / value: String
 
 StreamDelivery：前端出口，私有类型
     id: String--生成关联，wire中为generation，不是前端请求id
@@ -445,7 +456,8 @@ ApiMessage<T>：具体API消息及透明序列化的扩展包装
     new(message: T, extension: Option<Map<String,Value>>) -> Self
 ChatCompletionsRequest / MessagesRequest / ResponsesRequest：插件自有具体格式结构体
     replay_prefix: String--三种请求均serde skip，工具定义及完整输入上下文摘要
-    session_extension: Option<String>--三种请求均serde skip
+    session_identity: String--三种请求均serde skip，缓存身份唯一来源
+    session_extension: Option<String>--三种请求均serde skip，仅来源匹配后value，当前无wire映射
     ChatCompletionsRequest.messages: Vec<ApiMessage<ChatMessage>>
     MessagesRequest.system: Vec<ApiMessage<Value>>
     MessagesRequest.messages: Vec<ApiMessage<MessagesMessage>>
@@ -499,7 +511,7 @@ OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商ha
             三种Chat先调用restore_chat_message；OpenAi<ChatCompletionsRequest>保留reasoning-only拒绝，正常assistant在无已还原详情、opaque、reasoning及reasoning_text字段时省略reasoning_content；DeepSeek Chat保留已还原reasoning/reasoning_text，其余按thinking选项决定独立reasoning_content；OpenRouter Chat保留字段并附x-session-id。
             三种Messages调用restore_anthropic_message还原来源匹配的原生块，纯思考需有效thinking签名，通过后合并相邻assistant块。
             不依据URL或模型名猜测行为，不再以reasoning-only作为所有组合的统一失败条件。
-            OpenAI Chat/Responses对会话字符串计算cache_key，写入prompt_cache_key并调用bind_openai_cache设置session_id/x-client-request-id；Chat写reasoning_effort，Responses写reasoning.effort/summary=auto及include=[reasoning.encrypted_content]。
+            OpenAI Chat/Responses仅对session_identity计算cache_key，写入prompt_cache_key并调用bind_openai_cache设置session_id/x-client-request-id；Chat写reasoning_effort，Responses写reasoning.effort/summary=auto及include=[reasoning.encrypted_content]。
             OpenAI路由thinking=enabled时采用显式effort或默认medium，disabled采用none；effort支持none/minimal/low/medium/high/xhigh。
             Anthropic Messages在末个system块、末个工具定义、最后user消息末块写入cache_control.type=ephemeral。
             Anthropic Messages按AnthropicOptions发送thinking及output_config；Enabled预算固定1024、display=summarized，本次max_tokens<=1024返回InvalidParameters；Disabled仅发送type=disabled；Adaptive发送type=adaptive、display=summarized，effort仅在显式adaptive下接受low/medium/high/max。
@@ -607,7 +619,7 @@ GoogleGenerateContentRequest：camelCase序列化的具体请求
     generation_config: GoogleGenerationConfig--temperature/max_output_tokens/top_p/stop_sequences及可选thinking_config
     tool_config: Option<GoogleToolConfig>--function_calling_config.mode
     cached_content: Option<String>
-    model: String / sources: Vec<GoogleSource> / prefix: String / session_extension: Option<String>--serde skip
+    model: String / sources: Vec<GoogleSource> / prefix: String / session_identity: String / session_extension: Option<String>--serde skip
     TryFrom<DomainRequest> -> Result<Self>
         行为：normalize后计算移除extension的工具及消息前缀；leading system进systemInstruction；user文本与inlineData、assistant的thought/text/functionCall、tool的functionResponse按调用名关联保留。记录assistant来源索引、guard、prefix与opaque extension供具体边界；中途system、无关联工具明确失败。工具Schema按schema位置递归转换const为enum。
 GooglePart：text/thought/thought_signature/function_call/function_response/inline_data可选字段
@@ -636,7 +648,7 @@ GoogleDecoder
 
 -- bedrock.rs
 ConverseRequest
-    model: String / replay_prefix: String--serde skip
+    model: String / replay_prefix: String / session_identity: String--serde skip
     messages: Vec<ConverseMessage>--role、content及serde skip replay:Option<ReplayInput>
     system: Vec<ConverseContent>
     inference_config: InferenceConfig--max_tokens/temperature/top_p/stop_sequences
@@ -683,7 +695,7 @@ Azure<ResponsesRequest> / Codex<ResponsesRequest>
     new(route: ProviderRouteInput) -> Result<Self>
         行为：解析必需typed config；deployment/api_version/account_id要求非空、无控制字符且最多256字节；校验enabled/disabled及none/minimal/low/medium/high/xhigh/max effort，disabled冲突失败。
     process_request(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest>
-        行为：prepare_input先调用response_input按来源恢复原生项，可选system改developer及function_call status=completed。force_stateless_stream设置stream=true/store=false/include encrypted及max至少16。Azure替换wire model为deployment，使用api-key或Bearer发送完整prefix+/responses?api-version；Codex拒绝top_p及显式不支持的max，以Bearer及chatgpt-account-id、originator、OpenAI-Beta发送prefix+/responses，附text.verbosity=low/tool_choice=auto/parallel_tool_calls=true及service_tier。会话SHA256用于prompt_cache_key及Codex session-id/x-client-request-id。分别选择AzureResponses/CodexResponses NativeDecoder，保留原生身份、phase/status和加密项。
+        行为：prepare_input先调用response_input按来源恢复原生项，可选system改developer及function_call status=completed。force_stateless_stream设置stream=true/store=false/include encrypted及max至少16。Azure替换wire model为deployment，使用api-key或Bearer发送完整prefix+/responses?api-version；Codex拒绝top_p及显式不支持的max，以Bearer及chatgpt-account-id、originator、OpenAI-Beta发送prefix+/responses，附text.verbosity=low/tool_choice=auto/parallel_tool_calls=true及service_tier。稳定session_identity的SHA256用于prompt_cache_key及Codex session-id/x-client-request-id。分别选择AzureResponses/CodexResponses NativeDecoder，保留原生身份、phase/status和加密项。
 
 -- mistral.rs
 MistralConfig：prompt_mode:Option<PromptMode(Reasoning)>,reasoning_effort:Option<Effort(None|Low|Medium|High|Max)>,cache_retention:Option<CacheRetention(None|Short|Long)>,tool_choice:Option<ToolChoice>；denyunknown
@@ -692,7 +704,7 @@ Mistral<ChatCompletionsRequest>
     new(route: ProviderRouteInput) -> Result<Self>
         行为：解析typed配置、校验Bearer credential；route thinking enabled/reasoning映射prompt_mode，disabled/off不启用，重复配置失败；route effort与config effort二选一。
     process_request(&self, request: ChatCompletionsRequest) -> Result<ProviderHttpRequest>
-        行为：以IdMap可逆映射工具ID并从实际调用取得工具名；assistant正文/thinking转换为typed原生内容块，匹配Source后按区间恢复签名布局。工具失败加固定[tool error]前缀并保留原文空白，工具图片回到对应tool内容。WireRequest序列化model/messages/tools/stream/temperature/max_tokens/top_p/stop及typed选项，非none缓存采用会话SHA256 prompt_cache_key与x-affinity，Bearer调用base+/v1/chat/completions并选择MistralDecoder。
+        行为：以IdMap可逆映射工具ID并从实际调用取得工具名；assistant正文/thinking转换为typed原生内容块，匹配Source后按区间恢复签名布局。工具失败加固定[tool error]前缀并保留原文空白，工具图片回到对应tool内容。WireRequest序列化model/messages/tools/stream/temperature/max_tokens/top_p/stop及typed选项，非none缓存采用稳定session_identity的SHA256 prompt_cache_key与x-affinity，Bearer调用base+/v1/chat/completions并选择MistralDecoder。
 Source：provider/api/model/scope/prefix: String
     new(provider,api,model,base,prefix) -> Self--scope先取base URL SHA256
     bind(&mut self,key:&str,config:&impl Serialize) -> Result<()>--scope/key/typed config tuple序列化后再SHA256绑定认证配置
@@ -711,9 +723,9 @@ MistralDecoder
 -- pi.rs
 PiConfig：reasoning:Option<Reasoning(Minimal|Low|Medium|High|Xhigh|Max)>,cache_retention:Option<CacheRetention>,tool_choice:Option<ToolChoice>,debug:bool默认false；denyunknown
 PiMessagesRequest
-    model:String / context:TranscriptContext{messages:Vec<TranscriptMessage>} / options:Options / replay_prefix:String--最后一项serde skip
+    model:String / context:TranscriptContext{messages:Vec<TranscriptMessage>} / options:Options / replay_prefix:String / session_identity:String--最后两项serde skip
     TryFrom<DomainRequest> -> Result<Self>
-        行为：normalize后拒绝top_p/stop；将system/user/assistant/tool映射到独立Transcript Message，工具定义放首system.toolsAdded，必要时创建空内容system承载tools。assistant以typed Text/Thinking/ToolCall及初始metadata表达，timestamp=0，usage初值0；工具结果按真实调用找名称，failed进入isError，媒体使用原生image。Options携带temperature/maxTokens及会话SHA256 sessionId。
+        行为：normalize后拒绝top_p/stop；将system/user/assistant/tool映射到独立Transcript Message，工具定义放首system.toolsAdded，必要时创建空内容system承载tools。assistant以typed Text/Thinking/ToolCall及初始metadata表达，timestamp=0，usage初值0；工具结果按真实调用找名称，failed进入isError，媒体使用原生image。Options携带temperature/maxTokens；session_identity以serde skip交具体Pi处理器生成SHA256 sessionId。
 TranscriptMessage：wire:Message(flatten),extension/guard/prefix(serde skip)
 Message：System{content,tools_added,tools_removed,timestamp} | User{content,timestamp} | Assistant{content:Vec<AssistantPart>,metadata:AssistantMetadata} | ToolResult{tool_call_id,tool_name,content,is_error,timestamp}
 AssistantPart：Text{text,text_signature} | Thinking{thinking,thinking_signature,redacted} | ToolCall{PiToolCall}
@@ -800,7 +812,8 @@ DomainRequest：拥有所有权的领域输入，明确内容与不透明扩展�
     messages: Vec<InferenceMessage>
     tools: Vec<InferenceToolDefinition>
     config: InferenceParameters--编码前model替换为上游模型名
-    session_extension: Option<String>--实际Agent会话字符串快照
+    session_identity: String--实际Agent稳定身份，与运行实例和可变状态独立
+    session_extension: Option<String>--实际Agent不透明持久会话envelope快照，仅插件解释
     约束：不含provider、api_type、URL、密钥、HTTP材料、Entity、turn、执行句柄或channel；不并建第二份共享请求。
 
 InferenceMessage：第一层推理领域消息，公开枚举；由AgentMessage经MCL映射，四个变体均带可选extension对象，通用转换保留原始扩展
@@ -822,7 +835,7 @@ InferenceResponse：成功响应，通用语义与不透明消息/会话扩展�
     usage: Option<InferenceUsage>
     stop_reason: InferenceStopReason
     extension: Option<Map<String,Value>>
-    session_extension: Option<String>--None保持现值，Some字符串表示替换
+    session_extension: Option<String>--None保持现值，Some字符串为厂商value，插件加来源envelope后提交Agent
 
 InferenceStopReason：停止原因，公开枚举
     Completed | ToolCalls | Length | ContentFilter

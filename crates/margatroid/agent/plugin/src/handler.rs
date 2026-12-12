@@ -130,9 +130,11 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
                 "creator task is closing",
             ));
         }
-        Ok((address, task))
+        let session = storage_core::read_session_state(&request.persistence)
+            .map_err(|e| error(AgentErrorKind::StartFailed, e))?;
+        Ok((address, task, session))
     })();
-    let (address, parent_task) = match prepared {
+    let (address, parent_task, session) = match prepared {
         Ok(v) => v,
         Err(e) => {
             let _ = reply.send(Err(e));
@@ -145,7 +147,14 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         request.parent,
         request.task_id,
         request.project_root,
-    );
+    )
+    .with_session_state(session.identity, session.extension, {
+        let storage = request.persistence.clone();
+        Arc::new(move |value| {
+            storage_core::write_session_extension(&storage, value)
+                .map_err(|e| error(AgentErrorKind::StateRejected, e))
+        })
+    });
     let ready = agent.ready_receiver();
     world.insert_component(entity, address);
     world.insert_component(entity, agent);

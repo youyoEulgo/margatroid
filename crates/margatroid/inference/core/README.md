@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     config.validate()?;
     let input = DomainRequest {
+        session_identity: "stable-agent-session".into(),
         messages: vec![InferenceMessage::User {
             content: "请回答 hello".into(),
             images: vec![],
@@ -50,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 完整执行时，调用方将上述消息与参数放入 `InferenceRequest`，同时提供 `id`、`agent`、`turn`、`tag`、`cancel` 和 `reply`。`reply` 类型为 `Arc<Mutex<Option<oneshot::Sender<Result<InferenceResponse, InferenceError>>>>>`。事件发送与应用驱动的完整写法见 [HTTP 接入测试](../../compose/tests/inference_http.rs)。
 
-`DomainRequest` 包含 `messages`、`tools`、`config`，以及从实际Agent取得的可选 `session_extension` 字符串快照。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
+`DomainRequest` 包含 `messages`、`tools`、`config`，以及从实际 Agent 取得的稳定 `session_identity: String` 和可选 `session_extension` 字符串快照。执行身份和可选JSON对象tag由 `InferenceRequest` 承载，标签由Driver定义、在受理时固定，完整消息投影保留该对象；厂商路由及认证材料由 `ModelRoute` 承载。消息序列化时，用户与工具图片集合使用 `data`，工具参数使用 JSON 值。
 
 `ModelRoute.provider_config: Option<serde_json::Value>` 是不透明路由配置载体，由插件的具体厂商工厂以拒绝未知字段的类型解释。它与 provider、api_type、base_url、api_key 一起仅用于路由执行；`PublicModelInfo` 继续提供安全模型字段。`DomainRequest` 和 `InferenceMessage` 沿用厂商无关结构。api_key 是否必需由具体工厂校验；原有九种组合要求非空，Bedrock 要求为空并从显式 provider_config.auth 读取 AWS 凭据。完整配置见 [插件说明](../plugin/README.md)。
 
@@ -74,6 +75,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 通用内容与扩展
 
-每种 `InferenceMessage` 的可选 `extension` 为 JSON 对象，接收时校验对象类型并保留内部字段。`DomainRequest.session_extension` 是实际 Agent 会话字符串快照；插件在首次有效受理时以 `Agent::instance()` 初始化空缺值，后续 turn 和重试沿用。core 将这些值作为不透明数据交给具体协议转换。
+每种 `InferenceMessage` 的可选 `extension` 为 JSON 对象，接收时校验对象类型并保留内部字段。`DomainRequest.session_identity` 是实际 Agent 的稳定身份，与运行实例及可变会话状态独立；存储恢复后保持不变，插件仅由该字段派生缓存键。`DomainRequest.session_extension` 是 Agent 保存的不透明可选状态快照，core 不解释其持久来源 envelope；插件校验来源后才把内部 value 交给具体协议转换。`None` 保持为 `None`，不以运行实例初始化。
 
-`InferenceResponse.extension` 返回消息扩展，独立的 `session_extension` 表示可选会话更新：`None` 保持现值，`Some` 字符串替换现值，包括空字符串。`empty_completed()` 的两类扩展均为 `None`。正文与可读思考各保存一份，厂商签名、原生项布局及缓存策略由 [插件边界](../plugin/README.md) 解释。
+`InferenceResponse.extension` 返回消息扩展，独立的 `session_extension` 表示可选会话更新：`None` 保持现值，`Some` 字符串表示新的厂商 value，包括空字符串；插件添加实际请求来源 envelope 后提交 Agent。`empty_completed()` 的两类扩展均为 `None`。正文与可读思考各保存一份，厂商签名、原生项布局及缓存策略由 [插件边界](../plugin/README.md) 解释。

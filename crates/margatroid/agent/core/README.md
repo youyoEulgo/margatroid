@@ -5,7 +5,7 @@
 
 ## 核心对象
 
-- `Agent` 保存 Workspace、父实体、创建任务、实例标识、项目目录、状态、turn与运行会话扩展字符串。
+- `Agent` 保存 Workspace、父实体、创建任务、实例标识、独立的稳定缓存身份、项目目录、状态、turn与会话扩展字符串。
 - `WorldAgentExt` 在 World 中执行 ready、turn、会话扩展与关闭状态转换，并发布实际变化。
 - `StartAgent<P>` 为具体持久化值保留泛型入口；`StopAgent` 按地址请求关闭。
 - `AgentHandle` 将实体引用、ready 通知和异步关闭函数交给创建任务。
@@ -42,13 +42,16 @@ fn main() -> Result<(), agent_core::AgentError> {
 `agent_abort_turn` 要求匹配当前 turn；`agent_finish_turn` 接受匹配值，
 也接受中止后已经清空的回合。Closing 状态下的回合操作返回 `StateRejected`。
 
-`Agent::session_extension()`读取可选的不透明会话字符串。更新使用 `world.agent_set_session_extension(entity, instance, value)`，校验当前实例及Starting/Running状态后发布实际变化；None清除，Some空字符串作为原值保存。该数据属于当前运行实例，新实例从None开始，持久消息的extension则由Storage管理。
+`Agent::session_identity()`读取独立于运行`instance()`的稳定缓存身份，`session_extension()`读取可选的不透明会话字符串。`Agent::new`为独立内存使用生成新的会话身份，扩展初值为None。plugin在发布前通过`with_session_state`安装已恢复的身份、扩展和`AgentSessionPersistence`回调；core不依赖Storage。
+
+更新使用`world.agent_set_session_extension(entity, instance, value)`，先校验当前实例及Starting/Running状态；实际变化时先执行提交回调，成功后才改变内存并发布。回调失败保留原内存且不发布。None清除，Some空字符串原样保存，相同值不提交、不发布。持久消息的extension仍由Storage管理。
 
 ## 继续阅读
 
 - [公开入口](src/lib.rs)：World 扩展和导出类型。
 - [组件](src/components.rs)：Starting → Running → Closing 的转换与 ready 通知。
 - [事件](src/events.rs)：创建请求、停止请求与 oneshot 回复。
+- [会话测试](tests/turns.rs)：独立身份、提交失败、提交先于发布及实例校验。
 - [回合测试](tests/turns.rs)：开始、结束、中止与旧实体处理。
 - [生命周期契约测试](tests/lifecycle_contract.rs)：句柄与关闭能力。
 - [Plugin 接入](../plugin/README.md) 与 [领域设计](../DESIGN.md)。

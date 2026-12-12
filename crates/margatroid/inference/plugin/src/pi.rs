@@ -86,6 +86,8 @@ struct Options {
 }
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct PiMessagesRequest {
+    #[serde(skip)]
+    session_identity: String,
     model: String,
     context: TranscriptContext,
     options: Options,
@@ -428,10 +430,11 @@ impl TryFrom<DomainRequest> for PiMessagesRequest {
                 max_tokens: request.config.max_output_tokens,
                 reasoning: None,
                 cache_retention: None,
-                session_id: request.session_extension.as_deref().map(types::text_hash),
+                session_id: None,
                 tool_choice: None,
             },
             replay_prefix,
+            session_identity: request.session_identity,
         })
     }
 }
@@ -569,6 +572,7 @@ impl Pi<PiMessagesRequest> {
                 }
             }
         }
+        request.options.session_id = Some(types::text_hash(&request.session_identity));
         request.options.reasoning = self.config.reasoning.clone();
         request.options.cache_retention = self.config.cache_retention.clone();
         request.options.tool_choice = self.config.tool_choice.clone();
@@ -1054,6 +1058,7 @@ mod tests {
     use inference_core::InferenceParameters;
     fn domain(messages: Vec<InferenceMessage>) -> DomainRequest {
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages,
             tools: vec![],
             config: InferenceParameters {
@@ -1170,7 +1175,7 @@ mod tests {
         assert_eq!(tool["content"][1]["mimeType"], "image/png");
         assert_eq!(
             v["options"]["sessionId"],
-            types::text_hash("stable-session")
+            types::text_hash("stable-test-session")
         );
         assert_eq!(v["options"]["maxTokens"], 100);
         assert_eq!(v["options"]["cacheRetention"], "long");

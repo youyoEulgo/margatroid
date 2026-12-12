@@ -209,12 +209,7 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             return Err(error(Kind::InferenceBusy, "an inference is already active"));
         }
         let agent = world.get_component::<Agent>(request.agent).unwrap();
-        if agent.session_extension().is_none() {
-            let instance = agent.instance().to_owned();
-            world
-                .agent_set_session_extension(request.agent, &instance, Some(instance.clone()))
-                .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))?;
-        }
+        let session_identity = agent.session_identity().to_owned();
         let model_config = world
             .get_resource::<inference_core::ModelConfigFile>()
             .cloned();
@@ -233,13 +228,21 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             .unwrap()
             .session_extension()
             .map(str::to_owned);
+        let mut session_source = None;
         let http_request = if model_config.is_none() {
             let route = world
                 .get_resource::<ModelRoutes>()
                 .and_then(|routes| routes.get(&request.config.model))
                 .ok_or_else(|| error(Kind::ModelRouteMissing, "model route not found"))?;
+            session_source = Some(SessionSource::from_route(route));
             Some(build_request(
-                prepare_domain(&request, route, tools.clone(), session_extension.clone())?,
+                prepare_domain(
+                    &request,
+                    route,
+                    tools.clone(),
+                    session_identity.clone(),
+                    session_extension.clone(),
+                )?,
                 route,
             )?)
         } else {
@@ -267,6 +270,8 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             model_config,
             tools,
             session_extension,
+            session_identity,
+            session_source,
             agent_address,
             agent_instance,
             clients,
@@ -281,6 +286,8 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         model_config,
         tools,
         session_extension,
+        session_identity,
+        session_source,
         agent_address,
         agent_instance,
         clients,
@@ -329,6 +336,8 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         model_config,
         tools,
         session_extension,
+        session_identity,
+        session_source,
         agent_instance,
         world: world_access,
         deadline,
@@ -450,11 +459,13 @@ fn prepare_domain(
     request: &InferenceRequest,
     route: &ModelRoute,
     tools: Vec<InferenceToolDefinition>,
+    session_identity: String,
     session_extension: Option<String>,
 ) -> Result<DomainRequest, InferenceError> {
     let mut config = request.config.clone();
     config.model = route.model.clone();
     let mut request = DomainRequest {
+        session_identity,
         messages: request.messages.clone(),
         tools,
         config,
@@ -477,7 +488,8 @@ async fn supervise_inference(mut context: InferenceContext) {
             if context.request.cancel.is_cancelled() || context.gate.lock().unwrap_or_else(|error|error.into_inner()).closed{return Ok(frozen_response(&context.gate));}
             if tokio::time::Instant::now()>=deadline{return Err(error(Kind::Timeout,"model configuration read exhausted inference deadline"));}
             let route=routes.get(&context.request.config.model).ok_or_else(||error(Kind::ModelRouteMissing,"model route not found"))?;
-            context.http_request=Some(build_request(prepare_domain(&context.request,route,std::mem::take(&mut context.tools),context.session_extension.clone())?,route)?);
+            context.http_request=Some(build_request(prepare_domain(&context.request,route,std::mem::take(&mut context.tools),context.session_identity.clone(),context.session_extension.clone())?,route)?);
+            context.session_source=Some(SessionSource::from_route(route));
         }
         let request = context.http_request.take().expect("inference HTTP request prepared before launch");
         let upstream = CancellationToken::new();
@@ -560,6 +572,11 @@ async fn commit_session_extension(
     context: &InferenceContext,
     value: String,
 ) -> Result<(), InferenceError> {
+    let value = context
+        .session_source
+        .as_ref()
+        .ok_or_else(|| error(Kind::InvalidRequest, "inference session source missing"))?
+        .wrap(value);
     let agent = context.request.agent;
     let instance = context.agent_instance.clone();
     let request_id = context.request.id.clone();

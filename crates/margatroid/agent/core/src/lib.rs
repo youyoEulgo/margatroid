@@ -3,7 +3,7 @@ mod error;
 mod events;
 mod sync;
 mod types;
-pub use components::Agent;
+pub use components::{Agent, AgentSessionPersistence};
 use core_plugin::{Entity, World};
 pub use error::{AgentError, AgentErrorKind};
 pub use events::{AgentOperationReply, StartAgent, StopAgent};
@@ -65,6 +65,9 @@ impl WorldAgentExt for World {
         }
         let changed = agent.session_extension != value;
         if changed {
+            if let Some(persist) = &agent.session_persistence {
+                persist(value.as_deref())?;
+            }
             agent.session_extension = value;
             sync::publish_changed(self, e);
         }

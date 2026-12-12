@@ -16,7 +16,7 @@ System分别列出事件、闭包结果、提交闭包及oneshot回复，使用R
 # system     storage/plugin/src/system.rs                       请求和闭包结果路由
 # handler    storage/plugin/src/handler.rs                      句柄取得、worker提交与回复
 # types      storage/plugin/src/types.rs                        异步上下文和输出
-# types pub  storage/core/src/types.rs                          Block、设置、历史及Agent日志类型
+# types pub  storage/core/src/types.rs                          Block、设置、历史、Agent日志及推理会话状态类型
 # error      storage/core/src/error.rs                          StorageError
 ```
 
@@ -27,7 +27,15 @@ System分别列出事件、闭包结果、提交闭包及oneshot回复，使用R
 公开，定义于storage_core：
 ```text
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
-    行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。
+    行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
+
+read_session_state(storage: &AgentStorage) -> Result<AgentSessionState, StorageError>
+    行为：取得同一管理连接受理锁，检查retired及Connection；DEFERRED事务中调用session_state校验并读取唯一会话行，经finish_transaction确认完成后返回；不缓存当前状态，不发事件。异步调用方使用blocking worker并等待真实join。
+
+write_session_extension(storage: &AgentStorage, extension: Option<&str>) -> Result<(), StorageError>
+    行为：取得同一受理锁并检查连接，BEGIN IMMEDIATE后先以session_state校验当前唯一行；extension相等时不执行UPDATE，否则只UPDATE id=1行的extension，要求实际更新一行；固定identity不接受调用方替换。
+        通过finish_transaction提交或回滚，失败遵循现有CommitUnknown/CleanupFailed契约；不追加记录、不改变record_changes水位、不发ECS事件。异步调用方使用blocking worker并等待真实join。
+        extension为推理插件解释的opaque序列化source/value信封，存储仅保持原文本及NULL，不解析、不规范化；Agent维护内存当前状态。
 
 close_storage(storage: &AgentStorage) -> Result<(), StorageError>
     行为：同步操作，异步调用者放blocking worker并等待真实结束；同管理库受理锁下置retired，阻止新的配置、记录、Block读写，等待已持锁操作释放。
@@ -133,6 +141,9 @@ restore_block(storage: &AgentStorage, name: &str, instance: Option<&str>, snapsh
 
 私有，定义于storage_core：
 ```text
+session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
+    行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
+
 publish_record_changes(database: &DatabaseState, committed: RecordWatermarks)
     行为：
         在待提交事务内取得各表真实最大sequence，事务确认提交后才发布；仍持有同库串行锁，通知顺序与提交顺序一致。
@@ -208,6 +219,8 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 
 数据库结构
     Agent管理库：保留原数据库路径
+        main.agent_session：id INTEGER PRIMARY KEY CHECK(id=1)、identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0)、extension TEXT CHECK(extension IS NULL OR typeof(extension)='text')
+            创建时插入唯一id=1行，identity为SQLite randomblob(32)的64字符小写十六进制值，独立于provider会话扩展；只更新extension，不参与Block快照和回档
         main.agent_messages：sequence、turn、role、content、data、tool_call、payload、created_at_ms--消息按统一映射拆列，payload仅剩余字段
         main.mcl_records：sequence、source、turn、content、payload、created_at_ms--纯指令记录
         main.agent_logs：sequence、created_at_ms、level、source、stage、message、details_json、context_json、origin、raw_error、traceback
@@ -235,7 +248,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         TEMP内容、映射、快照和恢复状态不进入管理库，不创建目录、SQLite文件或intent；丢弃存储句柄即释放全部内存
         DropTemporaryBlocks在真实VM及MCL退出后只移除该实例数据，不影响其他实例或持久Block
     行为：
-        PRAGMA user_version管理库=5、Block文件=2；旧布局明确拒绝，不迁移
+        PRAGMA user_version管理库=6、Block文件=2；旧布局明确拒绝，不迁移
         空目录创建新布局；旧main.blocks布局、缺失文件、schema或映射不一致明确报错，不迁移、不备份、不兼容
         初始化核对timeline、snapshot及其上游，先完成明确restore_intent，才允许一般读写；不猜测生成丢失快照
         初始化先publication::recover：按完整归属marker核验已提交/未提交文件，未发布.pending只删除自身；不碰无marker无映射的文件
@@ -384,6 +397,12 @@ StorageDatabase：不透明SQLite连接能力
     impl Clone
         行为：共享管理库连接、Block工作文件及快照管理器、串行受理门、记录watch及不可用标记，不公开Connection，不让调用方绕过timeline及回档受理门。
 
+AgentSessionState：持久推理会话状态，公开类型
+    identity: String--创建管理库时生成，固定缓存身份；不随厂商扩展更新
+    extension: Option<String>--opaque序列化source/value信封，仅推理插件解释；None保存为NULL
+    impl Clone + Debug + PartialEq + Eq + Serialize + Deserialize
+    行为：Agent维护内存当前值，storage仅提供同步持久读写；Block快照与回档不影响本行。
+
 AgentLogLevel：日志级别，公开枚举
     Debug | Info | Warn | Error--数据库分别保存debug、info、warn、error
 
@@ -500,6 +519,7 @@ Agent Entity
     │   ├── Agent管理库连接
     │   │   ├── main.agent_messages--纯消息历史
     │   │   ├── main.mcl_records--纯MCL审计
+    │   │   ├── main.agent_session--固定缓存身份及opaque推理扩展
     │   │   ├── main.agent_logs--独立会话日志
     │   │   └── main.block_snapshots--timeline/snapshot文件、子项映射、上游与在途回档
     │   ├── 持久Block文件

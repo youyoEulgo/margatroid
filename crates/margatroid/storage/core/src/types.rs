@@ -16,6 +16,14 @@ pub(crate) struct DatabaseState {
         Mutex<std::collections::BTreeMap<(String, String), crate::blocks::MemoryBlock>>,
 }
 
+/// Persistent Agent cache identity and opaque serialized provider session envelope.
+/// Only the inference plugin interprets the extension; the Agent owns current state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSessionState {
+    pub identity: String,
+    pub extension: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentLogLevel {

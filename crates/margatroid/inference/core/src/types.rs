@@ -203,6 +203,8 @@ impl std::fmt::Debug for ModelRoute {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DomainRequest {
+    /// Stable Agent identity, independent of opaque session state and runtime instance.
+    pub session_identity: String,
     pub messages: Vec<InferenceMessage>,
     pub tools: Vec<InferenceToolDefinition>,
     pub config: InferenceParameters,

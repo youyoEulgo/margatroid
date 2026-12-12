@@ -6,7 +6,10 @@ use std::{
 };
 use tokio::sync::watch;
 
-#[derive(Debug)]
+/// Commits an opaque session extension before the Agent changes its memory state.
+pub type AgentSessionPersistence =
+    Arc<dyn Fn(Option<&str>) -> Result<(), AgentError> + Send + Sync>;
+
 pub struct Agent {
     pub(crate) workspace: Entity,
     pub(crate) parent: Entity,
@@ -15,7 +18,9 @@ pub struct Agent {
     pub(crate) project_root: PathBuf,
     pub(crate) state: AgentState,
     pub(crate) turn: Option<String>,
+    pub(crate) session_identity: String,
     pub(crate) session_extension: Option<String>,
+    pub(crate) session_persistence: Option<AgentSessionPersistence>,
     pub(crate) ready: watch::Sender<AgentReadyState>,
     pub(crate) wake: Arc<Mutex<AgentWakeSlot>>,
 }
@@ -29,7 +34,9 @@ impl Agent {
             project_root,
             state: AgentState::Starting,
             turn: None,
+            session_identity: crate::unique_id("session"),
             session_extension: None,
+            session_persistence: None,
             ready: watch::channel(AgentReadyState::Pending).0,
             wake: Arc::new(Mutex::new(AgentWakeSlot::new())),
         }
@@ -57,6 +64,22 @@ impl Agent {
     }
     pub fn turn(&self) -> &Option<String> {
         &self.turn
+    }
+    /// Installs restored session state and its commit callback before entity publication.
+    pub fn with_session_state(
+        mut self,
+        identity: String,
+        extension: Option<String>,
+        persistence: AgentSessionPersistence,
+    ) -> Self {
+        self.session_identity = identity;
+        self.session_extension = extension;
+        self.session_persistence = Some(persistence);
+        self
+    }
+    /// Stable cache identity, independent of this runtime instance.
+    pub fn session_identity(&self) -> &str {
+        &self.session_identity
     }
     pub fn session_extension(&self) -> Option<&str> {
         self.session_extension.as_deref()
@@ -105,6 +128,23 @@ impl Drop for Agent {
     fn drop(&mut self) {
         self.ready.send_replace(AgentReadyState::Closed);
         self.wake.lock().unwrap_or_else(|e| e.into_inner()).close();
+    }
+}
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agent")
+            .field("workspace", &self.workspace)
+            .field("parent", &self.parent)
+            .field("task_id", &self.task_id)
+            .field("instance", &self.instance)
+            .field("project_root", &self.project_root)
+            .field("state", &self.state)
+            .field("turn", &self.turn)
+            .field("session_identity", &self.session_identity)
+            .field("session_extension", &self.session_extension)
+            .field("ready", &self.ready)
+            .field("wake", &self.wake)
+            .finish_non_exhaustive()
     }
 }
 impl Component for Agent {}

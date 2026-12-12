@@ -443,3 +443,136 @@ fn creation_failure_reply_follows_actual_rollback() {
     assert!(!f.storage.is_open());
     assert!(f.app.world().query_with::<Agent>().result().is_empty());
 }
+
+#[test]
+fn restart_restores_session_before_publication_and_keeps_new_runtime_instance() {
+    let installed = Arc::new(Mutex::new(Vec::new()));
+    let observed = installed.clone();
+    let mut f = Fixture::new(AgentUpdateContext::new(
+        move |world, entity, kind| {
+            if matches!(kind, AgentUpdateKind::Installed) {
+                let agent = world.get_component::<Agent>(entity).unwrap();
+                observed.lock().unwrap().push((
+                    agent.session_identity().to_owned(),
+                    agent.session_extension().map(str::to_owned),
+                ));
+            }
+            vec![]
+        },
+        |_, _| {},
+    ));
+    let original = storage_core::read_session_state(&f.storage).unwrap();
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let first = f.until(&mut rx).unwrap();
+    let first_instance = f
+        .app
+        .world()
+        .get_component::<Agent>(first.entity())
+        .unwrap()
+        .instance()
+        .to_owned();
+    f.app
+        .world_mut()
+        .agent_set_session_extension(
+            first.entity(),
+            &first_instance,
+            Some("opaque-provider-state".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        storage_core::read_session_state(&f.storage)
+            .unwrap()
+            .extension
+            .as_deref(),
+        Some("opaque-provider-state")
+    );
+    f.close(first).unwrap();
+    let storage_root = f.root.path().join("workspace/agents/normal/coder");
+    f.storage = open_storage(
+        &storage_root.join("state.sqlite"),
+        &storage_root.join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let second = f.until(&mut rx).unwrap();
+    let agent = f
+        .app
+        .world()
+        .get_component::<Agent>(second.entity())
+        .unwrap();
+    assert_ne!(agent.instance(), first_instance);
+    assert_eq!(agent.session_identity(), original.identity);
+    assert_eq!(agent.session_extension(), Some("opaque-provider-state"));
+    assert_eq!(
+        *installed.lock().unwrap(),
+        vec![
+            (original.identity.clone(), None),
+            (
+                original.identity.clone(),
+                Some("opaque-provider-state".into())
+            ),
+        ]
+    );
+    let instance = agent.instance().to_owned();
+    assert!(f
+        .app
+        .world_mut()
+        .agent_set_session_extension(second.entity(), &first_instance, Some("stale".into()))
+        .is_err());
+    f.app
+        .world_mut()
+        .agent_set_session_extension(second.entity(), &instance, None)
+        .unwrap();
+    let cleared = storage_core::read_session_state(&f.storage).unwrap();
+    assert_eq!(cleared.identity, original.identity);
+    assert_eq!(cleared.extension, None);
+    f.close(second).unwrap();
+}
+
+#[test]
+fn storage_commit_failure_leaves_session_and_observers_unchanged() {
+    let changes = Arc::new(AtomicUsize::new(0));
+    let observed = changes.clone();
+    let mut f = Fixture::new(AgentUpdateContext::new(
+        move |_, _, kind| {
+            if matches!(kind, AgentUpdateKind::Changed) {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
+            vec![]
+        },
+        |_, _| {},
+    ));
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let handle = f.until(&mut rx).unwrap();
+    let instance = f
+        .app
+        .world()
+        .get_component::<Agent>(handle.entity())
+        .unwrap()
+        .instance()
+        .to_owned();
+    f.app
+        .world_mut()
+        .agent_set_session_extension(handle.entity(), &instance, Some("committed".into()))
+        .unwrap();
+    storage_core::close_storage(&f.storage).unwrap();
+    assert!(f
+        .app
+        .world_mut()
+        .agent_set_session_extension(handle.entity(), &instance, Some("uncommitted".into()))
+        .is_err());
+    assert_eq!(
+        f.app
+            .world()
+            .get_component::<Agent>(handle.entity())
+            .unwrap()
+            .session_extension(),
+        Some("committed")
+    );
+    assert_eq!(changes.load(Ordering::SeqCst), 1);
+    f.close(handle).unwrap();
+}
