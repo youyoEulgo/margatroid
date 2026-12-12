@@ -13,7 +13,7 @@ cd margatroid
 "$HOME/.local/bin/margatroid"
 ```
 
-安装脚本使用Bash 3及以上版本，负责编译程序、检查并部署资源和依赖。首次启动时，主程序补齐缺失目录、最简服务配置和空模型列表；已有内容继续保留。开始推理前，在模型配置中填写有效的API地址、模型与凭据。
+安装脚本使用Bash 3及以上版本，负责编译程序、检查并部署资源和依赖。默认使用已有前端产物；传入 `--build-ui` 后，先用 Bun 在 `ui/margatroid/`、`ui/driver/`、`ui/subagent/` 依次执行 `bun run build`，成功后再编译 Rust 并安装。使用前先在 `ui/margatroid/` 执行 `bun install`。本次生成的 Driver 和 Subagent UI 文件会覆盖安装目录中的对应入口，其他已有资源仍由 `--update-resources` 控制。`--build-ui` 可与 `--skip-build` 组合：仍构建并安装 Driver/Subagent UI，但主界面嵌入旧 release 二进制，更新主界面需要重新编译 Rust。首次启动时，主程序补齐缺失目录、最简服务配置和空模型列表；已有内容继续保留。开始推理前，在模型配置中填写有效的API地址、模型与凭据。
 
 ### 数据目录
 
@@ -66,6 +66,16 @@ export PATH="${MARGATROID_HOME:?}/bin${PATH:+:$PATH}"
 
 read-only资源允许读取应用bin与tools资源树，应用模型配置及Workspace数据继续按私有目录规则隔离。
 
+## 前端开发
+
+前端项目统一位于 `ui/`：
+
+- `ui/margatroid/`：Margatroid 主界面，构建输出为本目录的 `dist/`，由后端嵌入。
+- `ui/driver/`：Driver 界面，构建输出到 Assistant 资源的 `ui/index.html`。
+- `ui/subagent/`：子代理界面，构建输出到 Assistant 资源的 `subagent-ui/index.html`。
+
+在 `ui/margatroid/` 执行 `bun install` 安装共用依赖；三个项目分别在各自目录执行 `bun run build`。Driver 和子代理通过相对路径复用主界面的源码及依赖。
+
 ## 资源与扩展
 
 资源标识采用完整的 `type:scope/name:tag`，例如：
@@ -92,6 +102,8 @@ Assistant默认 `[inference]` 为空；初始化遇到空配置时跳过选模�
 Assistant在每次普通推理或压缩前向历史追加纯tag消息，以Driver自定义的inference或compact对象表达过程，并用token关联本次响应。推理参数携带同一对象tag，返回结果使用普通assistant或error；超限压缩完成后的推理复用原token，压缩自身使用独立token。全部错误写入历史，保留关联标签。inject容器按顺序装入system、user、assistant和tool_call基础消息；纯tag留在历史展示侧。
 
 Assistant通过handle_error统一接收错误。请求体超限先调用普通压缩；超时、连接失败、断流、HTTP 408/425/429/500/502/503/504及上游明确的临时繁忙错误按5秒间隔重试，最多5次。每次等待前写入同token的retry标签，包含attempt、total和delay_ms，并记录日志；成功响应进入entry.pending继续正常处理，不可重试、压缩失败或次数耗尽则结束当前回合。摘要调用自身的错误由当前压缩流程记录并返回。append_history只写入历史并返回带真实序号的消息，子代理正文输出由assistant分支负责，错误日志与子代理错误输出由handle_error负责。
+
+Assistant Driver 在最终失败时写入同 token 的纯 `failed:{}` 标签，覆盖永久错误、重试耗尽及压缩失败等路径；错误正文保留在 error 历史中。压缩恢复失败分别结束压缩组与原推理组。前端需据此替换等待状态并直接展示错误，具体接入要求见 共享 API 的前端交付说明；现有前端尚未接入。
 
 Agent的session_extension保存当前运行实例的会话字符串，首次推理采用实例身份初始化，后续调用沿用已有值。消息extension随历史、Block与快照保存在已有payload中；专用层按厂商、API、模型、路由及内容前缀校验来源后重组原生内容项。OpenAI缓存标识由稳定会话值生成，Anthropic缓存使用ephemeral标记；具体组合、配置及来源绑定见 [推理说明](crates/margatroid/inference/README.md)。
 

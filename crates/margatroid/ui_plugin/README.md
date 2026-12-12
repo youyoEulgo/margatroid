@@ -26,7 +26,7 @@ fn main() {
 - `GET /assets/{*path}` 根据完整请求路径读取嵌入资源。
 - fallback 根据请求路径查询其余嵌入文件。
 
-资源通过 `rust-embed` 从 [Web UI 构建目录](../../../ui/dist/) 收集。发布构建将资源嵌入二进制；更新发布页面时，先生成 Web UI 构建产物，再重新编译 daemon。
+资源通过 `rust-embed` 从 [Web UI 构建目录](../../../ui/margatroid/dist/) 收集。发布构建将资源嵌入二进制；更新发布页面时，先生成 Web UI 构建产物，再重新编译 daemon。
 
 响应依据文件扩展名设置 Content-Type。资源查找失败返回 `404 Not Found`，响应构造失败返回 `500 Internal Server Error`。浏览器的 WebSocket 协议入口由 [dto](../dto/README.md) 装配，页面服务与协议路由共同使用已有 HTTP 服务。
 

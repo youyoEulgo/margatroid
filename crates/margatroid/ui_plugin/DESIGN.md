@@ -15,9 +15,9 @@ Margatroid领域实现契约；网络由领域原生handler处理，mecs仅提�
 ```text
 # lib     src/lib.rs                    UiPlugin与嵌入资源
 # handler src/handler.rs                静态资源响应
-# types   ui/src/types/protocol.ts      网络DTO与前端状态类型
-# handler ui/src/stores/workbench.ts    连接、请求、历史及流处理
-# lib     ui/src/App.vue；ui/src/components/  界面与树形组件
+# types   ui/margatroid/src/types/protocol.ts      网络DTO与前端状态类型
+# handler ui/margatroid/src/stores/workbench.ts    连接、请求、历史及流处理
+# lib     ui/margatroid/src/App.vue；ui/margatroid/src/components/  界面与树形组件
 ```
 
 # lib
@@ -52,7 +52,7 @@ asset_handler(uri: OriginalUri) -> Future<Output = Response>
     行为：从原请求URI取得完整静态资源路径，保留assets/前缀，供明确静态路由与fallback共用；仅查询嵌入资源，设置Content-Type，未命中返回404，不自行打开Workspace文件。
 ```
 
-前端，TypeScript实际接口（ui/src/lib/workspaceUrl.ts及stores/workbench.ts）：
+前端，TypeScript实际接口（ui/margatroid/src/lib/workspaceUrl.ts及stores/workbench.ts）：
 ```text
 workspaceFileUrl(value:string,context:MarkdownResourceContext) -> string | undefined
     行为：context持Workspace完整地址、实际WebSocket endpoint及可选baseDir；缺少归属、路径为绝对/协议URL/含反斜杠则undefined；相对路径归一化且禁止越过Workspace根，按段encodeURIComponent，ws/wss映射http/https，构造/{编码Workspace地址}/{相对文件}并保留query/fragment。

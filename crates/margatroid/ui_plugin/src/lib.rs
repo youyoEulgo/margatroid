@@ -10,7 +10,7 @@ use core_plugin::{App, Plugin, Resource};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "../../../ui/dist"]
+#[folder = "../../../ui/margatroid/dist"]
 struct UiAssets;
 
 pub struct UiPlugin {

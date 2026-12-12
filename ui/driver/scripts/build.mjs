@@ -6,24 +6,21 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "dist");
-const targets = [
-  resolve(
-    root,
-    "../resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html",
-  ),
-];
-
+const target = resolve(
+  root,
+  "../../resources/agent-drivers/margatroid/assistant/dev/ui/index.html",
+);
 const dependencies = join(root, "node_modules");
 
-// The subagent UI shares the platform protocol, stores and dependencies. Link the
+// The Driver UI shares the platform protocol, stores and dependencies. Link the
 // existing install instead of duplicating Vue/Pinia and diverging at runtime.
 if (!existsSync(dependencies))
-  symlink("../ui/node_modules", dependencies, "dir");
+  await symlink("../margatroid/node_modules", dependencies, "dir");
 if (
   !lstatSync(dependencies).isSymbolicLink() &&
   !existsSync(join(dependencies, "vite"))
 )
-  throw new Error("subagent_ui/node_modules must contain the ui dependencies");
+  throw new Error("ui/driver/node_modules must contain the ui dependencies");
 
 const build = spawnSync("bun", ["x", "vite", "build"], {
   cwd: root,
@@ -57,12 +54,8 @@ for (const match of html.matchAll(
 
 if (/<script[^>]*src=|<link[^>]+rel="stylesheet"/.test(html))
   throw new Error("Driver UI still references external assets");
-for (const target of targets) {
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, html);
-}
+await mkdir(dirname(target), { recursive: true });
+await writeFile(target, html);
 
 await rm(output, { recursive: true, force: true });
-console.log(
-  `subagent ui written: ${targets.join(", ")} (${Buffer.byteLength(html)} bytes)`,
-);
+console.log(`driver ui written: ${target} (${Buffer.byteLength(html)} bytes)`);

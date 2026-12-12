@@ -17,14 +17,15 @@
       ".",
       "/dev/null",
       "/dev/ptmx",
-      "/dev/pts"
+      "/dev/pts",
+      "/tmp"
     ]
   },
   "macos": {
     "allowPty": true
   },
   "network": {
-    "allowNetwork": false,
+    "allowNetwork": true,
     "allowLocalBinding": false
   }
 }
