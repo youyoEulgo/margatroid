@@ -27,6 +27,9 @@ type Result<T> = std::result::Result<T, InferenceError>;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ConverseRequest {
     #[serde(skip)]
+    #[allow(dead_code)]
+    session_identity: String,
+    #[serde(skip)]
     pub(crate) model: String,
     pub(crate) messages: Vec<ConverseMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -359,6 +362,7 @@ impl TryFrom<DomainRequest> for ConverseRequest {
             return Err(invalid("Bedrock requires conversational messages"));
         }
         Ok(Self {
+            session_identity: domain.session_identity,
             model: domain.config.model,
             messages,
             system,
@@ -1635,6 +1639,7 @@ mod tests {
 
     fn domain() -> DomainRequest {
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: vec![InferenceMessage::User {
                 extension: None,
                 content: "Question".into(),

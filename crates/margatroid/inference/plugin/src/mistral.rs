@@ -297,7 +297,7 @@ impl Mistral<ChatCompletionsRequest> {
         let cache = if self.config.cache_retention == Some(CacheRetention::None) {
             None
         } else {
-            request.session_extension.as_deref().map(types::text_hash)
+            Some(types::text_hash(&request.session_identity))
         };
         let wire = WireRequest {
             model: &request.model,
@@ -916,6 +916,7 @@ mod tests {
     use inference_core::{DomainRequest, InferenceParameters};
     fn domain(messages: Vec<InferenceMessage>) -> DomainRequest {
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages,
             tools: vec![],
             config: InferenceParameters {

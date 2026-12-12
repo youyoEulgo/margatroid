@@ -260,6 +260,9 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         .unwrap()
         .instance()
         .to_owned();
+    let session_identity = app.world().get_component::<Agent>(entity).unwrap().session_identity().to_owned();
+    let extension = serde_json::to_string(&json!({"source":{"provider":"test"},"value":"opaque-provider-state"})).unwrap();
+    app.world_mut().agent_set_session_extension(entity, &old_instance, Some(extension.clone())).unwrap();
     command(
         &mut app,
         workspace,
@@ -268,7 +271,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         vec![],
     )
     .await;
-    let message = json!({"type":"user","content":"persistent content"});
+    let message = json!({"type":"user","content":"persistent content","extension":{"opaque":"message-state"}});
     assert_eq!(
         command(
             &mut app,
@@ -328,6 +331,13 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
             .unwrap()
             .instance()
     );
+    let restored_agent = app.world().get_component::<Agent>(second.entity()).unwrap();
+    assert_eq!(restored_agent.session_identity(), session_identity);
+    assert_eq!(restored_agent.session_extension(), Some(extension.as_str()));
+    let storage_session = storage_core::read_session_state(app.world().get_component::<AgentStorage>(second.entity()).unwrap()).unwrap();
+    assert_eq!(storage_session.identity, session_identity);
+    assert_eq!(storage_session.extension.as_deref(), Some(extension.as_str()));
+    assert!(app.world_mut().agent_set_session_extension(second.entity(), &old_instance, Some("stale".into())).is_err());
     assert_eq!(
         command(
             &mut app,
@@ -363,6 +373,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
     };
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].record.payload["content"], "persistent content");
+    assert_eq!(messages[0].record.payload["extension"], json!({"opaque":"message-state"}));
     shutdown(&mut app).await;
     let database = root
         .path()

@@ -182,3 +182,123 @@ fn session_extensions_are_instance_bound_and_publish_only_actual_changes() {
         .session_extension()
         .is_none());
 }
+
+mod session_persistence {
+    use agent_core::{Agent, AgentError, AgentErrorKind, AgentUpdateContext, WorldAgentExt};
+    use core_plugin::World;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    #[test]
+    fn standalone_session_identity_is_independent_of_runtime_instance() {
+        let mut world = World::new();
+        let owner = world.spawn();
+        let first = Agent::new(owner, owner, "task".into(), "/project".into());
+        let second = Agent::new(owner, owner, "task".into(), "/project".into());
+        assert_ne!(first.session_identity(), first.instance());
+        assert_ne!(first.session_identity(), second.session_identity());
+        assert!(first.session_extension().is_none());
+        assert!(second.session_extension().is_none());
+    }
+
+    #[test]
+    fn persistence_failure_preserves_memory_and_never_publishes() {
+        let mut world = World::new();
+        let owner = world.spawn();
+        let entity = world.spawn();
+        let fail = Arc::new(AtomicBool::new(true));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let committed = Arc::new(Mutex::new(Some("restored".to_owned())));
+        let failure = AgentError::new(AgentErrorKind::StateRejected, "injected commit failure");
+        let agent = Agent::new(owner, owner, "task".into(), "/project".into()).with_session_state(
+            "stable".into(),
+            Some("restored".into()),
+            {
+                let fail = fail.clone();
+                let attempts = attempts.clone();
+                let committed = committed.clone();
+                let failure = failure.clone();
+                Arc::new(move |value| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        return Err(failure.clone());
+                    }
+                    *committed.lock().unwrap() = value.map(str::to_owned);
+                    Ok(())
+                })
+            },
+        );
+        let instance = agent.instance().to_owned();
+        world.insert_component(entity, agent);
+        let publications = Arc::new(AtomicUsize::new(0));
+        world.insert_resource(AgentUpdateContext::new(
+            {
+                let committed = committed.clone();
+                let publications = publications.clone();
+                move |world, entity, _| {
+                    let agent = world.get_component::<Agent>(entity).unwrap();
+                    assert_eq!(
+                        agent.session_extension(),
+                        committed.lock().unwrap().as_deref()
+                    );
+                    publications.fetch_add(1, Ordering::SeqCst);
+                    vec![]
+                }
+            },
+            |_, _| {},
+        ));
+        // Restored values and rejected instances must not invoke the persistence callback.
+        world
+            .agent_set_session_extension(entity, &instance, Some("restored".into()))
+            .unwrap();
+        assert!(world
+            .agent_set_session_extension(entity, "stale", Some("bad".into()))
+            .is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+        for value in [Some("next".to_owned()), None] {
+            assert_eq!(
+                world
+                    .agent_set_session_extension(entity, &instance, value)
+                    .unwrap_err(),
+                failure
+            );
+            assert_eq!(
+                world
+                    .get_component::<Agent>(entity)
+                    .unwrap()
+                    .session_extension(),
+                Some("restored")
+            );
+            assert_eq!(publications.load(Ordering::SeqCst), 0);
+        }
+        fail.store(false, Ordering::SeqCst);
+        for value in [Some(String::new()), None] {
+            world
+                .agent_set_session_extension(entity, &instance, value.clone())
+                .unwrap();
+            assert_eq!(
+                world
+                    .get_component::<Agent>(entity)
+                    .unwrap()
+                    .session_extension(),
+                value.as_deref()
+            );
+        }
+        assert_eq!(publications.load(Ordering::SeqCst), 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        world.agent_begin_close(entity).unwrap();
+        assert!(world
+            .agent_set_session_extension(entity, &instance, Some("late".into()))
+            .is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            world
+                .get_component::<Agent>(entity)
+                .unwrap()
+                .session_identity(),
+            "stable"
+        );
+    }
+}

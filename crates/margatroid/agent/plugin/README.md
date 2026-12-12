@@ -45,9 +45,13 @@ ToolTask，以及已打开的 AgentStorage。`StartAgent` 中的 `address` 使�
 [生命周期测试的 Fixture](tests/lifecycle.rs)。
 
 创建成功后实体处于 Starting，调用方经 ready 流程进入 Running。
+插件先调用`storage_core::read_session_state`读取稳定identity和不透明extension，再通过`Agent::with_session_state`安装到内存，并注入持有同一存储句柄的提交回调；完成后才发布实体。读取失败返回StartFailed，不创建或发布实体。运行instance每次创建独立生成，稳定会话身份由存储恢复。
+
 插件将 handle 绑定到创建任务，并安装 MclQueue、Tools、ToolTasks、ActiveInference 和存储。
 关闭先切换 Closing，再等待各实际活动及存储完成清理，最终移除实体。
 调度中按添加顺序执行 stop 系统和 start 系统。
+
+会话扩展统一通过`WorldAgentExt::agent_set_session_extension`更新，回调先调用`storage_core::write_session_extension`提交数据库，成功后才改变内存并发布Changed；失败转StateRejected且不改变内存或发布。无需新增事件或System，也不创建额外临时存储。生命周期测试覆盖关闭并重新打开同一存储后的身份和扩展恢复，以及存储提交失败时的观察行为。
 
 ## 查阅与验证
 

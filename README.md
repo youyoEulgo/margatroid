@@ -105,7 +105,7 @@ Assistant通过handle_error统一接收错误。请求体超限先调用普通�
 
 Assistant Driver 在最终失败时写入同 token 的纯 `failed:{}` 标签，覆盖永久错误、重试耗尽及压缩失败等路径；错误正文保留在 error 历史中。压缩恢复失败分别结束压缩组与原推理组。前端需据此替换等待状态并直接展示错误，具体接入要求见 共享 API 的前端交付说明；现有前端尚未接入。
 
-Agent的session_extension保存当前运行实例的会话字符串，首次推理采用实例身份初始化，后续调用沿用已有值。消息extension随历史、Block与快照保存在已有payload中；专用层按厂商、API、模型、路由及内容前缀校验来源后重组原生内容项。OpenAI缓存标识由稳定会话值生成，Anthropic缓存使用ephemeral标记；具体组合、配置及来源绑定见 [推理说明](crates/margatroid/inference/README.md)。
+Agent的state.sqlite保存独立会话记录：稳定session_identity与来源绑定的不透明session_extension，启动时恢复为内存当前值。缓存标识从稳定身份生成，跨同一持久Agent重启保持不变；运行实例身份仍每次重新生成。会话扩展更新先核对当前请求，再提交数据库并更新内存；会话记录不参与Block快照或回档。数据库结构版本为6，旧结构明确失败，不自动迁移。消息extension随历史、Block与快照保存在已有payload中；专用层按厂商、API、模型、路由及内容前缀校验来源后重组原生内容项。OpenAI缓存标识由稳定会话值生成，Anthropic缓存使用ephemeral标记；具体组合、配置及来源绑定见 [推理说明](crates/margatroid/inference/README.md)。
 
 持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
 

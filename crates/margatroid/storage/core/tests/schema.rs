@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use storage_core::*;
 
 #[test]
-fn new_database_contains_only_current_four_tables_and_reopens() {
+fn new_database_contains_only_current_five_tables_and_reopens() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.sqlite");
     drop(open_storage(&path, &directory.path().join("settings.toml"), "").unwrap());
@@ -19,6 +19,7 @@ fn new_database_contains_only_current_four_tables_and_reopens() {
         [
             "agent_logs",
             "agent_messages",
+            "agent_session",
             "block_snapshots",
             "mcl_records"
         ]
@@ -93,7 +94,7 @@ fn old_three_table_database_is_rejected_without_alter_or_backup() {
         .err()
         .unwrap();
     assert_eq!(error.kind, StorageErrorKind::SchemaMismatch);
-    assert!(error.message.contains("four-table"));
+    assert!(error.message.contains("five-table"));
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }
@@ -153,4 +154,160 @@ fn version_three_json_block_database_is_rejected_unchanged() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(!directory.path().join("state.sqlite.blocks").exists());
+}
+
+#[test]
+fn version_five_database_is_rejected_without_migration() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite");
+    let settings = directory.path().join("setting.toml");
+    drop(open_storage(&path, &settings, "").unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE agent_session;PRAGMA user_version=5;")
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        open_storage(&path, &settings, "").err().unwrap().kind,
+        StorageErrorKind::SchemaMismatch
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn session_state_survives_close_reopen_and_preserves_opaque_extension() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite");
+    let settings = directory.path().join("setting.toml");
+    let storage = open_storage(&path, &settings, "").unwrap();
+    let initial = read_session_state(&storage).unwrap();
+    assert_eq!(initial.identity.len(), 64);
+    assert!(initial.identity.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(initial.extension, None);
+    let other = open_storage(&directory.path().join("other.sqlite"), &settings, "").unwrap();
+    assert_ne!(
+        initial.identity,
+        read_session_state(&other).unwrap().identity
+    );
+    let mut changes = subscribe_record_changes(&storage);
+    let baseline = *changes.borrow_and_update();
+    // Storage does not parse, normalize or otherwise interpret this envelope.
+    let extension =
+        "  {\"source\":\"provider/api/model\",\"value\":{\"session\":\"你好\"}}\n\0opaque";
+    write_session_extension(&storage, Some(extension)).unwrap();
+    let saved = AgentSessionState {
+        identity: initial.identity.clone(),
+        extension: Some(extension.into()),
+    };
+    assert_eq!(read_session_state(&storage).unwrap(), saved);
+    let shared = open_storage(&path, &settings, "").unwrap();
+    assert_eq!(read_session_state(&shared).unwrap(), saved);
+    close_storage(&storage).unwrap();
+    assert_eq!(
+        read_session_state(&shared).unwrap_err().kind,
+        StorageErrorKind::Closed
+    );
+    assert_eq!(
+        write_session_extension(&shared, None).unwrap_err().kind,
+        StorageErrorKind::Closed
+    );
+    let reopened = open_storage(&path, &settings, "").unwrap();
+    assert_eq!(read_session_state(&reopened).unwrap(), saved);
+    write_session_extension(&reopened, Some("")).unwrap();
+    assert_eq!(
+        read_session_state(&reopened).unwrap().extension.as_deref(),
+        Some("")
+    );
+    write_session_extension(&reopened, None).unwrap();
+    assert_eq!(read_session_state(&reopened).unwrap(), initial);
+    assert_eq!(read_record_watermarks(&reopened).unwrap(), baseline);
+    assert!(!changes.has_changed().unwrap());
+    close_storage(&reopened).unwrap();
+    assert_eq!(
+        read_session_state(&open_storage(&path, &settings, "").unwrap()).unwrap(),
+        initial
+    );
+}
+
+#[test]
+fn session_write_failure_rolls_back_and_noop_does_not_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite");
+    let storage = open_storage(&path, &directory.path().join("setting.toml"), "").unwrap();
+    write_session_extension(&storage, Some("original")).unwrap();
+    let original = read_session_state(&storage).unwrap();
+    let mut changes = subscribe_record_changes(&storage);
+    changes.borrow_and_update();
+    let external = Connection::open(&path).unwrap();
+    external.execute_batch("CREATE TRIGGER fail_session BEFORE UPDATE ON agent_session BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    write_session_extension(&storage, Some("original")).unwrap();
+    assert_eq!(
+        write_session_extension(&storage, Some("changed"))
+            .unwrap_err()
+            .kind,
+        StorageErrorKind::WriteFailed
+    );
+    assert_eq!(read_session_state(&storage).unwrap(), original);
+    assert!(!changes.has_changed().unwrap());
+    external.execute_batch("DROP TRIGGER fail_session").unwrap();
+    write_session_extension(&storage, None).unwrap();
+    assert_eq!(
+        read_session_state(&storage).unwrap(),
+        AgentSessionState {
+            extension: None,
+            ..original
+        }
+    );
+}
+
+#[test]
+fn invalid_session_row_is_rejected_on_read_write_and_open_without_repair() {
+    for mutation in [
+        "DELETE FROM agent_session",
+        "UPDATE agent_session SET id=2",
+        "UPDATE agent_session SET identity=''",
+        "UPDATE agent_session SET identity=x'ff'",
+        "UPDATE agent_session SET extension=x'ff'",
+        "INSERT INTO agent_session VALUES(2,'extra',NULL)",
+        "ALTER TABLE agent_session ADD COLUMN unexpected TEXT",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite");
+        let settings = directory.path().join("setting.toml");
+        let storage = open_storage(&path, &settings, "").unwrap();
+        let external = Connection::open(&path).unwrap();
+        external
+            .execute_batch("PRAGMA ignore_check_constraints=ON")
+            .unwrap();
+        external.execute_batch(mutation).unwrap();
+        drop(external);
+        let before = std::fs::read(&path).unwrap();
+        if !mutation.starts_with("ALTER") {
+            assert_eq!(
+                read_session_state(&storage).unwrap_err().kind,
+                StorageErrorKind::SchemaMismatch,
+                "{mutation}"
+            );
+            assert_eq!(
+                write_session_extension(&storage, Some("replacement"))
+                    .unwrap_err()
+                    .kind,
+                StorageErrorKind::SchemaMismatch,
+                "{mutation}"
+            );
+            assert_eq!(
+                open_storage(&path, &settings, "").err().unwrap().kind,
+                StorageErrorKind::SchemaMismatch,
+                "{mutation}"
+            );
+        }
+        close_storage(&storage).unwrap();
+        assert_eq!(
+            open_storage(&path, &settings, "").err().unwrap().kind,
+            StorageErrorKind::SchemaMismatch,
+            "{mutation}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{mutation}");
+    }
 }

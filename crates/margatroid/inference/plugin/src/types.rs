@@ -40,6 +40,76 @@ pub(crate) struct InferenceCleanupFinished {
 }
 impl Event for InferenceCleanupFinished {}
 
+// Persisted session state is interpreted only at this plugin boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionSource {
+    provider: String,
+    api: String,
+    model: String,
+    scope: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionEnvelope {
+    version: u32,
+    source: SessionSource,
+    value: String,
+}
+impl SessionSource {
+    pub(crate) fn from_route(route: &ModelRoute) -> Self {
+        // JSON tuple encoding preserves boundaries; only the digest is persisted.
+        let private = serde_json::to_string(&(
+            &route.base_url,
+            &route.api_key,
+            &route.provider_config,
+            &route.thinking,
+            &route.reasoning_effort,
+        ))
+        .expect("route fingerprint serialization");
+        Self {
+            provider: route.provider.clone(),
+            api: route.api_type.clone(),
+            model: route.model.clone(),
+            scope: text_hash(&private),
+        }
+    }
+    pub(crate) fn wrap(&self, value: String) -> String {
+        serde_json::to_string(&SessionEnvelope {
+            version: 1,
+            source: self.clone(),
+            value,
+        })
+        .expect("session envelope serialization")
+    }
+    pub(crate) fn unwrap(&self, stored: Option<&str>) -> Result<Option<String>> {
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let invalid = || {
+            InferenceError::new(
+                InferenceErrorKind::InvalidRequest,
+                "malformed stored inference session envelope",
+            )
+        };
+        let envelope: SessionEnvelope = serde_json::from_str(stored).map_err(|_| invalid())?;
+        if envelope.version != 1
+            || envelope.source.provider.is_empty()
+            || envelope.source.api.is_empty()
+            || envelope.source.model.is_empty()
+            || envelope.source.scope.len() != 64
+            || !envelope
+                .source
+                .scope
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid());
+        }
+        Ok((envelope.source == *self).then_some(envelope.value))
+    }
+}
+
 pub(crate) struct InferenceContext {
     pub request: InferenceRequest,
     pub reply: Option<oneshot::Sender<Result<InferenceResponse>>>,
@@ -47,6 +117,8 @@ pub(crate) struct InferenceContext {
     pub model_config: Option<inference_core::ModelConfigFile>,
     pub tools: Vec<inference_core::InferenceToolDefinition>,
     pub session_extension: Option<String>,
+    pub session_identity: String,
+    pub session_source: Option<SessionSource>,
     pub agent_instance: String,
     pub world: std::sync::Weak<closure_plugin::WorldClosureSender>,
     pub deadline: tokio::time::Instant,
@@ -957,6 +1029,8 @@ impl<T> ApiMessage<T> {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ChatCompletionsRequest {
     #[serde(skip)]
+    pub(crate) session_identity: String,
+    #[serde(skip)]
     pub(crate) replay_prefix: String,
     #[serde(skip)]
     #[allow(dead_code)]
@@ -1006,6 +1080,8 @@ fn serialize_messages<S: serde::Serializer>(
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct MessagesRequest {
     #[serde(skip)]
+    pub(crate) session_identity: String,
+    #[serde(skip)]
     replay_prefix: String,
     #[serde(skip)]
     #[allow(dead_code)]
@@ -1030,6 +1106,8 @@ pub(crate) struct MessagesRequest {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ResponsesRequest {
+    #[serde(skip)]
+    pub(crate) session_identity: String,
     #[serde(skip)]
     pub(crate) replay_prefix: String,
     #[serde(skip)]
@@ -1328,7 +1406,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                 message.source_failed = source_failed;
             }
         }
-        Ok(Self { replay_prefix, session_extension: request.session_extension, model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
+        Ok(Self { replay_prefix, session_identity: request.session_identity, session_extension: request.session_extension, model: request.config.model, messages, tools: request.tools.into_iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})).collect(), stream:true, stream_options:json!({"include_usage":true}), temperature:request.config.temperature, max_tokens:request.config.max_output_tokens, top_p:request.config.top_p, stop:request.config.stop })
     }
 }
 
@@ -1450,7 +1528,7 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                 &prefixes[source_index],
             );
         }
-        Ok(Self { replay_prefix, session_extension: request.session_extension, model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
+        Ok(Self { replay_prefix, session_identity: request.session_identity, session_extension: request.session_extension, model:request.config.model,system,messages,tools:request.tools.into_iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect(),stream:true,max_tokens,temperature:request.config.temperature,top_p:request.config.top_p,stop_sequences:request.config.stop })
     }
 }
 
@@ -1518,7 +1596,7 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                 &prefixes[source_index],
             );
         }
-        Ok(Self { replay_prefix, session_extension: request.session_extension, model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
+        Ok(Self { replay_prefix, session_identity: request.session_identity, session_extension: request.session_extension, model:request.config.model,input,tools:request.tools.into_iter().map(|tool| json!({"type":"function","name":tool.name,"description":tool.description,"parameters":tool.input_schema,"strict":false})).collect(),stream:true,store:false,include:vec![],temperature:request.config.temperature,max_output_tokens:request.config.max_output_tokens,top_p:request.config.top_p })
     }
 }
 
@@ -2487,7 +2565,7 @@ impl OpenAi<ChatCompletionsRequest> {
             }
         }
         debug_assert_eq!(request.replay_prefix.len(), 64);
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         let options = OpenAiChatOptions {
             prompt_cache_key: key.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
@@ -2573,7 +2651,7 @@ impl OpenAi<ResponsesRequest> {
             prefix: request.replay_prefix.clone(),
         };
         let input = response_input(&request, &source)?;
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         request.include = vec!["reasoning.encrypted_content".into()];
         let options = ResponsesOptions {
             prompt_cache_key: key.clone(),
@@ -2810,7 +2888,7 @@ impl OpenRouter<ChatCompletionsRequest> {
                 validate_chat_assistant(assistant)?;
             }
         }
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         let mut outbound = self.transport.prepare(
             &VendorRequest {
                 request: &request,
@@ -2846,7 +2924,7 @@ impl OpenRouter<ResponsesRequest> {
             prefix: request.replay_prefix.clone(),
         };
         let input = response_input(&request, &source)?;
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         request.include = vec!["reasoning.encrypted_content".into()];
         let options = ResponsesOptions {
             prompt_cache_key: key.clone(),
@@ -2922,7 +3000,7 @@ impl OpenRouter<MessagesRequest> {
                 request.replay_prefix.clone(),
             )),
         )?;
-        if let Some(key) = cache_key(request.session_extension.as_deref()) {
+        if let Some(key) = cache_key(Some(&request.session_identity)) {
             outbound.headers.insert(
                 "x-session-id",
                 HeaderValue::from_str(&key).map_err(|_| invalid("invalid cache identity"))?,
@@ -3159,9 +3237,11 @@ pub(crate) fn validate_user_images(images: &[InferenceImage]) -> Result<()> {
 }
 
 pub(crate) fn build_request(
-    input: DomainRequest,
+    mut input: DomainRequest,
     route: &ModelRoute,
 ) -> Result<ProviderHttpRequest> {
+    input.session_extension =
+        SessionSource::from_route(route).unwrap(input.session_extension.as_deref())?;
     let base_url = Url::parse(&route.base_url).map_err(|_| {
         InferenceError::new(InferenceErrorKind::InvalidModelRoute, "invalid base URL")
     })?;
@@ -4213,6 +4293,7 @@ mod opaque_assistant_tests {
             _ => unreachable!(),
         };
         let mut input = DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: vec![
                 InferenceMessage::User {
                     content: "prompt".into(),

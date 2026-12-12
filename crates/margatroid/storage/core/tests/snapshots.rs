@@ -515,3 +515,32 @@ fn unregistered_restore_destination_is_not_mistaken_for_current_timeline() {
 fn message(value: Value) -> Value {
     json!({"type":"user","content":value.to_string()})
 }
+
+#[test]
+fn block_snapshot_and_restore_leave_agent_session_state_current() {
+    let d = tempfile::tempdir().unwrap();
+    let s = storage(d.path());
+    let identity = read_session_state(&s).unwrap().identity;
+    for (name, instance) in [("session", None), ("temp-session", Some("vm-session"))] {
+        create(&s, name, instance);
+        write_session_extension(&s, Some("before snapshot")).unwrap();
+        snapshot_block(&s, name, instance).unwrap();
+        write_session_extension(&s, Some("current session")).unwrap();
+        restore_block(&s, name, instance, 1).unwrap();
+        assert_eq!(
+            read_session_state(&s).unwrap(),
+            AgentSessionState {
+                identity: identity.clone(),
+                extension: Some("current session".into()),
+            }
+        );
+    }
+    close_storage(&s).unwrap();
+    assert_eq!(
+        read_session_state(&storage(d.path())).unwrap(),
+        AgentSessionState {
+            identity,
+            extension: Some("current session".into()),
+        }
+    );
+}

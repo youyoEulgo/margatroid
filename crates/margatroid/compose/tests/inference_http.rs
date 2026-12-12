@@ -747,6 +747,7 @@ fn toml_provider_configuration_reaches_http_adapter_without_entering_domain_or_b
             messages: request.messages.clone(),
             tools: vec![],
             config: request.config.clone(),
+            session_identity: "fixture-session".into(),
             session_extension: None,
         })
         .unwrap();
@@ -2049,11 +2050,12 @@ fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_a
             .unwrap()
             .instance()
             .to_owned();
+        let session_state = json!({"version":1,"source":{"provider":"different-provider","api":"responses","model":"different-model","scope":"0".repeat(64)},"value":"session-extension-private-marker"}).to_string();
         agent_core::WorldAgentExt::agent_set_session_extension(
             fixture.app.world_mut(),
             fixture.agent,
             &instance,
-            Some("session-extension-private-marker".into()),
+            Some(session_state.clone()),
         )
         .unwrap();
         let (mut request, reply) = fixture.request("extension-projection");
@@ -2099,7 +2101,7 @@ fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_a
                 .get_component::<agent_core::Agent>(fixture.agent)
                 .unwrap()
                 .session_extension(),
-            Some("session-extension-private-marker")
+            Some(session_state.as_str())
         );
         assert!(!encoded.contains("extension"));
         assert_eq!(
@@ -2124,6 +2126,11 @@ fn responses_cache_affinity_is_agent_scoped_and_stable_across_request_metadata()
             .world_mut()
             .agent_set_turn(first.agent, turn.map(str::to_owned))
             .unwrap();
+        if index == 1 {
+            let instance = first.app.world().get_component::<agent_core::Agent>(first.agent).unwrap().instance().to_owned();
+            let state = json!({"version":1,"source":{"provider":"different-provider","api":"responses","model":"different-model","scope":"0".repeat(64)},"value":"updated-private-state"}).to_string();
+            first.app.world_mut().agent_set_session_extension(first.agent, &instance, Some(state)).unwrap();
+        }
         let (mut request, reply) = first.request(&format!("cache-attempt-{index}"));
         request.turn = turn.map(str::to_owned);
         request.tag =

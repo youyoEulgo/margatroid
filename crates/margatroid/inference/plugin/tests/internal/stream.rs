@@ -123,6 +123,7 @@ fn delivery() -> StreamDelivery {
 async fn real_http_backlog_is_discarded_without_entering_a_frozen_gate() {
     let (url, sender, server) = http_server().await;
     let input = DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages: request().messages,
         tools: vec![],
         config: request().config,
@@ -196,6 +197,8 @@ async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
+        session_identity: "stable-test-session".into(),
+        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     };
@@ -293,6 +296,8 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
+        session_identity: "stable-test-session".into(),
+        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -396,6 +401,8 @@ async fn cancellation_cleanup_budget_replies_error_and_keeps_real_join_active() 
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
+        session_identity: "stable-test-session".into(),
+        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -485,6 +492,8 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
+        session_identity: "stable-test-session".into(),
+        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -765,6 +774,7 @@ fn native_input(
     let mut config = request().config;
     config.model = selected.model.clone();
     DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages,
         tools: vec![],
         config,
@@ -1327,6 +1337,7 @@ fn messages_reasoning_survives_bytes_without_persisting_signatures() {
     assert!(!internal.to_string().contains("signed"));
     assert_eq!(result.usage.as_ref().unwrap().input_tokens, 5);
     let mut input = DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages: request().messages,
         tools: vec![],
         config: request().config,
@@ -1385,6 +1396,7 @@ fn responses_reasoning_is_generic_and_encrypted_items_do_not_escape_adapter() {
     assert!(internal.get("replay").is_none());
     assert!(!internal.to_string().contains("encrypted"));
     let mut input = DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages: request().messages,
         tools: vec![],
         config: request().config,
@@ -1554,6 +1566,7 @@ async fn gateway_that_accepts_but_sends_nothing_returns_timeout_and_releases_wor
     let client = reqwest::Client::new();
     let outbound = build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: request().config,
@@ -1589,6 +1602,7 @@ async fn stalled_provider_body_is_a_timeout_instead_of_an_endless_receive() {
     let client = reqwest::Client::new();
     let outbound = build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: request().config,
@@ -1649,6 +1663,7 @@ async fn response_header_deadline_is_independent_of_stream_idle_deadline() {
     });
     let outbound = build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: request().config,
@@ -1836,6 +1851,7 @@ async fn error_http_server(
 fn outbound_to(url: String) -> ProviderHttpRequest {
     build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: request().config,
@@ -2066,6 +2082,8 @@ async fn launch_guard_preserves_original_reply_and_finishes_pending_handle() {
                 cleanup_gate: None,
 
                 session_extension: None,
+                session_identity: "stable-test-session".into(),
+                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2108,6 +2126,8 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
                 cleanup_gate: None,
 
                 session_extension: None,
+                session_identity: "stable-test-session".into(),
+                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2156,6 +2176,8 @@ async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
                 cleanup_gate: None,
 
                 session_extension: None,
+                session_identity: "stable-test-session".into(),
+                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2571,7 +2593,7 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
         let (url, sender, server, captured) = http_server_with_request().await;
         let mut request = request();
         request.tag = tag.clone();
-        let domain = prepare_domain(&request, &route(url.clone()), vec![], None).unwrap();
+        let domain = prepare_domain(&request, &route(url.clone()), vec![], "stable-test-session".into(), None).unwrap();
         let outbound = build_request(domain, &route(url)).unwrap();
         let (fragments, receiver) = mpsc::channel(8);
         let worker = tokio::spawn(read_provider(
@@ -2636,6 +2658,7 @@ fn responses_provider_decoder(provider: &str) -> ProviderDecoder {
     selected.api_type = "responses".into();
     build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: request().config,
@@ -3077,6 +3100,7 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
         let entity = app.world_mut().spawn();
         let component = Agent::new(entity, entity, "task".into(), std::env::temp_dir());
         let instance = component.instance().to_owned();
+        let session_identity = component.session_identity().to_owned();
         app.world_mut().insert_component(entity, component);
         let mut request = request();
         request.agent = entity;
@@ -3113,6 +3137,8 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
             model_config: None,
             tools: vec![],
             session_extension: None,
+            session_identity: session_identity.clone(),
+            session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
             agent_instance: instance.clone(),
             world: Arc::downgrade(&world_access),
             deadline: tokio::time::Instant::now() + Duration::from_secs(5),
@@ -3162,13 +3188,11 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
         .unwrap();
         if rejected == "accepted" {
             result.unwrap();
-            assert_eq!(
-                app.world()
-                    .get_component::<Agent>(entity)
-                    .unwrap()
-                    .session_extension(),
-                Some("next-session")
-            );
+            let component = app.world().get_component::<Agent>(entity).unwrap();
+            let stored = component.session_extension().unwrap();
+            assert_ne!(stored, "next-session");
+            assert_eq!(context.session_source.as_ref().unwrap().unwrap(Some(stored)).unwrap(), Some("next-session".into()));
+            assert_eq!(component.session_identity(), context.session_identity);
         } else {
             assert_eq!(result.unwrap_err().kind, Kind::Cancelled);
             assert_eq!(
@@ -3206,6 +3230,7 @@ fn opaque_response_extensions_share_the_existing_byte_budget() {
 
 fn replay_input(response: InferenceResponse) -> DomainRequest {
     DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages: vec![
             InferenceMessage::User {
                 content: "hello".into(),
@@ -3229,20 +3254,21 @@ fn replay_input(response: InferenceResponse) -> DomainRequest {
             model: "model".into(),
             ..request().config
         },
-        session_extension: Some("stable-parity-session".into()),
+        session_extension: None,
     }
 }
 
 fn native_decoder(selected: &ModelRoute) -> ProviderDecoder {
     build_request(
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: request().messages,
             tools: vec![],
             config: InferenceParameters {
                 model: selected.model.clone(),
                 ..request().config
             },
-            session_extension: Some("stable-parity-session".into()),
+            session_extension: None,
         },
         selected,
     )
@@ -3382,4 +3408,139 @@ fn anthropic_thinking_signature_and_redacted_blocks_replay_only_in_the_original_
     assert!(!body.to_string().contains("opaque-signature-parity"));
     assert!(!body.to_string().contains("opaque-redacted-parity"));
     assert!(body.to_string().contains("visible answer"));
+}
+
+#[test]
+fn session_state_is_bound_to_route_and_validated_without_disclosing_credentials() {
+    let mut selected = route("https://private-endpoint.invalid/v1".into());
+    selected.api_key = "private-auth-token".into();
+    selected.provider_config = Some(json!({"secret":"private-provider-secret"}));
+    let source = SessionSource::from_route(&selected);
+    let stored = source.wrap("opaque-vendor-state".into());
+    for private in [
+        "private-endpoint",
+        "private-auth-token",
+        "private-provider-secret",
+    ] {
+        assert!(!stored.contains(private));
+    }
+    assert_eq!(
+        source.unwrap(Some(&stored)).unwrap(),
+        Some("opaque-vendor-state".into())
+    );
+    assert_eq!(
+        source.unwrap(Some(&source.wrap(String::new()))).unwrap(),
+        Some(String::new())
+    );
+    assert_eq!(source.unwrap(None).unwrap(), None);
+    // Reconstructing the source after restart accepts the same persisted value.
+    assert_eq!(
+        SessionSource::from_route(&selected)
+            .unwrap(Some(&stored))
+            .unwrap(),
+        Some("opaque-vendor-state".into())
+    );
+    for field in [
+        "provider", "api", "model", "endpoint", "auth", "config", "thinking", "effort",
+    ] {
+        let mut changed = selected.clone();
+        match field {
+            "provider" => changed.provider = "anthropic".into(),
+            "api" => changed.api_type = "responses".into(),
+            "model" => changed.model = "another-model".into(),
+            "endpoint" => changed.base_url.push_str("/another"),
+            "auth" => changed.api_key.push_str("-changed"),
+            "config" => changed.provider_config = Some(json!({"secret":"different"})),
+            "thinking" => changed.thinking = Some("enabled".into()),
+            "effort" => changed.reasoning_effort = Some("high".into()),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            SessionSource::from_route(&changed)
+                .unwrap(Some(&stored))
+                .unwrap(),
+            None,
+            "{field}"
+        );
+    }
+    for malformed in ["", "old-instance-seed", "{}", "null", "{\"version\":1}"] {
+        let failure = source.unwrap(Some(malformed)).unwrap_err();
+        assert_eq!(failure.kind, Kind::InvalidRequest);
+        assert!(failure
+            .message
+            .contains("malformed stored inference session envelope"));
+    }
+    let mut unknown: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    unknown["version"] = json!(2);
+    assert!(source.unwrap(Some(&unknown.to_string())).is_err());
+    unknown["version"] = json!(1);
+    unknown["extra"] = json!(true);
+    assert!(source.unwrap(Some(&unknown.to_string())).is_err());
+}
+
+#[test]
+fn stable_cache_identity_survives_state_updates_and_route_mismatch_without_wire_leaks() {
+    for (provider, api) in [
+        ("openai", "chat_completions"),
+        ("openai", "responses"),
+        ("openrouter", "responses"),
+        ("openrouter", "messages"),
+        ("anthropic", "messages"),
+    ] {
+        let mut selected = route("https://example.invalid/v1".into());
+        selected.provider = provider.into();
+        selected.api_type = api.into();
+        let source = SessionSource::from_route(&selected);
+        let input = DomainRequest {
+            session_identity: "private-stable-identity".into(),
+            messages: request().messages,
+            tools: vec![],
+            config: request().config,
+            session_extension: None,
+        };
+        let expected = build_request(input.clone(), &selected).unwrap();
+        if provider != "anthropic" {
+            let mut different_identity = input.clone();
+            different_identity.session_identity = "different-stable-identity".into();
+            let different = build_request(different_identity, &selected).unwrap();
+            assert!(different.body != expected.body || different.headers != expected.headers);
+        }
+        if provider == "openai" {
+            let body: serde_json::Value = serde_json::from_slice(&expected.body).unwrap();
+            assert_eq!(
+                body["prompt_cache_key"],
+                text_hash("private-stable-identity")
+            );
+        }
+        let mut other = selected.clone();
+        other.api_key = "another-source".into();
+        for stored in [
+            source.wrap("private-state-one".into()),
+            source.wrap("private-state-two".into()),
+            SessionSource::from_route(&other).wrap("private-mismatched-state".into()),
+        ] {
+            let mut updated = input.clone();
+            updated.session_extension = Some(stored.clone());
+            let actual = build_request(updated, &selected).unwrap();
+            assert_eq!(actual.body, expected.body, "{provider}/{api}");
+            assert_eq!(actual.headers, expected.headers, "{provider}/{api}");
+            let body = String::from_utf8(actual.body).unwrap();
+            let headers = format!("{:?}", actual.headers);
+            for private in [
+                "private-stable-identity",
+                "private-state-one",
+                "private-state-two",
+                "private-mismatched-state",
+                &stored,
+            ] {
+                assert!(!body.contains(private));
+                assert!(!headers.contains(private));
+            }
+        }
+        let mut malformed = input;
+        malformed.session_extension = Some("private-malformed-state".into());
+        let failure = build_request(malformed, &selected).err().unwrap();
+        assert_eq!(failure.kind, Kind::InvalidRequest);
+        assert!(!failure.message.contains("private-malformed-state"));
+    }
 }

@@ -57,7 +57,7 @@ WorldAgentExt：Agent状态和回合的统一更新入口
     agent_set_turn(&mut self, entity: Entity, turn: Option<String>) -> Result<(), AgentError>
         行为：统一校验并提交turn改变，实际变化后经同一探针发布，不绕过状态与turn约束。
     agent_set_session_extension(&mut self, entity: Entity, instance: &str, value: Option<String>) -> Result<(), AgentError>
-        行为：核对Agent仍为指定运行实例且状态为Starting或Running；以不透明可选字符串替换session_extension，实际变化经publish_changed调用同一更新上下文，None清除，重复相同值保持原状。
+        行为：核对Agent仍为指定运行实例且状态为Starting或Running；仅实际变化时先调用已安装的session_persistence(value.as_deref())，成功后替换内存session_extension，再经publish_changed调用同一更新上下文；提交失败直接返回错误，内存与发布均不变。None清除，重复相同值不提交、不发布。
     agent_state(&self, entity: Entity) -> Result<&AgentState, AgentError>
     agent_begin_close(&mut self, entity: Entity) -> Result<(), AgentError>
         行为：调用Agent.begin_close，状态实际改变后notify(Changed)，同步关闭ready/wake并清turn。
@@ -89,14 +89,19 @@ Agent：Agent自身运行组件
     project_root: PathBuf--Driver传入并经校验的完整实际工作目录
     state: AgentState--启动、运行、关闭
     turn: Option<String>--当前回合，仅约束显式携带turn的调用
-    session_extension: Option<String>--运行实例内的会话级不透明数据，初值None
+    session_identity: String--稳定缓存身份，独立于instance，由plugin从存储恢复
+    session_extension: Option<String>--会话级不透明数据，由plugin从存储恢复
+    session_persistence: Option<AgentSessionPersistence>--plugin注入的同步提交能力，独立内存Agent为None
     ready: tokio::sync::watch::Sender<AgentReadyState>--初始化Pending，关闭时立即置Closed
     wake: Arc<Mutex<AgentWakeSlot>>--wake槽位，独立于Driver Lua VM
     new(workspace: Entity, parent: Entity, task_id: String, project_root: PathBuf) -> Self
-        行为：同步创建唯一instance、Starting、turn=None及两个槽位；不读取文件或其他领域组件。
+        行为：同步独立创建唯一instance和内存session_identity、Starting、turn=None、session_extension=None、session_persistence=None及两个槽位；不读取文件或其他领域组件。
     instance(&self) -> &str
         行为：返回本次运行身份；不能由旧调用方覆盖。
-    session_extension(&self) -> Option<&str>--读取当前运行会话的不透明扩展
+    with_session_state(self, identity: String, extension: Option<String>, persistence: AgentSessionPersistence) -> Self
+        行为：消耗尚未发布的Agent，安装已加载identity、extension及提交回调；不调用回调或通知。
+    session_identity(&self) -> &str--读取稳定缓存身份，不随runtime instance改变
+    session_extension(&self) -> Option<&str>--读取会话的不透明扩展
     task_owner(&self) -> (Entity, &str)
         行为：返回parent及task_id，只定位真实创建任务，不从地址字符串猜测任务归属。
     mark_ready(&mut self) -> Result<bool, AgentError>--crate私有
@@ -105,7 +110,10 @@ Agent：Agent自身运行组件
         行为：置Closing、清turn、ready置Closed并关闭wake；返回是否实际变化。
     set_turn(&mut self, turn: Option<String>) -> Result<bool, AgentError>--crate私有
         行为：校验当前状态，改变turn返回true，相同值返回false；经WorldAgentExt调用并发布实际变化。
+    impl std::fmt::Debug for Agent--输出组件字段，省略提交回调
     impl Component for Agent
+
+AgentSessionPersistence = Arc<dyn Fn(Option<&str>) -> Result<(), AgentError> + Send + Sync>
 ```
 
 # events
@@ -145,7 +153,8 @@ start_agent_system(world: &mut World)
     行为：接收StartAgent并从原reply短锁take唯一AgentReply；已被认领则跳过；校验Workspace仍Running、parent仍存活。parent为Workspace时必须等于event.workspace，为Agent时其workspace必须等于event.workspace；其他实体不能作为Agent创建父节点。
         核对parent的ToolTasks中task_id存在、未取消且仍允许绑定子Agent；在本System回复前绑定，事件不可伪造跨Workspace任务归属。
         校验address的父节点对应完整parent，并检查地址未占用；检查event.persistence是已打开的存储，不在本System打开数据库。
-        同步建立实体，挂载Address及Agent::new(workspace, parent, task_id, project_root)。
+        调用storage_core::read_session_state(&event.persistence)，失败以StartFailed回复且不创建或发布实体。
+        同步建立实体，使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载Address及已恢复的Agent。
         同步挂载MclQueue::default()、Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
         在plugin构造AgentHandle；将其关闭回调和完成等待通过tool_core::ToolTaskHandle::bind_child登记到实际创建任务，再回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。
@@ -153,7 +162,7 @@ start_agent_system(world: &mut World)
         bind_child拒绝或组件安装后失败时，将新句柄通过父任务retain_child_for_cleanup保存为补偿能力，再把句柄、原Sender及错误交给rollback_created_agent；必须等其close实际完成后才用原Sender回复Err。
         创建监督在收到上述错误reply前始终持有节点操作凭证；不是先回复错误再后台清理。接收端丢失时也独立执行同一关闭监督，不丢弃新实例。
         成功通过原reply返回AgentHandle；Sender接收者已丢失也由创建监督关闭刚创建的实体。
-        不读取文件、不提交初始化闭包、不启动Driver Lua VM；core事件以泛型P承载存储，agent_core不依赖storage_core。
+        只经storage_core读取已打开存储中的会话状态，不打开数据库、不提交初始化闭包、不启动Driver Lua VM；core事件以泛型P承载存储，agent_core不依赖storage_core。
 
 stop_agent_system(world: &mut World)
     处理事件：StopAgent
@@ -178,7 +187,7 @@ stop_agent_system(world: &mut World)
 ```text
 -- 私有
 handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
-    行为：执行同步校验、实体挂载和绑定；从AgentInstalled取schedule及sync，创建CloseControl和AgentHandle。
+    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取schedule及sync，创建CloseControl和AgentHandle。
         notify安装发生panic或返回非空清理等待时，把等待存入CloseControl.observations并走retain_and_rollback，不在System内await。
 retain_and_rollback(runtime: &AsyncRuntimeHandle, parent: ToolTaskHandle, handle: AgentHandle, reply: Option<AgentReply>, failure: AgentError)
     行为：parent.retain_child_for_cleanup保留关闭能力，runtime.spawn独立任务等待handle.close后回复原错误；接收者已丢失则不回复但仍完成清理。
@@ -227,7 +236,7 @@ AgentReply = oneshot::Sender<Result<AgentHandle, AgentError>>
 AgentObservationWait = Pin<Box<dyn Future<Output = Result<(), AgentError>> + Send>>
 AgentUpdateKind
     Installed--组件装配完成，初始化状态与集合观察
-    Changed--状态或turn实际改变
+    Changed--状态、turn或已提交会话扩展实际改变
     SourcesInstalled { ui_path: Option<PathBuf> }--实际持久化组件及可选UI来源已就绪
     SourcesClosing--来源失效、取消监控并返回真实结束等待
     Removed--实体已销毁，移除视图和网络来源
@@ -315,7 +324,9 @@ World
     ├── Address（address）
     ├── Agent（agent_core）
     │   ├── workspace、parent: Entity
-    │   ├── task_id、instance: String
+    │   ├── task_id、instance、session_identity: String
+    │   ├── session_extension: Option<String>
+    │   ├── session_persistence: Option<AgentSessionPersistence> → AgentStorage克隆（plugin注入）
     │   ├── project_root: PathBuf
     │   ├── state: AgentState
     │   ├── turn: Option<String>

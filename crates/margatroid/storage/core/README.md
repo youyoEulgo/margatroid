@@ -8,6 +8,7 @@
 
 | 对象 | 接入时的作用 |
 | --- | --- |
+| `AgentSessionState` | 固定缓存 identity 和可空 opaque 推理会话 extension |
 | `AgentStorage` | `open_storage` 返回的组件句柄，克隆共享数据库状态 |
 | `StorageOperation` / `StorageValue` | Block、配置和历史操作及其结果 |
 | `MessageSelector` / `MessageSource` | 描述消息字段、数组范围，以及存储或字面量来源 |
@@ -61,6 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Block 创建、读取和替换：`execute_storage` 配合 `StorageOperation`，见 [选择器测试](tests/selectors.rs)。
 - 快照与回档：`snapshot_block`、`read_block_snapshots`、`restore_block`，见 [快照测试](tests/snapshots.rs)。
+- 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 消息追加：`append_message_history` 返回带真实 sequence 的消息，见 [消息实现](src/messages.rs)。
 - 日志：`append_agent_log`、`read_agent_logs`，见 [日志测试](tests/agent_logs.rs)。
 - 分页：`read_message_page`、`read_mcl_page`、`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
@@ -70,3 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 数值要求位于 SQLite 整数范围；范围错误返回 `InvalidRange`。
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
+
+管理库 schema 为 v6，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；旧版本拒绝且不迁移。
+`extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
+不解析 JSON，也不将它放入消息历史或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
+更新扩展不会替换 identity，不变值不执行 UPDATE，不推进记录水位。
+Block 快照及恢复只影响 Block，不改变 Agent 会话状态。

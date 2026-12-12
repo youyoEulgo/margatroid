@@ -314,7 +314,7 @@ impl Azure<ResponsesRequest> {
     ) -> Result<ProviderHttpRequest> {
         let source = self.transport.source("azure", &request);
         let input = prepare_input(&request, &source, self.config.developer_role)?;
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         let decoder = ProviderDecoder::AzureResponses(NativeDecoder::new(
             ApiFormat::Responses,
             "azure",
@@ -401,7 +401,7 @@ impl Codex<ResponsesRequest> {
         }
         let source = self.transport.source("openai-codex", &request);
         let input = prepare_input(&request, &source, self.config.developer_role)?;
-        let key = cache_key(request.session_extension.as_deref());
+        let key = cache_key(Some(&request.session_identity));
         let decoder = ProviderDecoder::CodexResponses(NativeDecoder::new(
             ApiFormat::Responses,
             "openai-codex",
@@ -460,6 +460,7 @@ mod tests {
 
     fn domain() -> DomainRequest {
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages: vec![
                 InferenceMessage::System {
                     content: "policy".into(),

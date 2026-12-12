@@ -239,6 +239,9 @@ struct GoogleSource {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GoogleGenerateContentRequest {
+    #[serde(skip)]
+    #[allow(dead_code)]
+    session_identity: String,
     contents: Vec<GoogleContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<GoogleSystemInstruction>,
@@ -498,6 +501,7 @@ impl TryFrom<DomainRequest> for GoogleGenerateContentRequest {
             model: request.config.model,
             sources,
             prefix,
+            session_identity: request.session_identity,
             session_extension: request.session_extension,
         })
     }
@@ -1440,6 +1444,7 @@ mod tests {
     }
     fn input(messages: Vec<InferenceMessage>) -> DomainRequest {
         DomainRequest {
+            session_identity: "stable-test-session".into(),
             messages,
             tools: vec![],
             config: inference_core::InferenceParameters {

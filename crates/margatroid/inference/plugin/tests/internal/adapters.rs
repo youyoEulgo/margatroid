@@ -3,6 +3,7 @@ use inference_core::InferenceParameters;
 
 fn domain() -> DomainRequest {
     DomainRequest {
+        session_identity: "stable-test-session".into(),
         messages: vec![
             InferenceMessage::User {
                 content: "prompt".into(),
@@ -666,8 +667,7 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
             }
         }
         let native = handler.process_request(encoded).unwrap().body;
-        let mut actual: Value = serde_json::from_slice(&native).unwrap();
-        actual.as_object_mut().unwrap().remove("prompt_cache_key");
+        let actual: Value = serde_json::from_slice(&native).unwrap();
         assert_eq!(
             actual,
             serde_json::from_slice::<Value>(&expected).unwrap(),

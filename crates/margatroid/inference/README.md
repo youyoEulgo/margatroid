@@ -102,10 +102,12 @@ Google/Vertex 和 Bedrock 将开头的 system 消息映射到独立系统字段�
 
 ## 会话、缓存与消息扩展
 
-Agent 运行组件保存可选字符串 `session_extension`。首次有效受理时，空缺值由 `Agent::instance()` 的稳定不透明字符串初始化；已有值沿用，同一 Agent 跨 turn 和重试取得相同快照。OpenAI Chat/Responses 将整个会话字符串的 SHA-256 小写 64 位十六进制摘要用于 `prompt_cache_key`、`session_id` 和 `x-client-request-id`。Anthropic Messages 在末个 system 块、末个工具定义及最后 user 消息的末块上设置 `cache_control={"type":"ephemeral"}`。
+Agent 的 `session_identity()` 是独立于运行实例、通过存储恢复的稳定字符串；每次受理将它复制到 `DomainRequest.session_identity`。可选 `session_extension` 只保存不透明厂商状态，状态更新不改变缓存身份。OpenAI Chat/Responses 将稳定身份的 SHA-256 小写 64 位十六进制摘要用于 `prompt_cache_key`、`session_id` 和 `x-client-request-id`。Anthropic Messages 在末个 system 块、末个工具定义及最后 user 消息的末块上设置 `cache_control={"type":"ephemeral"}`。
+
+插件将持久会话状态编码为 `{"version":1,"source":{"provider":...,"api":...,"model":...,"scope":...},"value":...}`。scope 是 endpoint、auth、provider_config、thinking 与 reasoning_effort 的 JSON 元组编码 SHA-256 摘要，不保存原始端点、凭据或配置。请求构造时严格校验结构、版本及摘要格式；非法旧值明确返回 `InvalidRequest`，不自动迁移。来源不匹配时本次忽略 value，Agent 中的持久值保持原样。匹配的 value 只进入插件私有具体请求字段；当前解码器不生成会话更新，也没有新增厂商 wire 语义。
 
 三层转换保持职责分离：`DomainRequest` / `InferenceMessage` 保存通用内容与不透明扩展；具体 `TryFrom<DomainRequest>` 构造格式请求并保留来源；各具体厂商泛型处理器特化原生字段及解码器。`ApiAdapter` 显式分派十六种组合，`T` 使用具体请求结构体。会话字段与 `ApiMessage<T>` 扩展以 `serde skip` 留在插件边界。OpenRouter Responses 使用 bearer 鉴权、`prompt_cache_key` 及 `x-session-id`；OpenRouter Messages 使用 `x-api-key`、`anthropic-version`、`x-session-id` 及 Messages 缓存标记。
 
-九种原有组合均选择对应厂商的原生解码路径，捕获原生项身份、签名、加密材料和正文/思考区间，形成版本化消息扩展。Chat 支持 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted` 详情及 `reasoning_opaque`，保留原始 `reasoning`、`reasoning_content` 或 `reasoning_text` 字段选择；未知详情类型返回 `ResponseInvalid`。文本继续来自领域消息的唯一正文与思考。扩展逐项匹配 version、provider、API、model、认证端点与思考配置作用域、工具定义及原始领域前缀、内容 guard 后，具体处理器还原可表达的原生布局；其他目标采用各自的通用内容投影与上表失败条件。扩展响应沿唯一分片/累积器返回，成功会话更新先复核 Agent 实例、来源及当前请求并提交 World，再交付原回复。
+九种原有组合均选择对应厂商的原生解码路径，捕获原生项身份、签名、加密材料和正文/思考区间，形成版本化消息扩展。Chat 支持 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted` 详情及 `reasoning_opaque`，保留原始 `reasoning`、`reasoning_content` 或 `reasoning_text` 字段选择；未知详情类型返回 `ResponseInvalid`。文本继续来自领域消息的唯一正文与思考。扩展逐项匹配 version、provider、API、model、认证端点与思考配置作用域、工具定义及原始领域前缀、内容 guard 后，具体处理器还原可表达的原生布局；其他目标采用各自的通用内容投影与上表失败条件。扩展响应沿唯一分片/累积器返回，成功会话更新以 HTTP 启动前捕获的实际路由来源包装，再复核 Agent 实例、来源及当前请求，经 World 的 Agent 提交入口保存后交付原回复。持久 envelope 和私有 value 不进入 HTTP 或客户端 full 消息；已有消息 extension 的来源与回放逻辑保持独立。
 
 领域文本投影沿用Margatroid的流式累计规则：Responses摘要及思考片段按到达顺序进入同一reasoning字符串，原生回放通过分段区间还原各自的summary与content数组。pi-ai在展示文本中使用的摘要空行分隔属于其文本投影规则；本实现的原生请求分段由消息扩展保持。Chat按reasoning_content、reasoning、reasoning_text顺序采用首个非空字符串，详情中的重复明文复用已有区间，独有明文在完成时进入同一reasoning。

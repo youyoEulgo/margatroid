@@ -1,6 +1,6 @@
 # Storage
 
-Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、消息 Block 和 TOML 设置。
+Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、推理会话状态、消息 Block 和 TOML 设置。
 首次接入可先阅读 [storage_core](core/README.md) 的同步调用示例；
 使用 ECS 请求调度时，再阅读 [storage_plugin](plugin/README.md)。
 结构、持有关系和函数行为见 [DESIGN](DESIGN.md)。
@@ -11,6 +11,7 @@ Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、消息 
 | --- | --- | --- |
 | AgentStorage | Agent Entity 上的共享存储句柄 | [组件](core/src/components.rs) |
 | 历史 | 消息与 MCL 记录共用真实递增 sequence | [历史操作](core/src/lib.rs) |
+| 推理会话 | 固定缓存身份及 opaque provider 会话扩展 | [会话读写](core/src/lib.rs) |
 | Agent 日志 | 使用独立 sequence 的诊断记录 | [日志](core/src/logs.rs) |
 | 消息 Block | 按字段组织消息数组，支持选择、替换和快照 | [Block](core/src/blocks.rs) |
 | 设置 | 逐次读取和原子替换 TOML 文件 | [配置操作](core/src/lib.rs) |
@@ -27,7 +28,7 @@ Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、消息 
     snapshot_<id>.sqlite
 ```
 
-管理库保存历史、日志和持久 Block 映射，Block 正文保存在各自的 SQLite 文件。
+管理库保存历史、日志、推理会话状态和持久 Block 映射，Block 正文保存在各自的 SQLite 文件。
 TEMP Block 以运行 instance 与 Block 名为键保存在内存，快照同样采用内存副本。
 `DropTemporaryBlocks` 负责释放指定 instance 的 TEMP 集合。
 
@@ -55,9 +56,15 @@ Block 数组位置使用 `MessageSelection`，历史关联使用消息自身的 
 快照上游表达分支关系，快照 ID 表达分配顺序；恢复范围为所选 Block。
 恢复意图与发布记录负责跨文件操作的中断恢复，详见 [快照实现](core/src/blocks.rs)。
 
+`read_session_state` 返回 `AgentSessionState { identity, extension }`；`write_session_extension`
+只持久更新可空扩展。identity 在新管理库创建时生成，重开保持固定；extension 是由推理插件
+独占解释的序列化 source/value 信封，存储仅原样保存。Agent 维护当前内存值。
+该状态独立于消息扩展、历史和 Block；快照及回档不改变它，写入不推进记录水位。
+旧版本或会话行缺失、损坏明确失败，不自动迁移或重建。
+
 设置路径、schema 和消息形状按 core 契约校验，调用方通过 `StorageError.kind` 选择处理方式。
-管理库要求 schema v5，持久 Block 要求 schema v2，结构冲突返回 `SchemaMismatch`。
+管理库要求 schema v6，持久 Block 要求 schema v2，结构冲突返回 `SchemaMismatch`。
 完整接入与边界案例可从 [core 测试](core/tests/storage.rs)、
 [快照测试](core/tests/snapshots.rs) 和 [插件请求测试](plugin/tests/plugin.rs) 进入。
 
-每类AgentMessage支持可选的extension JSON对象，字段内容在存储边界保持不透明，与Driver标签tag独立。extension复用payload保存一份，历史、Block、重开和快照恢复均原样保留；纯tag及inject容器也可携带自己的extension，内部基础消息分别保留各自extension。该能力只提供保存与传递，实际厂商解释和会话更新由后续具体适配实现承担。
+每类AgentMessage支持可选的extension JSON对象，字段内容在存储边界保持不透明，与Driver标签tag独立。extension复用payload保存一份，历史、Block、重开和快照恢复均原样保留；纯tag及inject容器也可携带自己的extension，内部基础消息分别保留各自extension。该能力只提供保存与传递，实际厂商解释由推理插件承担，Agent 维护会话当前值并通过独立的会话状态接口持久化。

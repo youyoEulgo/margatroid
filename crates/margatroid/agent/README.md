@@ -6,7 +6,7 @@ Lua 任务通过创建请求得到 `AgentHandle`，等待 ready 后开展交互�
 
 ## 核心概念
 
-- `Agent` 保存所属 Workspace、实际父实体与任务、实例标识、项目目录、状态和 turn。
+- `Agent` 保存所属 Workspace、实际父实体与任务、实例标识、稳定会话身份、不透明会话扩展、项目目录、状态和 turn。
 - `AgentState` 包含 `Starting`、`Running`、`Closing`；创建完成处于 Starting，ready 后进入 Running。
 - turn 是 Running 状态中的回合标识，开始返回当前或新建标识，结束和中止清除关联。
 - `AgentHandle` 提供实体标识、ready 等待与异步关闭能力。
@@ -19,7 +19,7 @@ Lua 任务通过创建请求得到 `AgentHandle`，等待 ready 后开展交互�
 绝对项目目录和 UI 目录，以及接收结果的 oneshot。
 
 AgentPlugin 在调度帧中校验这些条件并创建实体，安装 MCL 队列、工具集合、
-工具任务、推理状态和存储，再把 handle 绑定到创建任务。
+工具任务、推理状态和存储，再把 handle 绑定到创建任务。发布实体前从已打开存储恢复稳定会话身份和扩展；运行实例身份每次重新生成。扩展更新经统一World入口先提交存储，成功后才改变内存并发布，失败保持原值。
 调用方获得 handle 后，通过 ready 流程进入 Running，随后使用 MCL 开始回合。
 
 关闭可以从 `AgentHandle::close()` 发起，也可提交按地址定位的 `StopAgent`。

@@ -31,7 +31,8 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
+const AGENT_SESSION: &str = "CREATE TABLE agent_session(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0),extension TEXT CHECK(extension IS NULL OR typeof(extension)='text'));";
 const AGENT_LOGS: &str = "CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY CHECK(sequence>0),created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>=0),level TEXT NOT NULL CHECK(typeof(level)='text' AND level IN ('debug','info','warn','error')),source TEXT NOT NULL CHECK(typeof(source)='text' AND source IN ('driver','tool','host')),stage TEXT NOT NULL CHECK(typeof(stage)='text'),message TEXT NOT NULL CHECK(typeof(message)='text'),details_json TEXT CHECK(details_json IS NULL OR (typeof(details_json)='text' AND json_valid(details_json) AND json_type(details_json)='object')),context_json TEXT CHECK(context_json IS NULL OR (typeof(context_json)='text' AND json_valid(context_json) AND json_type(context_json)='object')),origin TEXT CHECK(origin IS NULL OR typeof(origin)='text'),raw_error TEXT CHECK(raw_error IS NULL OR typeof(raw_error)='text'),traceback TEXT CHECK(traceback IS NULL OR typeof(traceback)='text'));";
 const HISTORY: &str = "CREATE TABLE agent_messages(sequence INTEGER PRIMARY KEY CHECK(sequence>0),turn TEXT,role TEXT NOT NULL CHECK(length(role)>0),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'),created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY,source TEXT NOT NULL CHECK(length(source)>0),turn TEXT,content TEXT NOT NULL,payload TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));";
 
@@ -127,7 +128,7 @@ pub fn open_storage(
             if guard.is_none() {
                 None
             } else {
-                open_connection(&shared, &guard)?;
+                session_state(open_connection(&shared, &guard)?)?;
                 drop(guard);
                 Some(shared)
             }
@@ -266,21 +267,91 @@ fn initialize(db: &mut Connection) -> Result<(), StorageError> {
             .map_err(schema_err)?;
         if actual.is_empty() && version == 0 {
             db.execute_batch(&format!(
-                "{HISTORY}{mapping}{AGENT_LOGS}PRAGMA user_version={SCHEMA_VERSION};"
+                "{HISTORY}{mapping}{AGENT_LOGS}{AGENT_SESSION}PRAGMA user_version={SCHEMA_VERSION};"
             ))
             .map_err(write_err)?;
+            db.execute(
+                "INSERT INTO agent_session(id,identity,extension) VALUES(1,lower(hex(randomblob(32))),NULL)",
+                [],
+            )
+            .map_err(write_err)?;
         } else if version != SCHEMA_VERSION
-            || actual != expected(&format!("{HISTORY}{mapping}{AGENT_LOGS}"))?
+            || actual != expected(&format!("{HISTORY}{mapping}{AGENT_LOGS}{AGENT_SESSION}"))?
         {
             return Err(schema_err(
-                "database does not match the current four-table schema (version 5)",
+                "database does not match the current five-table schema (version 6)",
             ));
         }
+        session_state(db)?;
         Ok(())
     })();
     finish_transaction(db, &AtomicBool::new(false), outcome)?;
 
     Ok(())
+}
+
+fn session_state(db: &Connection) -> Result<AgentSessionState, StorageError> {
+    let mut statement = db
+        .prepare("SELECT id,identity,extension FROM agent_session")
+        .map_err(schema_err)?;
+    let mut rows = statement.query([]).map_err(schema_err)?;
+    let row = rows
+        .next()
+        .map_err(schema_err)?
+        .ok_or_else(|| schema_err("missing Agent session state"))?;
+    let id: i64 = row.get(0).map_err(schema_err)?;
+    let state = AgentSessionState {
+        identity: row.get(1).map_err(schema_err)?,
+        extension: row.get(2).map_err(schema_err)?,
+    };
+    if id != 1 || state.identity.is_empty() || rows.next().map_err(schema_err)?.is_some() {
+        return Err(schema_err("invalid Agent session state"));
+    }
+    Ok(state)
+}
+
+/// Read persistent session state. Async callers must use a blocking worker and
+/// await its real completion; the Agent owns the current in-memory state.
+pub fn read_session_state(storage: &AgentStorage) -> Result<AgentSessionState, StorageError> {
+    let state = &storage.database.shared;
+    let guard = state
+        .connection
+        .lock()
+        .map_err(|_| err(K::Closed, "database lock poisoned"))?;
+    let db = open_connection(state, &guard)?;
+    db.execute_batch("BEGIN DEFERRED").map_err(read_err)?;
+    finish_transaction(db, &state.retired, session_state(db))
+}
+
+/// Persist an opaque inference-plugin extension, preserving the cache identity.
+/// Async callers must use a blocking worker and await its real completion.
+pub fn write_session_extension(
+    storage: &AgentStorage,
+    extension: Option<&str>,
+) -> Result<(), StorageError> {
+    let state = &storage.database.shared;
+    let guard = state
+        .connection
+        .lock()
+        .map_err(|_| err(K::Closed, "database lock poisoned"))?;
+    let db = open_connection(state, &guard)?;
+    db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
+    let outcome = (|| {
+        let current = session_state(db)?;
+        if current.extension.as_deref() != extension {
+            let changed = db
+                .execute(
+                    "UPDATE agent_session SET extension=?1 WHERE id=1",
+                    [extension],
+                )
+                .map_err(write_err)?;
+            if changed != 1 {
+                return Err(write_err("Agent session extension was not updated"));
+            }
+        }
+        Ok(())
+    })();
+    finish_transaction(db, &state.retired, outcome)
 }
 
 fn finish_transaction<T>(
