@@ -56,8 +56,10 @@ import {
 } from "@/stores/workbench";
 import SidebarTree from "@/components/SidebarTree.vue";
 import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
+import AdvancedPanel from "./components/AdvancedPanel.vue";
 import { formatToolPayload, inlineToolPayload } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
+import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
 import { formatRecordTime } from "@/lib/time";
 import {
   IMAGE_ACCEPT,
@@ -775,22 +777,11 @@ function isMcLRecord(message: ConversationEntry) {
 
 const mclRecords = computed(() => selectedMclEntries.value);
 
-interface TagGroupInfo {
-  token: string;
-  kind: "compact" | "inference";
-  status: "compacting" | "compacted" | "processing" | "retrying";
-  attempt: number | null;
-  total: number | null;
-  entries: ConversationEntry[];
-}
 type DisplayMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
 
-function tagToken(message: ConversationEntry): string | null {
-  const token = message.tag?.token;
-  return typeof token === "string" && token.trim() ? token : null;
-}
 function tagGroupLabel(group: TagGroupInfo | undefined): string {
   if (!group) return "";
+  if (group.status === "failed") return "Failed";
   if (group.kind === "compact")
     return group.status === "compacted" ? "Compacted" : "Compacting";
   if (group.status === "retrying")
@@ -808,111 +799,11 @@ function tagGroupEntryText(entry: ConversationEntry): string {
   return entry.messageType ?? entry.role;
 }
 
-const conversationMessages = computed<DisplayMessage[]>(() => {
-  const messages = visibleMessages.value.filter(
-    (message) => !isMcLRecord(message),
-  );
-  const groups = new Map<
-    string,
-    { entries: DisplayMessage[]; first: number }
-  >();
-  messages.forEach((message, index) => {
-    const token = tagToken(message);
-    if (!token) return;
-    const current = groups.get(token) ?? { entries: [], first: index };
-    current.entries.push(message);
-    groups.set(token, current);
-  });
-  if (!groups.size) return messages;
-
-  const summaries = new Map<string, DisplayMessage>();
-  for (const [token, group] of groups) {
-    const compact = group.entries.some((entry) => {
-      return isRecord(entry.tag) && "compact" in entry.tag;
-    });
-    const hasAssistant = group.entries.some(
-      (entry) => entry.role === "assistant" || entry.role === "compact",
-    );
-    const hasFullAssistant = group.entries.some(
-      (entry) =>
-        (entry.role === "assistant" || entry.role === "compact") &&
-        (entry.kind !== "stream" || entry.payload !== null),
-    );
-    let retryAttempt: number | null = null;
-    let retryTotal: number | null = null;
-    for (const entry of group.entries) {
-      const retry =
-        isRecord(entry.tag) && isRecord(entry.tag.retry)
-          ? entry.tag.retry
-          : null;
-      if (!retry) continue;
-      retryAttempt =
-        typeof retry.attempt === "number" ? retry.attempt : retryAttempt;
-      retryTotal = typeof retry.total === "number" ? retry.total : retryTotal;
-    }
-    const first = group.entries[0]!;
-    const status: TagGroupInfo["status"] = compact
-      ? hasFullAssistant
-        ? "compacted"
-        : "compacting"
-      : hasFullAssistant
-        ? "processing"
-        : retryAttempt !== null
-          ? "retrying"
-          : "processing";
-    summaries.set(token, {
-      ...first,
-      key: `tag:${token}`,
-      id: `tag:${token}`,
-      role: "tag",
-      kind: "tagGroup",
-      thinking: "",
-      content: "",
-      toolCalls: [],
-      failed: false,
-      timestamp: first.timestamp,
-      payload: null,
-      source: null,
-      messageType: "tag",
-      sequence: first.sequence,
-      toolCallId: null,
-      toolName: null,
-      tag: first.tag ?? null,
-      tagGroup: {
-        token,
-        kind: compact ? "compact" : "inference",
-        status,
-        attempt: retryAttempt,
-        total: retryTotal,
-        entries: group.entries,
-      },
-    });
-    if (!compact && hasAssistant) summaries.delete(token);
-  }
-
-  const emitted = new Set<string>();
-  const output: DisplayMessage[] = [];
-  for (const message of messages) {
-    const token = tagToken(message);
-    if (!token) {
-      output.push(message);
-      continue;
-    }
-    const group = groups.get(token)!;
-    const compact = group.entries.some(
-      (entry) => isRecord(entry.tag) && "compact" in entry.tag,
-    );
-    if (!emitted.has(token)) {
-      emitted.add(token);
-      const summary = summaries.get(token);
-      if (summary) output.push(summary);
-    }
-    if (compact) continue;
-    if (message.role === "tag" || message.role === "error") continue;
-    output.push(message);
-  }
-  return output;
-});
+const conversationMessages = computed<DisplayMessage[]>(() =>
+  groupProcessEntries(
+    visibleMessages.value.filter((message) => !isMcLRecord(message)),
+  ),
+);
 
 watch(
   () => conversationMessages.value.length,
@@ -1020,7 +911,13 @@ const conversationRows = computed<ConversationRow[]>(() => {
 </script>
 
 <template>
-  <div :class="['app-shell', { 'driver-mode': driverMode }]">
+  <div
+    :class="['app-shell', { 'driver-mode': driverMode }]"
+    @dragenter.prevent="dragEnter"
+    @dragover.prevent="dragOver"
+    @dragleave.prevent="dragLeave"
+    @drop.prevent="dropFiles"
+  >
     <div
       v-if="sidebarOpen"
       class="mobile-scrim"
@@ -1171,10 +1068,24 @@ const conversationRows = computed<ConversationRow[]>(() => {
               <div class="message-body">
                 <details
                   v-if="row.kind === 'tagGroup'"
-                  class="message-disclosure message-tag-group"
+                  :class="[
+                    'message-disclosure',
+                    'message-tag-group',
+                    row.message.tagGroup?.status === 'failed'
+                      ? 'message-tag-group--failed'
+                      : '',
+                  ]"
                 >
                   <summary>
                     <span>{{ tagGroupLabel(row.message.tagGroup) }}</span>
+                    <span
+                      v-if="
+                        row.message.tagGroup?.status === 'failed' &&
+                        row.message.tagGroup.error
+                      "
+                      class="tag-group-error"
+                      >{{ row.message.tagGroup.error }}</span
+                    >
                   </summary>
                   <div class="tag-group-entries">
                     <div
@@ -1355,6 +1266,349 @@ const conversationRows = computed<ConversationRow[]>(() => {
           <button class="text-button" @click="openSettings">Configure</button>
         </div>
       </section>
+
+      <footer
+        ref="composerFooter"
+        class="composer"
+        @wheel="handleComposerWheel"
+      >
+        <form class="composer-box" @submit.prevent="submitMessage">
+          <input
+            ref="imagePicker"
+            class="image-picker"
+            type="file"
+            :accept="IMAGE_ACCEPT"
+            multiple
+            @change="pickImages"
+          />
+          <div
+            v-if="draftImages.length"
+            class="image-row draft-image-row"
+            aria-label="Attached images"
+          >
+            <div
+              v-for="image in draftImages"
+              :key="image.id"
+              class="draft-image"
+            >
+              <img
+                :src="imageSource(image)"
+                :alt="image.name"
+                :title="image.name"
+              />
+              <button
+                type="button"
+                :disabled="submittingMessage"
+                :aria-label="`Remove ${image.name}`"
+                @click="
+                  draftImages = draftImages.filter(
+                    (item) => item.id !== image.id,
+                  )
+                "
+              >
+                <X :size="14" />
+              </button>
+            </div>
+          </div>
+          <div class="composer-input-row">
+            <textarea
+              ref="draftInput"
+              v-model="draft"
+              :disabled="!canEditComposer"
+              rows="1"
+              @paste="pasteImages"
+              :placeholder="
+                !selectedWorkspace
+                  ? 'Select a workspace...'
+                  : !stateReady
+                    ? 'Waiting for daemon state...'
+                    : selectedAgentReady
+                      ? selectedAgentWorking
+                        ? `${selectedAgentName} is working...`
+                        : `Message ${selectedAgentName}...`
+                      : 'Agent is not ready...'
+              "
+              @keydown.enter.exact="onComposerEnter"
+            ></textarea>
+          </div>
+          <div v-if="composerError" class="composer-error" role="alert">
+            {{ composerError }}
+          </div>
+          <div class="composer-actions">
+            <div ref="uploadControl" class="upload-control">
+              <button
+                class="icon-button"
+                type="button"
+                title="Add image"
+                aria-label="Add image"
+                :aria-expanded="uploadMenuOpen"
+                :disabled="!canEditComposer || importingImages"
+                @click="uploadMenuOpen = !uploadMenuOpen"
+              >
+                <Plus :size="19" />
+              </button>
+              <div v-if="uploadMenuOpen" class="upload-menu" role="menu">
+                <button
+                  type="button"
+                  class="upload-menu-item"
+                  role="menuitem"
+                  @click="openImagePicker"
+                >
+                  <span class="upload-menu-icon"><ImagePlus :size="15" /></span>
+                  <span class="upload-menu-copy">
+                    <strong>Upload image</strong>
+                    <small>Attach an image to your next message</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="upload-menu-item"
+                  role="menuitem"
+                  :disabled="compacting"
+                  @click="compactContext"
+                >
+                  <span class="upload-menu-icon"><Archive :size="15" /></span>
+                  <span class="upload-menu-copy">
+                    <strong>{{
+                      compacting ? "Requesting compaction…" : "Compact context"
+                    }}</strong>
+                    <small>Ask the Driver to compress early context</small>
+                  </span>
+                </button>
+              </div>
+            </div>
+            <span v-if="importingImages" class="image-import-label"
+              >Importing images…</span
+            >
+            <span v-if="compactNotice" class="image-import-label" role="status">
+              {{ compactNotice }}
+            </span>
+            <span
+              v-if="submittingMessage"
+              class="image-import-label"
+              role="status"
+              >{{
+                sendStage === "waking"
+                  ? "Message injected; waiting for wake acknowledgement…"
+                  : "Sending; waiting for daemon acknowledgement…"
+              }}</span
+            >
+            <span v-if="abortPending" class="abort-pending-label"
+              >Abort pending</span
+            >
+            <div
+              v-if="selectedAgent"
+              ref="modelControl"
+              class="composer-model"
+              :title="modelTitle || 'Choose a model'"
+            >
+              <button
+                type="button"
+                class="composer-model-trigger"
+                :disabled="!canEditComposer || modelSwitching"
+                :aria-expanded="modelMenuOpen"
+                aria-haspopup="listbox"
+                @click="modelMenuOpen = !modelMenuOpen"
+              >
+                <span class="composer-model-name">{{
+                  selectedModel?.id ?? "Select model"
+                }}</span>
+                <ChevronDown
+                  :class="[
+                    'composer-model-caret',
+                    { 'is-open': modelMenuOpen },
+                  ]"
+                  :size="12"
+                />
+                <span v-if="selectedModel" class="composer-model-context">{{
+                  compactTokenNumber(selectedModel.context_window_tokens)
+                }}</span>
+              </button>
+              <div v-if="modelMenuOpen" class="model-menu" role="listbox">
+                <button
+                  v-for="id in modelChoices"
+                  :key="id"
+                  type="button"
+                  :class="[
+                    'model-menu-item',
+                    { active: id === selectedModel?.id },
+                  ]"
+                  role="option"
+                  :aria-selected="id === selectedModel?.id"
+                  @click="chooseModel(id)"
+                >
+                  <span>{{ id }}</span>
+                  <Check v-if="id === selectedModel?.id" :size="13" />
+                </button>
+              </div>
+            </div>
+            <button
+              v-if="selectedAgentWorking"
+              class="send-button send-button--stop"
+              type="button"
+              :title="
+                canAbortTurn
+                  ? 'Stop current turn'
+                  : abortPending
+                    ? 'Abort pending'
+                    : 'No abortable turn'
+              "
+              :disabled="
+                !canAbortTurn ||
+                !selectedWorkspace ||
+                connectionStatus !== 'online' ||
+                !stateReady ||
+                !selectedAgentReady
+              "
+              @click="abortTurn"
+            >
+              <Square :size="14" :stroke-width="0" fill="currentColor" />
+            </button>
+            <button
+              v-else
+              class="send-button"
+              type="submit"
+              title="Send message"
+              :disabled="
+                (!draft.trim() && !draftImages.length) ||
+                importingImages ||
+                submittingMessage ||
+                !selectedWorkspace ||
+                connectionStatus !== 'online' ||
+                !stateReady ||
+                !selectedAgentIdle
+              "
+            >
+              <Send :size="18" />
+            </button>
+          </div>
+        </form>
+        <div v-if="selectedWorkspace" ref="toolManager" class="tool-manager">
+          <button
+            class="tool-manager-trigger"
+            type="button"
+            :aria-expanded="toolsOpen"
+            aria-controls="tool-manager-panel"
+            title="Manage agent tools"
+            @click="toolsOpen = !toolsOpen"
+          >
+            <ChevronRight
+              :class="['tool-manager-chevron', { 'is-open': toolsOpen }]"
+              :size="13"
+            />
+            <span class="tool-manager-empty">Resources Panel</span>
+          </button>
+          <button
+            class="advanced-trigger"
+            type="button"
+            title="Advanced tools, session and initialization"
+            @click="openAdvanced"
+          >
+            <SlidersHorizontal :size="13" /> Advanced
+          </button>
+          <div class="token-usage" aria-label="Agent token usage">
+            <span
+              v-for="item in tokenUsageItems"
+              :key="item.label"
+              class="token-usage-item"
+              :title="item.title"
+            >
+              <span>{{ item.label }}</span>
+              <strong>{{ item.value }}</strong>
+            </span>
+            <span
+              class="context-window-usage"
+              role="img"
+              :aria-label="contextWindowUsage.title"
+              :title="contextWindowUsage.title"
+            >
+              <svg viewBox="0 0 18 18" aria-hidden="true">
+                <circle class="context-window-track" cx="9" cy="9" r="7" />
+                <circle
+                  class="context-window-value"
+                  cx="9"
+                  cy="9"
+                  r="7"
+                  :style="{ strokeDashoffset: contextWindowUsage.dashOffset }"
+                />
+              </svg>
+              <span class="context-window-percentage">{{
+                contextWindowUsage.label
+              }}</span>
+            </span>
+          </div>
+
+          <div
+            v-if="toolsOpen"
+            id="tool-manager-panel"
+            class="tool-manager-panel"
+          >
+            <section class="tool-resource-group">
+              <div class="tool-resource-heading">
+                <span>Sandbox</span>
+                <span>{{ sandboxOptions.options.length }}</span>
+              </div>
+              <div class="tool-resource-list">
+                <div
+                  v-for="choice in sandboxChoices"
+                  :key="choice.value || 'none'"
+                  class="tool-resource-row"
+                  :title="choice.hint"
+                >
+                  <ShieldCheck v-if="choice.value" :size="14" />
+                  <ShieldOff v-else :size="14" />
+                  <code :title="choice.hint">{{ choice.label }}</code>
+                  <button
+                    class="tool-row-action"
+                    type="button"
+                    :title="
+                      sandboxSelection === choice.value
+                        ? 'Active sandbox'
+                        : 'Use this sandbox'
+                    "
+                    :aria-label="
+                      sandboxSelection === choice.value
+                        ? 'Active sandbox'
+                        : 'Use this sandbox'
+                    "
+                    :disabled="
+                      connectionStatus !== 'online' ||
+                      !stateReady ||
+                      !selectedAgentReady ||
+                      resourceWriteInFlight
+                    "
+                    @click="selectSandbox(choice.value)"
+                  >
+                    <CircleDot
+                      v-if="sandboxSelection === choice.value"
+                      :size="14"
+                    />
+                    <Circle v-else :size="14" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="tool-resource-group">
+              <div class="tool-resource-heading">
+                <span>Tools</span>
+                <span>{{ toolOptions.length }}</span>
+              </div>
+              <div v-if="toolOptions.length" class="tool-resource-list">
+                <div
+                  v-for="alias in toolOptions"
+                  :key="alias"
+                  class="tool-resource-row"
+                >
+                  <Wrench :size="14" />
+                  <code :title="alias">{{ alias }}</code>
+                </div>
+              </div>
+              <span v-else class="tool-resource-empty">None</span>
+            </section>
+          </div>
+        </div>
+      </footer>
     </main>
 
     <aside v-if="activityOpen" class="activity-panel">
@@ -1566,6 +1820,14 @@ const conversationRows = computed<ConversationRow[]>(() => {
         </template>
         <ModelConfigPanel v-else />
       </section>
+    </div>
+    <AdvancedPanel v-if="advancedOpen" @close="advancedOpen = false" />
+    <div v-if="dragActive" class="image-drop-overlay">
+      <div class="image-drop-card">
+        <ImagePlus :size="28" />
+        <strong>Drop images to attach</strong>
+        <span>Images will be added to the current message</span>
+      </div>
     </div>
   </div>
 </template>

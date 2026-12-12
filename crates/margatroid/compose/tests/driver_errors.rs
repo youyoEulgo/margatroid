@@ -672,9 +672,10 @@ end
             let state = fixture.commands.lock().unwrap();
             assert_eq!(state.conversation, original);
             assert!(state.snapshots.is_empty());
-            assert_eq!(state.history.len(), 2);
+            assert_eq!(state.history.len(), 3);
             assert_eq!(state.history[0]["type"], "tag");
             assert_eq!(state.history[1]["type"], "error");
+            assert_eq!(state.history[2]["tag"], json!({"token":state.history[0]["tag"]["token"],"failed":{}}));
             assert_eq!(state.history[1]["message"], "provider connection refused");
             assert!(
                 !state
@@ -722,9 +723,10 @@ end
         let instance = fixture.start(&program).await.unwrap();
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.history.len(), 2);
+            assert_eq!(state.history.len(), 3);
             assert_eq!(state.history[0]["type"], "tag");
             assert_eq!(state.history[1]["type"], "error");
+            assert_eq!(state.history[2]["tag"], json!({"token":state.history[0]["tag"]["token"],"failed":{}}));
             assert!(state.conversation.is_empty());
             assert!(state.snapshots.is_empty());
             assert!(
@@ -956,6 +958,10 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             assert!(state.snapshots.is_empty());
             assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
             assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
+            let failures = failed_markers(&state);
+            assert_eq!(failures.len(), 2);
+            assert_eq!(failures[0]["tag"]["token"], state.inference_tags[0].as_ref().unwrap()["token"]);
+            assert_ne!(failures[0]["tag"]["token"], failures[1]["tag"]["token"]);
             assert!(state.inference_responses.is_empty());
             assert!(!state.working);
             assert!(
@@ -1031,8 +1037,11 @@ async fn oversized_body_without_earlier_context_finishes_without_inference_or_re
         assert!(state.compact_prefixes.is_empty());
         assert!(state.inference_tags.is_empty());
         assert!(!state.working);
-        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.history.len(), 5);
         assert_eq!(state.history[2]["message"], "No earlier context to compact");
+        assert_eq!(failed_markers(&state).len(), 2);
+        assert_eq!(state.history[3]["tag"]["token"], state.history[1]["tag"]["token"]);
+        assert!(state.history[4]["tag"]["failed"].is_object());
     }
     fixture.close(Some(instance)).await;
 }
@@ -1068,8 +1077,9 @@ async fn other_errors_finish_without_compaction() {
             assert!(state.inference_tags.is_empty());
             assert!(state.snapshots.is_empty());
             assert!(!state.working);
-            assert_eq!(state.history.len(), 1);
+            assert_eq!(state.history.len(), 2);
             assert_eq!(state.history[0]["code"], code);
+            assert_eq!(failed_markers(&state).len(), 1);
         }
         fixture.close(Some(instance)).await;
     }
@@ -1196,6 +1206,14 @@ fn retry_error(code: &str, details: Value, request_id: &str) -> Value {
     json!({"type":"error","code":code,"message":format!("failure {request_id}"),"details":details,"request_id":request_id})
 }
 
+fn failed_markers(state: &Commands) -> Vec<&Value> {
+    state
+        .history
+        .iter()
+        .filter(|message| message["type"] == "tag" && message["tag"].get("failed").is_some())
+        .collect()
+}
+
 fn retry_markers(state: &Commands) -> Vec<&Value> {
     state
         .history
@@ -1245,6 +1263,7 @@ async fn transient_failures_wait_five_seconds_and_queue_success_with_the_origina
         );
         let markers = retry_markers(&state);
         assert_eq!(markers.len(), 2);
+        assert!(failed_markers(&state).is_empty());
         for (index, marker) in markers.iter().enumerate() {
             assert_eq!(marker["tag"]["token"], original_tag["token"]);
             assert_eq!(
@@ -1328,6 +1347,10 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
             assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(5));
         }
         assert_eq!(retry_markers(&state).len(), 5);
+        let failures = failed_markers(&state);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["tag"], json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}}));
+        assert_eq!(state.history.last().unwrap(), failures[0]);
         assert_eq!(
             state
                 .history
@@ -1406,7 +1429,11 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
                 let mut state = fixture.commands.lock().unwrap();
                 state
                     .pending
-                    .push_back(retry_error(code, details.clone(), "classified-error"));
+                    .push_back({
+                        let mut failure = retry_error(code, details.clone(), "classified-error");
+                        failure["tag"] = json!({"token":"classified-group"});
+                        failure
+                    });
                 state.working = true;
             }
             fixture.app.world().driver_wake(&instance).unwrap();
@@ -1434,6 +1461,12 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
                         .count(),
                     1
                 );
+                let failures = failed_markers(&state);
+                assert_eq!(failures.len(), usize::from(!expected_retry));
+                if !expected_retry {
+                    assert_eq!(failures[0]["tag"], json!({"token":"classified-group","failed":{}}));
+                    assert_eq!(state.history.last().unwrap(), failures[0]);
+                }
                 assert!(state.compact_prefixes.is_empty());
                 assert_eq!(state.finished, 1);
             }
@@ -1469,6 +1502,10 @@ async fn permanent_failure_during_retry_stops_without_waiting_for_the_remaining_
         let state = fixture.commands.lock().unwrap();
         assert_eq!(state.inference_tags.len(), 2);
         assert_eq!(retry_markers(&state).len(), 1);
+        let failures = failed_markers(&state);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["tag"]["token"], state.inference_tags[0].as_ref().unwrap()["token"]);
+        assert_eq!(state.history.last().unwrap(), failures[0]);
         assert_eq!(
             state
                 .history

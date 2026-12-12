@@ -30,6 +30,7 @@ import {
   type TaskSnapshot,
 } from '../types/protocol';
 import { formatToolPayload, inlineToolPayload } from '../lib/format';
+import { groupProcessEntries } from '../lib/processGroups';
 import { buildDriverDocument } from '../lib/driverUi';
 import {
   validateImageBudget,
@@ -1726,4 +1727,188 @@ test('a completed send can submit identical content again after a later turn', a
   } finally {
     e.cleanup();
   }
+});
+test('a failed tag closes its token group while keeping partial output and the last error', () => {
+  const entries = groupProcessEntries(
+    historyEntries(
+      history([
+        {
+          sequence: 1,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: { type: 'tag', sequence: 1, tag: { token: 'group-1', inference: {} } },
+          created_at_ms: 1,
+        },
+        {
+          sequence: 2,
+          turn: 'turn-1',
+          kind: 'message',
+          content: 'partial answer',
+          payload: {
+            type: 'assistant',
+            sequence: 2,
+            content: 'partial answer',
+            reasoning: 'partial thought',
+            tool_calls: [],
+            stop_reason: 'length',
+            tag: { token: 'group-1' },
+          },
+          created_at_ms: 2,
+        },
+        {
+          sequence: 3,
+          turn: 'turn-1',
+          kind: 'message',
+          content: 'upstream failed',
+          payload: {
+            type: 'error',
+            sequence: 3,
+            message: 'upstream failed',
+            tag: { token: 'group-1' },
+          },
+          created_at_ms: 3,
+        },
+        {
+          sequence: 4,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: { type: 'tag', sequence: 4, tag: { token: 'group-1', failed: {} } },
+          created_at_ms: 4,
+        },
+      ]),
+    ),
+  );
+  const summary = entries.find((entry) => entry.kind === 'tagGroup');
+  assert.equal(summary?.tagGroup?.status, 'failed');
+  assert.equal(summary?.tagGroup?.error, 'upstream failed');
+  assert.equal(summary?.tagGroup?.entries.length, 4);
+  assert.ok(
+    entries.some((entry) => entry.role === 'assistant' && entry.content === 'partial answer'),
+  );
+  assert.ok(
+    entries.some((entry) => entry.role === 'assistant' && entry.thinking === 'partial thought'),
+  );
+  assert.ok(!entries.some((entry) => entry.role === 'error'));
+});
+
+test('retry and intermediate errors do not become failed without the terminal tag', () => {
+  const entries = groupProcessEntries(
+    historyEntries(
+      history([
+        {
+          sequence: 1,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: {
+            type: 'tag',
+            sequence: 1,
+            tag: { token: 'group-2', retry: { attempt: 2, total: 5, delay_ms: 5000 } },
+          },
+          created_at_ms: 1,
+        },
+        {
+          sequence: 2,
+          turn: 'turn-1',
+          kind: 'message',
+          content: 'temporary failure',
+          payload: {
+            type: 'error',
+            sequence: 2,
+            message: 'temporary failure',
+            tag: { token: 'group-2' },
+          },
+          created_at_ms: 2,
+        },
+      ]),
+    ),
+  );
+  const summary = entries.find((entry) => entry.kind === 'tagGroup');
+  assert.equal(summary?.tagGroup?.status, 'retrying');
+  assert.equal(summary?.tagGroup?.attempt, 2);
+  assert.equal(summary?.tagGroup?.total, 5);
+  assert.ok(!entries.some((entry) => entry.role === 'error'));
+});
+
+test('a failed compact group stops compacting and keeps its terminal error', () => {
+  const entries = groupProcessEntries(
+    historyEntries(
+      history([
+        {
+          sequence: 1,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: { type: 'tag', sequence: 1, tag: { token: 'compact-1', compact: {} } },
+          created_at_ms: 1,
+        },
+        {
+          sequence: 2,
+          turn: 'turn-1',
+          kind: 'message',
+          content: 'compaction failed',
+          payload: {
+            type: 'error',
+            sequence: 2,
+            message: 'compaction failed',
+            tag: { token: 'compact-1' },
+          },
+          created_at_ms: 2,
+        },
+        {
+          sequence: 3,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: { type: 'tag', sequence: 3, tag: { token: 'compact-1', failed: {} } },
+          created_at_ms: 3,
+        },
+      ]),
+    ),
+  );
+  const summary = entries.find((entry) => entry.kind === 'tagGroup');
+  assert.equal(summary?.tagGroup?.status, 'failed');
+  assert.equal(summary?.tagGroup?.kind, 'compact');
+  assert.equal(summary?.tagGroup?.error, 'compaction failed');
+  assert.equal(entries.length, 1);
+});
+
+test('a successful tagged inference still collapses to assistant output', () => {
+  const entries = groupProcessEntries(
+    historyEntries(
+      history([
+        {
+          sequence: 1,
+          turn: 'turn-1',
+          kind: 'message',
+          content: '',
+          payload: { type: 'tag', sequence: 1, tag: { token: 'group-3', inference: {} } },
+          created_at_ms: 1,
+        },
+        {
+          sequence: 2,
+          turn: 'turn-1',
+          kind: 'message',
+          content: 'complete answer',
+          payload: {
+            type: 'assistant',
+            sequence: 2,
+            content: 'complete answer',
+            reasoning: '',
+            tool_calls: [],
+            stop_reason: 'completed',
+            tag: { token: 'group-3' },
+          },
+          created_at_ms: 2,
+        },
+      ]),
+    ),
+  );
+  assert.ok(!entries.some((entry) => entry.kind === 'tagGroup'));
+  assert.deepEqual(
+    entries.map((entry) => entry.role),
+    ['assistant'],
+  );
 });

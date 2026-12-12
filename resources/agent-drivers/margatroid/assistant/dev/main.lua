@@ -113,12 +113,18 @@ function execute(arguments, context)
         end
         message = append_history(message)
         if message.type ~= "assistant" or message.stop_reason ~= "completed"
-            or not message.content or message.content == "" then return false end
+            or not message.content or message.content == "" then
+            handle_error({type = "error", tag = message.tag, message = "Compaction did not produce a completed non-empty summary"}, true)
+            return false
+        end
 
         local config = settings()
         local conversation = command("GET session.conversation").Array.Message
         local split = compaction_split(conversation, config.compaction.keep_messages)
-        if split == 1 then return false end
+        if split == 1 then
+            handle_error({type = "error", tag = message.tag, message = "No earlier context to compact"}, true)
+            return false
+        end
         local replacement = {
             {type = "user", content = "Conversation checkpoint:\n" .. message.content}
         }
@@ -210,17 +216,24 @@ function execute(arguments, context)
         end
 
         message = record_failure(message)
-        if during_compaction then return end
+        if during_compaction then
+            inference_tag("failed", message.tag)
+            return
+        end
         pending_tool_results = 0
         local tag = message.tag
+        local function fail_turn()
+            inference_tag("failed", tag)
+            finish_turn()
+        end
         for attempt = 1, 5 do
             if message.code == "RequestBodyTooLarge" then
                 if not process_compaction(compact()) then
-                    finish_turn()
+                    fail_turn()
                     return
                 end
             elseif not retryable(message) then
-                finish_turn()
+                fail_turn()
                 return
             end
 
@@ -235,7 +248,7 @@ function execute(arguments, context)
             timer:close()
             if status.exit_code ~= 0 then
                 margatroid:log("error", "Inference retry wait failed", {attempt = attempt, tag = tag})
-                finish_turn()
+                fail_turn()
                 return
             end
             local response = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
@@ -250,7 +263,7 @@ function execute(arguments, context)
             request_id = message.request_id, details = message.details,
             total = 5, tag = tag,
         })
-        finish_turn()
+        fail_turn()
     end
 
     local function inject_context(message)

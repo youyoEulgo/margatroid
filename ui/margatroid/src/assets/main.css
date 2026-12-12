@@ -3934,6 +3934,17 @@ textarea:focus-visible {
   margin-left: 6px;
 }
 
+.message-tag-group--failed > summary {
+  color: var(--mg-error);
+}
+
+.tag-group-error {
+  color: var(--mg-error);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 .tag-group-entries {
   display: flex;
   flex-direction: column;

@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('../ui/src', import.meta.url)),
+      '@': fileURLToPath(new URL('../margatroid/src', import.meta.url)),
     },
   },
   build: {

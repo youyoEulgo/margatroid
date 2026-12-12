@@ -4,6 +4,7 @@ set -euo pipefail
 PROJECT_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 LANDSTRIP_VERSION=0.22.5
 SKIP_BUILD=0
+BUILD_UI=0
 SKIP_LANDSTRIP=0
 UPDATE_RESOURCES=0
 WORK_DIR=''
@@ -40,6 +41,7 @@ fail() { printf '\033[31mERROR\033[0m: %s\n' "$*" >&2; exit 1; }
 while (($#)); do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
+        --build-ui) BUILD_UI=1 ;;
         --skip-landstrip) SKIP_LANDSTRIP=1 ;;
         --update-resources) UPDATE_RESOURCES=1 ;;
         *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
@@ -169,6 +171,14 @@ case "$(uname -s)" in
 esac
 reject_symlinks "$DATA_ROOT"
 check_destination "$COMMAND_BIN_DIR/margatroid"
+if (( BUILD_UI )); then
+    command -v bun >/dev/null || fail 'Install Bun to use --build-ui'
+    for frontend in margatroid driver subagent; do
+        INSTALL_STAGE="Frontend build: $frontend"
+        printf 'Building %s UI...\n' "$frontend"
+        (cd -- "$PROJECT_ROOT/ui/$frontend" && bun run build)
+    done
+fi
 INSTALL_STAGE='Compilation'
 if (( ! SKIP_BUILD )); then
     command -v cargo >/dev/null || fail 'Install the Rust toolchain first'
@@ -183,7 +193,7 @@ INSTALL_STAGE='Build artifact checks'
 for binary in margatroid tool_runner shell-client mcp-client; do
     [[ -f "$PROJECT_ROOT/target/release/$binary" && -x "$PROJECT_ROOT/target/release/$binary" ]] || fail "Missing executable build: $binary"
 done
-for entry in ui/dist/index.html resources/agent-drivers/margatroid/assistant/dev/ui/index.html resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html; do
+for entry in ui/margatroid/dist/index.html resources/agent-drivers/margatroid/assistant/dev/ui/index.html resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html; do
     [[ -f "$PROJECT_ROOT/$entry" ]] || fail "Missing precompiled UI: $entry"
 done
 # Validate destination paths before downloading or writing any installed files.
@@ -263,6 +273,13 @@ shopt -s dotglob nullglob
 for directory in agent-drivers prompts sandboxes tools; do
     copy_resources "$PROJECT_ROOT/resources/$directory" "$DATA_ROOT/$directory"
 done
+if (( BUILD_UI )); then
+    INSTALL_STAGE='Built frontend resource installation'
+    for frontend in ui subagent-ui; do
+        install_file "$PROJECT_ROOT/resources/agent-drivers/margatroid/assistant/dev/$frontend/index.html" \
+            "$DATA_ROOT/agent-drivers/margatroid/assistant/dev/$frontend/index.html" "$(file_mode "$PROJECT_ROOT/resources/agent-drivers/margatroid/assistant/dev/$frontend/index.html")"
+    done
+fi
 install_file "$PROJECT_ROOT/target/release/mcp-client" "$DATA_ROOT/tools/margatroid/mcp-register/dev/bin/mcp-client" executable
 make_directory "$DATA_ROOT/workspaces"
 printf 'Installation complete. Start %s/margatroid\n' "$COMMAND_BIN_DIR"
