@@ -29,186 +29,99 @@ function_name<Generic>(parameter: ParameterType) -> ReturnType
 
 # ClosurePlugin
 
-闭包模式允许开发者把一次性同步闭包发送给指定Schedule，由显式挂载的ClosureSystem取得闭包并临时借用World执行。
+闭包支持只把一次性同步闭包封装为普通Event，由一个显式注册的ClosureSystem收集并执行。异步工作由该普通闭包按需提交到AsyncRuntimeHandle；所需上下文由闭包自行从World提取，不由Closure接口规定。
 
 ## 类型
 
 公开：
 ```text
-ClosureError：闭包插件错误，公开枚举--描述闭包基础设施的配置错误与使用错误
-    RuntimePluginMissing
-    ClosurePluginMissing
-    ClosurePluginAlreadyInstalled
-    ClosureSystemAlreadyRegistered {
-        schedule: String--Schedule名称
-    }
-    ClosureSystemNotRegistered {
-        schedule: String--Schedule名称
-    }
-    panic(self) -> !
-        终止：crate公开方法，消费当前ClosureError并使用Display文本终止执行
-        行为：使用自身Display描述触发panic
-    impl fmt::Display for ClosureError
-        Display：公开trait实现
-        fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result
-            格式化错误：formatter接收稳定的错误描述
-            行为：输出包含错误类型与上下文的稳定错误描述
-    impl std::error::Error for ClosureError
-        Error：公开trait实现
-
-ClosurePlugin：闭包插件，公开单元结构体
-    impl Plugin for ClosurePlugin
-        Plugin：公开trait实现
-        build(self, app: &mut App)
-            构建插件：安装闭包注册表，不自动挂载ClosureSystem
-            行为：
-                RuntimeHandle不存在时报告ClosureError::RuntimePluginMissing
-                ClosureRegistry已经存在时报告ClosureError::ClosurePluginAlreadyInstalled
-                创建ClosureRegistry并作为Resource插入World
-
-AppClosureExt：App闭包扩展，公开trait--显式挂载指定Schedule的闭包处理System
-    add_closure_system(&mut self, schedule: &str) -> &mut Self
-        添加闭包System：公开方法，schedule指定允许执行一次性闭包的阶段
-        行为：
-            ClosurePlugin未安装时报告ClosureError::ClosurePluginMissing
-            schedule已经注册时报告ClosureError::ClosureSystemAlreadyRegistered
-            在ClosureRegistry中注册schedule
-            向schedule添加ClosureSystem
-            返回App可变引用
-    impl AppClosureExt for App
-        AppClosureExt for App：公开trait实现
-        add_closure_system(&mut self, schedule: &str) -> &mut Self
-            添加闭包System：按trait定义注册阶段并挂载ClosureSystem
-
-WorldClosureExt：World闭包扩展，公开trait--向指定Schedule发送一次性同步闭包
-    send_closure<Closure>(&self, schedule: &str, closure: Closure)
-        发送闭包：公开泛型方法，schedule指定执行阶段，closure在该阶段临时取得&mut World
+ClosureEvent：闭包事件，公开结构体--普通World事件，携带一个等待在System中执行的一次性闭包
+    closure: Mutex<Option<Box<dyn FnOnce(&mut World) + Send + 'static>>>--待执行闭包，内部类型擦除并至多取出一次
+    new<Closure>(closure: Closure) -> Self
+        构造事件：公开关联函数
         约束：Closure: FnOnce(&mut World) + Send + 'static
-        行为：
-            ClosurePlugin未安装时报告ClosureError::ClosurePluginMissing
-            schedule未注册时报告ClosureError::ClosureSystemNotRegistered
-            擦除closure并构造ClosureRequest
-            调用WorldEventExt::send_event发送ClosureRequest，由Runtime统一完成事件入队与唤醒
-    impl WorldClosureExt for World
-        WorldClosureExt for World：公开trait实现
-        send_closure<Closure>(&self, schedule: &str, closure: Closure)
-            发送闭包：按trait定义包装闭包并复用Runtime事件发送入口
-            约束：Closure: FnOnce(&mut World) + Send + 'static
-```
+        行为：擦除并保存闭包；事件可作为普通Event排队
+    take(&self) -> Option<Box<dyn FnOnce(&mut World) + Send + 'static>>
+        取出闭包：私有方法
+        行为：锁定一次性槽位并take；闭包不存在或已经取出时返回None
+    impl Event for ClosureEvent
+        Event：公开trait实现
+        行为：作为普通事件排入World队列；没有等待、完成状态或结果句柄
 
-私有：
-```text
-ErasedClosure：擦除闭包，私有类型别名--等于Box<dyn FnOnce(&mut World) + Send + 'static>
-
-ClosureRegistry：闭包注册表，私有结构体--记录已经显式挂载ClosureSystem的Schedule
-    schedules: HashSet<String>--已注册的Schedule名称
-    new() -> Self
-        构造注册表：私有关联函数，构造空集合
-    register(&mut self, schedule: String) -> bool
-        注册阶段：私有方法，首次插入schedule时返回true
-    contains(&self, schedule: &str) -> bool
-        查询阶段：私有方法，schedule已经注册时返回true
-    impl Resource for ClosureRegistry
-        Resource：私有trait实现
-
-ClosureRequest：闭包请求，私有结构体--通过单一事件类型传递目标Schedule和任意一次性同步闭包
-    target_schedule: String--目标Schedule
-    closure: Mutex<Option<ErasedClosure>>--只能取出一次的擦除闭包
-    new(target_schedule: String, closure: ErasedClosure) -> Self
-        构造请求：私有关联函数，保存目标Schedule和擦除闭包
-    take_for(&self, schedule: &str) -> Option<ErasedClosure>
-        按阶段取出：私有方法，目标不匹配时返回None，匹配时第一次调用转移闭包，后续返回None
-    impl Event for ClosureRequest
-        Event：私有trait实现
-
-ClosureSystem：闭包System，私有结构体--只取得并执行目标为当前Schedule的一次性同步闭包
-    schedule: String--当前System所属Schedule
-    new(schedule: String) -> Self
-        构造System：私有关联函数，保存schedule
+ClosureSystem：闭包系统，公开单元结构体--收集本次更新的ClosureEvent并同步调用其中的闭包
     impl System for ClosureSystem
-        System：私有trait实现
+        System：公开trait实现
         run(&mut self, world: &mut World)
-            执行闭包：读取ClosureRequest并依次执行属于当前Schedule的闭包
+            执行闭包：System方法
             行为：
-                创建局部closures数组
-                在独立作用域中借用world的ClosureRequest读取器
-                对每个请求调用take_for，将成功取得的闭包移入closures
-                结束读取器作用域，释放对world的共享借用
-                依次调用closures中的闭包并为每个闭包临时传入&mut World
+                在独立读取作用域遍历world.event_reader::<ClosureEvent>()
+                依次调用每个事件的take并将取出的闭包收集到局部Vec
+                结束读取器作用域，释放对World的共享借用
+                按事件队列顺序逐个调用closure(world)
+                闭包panic沿当前System调用传播，不捕获
 ```
 
 ## 逻辑
 
 ```text
-启动闭包基础设施：
-    app.add_plugin(RuntimePlugin)
-        -> app.add_plugin(ClosurePlugin)
-        -> 插入ClosureRegistry
-        -> 不自动挂载ClosureSystem
-
-挂载闭包System：
-    app.add_closure_system(schedule)
-        -> ClosureRegistry检查schedule未注册
-        -> 创建ClosureSystem { schedule }
-        -> 挂载到schedule
+注册闭包System：
+    App::add_system(schedule, ClosureSystem)
+    ClosureSystem作为普通System位于调用方选择的Schedule
+    一个World只注册一个ClosureSystem，由应用的Schedule装配保证
+    Closure支持不保存Schedule注册表，也不为每个ClosureEvent指定Schedule
 
 发送同步闭包：
-    world.send_closure(schedule, closure)
-        -> ClosureRegistry确认schedule已挂载ClosureSystem
-        -> 构造ClosureRequest { target_schedule: schedule, closure }
-        -> 调用WorldEventExt::send_event
-            -> Core事件入队
-            -> RuntimeHandle::wake
-    目标ClosureSystem读取ClosureRequest
-        -> 在读取器作用域内取出属于当前schedule的闭包
-        -> 结束读取器对World的共享借用
-        -> 逐个执行closure(&mut World)
+    World::emit_event(ClosureEvent::new(closure))将普通闭包事件加入Core队列
+    如果World使用EventDriven运行时且发送方可能处于运行线程之外，使用RuntimeEventSender::send_event
+    RuntimeEventSender完成普通事件入队并唤醒Runtime
+    下一次tick时ClosureEvent装入普通事件读取存储
+    ClosureSystem在结束共享读取借用后，逐个调用closure(&mut World)
+    普通EventReader仍可由其他System共享读取；ClosureEvent自身通过一次性槽位转移闭包，因此每个闭包最多执行一次
+
+发送异步工作：
+    World::emit_event(ClosureEvent::new(move |world| { ... }))
+    闭包从world自行读取或克隆所需Resource、请求数据、关联标识及结果事件发送器
+    闭包调用AsyncRuntimeHandle::spawn提交持有所需上下文的owned Future，随后立即返回
+    Future不持有World借用，不关闭Runtime gate，不阻止主循环推进
+    Future完成后使用已有RuntimeEventSender发送调用方定义的普通结果Event
+    结果Event在后续tick由对应业务System关联请求并更新状态
+    Closure支持不定义async闭包变体、AsyncContext、pending回复或Await模式
 
 边界：
-    ClosurePlugin不直接调用EventEmitter，不复制Runtime的唤醒逻辑
-    ClosurePlugin只负责把闭包转换为ClosureRequest，事件发送与唤醒始终由RuntimePlugin负责
-    ClosureSystem只执行同步闭包，不认识Future、AsyncContext、pending事件或Runtime阀
-    其他Plugin可以把自身操作包装成同步闭包，再通过send_closure复用同一套调度能力
-    send_closure只能选择已挂载ClosureSystem的Schedule，绝不在运行时修改Schedule
-    请求在发送后的下一次tick进入读取存储，再由目标ClosureSystem处理
-    锁中毒属于不变量破坏，直接panic；已经被取得的闭包不会再次执行
-    同步闭包panic沿当前tick传播，不由ClosurePlugin捕获；本插件不提供排队闭包取消API
-    普通事件读取不消费事件；只有ClosureRequest内部的一次性闭包载荷通过take_for转移
-    单次Schedule执行后不再处理新请求；注册记录本身不会使阶段再次执行
+    ClosureEvent只提供FnOnce(&mut World)，异步任务上下文及结果类型由发送闭包决定
+    闭包在同步System调用中执行，不跨System调用保存World借用
+    Core Event仍采用广播读取语义；一次性执行由ClosureEvent::take保证，不扩展通用EventReader消费语义
+    多个ClosureSystem会争用并消费同一批一次性闭包事件，因此应用只注册一个ClosureSystem
+    ClosureSystem位于哪个Schedule由App::add_system位置决定，事件本身无Schedule路由字段
+    异步任务的错误、取消和请求关联由该任务及其调用方定义的结果Event表达
 ```
 
 ## 职责
 
 ```text
-ClosurePlugin：
-    提供一次性同步闭包的事件包装与Schedule路由
-    提供显式挂载ClosureSystem的API
-    复用RuntimePlugin的事件发送与唤醒
-    不提供异步执行器
-    不持有Runtime循环
-
-ClosureSystem：
-    结束事件读取借用后，临时把&mut World交给闭包
-    不让闭包跨越本次System执行持有World
-
-RuntimePlugin：
-    只负责事件入队后的Runtime唤醒
-    不解释ClosureRequest，也不执行闭包
+ClosureEvent：仅封装一次性同步FnOnce(&mut World)，实现普通Event
+ClosureSystem：从本次更新事件中取出闭包、结束共享读取后调用闭包
+应用：通过App::add_system选择唯一ClosureSystem的Schedule
+RuntimeEventSender：按普通事件语义入队并在EventDriven运行时唤醒主循环
+AsyncRuntimeHandle：执行闭包自行提交的owned Future，不提供标准化闭包上下文或全局Await gate
+业务闭包：自行捕获异步任务需要的数据，并定义对应的普通结果Event
 ```
 
 ## 持有关系
 
 ```text
 App
-├── Schedule
-│   └── ClosureSystem--开发者按Schedule显式挂载
-│       └── schedule: String
-└── World
-    ├── RuntimeHandle Resource
-    └── ClosureRegistry Resource
-        └── schedules
+└── Schedule
+    └── ClosureSystem--应用通过add_system显式注册一次
 
-ClosureRequest
-├── target_schedule
-└── Mutex<Option<ErasedClosure>>
+World
+├── Core EventQueue
+│   └── ClosureEvent--普通排队事件
+│       └── Mutex<Option<Box<dyn FnOnce(&mut World) + Send>>>
+├── EventReadStorage<ClosureEvent>
+│   └── 本次更新ClosureEvent切片
+└── AsyncRuntimeHandle Resource
+
+Future由ClosureEvent中的外层闭包提交；其捕获上下文由该闭包决定。
+Future完成时构造并发送调用方定义的普通结果Event。
 ```

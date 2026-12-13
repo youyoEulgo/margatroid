@@ -47,7 +47,9 @@ fn main() {
 
 `emit_event` 将事件加入队列。本帧 System 发送的事件在后续帧进入读取存储；多个 System 可在同一帧读取同一批 `&E`。读取存储每帧更新，需要长期使用的值由业务复制到资源或组件中。
 
-`emit_pending::<T, E>()` 返回 `EventHandle<Result<T, E>>`；调用 `complete` 后，响应节点进入普通事件分发流程。安装运行循环后，可使用 `app_runtime_plugin::WorldEventExt::send_event` 同时入队并唤醒循环。
+`World::emit_event`发送完整事件，事件只表达已经发生的通知或结果；操作结果通过显式实现Event的具名事件入队，其载荷可包含`Result<T, E>`。操作需要关联请求时，由领域事件载荷携带关联标识。事件队列不预留待完成节点，事件读取器仍提供本次更新的共享读取视图。
+
+RuntimeEventSender通过普通事件队列发送并唤醒EventDriven主循环。World::emit_event及EventEmitter只负责入队，不自行唤醒运行循环。异步工作完成后，由外层任务发送普通结果事件；core不等待工作结果，不阻塞其他事件或System。
 
 ## 继续阅读
 

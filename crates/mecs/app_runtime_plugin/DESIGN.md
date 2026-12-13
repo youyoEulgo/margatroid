@@ -41,9 +41,8 @@ RuntimeMode：运行模式，公开枚举
     EventDriven--事件驱动
 
 RuntimeState：运行状态，公开枚举
-    Working--工作
-    Waiting--等待
-    Sleeping--休眠
+    Working--存在待处理事件或使用固定帧模式，Runtime推进App
+    Sleeping--事件驱动模式且当前没有待处理事件，Runtime阻塞等待唤醒通知
     Closed--保留占位；当前没有公开转换入口，不得用它作为业务停止完成的判据
 
 RuntimeError：Runtime错误，公开枚举--描述Runtime公开API能够识别的配置错误与运行错误
@@ -54,7 +53,6 @@ RuntimeError：Runtime错误，公开枚举--描述Runtime公开API能够识别�
     RuntimePluginAlreadyInstalled
     RuntimeAlreadyRunning
     WakeChannelDisconnected
-    GateOperationUnbalanced
     panic(self) -> !
         终止：crate公开方法，消费当前RuntimeError并使用Display文本终止执行
         行为：
@@ -95,32 +93,19 @@ RuntimePlugin：Runtime插件，公开结构体
                 创建容量为1的线程通知通道--多次唤醒合并为一个待处理通知
                 使用通知发送端创建RuntimeHandle
                 从World获取初始EventSnapshot
-                使用配置、RuntimeHandle、通知接收端与快照创建RuntimeControl
+                使用配置、通知接收端与快照创建RuntimeControl
                 将RuntimeHandle与RuntimeControl作为Resource插入World
 
-RuntimeHandle：Runtime句柄，公开结构体--可克隆并交给其他Plugin、System或异步线程
-    blocker_count: Arc<AtomicUsize>--阻塞计数，私有，0表示开阀，非0表示仍有任务阻止下一帧开始
+RuntimeHandle：Runtime句柄，公开结构体--可克隆并交给其他Plugin、System或线程
     wake_sender: SyncSender<()>--通知发送端，私有；绑定当前Runtime，接收端销毁后wake会报告断开
     new(wake_sender: SyncSender<()>) -> Self
-        构造Runtime句柄：crate公开关联函数，wake_sender发送运行时唤醒通知
-        行为：
-            使用wake_sender和初始值0构造共享blocker_count
+        构造Runtime句柄：crate公开关联函数
+        行为：保存唤醒通知发送端
     wake(&self)
         唤醒：公开方法，向Runtime发送一次非阻塞唤醒通知
         行为：
-            通道已有通知时直接返回，通道断开时终止并报告RuntimeError::WakeChannelDisconnected
-    open_gate(&self)
-        开阀：公开方法，解除一层下一帧阻塞
-        行为：
-            原子检查blocker_count并在非0时减1；原值为0时报告GateOperationUnbalanced；变为0时调用wake
-    close_gate(&self)
-        关阀：公开方法，增加一层下一帧阻塞
-        行为：
-            blocker_count加1，当前帧继续完成，下一帧开始前进入等待
-    is_gate_open(&self) -> bool
-        检查阀：crate公开方法，查询是否不存在下一帧阻塞
-        行为：
-            blocker_count为0时返回true
+            通道已有通知时直接返回
+            通道断开时终止并报告RuntimeError::WakeChannelDisconnected
     impl Resource for RuntimeHandle
         Resource：公开trait实现
 
@@ -200,13 +185,11 @@ crate公开：
 RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World暂存，运行期间由AppRunExt::run_until移出并独占持有，正常返回时归还World
     mode: RuntimeMode--运行模式
     frame_rate: Option<u64>--帧率，仅FixedFrame模式使用
-    handle: RuntimeHandle--Runtime句柄
     wake_receiver: Mutex<Option<Receiver<()>>>--通知接收端，运行开始时取出，正常返回前存回
     event_snapshot: EventSnapshot--事件快照，每次判断下一帧前重新同步
-    new(mode: RuntimeMode, frame_rate: Option<u64>, handle: RuntimeHandle, wake_receiver: Receiver<()>, event_snapshot: EventSnapshot) -> Self
-        构造控制器：crate公开关联函数，接收运行配置、通知端与初始事件快照
-        行为：
-            使用全部参数构造RuntimeControl
+    new(mode: RuntimeMode, frame_rate: Option<u64>, wake_receiver: Receiver<()>, event_snapshot: EventSnapshot) -> Self
+        构造控制器：crate公开关联函数，接收运行配置、通知接收端与初始事件快照
+        行为：使用全部参数构造RuntimeControl
     sync_event_snapshot(&mut self, app: &App)
         同步事件快照：私有方法，app提供最新World状态
         行为：
@@ -214,11 +197,9 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
     status(&self) -> RuntimeState
         获取运行状态：私有方法
         行为：
-            FixedFrame且开阀 -> Working，FixedFrame且关阀 -> Waiting
-            EventDriven且关阀 -> Waiting
-            EventDriven、开阀且有正常事件 -> Working
-            EventDriven、开阀且只有pending事件 -> Waiting
-            EventDriven、开阀且没有事件 -> Sleeping
+            FixedFrame -> Working
+            EventDriven且normal_event_count大于0 -> Working
+            EventDriven且normal_event_count等于0 -> Sleeping
             Closed暂不参与判断
     wait(wake_receiver: &Receiver<()>)
         等待唤醒：私有关联函数，wake_receiver接收唤醒通知
@@ -227,7 +208,7 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
     run_until(&mut self, app: &mut App, should_stop: impl Fn() -> bool)
         按条件运行：crate公开方法，app是被当前控制器独占驱动的应用
         行为：
-            首先检查should_stop，为true时直接返回；否则短暂锁定wake_receiver并取出所有权，释放锁后按mode进入对应循环；循环正常返回后重新锁定并存回接收端，不修改阀计数
+            首先检查should_stop，为true时直接返回；否则短暂锁定wake_receiver并取出所有权，释放锁后按mode进入对应循环；循环正常返回后重新锁定并存回接收端
     run_fixed_frame(&mut self, app: &mut App, wake_receiver: &Receiver<()>, should_stop: &impl Fn() -> bool)
         固定帧运行：私有方法，按frame_rate驱动app
         行为：
@@ -235,7 +216,10 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
     run_event_driven(&mut self, app: &mut App, wake_receiver: &Receiver<()>, should_stop: &impl Fn() -> bool)
         事件驱动运行：私有方法，按事件快照驱动app
         行为：
-            每轮循环开始检查should_stop，为true时返回；初始帧尚未执行且开阀时执行初始帧，然后进入下一轮；关阀时阻塞等待，开阀后的后续帧按事件快照驱动；等待唤醒后先回到停止检查
+            每轮循环开始检查should_stop，为true时返回
+            初始帧尚未执行时执行初始帧并进入下一轮
+            同步事件快照后，有排队事件则快进到最近事件帧并推进App，无事件则阻塞等待Runtime唤醒
+            等待唤醒后回到循环开始处重新检查停止条件
     run_initial_frame(&mut self, app: &mut App)
         执行初始帧：私有方法，在事件驱动循环开始前调用app.tick并同步EventSnapshot
         行为：
@@ -248,7 +232,7 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
 ```text
 Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
 保持链式调用和运行控制方法遇到RuntimeError时终止并报告对应错误
-锁中毒、原子计数溢出和Runtime内部状态不一致属于不变量破坏，直接panic且不进入RuntimeError
+锁中毒和Runtime内部状态不一致属于不变量破坏，直接panic且不进入RuntimeError
 ```
 
 ## 逻辑
@@ -272,7 +256,7 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
             Working：
                 调用app.tick
                 根据frame_rate等待
-            Waiting或Sleeping：
+            Sleeping：
                 调用RuntimeControl::wait等待唤醒通知
             Closed：
                 返回
@@ -281,12 +265,12 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
     初始帧标记为尚未执行
     循环：
         should_stop为true时返回
-        初始帧尚未执行且开阀时，调用run_initial_frame、清除标记并进入下一轮
+        初始帧尚未执行时，调用run_initial_frame、清除标记并进入下一轮
         同步EventSnapshot
         分流：RuntimeState
             Working：
                 调用app.fast_forward_tick
-            Waiting或Sleeping：
+            Sleeping：
                 调用RuntimeControl::wait等待通知
             Closed：
                 返回
@@ -299,13 +283,11 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
 App
 └── World
     ├── RuntimeControl Resource
-    │   └── RuntimeHandle
     └── RuntimeHandle Resource
 
 调用AppRunExt::run或run_until期间：
 当前线程栈
 └── RuntimeControl--从World移出所有权，独占驱动App
-    └── RuntimeHandle
 
 App
 └── World

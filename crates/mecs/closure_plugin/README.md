@@ -1,12 +1,12 @@
 # closure_plugin
 
-`closure_plugin` 将一次性同步闭包投递到指定 Schedule。闭包在目标阶段取得 `&mut World`，适合将外部线程的状态更新交回 ECS 线程。
+`closure_plugin` 提供普通 `ClosureEvent` 和同步 `ClosureSystem`。应用将 `ClosureSystem` 作为普通 System 显式注册到唯一的目标 Schedule；闭包事件由 Core EventQueue 调度，闭包取得 `&mut World` 后立即执行。
 
-## 注册阶段并发送闭包
+## 注册System并发送闭包事件
 
 ```rust
-use app_runtime_plugin::RuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Resource};
 
 struct Counter(u32);
@@ -15,27 +15,25 @@ impl Resource for Counter {}
 fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE);
+        .add_system(RuntimePlugin::UPDATE, ClosureSystem);
     app.world_mut().insert_resource(Counter(0));
-    app.world().send_closure(RuntimePlugin::UPDATE, |world| {
-        world.get_resource_mut::<Counter>().unwrap().0 += 1;
-    });
+    app.world()
+        .send_event(ClosureEvent::new(|world| {
+            world.get_resource_mut::<Counter>().unwrap().0 += 1;
+        }));
     app.tick();
     assert_eq!(app.world().get_resource::<Counter>().unwrap().0, 1);
 }
 ```
 
-## 公开入口与执行时机
+## 公开对象与执行时机
 
-- `ClosurePlugin`：安装闭包阶段注册表，依赖先安装的 `RuntimePlugin`。
-- `AppClosureExt::add_closure_system`：在目标 Schedule 的当前位置注册执行器。
-- `WorldClosureExt`：通过 `send_closure` 发送，或用 `closure_sender` 取得绑定阶段的发送器。
-- `WorldClosureSender`：可克隆并移入其他线程，通过 `send` 提交闭包。
-- `ClosureError`：安装与阶段注册错误。
+- `ClosureEvent::new`：将 `FnOnce(&mut World) + Send + 'static` 封装为普通事件。
+- `ClosureSystem`：读取本次更新中的闭包事件，释放共享读取后依事件顺序调用闭包。
+- `RuntimeEventSender::send_event`：可克隆并跨线程发送闭包事件，同时唤醒 EventDriven Runtime。
 
-闭包满足 `FnOnce(&mut World) + Send + 'static`。请求经 Runtime 事件入口入队并唤醒，在后续事件帧由目标执行器取出一次。闭包按执行器在 Schedule 中的注册位置运行，执行结束释放 World 借用；panic 沿当前 tick 传播。
+闭包通过一次性槽位取出，因此每个事件最多执行一次。应用只注册一个 `ClosureSystem`；它所在的 Schedule 由普通 System 装配顺序决定，闭包事件本身没有 Schedule 路由。
 
-为持续接收投递选择循环 Schedule。单次 Schedule 的接收窗口是它实际执行的那一帧。发送器绑定当前 World 与已注册阶段，在 Runtime 销毁前停止外部生产者并释放克隆。
+异步工作由外层闭包自行准备上下文，再调用 `AsyncRuntimeHandle::spawn` 提交 owned Future。Future 不持有 World 借用，不阻塞主循环。需要返回结果时，调用方定义结果事件并从 Future 中通过 RuntimeEventSender 发送。Closure 接口不注入统一 AsyncContext，也没有 Await 模式。
 
-[发送器接入测试](tests/sender.rs) 展示跨线程投递；[执行器实现与测试](src/plugin.rs) 展示阶段选择和执行顺序；完整接口见 [DESIGN.md](DESIGN.md)。
+[闭包事件测试](src/plugin.rs)及[跨线程发送测试](tests/sender.rs)展示执行顺序；完整接口见 [DESIGN.md](DESIGN.md)。

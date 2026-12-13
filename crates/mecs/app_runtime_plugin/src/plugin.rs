@@ -54,7 +54,6 @@ impl Plugin for RuntimePlugin {
         let control = RuntimeControl::new(
             self.mode,
             self.frame_rate,
-            handle.clone(),
             wake_receiver,
             app.world().event_snapshot(),
         );

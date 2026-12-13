@@ -1,55 +1,61 @@
 # app_runtime_plugin
 
-`app_runtime_plugin` 为 mecs App 提供阻塞式运行循环。默认事件驱动模式根据事件队列推进帧，并在等待期间接收跨线程唤醒；固定帧模式按指定帧率推进应用。
+`app_runtime_plugin` 为 MECS 提供 fixed-frame 和 event-driven 两种运行循环，以及跨线程普通事件发送时使用的唤醒能力。EventDriven Runtime 在没有待处理事件时休眠；有事件时推进到最近事件帧再运行 App。单个异步任务的等待不会暂停 World。
 
-## 发送事件并运行到完成
+## 运行到外部停止条件
 
 ```rust
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use app_runtime_plugin::{AppRunExt, RuntimePlugin, WorldEventExt};
-use core_plugin::{App, Event, World};
-
-struct Notice;
-impl Event for Notice {}
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use app_runtime_plugin::{AppRunExt, RuntimePlugin};
+use core_plugin::App;
 
 fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default());
-    let done = Arc::new(AtomicBool::new(false));
-    let observed = Arc::clone(&done);
-    app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-        for _ in world.event_reader::<Notice>() {
-            observed.store(true, Ordering::Release);
-        }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_signal = Arc::clone(&stop);
+    let handle = app.world().get_resource::<app_runtime_plugin::RuntimeHandle>().unwrap().clone();
+    std::thread::spawn(move || {
+        // 应用自己的关闭逻辑在此处发出信号并唤醒 Runtime。
+        stop_signal.store(true, Ordering::Release);
+        handle.wake();
     });
-    app.world().send_event(Notice);
-    app.run_until(|| done.load(Ordering::Acquire));
+    app.run_until(|| stop.load(Ordering::Acquire));
 }
 ```
 
-`send_event` 将事件入队并唤醒循环。`event_sender()` 返回可克隆的 `RuntimeEventSender`，适合交给外部线程；`send_event_after(event, frames)` 按帧设置延迟。
+`run_until` 驱动启动帧及运行循环，并在谓词成立后返回。停止谓词由宿主提供；等待条件发生在帧之间，主循环不等待某个 ECS 请求的结果。
 
-## 入口与默认阶段
+## 运行模式和事件唤醒
 
-- `RuntimePlugin::default()`：事件驱动循环，可快进至延迟事件的目标帧。
-- `RuntimePlugin::fixed(frame_rate)`：固定帧循环。
-- `AppRunExt`：`run()` 持续运行，`run_until(predicate)` 在谓词成立时返回。
-- `WorldEventExt`：取得发送器，或发送普通、延迟事件。
-- `RuntimeEventSender`：跨线程发送事件并唤醒所属 World 的运行循环。
-- `RuntimeHandle`：调用 `wake()` 唤醒，或通过 `close_gate()` / `open_gate()` 管理帧推进阀。
+- `RuntimePlugin::default()`：EventDriven 模式，无待处理事件时休眠；普通事件待处理时推进到下一个事件帧。
+- `RuntimePlugin::fixed(fps)`：固定帧率推进，fps 必须大于 0。
+- `RuntimePlugin::STARTUP`、`PRE_UPDATE`、`UPDATE`、`POST_UPDATE`：默认 Schedule，按此顺序执行。
+- `RuntimeHandle::wake()`：唤醒正在休眠的循环。停止标志改变后，宿主应显式调用它。
+- `WorldEventExt` / `RuntimeEventSender`：跨线程发出普通事件并唤醒 Runtime。
+- `World::emit_event`、`EventEmitter`：向 Core 队列写入普通事件，本身不请求 Runtime 唤醒。
 
-安装时按顺序创建 `STARTUP`、`PRE_UPDATE`、`UPDATE`、`POST_UPDATE`。`STARTUP` 在首次 tick 执行一次，其余阶段每帧执行。阶段内按 System 注册顺序执行，事件按 Core 的帧边界分发。
+```rust
+use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+use core_plugin::{App, Event};
+
+struct Loaded;
+impl Event for Loaded {}
+
+let mut app = App::new();
+app.add_plugin(RuntimePlugin::default());
+let sender = app.world().event_sender();
+std::thread::spawn(move || sender.send_event(Loaded));
+```
+
+Runtime 只负责调度已排队的事件。事件没有待完成状态；操作成功、失败和取消由各调用方设计普通结果事件。
 
 ## 停止与句柄生命周期
 
-`run_until` 在初始帧前、循环前及唤醒后检查谓词。外部线程请求停止时，先写入共享状态，再调用 `RuntimeHandle::wake()`，让事件驱动等待及时重新检查。固定帧模式的停止延迟受当前帧间隔影响。
-
-运行阀使用阻塞计数，所有关闭操作各自配对一次开启操作。停止谓词在关阀期间同样参与检查。循环返回后会恢复 World 中的运行控制资源，应用可以继续 `tick()` 或再次调用 `run_until`。
-
-业务任务的停止与清理由应用组织。发送器和唤醒句柄绑定创建它们的 World；在销毁对应 Runtime 前，先停止生产者并释放外部克隆。
+`run_until` 返回时 RuntimeControl 会归还 World，应用可以再次运行或手动 `tick()`。event-driven 休眠只等待外部唤醒通知，用于避免空转；它不代表正在等待某个任务完成。`RuntimeHandle` 可克隆并发送给工作线程，应用回收 Runtime 后继续调用 `wake()` 会因通知通道断开而 panic。
 
 ## 继续阅读
 
-- [扩展 trait 与循环实现](src/plugin.rs)、[跨线程句柄](src/resource.rs)。
-- [运行到停止条件的测试](tests/run_until.rs)：外部唤醒、关阀停止、延迟事件及再次运行。
-- [设计与接口](DESIGN.md)。
+- [运行循环设计](DESIGN.md)
+- [运行到停止条件测试](tests/run_until.rs)：外部唤醒、停止条件、延迟事件和再次运行。

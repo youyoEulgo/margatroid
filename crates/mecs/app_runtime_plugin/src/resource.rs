@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use core_plugin::{App, Event, EventEmitter, EventSnapshot, Resource};
+
+use std::sync::Mutex;
 
 use crate::RuntimeError;
 
@@ -16,23 +16,18 @@ pub enum RuntimeMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeState {
     Working,
-    Waiting,
     Sleeping,
     Closed,
 }
 
 #[derive(Clone)]
 pub struct RuntimeHandle {
-    blocker_count: Arc<AtomicUsize>,
     wake_sender: SyncSender<()>,
 }
 
 impl RuntimeHandle {
     pub(crate) fn new(wake_sender: SyncSender<()>) -> Self {
-        Self {
-            blocker_count: Arc::new(AtomicUsize::new(0)),
-            wake_sender,
-        }
+        Self { wake_sender }
     }
 
     pub fn wake(&self) {
@@ -40,30 +35,6 @@ impl RuntimeHandle {
             Ok(()) | Err(TrySendError::Full(())) => {}
             Err(TrySendError::Disconnected(())) => RuntimeError::WakeChannelDisconnected.panic(),
         }
-    }
-
-    pub fn open_gate(&self) {
-        let previous = self
-            .blocker_count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            })
-            .unwrap_or_else(|_| RuntimeError::GateOperationUnbalanced.panic());
-        if previous == 1 {
-            self.wake();
-        }
-    }
-
-    pub fn close_gate(&self) {
-        self.blocker_count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_add(1)
-            })
-            .expect("runtime blocker count overflow");
-    }
-
-    pub(crate) fn is_gate_open(&self) -> bool {
-        self.blocker_count.load(Ordering::Acquire) == 0
     }
 }
 
@@ -94,7 +65,6 @@ impl RuntimeEventSender {
 pub(crate) struct RuntimeControl {
     mode: RuntimeMode,
     frame_rate: Option<u64>,
-    handle: RuntimeHandle,
     wake_receiver: Mutex<Option<Receiver<()>>>,
     event_snapshot: EventSnapshot,
 }
@@ -103,14 +73,12 @@ impl RuntimeControl {
     pub(crate) fn new(
         mode: RuntimeMode,
         frame_rate: Option<u64>,
-        handle: RuntimeHandle,
         wake_receiver: Receiver<()>,
         event_snapshot: EventSnapshot,
     ) -> Self {
         Self {
             mode,
             frame_rate,
-            handle,
             wake_receiver: Mutex::new(Some(wake_receiver)),
             event_snapshot,
         }
@@ -121,16 +89,10 @@ impl RuntimeControl {
     }
 
     fn status(&self) -> RuntimeState {
-        if !self.handle.is_gate_open() {
-            return RuntimeState::Waiting;
-        }
         match self.mode {
             RuntimeMode::FixedFrame => RuntimeState::Working,
             RuntimeMode::EventDriven if self.event_snapshot.normal_event_count > 0 => {
                 RuntimeState::Working
-            }
-            RuntimeMode::EventDriven if self.event_snapshot.pending_event_count > 0 => {
-                RuntimeState::Waiting
             }
             RuntimeMode::EventDriven => RuntimeState::Sleeping,
         }
@@ -182,7 +144,7 @@ impl RuntimeControl {
                     app.tick();
                     std::thread::sleep(frame_duration);
                 }
-                RuntimeState::Waiting | RuntimeState::Sleeping => Self::wait(wake_receiver),
+                RuntimeState::Sleeping => Self::wait(wake_receiver),
                 RuntimeState::Closed => return,
             }
         }
@@ -199,7 +161,7 @@ impl RuntimeControl {
             if should_stop() {
                 return;
             }
-            if initial_frame_pending && self.handle.is_gate_open() {
+            if initial_frame_pending {
                 self.run_initial_frame(app);
                 initial_frame_pending = false;
                 continue;
@@ -207,7 +169,7 @@ impl RuntimeControl {
             self.sync_event_snapshot(app);
             match self.status() {
                 RuntimeState::Working => app.fast_forward_tick(),
-                RuntimeState::Waiting | RuntimeState::Sleeping => Self::wait(wake_receiver),
+                RuntimeState::Sleeping => Self::wait(wake_receiver),
                 RuntimeState::Closed => return,
             }
         }
@@ -229,54 +191,34 @@ mod tests {
 
     use super::*;
 
-    fn control(mode: RuntimeMode) -> (RuntimeControl, RuntimeHandle) {
-        let (sender, receiver) = sync_channel(1);
-        let handle = RuntimeHandle::new(sender);
-        let control = RuntimeControl::new(
+    fn control(mode: RuntimeMode) -> RuntimeControl {
+        let (_sender, receiver) = sync_channel(1);
+        RuntimeControl::new(
             mode,
             (mode == RuntimeMode::FixedFrame).then_some(60),
-            handle.clone(),
             receiver,
             EventSnapshot {
                 normal_event_count: 0,
-                pending_event_count: 0,
                 nearest_normal_event_delay: None,
             },
-        );
-        (control, handle)
+        )
     }
 
     #[test]
-    fn event_driven_state_distinguishes_work_wait_and_sleep() {
-        let (mut control, _handle) = control(RuntimeMode::EventDriven);
+    fn event_driven_state_distinguishes_work_from_sleep() {
+        let mut control = control(RuntimeMode::EventDriven);
         assert_eq!(control.status(), RuntimeState::Sleeping);
-        control.event_snapshot.pending_event_count = 1;
-        assert_eq!(control.status(), RuntimeState::Waiting);
         control.event_snapshot.normal_event_count = 1;
         assert_eq!(control.status(), RuntimeState::Working);
     }
 
     #[test]
-    fn gate_waits_for_every_blocker() {
-        let (control, handle) = control(RuntimeMode::EventDriven);
-        handle.close_gate();
-        handle.close_gate();
-        assert_eq!(control.status(), RuntimeState::Waiting);
-        handle.open_gate();
-        assert_eq!(control.status(), RuntimeState::Waiting);
-        handle.open_gate();
-        assert_eq!(control.status(), RuntimeState::Sleeping);
-    }
-
-    #[test]
-    #[should_panic(expected = "unbalanced")]
-    fn opening_an_open_gate_panics() {
-        let (_control, handle) = control(RuntimeMode::EventDriven);
-        handle.open_gate();
-    }
-
-    #[test]
     fn event_driven_initial_frame_runs_without_queued_events() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
         let calls = Arc::new(AtomicUsize::new(0));
         let startup_calls = Arc::clone(&calls);
         let mut app = App::new();
@@ -284,7 +226,7 @@ mod tests {
             .add_system("startup", move |_world: &mut World| {
                 startup_calls.fetch_add(1, Ordering::Relaxed);
             });
-        let (mut control, _handle) = control(RuntimeMode::EventDriven);
+        let mut control = control(RuntimeMode::EventDriven);
 
         control.run_initial_frame(&mut app);
 

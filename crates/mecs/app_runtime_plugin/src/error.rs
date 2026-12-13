@@ -8,7 +8,6 @@ pub enum RuntimeError {
     RuntimePluginAlreadyInstalled,
     RuntimeAlreadyRunning,
     WakeChannelDisconnected,
-    GateOperationUnbalanced,
 }
 
 impl RuntimeError {
@@ -35,9 +34,6 @@ impl fmt::Display for RuntimeError {
             }
             Self::WakeChannelDisconnected => {
                 formatter.write_str("runtime wake channel is disconnected")
-            }
-            Self::GateOperationUnbalanced => {
-                formatter.write_str("runtime gate open and close operations are unbalanced")
             }
         }
     }
