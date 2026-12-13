@@ -4,7 +4,6 @@ mod types;
 
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::WorldClosureExt;
 use core_plugin::{App, Plugin, Resource};
 use std::path::PathBuf;
 
@@ -60,9 +59,7 @@ impl MclPlugin {
     }
 }
 
-pub(crate) struct InstalledMcl {
-    pub schedule: String,
-}
+pub(crate) struct InstalledMcl;
 impl Resource for InstalledMcl {}
 
 impl Plugin for MclPlugin {
@@ -87,11 +84,8 @@ impl Plugin for MclPlugin {
             ),
             "MclPlugin requires UPDATE or POST_UPDATE so PRE_UPDATE abort control runs first"
         );
-        let _ = app.world().closure_sender(&self.schedule);
         app.world_mut().insert_resource(self.imports);
-        app.world_mut().insert_resource(InstalledMcl {
-            schedule: self.schedule.clone(),
-        });
+        app.world_mut().insert_resource(InstalledMcl);
         app.add_system(&self.schedule, system::mcl_command_system);
     }
 }
@@ -100,7 +94,7 @@ impl Plugin for MclPlugin {
 mod tests {
     use super::*;
     use async_runtime_plugin::AsyncRuntimePlugin;
-    use closure_plugin::{AppClosureExt, ClosurePlugin};
+    use closure_plugin::ClosureSystem;
 
     #[test]
     fn mcl_installation_requires_a_known_schedule_after_abort_control() {
@@ -112,12 +106,11 @@ mod tests {
         ] {
             let mut app = App::new();
             app.add_plugin(RuntimePlugin::default())
-                .add_plugin(AsyncRuntimePlugin)
-                .add_plugin(ClosurePlugin);
+                .add_plugin(AsyncRuntimePlugin);
             if schedule == "custom" {
                 app.add_schedule(schedule.into());
             }
-            app.add_closure_system(schedule);
+            app.add_system(schedule, ClosureSystem);
             let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 app.add_plugin(MclPlugin::new().with_schedule(schedule));
             }));

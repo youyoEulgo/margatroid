@@ -97,7 +97,7 @@ async fn execution_join_waiter_wakes_when_supervisor_is_attached_later() {
 
 #[tokio::test]
 async fn failed_start_reply_uses_retained_child_close_before_storage_compensation() {
-    use closure_plugin::{AppClosureExt, WorldClosureExt};
+    use closure_plugin::ClosureSystem;
     let directory = tempfile::tempdir().unwrap();
     let storage = storage_core::open_storage(
         &directory.path().join("state.sqlite"),
@@ -107,8 +107,7 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
     .unwrap();
     let mut app = core_plugin::App::new();
     app.add_plugin(app_runtime_plugin::RuntimePlugin::default())
-        .add_plugin(closure_plugin::ClosurePlugin)
-        .add_closure_system(app_runtime_plugin::RuntimePlugin::UPDATE);
+        .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem);
     let parent = app.world_mut().spawn();
     let child = app.world_mut().spawn();
     let tasks = tool_core::ToolTasks::new();
@@ -137,10 +136,7 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
         Arc::new(|| Box::pin(async { Err(tool_failure("rollback has not cleaned live Agent")) })),
     )
     .unwrap();
-    let sender = Arc::new(
-        app.world()
-            .closure_sender(app_runtime_plugin::RuntimePlugin::UPDATE),
-    );
+    let sender = Arc::new(app.world().event_sender());
     let cleanup = Arc::new(Mutex::new(Compensation {
         agent: None,
         pending_handoff: Some(PendingAgentHandoff {

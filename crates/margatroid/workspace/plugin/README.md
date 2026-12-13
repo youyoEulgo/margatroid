@@ -25,7 +25,7 @@
 ```rust
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -34,8 +34,7 @@ use workspace_plugin::WorkspacePlugin;
 
 let mut app = App::new();
 app.add_plugin(RuntimePlugin::default())
-    .add_plugin(ClosurePlugin)
-    .add_closure_system(RuntimePlugin::UPDATE)
+    .add_system(RuntimePlugin::UPDATE, ClosureSystem)
     .add_plugin(AsyncRuntimePlugin)
     .add_plugin(WorkspacePlugin { root: "/srv/margatroid/workspaces".into() });
 let (sender, receiver) = oneshot::channel();

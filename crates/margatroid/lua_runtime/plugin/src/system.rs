@@ -1,5 +1,5 @@
 use crate::handler::*;
-use crate::types::{StartError, StartOutput, StopError, StopOutput};
+use crate::types::{StartResult, StopResult};
 use core_plugin::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
 
@@ -13,12 +13,12 @@ pub(crate) fn stop_driver_lua_vm_system(world: &mut World) {
         handle_stop_driver_lua_vm(world, request);
     }
     let results = world
-        .event_reader::<Result<StopOutput, StopError>>()
+        .event_reader::<StopResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
     for result in results {
-        handle_stop_result(world, result);
+        handle_stop_result(world, result.0);
     }
 }
 
@@ -32,12 +32,12 @@ pub(crate) fn start_driver_lua_vm_system(world: &mut World) {
         handle_start_driver_lua_vm(world, request);
     }
     let results = world
-        .event_reader::<Result<StartOutput, StartError>>()
+        .event_reader::<StartResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
     for result in results {
-        handle_start_result(world, result);
+        handle_start_result(world, result.0);
     }
 }
 

@@ -25,9 +25,7 @@ impl StoragePlugin {
         self
     }
 }
-pub(crate) struct StorageInstalled {
-    pub(crate) schedule: String,
-}
+pub(crate) struct StorageInstalled;
 impl Resource for StorageInstalled {}
 impl Plugin for StoragePlugin {
     fn build(self, app: &mut App) {
@@ -39,9 +37,7 @@ impl Plugin for StoragePlugin {
             app.world().contains_resource::<AsyncRuntimeHandle>(),
             "StoragePlugin requires AsyncRuntimePlugin"
         );
-        app.world_mut().insert_resource(StorageInstalled {
-            schedule: self.schedule.clone(),
-        });
+        app.world_mut().insert_resource(StorageInstalled);
         app.add_system(&self.schedule, system::storage_system);
     }
 }

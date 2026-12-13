@@ -4,13 +4,17 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Component;
 use std::sync::{Arc, Mutex};
 
-use async_runtime_plugin::WorldAsyncExt;
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use prompt_resource_core::{
     read_prompt, ImportPrompt, PromptResourceError, PromptResourceErrorKind as Kind, Prompts,
 };
 
-use crate::types::{ImportConfig, ImportContext, ImportError, ImportOutput, ImportTaskError};
+use crate::types::{
+    ImportConfig, ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError,
+};
 
 pub(crate) fn handle_import(world: &mut World, request: ImportPrompt) {
     let Some(reply) = request
@@ -52,21 +56,27 @@ pub(crate) fn handle_import(world: &mut World, request: ImportPrompt) {
         reply: Arc::new(Mutex::new(Some(reply))),
     };
     let fallback = context.clone();
-    let schedule = world
-        .get_resource::<ImportConfig>()
-        .expect("import configuration")
-        .schedule
-        .clone();
     let guard = ImportReplyGuard(Some(context.clone()));
     let submission = catch_unwind(AssertUnwindSafe(|| {
-        world.send_async_closure(&schedule, move || async move {
-            let mut guard = guard;
-            let result = validate_import(context)
+        world.send_event(ClosureEvent::new(move |world| {
+            let runtime = world
+                .get_resource::<AsyncRuntimeHandle>()
+                .expect("async runtime must exist");
+            let sender = world.event_sender();
+            runtime.spawn(async move {
+                let result = tokio::spawn(async move {
+                    let mut guard = guard;
+                    let result = validate_import(context)
+                        .await
+                        .map_err(ImportTaskError::Validation);
+                    guard.0 = None;
+                    result
+                })
                 .await
-                .map_err(ImportTaskError::Validation);
-            guard.0 = None;
-            result
-        });
+                .unwrap_or_else(|error| Err(ImportTaskError::from(error)));
+                sender.send_event(ImportResult(result));
+            });
+        }));
     }));
     if submission.is_err() {
         let error =
@@ -197,5 +207,44 @@ impl Drop for ImportReplyGuard {
                 .with_path(&context.path)),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_task_panic_preserves_worker_failed_reply() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (reply, receiver) = tokio::sync::oneshot::channel();
+            let mut world = World::new();
+            let context = ImportContext {
+                owner: world.spawn(),
+                alias: "sample".into(),
+                path: "/validation/panic".into(),
+                cancel: Default::default(),
+                limits: Default::default(),
+                reply: Arc::new(Mutex::new(Some(reply))),
+            };
+            let guard = ImportReplyGuard(Some(context));
+            let error = tokio::spawn(async move {
+                let _guard = guard;
+                panic!("validation task panic");
+            })
+            .await
+            .unwrap_err();
+            assert!(error.is_panic());
+            assert!(matches!(
+                ImportTaskError::from(error),
+                ImportTaskError::Runtime
+            ));
+            let error = receiver.await.unwrap().unwrap_err();
+            assert_eq!(error.kind, Kind::WorkerFailed);
+            assert_eq!(error.path, Some("/validation/panic".into()));
+        });
     }
 }

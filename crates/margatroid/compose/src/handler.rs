@@ -2,7 +2,7 @@ use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::AxumPlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use config_core::LogLevel as ConfigLogLevel;
 use core_plugin::App;
 use log_plugin::{LogLevel, LogPlugin};
@@ -84,9 +84,7 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
     };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::PRE_UPDATE)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(log);
     app.add_plugin(AxumPlugin::bind(bind))
         .add_plugin(config)

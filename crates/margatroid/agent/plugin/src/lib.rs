@@ -4,7 +4,6 @@ mod types;
 
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::WorldClosureExt;
 use core_plugin::{App, Plugin, Resource};
 
 pub struct AgentPlugin {
@@ -25,7 +24,6 @@ impl AgentPlugin {
 }
 #[derive(Clone)]
 pub(crate) struct AgentInstalled {
-    pub schedule: String,
     pub sync: agent_core::AgentUpdateContext,
 }
 impl Resource for AgentInstalled {}
@@ -41,12 +39,9 @@ impl Plugin for AgentPlugin {
                 && app.world().contains_resource::<AsyncRuntimeHandle>(),
             "AgentPlugin requires schedule, RuntimePlugin and AsyncRuntimePlugin"
         );
-        let _ = app.world().closure_sender(&self.schedule);
         app.world_mut().insert_resource(self.sync.clone());
-        app.world_mut().insert_resource(AgentInstalled {
-            sync: self.sync,
-            schedule: self.schedule.clone(),
-        });
+        app.world_mut()
+            .insert_resource(AgentInstalled { sync: self.sync });
         app.add_system(&self.schedule, system::stop_agent_system)
             .add_system(&self.schedule, system::start_agent_system);
     }

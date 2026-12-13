@@ -10,9 +10,8 @@ mod types;
 use std::path::Path;
 use std::time::Duration;
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
+use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::WorldClosureExt;
 use core_plugin::{App, Plugin};
 use inference_core::{InferenceError, ModelRoutes};
 
@@ -74,7 +73,6 @@ impl Plugin for InferencePlugin {
             ),
             "InferencePlugin must run in UPDATE or POST_UPDATE after abort control"
         );
-        app.world().send_closure(&self.schedule, |_| {});
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .build()
@@ -84,12 +82,9 @@ impl Plugin for InferencePlugin {
                 .insert_resource(handler::model_config_file(path));
         }
         app.world_mut().insert_resource(self.routes);
-        let world = std::sync::Arc::new(app.world().closure_sender(&self.schedule));
-        app.world_mut().insert_resource(HttpRuntime {
-            world,
-            client,
-            schedule: self.schedule.clone(),
-        });
+        let world = std::sync::Arc::new(app.world().event_sender());
+        app.world_mut()
+            .insert_resource(HttpRuntime { world, client });
         app.add_system(&self.schedule, system::init_inference_system);
         app.add_system(&self.schedule, system::inference_system);
     }

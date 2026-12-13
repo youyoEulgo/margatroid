@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -82,8 +82,7 @@ impl Fixture {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(
                 ToolPlugin::new()
                     .with_runner_path(runner)

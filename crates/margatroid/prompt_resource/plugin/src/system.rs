@@ -2,7 +2,7 @@ use core_plugin::World;
 use prompt_resource_core::ImportPrompt;
 
 use crate::handler::{handle_import, handle_import_result};
-use crate::types::{ImportOutput, ImportTaskError};
+use crate::types::{ImportResult, ImportTaskError};
 
 pub(crate) fn prompt_resource_system(world: &mut World) {
     let requests = world
@@ -11,7 +11,7 @@ pub(crate) fn prompt_resource_system(world: &mut World) {
         .cloned()
         .collect::<Vec<_>>();
     let results = world
-        .event_reader::<Result<ImportOutput, ImportTaskError>>()
+        .event_reader::<ImportResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
@@ -19,7 +19,7 @@ pub(crate) fn prompt_resource_system(world: &mut World) {
         handle_import(world, request);
     }
     for result in results {
-        match result {
+        match result.0 {
             Ok(output) => handle_import_result(world, Ok(output)),
             Err(ImportTaskError::Validation(error)) => handle_import_result(world, Err(error)),
             Err(ImportTaskError::Runtime) => {} // The owned guard completed the original reply.

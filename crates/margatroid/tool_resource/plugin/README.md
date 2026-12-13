@@ -16,13 +16,13 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 给出完整可执行流程：
 
-1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`、`ClosurePlugin`，为 `RuntimePlugin::UPDATE` 调用 `add_closure_system`，再安装 `ToolResourcePlugin`。
+1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包执行器，再安装 `ToolResourcePlugin`。
 2. 创建 owner，准备工具目录main.lua的绝对入口路径。
 3. 创建 oneshot channel，把 sender 包装为 `Arc<Mutex<Option<_>>>`，构造 `ImportTool`。
 4. 调用 `world.emit_event(request)`，持续驱动 App，接收 oneshot 的最终结果。
 5. 成功后借用 owner 的 `Tools`，通过 alias 取得路径、描述和 schema。
 
-`with_schedule(schedule)` 可选择已存在的循环 schedule，并要求在该阶段注册闭包执行器。插件安装检查运行时资源、
+`with_schedule(schedule)` 可选择已存在的循环 schedule。插件安装检查运行时资源、
 唯一安装和 schedule；配置错误触发断言。默认 schedule 为 `RuntimePlugin::UPDATE`。
 
 ## 输入与完成语义
@@ -36,6 +36,8 @@ Handler 先认领回复端，在 `spawn_blocking` 中规范化路径并调用 `r
 结果入口再次核对完整 Entity 与取消状态，创建所需 `Tools`，再经 `insert` 登记。
 导入记录的任务归属和 binding 均为 `None`；相同 alias 返回 `AliasConflict`。
 成功回复发生在集合发布之后，失败保留原有条目。
+
+导入通过普通 `ClosureEvent` 取得 `AsyncRuntimeHandle` 和 `event_sender()`，再以 `spawn` 提交拥有上下文的 `Future<Output = ()>`。任务等待 `tokio::spawn` 的 join，将成功、校验失败或映射后的 `JoinError` 包装为私有 `ImportResult(Result<ImportOutput, ImportTaskError>)` 事件，由现有领域 System 消费。任务 panic 或提交期间丢弃任务时，拥有回复端的 `ImportReplyGuard` 回复 `WorkerFailed`；正常结果在发布后回复。闭包执行器独立注册在 `PRE_UPDATE`，领域结果由配置的循环 schedule 处理。
 
 ## 接口参考
 

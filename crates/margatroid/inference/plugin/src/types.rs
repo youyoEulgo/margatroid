@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-#[cfg(test)]
 use app_runtime_plugin::RuntimeEventSender;
 use client_core::Clients;
 use core_plugin::{Entity, Event, Resource};
@@ -26,8 +25,7 @@ pub(crate) const FRAGMENT_CAPACITY: usize = 32;
 
 pub(crate) struct HttpRuntime {
     pub client: reqwest::Client,
-    pub schedule: String,
-    pub world: Arc<closure_plugin::WorldClosureSender>,
+    pub world: Arc<RuntimeEventSender>,
 }
 impl Resource for HttpRuntime {}
 
@@ -120,12 +118,12 @@ pub(crate) struct InferenceContext {
     pub session_identity: String,
     pub session_source: Option<SessionSource>,
     pub agent_instance: String,
-    pub world: std::sync::Weak<closure_plugin::WorldClosureSender>,
+    pub world: std::sync::Weak<RuntimeEventSender>,
     pub deadline: tokio::time::Instant,
     pub client: reqwest::Client,
     pub gate: Arc<Mutex<StreamGate>>,
     pub delivery: StreamDelivery,
-    pub cleanup_notification: Option<(InferenceCleanupSender, InferenceCleanupFinished)>,
+    pub cleanup_notification: Option<(RuntimeEventSender, InferenceCleanupFinished)>,
     #[cfg(test)]
     pub cleanup_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -4387,27 +4385,7 @@ pub(crate) struct InferenceLaunchError {
     pub fallback: Option<crate::handler::InferenceLaunchFallback>,
     pub error: InferenceError,
 }
-impl From<async_runtime_plugin::AsyncTaskError> for InferenceLaunchError {
-    fn from(error: async_runtime_plugin::AsyncTaskError) -> Self {
-        Self {
-            fallback: None,
-            error: InferenceError::new(InferenceErrorKind::TaskPanicked, error.to_string()),
-        }
-    }
-}
-
-/// Constructed only when the queued launch is dispatched, never while queued.
-pub(crate) enum InferenceCleanupSender {
-    Async(async_runtime_plugin::AsyncContext),
-    #[cfg(test)]
-    Runtime(RuntimeEventSender),
-}
-impl InferenceCleanupSender {
-    pub fn send_event(&self, event: InferenceCleanupFinished) {
-        match self {
-            Self::Async(context) => context.send_event(event),
-            #[cfg(test)]
-            Self::Runtime(events) => events.send_event(event),
-        }
-    }
-}
+/// Private result delivery owned by the inference launch boundary.
+#[derive(Clone)]
+pub(crate) struct InferenceLaunchResult(pub Result<InferenceLaunchOutput, InferenceLaunchError>);
+impl Event for InferenceLaunchResult {}

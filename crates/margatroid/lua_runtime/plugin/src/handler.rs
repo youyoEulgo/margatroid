@@ -1,8 +1,8 @@
 use crate::types::*;
 use address::Address;
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::WorldAsyncExt;
-use closure_plugin::{WorldClosureExt, WorldClosureSender};
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
+use async_runtime_plugin::AsyncRuntimeHandle;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::FutureExt;
 use lua_runtime_core::host::{self, HostDefinition, HostKind, Margatroid};
@@ -49,7 +49,6 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
         .get_resource::<InstalledRuntime>()
         .expect("Lua runtime is not installed");
     let config = settings.config.clone();
-    let schedule = settings.schedule.clone();
     let entry = (|| {
         config.validate()?;
         if !world.is_alive(request.owner) || !world.is_alive(request.workspace) {
@@ -147,7 +146,7 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
             .cloned(),
         storage,
         execution_task,
-        closures: world.closure_sender(&schedule),
+        closures: world.event_sender(),
         root,
         source_address,
         instance: instance.clone(),
@@ -186,7 +185,7 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
         reply,
         config,
     };
-    world.send_async_closure(&schedule, move || start_vm(context));
+    submit_start(world, context);
 }
 
 pub(crate) fn handle_start_result(world: &mut World, result: Result<StartOutput, StartError>) {
@@ -262,11 +261,6 @@ pub(crate) fn handle_stop_driver_lua_vm(world: &mut World, request: StopDriverLu
             return;
         }
     };
-    let schedule = world
-        .get_resource::<InstalledRuntime>()
-        .unwrap()
-        .schedule
-        .clone();
     let context = StopContext {
         instance: request.instance.clone(),
         ended,
@@ -274,7 +268,7 @@ pub(crate) fn handle_stop_driver_lua_vm(world: &mut World, request: StopDriverLu
         thread: world.get_resource::<VmThreads>().unwrap().entries[&request.instance.start_id]
             .clone(),
     };
-    world.send_async_closure(&schedule, move || stop_vm(context));
+    submit_stop(world, context);
 }
 
 pub(crate) fn handle_stop_result(world: &mut World, result: Result<StopOutput, StopError>) {
@@ -348,18 +342,13 @@ fn maybe_stop_exited(world: &mut World, instance: &DriverLuaVmInstance) {
     let Some(ended) = vm.ended.take() else {
         return;
     };
-    let schedule = world
-        .get_resource::<InstalledRuntime>()
-        .unwrap()
-        .schedule
-        .clone();
     let context = StopContext {
         instance: instance.clone(),
         ended,
         reply: None,
         thread,
     };
-    world.send_async_closure(&schedule, move || stop_vm(context));
+    submit_stop(world, context);
 }
 
 fn current_instance(world: &World, instance: &DriverLuaVmInstance) -> bool {
@@ -381,6 +370,80 @@ fn reply_stop(reply: &StopDriverLuaVmReply, result: Result<(), LuaRuntimeError>)
     if let Some(sender) = lock(reply).take() {
         let _ = sender.send(result);
     }
+}
+
+fn submit_start(world: &World, context: StartContext) {
+    world.send_event(ClosureEvent::new(move |world| {
+        let events = world.event_sender();
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let instance = context.instance.clone();
+                let reply = context.reply.clone();
+                let cancel = context.cancel.clone();
+                let result = match tokio::spawn(start_vm(context)).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        cancel.cancel();
+                        let (sender, receiver) = oneshot::channel();
+                        events.send_event(StopDriverLuaVm {
+                            instance: instance.clone(),
+                            reply: Arc::new(Mutex::new(Some(sender))),
+                        });
+                        let cleanup = receiver.await.unwrap_or_else(|_| {
+                            Err(failure(
+                                LuaRuntimeErrorKind::CleanupFailed,
+                                "VM startup cleanup reply was lost",
+                            ))
+                        });
+                        let cleanup_completed = cleanup.is_ok();
+                        let description = match cleanup {
+                            Ok(()) => error.to_string(),
+                            Err(cleanup) => format!("{error}; startup cleanup failed: {cleanup}"),
+                        };
+                        Err(StartError {
+                            instance: Some(instance),
+                            reply: Some(reply),
+                            error: failure(LuaRuntimeErrorKind::CleanupFailed, description),
+                            cleanup_completed,
+                        })
+                    }
+                };
+                events.send_event(StartResult(result));
+            });
+    }));
+}
+
+fn submit_stop(world: &World, context: StopContext) {
+    world.send_event(ClosureEvent::new(move |world| {
+        let events = world.event_sender();
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let instance = context.instance.clone();
+                let reply = context.reply.clone();
+                let thread = context.thread.clone();
+                let result = match tokio::spawn(stop_vm(context)).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        // A coordination failure must still wait for the real VM thread.
+                        let joined = thread.wait_finished().await;
+                        let description = match joined {
+                            Ok(()) => error.to_string(),
+                            Err(joined) => format!("{error}; VM join failed: {joined}"),
+                        };
+                        Err(StopError {
+                            instance: Some(instance),
+                            reply,
+                            error: failure(LuaRuntimeErrorKind::CleanupFailed, description),
+                        })
+                    }
+                };
+                events.send_event(StopResult(result));
+            });
+    }));
 }
 
 async fn start_vm(context: StartContext) -> Result<StartOutput, StartError> {
@@ -618,7 +681,7 @@ struct DriverLogger {
     storage: Option<AgentStorage>,
     services: Option<lua_runtime_core::LuaServices>,
     identity: lua_runtime_core::LuaExecutionIdentity,
-    closures: WorldClosureSender,
+    closures: RuntimeEventSender,
     instance: DriverLuaVmInstance,
     source_address: String,
     origin: String,
@@ -644,7 +707,7 @@ impl DriverLogger {
     ) -> Result<(), LuaRuntimeError> {
         let (sender, receiver) = oneshot::channel();
         let instance = self.instance.clone();
-        self.closures.send(move |world| {
+        self.closures.send_event(ClosureEvent::new(move |world| {
             let turn = if current_instance(world, &instance) {
                 world
                     .get_component::<agent_core::Agent>(instance.owner)
@@ -653,7 +716,7 @@ impl DriverLogger {
                 None
             };
             let _ = sender.send(turn);
-        });
+        }));
         let turn = receiver
             .await
             .map_err(|_| failure(LuaRuntimeErrorKind::Closed, "log context unavailable"))?;

@@ -9,9 +9,8 @@ mod types;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
+use app_runtime_plugin::{RuntimeEventSender, RuntimeHandle, RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::{WorldClosureExt, WorldClosureSender};
 use core_plugin::{App, Plugin, Resource};
 use tool_core::{ToolExecutionLimits, ToolTasks};
 pub type TaskObserverBinder = Arc<dyn Fn(core_plugin::Entity, String, &ToolTasks) + Send + Sync>;
@@ -62,7 +61,7 @@ impl ToolPlugin {
 
 impl Resource for ToolPlugin {}
 
-struct ToolRuntime(Arc<WorldClosureSender>);
+struct ToolRuntime(Arc<RuntimeEventSender>);
 impl Resource for ToolRuntime {}
 
 impl Plugin for ToolPlugin {
@@ -90,9 +89,9 @@ impl Plugin for ToolPlugin {
             ),
             "ToolPlugin requires UPDATE or POST_UPDATE after turn abort handling"
         );
-        let sender = Arc::new(app.world().closure_sender(&self.schedule));
+        let sender = Arc::new(app.world().event_sender());
         app.world_mut().insert_resource(ToolRuntime(sender));
-        services::install_on(app, &self.schedule);
+        services::install(app);
         self.limits.validate().expect("ToolPlugin limits invalid");
         let schedule = self.schedule.clone();
         app.world_mut().insert_resource(self);

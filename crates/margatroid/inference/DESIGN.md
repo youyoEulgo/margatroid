@@ -76,7 +76,7 @@ InferencePlugin：单次推理执行插件
                 检查运行设施，拒绝重复安装；
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
                 安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载init_inference_system和inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
-                推理启动进入普通异步闭包；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
+                推理启动通过ClosureEvent进入World闭包，再由AsyncRuntimeHandle::spawn提交Output=()的监督future；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
 
 # components
@@ -142,9 +142,9 @@ init_inference_system(world: &mut World)
         InitInference -> handle_init_inference。
 
 inference_system(world: &mut World)
-    处理事件：InferenceRequest
-    接收闭包结果：Result<InferenceLaunchOutput, InferenceLaunchError>
-    提交闭包：launch_inference(InferenceContext) -> Future<Output = Result<InferenceLaunchOutput, InferenceLaunchError>>
+    处理事件：InferenceLaunchResult、InferenceCleanupFinished、InferenceRequest
+    接收闭包结果：InferenceLaunchResult(Result<InferenceLaunchOutput, InferenceLaunchError>)
+    提交闭包：handle_inference提交ClosureEvent；handle_cleanup_finished必要时提交唤醒ClosureEvent
     产出事件：None
     oneshot回复：Result<InferenceResponse, InferenceError>
     行为：
@@ -191,16 +191,17 @@ handle_inference(world: &mut World, request: InferenceRequest)
         无文件服务的显式内存测试仍在受理时prepare_domain/build_request并交付已有http_request；后续工具调用始终按当前Tools查找并校验参数。
         从World唯一Clients克隆共享槽位；使用本次InferenceHandle持有的source_alive租约，固定完整Agent Entity/Agent.instance、显式可选turn及generation身份；每次发送重新筛选当前webui接收者，不固定起始发送器快照；
         同步登记尚未启动的共享InferenceHandle，防止异步提交窗口受理重叠请求；
-        通过send_async_closure提交launch_inference。
+        通过WorldEventExt::send_event(ClosureEvent::new(...))提交启动闭包；排队期间只持有launch guard及Weak提交能力。
+        World闭包派发时取得RuntimeEventSender及AsyncRuntimeHandle，设置cleanup_notification后spawn Output=()的future；FutureExt::catch_unwind在本地将启动panic映射为TaskPanicked并保留fallback，发送私有InferenceLaunchResult。
         launch_inference在闭包内部创建监督任务并把JoinHandle交给同一共享句柄，不依赖全局执行器。ClientFrame::Text只携带已编码分片，不导入Axum消息、DTO插件或服务器框架发送器。
         提交失败回复错误。
 ```
 
 ```text
 -- 私有
-launch_inference(context: InferenceContext) -> Future<Output = Result<InferenceLaunchOutput, InferenceLaunchError>>
+launch_inference(mut launch: InferenceLaunchGuard) -> Future<Output = Result<InferenceLaunchOutput, InferenceLaunchError>>
     行为：
-        在普通异步闭包内启动supervise_inference，将真实JoinHandle写入已登记共享句柄；
+        在监督future内启动supervise_inference，将真实JoinHandle写入已登记共享句柄；通过oneshot启动门阻止任务在attach_task前认领context，成功交接后解除launch guard。
         返回仅表示启动交接，不能解除ActiveInference并发限制。启动失败记录错误、完成原reply及启动失败通知，不保留一个永远未启动的句柄。
 
 supervise_inference(context: InferenceContext) -> Future<Output = ()>
@@ -297,8 +298,8 @@ build_request(input: DomainRequest, route: &ModelRoute) -> Result<ProviderHttpRe
 
 ```text
 -- 私有
-HttpRuntime：HTTP客户端、schedule及world: Arc<WorldClosureSender>，World持有的共享提交能力
-InferenceContext：请求执行材料--session_identity: String、session_extension: Option<String>、session_source: Option<SessionSource>（实际HTTP路由启动前捕获）、agent_instance: String、world: Weak<WorldClosureSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
+HttpRuntime：HTTP客户端及world: Arc<RuntimeEventSender>，World持有的共享提交能力
+InferenceContext：请求执行材料--session_identity: String、session_extension: Option<String>、session_source: Option<SessionSource>（实际HTTP路由启动前捕获）、agent_instance: String、world: Weak<RuntimeEventSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
 
 SessionSource：私有会话状态来源，Serialize/Deserialize，deny_unknown_fields
     provider/api/model/scope: String
@@ -318,7 +319,12 @@ StreamDelivery：前端出口，私有类型
     clients: Clients
     source_alive: Arc<AtomicBool>--本次InferenceHandle持有的来源租约，不来自Agent字段；Agent关闭或实际来源替换时显式退休；普通取消与回合中止保留租约，允许同generation终态full
 InferenceLaunchOutput：已将监督任务交给共享句柄的启动事实
-InferenceLaunchError：InferenceError及原回复、共享句柄关联，实现From<AsyncTaskError>
+InferenceLaunchError：error: InferenceError及fallback: Option<InferenceLaunchFallback>，Clone
+InferenceLaunchResult(Result<InferenceLaunchOutput, InferenceLaunchError>)：私有Event，Clone，由inference_system读取
+InferenceLaunchFallback：slot: Arc<Mutex<Option<InferenceContext>>>、handle: InferenceHandle；fail标记启动失败，认领context后finish_inference并发送已有cleanup_notification
+InferenceLaunchGuard：fallback: InferenceLaunchFallback、armed: bool；Drop在armed时通过fallback.fail收口启动失败
+InferenceCleanupFinished：agent: Entity、request_id: String、source: Arc<AtomicBool>、instance: String；私有Event，Clone
+InferenceContext.cleanup_notification: Option<(RuntimeEventSender, InferenceCleanupFinished)>，仅启动闭包实际派发时设置
 
 StreamTextSnapshot
     sequence: u64

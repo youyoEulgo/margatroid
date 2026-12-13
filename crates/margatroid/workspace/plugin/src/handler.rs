@@ -400,12 +400,12 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
         if failure.is_none() {
             database.wait_idle().await;
         }
-        events.send_event(Ok::<_, WorkspaceError>(WorkspaceCleanupResult {
+        events.send_event(WorkspaceCleanupResult {
             workspace: r.workspace,
             directory,
             reply: r.reply,
             result: failure.map_or(Ok(()), Err),
-        }));
+        });
     });
 }
 pub(crate) fn delete_result(w: &mut World, r: WorkspaceCleanupResult) {

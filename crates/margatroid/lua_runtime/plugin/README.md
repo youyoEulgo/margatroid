@@ -20,7 +20,7 @@
 ## 从应用安装到启动回复
 
 完整应用安装见 [运行测试](tests/runtime.rs) 的 `Fixture::new`：
-先安装 `RuntimePlugin`、`ClosurePlugin` 及 closure system、`AsyncRuntimePlugin`，
+先安装 `RuntimePlugin`，在 `RuntimePlugin::PRE_UPDATE` 安装一次 `ClosureSystem`，再安装 `AsyncRuntimePlugin`，
 随后使用下面的公开入口安装独立 VM 处理：
 
 ```rust
@@ -53,6 +53,12 @@ fn install_lua_runtime(app: &mut App) {
 启停事件与内部结果的调度入口见 [system](src/system.rs)，处理流程见 [handler](src/handler.rs)，线程监督见 [types](src/types.rs)。
 多个线程等待者共享 join 结果；收口失败时组件和控制能力继续由监督者持有。
 
+启停协调通过普通 `ClosureEvent` 进入 World，外层闭包取得 `AsyncRuntimeHandle`，
+再提交持有完整上下文且 `Output = ()` 的监督 Future。内部 Tokio 任务返回原领域 Result，
+监督者通过 `RuntimeEventSender` 发送私有 `StartResult` / `StopResult` 事件，原启停 System 读取并回复。
+内部任务 panic/cancel 的 `JoinError` 转为 `CleanupFailed`，保留实例和原 reply；启动失败仍取消并等待停止清理，停止失败仍等待真实线程 join。
+`with_schedule` 只配置领域 System，闭包事件不绑定 schedule；日志查询当前 turn 同样发送 `ClosureEvent`。
+
 ## 业务身份怎样保留
 
 owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspace、address、instance 和取消 token。
@@ -60,6 +66,8 @@ owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspac
 只有 owner 的真实任务集合中 execution_id 匹配本次执行时，plugin 才捕获任务能力，
 并通过 `execution_finished` 等待其任务创建交接与子 Agent 清理。
 独立 VM 自身的 ready/wake 服务于嵌入入口，业务 Agent 等待由 `LuaServices` 转交实际 AgentWakeSlot。
+
+MECS be55e7e 适配后，现有 29 个运行集成测试通过，覆盖启动失败清理、宿主 panic、重复停止、自然退出及真实线程/进程收口。
 
 ## 继续查接口与示例
 

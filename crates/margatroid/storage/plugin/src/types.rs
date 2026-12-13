@@ -1,4 +1,3 @@
-use async_runtime_plugin::AsyncTaskError;
 use core_plugin::Entity;
 use std::sync::{Arc, Mutex};
 use storage_core::{AgentStorage, StorageError, StorageErrorKind, StorageOperation, StorageValue};
@@ -42,15 +41,6 @@ pub(crate) struct StorageTaskError {
     pub reply: Option<Reply>,
     pub error: StorageError,
 }
-impl From<AsyncTaskError> for StorageTaskError {
-    fn from(error: AsyncTaskError) -> Self {
-        Self {
-            owner: None,
-            reply: None,
-            error: StorageError::new(StorageErrorKind::WorkerFailed, error),
-        }
-    }
-}
 impl Drop for StorageOutput {
     fn drop(&mut self) {
         if let Some(sender) = self.reply.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -67,3 +57,7 @@ impl Drop for StorageTaskError {
         }
     }
 }
+
+#[derive(Clone)]
+pub(crate) struct StorageResult(pub Result<StorageOutput, StorageTaskError>);
+impl core_plugin::Event for StorageResult {}

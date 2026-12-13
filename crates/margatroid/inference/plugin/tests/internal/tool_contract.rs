@@ -1,7 +1,6 @@
 use super::*;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
 use core_plugin::{App, Entity};
 use lua_runtime_core::{DriverLuaVmInstance, DriverWakeSlot};
 use tool_resource_core::ToolEntry;
@@ -15,8 +14,7 @@ fn fixture(url: String, format: &str) -> (App, Entity) {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem)
         .add_plugin(crate::InferencePlugin {
             schedule: RuntimePlugin::UPDATE.into(),
             path: None,

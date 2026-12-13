@@ -9,6 +9,8 @@ pub(crate) struct WorkspaceCleanupResult {
     pub result: Result<(), WorkspaceError>,
 }
 
+impl core_plugin::Event for WorkspaceCleanupResult {}
+
 #[derive(Clone)]
 pub(crate) struct WorkspaceWorkCompleted {
     pub token: std::sync::Arc<std::sync::Mutex<Option<workspace_core::WorkspaceWorkToken>>>,

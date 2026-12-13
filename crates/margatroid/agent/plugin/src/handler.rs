@@ -7,8 +7,9 @@ use agent_core::{
     Agent, AgentCloseFuture, AgentError, AgentErrorKind, AgentHandle, AgentReply, AgentState,
     AgentUpdateContext, AgentUpdateKind, StartAgent, StopAgent, WorldAgentExt,
 };
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::{WorldClosureExt, WorldClosureSender};
+use closure_plugin::ClosureEvent;
 use core_plugin::{Entity, World};
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
@@ -163,7 +164,7 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
     world.insert_component(entity, ToolTasks::new());
     world.insert_component(entity, ActiveInference::default());
     world.insert_component(entity, request.persistence);
-    let sender = world.closure_sender(&installed.schedule);
+    let sender = world.event_sender();
     let control = CloseControl::new();
     let handle = AgentHandle::new(entity, ready, {
         let control = control.clone();
@@ -312,7 +313,7 @@ pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
 }
 
 fn request_close(
-    sender: WorldClosureSender,
+    sender: RuntimeEventSender,
     entity: Entity,
     control: Arc<CloseControl>,
 ) -> AgentCloseFuture {
@@ -327,7 +328,7 @@ fn request_close(
             control.result.send_replace(CloseStatus::Running);
             let ctl = control.clone();
             let execute = sender.clone();
-            sender.send(move |world| {
+            sender.send_event(ClosureEvent::new(move |world| {
                 world
                     .get_resource::<AsyncRuntimeHandle>()
                     .expect("async runtime missing")
@@ -344,7 +345,7 @@ fn request_close(
                         *phase = state.clone();
                         ctl.result.send_replace(state);
                     });
-            });
+            }));
         }
     }
     Box::pin(async move {
@@ -363,17 +364,17 @@ fn request_close(
 }
 
 async fn world_call<R: Send + 'static>(
-    sender: &WorldClosureSender,
+    sender: &RuntimeEventSender,
     op: impl FnOnce(&mut World) -> Result<R, AgentError> + Send + 'static,
 ) -> Result<R, AgentError> {
     let (tx, rx) = oneshot::channel();
-    sender.send(move |world| {
+    sender.send_event(ClosureEvent::new(move |world| {
         let _ = tx.send(op(world));
-    });
+    }));
     rx.await.map_err(|_| cleanup("World close response lost"))?
 }
 async fn close_agent(
-    sender: WorldClosureSender,
+    sender: RuntimeEventSender,
     entity: Entity,
     control: Arc<CloseControl>,
 ) -> Result<(), AgentError> {

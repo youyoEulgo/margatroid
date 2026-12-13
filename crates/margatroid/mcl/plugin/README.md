@@ -22,15 +22,14 @@
 ```rust
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use mcl_plugin::{MclImportConfig, MclPlugin};
 
 let mut app = App::new();
 app.add_plugin(RuntimePlugin::default())
     .add_plugin(AsyncRuntimePlugin)
-    .add_plugin(ClosurePlugin)
-    .add_closure_system(RuntimePlugin::UPDATE)
+    .add_system(RuntimePlugin::UPDATE, ClosureSystem)
     .add_plugin(MclPlugin::new().with_import_config(MclImportConfig {
         prompt_root: "resources/prompts".into(),
         tool_root: "resources/tools".into(),

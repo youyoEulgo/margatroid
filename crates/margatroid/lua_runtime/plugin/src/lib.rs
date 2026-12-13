@@ -6,7 +6,6 @@ pub use lua_runtime_core::{LuaRuntimeConfig, LuaRuntimeError, LuaRuntimeErrorKin
 
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::WorldClosureExt;
 use core_plugin::{App, Plugin};
 use types::{InstalledRuntime, VmThreads};
 
@@ -58,11 +57,9 @@ impl Plugin for LuaRuntimePlugin {
             "LuaRuntimePlugin schedule does not exist"
         );
         self.config.validate().expect("invalid Lua runtime budgets");
-        app.world().send_closure(&self.schedule, |_| {});
         let schedule = self.schedule.clone();
         app.world_mut().insert_resource(VmThreads::default());
         app.world_mut().insert_resource(InstalledRuntime {
-            schedule: self.schedule,
             config: self.config,
         });
         app.add_system(&schedule, system::stop_driver_lua_vm_system)

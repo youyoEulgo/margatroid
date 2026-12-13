@@ -1,7 +1,8 @@
 use crate::{handler, projection, types::*};
 use agent_core::Agent;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::WorldAsyncExt;
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use margatroid_protocol::{ServerMessage, encode_server_message};
 use serde_json::{Value, json};
@@ -80,7 +81,19 @@ pub(crate) fn refresh_record_watch(
                 completion,
             },
         );
-    world.send_async_closure(RuntimePlugin::UPDATE, move || run_record_watch(context));
+    world.send_event(ClosureEvent::new(move |world| {
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let result = tokio::spawn(run_record_watch(context))
+                    .await
+                    .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
+                if let Err(error) = result {
+                    tracing::warn!(reason=%error.0, "record monitor stopped");
+                }
+            });
+    }));
     waits
 }
 pub(crate) fn stop_record_watch(

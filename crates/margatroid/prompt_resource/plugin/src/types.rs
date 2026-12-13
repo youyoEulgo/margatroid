@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
-use core_plugin::{Entity, Resource};
+use core_plugin::{Entity, Event, Resource};
 use prompt_resource_core::{ImportPromptReply, PromptReadLimits, PromptResourceError};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct ImportConfig {
-    pub schedule: String,
     pub limits: PromptReadLimits,
 }
 
@@ -39,8 +38,13 @@ pub(crate) enum ImportTaskError {
     Validation(ImportError),
     Runtime,
 }
-impl From<async_runtime_plugin::AsyncTaskError> for ImportTaskError {
-    fn from(_: async_runtime_plugin::AsyncTaskError) -> Self {
+impl From<tokio::task::JoinError> for ImportTaskError {
+    fn from(_: tokio::task::JoinError) -> Self {
         Self::Runtime
     }
 }
+
+#[derive(Clone)]
+pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);
+
+impl Event for ImportResult {}

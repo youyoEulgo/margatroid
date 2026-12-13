@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use address::Address;
 use agent_core::{Agent, AgentState, WorldAgentExt};
-#[cfg(test)]
 use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::WorldAsyncExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
 use client_core::ClientFrame;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::{FutureExt, StreamExt};
 use inference_core::{
@@ -277,7 +277,6 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             clients,
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
             runtime.client.clone(),
-            runtime.schedule.clone(),
             Arc::downgrade(&runtime.world),
         ))
     })();
@@ -293,7 +292,6 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         clients,
         source_alive,
         client,
-        schedule,
         world_access,
     ) = match prepared {
         Ok(prepared) => prepared,
@@ -367,23 +365,35 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
     };
     // The owned guard survives submission, dispatch, and future cancellation.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        world.send_async_closure(
-            &schedule,
-            move |runtime: async_runtime_plugin::AsyncContext| {
-                // The event queue must not own a sender back into itself while queued.
-                if let Some(context) = launch
-                    .fallback
-                    .slot
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .as_mut()
-                {
-                    context.cleanup_notification =
-                        Some((InferenceCleanupSender::Async(runtime), cleanup));
-                }
-                launch_inference(launch)
-            },
-        );
+        world.send_event(ClosureEvent::new(move |world| {
+            // Acquire queue senders only after dispatch, avoiding a queued self-cycle.
+            let events = world.event_sender();
+            if let Some(context) = launch
+                .fallback
+                .slot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_mut()
+            {
+                context.cleanup_notification = Some((events.clone(), cleanup));
+            }
+            let fallback = launch.fallback.clone();
+            world
+                .get_resource::<AsyncRuntimeHandle>()
+                .expect("inference async runtime missing")
+                .spawn(async move {
+                    let result = std::panic::AssertUnwindSafe(launch_inference(launch))
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(InferenceLaunchError {
+                                fallback: Some(fallback),
+                                error: error(Kind::TaskPanicked, "inference launch panicked"),
+                            })
+                        });
+                    events.send_event(InferenceLaunchResult(result));
+                });
+        }));
     }));
 }
 
@@ -587,7 +597,7 @@ async fn commit_session_extension(
         .world
         .upgrade()
         .ok_or_else(|| error(Kind::Cancelled, "inference runtime retired"))?;
-    sender.send(move |world| {
+    sender.send_event(ClosureEvent::new(move |world| {
         let current = !cancel.is_cancelled()
             && source.load(std::sync::atomic::Ordering::Acquire)
             && world
@@ -611,7 +621,7 @@ async fn commit_session_extension(
             Err(error(Kind::Cancelled, "stale inference session extension"))
         };
         let _ = reply.send(outcome);
-    });
+    }));
     result
         .await
         .map_err(|_| error(Kind::CleanupFailed, "session extension commit reply closed"))?

@@ -56,7 +56,7 @@ ToolPlugin：工具执行插件
                 install init_tool_tasks_system, tool_execute_system
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
-ToolRuntime(Arc<WorldClosureSender>)：plugin私有Resource
+ToolRuntime(Arc<RuntimeEventSender>)：plugin私有Resource
     行为：插件安装时保存本schedule的World闭包发送能力；owned执行材料只持Weak，避免任务与World强引用环。
 
 ```
@@ -168,14 +168,14 @@ init_tool_tasks_system(world: &mut World)
         InitToolTasks -> handle_init_tool_tasks。
 
 tool_execute_system(world: &mut World)
-    处理事件：ToolExecuteRequest
-    接收闭包结果：Result<ToolLaunchOutput, ToolLaunchError>
+    处理事件：ToolExecuteRequest、ToolLaunchResult
+    接收闭包结果：ToolLaunchResult(Result<ToolLaunchOutput, ToolLaunchError>)
     提交闭包：launch_tool(ToolLaunchGuard) -> Future<Output = Result<ToolLaunchOutput, ToolLaunchError>>
     产出事件：None
     oneshot回复：Result<ToolExecuteResponse, ToolError>
     行为：
         在中止schedule之后执行；
-        ToolExecuteRequest -> handle_tool_execute。
+        ToolLaunchResult为Err时调用其fallback.fail；ToolExecuteRequest -> handle_tool_execute。
         Registered变体逐请求复检原Agent身份、回合及权限；Path变体仅要求initiator实体存在并拥有ToolTasks，不要求Agent、Tools、MclQueue或AgentStorage。
 ```
 
@@ -213,7 +213,8 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         固定本次工具、脚本路径和目录参数，准备owned执行材料，不跨await借用World。
         受理后ToolTask独立持有执行材料；之后Tools记录被删除不影响该任务。
         在plugin构造独立cleanup异步锁、cleanup_proven及TaskFinish回调，从ToolTasks.updates衍生同一来源的ToolTaskHandle，经统一Register入口登记，再把该能力克隆交给工作任务；
-        通过send_async_closure提交launch_tool，失败通过原reply回复错误；
+        发送ClosureEvent::new普通闭包；闭包从World取得AsyncRuntimeHandle及event_sender()，spawn持有launch guard与结果发送器的Future<Output=()>。
+        Future用AssertUnwindSafe(launch_tool(launch)).catch_unwind捕获panic，转换为带fallback的SubmitFailed，再发送私有ToolLaunchResult；原guard在取消或交接前失败时仍通过原reply收口。
         不缓存执行器Handle。
 ```
 
@@ -251,7 +252,7 @@ supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
 
 read_program(path: &Path) -> Result<String, ToolError>
     行为：读取指定script_path的UTF-8脚本正文，IO或编码错误返回ReadFailed。
-register_from_execution(weak: Weak<WorldClosureSender>, source: Entity, task_id: String, invocation: ToolTaskHandle, registration: RegisterToolsRequest) -> Future<Output=Result<(),ToolError>>
+register_from_execution(weak: Weak<RuntimeEventSender>, source: Entity, task_id: String, invocation: ToolTaskHandle, registration: RegisterToolsRequest) -> Future<Output=Result<(),ToolError>>
     行为：先在World核对真实调用身份，再由blocking worker通过read_injected_definition取得每项description和schema值、规范script_path并读取脚本；结果返回World再次核对调用、目标和lifetime。
         lifetime凭证沿既有TaskScope绑定撤销闭包，最后insert_registered_batch原子发布description/input_schema/script_path及归属、binding。失败整批释放待登记凭证，现有条目保持。
         注册脚本来自显式script_path，实际执行上下文以该脚本父目录为resource_dir。
@@ -585,7 +586,7 @@ ToolExecutionContext：plugin内部owned材料
     cleanup_proven: Arc<AtomicBool>
     trusted_path: Arc<Mutex<PathBuf>>
     tool_entry: tool_resource_core::ToolEntry
-    world: Weak<WorldClosureSender>
+    world: Weak<RuntimeEventSender>
     sandbox_path: Option<PathBuf>
     project_root: PathBuf--缺少真实工作根时为空路径，不制造Agent身份
     runner_path: PathBuf
@@ -599,7 +600,7 @@ TaskFinish注入闭包：每次执行的独立清理能力
     cleanup_proven: Arc<AtomicBool>
     tasks: ToolTasks
     id: String
-    world: Weak<WorldClosureSender>
+    world: Weak<RuntimeEventSender>
     行为：收到handle立即创建oneshot，将清理Future通过World闭包取得AsyncRuntimeHandle后spawn；等待者Future只等原oneshot，取消等待不取消监督。
         持cleanup异步锁，已清理直接成功，否则等handle.wait_execution_ended并要求cleanup_proven；无runner清理证明返回CleanupFailed并保留任务。
         调用services::finish_task等待在途Agent创建并释放诊断/调用登记，再finish_children及retry_cleanups，全部成功才tasks.complete_cleanup。
@@ -625,6 +626,8 @@ RunnerRequest
     arguments: Value
     context: ToolContext
     limits: ToolExecutionLimits
+ToolLaunchResult(pub Result<ToolLaunchOutput, ToolLaunchError>)：plugin私有事件
+    impl Event for ToolLaunchResult
 ToolLaunchOutput：无字段
 ToolLaunchError
     fallback: Option<ToolLaunchFallback>
@@ -649,8 +652,9 @@ LuaExecutionTask（tool_core公开组件）
     行为：复用原任务scope/输入/输出/Return能力，创建的Agent通过同一任务scope登记清理责任；对象与网络同步由plugin绑定，不在core构造时要求Agent身份。
 LuaServices安装（tool/plugin/src/services.rs）
     install(app: &mut App)
-    install_on(app: &mut App, schedule: &str)
-        行为：应用内唯一服务表，Weak World发送能力避免环；自动执行和tool bin转发使用同一invoke。
+        行为：应用内唯一服务表，ServiceOwner持有Arc<RuntimeEventSender>，LuaServices捕获Weak避免环；自动执行和tool bin转发使用同一invoke。
+        World操作用send_event(ClosureEvent::new(closure))投递；发送器不绑定schedule。应用仅在PRE_UPDATE通过add_system注册一次ClosureSystem。
+        agent_stop在World闭包中发送StopAgent后取得AsyncRuntimeHandle，spawn直接持有原reply receiver的Future<Output=()>；等待停止失败或回复丢失写tracing::error，调用任务取消不取消等待。
     CreateArguments：Deserialize，deny_unknown_fields
         node_name: Option<String>
         alias: Option<String>
@@ -680,7 +684,7 @@ LuaServices安装（tool/plugin/src/services.rs）
         parent: Entity
         root: PathBuf
     PendingAgentHandoff：Clone
-        world: Weak<WorldClosureSender>
+        world: Weak<RuntimeEventSender>
         address: String
         parent: Entity
         task_id: String
@@ -692,18 +696,18 @@ LuaServices安装（tool/plugin/src/services.rs）
         directory: PathBuf
         remove_directory: bool
         operation: Option<Arc<workspace_core::WorkspaceOperation>>
-    create_agent(sender: Arc<WorldClosureSender>, identity: LuaExecutionIdentity, arguments: Value) -> Future<Output = Result<Value, LuaRuntimeError>>
+    create_agent(sender: Arc<RuntimeEventSender>, identity: LuaExecutionIdentity, arguments: Value) -> Future<Output = Result<Value, LuaRuntimeError>>
         行为：World校验真实调用并登记creating的watch，然后tokio::spawn独立create_supervised；调用者只await原oneshot。
-    create_supervised(sender: Arc<WorldClosureSender>, identity: LuaExecutionIdentity, args: CreateArguments, invocation: Invocation) -> Future<Output = Result<Value, LuaRuntimeError>>
+    create_supervised(sender: Arc<RuntimeEventSender>, identity: LuaExecutionIdentity, args: CreateArguments, invocation: Invocation) -> Future<Output = Result<Value, LuaRuntimeError>>
         行为：取得节点操作凭证和候选记录，spawn_blocking准备文件、open_storage连接及commit_agent；再经World发送StartAgent等待原reply。
             System已在回复前bind_child；交接后核对Agent.parent/task_id及创建者仍存活，登记真实存储诊断并返回{address}。
             取消/错误沿compensate收口；失败把同一Compensation闭包retain_cleanup到创建任务，保留连接和operation供重试。
     compensate(state: Arc<Mutex<Compensation>>) -> Future<Output = Result<(), ToolError>>
         行为：失联StartAgent交接先在World按same_database找真实实体并核对父任务/地址，使用其保留的child_close等待；不直接关闭仍被实体持有的数据库。
             关闭已取得AgentHandle后，blocking worker关闭storage、只删除本次独占未登记目录，最后释放operation；失败保留原能力。
-    finish_task(sender: Arc<WorldClosureSender>, handle: ToolTaskHandle) -> Future<Output = Result<(), ToolError>>
+    finish_task(sender: Arc<RuntimeEventSender>, handle: ToolTaskHandle) -> Future<Output = Result<(), ToolError>>
         行为：取走该execution_id的creating列表逐个等待真实done，再移除诊断和invocations，不用旧创建失败永久阻止cleanup。
-    finish_execution(sender: Arc<WorldClosureSender>, identity: LuaExecutionIdentity, diagnostic: Value) -> Future<Output = Result<Value, LuaRuntimeError>>
+    finish_execution(sender: Arc<RuntimeEventSender>, identity: LuaExecutionIdentity, diagnostic: Value) -> Future<Output = Result<Value, LuaRuntimeError>>
         行为：定位实际任务，先finish_task，再close_registrations及finish_children；不发送StopAgent关闭本任务。
     ToolContext::public_value(&self, arguments: &Value) -> Result<Value, serde_json::Error>
         行为：序列化独立context.arguments，移除source_origin、temp_dir和agent_name；只对实际Agent附agent_info，缺失工作根或Workspace时省略相应字段。

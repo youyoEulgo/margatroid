@@ -11,7 +11,6 @@ use std::sync::{Arc, RwLock};
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimeHandle;
 use axum::Router;
-use closure_plugin::WorldClosureExt;
 use core_plugin::{App, Plugin, Resource};
 use tokio::sync::watch;
 use tokio_util::{
@@ -41,7 +40,6 @@ impl Plugin for AxumPlugin {
         {
             panic!("{}", AxumError::new(AxumErrorKind::Installation, "AxumPlugin requires RuntimePlugin, AsyncRuntimePlugin and a single installation"));
         }
-        app.world().closure_sender(RuntimePlugin::UPDATE);
         let handle = AxumHandle::new();
         app.world_mut()
             .insert_resource(AxumOwner(handle.lifetime.shutdown.clone()));

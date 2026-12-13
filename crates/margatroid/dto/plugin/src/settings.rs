@@ -345,7 +345,8 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_refresh_is_idempotent_and_stop_returns_real_completion() {
         use app_runtime_plugin::RuntimePlugin;
-        use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+        use app_runtime_plugin::WorldEventExt;
+        use closure_plugin::ClosureSystem;
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
             &root.path().join("state.sqlite"),
@@ -356,15 +357,14 @@ mod tests {
         let mut app = core_plugin::App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()));
         let lifetime = app
             .world()
             .get_resource::<axum_plugin::AxumHandle>()
             .unwrap()
             .lifetime();
-        let world = app.world().closure_sender(RuntimePlugin::UPDATE);
+        let world = app.world().event_sender();
         app.world_mut().insert_resource(DtoState {
             world,
             ingress: config_core::IngressPolicy::Localhost,
@@ -410,6 +410,80 @@ mod tests {
         }
         assert!(stop_settings_watch(app.world_mut(), entity).is_empty());
         assert!(first.wait().now_or_never().unwrap().is_ok());
+        storage_core::close_storage(&storage).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_record_and_ui_monitors_await_queued_closure_execution() {
+        use crate::{records, types::SyncObservations, ui};
+        use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+        use closure_plugin::ClosureSystem;
+
+        let root = tempfile::tempdir().unwrap();
+        let storage = storage_core::open_storage(
+            &root.path().join("state.sqlite"),
+            &root.path().join("setting.toml"),
+            "value=1\n",
+        )
+        .unwrap();
+        let mut app = core_plugin::App::new();
+        app.add_plugin(RuntimePlugin::default())
+            .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
+            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
+            .add_plugin(axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()));
+        let lifetime = app
+            .world()
+            .get_resource::<axum_plugin::AxumHandle>()
+            .unwrap()
+            .lifetime();
+        let sender = app.world().event_sender();
+        app.world_mut().insert_resource(DtoState {
+            world: sender,
+            ingress: config_core::IngressPolicy::Localhost,
+            events: Arc::default(),
+            clients: client_core::Clients::default(),
+            lifetime,
+        });
+        app.world_mut().insert_resource(SyncObservations::default());
+        let entity = app.world_mut().spawn();
+        app.world_mut().insert_component(
+            entity,
+            Agent::new(entity, entity, "task".into(), root.path().into()),
+        );
+        app.world_mut()
+            .insert_component(entity, address::Address::new("/workspace/agent").unwrap());
+        app.world_mut().insert_component(entity, storage.clone());
+        assert!(records::refresh_record_watch(app.world_mut(), entity).is_empty());
+        assert!(
+            ui::refresh_ui_watch(app.world_mut(), entity, Some(root.path().join("ui"))).is_empty()
+        );
+        let mut waits = records::stop_record_watch(app.world_mut(), entity);
+        waits.extend(ui::stop_ui_watch(app.world_mut(), entity));
+        assert_eq!(waits.len(), 2);
+        for wait in &mut waits {
+            assert!(wait.as_mut().now_or_never().is_none());
+        }
+        // Cancellation cannot complete a monitor still owned by its queued ClosureEvent.
+        app.tick();
+        for wait in waits {
+            tokio::time::timeout(Duration::from_secs(3), wait)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(records::stop_record_watch(app.world_mut(), entity).is_empty());
+        assert!(ui::stop_ui_watch(app.world_mut(), entity).is_empty());
+        let server = app
+            .world()
+            .get_resource::<axum_plugin::AxumHandle>()
+            .unwrap()
+            .clone();
+        server.request_shutdown();
+        app.tick();
+        tokio::time::timeout(Duration::from_secs(3), server.wait_stopped())
+            .await
+            .unwrap()
+            .unwrap();
         storage_core::close_storage(&storage).unwrap();
     }
 

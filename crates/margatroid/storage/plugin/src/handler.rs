@@ -1,8 +1,7 @@
-use crate::{
-    types::{Reply, StorageContext, StorageOutput, StorageTaskError},
-    StorageInstalled,
-};
-use async_runtime_plugin::WorldAsyncExt;
+use crate::types::{Reply, StorageContext, StorageOutput, StorageResult, StorageTaskError};
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -59,13 +58,26 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
             active: true,
         },
     };
-    let schedule = world
-        .get_resource::<StorageInstalled>()
-        .unwrap()
-        .schedule
-        .clone();
     let submitted = catch_unwind(AssertUnwindSafe(|| {
-        world.send_async_closure(&schedule, move || storage_task(context))
+        world.send_event(ClosureEvent::new(move |world| {
+            let events = world.event_sender();
+            world
+                .get_resource::<AsyncRuntimeHandle>()
+                .unwrap()
+                .spawn(async move {
+                    let owner = context.owner;
+                    let reply = context.reply.clone();
+                    let result = match tokio::spawn(storage_task(context)).await {
+                        Ok(result) => result,
+                        Err(error) => Err(StorageTaskError {
+                            owner: Some(owner),
+                            reply: Some(reply),
+                            error: StorageError::new(K::WorkerFailed, error),
+                        }),
+                    };
+                    events.send_event(StorageResult(result));
+                });
+        }));
     }));
     if submitted.is_err() {
         deliver(

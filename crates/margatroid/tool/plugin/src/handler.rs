@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::{Agent, AgentState};
-use async_runtime_plugin::WorldAsyncExt;
-use closure_plugin::WorldClosureSender;
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
@@ -34,7 +34,8 @@ use workspace_core::Workspace;
 
 use crate::types::{
     HostFrame, HostWire, NoExternalSchema, RunnerFrame, RunnerRequest, RunnerWire, SharedBridge,
-    ToolContext, ToolExecutionContext, ToolLaunchError, ToolLaunchOutput, WorkerBridge,
+    ToolContext, ToolExecutionContext, ToolLaunchError, ToolLaunchOutput, ToolLaunchResult,
+    WorkerBridge,
 };
 use crate::ToolPlugin;
 
@@ -305,12 +306,12 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
             let _ = tx.send(result);
         };
         if let Some(sender) = cleanup_world {
-            sender.send(move |world| {
+            sender.send_event(ClosureEvent::new(move |world| {
                 world
                     .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
                     .expect("AsyncRuntime missing")
                     .spawn(cleanup_task)
-            });
+            }));
         }
         Box::pin(async move {
             rx.await
@@ -369,9 +370,24 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         },
         armed: true,
     };
-    let schedule = config.schedule;
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        world.send_async_closure(&schedule, move || launch_tool(launch))
+    world.send_event(ClosureEvent::new(move |world| {
+        let runtime = world
+            .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .expect("AsyncRuntime missing");
+        let sender = world.event_sender();
+        let fallback = launch.fallback.clone();
+        runtime.spawn(async move {
+            let result = std::panic::AssertUnwindSafe(launch_tool(launch))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ToolLaunchError {
+                        fallback: Some(fallback),
+                        error: error(Kind::SubmitFailed, "tool launch panicked"),
+                    })
+                });
+            sender.send_event(ToolLaunchResult(result));
+        });
     }));
 }
 
@@ -648,16 +664,16 @@ fn read_program(path: &Path) -> Result<String, ToolError> {
 }
 
 async fn in_world<T: Send + 'static>(
-    sender: &std::sync::Weak<WorldClosureSender>,
+    sender: &std::sync::Weak<RuntimeEventSender>,
     work: impl FnOnce(&mut World) -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
     let sender = sender
         .upgrade()
         .ok_or_else(|| error(Kind::CleanupFailed, "tool World is no longer available"))?;
     let (reply, receiver) = oneshot::channel();
-    sender.send(move |world| {
+    sender.send_event(ClosureEvent::new(move |world| {
         let _ = reply.send(work(world));
-    });
+    }));
     drop(sender);
     receiver
         .await
@@ -789,7 +805,7 @@ pub(crate) async fn inject_tools(
     .await
 }
 pub(crate) async fn register_from_execution(
-    weak: std::sync::Weak<WorldClosureSender>,
+    weak: std::sync::Weak<RuntimeEventSender>,
     source: core_plugin::Entity,
     task_id: String,
     invocation: ToolTaskHandle,
@@ -857,11 +873,11 @@ pub(crate) async fn register_from_execution(
                 let sender = weak.clone();
                 let guard = handle.registration_scope().bind(move || {
                     if let Some(sender) = sender.upgrade() {
-                        sender.send(move |world| {
+                        sender.send_event(ClosureEvent::new(move |world| {
                             if let Some(tools) = world.get_component_mut::<Tools>(target) {
                                 tools.revoke(&alias, id);
                             }
-                        });
+                        }));
                     }
                 })?;
                 registrations.push((
@@ -1166,7 +1182,7 @@ async fn host_frame(
 }
 
 async fn call_host(
-    weak: std::sync::Weak<WorldClosureSender>,
+    weak: std::sync::Weak<RuntimeEventSender>,
     source: core_plugin::Entity,
     id: String,
     expected: ToolTaskHandle,
@@ -2820,7 +2836,7 @@ mod world_sender_tests {
     }
     use app_runtime_plugin::RuntimePlugin;
     use async_runtime_plugin::AsyncRuntimePlugin;
-    use closure_plugin::{AppClosureExt, ClosurePlugin};
+    use closure_plugin::ClosureSystem;
     use core_plugin::App;
     use tool_core::ToolExecutionLimits;
     use workspace_core::WorkspaceState;
@@ -2967,13 +2983,12 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         }
     }
 
-    fn injection_fixture() -> (App, Arc<WorldClosureSender>, ToolExecutionContext) {
-        use closure_plugin::WorldClosureExt;
+    fn injection_fixture() -> (App, Arc<RuntimeEventSender>, ToolExecutionContext) {
+        use app_runtime_plugin::WorldEventExt;
 
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE);
+            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem);
         let workspace = app.world_mut().spawn();
         app.world_mut().insert_component(
             workspace,
@@ -3009,7 +3024,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         tasks.register("caller".into(), handle.clone()).unwrap();
         app.world_mut().insert_component(agent, tasks.clone());
         app.world_mut().insert_component(agent, Tools::new());
-        let sender = Arc::new(app.world().closure_sender(RuntimePlugin::UPDATE));
+        let sender = Arc::new(app.world().event_sender());
         let storage_root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
             &storage_root.path().join("agent.sqlite"),
@@ -3269,8 +3284,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(ToolPlugin::new());
         let root = tempfile::tempdir().unwrap();
         let workspace = app.world_mut().spawn();

@@ -1,5 +1,4 @@
 use super::*;
-use closure_plugin::WorldClosureExt;
 use lua_runtime_core::DriverLuaVm;
 #[path = "tool_contract.rs"]
 mod tool_contract;
@@ -8,7 +7,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
 
-fn detached_world_sender() -> std::sync::Weak<closure_plugin::WorldClosureSender> {
+fn detached_world_sender() -> std::sync::Weak<app_runtime_plugin::RuntimeEventSender> {
     std::sync::Weak::new()
 }
 
@@ -198,7 +197,9 @@ async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_
 
         session_extension: None,
         session_identity: "stable-test-session".into(),
-        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+        session_source: Some(SessionSource::from_route(&route(
+            "http://example.invalid/v1".into(),
+        ))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     };
@@ -297,7 +298,9 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
 
         session_extension: None,
         session_identity: "stable-test-session".into(),
-        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+        session_source: Some(SessionSource::from_route(&route(
+            "http://example.invalid/v1".into(),
+        ))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -402,7 +405,9 @@ async fn cancellation_cleanup_budget_replies_error_and_keeps_real_join_active() 
 
         session_extension: None,
         session_identity: "stable-test-session".into(),
-        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+        session_source: Some(SessionSource::from_route(&route(
+            "http://example.invalid/v1".into(),
+        ))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -485,15 +490,14 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
         client: reqwest::Client::new(),
         gate: Arc::new(Mutex::new(StreamGate::default())),
         delivery: delivery(),
-        cleanup_notification: Some((
-            InferenceCleanupSender::Runtime(app.world().event_sender()),
-            cleanup.clone(),
-        )),
+        cleanup_notification: Some((app.world().event_sender(), cleanup.clone())),
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
         session_identity: "stable-test-session".into(),
-        session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+        session_source: Some(SessionSource::from_route(&route(
+            "http://example.invalid/v1".into(),
+        ))),
         agent_instance: String::new(),
         world: detached_world_sender(),
     }));
@@ -600,16 +604,13 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     use core_plugin::App;
 
     let mut app = App::new();
-    use closure_plugin::AppClosureExt;
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-        .add_plugin(closure_plugin::ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE);
-    let world = Arc::new(app.world().closure_sender(RuntimePlugin::UPDATE));
+        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem);
+    let world = Arc::new(app.world().event_sender());
     app.world_mut().insert_resource(HttpRuntime {
         world,
         client: reqwest::Client::new(),
-        schedule: RuntimePlugin::UPDATE.into(),
     });
     app.add_system(RuntimePlugin::UPDATE, crate::system::inference_system);
     let agent = app.world_mut().spawn();
@@ -2083,7 +2084,9 @@ async fn launch_guard_preserves_original_reply_and_finishes_pending_handle() {
 
                 session_extension: None,
                 session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+                session_source: Some(SessionSource::from_route(&route(
+                    "http://example.invalid/v1".into(),
+                ))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2127,7 +2130,9 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
 
                 session_extension: None,
                 session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+                session_source: Some(SessionSource::from_route(&route(
+                    "http://example.invalid/v1".into(),
+                ))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2149,14 +2154,12 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
 #[tokio::test]
 async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
     use app_runtime_plugin::RuntimePlugin;
-    use async_runtime_plugin::{AsyncContext, AsyncRuntimePlugin};
-    use closure_plugin::{AppClosureExt, ClosurePlugin};
+    use async_runtime_plugin::AsyncRuntimePlugin;
     use core_plugin::App;
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE);
+        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem);
     let handle = pending_handle();
     let (reply, received) = oneshot::channel();
     let launch = InferenceLaunchGuard {
@@ -2177,7 +2180,9 @@ async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
 
                 session_extension: None,
                 session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+                session_source: Some(SessionSource::from_route(&route(
+                    "http://example.invalid/v1".into(),
+                ))),
                 agent_instance: String::new(),
                 world: detached_world_sender(),
             }))),
@@ -2185,10 +2190,15 @@ async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
         armed: true,
     };
     let context = Arc::downgrade(&launch.fallback.slot);
-    app.world()
-        .send_async_closure(RuntimePlugin::UPDATE, move |_: AsyncContext| {
-            launch_inference(launch)
-        });
+    app.world().send_event(ClosureEvent::new(move |world| {
+        let events = world.event_sender();
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                events.send_event(InferenceLaunchResult(launch_inference(launch).await));
+            });
+    }));
     assert!(!handle.is_finished());
     drop(app);
     assert!(
@@ -2593,7 +2603,14 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
         let (url, sender, server, captured) = http_server_with_request().await;
         let mut request = request();
         request.tag = tag.clone();
-        let domain = prepare_domain(&request, &route(url.clone()), vec![], "stable-test-session".into(), None).unwrap();
+        let domain = prepare_domain(
+            &request,
+            &route(url.clone()),
+            vec![],
+            "stable-test-session".into(),
+            None,
+        )
+        .unwrap();
         let outbound = build_request(domain, &route(url)).unwrap();
         let (fragments, receiver) = mpsc::channel(8);
         let worker = tokio::spawn(read_provider(
@@ -3084,7 +3101,6 @@ fn response_extensions_survive_accumulation_and_full_message_without_session_lea
 
 #[tokio::test]
 async fn session_extension_commits_only_to_the_current_live_agent_request() {
-    use closure_plugin::AppClosureExt;
     for rejected in [
         "accepted",
         "cancelled",
@@ -3095,8 +3111,10 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
     ] {
         let mut app = core_plugin::App::new();
         app.add_plugin(app_runtime_plugin::RuntimePlugin::default())
-            .add_plugin(closure_plugin::ClosurePlugin)
-            .add_closure_system(app_runtime_plugin::RuntimePlugin::UPDATE);
+            .add_system(
+                app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
+                closure_plugin::ClosureSystem,
+            );
         let entity = app.world_mut().spawn();
         let component = Agent::new(entity, entity, "task".into(), std::env::temp_dir());
         let instance = component.instance().to_owned();
@@ -3126,10 +3144,7 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
                 current: Some(handle.clone()),
             },
         );
-        let world_access = Arc::new(
-            app.world()
-                .closure_sender(app_runtime_plugin::RuntimePlugin::UPDATE),
-        );
+        let world_access = Arc::new(app.world().event_sender());
         let context = InferenceContext {
             request: request.clone(),
             reply: None,
@@ -3138,7 +3153,9 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
             tools: vec![],
             session_extension: None,
             session_identity: session_identity.clone(),
-            session_source: Some(SessionSource::from_route(&route("http://example.invalid/v1".into()))),
+            session_source: Some(SessionSource::from_route(&route(
+                "http://example.invalid/v1".into(),
+            ))),
             agent_instance: instance.clone(),
             world: Arc::downgrade(&world_access),
             deadline: tokio::time::Instant::now() + Duration::from_secs(5),
@@ -3191,7 +3208,15 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
             let component = app.world().get_component::<Agent>(entity).unwrap();
             let stored = component.session_extension().unwrap();
             assert_ne!(stored, "next-session");
-            assert_eq!(context.session_source.as_ref().unwrap().unwrap(Some(stored)).unwrap(), Some("next-session".into()));
+            assert_eq!(
+                context
+                    .session_source
+                    .as_ref()
+                    .unwrap()
+                    .unwrap(Some(stored))
+                    .unwrap(),
+                Some("next-session".into())
+            );
             assert_eq!(component.session_identity(), context.session_identity);
         } else {
             assert_eq!(result.unwrap_err().kind, Kind::Cancelled);

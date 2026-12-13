@@ -1,10 +1,10 @@
+use crate::MclImportConfig;
 use crate::types::*;
-use crate::{InstalledMcl, MclImportConfig};
 use address::{Address, ParsedAddress, resolve_file};
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use app_runtime_plugin::WorldEventExt;
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::{WorldClosureExt, WorldClosureSender};
+use closure_plugin::ClosureEvent;
 use core_plugin::{Entity, World};
 use futures_util::FutureExt;
 use inference_core::{
@@ -202,11 +202,6 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             }
         };
         let owns_lock = !matches!(&operation,MclOperation::Effect{name,..}if matches!(name.as_str(),"tool_call"|"inference"|"finish_turn"));
-        let schedule = world
-            .get_resource::<InstalledMcl>()
-            .expect("MCL plugin is not installed")
-            .schedule
-            .clone();
         let queue = world.get_component_mut::<MclQueue>(target).unwrap();
         if owns_lock {
             queue.locked.store(true, Ordering::Release);
@@ -223,7 +218,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             locked: queue.locked.clone(),
             owns_lock,
             drain: queue.drain.clone(),
-            world: world.closure_sender(&schedule),
+            world: world.event_sender(),
             settled: false,
         };
         let instance = world
@@ -234,7 +229,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             operation,
             cancel,
             events: world.event_sender(),
-            world: world.closure_sender(&schedule),
+            world: world.event_sender(),
             instance,
             turn: world
                 .get_component::<Agent>(target)
@@ -641,13 +636,13 @@ fn alias_parameter(
 }
 
 async fn in_world<T: Send + 'static>(
-    sender: &WorldClosureSender,
+    sender: &RuntimeEventSender,
     work: impl FnOnce(&mut World) -> Result<T, MclError> + Send + 'static,
 ) -> Result<T, MclError> {
     let (reply, receiver) = oneshot::channel();
-    sender.send(move |world| {
+    sender.send_event(ClosureEvent::new(move |world| {
         let _ = reply.send(work(world));
-    });
+    }));
     receiver
         .await
         .map_err(|_| error(MclErrorKind::CleanupFailed, "World action reply was lost"))?

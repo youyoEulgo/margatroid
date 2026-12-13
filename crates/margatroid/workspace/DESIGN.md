@@ -157,8 +157,8 @@ start_workspace_system(world: &mut World)
 
 delete_workspace_system(world: &mut World)
     处理事件：DeleteWorkspace
-    接收闭包结果：Result<WorkspaceCleanupResult, WorkspaceError>
-    提交闭包：Future<Output = Result<WorkspaceCleanupResult, WorkspaceError>>
+    接收闭包结果：WorkspaceCleanupResult普通事件
+    提交闭包：Future<Output = ()>，通过RuntimeEventSender发送WorkspaceCleanupResult
     产出事件：None
     行为：接收DeleteWorkspace，校验目标Workspace及其管理目录，目录必须位于WorkspaceConfig.root内，且不包含project_root；仅Running或Error状态可受理删除，记录目录后将状态置为Deleting；Deleting状态拒绝重复删除；受理失败通过原reply直接回复错误。
         状态实际转为Deleting后，通过WorkspaceUpdateContext::notify(Changed)发布变化。
@@ -166,8 +166,8 @@ delete_workspace_system(world: &mut World)
         克隆ToolTasks、数据库及原reply交给异步闭包；先取消所有已受理任务并等待finish()，再等待database.wait_idle()确认在途创建及归档凭证全部释放。
         任一任务清理失败时仍等待本轮其他已请求关闭项收口，再返回清理错误，不继续wait_idle或关闭数据库。
         任务必须将已受理Agent创建监督收口，取消不会丢失StartAgent的reply或遗留未绑定实体。
-        清理完成后返回携带完整Entity及原reply的闭包结果，不跨await持有World或组件借用。
-        System接收成功结果后，复核完整Entity仍对应原Workspace且状态为Deleting，同步调用Workspace.database.close()关闭数据库；此时无在途操作，若受理计数非零则返回Busy而不阻塞World。
+        清理完成后发送携带完整Entity、原reply及Result<(), WorkspaceError>的WorkspaceCleanupResult普通事件，不跨await持有World或组件借用。
+        System读取结果事件并核对其result成功后，复核完整Entity仍对应原Workspace且状态为Deleting，同步调用Workspace.database.close()关闭数据库；此时无在途操作，若受理计数非零则返回Busy而不阻塞World。
         数据库关闭前调用WorkspaceUpdateContext::notify(Closing)，使该Workspace的数据库和任务同步来源失效；数据库关闭通知须使观察者结束，不等待需由World处理的额外轮询。
         数据库关闭成功后销毁实体，释放其所有组件，调用WorkspaceUpdateContext::notify(Removed)，再删除已记录的管理目录；不删除project_root或共享资源。
         任务清理或数据库关闭失败时保留实体及目录，将状态置为Error并通过原reply返回错误，不恢复任务受理；调用WorkspaceUpdateContext::notify(Changed)发布实际Error状态，可再次收到删除事件后重试。

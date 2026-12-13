@@ -14,10 +14,10 @@ mod system;
 mod types;
 mod ui;
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
-use async_runtime_plugin::{AsyncContext, AsyncRuntimeHandle, WorldAsyncExt};
+use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
+use async_runtime_plugin::AsyncRuntimeHandle;
 use axum_plugin::{AppAxumExt, AxumHandle};
-use closure_plugin::WorldClosureExt;
+use closure_plugin::ClosureEvent;
 use config_core::MargatroidConfig;
 use core_plugin::{App, Plugin};
 use types::*;
@@ -62,7 +62,7 @@ impl Plugin for DtoPlugin {
         let agent_context = probes::get_or_create_agent_context(app.world_mut());
         probes::install_resource_bindings(app.world_mut(), agent_context);
         let state = DtoState {
-            world: app.world().closure_sender(RuntimePlugin::UPDATE),
+            world: app.world().event_sender(),
             ingress: app
                 .world()
                 .get_resource::<MargatroidConfig>()
@@ -78,11 +78,9 @@ impl Plugin for DtoPlugin {
             lifetime,
         };
         let events = state.events.clone();
-        app.world()
-            .send_async_closure(RuntimePlugin::UPDATE, move |context: AsyncContext| {
-                let _ = events.set(context);
-                async { Ok::<_, DtoAsyncError>(DtoInitialized) }
-            });
+        app.world().send_event(ClosureEvent::new(move |world| {
+            let _ = events.set(world.event_sender());
+        }));
         app.world_mut().insert_resource(state.clone());
         app.world_mut().insert_resource(SyncObservations::default());
         probes::initialize_agent_sources(app.world_mut());

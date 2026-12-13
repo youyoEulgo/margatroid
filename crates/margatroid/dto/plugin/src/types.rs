@@ -9,9 +9,9 @@ use tokio::sync::oneshot;
 
 #[derive(Clone)]
 pub(crate) struct DtoState {
-    pub world: closure_plugin::WorldClosureSender,
+    pub world: app_runtime_plugin::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
-    pub events: Arc<std::sync::OnceLock<async_runtime_plugin::AsyncContext>>,
+    pub events: Arc<std::sync::OnceLock<app_runtime_plugin::RuntimeEventSender>>,
     pub clients: Clients,
     pub lifetime: axum_plugin::AxumLifetime,
 }
@@ -36,14 +36,7 @@ pub(crate) struct AbortTurnControl {
 }
 impl Event for AbortTurnControl {}
 #[derive(Clone, Debug)]
-pub(crate) struct DtoInitialized;
-#[derive(Clone, Debug)]
 pub(crate) struct DtoAsyncError(pub String);
-impl From<async_runtime_plugin::AsyncTaskError> for DtoAsyncError {
-    fn from(error: async_runtime_plugin::AsyncTaskError) -> Self {
-        Self(error.to_string())
-    }
-}
 #[derive(Default)]
 pub(crate) struct SyncObservations {
     pub records: BTreeMap<Entity, RecordWatchSlot>,
