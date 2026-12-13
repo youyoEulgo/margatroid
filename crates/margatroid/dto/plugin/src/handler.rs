@@ -2,8 +2,9 @@ use crate::{projection, types::*};
 use address::WorldAddressExt;
 use agent_core::{Agent, WorldAgentExt};
 use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::WorldAsyncExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
 use client_core::{ClientDisconnected, ClientFrame, ClientIdentity, ConnectionId};
+use closure_plugin::ClosureEvent;
 use core_plugin::{Entity, World};
 use futures_util::{
     FutureExt,
@@ -691,15 +692,16 @@ fn model_config(world: &World, object: Box<dyn Any + Send>, write: bool) {
                 return;
             };
             let guard = world.get_resource::<DtoState>().unwrap().lifetime.track();
-            world.send_async_closure(
-                app_runtime_plugin::RuntimePlugin::UPDATE,
-                move || async move {
-                    let _guard = guard;
-                    let result = ($body)(source, &request.input).await;
-                    deliver(&request.reply, result);
-                    Ok::<_, DtoAsyncError>(())
-                },
-            );
+            world.send_event(ClosureEvent::new(move |world| {
+                world
+                    .get_resource::<AsyncRuntimeHandle>()
+                    .unwrap()
+                    .spawn(async move {
+                        let _guard = guard;
+                        let result = ($body)(source, &request.input).await;
+                        deliver(&request.reply, result);
+                    });
+            }));
         }};
     }
     if write {
@@ -748,21 +750,23 @@ fn records(world: &World, route: &str, object: Box<dyn Any + Send>) {
                 after_sequence: r.input.after_sequence,
                 limit: r.input.limit.unwrap_or(50),
             };
-            world.send_async_closure(
-                app_runtime_plugin::RuntimePlugin::UPDATE,
-                move || async move {
-                    let result = tokio::task::spawn_blocking(move || $function(&storage, range))
-                        .await
-                        .unwrap_or_else(|e| {
-                            Err(storage_core::StorageError::new(
-                                storage_core::StorageErrorKind::WorkerFailed,
-                                e.to_string(),
-                            ))
-                        });
-                    deliver(&r.reply, result);
-                    Ok::<_, DtoAsyncError>(())
-                },
-            );
+            world.send_event(ClosureEvent::new(move |world| {
+                world
+                    .get_resource::<AsyncRuntimeHandle>()
+                    .unwrap()
+                    .spawn(async move {
+                        let result =
+                            tokio::task::spawn_blocking(move || $function(&storage, range))
+                                .await
+                                .unwrap_or_else(|e| {
+                                    Err(storage_core::StorageError::new(
+                                        storage_core::StorageErrorKind::WorkerFailed,
+                                        e.to_string(),
+                                    ))
+                                });
+                        deliver(&r.reply, result);
+                    });
+            }));
         }};
     }
     match route {
@@ -1048,7 +1052,7 @@ pub(crate) async fn workspace_file_handler(
         }
         validate_workspace_file_path(&path)?;
         let (tx, rx) = oneshot::channel();
-        state.world.send(move |world| {
+        state.world.send_event(ClosureEvent::new(move |world| {
             let result = world
                 .entity_by_address(&workspace)
                 .ok()
@@ -1062,7 +1066,7 @@ pub(crate) async fn workspace_file_handler(
                     }
                 });
             let _ = tx.send(result);
-        });
+        }));
         let root = tokio::select! {
             biased;
             _=state.lifetime.cancelled()=>return Err(Status::SERVICE_UNAVAILABLE),

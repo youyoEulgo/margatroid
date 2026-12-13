@@ -111,3 +111,5 @@ Agent 的 `session_identity()` 是独立于运行实例、通过存储恢复的�
 九种原有组合均选择对应厂商的原生解码路径，捕获原生项身份、签名、加密材料和正文/思考区间，形成版本化消息扩展。Chat 支持 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted` 详情及 `reasoning_opaque`，保留原始 `reasoning`、`reasoning_content` 或 `reasoning_text` 字段选择；未知详情类型返回 `ResponseInvalid`。文本继续来自领域消息的唯一正文与思考。扩展逐项匹配 version、provider、API、model、认证端点与思考配置作用域、工具定义及原始领域前缀、内容 guard 后，具体处理器还原可表达的原生布局；其他目标采用各自的通用内容投影与上表失败条件。扩展响应沿唯一分片/累积器返回，成功会话更新以 HTTP 启动前捕获的实际路由来源包装，再复核 Agent 实例、来源及当前请求，经 World 的 Agent 提交入口保存后交付原回复。持久 envelope 和私有 value 不进入 HTTP 或客户端 full 消息；已有消息 extension 的来源与回放逻辑保持独立。
 
 领域文本投影沿用Margatroid的流式累计规则：Responses摘要及思考片段按到达顺序进入同一reasoning字符串，原生回放通过分段区间还原各自的summary与content数组。pi-ai在展示文本中使用的摘要空行分隔属于其文本投影规则；本实现的原生请求分段由消息扩展保持。Chat按reasoning_content、reasoning、reasoning_text顺序采用首个非空字符串，详情中的重复明文复用已有区间，独有明文在完成时进入同一reasoning。
+
+运行设施适配使用 `RuntimeEventSender` 与普通 `ClosureEvent`；应用在 `PRE_UPDATE` 注册一次 `ClosureSystem`。启动结果通过插件私有事件交付，清理完成仍以真实任务 join 为准，装配代码见 [plugin README](plugin/README.md)。

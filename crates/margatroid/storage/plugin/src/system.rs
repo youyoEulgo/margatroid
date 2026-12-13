@@ -1,6 +1,6 @@
 use crate::{
     handler::{handle_storage_request, handle_storage_result},
-    types::{StorageOutput, StorageTaskError},
+    types::StorageResult,
 };
 use core_plugin::World;
 use storage_core::StorageRequest;
@@ -12,12 +12,12 @@ pub(crate) fn storage_system(world: &mut World) {
         .cloned()
         .collect();
     let results: Vec<_> = world
-        .event_reader::<Result<StorageOutput, StorageTaskError>>()
+        .event_reader::<StorageResult>()
         .into_iter()
         .cloned()
         .collect();
     for result in results {
-        handle_storage_result(world, result);
+        handle_storage_result(world, result.0);
     }
     for request in requests {
         handle_storage_request(world, request);

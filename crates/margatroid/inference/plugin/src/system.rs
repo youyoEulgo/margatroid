@@ -1,11 +1,10 @@
+use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::WorldClosureExt;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use inference_core::{ActiveInference, InferenceRequest, InitInference};
 
-use crate::types::{
-    HttpRuntime, InferenceCleanupFinished, InferenceLaunchError, InferenceLaunchOutput,
-};
+use crate::types::{InferenceCleanupFinished, InferenceLaunchResult};
 
 pub(crate) fn init_inference_system(world: &mut World) {
     let requests = world
@@ -19,8 +18,8 @@ pub(crate) fn init_inference_system(world: &mut World) {
 }
 
 pub(crate) fn inference_system(world: &mut World) {
-    for result in world.event_reader::<Result<InferenceLaunchOutput, InferenceLaunchError>>() {
-        if let Err(failure) = result {
+    for result in world.event_reader::<InferenceLaunchResult>() {
+        if let Err(failure) = &result.0 {
             if let Some(fallback) = &failure.fallback {
                 fallback.fail(failure.error.clone());
             }
@@ -94,18 +93,13 @@ pub(crate) fn handle_cleanup_finished(world: &mut World, cleanup: InferenceClean
         wake_current(world, cleanup);
         return;
     }
-    let schedule = world
-        .get_resource::<HttpRuntime>()
-        .expect("inference runtime missing")
-        .schedule
-        .clone();
-    let sender = world.closure_sender(&schedule);
+    let sender = world.event_sender();
     world
         .get_resource::<AsyncRuntimeHandle>()
         .expect("inference async runtime missing")
         .spawn(async move {
             if handle.wait_finished().await.is_ok() {
-                sender.send(move |world| wake_current(world, cleanup));
+                sender.send_event(ClosureEvent::new(move |world| wake_current(world, cleanup)));
             }
         });
 }

@@ -59,7 +59,7 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         不注册统一通用HTTP/WebSocket事件路由；bind参数交AxumPlugin，ingress由config_core拥有并由DTO handler直接校验。
         Client共享槽位同时拥有连接身份及sender，World与Axum持有同一Arc；取消ConnState副本和长期固定sender快照，发送源每次直接筛选当前Client。
         DtoPlugin在build中自行注册/ws原生Router及自有State，UiPlugin自行注册静态Router；Compose不再手工调用UiPlugin::router后add_http_routes。
-        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP由普通send_async_closure运行整个Axum服务，ECS继续推进。
+        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP投递普通ClosureEvent，由该闭包通过AsyncRuntimeHandle::spawn运行整个Axum服务，ECS继续推进。
         handler可直接返回Response、使用专用channel/oneshot或发送自己的事件，不要求统一通用网络事件。
         AxumPlugin仅作为领域基础设施允许DTO/UI依赖；业务plugin之间仍不得互相依赖。
         安装时固定abort_control_system于RuntimePlugin::PRE_UPDATE；mcl_command_system、inference_system和tool_execute_system只允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；不新增调度metadata，不修改mecs调度实现。

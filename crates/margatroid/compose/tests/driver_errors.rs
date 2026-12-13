@@ -1,6 +1,6 @@
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
@@ -60,8 +60,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(LuaRuntimePlugin::new());
         let owner = app.world_mut().spawn();
@@ -97,14 +96,14 @@ impl Fixture {
         let output = Arc::new(Mutex::new(Vec::new()));
         let forwarded = output.clone();
         let events = app.world().event_sender();
-        let closures = app.world().closure_sender(RuntimePlugin::UPDATE);
+        let closures = app.world().event_sender();
         app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let closures=closures.clone();let forwarded=forwarded.clone();Box::pin(async move{
             match method.as_str(){
                 "execution_finished"|"tools_register"|"task_return_result"=>Ok(json!({})),
                 "agent_create"=>Ok(json!({"address":"/unit/driver-errors"})),
                 "task_append_output"=>{forwarded.lock().unwrap().push(args);Ok(Value::Null)},
                 "agent_info"=>Ok(json!({"address":"/unit/driver-errors","inference":{"model":"fixture"},"model":{"context_window_tokens":4096}})),
-                "wait"=>{let(tx,rx)=oneshot::channel();closures.send(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());});let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
+                "wait"=>{let(tx,rx)=oneshot::channel();closures.send_event(ClosureEvent::new(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());}));let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
                 "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
                 "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
                 _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"unknown service")),
@@ -675,7 +674,10 @@ end
             assert_eq!(state.history.len(), 3);
             assert_eq!(state.history[0]["type"], "tag");
             assert_eq!(state.history[1]["type"], "error");
-            assert_eq!(state.history[2]["tag"], json!({"token":state.history[0]["tag"]["token"],"failed":{}}));
+            assert_eq!(
+                state.history[2]["tag"],
+                json!({"token":state.history[0]["tag"]["token"],"failed":{}})
+            );
             assert_eq!(state.history[1]["message"], "provider connection refused");
             assert!(
                 !state
@@ -726,7 +728,10 @@ end
             assert_eq!(state.history.len(), 3);
             assert_eq!(state.history[0]["type"], "tag");
             assert_eq!(state.history[1]["type"], "error");
-            assert_eq!(state.history[2]["tag"], json!({"token":state.history[0]["tag"]["token"],"failed":{}}));
+            assert_eq!(
+                state.history[2]["tag"],
+                json!({"token":state.history[0]["tag"]["token"],"failed":{}})
+            );
             assert!(state.conversation.is_empty());
             assert!(state.snapshots.is_empty());
             assert!(
@@ -960,7 +965,10 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
             let failures = failed_markers(&state);
             assert_eq!(failures.len(), 2);
-            assert_eq!(failures[0]["tag"]["token"], state.inference_tags[0].as_ref().unwrap()["token"]);
+            assert_eq!(
+                failures[0]["tag"]["token"],
+                state.inference_tags[0].as_ref().unwrap()["token"]
+            );
             assert_ne!(failures[0]["tag"]["token"], failures[1]["tag"]["token"]);
             assert!(state.inference_responses.is_empty());
             assert!(!state.working);
@@ -1040,7 +1048,10 @@ async fn oversized_body_without_earlier_context_finishes_without_inference_or_re
         assert_eq!(state.history.len(), 5);
         assert_eq!(state.history[2]["message"], "No earlier context to compact");
         assert_eq!(failed_markers(&state).len(), 2);
-        assert_eq!(state.history[3]["tag"]["token"], state.history[1]["tag"]["token"]);
+        assert_eq!(
+            state.history[3]["tag"]["token"],
+            state.history[1]["tag"]["token"]
+        );
         assert!(state.history[4]["tag"]["failed"].is_object());
     }
     fixture.close(Some(instance)).await;
@@ -1349,7 +1360,10 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
         assert_eq!(retry_markers(&state).len(), 5);
         let failures = failed_markers(&state);
         assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0]["tag"], json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}}));
+        assert_eq!(
+            failures[0]["tag"],
+            json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}})
+        );
         assert_eq!(state.history.last().unwrap(), failures[0]);
         assert_eq!(
             state
@@ -1427,13 +1441,11 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
             fixture.settle().await;
             {
                 let mut state = fixture.commands.lock().unwrap();
-                state
-                    .pending
-                    .push_back({
-                        let mut failure = retry_error(code, details.clone(), "classified-error");
-                        failure["tag"] = json!({"token":"classified-group"});
-                        failure
-                    });
+                state.pending.push_back({
+                    let mut failure = retry_error(code, details.clone(), "classified-error");
+                    failure["tag"] = json!({"token":"classified-group"});
+                    failure
+                });
                 state.working = true;
             }
             fixture.app.world().driver_wake(&instance).unwrap();
@@ -1464,7 +1476,10 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
                 let failures = failed_markers(&state);
                 assert_eq!(failures.len(), usize::from(!expected_retry));
                 if !expected_retry {
-                    assert_eq!(failures[0]["tag"], json!({"token":"classified-group","failed":{}}));
+                    assert_eq!(
+                        failures[0]["tag"],
+                        json!({"token":"classified-group","failed":{}})
+                    );
                     assert_eq!(state.history.last().unwrap(), failures[0]);
                 }
                 assert!(state.compact_prefixes.is_empty());
@@ -1504,7 +1519,10 @@ async fn permanent_failure_during_retry_stops_without_waiting_for_the_remaining_
         assert_eq!(retry_markers(&state).len(), 1);
         let failures = failed_markers(&state);
         assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0]["tag"]["token"], state.inference_tags[0].as_ref().unwrap()["token"]);
+        assert_eq!(
+            failures[0]["tag"]["token"],
+            state.inference_tags[0].as_ref().unwrap()["token"]
+        );
         assert_eq!(state.history.last().unwrap(), failures[0]);
         assert_eq!(
             state

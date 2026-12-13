@@ -18,13 +18,13 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 展示真实异步流程：
 
-1. 创建 `App`，插入 `SandboxObserverFactory`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin` 和 `ClosurePlugin`，为 `RuntimePlugin::UPDATE` 调用 `add_closure_system`。
+1. 创建 `App`，插入 `SandboxObserverFactory`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包执行器。
 2. 安装 `SandboxResourcePlugin`，创建 owner，准备绝对脚本路径和 alias。
 3. 创建 oneshot channel，包装 sender 为 `Arc<Mutex<Option<_>>>`，构造 `ImportSandbox`。
 4. 调用 `world.emit_event(request)`，持续驱动 App 并接收最终结果。
 5. 成功后通过 owner 的 `Sandboxes` 或 `sandbox_path` 取得登记路径。
 
-`new` / `default` 使用 `RuntimePlugin::UPDATE`，`with_schedule` 选择已注册闭包执行器的循环 schedule，
+`new` / `default` 使用 `RuntimePlugin::UPDATE`，`with_schedule` 选择已存在的循环 schedule，
 `with_limits` 设置脚本预算。插件安装检查运行时、唯一安装和 schedule，配置错误触发断言。
 发布时创建 `Sandboxes` 需要 `SandboxObserverFactory` Resource；装配方在处理请求前提供它。
 
@@ -39,6 +39,8 @@ Handler 认领回复端后提交异步服务，blocking worker 规范化路径�
 成功时取得 owner 的通用列表回调，创建所需集合，再插入单个 alias 并回复。
 同 alias 成功导入会替换路径；失败保留原有条目。集合保存规范路径，脚本正文属于本次校验材料。
 选择与后续活动读取使用 core 的独立接口。
+
+导入通过普通 `ClosureEvent` 取得 `AsyncRuntimeHandle` 和 `event_sender()`，再以 `spawn` 提交拥有上下文的 `Future<Output = ()>`。任务等待 `tokio::spawn` 的 join，将成功、校验失败或映射后的 `JoinError` 包装为私有 `ImportResult(Result<ImportOutput, ImportTaskError>)` 事件，由现有领域 System 消费。任务 panic 或提交期间丢弃任务时，拥有回复端的 `ImportReplyGuard` 回复 `WorkerFailed`；正常结果在发布后回复。闭包执行器独立注册在 `PRE_UPDATE`，领域结果由配置的循环 schedule 处理。
 
 ## 接口参考
 

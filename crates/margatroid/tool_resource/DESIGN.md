@@ -126,14 +126,14 @@ ImportTool：路径登记请求，公开事件
 crate公开：
 ```text
 tool_resource_system(world: &mut World)
-    处理事件：ImportTool
-    接收闭包结果：Result<ImportOutput, ImportError>
-    提交闭包：validate_import(ImportContext) -> Future<Output = Result<ImportOutput, ImportError>>
-    产出事件：None
+    处理事件：ImportTool, ImportResult
+    接收闭包结果：ImportResult(Result<ImportOutput, ImportTaskError>)
+    提交闭包：ClosureEvent -> AsyncRuntimeHandle::spawn(Future<Output = ()>)
+    产出事件：ClosureEvent；异步任务发送ImportResult
     oneshot回复：Result<(), ToolResourceError>
     行为：
         ImportTool -> handle_import
-        Result<ImportOutput, ImportError> -> handle_import_result
+        ImportResult(Ok(output) | Err(Validation(error))) -> handle_import_result；Err(Runtime)由reply guard完成原回复
 ```
 
 # handler
@@ -146,7 +146,8 @@ handle_import(world: &mut World, request: ImportTool)
     行为：
         认领reply
         validate owner、alias、cancel
-        send_async_closure(validate_import)
+        发送ClosureEvent，在闭包内取得AsyncRuntimeHandle与event_sender()；spawn拥有上下文的Future<Output = ()>。
+        Future等待tokio::spawn校验任务的join，用本地From<JoinError>映射Runtime，发送ImportResult事件；校验任务持有ImportReplyGuard，正常返回前解除guard。
         failure: reply Err(error)
 
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
@@ -158,6 +159,9 @@ handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError
 
 私有：
 ```text
+ImportReplyGuard(Option<ImportContext>)
+    drop(&mut self)
+        行为：仍持有上下文时取走原reply并回复WorkerFailed，正常校验返回前置None。
 validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, ImportError>>
     行为：
         await spawn_blocking(验证规范路径和文件; read_tool)
@@ -171,9 +175,12 @@ validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, 
 
 私有：
 ```text
+ImportConfig：impl Resource；空安装标记，用于拒绝重复安装
 ImportContext：导入上下文--owner、alias、path、cancel和原reply
 ImportOutput：校验成功载荷--ImportContext、规范化script_path、description和input_schema；脚本正文在校验后释放
 ImportError：校验失败载荷--ImportContext及ToolResourceError
+ImportTaskError：Validation(ImportError) | Runtime；impl From<tokio::task::JoinError>映射Runtime
+ImportResult(Result<ImportOutput, ImportTaskError>)：Clone，impl Event，crate私有结果事件
 ```
 
 # types pub

@@ -1,10 +1,10 @@
 use std::net::SocketAddr;
 
-use async_runtime_plugin::{AsyncContext, AsyncTaskError};
+use app_runtime_plugin::RuntimeEventSender;
 use axum::Router;
 use core_plugin::{Event, Resource};
 
-use crate::{AxumError, AxumErrorKind, AxumHandle};
+use crate::{AxumError, AxumHandle};
 
 pub(crate) struct AxumBind(pub SocketAddr);
 impl Resource for AxumBind {}
@@ -13,7 +13,7 @@ pub(crate) struct AxumContext {
     pub router: Router,
     pub bind: SocketAddr,
     pub handle: AxumHandle,
-    pub events: Option<AsyncContext>,
+    pub events: Option<RuntimeEventSender>,
     pub owner: Option<crate::handler::CompletionOwner>,
 }
 
@@ -23,12 +23,5 @@ impl Event for AxumStarted {}
 pub(crate) struct AxumStopped;
 
 pub(crate) struct AxumTaskError(pub AxumError);
-impl From<AsyncTaskError> for AxumTaskError {
-    fn from(error: AsyncTaskError) -> Self {
-        let kind = match error {
-            AsyncTaskError::Panicked { .. } => AxumErrorKind::Panicked,
-            _ => AxumErrorKind::Cancelled,
-        };
-        Self(AxumError::new(kind, error.to_string()))
-    }
-}
+pub(crate) struct AxumFinished(pub Result<AxumStopped, AxumTaskError>);
+impl Event for AxumFinished {}

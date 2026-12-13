@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use closure_plugin::WorldClosureSender;
+use app_runtime_plugin::RuntimeEventSender;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -32,7 +32,7 @@ pub(crate) struct ToolExecutionContext {
     pub cleanup_proven: Arc<std::sync::atomic::AtomicBool>,
     pub trusted_path: Arc<Mutex<PathBuf>>,
     pub tool_entry: ToolEntry,
-    pub world: std::sync::Weak<WorldClosureSender>,
+    pub world: std::sync::Weak<RuntimeEventSender>,
     pub sandbox_path: Option<PathBuf>,
     pub project_root: PathBuf,
     pub runner_path: PathBuf,
@@ -213,11 +213,5 @@ pub(crate) struct ToolLaunchError {
     pub fallback: Option<crate::handler::ToolLaunchFallback>,
     pub error: ToolError,
 }
-impl From<async_runtime_plugin::AsyncTaskError> for ToolLaunchError {
-    fn from(error: async_runtime_plugin::AsyncTaskError) -> Self {
-        Self {
-            fallback: None,
-            error: ToolError::new(tool_core::ToolErrorKind::SubmitFailed, error.to_string()),
-        }
-    }
-}
+pub(crate) struct ToolLaunchResult(pub Result<ToolLaunchOutput, ToolLaunchError>);
+impl core_plugin::Event for ToolLaunchResult {}

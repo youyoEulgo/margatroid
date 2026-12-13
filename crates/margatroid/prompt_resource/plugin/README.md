@@ -17,13 +17,13 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 展示可执行流程：
 
-1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`、`ClosurePlugin`，为 `RuntimePlugin::UPDATE` 调用 `add_closure_system`，再安装 `PromptResourcePlugin`。
+1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包执行器，再安装 `PromptResourcePlugin`。
 2. 创建 owner，准备提示词目录的绝对入口路径与 alias。
 3. 创建 oneshot channel，包装 sender 为 `Arc<Mutex<Option<_>>>`，构造 `ImportPrompt`。
 4. 调用 `world.emit_event(request)`，持续驱动 App 并接收最终回复。
 5. 成功后通过 `WorldPromptResourceExt::prompt_path` 取得路径，按次读取提示词。
 
-`new` / `default` 使用 `RuntimePlugin::UPDATE`；`with_schedule` 选择已注册闭包执行器的循环 schedule，
+`new` / `default` 使用 `RuntimePlugin::UPDATE`；`with_schedule` 选择已存在的循环 schedule，
 `with_limits` 调整默认读取预算。插件安装检查运行时资源、唯一安装和 schedule，配置错误触发断言。
 
 ## 校验与发布
@@ -36,6 +36,8 @@ Handler 认领回复端后，提交异步服务；blocking worker 规范化路�
 结果入口再次检查完整 owner Entity 与取消令牌，创建所需 `Prompts` 并插入单个 alias。
 同 alias 的成功结果替换旧路径，失败保留原条目；发布后发送 `Result<(), PromptResourceError>`。
 正文在本次校验完成后释放，集合保存路径。后续内容读取使用 [core 入口](../core/README.md)。
+
+导入通过普通 `ClosureEvent` 取得 `AsyncRuntimeHandle` 和 `event_sender()`，再以 `spawn` 提交拥有上下文的 `Future<Output = ()>`。任务等待 `tokio::spawn` 的 join，将成功、校验失败或映射后的 `JoinError` 包装为私有 `ImportResult(Result<ImportOutput, ImportTaskError>)` 事件，由现有领域 System 消费。任务 panic 或提交期间丢弃任务时，拥有回复端的 `ImportReplyGuard` 回复 `WorkerFailed`；正常结果在发布后回复。闭包执行器独立注册在 `PRE_UPDATE`，领域结果由配置的循环 schedule 处理。
 
 ## 接口参考
 

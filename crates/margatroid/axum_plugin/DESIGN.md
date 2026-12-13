@@ -85,11 +85,11 @@ start_axum_system(world: &mut World)
     接收闭包结果：None
     提交闭包：run_axum(AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskError>>
     产出事件：None
-    行为：STARTUP取走Router；取得owned监听参数、AxumHandle和运行通知能力，通过send_async_closure提交整个Axum服务。不得使用send_await_closure关闭ECS运行门，不通过临时握手获取Tokio Handle。
+    行为：STARTUP取走Router；取得owned监听参数、AxumHandle和运行通知能力，投递普通ClosureEvent；闭包从World取得RuntimeEventSender和AsyncRuntimeHandle，spawn执行整个Axum服务的owned Future，等待run_axum返回后发送AxumFinished普通结果事件。不暂停ECS运行循环。
 
 axum_result_system(world: &mut World)
     处理事件：AxumStarted--本封装自己的监听生命周期通知
-    接收闭包结果：Result<AxumStopped, AxumTaskError>
+    接收闭包结果：AxumFinished
     提交闭包：None
     产出事件：None
     行为：更新可观察监听状态及最终结果；bind/serve/panic错误交付AxumHandle和应用诊断。通知只描述服务生命周期，不描述网络请求或业务消息。
@@ -121,7 +121,8 @@ run_axum(context: AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskEr
 AxumContext：owned Router、监听参数、AxumHandle及RuntimeEventSender
 AxumStarted：监听地址生命周期通知，插件私有Event
 AxumStopped：服务及已登记工作全部退出的完成载荷
-AxumTaskError：AxumError及必要原始关联，实现From<AsyncTaskError>
+AxumTaskError：AxumError包装，由run_axum在领域内转换业务错误
+AxumFinished：插件私有普通Event，持有Result<AxumStopped, AxumTaskError>，axum_result_system读取其中结果
 ```
 
 # error

@@ -4,7 +4,7 @@
 
 ## 接入应用
 
-完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、World闭包、Axum服务、配置及客户端集合，再安装领域插件和 `DtoPlugin::new()`。
+完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、World闭包、Axum服务、配置及客户端集合，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包System，再安装领域插件和 `DtoPlugin::new()`。闭包API仅使用 `closure_plugin::{ClosureEvent, ClosureSystem}`；保留中止控制和业务路由System的既有顺序。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：
 
@@ -43,7 +43,11 @@ let workspace_updates = bindings.workspace;
 
 客户端注册身份保存在共享Clients Resource的连接槽位，字段为connection_id、client_type与name。注册成功返回name和client_type，网络MCL使用独立External来源及该连接的取消token；Workspace与Agent继续按自己的实体地址定位。
 
+World回调通过 `RuntimeEventSender::send_event(ClosureEvent::new(...))` 投递；只发送通知的上下文也使用 `RuntimeEventSender`，入口就绪状态继续保存在共享 `Arc<OnceLock<_>>`。异步操作由外层ClosureEvent取得运行时，提交owned `Future<Output = ()>`；业务结果通过原oneshot回复，监控调用方显式等待结果并报告任务失败。没有通用兼容层或新增公开业务事件。
+
 来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份并取消连接token。领域中已受理的任务继续沿各自的监督流程完成。
+
+DTO单元测试覆盖磁盘来源过滤、原子替换、设置来源生命周期，以及记录/UI监控在ClosureEvent尚未执行时取消仍必须等待真实完成。验证命令为 `cargo test -p dto_plugin --lib`，父级集成编译为 `cargo check -p compose --tests --keep-going`。本次运行均受DTO范围之外尚未完成的MECS API适配阻塞：DTO测试在axum_plugin依赖编译处停止，父级编译还报告其他领域的旧异步/闭包接口与Result事件错误；尚未获得测试通过结果。
 
 ## 查阅实现
 

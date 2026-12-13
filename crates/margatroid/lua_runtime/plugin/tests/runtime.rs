@@ -1,6 +1,6 @@
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Entity, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
@@ -35,8 +35,7 @@ impl Fixture {
     fn new(config: LuaRuntimeConfig) -> Self {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(LuaRuntimePlugin::new().with_config(config).unwrap());
         let owner = app.world_mut().spawn();
@@ -69,12 +68,12 @@ impl Fixture {
             }),
         );
         let events = app.world().event_sender();
-        let closures = app.world().closure_sender(RuntimePlugin::UPDATE);
+        let closures = app.world().event_sender();
         app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let closures=closures.clone();Box::pin(async move{
             let invalid=|message:&str|LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,message);
             if method=="execution_finished" { Ok(json!({}))
             }else if method=="wait" {
-                let(tx,rx)=oneshot::channel();let source=identity.source;closures.send(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(source).unwrap().wake.clone());});let slot=rx.await.unwrap();let cancel=identity.cancel.clone();
+                let(tx,rx)=oneshot::channel();let source=identity.source;closures.send_event(ClosureEvent::new(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(source).unwrap().wake.clone());}));let slot=rx.await.unwrap();let cancel=identity.cancel.clone();
                 tokio::select!{_=cancel.cancelled()=>Err(invalid("wait cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}
             }else if method=="mcl_execute"{
                 if args["target"]!="/test/runtime"{return Ok(json!({"Error":{"type":"error","message":"target mismatch"}}));}

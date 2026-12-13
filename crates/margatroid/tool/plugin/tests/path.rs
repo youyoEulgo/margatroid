@@ -1,9 +1,9 @@
 #![cfg(target_os = "linux")]
 #[path = "internal/mailbox.rs"]
 mod mailbox_tests;
-use app_runtime_plugin::RuntimePlugin;
+use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Entity, World};
 use serde_json::{json, Value};
 use std::{
@@ -19,8 +19,7 @@ fn app() -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
     app
 }
@@ -157,7 +156,7 @@ fn agent_fixture(world: &mut World) {
         world.insert_component(entity, agent);
         world.insert_component(entity, address::Address::new(&request.address).unwrap());
         world.insert_component(entity, request.persistence.clone());
-        let sender = Arc::new(world.closure_sender(RuntimePlugin::UPDATE));
+        let sender = Arc::new(world.event_sender());
         let storage = request.persistence;
         let handle = agent_core::AgentHandle::new(entity, ready, move || {
             let sender = sender.clone();
@@ -173,10 +172,10 @@ fn agent_fixture(world: &mut World) {
                         )
                     })?;
                 let (tx, rx) = oneshot::channel();
-                sender.send(move |world| {
+                sender.send_event(ClosureEvent::new(move |world| {
                     world.despawn(entity);
                     let _ = tx.send(());
-                });
+                }));
                 rx.await.unwrap();
                 Ok(())
             })

@@ -3,7 +3,7 @@ use agent_core::*;
 use agent_plugin::AgentPlugin;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use std::{
     sync::{
@@ -50,8 +50,7 @@ impl Fixture {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AgentPlugin::new(sync));
         let workspace = app.world_mut().spawn();
         app.world_mut()

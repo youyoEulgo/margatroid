@@ -8,7 +8,7 @@ mod linux {
     use agent_core::WorldAgentExt;
     use app_runtime_plugin::RuntimePlugin;
     use async_runtime_plugin::AsyncRuntimePlugin;
-    use closure_plugin::{AppClosureExt, ClosurePlugin};
+    use closure_plugin::ClosureSystem;
     use core_plugin::{App, Entity};
     use serde_json::{Value, json};
     use std::{
@@ -76,8 +76,7 @@ mod linux {
             let mut app = App::new();
             app.add_plugin(RuntimePlugin::default())
                 .add_plugin(AsyncRuntimePlugin)
-                .add_plugin(ClosurePlugin)
-                .add_closure_system(RuntimePlugin::UPDATE)
+                .add_system(RuntimePlugin::UPDATE, ClosureSystem)
                 .add_plugin(ToolPlugin::new().with_runner_path(std::env::current_exe().unwrap()));
             super::storage_fixture::config_system(&mut app);
             let workspace = app.world_mut().spawn();

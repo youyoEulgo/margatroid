@@ -21,7 +21,7 @@
 ## 跑通一次路径调用
 
 [路径执行测试](tests/path.rs) 展示完整的最小应用：安装 `RuntimePlugin`、`AsyncRuntimePlugin`、
-`ClosurePlugin` 与 closure system，再安装 `ToolPlugin`，给执行实体挂载 `ToolTasks::new()`。
+通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包系统，再安装 `ToolPlugin`，给执行实体挂载 `ToolTasks::new()`。
 应用把实际 runner 路径传入安装函数：
 
 ```rust
@@ -43,10 +43,15 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 ## 一次执行的所有权交接
 
 1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中脚本的 owned 数据。
-2. 注册任务并启动监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
+2. 注册任务后发送普通 `ClosureEvent`；外层闭包取得 `AsyncRuntimeHandle` 和结果发送器，提交拥有上下文的 `Future<Output = ()>`，启动监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
 3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 execute。
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
 5. 结束时监督器回收 worker、后代、管道与临时资源，再通过 core 完成移除。
+
+World 请求通过 `RuntimeEventSender::send_event(ClosureEvent::new(closure))` 投递，发送器不绑定调度。
+`ToolRuntime` 与服务所有者持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调持有 `Weak`，保持关闭时的所有权释放。
+启动 Future 捕获 panic 并发送私有 `ToolLaunchResult`，由既有执行 System 处理失败；launch guard 在取消或交接前失败时保留原回复与清理责任。
+Agent stop 的独立等待 Future 持有原停止回复，等待失败通过 tracing 记录。
 
 协议帧经 stdout 的双向版本化 NDJSON 传输，诊断使用 stderr；相关实现入口见 [handler](src/handler.rs)。
 `return_result` 保留任务存活，自身 `finish` 通过执行控制结束 Lua，结束其他任务则等待实际清理。
@@ -67,6 +72,9 @@ Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督�
 
 Linux监督器使用subreaper回收收养的后代。选中沙箱时通过 `/bin/sh main.sh <worker命令及参数>` 启动，未选中时直接运行worker；资源脚本自行选择隔离后端与策略。内置脚本显式export应用bin到PATH后使用Landstrip 0.22.5，Linux选择container。嵌入方安装ToolPlugin时为需要应用私有依赖的脚本提供MARGATROID_HOME；插件保持调用环境的PATH。
 macOS监督器为worker建立独立进程组，通过kqueue的fork/exit通知与libproc身份快照持续跟踪后代；清理时按进程唯一身份暂停、补扫、终止并确认退出。macOS清理保证覆盖已观察身份与可枚举的worker组成员，快速fork、退出和重归属之间存在系统跟踪竞态。直接worker、协议管道和监督任务均等待实际结束。
+
+MECS be55e7e 适配验证中，tool core 的 47 个测试与 plugin 的 16 个单元测试通过，包括排队启动在应用释放时收口、监督器 panic 和取消等待后保留清理监督。
+当前环境运行 bundled 与直接 runner configuration 集成测试时，后代扫描报告 `Permission denied (os error 13)`，随后返回 `CleanupFailed` / `supervisor cleanup pending`；这些真实进程清理测试尚未通过，需在允许后代扫描的环境完成验证。
 
 - 完整 Return、Send、Read、Finish 交互：[执行测试](tests/execution.rs)。
 - 沙箱启动及安全诊断：[runner 测试](tests/runner.rs)。

@@ -12,7 +12,7 @@ use address::Address;
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use inference_core::{
     ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
@@ -186,8 +186,7 @@ impl Fixture {
         std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='{api_key}'\ncontext_window='128k'\n{provider_config}\n")).unwrap();
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_plugin(ClosurePlugin)
-            .add_closure_system(RuntimePlugin::UPDATE)
+            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(InferencePlugin::open(&config).unwrap());
         if dto {
@@ -2127,9 +2126,19 @@ fn responses_cache_affinity_is_agent_scoped_and_stable_across_request_metadata()
             .agent_set_turn(first.agent, turn.map(str::to_owned))
             .unwrap();
         if index == 1 {
-            let instance = first.app.world().get_component::<agent_core::Agent>(first.agent).unwrap().instance().to_owned();
+            let instance = first
+                .app
+                .world()
+                .get_component::<agent_core::Agent>(first.agent)
+                .unwrap()
+                .instance()
+                .to_owned();
             let state = json!({"version":1,"source":{"provider":"different-provider","api":"responses","model":"different-model","scope":"0".repeat(64)},"value":"updated-private-state"}).to_string();
-            first.app.world_mut().agent_set_session_extension(first.agent, &instance, Some(state)).unwrap();
+            first
+                .app
+                .world_mut()
+                .agent_set_session_extension(first.agent, &instance, Some(state))
+                .unwrap();
         }
         let (mut request, reply) = first.request(&format!("cache-attempt-{index}"));
         request.turn = turn.map(str::to_owned);

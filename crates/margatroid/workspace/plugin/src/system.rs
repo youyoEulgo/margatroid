@@ -38,11 +38,11 @@ pub(crate) fn start_workspace_system(w: &mut World) {
 }
 pub(crate) fn delete_workspace_system(w: &mut World) {
     let results: Vec<_> = w
-        .event_reader::<Result<crate::types::WorkspaceCleanupResult, WorkspaceError>>()
+        .event_reader::<crate::types::WorkspaceCleanupResult>()
         .into_iter()
         .cloned()
         .collect();
-    for r in results.into_iter().flatten() {
+    for r in results {
         handler::delete_result(w, r);
     }
     let req: Vec<_> = w

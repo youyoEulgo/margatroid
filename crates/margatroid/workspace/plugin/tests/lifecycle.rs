@@ -1,8 +1,9 @@
 use address::{Address, WorldAddressExt};
 use agent_core::Agent;
 use app_runtime_plugin::RuntimePlugin;
+use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin, WorldClosureExt};
+use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Entity, Resource, World};
 use serde_json::json;
 use std::{
@@ -40,8 +41,7 @@ fn capture_tools(world: &mut World) {
 fn app(root: &Path) -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AsyncRuntimePlugin);
     app.world_mut().insert_resource(Captured::default());
     app.add_plugin(WorkspacePlugin { root: root.into() })
@@ -181,17 +181,17 @@ fn bind_fake_agent(
         entity,
         Agent::new(workspace, parent, id.into(), "/project".into()),
     );
-    let sender = app.world().closure_sender(RuntimePlugin::UPDATE);
+    let sender = app.world().event_sender();
     task.bind_child(
         entity,
         Arc::new(move || {
             let sender = sender.clone();
             Box::pin(async move {
                 let (tx, rx) = oneshot::channel();
-                sender.send(move |world| {
+                sender.send_event(ClosureEvent::new(move |world| {
                     world.despawn(entity);
                     let _ = tx.send(());
-                });
+                }));
                 rx.await
                     .map_err(|e| ToolError::new(ToolErrorKind::CleanupFailed, e.to_string()))
             })

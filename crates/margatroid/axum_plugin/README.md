@@ -9,15 +9,14 @@ use app_runtime_plugin::{AppRunExt, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum::{routing::get, Router};
 use axum_plugin::{AppAxumExt, AxumPlugin};
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::App;
 
 fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AxumPlugin::bind("127.0.0.1:3000".parse().unwrap()))
         .add_axum_routes(Router::new().route("/health", get(|| async { "ok" })));
     app.run();

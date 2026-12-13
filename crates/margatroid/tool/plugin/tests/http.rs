@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use serde_json::json;
 use std::{
@@ -67,8 +67,7 @@ fn real_tool_worker_http_posts_binary_and_preserves_redirect_response() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, ToolTasks::new());

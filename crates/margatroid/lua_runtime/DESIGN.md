@@ -93,28 +93,30 @@ crate公开：
 ```text
 stop_driver_lua_vm_system(world: &mut World)
     处理事件：StopDriverLuaVm
-    接收闭包结果：Result<StopOutput, StopError>
-    提交闭包：stop_vm(StopContext) -> Future<Output = Result<StopOutput, StopError>>
-    产出事件：None
+    接收闭包结果：StopResult(Result<StopOutput, StopError>)
+    提交闭包：ClosureEvent -> submit_stop中的监督Future(Output = ()) -> stop_vm(StopContext)
+    产出事件：ClosureEvent
+    闭包产出事件：StopResult
     oneshot回复：Result<(), LuaRuntimeError>
-    行为：StopDriverLuaVm -> handle_stop_driver_lua_vm；Result<StopOutput, StopError> -> handle_stop_result。
+    行为：StopDriverLuaVm -> handle_stop_driver_lua_vm；StopResult.0 -> handle_stop_result。
 
 start_driver_lua_vm_system(world: &mut World)
     处理事件：StartDriverLuaVm
-    接收闭包结果：Result<StartOutput, StartError>
-    提交闭包：start_vm(StartContext) -> Future<Output = Result<StartOutput, StartError>>
+    接收闭包结果：StartResult(Result<StartOutput, StartError>)
+    提交闭包：ClosureEvent -> submit_start中的监督Future(Output = ()) -> start_vm(StartContext)
     提交本地任务：run_driver(RunContext) -> LocalFuture
-    产出事件：None
-    闭包产出事件：StopDriverLuaVm
+    产出事件：ClosureEvent
+    闭包产出事件：StartResult、StopDriverLuaVm
     本地任务产出事件：DriverLuaVmExited
     oneshot回复：Result<DriverLuaVmInstance, LuaRuntimeError>
-    行为：StartDriverLuaVm -> handle_start_driver_lua_vm；Result<StartOutput, StartError> -> handle_start_result。
+    行为：StartDriverLuaVm -> handle_start_driver_lua_vm；StartResult.0 -> handle_start_result。
 
 driver_lua_vm_exit_system(world: &mut World)
     处理事件：DriverLuaVmExited
     接收闭包结果：None
-    提交闭包：stop_vm(StopContext) -> Future<Output = Result<StopOutput, StopError>>--仅自然退出且无人收口时
-    产出事件：None
+    提交闭包：ClosureEvent -> submit_stop中的监督Future(Output = ()) -> stop_vm(StopContext)--仅自然退出且无人收口时
+    产出事件：ClosureEvent--仅自然退出且无人收口时
+    闭包产出事件：StopResult
     oneshot回复：None
     行为：DriverLuaVmExited -> handle_driver_lua_vm_exited。
 ```
@@ -133,7 +135,7 @@ handle_start_driver_lua_vm(world: &mut World, request: StartDriverLuaVm)
         安装新实例和VM通知组件，由lua_runtime_plugin的VmThread::spawn创建受监督线程及其当前线程Tokio Runtime/LocalSet，运行本次run_driver；将共享线程控制存入VmThreads，再提交start_vm启动等待。
         task、workspace、日志、Agent创建等能力均来自LuaServices及宿主回调；本plugin不依赖workspace_core的专属执行线程，不重复创建工具任务。
         受理时只从真实owner.ToolTasks按实际execution_id匹配当前实例，成功则克隆为RunContext.execution_task；无匹配则为None，不因HostKind、Lua参数或owner拥有其他任务就推定任务归属。
-        提交失败撤销本次安装并回复错误，不修改启动事件字段
+        VmThread创建失败撤销本次安装并回复错误，不修改启动事件字段
 
 handle_start_result(world: &mut World, result: Result<StartOutput, StartError>)
     行为：核对实例，通过原reply回复；失败且无退出证明时保留组件。
@@ -154,6 +156,12 @@ handle_driver_lua_vm_exited(world: &mut World, event: DriverLuaVmExited)
 
 私有：
 ```text
+submit_start(world: &World, context: StartContext)
+    行为：发送普通ClosureEvent，外层闭包取得AsyncRuntimeHandle及RuntimeEventSender，spawn持有上下文的Output=()监督Future；内部tokio::spawn(start_vm(context))并等待JoinHandle。
+        成功取得原领域Result；JoinError panic/cancel转CleanupFailed，保留instance及原reply，cancel后发送StopDriverLuaVm并等待清理回复，记录cleanup_completed；发送StartResult。
+submit_stop(world: &World, context: StopContext)
+    行为：发送普通ClosureEvent，外层闭包取得AsyncRuntimeHandle及RuntimeEventSender，spawn持有上下文的Output=()监督Future；内部tokio::spawn(stop_vm(context))并等待JoinHandle。
+        成功取得原领域Result；JoinError panic/cancel时仍等待thread.wait_finished，保留instance及可选原reply并转CleanupFailed；发送StopResult。
 start_vm(context: StartContext) -> Future<Output = Result<StartOutput, StartError>>
     行为：等待ready；失败或超时请求cancel，发送StopDriverLuaVm并等待oneshot，返回错误及退出事实。
 
@@ -182,8 +190,9 @@ execute_lua(context, environment, logger, processes) -> Future<Output = Result<(
 ```text
 StartContext：启动等待上下文--instance、ready接收端、cancel、RuntimeEventSender、原reply
 StopContext：停止等待上下文--instance、ended接收端、thread: VmThread、可选原reply；内部自动收口不带业务reply
-DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、World发送能力、origin及待捕获诊断
-    append：已有存储沿blocking提交，无Agent或来源已关闭时沿既有tracing输出，不维护runtime_logs持久库；故障通过execution_finished完成对应任务诊断。
+InstalledRuntime：plugin私有Resource--config: LuaRuntimeConfig
+DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、closures: RuntimeEventSender、instance、source_address、origin及待捕获诊断
+    append：通过closures.send_event(ClosureEvent::new(...))在World内查询本次实例当前turn并等待oneshot；已有存储沿blocking提交，无Agent或来源已关闭时沿既有tracing输出，不维护runtime_logs持久库；故障通过execution_finished完成对应任务诊断。
 VmThreads：lua_runtime_plugin私有Resource
     entries: BTreeMap<String, VmThread>--按start_id定位，取用时复核完整owner Entity
 VmThread：lua_runtime_plugin私有共享线程控制
@@ -201,8 +210,10 @@ ThreadDone：plugin私有线程退出guard
     done: watch::Sender<bool>
     impl Drop
         行为：线程执行返回或panic时将done置true，独立join监督随后取得真实线程结果。
-RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
+RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、events: RuntimeEventSender、closures: RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
     execution_task: Option<tool_core::ToolTaskHandle>--plugin捕获并校验的本次真实任务能力，不由Lua提供
+StartResult(Result<StartOutput, StartError>)：plugin私有具名事件，impl Event + Clone
+StopResult(Result<StopOutput, StopError>)：plugin私有具名事件，impl Event + Clone
 StartOutput：启动成功载荷--instance、原reply
 StartError：启动失败载荷--instance、原reply、LuaRuntimeError、cleanup_completed
 StopOutput：停止成功载荷--instance、可选原reply
@@ -522,7 +533,7 @@ LuaRuntimeErrorKind：错误类别，公开枚举，Clone
     ├── 实例、通知及取消能力
     └── VmThread → run_driver及当前线程Runtime/LocalSet
 
-mecs全局异步设施
-├── start_vm
-└── stop_vm
+mecs全局异步设施（仅spawn Output=() Future）
+├── submit_start监督Future → Tokio JoinHandle → start_vm(StartContext) → StartResult
+└── submit_stop监督Future → Tokio JoinHandle → stop_vm(StopContext) → StopResult
 ```

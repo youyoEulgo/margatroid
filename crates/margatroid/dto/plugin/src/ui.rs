@@ -3,10 +3,11 @@ use agent_core::Agent;
 use agent_driver_core::{
     DriverUiBundle, DriverUiError, DriverUiState, open_driver_ui_watch, run_driver_ui_monitor,
 };
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::WorldAsyncExt;
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use client_core::ClientFrame;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::FutureExt;
 use margatroid_protocol::*;
@@ -244,7 +245,19 @@ pub(crate) fn refresh_ui_watch(
                 sync,
             },
         );
-    world.send_async_closure(RuntimePlugin::UPDATE, move || run_ui_watch(context));
+    world.send_event(ClosureEvent::new(move |world| {
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let result = tokio::spawn(run_ui_watch(context))
+                    .await
+                    .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
+                if let Err(error) = result {
+                    tracing::warn!(reason=%error.0, "ui monitor stopped");
+                }
+            });
+    }));
     waits
 }
 

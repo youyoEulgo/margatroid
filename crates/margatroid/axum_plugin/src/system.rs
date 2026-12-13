@@ -1,8 +1,9 @@
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::{AsyncContext, WorldAsyncExt};
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::AsyncRuntimeHandle;
+use closure_plugin::ClosureEvent;
 use core_plugin::World;
 
-use crate::types::{AxumBind, AxumContext, AxumStarted, AxumStopped, AxumTaskError};
+use crate::types::{AxumBind, AxumContext, AxumFinished, AxumStarted};
 use crate::{AxumHandle, AxumRoutes};
 
 pub(crate) fn start_axum_system(world: &mut World) {
@@ -20,10 +21,17 @@ pub(crate) fn start_axum_system(world: &mut World) {
         handle,
         events: None,
     };
-    world.send_async_closure(RuntimePlugin::UPDATE, move |events: AsyncContext| {
-        context.events = Some(events);
-        crate::handler::run_axum(context)
-    });
+    world.send_event(ClosureEvent::new(move |world| {
+        let events = world.event_sender();
+        context.events = Some(events.clone());
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let result = crate::handler::run_axum(context).await;
+                events.send_event(AxumFinished(result));
+            });
+    }));
 }
 
 pub(crate) fn axum_result_system(world: &mut World) {
@@ -31,8 +39,8 @@ pub(crate) fn axum_result_system(world: &mut World) {
     for started in world.event_reader::<AxumStarted>() {
         *handle.address.write().unwrap() = Some(started.0);
     }
-    for result in world.event_reader::<Result<AxumStopped, AxumTaskError>>() {
-        match result {
+    for result in world.event_reader::<AxumFinished>() {
+        match &result.0 {
             Ok(_) => handle.complete(Ok(())),
             Err(error) => {
                 handle.request_shutdown();

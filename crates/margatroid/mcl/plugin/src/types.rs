@@ -1,6 +1,6 @@
 use crate::MclImportConfig;
 use app_runtime_plugin::RuntimeEventSender;
-use closure_plugin::WorldClosureSender;
+use closure_plugin::ClosureEvent;
 use mcl_core::{MclCommand, MclOperation};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ pub(crate) struct CommandContext {
     pub operation: MclOperation,
     pub cancel: CancellationToken,
     pub events: RuntimeEventSender,
-    pub world: WorldClosureSender,
+    pub world: RuntimeEventSender,
     pub instance: Option<String>,
     pub turn: Option<String>,
     pub prompts: BTreeMap<String, PathBuf>,
@@ -32,7 +32,7 @@ pub(crate) struct CommandCompletion {
     pub locked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub owns_lock: bool,
     pub drain: mcl_core::MclDrain,
-    pub world: WorldClosureSender,
+    pub world: RuntimeEventSender,
     pub settled: bool,
 }
 impl CommandCompletion {
@@ -59,7 +59,7 @@ impl CommandCompletion {
         super::handler::respond(&self.request, result);
         self.drain.completed(cleanup);
         if self.owns_lock {
-            self.world.send(|_| {});
+            self.world.send_event(ClosureEvent::new(|_| {}));
         }
     }
 }

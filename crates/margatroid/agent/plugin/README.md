@@ -19,7 +19,7 @@ use agent_core::AgentUpdateContext;
 use agent_plugin::AgentPlugin;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::App;
 
 fn main() {
@@ -27,8 +27,7 @@ fn main() {
     let updates = AgentUpdateContext::new(|_, _, _| vec![], |_, _| {});
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AgentPlugin::new(updates));
 }
 ```

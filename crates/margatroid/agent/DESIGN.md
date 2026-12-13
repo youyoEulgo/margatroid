@@ -187,17 +187,17 @@ stop_agent_system(world: &mut World)
 ```text
 -- 私有
 handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
-    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取schedule及sync，创建CloseControl和AgentHandle。
+    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取sync，并从World取得RuntimeEventSender，创建CloseControl和AgentHandle。
         notify安装发生panic或返回非空清理等待时，把等待存入CloseControl.observations并走retain_and_rollback，不在System内await。
 retain_and_rollback(runtime: &AsyncRuntimeHandle, parent: ToolTaskHandle, handle: AgentHandle, reply: Option<AgentReply>, failure: AgentError)
     行为：parent.retain_child_for_cleanup保留关闭能力，runtime.spawn独立任务等待handle.close后回复原错误；接收者已丢失则不回复但仍完成清理。
-request_close(sender: WorldClosureSender, entity: Entity, control: Arc<CloseControl>) -> AgentCloseFuture
+request_close(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>) -> AgentCloseFuture
     行为：立即订阅result，在status短锁中裁决Idle/Failed转Running、Closed直接成功；Running只共享本次结果。
-        通过sender.send向World提交一次闭包，从World取得AsyncRuntimeHandle后spawn独立close_agent监督；catch_unwind转CleanupFailed，最终更新status及watch。
+        通过sender.send_event(ClosureEvent::new(...))向World投递一次普通闭包事件，从World取得AsyncRuntimeHandle后spawn独立close_agent监督；catch_unwind转CleanupFailed，最终更新status及watch。
         返回Future只等待watch，取消或丢弃等待不取消已排队关闭监督；Failed后显式close可重试。
-world_call<R: Send + 'static>(sender: &WorldClosureSender, op: impl FnOnce(&mut World) -> Result<R, AgentError> + Send + 'static) -> Future<Output = Result<R, AgentError>>
+world_call<R: Send + 'static>(sender: &RuntimeEventSender, op: impl FnOnce(&mut World) -> Result<R, AgentError> + Send + 'static) -> Future<Output = Result<R, AgentError>>
     行为：一次World闭包及原oneshot交接，不跨await持World或组件借用。
-close_agent(sender: WorldClosureSender, entity: Entity, control: Arc<CloseControl>) -> Future<Output = Result<(), AgentError>>
+close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>) -> Future<Output = Result<(), AgentError>>
     行为：world_call校验完整Entity，已不存在则成功；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
         tasks.close_admission后同步取消全部任务，推理retire_source并cancel；World外依次等drain、推理，再join_all所有自身任务finish，汇总清理错误。
         不关闭Agent.parent内的创建任务；只清理本实体拥有的任务，避免父任务finish与Agent关闭形成回路。
@@ -214,7 +214,6 @@ close_agent(sender: WorldClosureSender, entity: Entity, control: Arc<CloseContro
 ```text
 -- 私有，定义于agent_plugin
 AgentInstalled：plugin内部Resource
-    schedule: String
     sync: AgentUpdateContext
 CloseControl
     status: Mutex<CloseStatus>
@@ -357,7 +356,7 @@ StopAgent
     ├── ready观察接收端
     └── 关闭能力（agent_plugin注入）
         └── CloseControl
-            └── 完整Entity、WorldClosureSender及独立关闭监督状态
+            └── 完整Entity、RuntimeEventSender及独立关闭监督状态
 
 AgentUpdateContext
 └── 注入回调 → plugin内的版本化公共视图及实际监控归属

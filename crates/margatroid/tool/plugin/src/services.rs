@@ -1,6 +1,7 @@
 //! Host services shared by automatic Lua tasks and tool worker requests.
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use closure_plugin::{WorldClosureExt, WorldClosureSender};
+
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
+use closure_plugin::ClosureEvent;
 use core_plugin::{App, World};
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
@@ -19,23 +20,20 @@ fn failure(message: impl ToString) -> LuaRuntimeError {
     LuaRuntimeError::new(LuaRuntimeErrorKind::ExecutionFailed, message.to_string())
 }
 async fn world<T: Send + 'static>(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     operation: impl FnOnce(&mut World) -> Result<T, LuaRuntimeError> + Send + 'static,
 ) -> Result<T, LuaRuntimeError> {
     let (tx, rx) = oneshot::channel();
-    sender.send(move |world| {
+    sender.send_event(ClosureEvent::new(move |world| {
         let _ = tx.send(operation(world));
-    });
+    }));
     rx.await.map_err(failure)?
 }
 pub fn install(app: &mut App) {
-    install_on(app, RuntimePlugin::UPDATE)
-}
-pub(crate) fn install_on(app: &mut App, schedule: &str) {
     if app.world().contains_resource::<LuaServices>() {
         return;
     }
-    let sender = Arc::new(app.world().closure_sender(schedule));
+    let sender = Arc::new(app.world().event_sender());
     let weak = Arc::downgrade(&sender);
     app.world_mut()
         .insert_resource(ExecutionBindings::default());
@@ -51,11 +49,11 @@ pub(crate) fn install_on(app: &mut App, schedule: &str) {
         }));
 }
 struct ServiceOwner {
-    _sender: Arc<WorldClosureSender>,
+    _sender: Arc<RuntimeEventSender>,
 }
 impl core_plugin::Resource for ServiceOwner {}
 async fn invoke(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
     method: String,
     arguments: Value,
@@ -138,7 +136,7 @@ async fn invoke(
      if world.get_component::<agent_core::Agent>(entity).unwrap().workspace()!=identity.workspace{return Err(failure("stop target outside Workspace"));}
      world.send_event(agent_core::StopAgent{address:target,reply:Arc::new(std::sync::Mutex::new(Some(tx)))});
      // Stop may cancel the caller's own tool task: supervise the original reply externally.
-     async_runtime_plugin::WorldAsyncExt::send_async_closure(world,RuntimePlugin::UPDATE,move||async move{match rx.await{Ok(Ok(_))=>{},other=>tracing::error!(result=?other,"injected Agent stop failed")};Ok::<(),async_runtime_plugin::AsyncTaskError>(())});Ok(())
+     world.get_resource::<async_runtime_plugin::AsyncRuntimeHandle>().expect("AsyncRuntime missing").spawn(async move{match rx.await{Ok(Ok(_))=>{},other=>tracing::error!(result=?other,"injected Agent stop failed")}});Ok(())
     }).await?;Ok(json!({}))
    }
      "agent_create"=> create_agent(sender, identity, arguments).await,
@@ -416,7 +414,7 @@ struct PreparedCreation {
 }
 #[derive(Clone)]
 struct PendingAgentHandoff {
-    world: std::sync::Weak<WorldClosureSender>,
+    world: std::sync::Weak<RuntimeEventSender>,
     address: String,
     parent: core_plugin::Entity,
     task_id: String,
@@ -526,7 +524,7 @@ async fn compensate(state: Arc<Mutex<Compensation>>) -> Result<(), tool_core::To
     .map_err(tool_failure)?
 }
 async fn create_agent(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
     arguments: Value,
 ) -> Result<Value, LuaRuntimeError> {
@@ -571,7 +569,7 @@ async fn create_agent(
     rx.await.map_err(failure)?
 }
 async fn create_supervised(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
     args: CreateArguments,
     invocation: Invocation,
@@ -836,7 +834,7 @@ async fn create_supervised(
     result
 }
 pub(crate) async fn finish_task(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     handle: tool_core::ToolTaskHandle,
 ) -> Result<(), tool_core::ToolError> {
     let execution = handle.execution_id().to_owned();
@@ -869,7 +867,7 @@ pub(crate) async fn finish_task(
     Ok(())
 }
 async fn finish_execution(
-    sender: Arc<WorldClosureSender>,
+    sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
     _diagnostic: Value,
 ) -> Result<Value, LuaRuntimeError> {

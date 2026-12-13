@@ -1,5 +1,4 @@
 use app_runtime_plugin::RuntimeEventSender;
-use async_runtime_plugin::AsyncTaskError;
 use core_plugin::Resource;
 use lua_runtime_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -7,7 +6,6 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct InstalledRuntime {
-    pub schedule: String,
     pub config: LuaRuntimeConfig,
 }
 impl Resource for InstalledRuntime {}
@@ -17,7 +15,7 @@ pub(crate) struct RunContext {
     pub execution_task: Option<tool_core::ToolTaskHandle>,
     pub workspace: core_plugin::Entity,
     pub services: Option<LuaServices>,
-    pub closures: closure_plugin::WorldClosureSender,
+    pub closures: RuntimeEventSender,
     pub root: std::path::PathBuf,
     pub source_address: String,
     pub instance: DriverLuaVmInstance,
@@ -61,17 +59,6 @@ pub(crate) struct StartError {
     pub cleanup_completed: bool,
 }
 
-impl From<AsyncTaskError> for StartError {
-    fn from(error: AsyncTaskError) -> Self {
-        Self {
-            instance: None,
-            reply: None,
-            error: LuaRuntimeError::new(LuaRuntimeErrorKind::CleanupFailed, error.to_string()),
-            cleanup_completed: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct StopOutput {
     pub instance: DriverLuaVmInstance,
@@ -83,16 +70,6 @@ pub(crate) struct StopError {
     pub instance: Option<DriverLuaVmInstance>,
     pub reply: Option<StopDriverLuaVmReply>,
     pub error: LuaRuntimeError,
-}
-
-impl From<AsyncTaskError> for StopError {
-    fn from(error: AsyncTaskError) -> Self {
-        Self {
-            instance: None,
-            reply: None,
-            error: LuaRuntimeError::new(LuaRuntimeErrorKind::CleanupFailed, error.to_string()),
-        }
-    }
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -197,3 +174,11 @@ impl Drop for ThreadDone {
         self.0.send_replace(true);
     }
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct StartResult(pub Result<StartOutput, StartError>);
+impl core_plugin::Event for StartResult {}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
+impl core_plugin::Event for StopResult {}

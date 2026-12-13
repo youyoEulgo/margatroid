@@ -339,7 +339,7 @@ struct ModelConfigSource {
     view: View<ModelFileSnapshot>,
     sync: SyncContext<ModelFileSnapshot>,
     operations: tokio::sync::Mutex<()>,
-    world: closure_plugin::WorldClosureSender,
+    world: app_runtime_plugin::RuntimeEventSender,
     lifetime: axum_plugin::AxumLifetime,
 }
 impl Drop for ModelConfigSource {
@@ -371,22 +371,24 @@ impl ModelConfigView {
         {
             let routes = self.0.file.load().await.unwrap_or_default();
             let (tx, rx) = tokio::sync::oneshot::channel();
-            self.0.world.send(move |world| {
-                let configs: Vec<_> = world
-                    .query_with::<inference_core::AgentInferenceConfig>()
-                    .result()
-                    .into_iter()
-                    .filter_map(|entity| {
-                        world
-                            .get_component::<inference_core::AgentInferenceConfig>(entity)
-                            .cloned()
-                    })
-                    .collect();
-                if let Some(current) = world.get_resource_mut::<inference_core::ModelRoutes>() {
-                    current.replace(routes.entries().clone(), &configs);
-                }
-                let _ = tx.send(());
-            });
+            self.0
+                .world
+                .send_event(closure_plugin::ClosureEvent::new(move |world| {
+                    let configs: Vec<_> = world
+                        .query_with::<inference_core::AgentInferenceConfig>()
+                        .result()
+                        .into_iter()
+                        .filter_map(|entity| {
+                            world
+                                .get_component::<inference_core::AgentInferenceConfig>(entity)
+                                .cloned()
+                        })
+                        .collect();
+                    if let Some(current) = world.get_resource_mut::<inference_core::ModelRoutes>() {
+                        current.replace(routes.entries().clone(), &configs);
+                    }
+                    let _ = tx.send(());
+                }));
             tokio::select! {_=self.0.lifetime.cancelled()=>return Err(ProtocolErrorDto::new("Closed","model configuration service stopped")),result=rx=>{result.map_err(|_|ProtocolErrorDto::new("Closed","model configuration projection reply was lost"))?;}}
         }
         update(&self.0.view, &self.0.sync, snapshot);
@@ -407,8 +409,9 @@ impl ModelConfigView {
     }
 }
 pub(crate) fn install_model_config_monitor(world: &mut World) {
-    use async_runtime_plugin::WorldAsyncExt;
-    use closure_plugin::WorldClosureExt;
+    use app_runtime_plugin::WorldEventExt;
+    use async_runtime_plugin::AsyncRuntimeHandle;
+    use closure_plugin::ClosureEvent;
     let Some(file) = world
         .get_resource::<inference_core::ModelConfigFile>()
         .cloned()
@@ -447,21 +450,29 @@ pub(crate) fn install_model_config_monitor(world: &mut World) {
         view,
         sync,
         operations: tokio::sync::Mutex::new(()),
-        world: world.closure_sender(app_runtime_plugin::RuntimePlugin::UPDATE),
+        world: world.event_sender(),
         lifetime: state.lifetime.clone(),
     }));
     world.insert_resource(source.clone());
     let guard = state.lifetime.track();
-    world.send_async_closure(
-        app_runtime_plugin::RuntimePlugin::UPDATE,
-        move || async move {
-            let _guard = guard;
-            if let Err(e) = watch_model_config(source).await {
-                tracing::warn!(reason=%e,"model configuration monitor stopped");
-            }
-            Ok::<_, crate::types::DtoAsyncError>(())
-        },
-    );
+    world.send_event(ClosureEvent::new(move |world| {
+        world
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .spawn(async move {
+                let _guard = guard;
+                let result = tokio::spawn(watch_model_config(source)).await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(reason=%error, "model configuration monitor stopped")
+                    }
+                    Err(error) => {
+                        tracing::warn!(reason=%error, "model configuration monitor stopped")
+                    }
+                }
+            });
+    }));
 }
 async fn watch_model_config(source: ModelConfigView) -> Result<(), String> {
     use notify::{EventKind, RecursiveMode, Watcher};

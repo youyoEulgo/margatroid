@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{AppClosureExt, ClosurePlugin};
+use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use sandbox_resource_core::{
     ImportSandbox, SandboxResourceError, SandboxResourceErrorKind as Kind, Sandboxes,
@@ -65,8 +65,7 @@ fn app() -> App {
         }));
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE)
+        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(SandboxResourcePlugin::default());
     app
 }
@@ -327,9 +326,7 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
     let limits = sandbox_resource_core::SandboxReadLimits { script_bytes: 1 };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ClosurePlugin)
-        .add_closure_system(RuntimePlugin::UPDATE);
-    app.add_closure_system(RuntimePlugin::POST_UPDATE);
+        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem);
     app.add_plugin(
         SandboxResourcePlugin::new()
             .with_schedule(RuntimePlugin::POST_UPDATE)
@@ -370,4 +367,23 @@ fn canonicalizes_a_real_entry_symlink_before_publication() {
 
 fn test_probe() -> sandbox_resource_core::SandboxChanged {
     Arc::new(|_| {})
+}
+
+#[test]
+fn dropping_a_queued_validation_closure_completes_the_original_reply() {
+    let mut app = app();
+    let owner = app.world_mut().spawn();
+    let (request, mut reply) = import_request(owner, "sample", PathBuf::from("/unopened/entry"));
+    app.world().emit_event(request);
+    // UPDATE queues the closure after this tick's PRE_UPDATE consumer has run.
+    app.tick();
+    assert!(matches!(
+        reply.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    drop(app);
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap_err().kind,
+        Kind::WorkerFailed
+    );
 }
