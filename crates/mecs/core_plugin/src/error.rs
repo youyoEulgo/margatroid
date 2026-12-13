@@ -7,7 +7,6 @@ pub enum CoreError {
     ScheduleAlreadyExists { name: String },
     ScheduleNotFound { name: String },
     EntityCapacityExhausted,
-    PendingEventAlreadyCompleted,
 }
 
 impl CoreError {
@@ -27,9 +26,6 @@ impl fmt::Display for CoreError {
                 write!(formatter, "schedule `{name}` does not exist")
             }
             Self::EntityCapacityExhausted => formatter.write_str("entity capacity exhausted"),
-            Self::PendingEventAlreadyCompleted => {
-                formatter.write_str("pending event has already been completed")
-            }
         }
     }
 }

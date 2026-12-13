@@ -36,7 +36,6 @@ CoreError：Core错误，公开枚举--描述core公开API能够识别的配置�
     ScheduleAlreadyExists { name: String }
     ScheduleNotFound { name: String }
     EntityCapacityExhausted
-    PendingEventAlreadyCompleted
     panic(self) -> !
         终止：crate公开方法
         行为：使用自身Display描述触发panic
@@ -280,16 +279,11 @@ ResourceRegistry：资源注册表，crate公开结构体--在当前World内按R
 ## 类型
 私有：
 ```text
-EventState：事件状态，私有枚举
-    Pending
-    Normal {
-        body: Box<dyn ErasedEvent>--事件体
-        remaining_delay_frames: u64--剩余延迟帧
-    }
+QueuedEvent：排队事件，私有结构体--队列持有已构造、尚待System读取的普通事件
+    body: Box<dyn ErasedEvent>--擦除事件体
+    remaining_delay_frames: u64--到期前还需推进的事件帧数
 
-EventNode：事件节点，私有类型别名--等于Arc<Mutex<EventState>>
-
-ErasedEvent：擦除事件，私有trait--跨线程排队时擦除具体类型，到期后在主线程恢复对应存储操作
+ErasedEvent：擦除事件，私有trait--擦除事件具体类型，等待到期后在主线程恢复对应读取存储
     继承：Send + Sync + 'static
     push_into(self: Box<Self>, registry: &mut EventReadStorageRegistry)
         装填读取存储：私有方法
@@ -300,26 +294,24 @@ ErasedEvent：擦除事件，私有trait--跨线程排队时擦除具体类型�
             装填读取存储：恢复事件所有权并调用registry.push
 
 EventReadStorage<E: Event>：事件读取存储，私有结构体--持有单一类型的本次更新事件
-    events: Vec<E>--事件
+    events: Vec<E>--本次更新事件
     new() -> Self
-        构造：私有关联函数
-        行为：构造事件数组为空的读取存储
+        构造事件存储：构造空事件数组
     push(&mut self, event: E)
-        装填事件：私有方法
-        行为：取得事件体所有权并推入事件数组
+        装填事件：取得事件体所有权并追加到数组
     impl<E: Event> ErasedEventReadStorage for EventReadStorage<E>
         擦除存储：私有trait实现
         clear(&mut self)
-            清空：清空事件数组
+            清空：清空本次更新事件但保留存储
         as_any(&self) -> &dyn Any
-            转换为Any只读引用：返回自身的&dyn Any
+            转换为Any只读引用：返回自身
         as_any_mut(&mut self) -> &mut dyn Any
-            转换为Any可变引用：返回自身的&mut dyn Any
+            转换为Any可变引用：返回自身
 
-ErasedEventReadStorage：擦除事件读取存储，私有trait
+ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有不同事件类型的读取存储
     继承：Any + Send + Sync + 'static
     clear(&mut self)
-        清空：私有方法
+        清空本次事件：私有方法
     as_any(&self) -> &dyn Any
         转换为Any只读引用：私有方法
     as_any_mut(&mut self) -> &mut dyn Any
@@ -329,191 +321,90 @@ ErasedEventReadStorage：擦除事件读取存储，私有trait
 crate公开：
 ```text
 EventReadStorageRegistry：事件读取存储注册表，crate公开结构体--由World持有
-    storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>--读取存储
+    storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>--按事件TypeId索引的读取存储
     new() -> Self
-        构造：crate公开方法
-        行为：创建不包含任何事件读取存储的注册表
+        构造读取注册表：创建空注册表
     reader<E: Event>(&self) -> EventReader<'_, E>
-        获取事件读取器：crate公开泛型方法
-        行为：
-            类型已出现时返回持有对应事件切片的读取器
-            类型从未出现时返回持有空切片的读取器
+        获取读取器：对应类型存在时返回该类型本次事件切片，否则返回空切片
     push<E: Event>(&mut self, event: E)
-        装填事件：私有方法
-        行为：
-            如果对应类型存储不存在，创建事件读取存储<E>
-            将存储恢复为事件读取存储<E>
-            调用事件读取存储::push转移事件所有权
+        装填事件：按TypeId创建或取得EventReadStorage<E>并转移事件所有权
     clear(&mut self)
-        清空：crate公开方法
-        行为：
-            遍历所有事件读取存储
-            调用事件读取存储::clear，保留已创建的存储
+        清理本次事件：清空所有读取存储中的事件并保留已创建的存储
 ```
 
 公开：
 ```text
-impl<T, E> Event for Result<T, E>
-    Result事件：公开泛型trait实现
-    约束：T: Send + Sync + 'static，E: Send + Sync + 'static
-    行为：允许Result<T, E>作为事件发送和读取
+Event：事件，公开trait--可排入World事件队列并由System读取的已构造通知
+    继承：Send + Sync + 'static
+    实现：由开发者为事件类型显式实现；操作结果由具名普通事件承载Result或其他结果数据，关联标识由调用方定义
 
-EventSnapshot：事件快照，公开结构体--事件队列持有，对外只返回字段可读的克隆
-    normal_event_count: usize--正常事件数，公开
-    pending_event_count: usize--pending事件数，公开
-    nearest_normal_event_delay: Option<u64>--最近正常事件延迟，公开
-
-EventHandle<E: Event>：事件句柄，公开结构体--统一封装事件节点，当前由pending事件创建流程返回给外部
-    node: EventNode--事件节点，私有
-    snapshot: Arc<Mutex<EventSnapshot>>--事件快照，私有
-    marker: PhantomData<E>--类型标记，私有
-    使用约束：由send_pending返回的事件句柄必须调用一次complete或complete_after并消费所有权，直接丢弃会留下永久pending事件
-
-EventHandle<Result<T, E>>：Result事件句柄，公开泛型实现
-    约束：T: Send + Sync + 'static，E: Send + Sync + 'static
-    complete(self, result: Result<T, E>)
-        完成：公开方法
-        行为：调用complete_after并将额外延迟帧设为0
-    complete_after(self, result: Result<T, E>, extra_delay_frames: u64)
-        延迟完成：公开方法
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            锁定事件节点，锁中毒时终止并报告错误
-            如果事件状态不是pending，终止并报告CoreError::PendingEventAlreadyCompleted
-            将事件状态从pending替换为正常
-                事件体：使用result填充
-                剩余延迟帧：额外延迟帧
-            将pending事件数减1
-            将正常事件数加1
-            如果最近的正常事件延迟为空或额外延迟帧更小，将最近的正常事件延迟更新为额外延迟帧
+EventSnapshot：事件快照，公开结构体--事件队列状态的只读克隆
+    normal_event_count: usize--已排队且未进入读取存储的事件数，包含延迟事件
+    nearest_normal_event_delay: Option<u64>--到下一事件帧最近事件的剩余延迟
 
 EventQueue：事件队列，公开结构体--由World持有，对外不暴露字段
-    pending: VecDeque<EventNode>--待执行事件，私有
-    snapshot: Arc<Mutex<EventSnapshot>>--事件快照，私有
+    queued: VecDeque<QueuedEvent>--已发送但尚未装入读取存储的普通事件
+    snapshot: EventSnapshot--在事件队列锁内同步维护的队列快照
     new() -> Self
-        构造：crate公开方法
-        行为：构造待执行事件为空、事件快照计数均为0且最近延迟为空的事件队列
+        构造队列：创建空队列、0个事件且最近延迟为空的快照
     snapshot(&self) -> EventSnapshot
-        获取事件快照：公开方法
-        行为：锁定事件快照并返回克隆，锁中毒时终止并报告错误
+        获取快照：克隆当前快照
     pull_events(&mut self, registry: &mut EventReadStorageRegistry)
-        拉取事件：crate公开方法
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            清空最近的正常事件延迟
-            获取初始待执行事件数量
-            循环：有界循环-遍历待执行事件，边界：次数-初始待执行事件数量
-                弹出队首事件节点
-                锁定事件节点，锁中毒时终止并报告错误
-                分流：事件状态
-                    pending：
-                        释放事件节点锁
-                        将事件节点推到队尾
-                    正常且剩余延迟帧为0：
-                        取出擦除事件体并调用擦除事件::push_into
-                        如果对应事件读取存储不存在则自动创建，然后转移事件所有权
-                        正常事件数减1
-                    正常且剩余延迟帧大于0：
-                        将剩余延迟帧减1
-                        如果最近的正常事件延迟为空或当前剩余延迟帧更小，更新最近的正常事件延迟
-                        释放事件节点锁
-                        将事件节点推到队尾
+        推进事件并装填到期事件：遍历本次调用开始时的队列长度；延迟到期的事件转移到读取存储，其余事件更新剩余延迟并留队
     send_event<E: Event>(&mut self, event: E)
-        发送事件：公开泛型方法
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            创建状态为正常、事件体为传入事件、剩余延迟帧为0的事件节点并推入队尾
-            正常事件数加1
-            将最近的正常事件延迟更新为0
+        发送普通事件：将已构造事件以0延迟追加至队尾，更新事件数及最近延迟
     send_event_after<E: Event>(&mut self, event: E, extra_delay_frames: u64)
-        延迟发送事件：公开泛型方法
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            创建状态为正常、事件体为传入事件、剩余延迟帧为额外延迟帧的事件节点并推入队尾
-            正常事件数加1
-            如果最近的正常事件延迟为空或额外延迟帧更小，将最近的正常事件延迟更新为额外延迟帧
-    send_pending<T, E>(&mut self) -> EventHandle<Result<T, E>>
-        发送pending事件：公开泛型方法
-        约束：T: Send + Sync + 'static，E: Send + Sync + 'static
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            创建状态为pending的事件节点
-            事件队列与事件句柄分别持有一份事件节点共享引用
-            pending事件数加1
-            将事件节点推入队尾
-            返回事件句柄
+        延迟发送普通事件：将已构造事件和额外延迟追加至队尾，更新事件数及最近延迟
     fast_forward(&mut self)
-        快进：crate公开方法
-        行为：
-            锁定事件快照，锁中毒时终止并报告错误
-            如果最近的正常事件延迟为空或为0，直接返回
-            遍历所有事件节点并逐个锁定，锁中毒时终止并报告错误
-                状态为正常：将剩余延迟帧减去最近的正常事件延迟
-                状态为pending：不处理
-            将最近的正常事件延迟更新为0
+        快进：若最近延迟大于0，将所有延迟事件的剩余帧数统一减去最近延迟，并将最近延迟更新为0
 
-Event：事件，公开trait--继承Send + Sync + 'static
-
-EventEmitter：事件发射器，公开结构体--可克隆并跨线程发出事件，只写入Core事件队列，不唤醒Runtime
-    queue: Arc<RwLock<EventQueue>>--事件队列，私有
+EventEmitter：事件发射器，公开可克隆结构体--跨线程把已构造事件写入World事件队列
+    queue: Arc<RwLock<EventQueue>>--共享事件队列
     new(queue: Arc<RwLock<EventQueue>>) -> Self
-        构造发射器：crate公开关联函数，queue是共享事件队列
-        行为：持有queue
+        构造发射器：保存共享队列
     emit_event<E: Event>(&self, event: E)
-        发出事件：公开泛型方法
-        行为：获取事件队列写锁，调用事件队列::send_event后释放锁
+        发出事件：获取队列写锁并调用send_event
     emit_event_after<E: Event>(&self, event: E, delay: u64)
-        延迟发出事件：公开泛型方法
-        行为：获取事件队列写锁，调用事件队列::send_event_after后释放锁
+        延迟发出事件：获取队列写锁并调用send_event_after
 
-EventReader<'a, E: Event>：事件读取器，公开结构体--System临时持有
-    events: &'a [E]--事件，私有，类型从未出现时为空切片
+EventReader<'a, E: Event>：事件读取器，公开结构体--System临时持有的本次更新事件共享视图
+    events: &'a [E]--当前更新此类型的事件切片，类型从未出现时为空切片
     len(&self) -> usize
-        数量：公开方法
-        行为：返回读取器中的本次更新事件数量
+        读取数量：返回事件数
     is_empty(&self) -> bool
-        是否为空：公开方法
-        行为：返回读取器中是否没有本次更新事件
+        检查为空：返回切片是否为空
     impl<'a, E: Event> IntoIterator for EventReader<'a, E>
-        进入迭代：公开trait实现
-        关联类型：Item = &'a E，IntoIter = std::slice::Iter<'a, E>
-        into_iter(self) -> Self::IntoIter
-            进入迭代：返回events的切片迭代器，允许直接使用for 事件 in 读取器
+        按值迭代：Item = &'a E；into_iter返回事件切片迭代器
     impl<'reader, 'storage, E: Event> IntoIterator for &'reader EventReader<'storage, E>
-        引用进入迭代：公开trait实现
-        关联类型：Item = &'reader E，IntoIter = std::slice::Iter<'reader, E>
-        into_iter(self) -> Self::IntoIter
-            引用进入迭代：返回events的切片迭代器，允许保留读取器
+        按引用迭代：Item = &'reader E；into_iter返回事件切片迭代器
 ```
 
 ## 逻辑
 ```text
-发送事件：
-    World::emit_event(事件体)               -> 下一次tick
-    World::emit_event_after(事件体, 0)      -> 下一次tick
-    World::emit_event_after(事件体, frames) -> 下一次tick之后再等待frames次tick
+发出事件：
+    World::emit_event(event)                 -> 将完整event排入队列
+    World::emit_event_after(event, frames)   -> 将完整event排入队列并附延迟帧数
+    跨线程发出事件通过EventEmitter，运行时需要唤醒时使用RuntimeEventSender
+    每个事件只表达已经发生的通知或结果；事件不会以待完成状态占据队列
 
-发送pending事件：
-    事件句柄 = World::emit_pending<Result成功类型, Result错误类型>()
-    事件句柄.complete(result)               -> 下一次tick
-    事件句柄.complete_after(result, frames) -> 下一次tick之后再等待frames次tick
+读取和推进事件：
+    World::event_reader<E>()读取本次更新已装入存储的&E，同一批事件可由多个System读取
+    每次tick开始清空上次读取存储并调用EventQueue::pull_events
+    到期事件按队列顺序转移到对应读取存储
+    未到期事件推进其延迟帧并保持在队列
+    新发事件在后续tick装入读取存储
+    fast_forward_tick将最近到期时间前移后执行一次正常tick
 
-读取事件：
-    读取器 = World::event_reader<E>()--只访问本次更新事件
-    --该类型从未发送过时读取器为空，不需要预先注册
-    for 事件 in 读取器--取得&E，不消费事件，同帧其他System仍可读取
-    Core不提供通用事件take；包装类型的内部一次性载荷转移不改变普通事件读取语义
+结果事件：
+    操作结果由定义该操作的领域事件类型表达，按普通事件入队和读取
+    结果事件按领域需要携带关联标识以及结果数据
+    事件队列不区分请求、结果或其他事件，不持有跨事件关联状态
 
-每次tick开始：
-    调用事件读取存储注册表::clear--只清空事件，保留存储
-    调用事件队列::pull_events
-        到期事件的所有权直接移入对应的事件读取存储
-        未到期事件的剩余延迟帧减1并留在事件队列
-
-快进tick：
-    App::fast_forward_tick调用World::fast_forward_events
-    事件队列将所有正常事件的剩余延迟帧减去最近的正常事件延迟
-    App::fast_forward_tick调用App::tick
+性能及并发边界：
+    EventQueue只保存已构造事件，不逐事件维护共享状态Mutex
+    EventEmitter与World共享一个队列锁，事件入队后即释放锁
+    EventSnapshot在队列锁保护下与入队、出队同步更新，不设置独立队列状态锁或重复计数
+    读取切片只借用World本次更新的类型化存储，不消费普通事件
 ```
 
 # World
@@ -621,10 +512,6 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
     emit_event_after<E: Event>(&self, event: E, delay: u64)
         延迟发出事件：公开泛型方法
         行为：获取事件队列写锁，调用事件队列::send_event_after后释放锁
-    emit_pending<T, E>(&self) -> EventHandle<Result<T, E>>
-        发出pending事件：公开泛型方法
-        约束：T: Send + Sync + 'static，E: Send + Sync + 'static
-        行为：获取事件队列写锁，调用事件队列::send_pending取得事件句柄后释放锁并返回事件句柄
     event_emitter(&self) -> EventEmitter
         获取事件发射器：公开方法
         行为：克隆事件队列共享引用并构造事件发射器
@@ -743,7 +630,7 @@ System：系统，公开trait--对World执行一次同步逻辑的最小单元
 约束：
     System只执行同步逻辑
     System不持有World
-    System不负责Stage、排序、循环、帧推进、错误策略和异步任务
+    System不负责Stage、排序、循环、帧推进、错误策略和领域流程
 ```
 
 # Schedule

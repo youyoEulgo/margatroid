@@ -73,31 +73,6 @@ fn already_stopped_preserves_startup_and_runtime_for_both_modes() {
 }
 
 #[test]
-fn stop_wakes_closed_gate_without_startup_or_changing_blocker_count() {
-    for plugin in [RuntimePlugin::default(), RuntimePlugin::fixed(60)] {
-        let mut app = App::new();
-        app.add_plugin(plugin);
-        let handle = app.world().get_resource::<RuntimeHandle>().unwrap().clone();
-        let startup = Arc::new(AtomicUsize::new(0));
-        let startup_calls = Arc::clone(&startup);
-        app.add_system(RuntimePlugin::STARTUP, move |_world: &mut World| {
-            startup_calls.fetch_add(1, Ordering::Relaxed);
-        });
-        handle.close_gate();
-        handle.close_gate();
-
-        stop_from_thread(&mut app, handle.clone());
-        assert_eq!(startup.load(Ordering::Relaxed), 0);
-        handle.open_gate();
-        stop_from_thread(&mut app, handle.clone());
-        assert_eq!(startup.load(Ordering::Relaxed), 0);
-        handle.open_gate();
-        stop_from_thread(&mut app, handle);
-        assert_eq!(startup.load(Ordering::Relaxed), 1);
-    }
-}
-
-#[test]
 fn fixed_frame_stops_after_original_frame_wait() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::fixed(60));

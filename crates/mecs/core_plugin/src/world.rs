@@ -6,8 +6,8 @@ use crate::events::EventReadStorageRegistry;
 use crate::query::Query;
 use crate::resource::ResourceRegistry;
 use crate::{
-    Component, Entity, Event, EventEmitter, EventHandle, EventQueue, EventReader, EventSnapshot,
-    QueryResult, Resource,
+    Component, Entity, Event, EventEmitter, EventQueue, EventReader, EventSnapshot, QueryResult,
+    Resource,
 };
 
 pub struct World {
@@ -136,17 +136,6 @@ impl World {
             .write()
             .expect("event queue lock poisoned")
             .send_event_after(event, delay);
-    }
-
-    pub fn emit_pending<T, E>(&self) -> EventHandle<Result<T, E>>
-    where
-        T: Send + Sync + 'static,
-        E: Send + Sync + 'static,
-    {
-        self.event_queue
-            .write()
-            .expect("event queue lock poisoned")
-            .send_pending()
     }
 
     pub fn event_reader<E: Event>(&self) -> EventReader<'_, E> {

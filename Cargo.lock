@@ -85,12 +85,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.102"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
-
-[[package]]
 name = "app_runtime_plugin"
 version = "0.1.0"
 dependencies = [
@@ -107,7 +101,6 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 name = "async_runtime_plugin"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "app_runtime_plugin",
  "closure_plugin",
  "core_plugin",

@@ -1,5 +1,3 @@
-use std::any::TypeId;
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::thread::JoinHandle;
@@ -27,8 +25,7 @@ impl AsyncRuntimeHandle {
         }
     }
 
-    /// Submit an owned future without projecting its completion into an ECS event.
-    /// The caller retains responsibility for replies, cancellation and cleanup.
+    /// Submit an owned future. The caller owns its context and any result delivery.
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         self.sender
             .as_ref()
@@ -48,27 +45,3 @@ impl Drop for AsyncRuntimeHandle {
 }
 
 impl Resource for AsyncRuntimeHandle {}
-
-pub(crate) struct AsyncRegistry {
-    event_systems: HashMap<TypeId, &'static str>,
-}
-
-impl AsyncRegistry {
-    pub(crate) fn new() -> Self {
-        Self {
-            event_systems: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn register_event_system<Request: core_plugin::Event>(&mut self) -> bool {
-        self.event_systems
-            .insert(TypeId::of::<Request>(), std::any::type_name::<Request>())
-            .is_none()
-    }
-
-    pub(crate) fn contains_event_system<Request: core_plugin::Event>(&self) -> bool {
-        self.event_systems.contains_key(&TypeId::of::<Request>())
-    }
-}
-
-impl Resource for AsyncRegistry {}

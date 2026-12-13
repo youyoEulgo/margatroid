@@ -1,72 +1,54 @@
 # async_runtime_plugin
 
-`async_runtime_plugin` 在专用线程上运行 Tokio 任务，并将 `Result<T, E>` 交回 ECS 事件流。同步 System 负责访问 World，异步任务持有请求数据，适合文件、网络与后台计算的接入。
+`async_runtime_plugin` 创建专用线程和 Tokio Runtime，并提供 `AsyncRuntimeHandle::spawn` 接受调用方准备好的 owned Future。异步任务的上下文、进度、结果、错误与取消均由调用方决定。完成通知如需进入 ECS，通过普通事件发送器发送调用方定义的结果事件。
 
-## 注册请求、提交任务、接收结果
+## 提交 owned Future
 
 ```rust
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use app_runtime_plugin::{AppRunExt, RuntimePlugin};
-use async_runtime_plugin::{
-    AppAsyncExt, AsyncRuntimePlugin, AsyncTaskError, WorldAsyncExt,
-};
+use app_runtime_plugin::{AppRunExt, RuntimePlugin, WorldEventExt};
+use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin};
 use core_plugin::{App, Event, World};
 
-struct Double(u32);
-impl Event for Double {}
-
-async fn double(request: Double) -> Result<u32, AsyncTaskError> {
-    Ok(request.0 * 2)
-}
+struct Loaded(Result<String, String>);
+impl Event for Loaded {}
 
 fn main() {
     let mut app = App::new();
     let done = Arc::new(AtomicBool::new(false));
-    let received = Arc::clone(&done);
+    let observed = done.clone();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_async_system(RuntimePlugin::UPDATE, double)
         .add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            for result in world.event_reader::<Result<u32, AsyncTaskError>>() {
-                match result {
-                    Ok(value) => assert_eq!(*value, 42),
-                    Err(error) => eprintln!("{error}"),
-                }
-                received.store(true, Ordering::Release);
+            for event in world.event_reader::<Loaded>() {
+                assert_eq!(event.0.as_ref().unwrap(), "ready");
+                observed.store(true, Ordering::Release);
             }
         });
-    app.world().send_async_event(Double(21));
+    let events = app.world().event_sender();
+    let executor = app.world().get_resource::<AsyncRuntimeHandle>().unwrap();
+    executor.spawn(async move {
+        let result = Ok("ready".to_owned());
+        events.send_event(Loaded(result));
+    });
     app.run_until(|| done.load(Ordering::Acquire));
 }
 ```
 
-每个请求类型注册一个 handler，发送入口使用 `send_async_event` 或 `send_await_event`。成功值和错误满足 `Send + Sync + 'static`，错误实现 `From<AsyncTaskError>`；业务错误可用自定义枚举或 `anyhow::Error` 表达。
+在实际应用中，System 可以处理请求事件、克隆所需资源和请求标识，再提交 Future；Future 完成时构造结果事件。异步任务等待上游时，Runtime 仍处理其他已到达事件和 System。`AsyncRuntimeHandle` 不创建 pending 事件，不定义全局 Await 行为，也不规范化 Future 的输入或输出。
 
-## 选择任务入口
+## 公开入口与生命周期
 
-| 场景 | 注册与提交 | 调度行为 |
-| --- | --- | --- |
-| 可复用请求处理 | `add_async_system` + `send_async_event` | 在注册阶段读取请求并提交任务 |
-| 一次性任务 | `send_async_closure(schedule, task)` | 通过目标阶段的闭包执行器提交 |
-| 任务期间暂停后续帧 | `send_await_event` / `send_await_closure` | 实际分发时关阀，任务完成后开阀 |
+- `AsyncRuntimePlugin`：启动并安装 AsyncRuntimeHandle。
+- `AsyncRuntimeHandle::spawn`：提交 `Future<Output = ()> + Send + 'static`，不等待其结果。
+- `RuntimeEventSender`：需要向 ECS 通知进度或完成时，用调用方定义的普通 Event 发送。
+- `AsyncRuntimeHandle::drop`：关闭提交通道并等待执行器线程退出。
 
-闭包入口先安装 `ClosurePlugin`，再对目标 Schedule 调用 `add_closure_system`。闭包捕获拥有所有权的数据，形状为 `move || async move { ... }`。
-
-## 公开对象与结果生命周期
-
-- `AsyncRuntimePlugin` / `AsyncRuntimeHandle`：安装执行线程并持有其生命周期。
-- `AppAsyncExt`：注册请求类型和可复用 handler。
-- `WorldAsyncExt`：提交 Async 或 Await 任务。
-- `AsyncEventHandler` / `AsyncTask`：适配 handler 和一次性闭包。
-- `AsyncContext`：通过可选参数注入任务，发送进度或延迟事件。
-- `AsyncTaskError`：将被监督 Future 的 panic 或取消转换为错误结果。
-
-请求与响应各自占有事件节点。任务完成时填充 Pending 响应并唤醒 Runtime，后续事件帧将完整 `Result<T, E>` 提供给读取器。结果按完整 Rust 类型分流；需要请求关联时，把业务 ID 放入结果结构及业务错误中。
-
-结果接收 System 持续注册，需要保留的数据由其写入资源或组件。Await 的等待发生在帧边界，当前帧继续执行。任务中的子任务由业务持有停止信号和句柄，等待其实际退出后返回任务结果；应用在业务清理完成后结束运行循环。
+Future 必须自行处理业务错误、请求关联、取消和需要的清理。应用关闭时确保实际任务已经收口；丢弃 Future 不表示任务完成。
 
 ## 继续阅读
 
-- [公开 API 接入测试](tests/public_api.rs)：`anyhow::Error` 与 `AsyncContext` 进度事件。
-- [任务入口](src/request.rs)、[调度与结果监督](src/plugin.rs)、[执行线程](src/runtime.rs)。
-- [设计与完整接口](DESIGN.md)。
+- [执行器设计](DESIGN.md)
+- [公开 API 测试](tests/public_api.rs)：任务自行捕获输入及发送普通进度与结果事件。
+
+本轮变更只完成 MECS 层接口和实现。Margatroid 业务层仍调用旧的闭包发送器、异步上下文和任务适配接口，尚未接入新 API；业务 crate 的编译需要后续适配。MECS 自身通过指定 crate 的测试与编译检查独立验证，不保留旧 API 别名或兼容分支。

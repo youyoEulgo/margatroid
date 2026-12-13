@@ -190,54 +190,63 @@ mod tests {
         assert!(!app.contains_schedule("missing"));
     }
 
+    struct OperationFinished(Result<u32, String>);
+    impl Event for OperationFinished {}
+
     #[test]
-    fn pending_events_remain_queued_until_completed() {
+    fn result_is_queued_as_a_normal_event_and_read_on_the_next_tick() {
         let mut app = App::new();
-        let _handle = app.world().emit_pending::<u32, String>();
+        app.world().emit_event(OperationFinished(Ok(7)));
+
+        let queued = app.world().event_snapshot();
+        assert_eq!(queued.normal_event_count, 1);
+        assert_eq!(queued.nearest_normal_event_delay, Some(0));
+        assert!(app.world().event_reader::<OperationFinished>().is_empty());
 
         app.tick();
 
-        let snapshot = app.world().event_snapshot();
-        assert_eq!(snapshot.normal_event_count, 0);
-        assert_eq!(snapshot.pending_event_count, 1);
-        assert_eq!(snapshot.nearest_normal_event_delay, None);
-        assert!(app.world().event_reader::<Result<u32, String>>().is_empty());
+        let reader = app.world().event_reader::<OperationFinished>();
+        assert!(matches!(
+            reader.into_iter().next(),
+            Some(OperationFinished(Ok(7)))
+        ));
+        let drained = app.world().event_snapshot();
+        assert_eq!(drained.normal_event_count, 0);
+        assert_eq!(drained.nearest_normal_event_delay, None);
     }
 
     #[test]
-    fn pending_events_can_be_completed_from_another_thread() {
+    fn event_emitter_sends_a_complete_result_from_another_thread() {
         let mut app = App::new();
-        let handle = app.world().emit_pending::<u32, String>();
+        let emitter = app.world().event_emitter();
 
-        std::thread::spawn(move || handle.complete(Ok(7)))
+        std::thread::spawn(move || emitter.emit_event(OperationFinished(Ok(9))))
             .join()
             .unwrap();
 
-        let snapshot = app.world().event_snapshot();
-        assert_eq!(snapshot.normal_event_count, 1);
-        assert_eq!(snapshot.pending_event_count, 0);
-        assert_eq!(snapshot.nearest_normal_event_delay, Some(0));
-
+        assert_eq!(app.world().event_snapshot().normal_event_count, 1);
         app.tick();
-
-        let reader = app.world().event_reader::<Result<u32, String>>();
-        assert!(matches!(reader.into_iter().next(), Some(Ok(7))));
-        let snapshot = app.world().event_snapshot();
-        assert_eq!(snapshot.normal_event_count, 0);
-        assert_eq!(snapshot.pending_event_count, 0);
-        assert_eq!(snapshot.nearest_normal_event_delay, None);
+        assert!(matches!(
+            app.world()
+                .event_reader::<OperationFinished>()
+                .into_iter()
+                .next(),
+            Some(OperationFinished(Ok(9)))
+        ));
     }
 
     #[test]
-    fn fast_forward_tick_delivers_a_delayed_completed_event() {
+    fn fast_forward_tick_delivers_a_delayed_result_event() {
         let mut app = App::new();
-        let handle = app.world().emit_pending::<u32, String>();
-        handle.complete_after(Ok(11), 5);
+        app.world().emit_event_after(OperationFinished(Ok(11)), 5);
 
         app.fast_forward_tick();
 
-        let reader = app.world().event_reader::<Result<u32, String>>();
-        assert!(matches!(reader.into_iter().next(), Some(Ok(11))));
+        let reader = app.world().event_reader::<OperationFinished>();
+        assert!(matches!(
+            reader.into_iter().next(),
+            Some(OperationFinished(Ok(11)))
+        ));
         assert_eq!(app.world().event_snapshot().normal_event_count, 0);
     }
 
