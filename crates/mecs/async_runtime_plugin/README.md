@@ -30,8 +30,11 @@ fn main() {
     executor.spawn(async move {
         let result = Ok("ready".to_owned());
         events.send_event(Loaded(result));
-    });
+    }).unwrap();
     app.run_until(|| done.load(Ordering::Acquire));
+    let runtime = app.world_mut().get_resource_mut::<AsyncRuntimeHandle>().unwrap();
+    runtime.begin_drain();
+    while !runtime.try_join().unwrap() { std::thread::yield_now(); }
 }
 ```
 
@@ -40,9 +43,11 @@ fn main() {
 ## 公开入口与生命周期
 
 - `AsyncRuntimePlugin`：启动并安装 AsyncRuntimeHandle。
-- `AsyncRuntimeHandle::spawn`：提交 `Future<Output = ()> + Send + 'static`，不等待其结果。
+- `AsyncRuntimeHandle::spawn`：提交 `Future<Output = ()> + Send + 'static`，返回受理结果。任务不会因等待者离开而自动结束。JoinSet 监督直接提交的任务并报告 panic，子任务的 join 仍由调用方负责。
 - `RuntimeEventSender`：需要向 ECS 通知进度或完成时，用调用方定义的普通 Event 发送。
-- `AsyncRuntimeHandle::drop`：关闭提交通道并等待执行器线程退出。
+- `Reply<T>::channel()` 返回可克隆的单次回复端和 Tokio oneshot 接收端，多个读取者只有一次发送机会；重复发送或接收端关闭时返还原值。
+- 执行器 `state()` 从 Running 经 `begin_drain()` 转入 Draining，拒绝新任务。调用方应先停止生产者并发起必要清理；等待期间继续处理 World 请求，`try_join()` 在线程真正退出后回收它并切换至 Closed。示例任务无需 World 回复，因此可直接让出线程等待。
+- 未完成正常关闭就 Drop 时，通知执行器取消剩余任务并 join 线程；若存在未完成工作会记录警告。这条异常路径不保证业务成功。
 
 Future 必须自行处理业务错误、请求关联、取消和需要的清理。应用关闭时确保实际任务已经收口；丢弃 Future 不表示任务完成。
 

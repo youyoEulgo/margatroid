@@ -11,21 +11,19 @@ use app_runtime_plugin::{AppRunExt, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum::{routing::get, Router};
 use axum_plugin::{AppAxumExt, AxumPlugin};
-use closure_plugin::ClosureSystem;
 use core_plugin::App;
 
 fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AxumPlugin::bind("127.0.0.1:3000".parse().unwrap()))
         .add_axum_routes(Router::new().route("/health", get(|| async { "ok" })));
     app.run();
 }
 ```
 
-在首次 tick 前完成路由装配。STARTUP 取走合并后的 Router，并向 UPDATE 闭包执行器提交异步服务任务。监听成功后，`AxumHandle::local_address()` 提供实际监听地址；绑定端口为 `0` 时，可由此取得系统分配的端口。
+在首次 tick 前完成路由装配。STARTUP 取走合并后的 Router，直接调用 `AsyncRuntimeHandle::spawn` 启动服务。提交被拒绝时记录错误，释放任务持有的 `CompletionOwner`，停止信号和 `Cancelled` 结果无需后续 tick 即可观察。监听成功后，`AxumHandle::local_address()` 提供实际监听地址；绑定端口为 `0` 时，可由此取得系统分配的端口。
 
 ## 服务对象
 

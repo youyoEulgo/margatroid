@@ -1,6 +1,16 @@
 use agent_core::{AgentError, AgentObservationWait};
+use async_runtime_plugin::Reply;
+use core_plugin::{Entity, Event};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
+
+#[derive(Clone)]
+pub(crate) enum AgentCloseEvent {
+    Begin { entity: Entity, control: Arc<CloseControl> },
+    CloseSources { entity: Entity, reply: Reply<Result<Vec<AgentObservationWait>, AgentError>> },
+    Remove { entity: Entity, reply: Reply<()> },
+}
+impl Event for AgentCloseEvent {}
 
 #[derive(Clone)]
 pub(crate) enum CloseStatus {

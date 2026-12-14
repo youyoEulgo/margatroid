@@ -3,13 +3,13 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
-System区分事件、闭包结果、提交闭包与oneshot回复，使用Rust名称，空项为None。
+System区分请求事件、结果事件、任务提交与oneshot回复，使用Rust名称，空项为None。
 不写独立逻辑段；持有关系使用树形图。
 ```
 
 # 设计范围
 
-Margatroid领域使用原生Axum装配及普通异步闭包。网络服务属于本应用基础设施；mecs仅提供通用运行与异步事件、闭包能力，不提供服务器封装或长期任务专用接口。
+core提供沙箱读取、路径集合与选择；plugin通过mecs异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
 
 # 板块格式
 
@@ -17,7 +17,7 @@ Margatroid领域使用原生Axum装配及普通异步闭包。网络服务属于
 # lib        sandbox_resource/core/src/lib.rs；sandbox_resource/plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
 # components sandbox_resource/core/src/components.rs                         Sandboxes与SelectedSandbox
 # events     sandbox_resource/core/src/events.rs                             ImportSandbox
-# system     sandbox_resource/plugin/src/system.rs                           导入请求与闭包结果路由
+# system     sandbox_resource/plugin/src/system.rs                           导入请求与异步结果路由
 # handler    sandbox_resource/plugin/src/handler.rs                          路径校验与登记
 # types      sandbox_resource/plugin/src/types.rs                            导入上下文与异步载荷
 # types pub  sandbox_resource/core/src/types.rs                              临时读取材料及预算
@@ -112,11 +112,11 @@ crate公开：
 ```text
 sandbox_resource_system(world: &mut World)
     处理事件：ImportSandbox, ImportResult
-    接收闭包结果：ImportResult(Result<ImportOutput, ImportTaskError>)
-    提交闭包：ClosureEvent -> AsyncRuntimeHandle::spawn(Future<Output = ()>)
-    产出事件：ClosureEvent；异步任务发送ImportResult
+    接收结果事件：ImportResult(Result<ImportOutput, ImportTaskError>)
+    提交任务：handle_import直接调用AsyncRuntimeHandle::spawn
+    产出事件：监督Future发送ImportResult
     oneshot回复：Result<(), SandboxResourceError>
-    行为：ImportSandbox -> handle_import；ImportResult(Ok(output) | Err(Validation(error))) -> handle_import_result；Err(Runtime)由reply guard完成原回复。
+    行为：ImportSandbox -> handle_import；ImportResult(Ok(output) | Err(Validation(error))) -> handle_import_result；Err(Runtime)由ImportContext::drop处理回复。
 ```
 
 # handler
@@ -126,7 +126,11 @@ sandbox_resource_system(world: &mut World)
 crate公开：
 ```text
 handle_import(world: &mut World, request: ImportSandbox)
-    行为：认领reply；校验完整owner、alias和取消状态，发送ClosureEvent；闭包取得AsyncRuntimeHandle与event_sender()，以spawn提交拥有上下文的Future<Output = ()>。Future等待tokio::spawn校验任务的join，用本地From<JoinError>映射Runtime，发送ImportResult事件，由现有System收口；校验任务持有ImportReplyGuard，正常返回前解除guard。提交失败直接回复。
+    行为：
+        认领reply；校验完整owner、alias和取消状态，读取ImportConfig.limits，构造Arc<ImportContext>。
+        保留上下文副本；在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
+        句柄缺失、提交被拒或提交panic时调用respond回复带原路径的WorkerFailed。
+        Future等待tokio::spawn(validate_import(context))，校验错误包装为Validation，JoinError映射为Runtime，发送ImportResult。
 
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
     行为：复检owner和cancel；成功时创建或更新Sandboxes对应alias路径，再回复Ok(())；失败保持旧路径并回复错误。
@@ -134,10 +138,9 @@ handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError
 
 私有：
 ```text
-ImportReplyGuard(Option<ImportContext>)
-    drop(&mut self)
-        行为：仍持有上下文时取走原reply并回复WorkerFailed，正常校验返回前置None。
-validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, ImportError>>
+ImportContext::drop(&mut self)
+    行为：最后一个Arc释放时调用respond；若仍能取出原sender，回复带原路径的WorkerFailed。
+validate_import(context: Arc<ImportContext>) -> Future<Output = Result<ImportOutput, ImportError>>
     行为：spawn_blocking验证规范路径、必要文件及读取格式，调用read_sandbox后丢弃临时正文；等待真实join，保留原请求关联并返回。
 ```
 
@@ -149,8 +152,8 @@ validate_import(context: ImportContext) -> Future<Output = Result<ImportOutput, 
 ```text
 ImportConfig：impl Resource；limits: SandboxReadLimits，用于拒绝重复安装
 ImportContext：导入上下文--owner、alias、path、cancel、读取预算和原reply
-ImportOutput：校验成功载荷--ImportContext及规范入口路径，不包含正文
-ImportError：校验失败载荷--ImportContext及SandboxResourceError
+ImportOutput：校验成功载荷--Arc<ImportContext>及规范入口路径，不包含正文
+ImportError：校验失败载荷--Arc<ImportContext>及SandboxResourceError
 ImportTaskError：Validation(ImportError) | Runtime；impl From<tokio::task::JoinError>映射Runtime
 ImportResult(Result<ImportOutput, ImportTaskError>)：Clone，impl Event，crate私有结果事件
 ```
@@ -205,8 +208,8 @@ SandboxResourceErrorKind：错误类别，公开枚举
 └── SelectedSandbox
     └── Option<alias>
 
-导入闭包
-└── ImportContext
+校验任务及后续ImportOutput或ImportError的事件副本
+└── Arc<ImportContext>
     └── 原请求oneshot发送端
 
 使用方操作

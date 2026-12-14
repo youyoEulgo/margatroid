@@ -12,7 +12,6 @@ use address::Address;
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use inference_core::{
     ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
@@ -186,7 +185,6 @@ impl Fixture {
         std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='{api_key}'\ncontext_window='128k'\n{provider_config}\n")).unwrap();
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(InferencePlugin::open(&config).unwrap());
         if dto {

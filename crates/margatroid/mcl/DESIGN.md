@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
 类型、函数使用二级标题，列出字段、签名和直接行为。
-System区分事件、闭包结果、提交闭包和oneshot回复，使用Rust名称，空项为None。
+System区分事件、提交的Future和oneshot回复，使用Rust名称，空项为None。
 不写独立逻辑段；持有关系使用树形图。
 方法使用下列层级；--仅承载简短说明，执行逻辑写入行为。
 method(args) -> xxx
@@ -60,6 +60,7 @@ MclPlugin：MCL执行插件
                 检查运行设施，schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule，安装mcl_command_system，不提供Lua宿主函数。
                 system(mcl_command_system).on::<MclCommand>().on::<QueueUnlocked>()
                 只读取MclCommand；私有单元事件QueueUnlocked仅在持锁命令解锁后触发队列检查。
+                在相同schedule安装system(mcl_effect_system)，对下列每种私有效果事件分别.on::<事件类型>()。
 ```
 
 # components
@@ -94,6 +95,20 @@ MclCommand：命令请求，公开事件
     cancel: CancellationToken
     reply: Arc<Mutex<Option<oneshot::Sender<Result<MclValue, MclError>>>>>
     impl Event for MclCommand
+
+-- 私有，定义于mcl_plugin
+QueueUnlocked：无字段
+效果事件共有字段：request: MclCommand、cancel: CancellationToken、reply: Reply<Result<返回类型,MclError>>
+    CheckImportAlias(alias: String) -> ()
+    SetModel(parameters: InferenceParameters) -> MclValue
+    GetAgentStorage() -> AgentStorage
+    SelectSandbox(alias: Option<String>) -> MclValue
+    StartTurn() -> MclValue
+    SignalAgent(ready: bool) -> MclValue
+    GetTurnInference(expected: Option<String>) -> Option<InferenceHandle>
+    FinishTurn(expected: Option<String>, completed_request: Option<String>) -> MclValue
+    SubmitInference(expected_turn: Option<String>, tag: Option<Value>, typed: Vec<InferenceMessage>) -> oneshot::Receiver<Result<InferenceResponse,InferenceError>>
+    SubmitToolBatch(expected_turn: Option<String>, task_prefix: String, calls: Vec<(InferenceToolCall,Option<String>)>) -> Vec<PendingTool>
 ```
 
 # system
@@ -104,12 +119,17 @@ MclCommand：命令请求，公开事件
 -- crate公开
 mcl_command_system(world: &mut World)
     处理事件：MclCommand
-    提交闭包：execute_command(CommandContext) -> Future<Output = ()>
+    提交Future：execute_command(CommandContext) -> Future<Output = ()>
     产出事件：None
     oneshot回复：Result<MclValue, MclError>
     行为：
         MclCommand -> handle_command；
         MclQueue -> handle_queue。
+
+mcl_effect_system(world: &mut World)
+    处理事件：按上述效果事件顺序逐类读取当前帧全部请求。
+    产出事件：SubmitInference发送InferenceRequest；SubmitToolBatch为各有效调用发送ToolExecuteRequest::Registered。
+    行为：逐项apply先check_action，再执行对应操作；通过Reply::send直接返回结果。调用方用Reply::channel创建通道，effect_reply在World外等待，通道丢失报CleanupFailed。
 ```
 
 # handler
@@ -127,9 +147,10 @@ handle_command(world: &mut World, request: MclCommand)
 handle_queue(world: &mut World, target: Entity)
     行为：
         目标locked为true时跳过；否则循环pop_front，取消/无效来源/语法错误直接原oneshot回复并drain.completed，继续下一条；
-        工具调用、推理及等待推理收口的finish_turn不持队列锁，其他操作先store(true)再提交异步闭包；
+        工具调用、推理及等待推理收口的finish_turn不持队列锁，其他操作先store(true)再提交Future；
         分派时登记active[id]=原reply、取得目标Session/turn/Prompt快照及CommandCompletion，构造owned CommandContext；
         调用既有AsyncRuntimeHandle::spawn提交owned执行Future；不锁操作发出后继续分派下一条，锁操作发出后停止处理该队列；真实完成解锁时RuntimeEventSender发送QueueUnlocked触发后续事件帧继续处理队列；
+        spawn返回Err时未启动的Future已释放，CommandCompletion::drop完成错误回复及解锁，继续分派下一条；
         不处理MCL返回事件，不在队列保留已分派命令，不实现隔离或多指令事务。
 ```
 
@@ -191,7 +212,7 @@ block_effect_argument(context: &CommandContext, parameter: &EffectParameter) -> 
 execute_block_effect(context: &CommandContext, name: &str, parameters: Vec<EffectParameter>) -> Future<Output = Result<MclValue, MclError>>
     行为：
         按既有标识符规则校验Block名，恢复参数校验为SQLite范围内正整数；不接收物理路径
-        通过World闭包check_action复检命令、来源及取消，克隆目标AgentStorage，不跨await借用World
+        与history_append共用agent_storage发送GetAgentStorage，复检后克隆目标AgentStorage，不跨await借用World
         owned句柄及目标Agent.instance命名空间交给blocking worker，提交前复检取消，执行对应存储能力并await真实join
         将存储结果转换为Unit或BlockSnapshots，错误沿storage_error转换，worker失败为CleanupFailed
         不在本函数写审计或发送原请求reply，不自动重试
@@ -226,7 +247,7 @@ execute_tools(context: &CommandContext, messages: Vec<Value>, turn: Option<Strin
         验证调用身份后，一次性发出多个ToolExecuteRequest，各自携带Agent、原turn、call_id及独立oneshot；
         工具System按请求名称查当前Tools，存在则调用，不存在则返回对应工具错误。所有请求先发出，再用join_all收齐并按输入顺序返回。
         中止前未被工具System受理且显式携带该turn的请求直接回中止结果；None自由调用不属于该回合。
-        已经受理、明确绑定该turn且未return的任务由ToolTasks强制return并清理，使本闭包立即获得各调用的中止结果，不再等工具自然return。中止获胜后迟到Return无法再次交付，正常return先获胜的结果保留且后台任务不被杀。
+        已经受理、明确绑定该turn且未return的任务由ToolTasks强制return并清理，使execute_tools立即获得各调用的中止结果，不再等工具自然return。中止获胜后迟到Return无法再次交付，正常return先获胜的结果保留且后台任务不被杀。
         同一Lua资源不同alias仍各自创建独立任务，MCL不按path或owner将它们串行化；
         A/B之间的请求路由及通信失败处理属于Lua工具内部协议；Tools记录删除不取消已进入ToolTasks的调用。
         可识别工具调用错误始终返回对应failed工具消息；
@@ -240,7 +261,8 @@ execute_tools(context: &CommandContext, messages: Vec<Value>, turn: Option<Strin
 ```text
 -- 私有
 CommandContext：执行材料--原MclCommand、MclOperation、owned存储与执行能力、路径和取消能力
-    completion: CommandCompletion--执行闭包持有的收尾guard
+    events: RuntimeEventSender--发送领域请求和私有效果事件
+    completion: CommandCompletion--执行Future持有的收尾guard
 CommandCompletion：执行收尾guard
     request: MclCommand
     active: Arc<Mutex<BTreeMap<String,MclReply>>>
@@ -248,6 +270,7 @@ CommandCompletion：执行收尾guard
     owns_lock: bool
     drain: MclDrain
     world: RuntimeEventSender
+    started: bool--初始false，execute_command首次执行时设为true
     settled: bool
     finish(&mut self,result:Result<MclValue,MclError>)
         行为：至多一次；记录CleanupFailed/CommitUnknown供drain，移除active，持锁者Release解锁，通过原reply回复后drain.completed；持锁者再发送QueueUnlocked触发处理排队请求。

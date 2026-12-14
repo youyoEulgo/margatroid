@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use tool_resource_core::{
     read_tool, ImportTool, ToolEntry, ToolResourceError, ToolResourceErrorKind as Kind, Tools,
@@ -39,37 +38,28 @@ pub(crate) fn handle_import(world: &mut World, request: ImportTool) {
         let _ = reply.send(Err(error));
         return;
     }
-    let context = ImportContext {
+    let context = Arc::new(ImportContext {
         owner: request.owner,
         alias: request.alias,
         path: request.path,
         cancel: request.cancel,
         reply: Arc::new(Mutex::new(Some(reply))),
-    };
+    });
     let fallback = context.clone();
-    let guard = ImportReplyGuard(Some(context.clone()));
     let submission = catch_unwind(AssertUnwindSafe(|| {
-        world.send_event(ClosureEvent::new(move |world| {
-            let runtime = world
-                .get_resource::<AsyncRuntimeHandle>()
-                .expect("async runtime must exist");
-            let sender = world.event_sender();
-            runtime.spawn(async move {
-                let result = tokio::spawn(async move {
-                    let mut guard = guard;
-                    let result = validate_import(context)
-                        .await
-                        .map_err(ImportTaskError::Validation);
-                    guard.0 = None;
-                    result
-                })
-                .await
-                .unwrap_or_else(|error| Err(ImportTaskError::from(error)));
+        let runtime = world.get_resource::<AsyncRuntimeHandle>()?;
+        let sender = world.event_sender();
+        runtime
+            .spawn(async move {
+                let result = tokio::spawn(validate_import(context))
+                    .await
+                    .map_err(ImportTaskError::from)
+                    .and_then(|result| result.map_err(ImportTaskError::Validation));
                 sender.send_event(ImportResult(result));
-            });
-        }));
+            })
+            .ok()
     }));
-    if submission.is_err() {
+    if !matches!(submission, Ok(Some(()))) {
         let error =
             ToolResourceError::new(Kind::WorkerFailed, "failed to submit resource validation")
                 .with_path(&fallback.path);
@@ -130,7 +120,7 @@ pub(crate) fn handle_import_result(world: &mut World, result: Result<ImportOutpu
 
 // Validation errors retain the owned request and its original reply for asynchronous handoff.
 #[allow(clippy::result_large_err)]
-async fn validate_import(context: ImportContext) -> Result<ImportOutput, ImportError> {
+async fn validate_import(context: Arc<ImportContext>) -> Result<ImportOutput, ImportError> {
     let path = context.path.clone();
     let cancel = context.cancel.clone();
     let worker = tokio::task::spawn_blocking(move || {
@@ -199,19 +189,17 @@ fn respond(context: &ImportContext, result: Result<(), ToolResourceError>) {
     }
 }
 
-struct ImportReplyGuard(Option<ImportContext>);
-impl Drop for ImportReplyGuard {
+// Event snapshots share the context. Only the last drop can fail an unpublished import.
+impl Drop for ImportContext {
     fn drop(&mut self) {
-        if let Some(context) = self.0.take() {
-            respond(
-                &context,
-                Err(ToolResourceError::new(
-                    Kind::WorkerFailed,
-                    "resource validation task failed before returning its result",
-                )
-                .with_path(&context.path)),
-            );
-        }
+        respond(
+            self,
+            Err(ToolResourceError::new(
+                Kind::WorkerFailed,
+                "resource validation task failed before returning its result",
+            )
+            .with_path(&self.path)),
+        );
     }
 }
 
@@ -227,16 +215,15 @@ mod tests {
         runtime.block_on(async {
             let (reply, receiver) = tokio::sync::oneshot::channel();
             let mut world = World::new();
-            let context = ImportContext {
+            let context = Arc::new(ImportContext {
                 owner: world.spawn(),
                 alias: "sample".into(),
                 path: "/validation/panic".into(),
                 cancel: Default::default(),
                 reply: Arc::new(Mutex::new(Some(reply))),
-            };
-            let guard = ImportReplyGuard(Some(context));
+            });
             let error = tokio::spawn(async move {
-                let _guard = guard;
+                let _context = context;
                 panic!("validation task panic");
             })
             .await

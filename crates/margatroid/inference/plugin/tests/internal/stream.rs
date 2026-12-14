@@ -193,7 +193,6 @@ async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_
         client: reqwest::Client::new(),
         gate: gate.clone(),
         delivery,
-        cleanup_notification: None,
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
@@ -294,7 +293,6 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
         client: reqwest::Client::new(),
         gate: gate.clone(),
         delivery,
-        cleanup_notification: None,
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
@@ -401,7 +399,6 @@ async fn cancellation_cleanup_budget_replies_error_and_keeps_real_join_active() 
         client: reqwest::Client::new(),
         gate: gate.clone(),
         delivery: delivery(),
-        cleanup_notification: None,
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
@@ -465,6 +462,7 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
         RuntimePlugin::UPDATE,
         core_plugin::system(crate::system::inference_system)
             .on::<InferenceLaunchResult>()
+            .on::<InferenceSessionCommit>()
             .on::<InferenceCleanupFinished>()
             .on::<InferenceRequest>(),
     );
@@ -497,7 +495,6 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
         client: reqwest::Client::new(),
         gate: Arc::new(Mutex::new(StreamGate::default())),
         delivery: delivery(),
-        cleanup_notification: Some((app.world().event_sender(), cleanup.clone())),
         cleanup_gate: Some((entered.clone(), release.clone())),
 
         session_extension: None,
@@ -524,6 +521,12 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
             )),
         },
     );
+    let current = app.world().get_component::<ActiveInference>(agent).unwrap();
+    let notified = tokio::spawn(notify_cleanup(
+        current.current.clone().unwrap(),
+        app.world().event_sender(),
+        cleanup.clone(),
+    ));
     sender.send("data: invalid-json\n\n".into()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), entered.notified())
         .await
@@ -569,6 +572,7 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
     })
     .await
     .unwrap();
+    notified.await.unwrap();
     app.tick();
     tokio::time::timeout(Duration::from_secs(1), &mut waiting)
         .await
@@ -612,8 +616,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
 
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem);
+        .add_plugin(async_runtime_plugin::AsyncRuntimePlugin);
     let world = Arc::new(app.world().event_sender());
     app.world_mut().insert_resource(HttpRuntime {
         world,
@@ -623,6 +626,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
         RuntimePlugin::UPDATE,
         core_plugin::system(crate::system::inference_system)
             .on::<InferenceLaunchResult>()
+            .on::<InferenceSessionCommit>()
             .on::<InferenceCleanupFinished>()
             .on::<InferenceRequest>(),
     );
@@ -652,7 +656,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
             )),
         },
     );
-    app.world().send_event(InferenceCleanupFinished {
+    let cleanup = InferenceCleanupFinished {
         agent,
         request_id: "request".into(),
         source: app
@@ -664,7 +668,21 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
             .unwrap()
             .source_lease(),
         instance: instance.clone(),
-    });
+    };
+    let current = app.world().get_component::<ActiveInference>(agent).unwrap();
+    app.world()
+        .get_resource::<AsyncRuntimeHandle>()
+        .unwrap()
+        .spawn(notify_cleanup(
+            current.current.clone().unwrap(),
+            app.world().event_sender(),
+            cleanup,
+        ))
+        .unwrap();
+    app.world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
     let mut waiting = Box::pin(AgentWakeSlot::wait(wake));
     assert!(waiting.as_mut().now_or_never().is_none());
     app.tick();
@@ -693,8 +711,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     })
     .await
     .unwrap();
-    // Actual join and enqueueing its one completion closure are separate steps.
-    // The closure may already be queued when is_finished becomes observable.
+    // Actual join and enqueueing the completion event are separate steps.
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             app.tick();
@@ -2092,7 +2109,6 @@ async fn launch_guard_preserves_original_reply_and_finishes_pending_handle() {
                 client: reqwest::Client::new(),
                 gate: Arc::new(Mutex::new(StreamGate::default())),
                 delivery: delivery(),
-                cleanup_notification: None,
                 cleanup_gate: None,
 
                 session_extension: None,
@@ -2138,7 +2154,6 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
                 client: reqwest::Client::new(),
                 gate: Arc::new(Mutex::new(StreamGate::default())),
                 delivery: delivery(),
-                cleanup_notification: None,
                 cleanup_gate: None,
 
                 session_extension: None,
@@ -2165,14 +2180,7 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
 }
 
 #[tokio::test]
-async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
-    use app_runtime_plugin::RuntimePlugin;
-    use async_runtime_plugin::AsyncRuntimePlugin;
-    use core_plugin::App;
-    let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem);
+async fn dropping_unpolled_launch_releases_context_and_original_reply() {
     let handle = pending_handle();
     let (reply, received) = oneshot::channel();
     let launch = InferenceLaunchGuard {
@@ -2188,7 +2196,6 @@ async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
                 client: reqwest::Client::new(),
                 gate: Arc::new(Mutex::new(StreamGate::default())),
                 delivery: delivery(),
-                cleanup_notification: None,
                 cleanup_gate: None,
 
                 session_extension: None,
@@ -2203,21 +2210,10 @@ async fn dropping_app_with_queued_launch_releases_context_and_original_reply() {
         armed: true,
     };
     let context = Arc::downgrade(&launch.fallback.slot);
-    app.world().send_event(ClosureEvent::new(move |world| {
-        let events = world.event_sender();
-        world
-            .get_resource::<AsyncRuntimeHandle>()
-            .unwrap()
-            .spawn(async move {
-                events.send_event(InferenceLaunchResult(launch_inference(launch).await));
-            });
-    }));
+    let pending = launch_inference(launch);
     assert!(!handle.is_finished());
-    drop(app);
-    assert!(
-        context.upgrade().is_none(),
-        "queued context must not keep its World event queue alive"
-    );
+    drop(pending);
+    assert!(context.upgrade().is_none());
     assert_eq!(
         received.await.unwrap().unwrap_err().kind,
         Kind::TaskPanicked
@@ -3558,8 +3554,12 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
         let mut app = core_plugin::App::new();
         app.add_plugin(app_runtime_plugin::RuntimePlugin::default())
             .add_system(
-                app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
-                closure_plugin::ClosureSystem,
+                app_runtime_plugin::RuntimePlugin::UPDATE,
+                core_plugin::system(crate::system::inference_system)
+                    .on::<InferenceLaunchResult>()
+                    .on::<InferenceSessionCommit>()
+                    .on::<InferenceCleanupFinished>()
+                    .on::<InferenceRequest>(),
             );
         let entity = app.world_mut().spawn();
         let component = Agent::new(entity, entity, "task".into(), std::env::temp_dir());
@@ -3611,7 +3611,6 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
                 source_alive: source.clone(),
                 ..delivery()
             },
-            cleanup_notification: None,
             cleanup_gate: None,
         };
         match rejected {

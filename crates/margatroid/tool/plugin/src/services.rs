@@ -1,17 +1,17 @@
 //! Host services shared by automatic Lua tasks and tool worker requests.
 
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use closure_plugin::ClosureEvent;
 use core_plugin::{App, World};
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 use tokio::sync::oneshot;
+use tool_core::ToolTaskHandle;
 #[cfg(test)]
 #[path = "../tests/internal/creation.rs"]
 mod creation_tests;
@@ -19,20 +19,14 @@ mod creation_tests;
 fn failure(message: impl ToString) -> LuaRuntimeError {
     LuaRuntimeError::new(LuaRuntimeErrorKind::ExecutionFailed, message.to_string())
 }
-async fn world<T: Send + 'static>(
-    sender: Arc<RuntimeEventSender>,
-    operation: impl FnOnce(&mut World) -> Result<T, LuaRuntimeError> + Send + 'static,
-) -> Result<T, LuaRuntimeError> {
-    let (tx, rx) = oneshot::channel();
-    sender.send_event(ClosureEvent::new(move |world| {
-        let _ = tx.send(operation(world));
-    }));
-    rx.await.map_err(failure)?
-}
 pub fn install(app: &mut App) {
     if app.world().contains_resource::<LuaServices>() {
         return;
     }
+    app.add_system(
+        app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
+        core_plugin::system(service_system).on::<ServiceEvent>(),
+    );
     let sender = Arc::new(app.world().event_sender());
     let weak = Arc::downgrade(&sender);
     app.world_mut()
@@ -52,6 +46,781 @@ struct ServiceOwner {
     _sender: Arc<RuntimeEventSender>,
 }
 impl core_plugin::Resource for ServiceOwner {}
+
+// A single queue preserves ordering between execution, creation and cleanup requests.
+struct ServiceEvent(Mutex<Option<ServiceRequest>>);
+impl core_plugin::Event for ServiceEvent {}
+type ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>;
+
+enum TaskOutput {
+    Return(Value),
+    Append(Value),
+    Replace(Value),
+}
+enum ServiceRequest {
+    WorkspaceAgents {
+        identity: LuaExecutionIdentity,
+        reply: ServiceReply<Value>,
+    },
+    RegistrationTask {
+        checked: LuaExecutionIdentity,
+        reply: ServiceReply<ToolTaskHandle>,
+    },
+    PublishOutput {
+        identity: LuaExecutionIdentity,
+        output: TaskOutput,
+        reply: ServiceReply<Value>,
+    },
+    ListTasks {
+        identity: LuaExecutionIdentity,
+        reply: ServiceReply<Value>,
+    },
+    TaskInput {
+        identity: LuaExecutionIdentity,
+        reply: ServiceReply<Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>>>,
+    },
+    ResolveTask {
+        identity: LuaExecutionIdentity,
+        target: tool_resource_core::TaskReference,
+        finishing: bool,
+        reply: ServiceReply<ToolTaskHandle>,
+    },
+    LogTargets {
+        identity: LuaExecutionIdentity,
+        reply: ServiceReply<Vec<(storage_core::AgentStorage, Value)>>,
+    },
+    AgentInfo {
+        identity: LuaExecutionIdentity,
+        target: String,
+        reply: ServiceReply<Value>,
+    },
+    AgentDataDir {
+        identity: LuaExecutionIdentity,
+        target: String,
+        reply: ServiceReply<Value>,
+    },
+    StopAgent {
+        identity: LuaExecutionIdentity,
+        target: String,
+        reply: ServiceReply<()>,
+    },
+    WaitSlot {
+        identity: LuaExecutionIdentity,
+        target: String,
+        reply: ServiceReply<Arc<Mutex<agent_core::AgentWakeSlot>>>,
+    },
+    ExecuteMcl {
+        identity: LuaExecutionIdentity,
+        target: String,
+        text: String,
+        parameters: Vec<Value>,
+        tx: oneshot::Sender<Result<mcl_core::MclValue, mcl_core::MclError>>,
+        reply: ServiceReply<()>,
+    },
+    FailedHandoff {
+        pending: PendingAgentHandoff,
+        reply: ServiceReply<Option<tool_core::TaskChildClose>>,
+    },
+    BeginCreation {
+        checked: LuaExecutionIdentity,
+        complete: tokio::sync::watch::Receiver<bool>,
+        reply: ServiceReply<Invocation>,
+    },
+    PrepareCreation {
+        checked: LuaExecutionIdentity,
+        node: Option<String>,
+        alias: Option<String>,
+        path: PathBuf,
+        original: Value,
+        reply: ServiceReply<PreparedCreation>,
+    },
+    StartAgent {
+        checked: LuaExecutionIdentity,
+        task: ToolTaskHandle,
+        task_id: String,
+        address: String,
+        project_root: PathBuf,
+        ui_path: PathBuf,
+        storage: storage_core::AgentStorage,
+        tx: oneshot::Sender<Result<agent_core::AgentHandle, agent_core::AgentError>>,
+        reply: ServiceReply<()>,
+    },
+    BindAgent {
+        entity: core_plugin::Entity,
+        execution: String,
+        expected_task: ToolTaskHandle,
+        parent: core_plugin::Entity,
+        task_id: String,
+        driver_bound: Arc<std::sync::atomic::AtomicBool>,
+        reply: ServiceReply<Value>,
+    },
+    TakeCreations {
+        execution: String,
+        reply: ServiceReply<Vec<tokio::sync::watch::Receiver<bool>>>,
+    },
+    RemoveBindings {
+        execution: String,
+        reply: ServiceReply<()>,
+    },
+    ExecutionOwner {
+        checked: LuaExecutionIdentity,
+        reply: ServiceReply<ToolTaskHandle>,
+    },
+}
+
+macro_rules! request {
+    ($sender:ident, $variant:ident { $($field:ident),* $(,)? }) => {{
+        let (reply, response) = oneshot::channel();
+        $sender.send_event(ServiceEvent(Mutex::new(Some(ServiceRequest::$variant {
+            $($field,)* reply,
+        }))));
+        response.await.map_err(failure).and_then(|result| result)
+    }};
+}
+
+fn service_system(world: &mut World) {
+    for event in world.event_reader::<ServiceEvent>() {
+        let Some(request) = event.0.lock().unwrap().take() else {
+            continue;
+        };
+        match request {
+            ServiceRequest::WorkspaceAgents { identity, reply } => {
+                let _ = reply.send(handle_workspace_agents(world, identity));
+            }
+            ServiceRequest::RegistrationTask { checked, reply } => {
+                let _ = reply.send(handle_registration_task(world, checked));
+            }
+            ServiceRequest::PublishOutput {
+                identity,
+                output,
+                reply,
+            } => {
+                let _ = reply.send(handle_publish_output(world, identity, output));
+            }
+            ServiceRequest::ListTasks { identity, reply } => {
+                let _ = reply.send(handle_list_tasks(world, identity));
+            }
+            ServiceRequest::TaskInput { identity, reply } => {
+                let _ = reply.send(handle_task_input(world, identity));
+            }
+            ServiceRequest::ResolveTask {
+                identity,
+                target,
+                finishing,
+                reply,
+            } => {
+                let _ = reply.send(handle_resolve_task(world, identity, target, finishing));
+            }
+            ServiceRequest::LogTargets { identity, reply } => {
+                let _ = reply.send(handle_log_targets(world, identity));
+            }
+            ServiceRequest::AgentInfo {
+                identity,
+                target,
+                reply,
+            } => {
+                let _ = reply.send(handle_agent_info(world, identity, target));
+            }
+            ServiceRequest::AgentDataDir {
+                identity,
+                target,
+                reply,
+            } => {
+                let _ = reply.send(handle_agent_data_dir(world, identity, target));
+            }
+            ServiceRequest::StopAgent {
+                identity,
+                target,
+                reply,
+            } => {
+                let _ = reply.send(handle_stop_agent(world, identity, target));
+            }
+            ServiceRequest::WaitSlot {
+                identity,
+                target,
+                reply,
+            } => {
+                let _ = reply.send(handle_wait_slot(world, identity, target));
+            }
+            ServiceRequest::ExecuteMcl {
+                identity,
+                target,
+                text,
+                parameters,
+                tx,
+                reply,
+            } => {
+                let _ = reply.send(handle_execute_mcl(
+                    world, identity, target, text, parameters, tx,
+                ));
+            }
+            ServiceRequest::FailedHandoff { pending, reply } => {
+                let _ = reply.send(handle_failed_handoff(world, pending));
+            }
+            ServiceRequest::BeginCreation {
+                checked,
+                complete,
+                reply,
+            } => {
+                let _ = reply.send(handle_begin_creation(world, checked, complete));
+            }
+            ServiceRequest::PrepareCreation {
+                checked,
+                node,
+                alias,
+                path,
+                original,
+                reply,
+            } => {
+                let _ = reply.send(handle_prepare_creation(
+                    world, checked, node, alias, path, original,
+                ));
+            }
+            ServiceRequest::StartAgent {
+                checked,
+                task,
+                task_id,
+                address,
+                project_root,
+                ui_path,
+                storage,
+                tx,
+                reply,
+            } => {
+                let _ = reply.send(handle_start_agent(
+                    world,
+                    checked,
+                    task,
+                    task_id,
+                    address,
+                    project_root,
+                    ui_path,
+                    storage,
+                    tx,
+                ));
+            }
+            ServiceRequest::BindAgent {
+                entity,
+                execution,
+                expected_task,
+                parent,
+                task_id,
+                driver_bound,
+                reply,
+            } => {
+                let _ = reply.send(handle_bind_agent(
+                    world,
+                    entity,
+                    execution,
+                    expected_task,
+                    parent,
+                    task_id,
+                    driver_bound,
+                ));
+            }
+            ServiceRequest::TakeCreations { execution, reply } => {
+                let _ = reply.send(handle_take_creations(world, execution));
+            }
+            ServiceRequest::RemoveBindings { execution, reply } => {
+                let _ = reply.send(handle_remove_bindings(world, execution));
+            }
+            ServiceRequest::ExecutionOwner { checked, reply } => {
+                let _ = reply.send(handle_execution_owner(world, checked));
+            }
+        }
+    }
+}
+
+fn handle_workspace_agents(
+    world: &World,
+    identity: LuaExecutionIdentity,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    Ok(json!(world.query_with::<agent_core::Agent>().result().into_iter().filter_map(|entity|{let agent=world.get_component::<agent_core::Agent>(entity)?;if agent.workspace()!=identity.workspace{return None;}Some(json!({"address":world.get_component::<address::Address>(entity)?.as_str(),"state":format!("{:?}",agent.state()).to_lowercase()}))}).collect::<Vec<_>>()))
+}
+
+fn handle_registration_task(
+    world: &World,
+    checked: LuaExecutionIdentity,
+) -> Result<ToolTaskHandle, LuaRuntimeError> {
+    validate_execution(world, &checked)?;
+    let task = world
+        .get_component::<tool_core::LuaExecutionTask>(checked.source)
+        .ok_or_else(|| failure("execution task missing"))?;
+    if world
+        .get_component::<lua_runtime_core::DriverLuaVm>(checked.source)
+        .is_none_or(|vm| vm.instance.start_id != checked.instance)
+    {
+        return Err(failure("execution identity changed"));
+    }
+    Ok(task.handle.clone())
+}
+
+fn handle_publish_output(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    output: TaskOutput,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let task = world
+        .get_component::<tool_core::LuaExecutionTask>(identity.source)
+        .ok_or_else(|| failure("execution task missing"))?;
+    match output {
+        TaskOutput::Return(value) => {
+            task.handle
+                .return_result(tool_core::parse_tool_result(&value))
+                .map_err(failure)?;
+            acknowledge_execution(world, &identity);
+        }
+        TaskOutput::Append(value) => task.handle.write(value).map_err(failure)?,
+        TaskOutput::Replace(value) => task.handle.replace(value).map_err(failure)?,
+    }
+    Ok(Value::Null)
+}
+
+fn handle_list_tasks(
+    world: &World,
+    identity: LuaExecutionIdentity,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let tasks = world
+        .get_component::<tool_core::ToolTasks>(identity.source)
+        .ok_or_else(|| failure("tasks missing"))?;
+    serde_json::to_value(tasks.list_returned()).map_err(failure)
+}
+
+fn handle_task_input(
+    world: &World,
+    identity: LuaExecutionIdentity,
+) -> Result<Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>>, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    Ok(world
+        .get_component::<tool_core::LuaExecutionTask>(identity.source)
+        .ok_or_else(|| failure("execution task missing"))?
+        .input
+        .clone())
+}
+
+fn handle_resolve_task(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: tool_resource_core::TaskReference,
+    finishing: bool,
+) -> Result<ToolTaskHandle, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let entity = if let Some(address) = target.agent {
+        let address = address::Address::new(&address).map_err(failure)?;
+        world
+            .query_with::<address::Address>()
+            .result()
+            .into_iter()
+            .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
+            .ok_or_else(|| failure("task Agent missing"))?
+    } else {
+        identity.source
+    };
+    if super::handler::workspace_of(world, entity).map_err(failure)? != identity.workspace {
+        return Err(failure("task outside Workspace"));
+    }
+    let handle = world
+        .get_component::<tool_core::ToolTasks>(entity)
+        .ok_or_else(|| failure("tasks missing"))?
+        .get(&target.task_id)
+        .map_err(failure)?;
+    if finishing && entity == identity.source && handle.execution_id() == identity.instance {
+        handle.cancel();
+        identity.cancel.cancel();
+        return Err(failure("execution finished"));
+    }
+    Ok(handle)
+}
+
+fn handle_log_targets(
+    world: &World,
+    identity: LuaExecutionIdentity,
+) -> Result<Vec<(storage_core::AgentStorage, Value)>, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    Ok(log_targets(world, &identity.instance).unwrap_or_default())
+}
+
+fn handle_agent_info(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: String,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    agent_info(world, &identity, &target)
+}
+
+fn handle_agent_data_dir(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: String,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let address = address::Address::new(&target).map_err(failure)?;
+    let entity = world
+        .query_with::<agent_core::Agent>()
+        .result()
+        .into_iter()
+        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
+        .ok_or_else(|| failure("Agent data directory target missing"))?;
+    if world
+        .get_component::<agent_core::Agent>(entity)
+        .unwrap()
+        .workspace()
+        != identity.workspace
+    {
+        return Err(failure("Agent data directory target outside Workspace"));
+    }
+    let storage = world
+        .get_component::<storage_core::AgentStorage>(entity)
+        .ok_or_else(|| failure("Agent storage missing"))?;
+    Ok(json!(storage.data_dir()))
+}
+
+fn handle_stop_agent(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: String,
+) -> Result<(), LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let parsed = address::Address::new(&target).map_err(failure)?;
+    let entity = world
+        .query_with::<agent_core::Agent>()
+        .result()
+        .into_iter()
+        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&parsed))
+        .ok_or_else(|| failure("stop Agent missing"))?;
+    if world
+        .get_component::<agent_core::Agent>(entity)
+        .unwrap()
+        .workspace()
+        != identity.workspace
+    {
+        return Err(failure("stop target outside Workspace"));
+    }
+    let (tx, rx) = oneshot::channel::<Result<(), agent_core::AgentError>>();
+    // Stop may cancel the caller's own tool task: supervise the original reply externally.
+    world
+        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .expect("AsyncRuntime missing")
+        .spawn(async move {
+            match rx.await {
+                Ok(Ok(_)) => {}
+                other => tracing::error!(result=?other,"injected Agent stop failed"),
+            }
+        })
+        .map_err(failure)?;
+    world.send_event(agent_core::StopAgent {
+        address: target,
+        reply: Arc::new(Mutex::new(Some(tx))),
+    });
+    Ok(())
+}
+
+fn handle_wait_slot(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: String,
+) -> Result<Arc<Mutex<agent_core::AgentWakeSlot>>, LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let address = address::Address::new(&target).map_err(failure)?;
+    let entity = world
+        .query_with::<address::Address>()
+        .result()
+        .into_iter()
+        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
+        .ok_or_else(|| failure("wait Agent missing"))?;
+    if world
+        .get_component::<agent_core::Agent>(entity)
+        .is_none_or(|agent| agent.workspace() != identity.workspace)
+    {
+        return Err(failure("wait target outside Workspace"));
+    }
+    acknowledge_execution(world, &identity);
+    Ok(world
+        .get_component::<agent_core::Agent>(entity)
+        .ok_or_else(|| failure("Agent missing"))?
+        .wake_slot())
+}
+
+fn handle_execute_mcl(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    target: String,
+    text: String,
+    parameters: Vec<Value>,
+    tx: oneshot::Sender<Result<mcl_core::MclValue, mcl_core::MclError>>,
+) -> Result<(), LuaRuntimeError> {
+    validate_execution(world, &identity)?;
+    let target = address::Address::new(&target).map_err(failure)?;
+    let entity = world
+        .query_with::<address::Address>()
+        .result()
+        .into_iter()
+        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&target))
+        .ok_or_else(|| failure("MCL target missing"))?;
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
+        .ok_or_else(|| failure("MCL target is not Agent"))?;
+    if agent.workspace() != identity.workspace {
+        return Err(failure("MCL target belongs to another Workspace"));
+    }
+    world.send_event(mcl_core::MclCommand {
+        id: format!("lua:{}:{}", identity.instance, next()),
+        source: mcl_core::MclSource::Entity {
+            entity: identity.source,
+            address: identity.address,
+            instance: Some(identity.instance),
+        },
+        target: entity,
+        instruction: mcl_core::MclInstruction {
+            text,
+            arguments: parameters,
+        },
+        cancel: identity.cancel,
+        reply: Arc::new(std::sync::Mutex::new(Some(tx))),
+    });
+    Ok(())
+}
+
+fn handle_failed_handoff(
+    world: &World,
+    pending: PendingAgentHandoff,
+) -> Result<Option<tool_core::TaskChildClose>, LuaRuntimeError> {
+    let matches = world
+        .query_with::<storage_core::AgentStorage>()
+        .result()
+        .into_iter()
+        .filter(|entity| {
+            world
+                .get_component::<storage_core::AgentStorage>(*entity)
+                .is_some_and(|s| s.same_database(&pending.storage))
+        })
+        .collect::<Vec<_>>();
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    if matches.len() != 1 {
+        return Err(failure(
+            "ambiguous live storage ownership after failed handoff",
+        ));
+    }
+    let entity = matches[0];
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
+        .ok_or_else(|| failure("live failed-handoff storage has no Agent owner"))?;
+    if agent.parent() != pending.parent
+        || agent.task_id() != pending.task_id
+        || world
+            .get_component::<address::Address>(entity)
+            .is_none_or(|a| a.as_str() != pending.address)
+    {
+        return Err(failure("live failed-handoff storage ownership mismatch"));
+    }
+    let task = world
+        .get_component::<tool_core::ToolTasks>(pending.parent)
+        .ok_or_else(|| failure("failed-handoff parent task collection missing"))?
+        .get(&pending.task_id)
+        .map_err(failure)?;
+    task.child_close(entity)
+        .map(Some)
+        .ok_or_else(|| failure("live failed-handoff Agent has no retained close callback"))
+}
+
+fn handle_begin_creation(
+    world: &World,
+    checked: LuaExecutionIdentity,
+    complete: tokio::sync::watch::Receiver<bool>,
+) -> Result<Invocation, LuaRuntimeError> {
+    validate_execution(world, &checked)?;
+    let invocation = world
+        .get_resource::<ExecutionBindings>()
+        .unwrap()
+        .invocations
+        .lock()
+        .unwrap()
+        .get(&checked.instance)
+        .cloned()
+        .ok_or_else(|| failure("trusted Driver invocation missing"))?;
+    world
+        .get_resource::<ExecutionBindings>()
+        .unwrap()
+        .creating
+        .lock()
+        .unwrap()
+        .entry(checked.instance)
+        .or_default()
+        .push(complete);
+    Ok(invocation)
+}
+
+fn handle_prepare_creation(
+    world: &World,
+    checked: LuaExecutionIdentity,
+    node: Option<String>,
+    alias: Option<String>,
+    path: PathBuf,
+    original: Value,
+) -> Result<PreparedCreation, LuaRuntimeError> {
+    validate_execution(world, &checked)?;
+    let (task_id, creator) = creator_task(world, checked.source, &checked.instance)?;
+    let workspace = world
+        .get_component::<workspace_core::Workspace>(checked.workspace)
+        .ok_or_else(|| failure("Workspace missing"))?;
+    if workspace.state != workspace_core::WorkspaceState::Running {
+        return Err(failure("Workspace is not running"));
+    }
+    let database = workspace.database.clone();
+    let root = world
+        .get_component::<agent_core::Agent>(checked.source)
+        .map(|a| a.project_root().to_owned())
+        .unwrap_or_else(|| workspace.project_root.clone());
+    let key = match &node {
+        Some(node) => node.clone(),
+        None => database.temporary_operation_key().map_err(failure)?,
+    };
+    let operation = Arc::new(database.try_operation(&key).map_err(failure)?);
+    let record = database
+        .prepare_agent(
+            &operation,
+            checked.address.clone(),
+            node,
+            alias,
+            path,
+            original,
+        )
+        .map_err(failure)?;
+    let address = format!(
+        "{}/{}",
+        checked.address.trim_end_matches('/'),
+        record.runtime_name
+    );
+    if world
+        .query_with::<address::Address>()
+        .result()
+        .into_iter()
+        .any(|e| {
+            world
+                .get_component::<address::Address>(e)
+                .is_some_and(|a| a.as_str() == address)
+        })
+    {
+        return Err(failure("Agent node already running or closing"));
+    }
+    Ok(PreparedCreation {
+        database,
+        operation,
+        record,
+        creator,
+        task_id,
+        parent: checked.source,
+        root,
+    })
+}
+
+fn handle_start_agent(
+    world: &World,
+    checked: LuaExecutionIdentity,
+    task: ToolTaskHandle,
+    task_id: String,
+    address: String,
+    project_root: PathBuf,
+    ui_path: PathBuf,
+    storage: storage_core::AgentStorage,
+    tx: oneshot::Sender<Result<agent_core::AgentHandle, agent_core::AgentError>>,
+) -> Result<(), LuaRuntimeError> {
+    validate_execution(world, &checked)?;
+    if task.cancel_token().is_cancelled() {
+        return Err(failure("creator cancelled"));
+    }
+    world.send_event(agent_core::StartAgent {
+        workspace: checked.workspace,
+        parent: checked.source,
+        task_id,
+        address: address.clone(),
+        project_root,
+        ui_path,
+        persistence: storage,
+        reply: Arc::new(Mutex::new(Some(tx))),
+    });
+    Ok(())
+}
+
+fn handle_bind_agent(
+    world: &World,
+    entity: core_plugin::Entity,
+    execution: String,
+    expected_task: ToolTaskHandle,
+    parent: core_plugin::Entity,
+    task_id: String,
+    driver_bound: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Value, LuaRuntimeError> {
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
+        .ok_or_else(|| failure("created Agent missing"))?;
+    if agent.parent() != parent || agent.task_id() != task_id {
+        return Err(failure("created Agent binding mismatch"));
+    }
+    let storage = world
+        .get_component::<storage_core::AgentStorage>(entity)
+        .cloned()
+        .ok_or_else(|| failure("created storage missing"))?;
+    let registry = world.get_resource::<ExecutionBindings>().unwrap();
+    registry
+        .diagnostics
+        .lock()
+        .unwrap()
+        .entry(execution)
+        .or_default()
+        .insert(
+            next(),
+            MonitoredAgent {
+                entity,
+                session: agent.instance().into(),
+                storage,
+            },
+        );
+    let address = world
+        .get_component::<address::Address>(entity)
+        .ok_or_else(|| failure("Agent address missing"))?
+        .as_str();
+    if expected_task.cancel_token().is_cancelled() {
+        return Err(failure("creator cancelled during handoff"));
+    }
+    driver_bound.store(true, std::sync::atomic::Ordering::Release);
+    Ok(json!({"address":address}))
+}
+
+fn handle_take_creations(
+    world: &World,
+    execution: String,
+) -> Result<Vec<tokio::sync::watch::Receiver<bool>>, LuaRuntimeError> {
+    Ok(world
+        .get_resource::<ExecutionBindings>()
+        .unwrap()
+        .creating
+        .lock()
+        .unwrap()
+        .remove(&execution)
+        .unwrap_or_default())
+}
+
+fn handle_remove_bindings(world: &World, execution: String) -> Result<(), LuaRuntimeError> {
+    let state = world.get_resource::<ExecutionBindings>().unwrap();
+    state.diagnostics.lock().unwrap().remove(&execution);
+    state.invocations.lock().unwrap().remove(&execution);
+    Ok(())
+}
+
+fn handle_execution_owner(
+    world: &World,
+    checked: LuaExecutionIdentity,
+) -> Result<ToolTaskHandle, LuaRuntimeError> {
+    creator_task(world, checked.source, &checked.instance).map(|(_, h)| h)
+}
+
 async fn invoke(
     sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
@@ -64,107 +833,184 @@ async fn invoke(
     if identity.cancel.is_cancelled() {
         return Err(failure("Lua execution cancelled"));
     }
-    match method.as_str(){
-  "workspace_agents"=>world(sender,move|world|{validate_execution(world,&identity)?;Ok(json!(world.query_with::<agent_core::Agent>().result().into_iter().filter_map(|entity|{let agent=world.get_component::<agent_core::Agent>(entity)?;if agent.workspace()!=identity.workspace{return None;}Some(json!({"address":world.get_component::<address::Address>(entity)?.as_str(),"state":format!("{:?}",agent.state()).to_lowercase()}))}).collect::<Vec<_>>()))}).await,
-  "tools_register"=>{
-   let registration:tool_resource_core::RegisterToolsRequest=serde_json::from_value(arguments).map_err(failure)?;
-   let checked=identity.clone();let source=identity.source;let instance=identity.instance.clone();let weak=Arc::downgrade(&sender);
-   let task=world(sender,move|world|{validate_execution(world,&checked)?;let task=world.get_component::<tool_core::LuaExecutionTask>(source).ok_or_else(||failure("execution task missing"))?;if world.get_component::<lua_runtime_core::DriverLuaVm>(source).is_none_or(|vm|vm.instance.start_id!=instance){return Err(failure("execution identity changed"));}Ok(task.handle.clone())}).await?;
-   super::handler::register_from_execution(weak,source,identity.instance,task,registration).await.map_err(failure)?;Ok(Value::Null)
-  }
-  "task_return_result"|"task_append_output"|"task_replace_output"=>{
-   world(sender,move|world|{validate_execution(world,&identity)?;let task=world.get_component::<tool_core::LuaExecutionTask>(identity.source).ok_or_else(||failure("execution task missing"))?;
-    match method.as_str(){"task_return_result"=>task.handle.return_result(tool_core::parse_tool_result(&arguments)).map_err(failure)?,"task_append_output"=>task.handle.write(arguments).map_err(failure)?,_=>task.handle.replace(arguments).map_err(failure)?,}
-     if method=="task_return_result"{acknowledge_execution(world,&identity);}Ok(Value::Null)
-   }).await
-  }
-  "task_list"=>{
-    if !arguments.is_null(){return Err(failure("task.list takes no arguments"));}
-    world(sender,move|world|{validate_execution(world,&identity)?;
-     let tasks=world.get_component::<tool_core::ToolTasks>(identity.source).ok_or_else(||failure("tasks missing"))?;
-     serde_json::to_value(tasks.list_returned()).map_err(failure)
-    }).await
-   }
-   "task_receive"=>{
-   let cancel=identity.cancel.clone();let input=world(sender,move|world|{validate_execution(world,&identity)?;Ok(world.get_component::<tool_core::LuaExecutionTask>(identity.source).ok_or_else(||failure("execution task missing"))?.input.clone())}).await?;
-   tokio::select!{biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),value=async{input.lock().await.recv().await}=>value.ok_or_else(||failure("execution mailbox closed"))}
-  }
-  "task_read_output"|"task_send"|"task_finish"=>{
-   let caller_cancel=identity.cancel.clone();
-    let value=if method=="task_send"{arguments.get("target").cloned().ok_or_else(||failure("task target missing"))?}else{arguments.clone()};
-   let target=if let Some(id)=value.as_str(){tool_resource_core::TaskReference{agent:None,task_id:id.into()}}else{serde_json::from_value::<tool_resource_core::TaskReference>(value).map_err(failure)?};
-   let source=identity.source;let method_copy=method.clone();let target_handle=world(sender,move|world|{validate_execution(world,&identity)?;
-    let entity=if let Some(address)=target.agent{let address=address::Address::new(&address).map_err(failure)?;world.query_with::<address::Address>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&address)).ok_or_else(||failure("task Agent missing"))?}else{source};
-    if super::handler::workspace_of(world,entity).map_err(failure)?!=identity.workspace{return Err(failure("task outside Workspace"));}
-    let handle=world.get_component::<tool_core::ToolTasks>(entity).ok_or_else(||failure("tasks missing"))?.get(&target.task_id).map_err(failure)?;
-    if method_copy=="task_finish"&&entity==source&&handle.execution_id()==identity.instance{handle.cancel();identity.cancel.cancel();return Err(failure("execution finished"));}Ok(handle)
-   }).await?;
-   match method.as_str(){"task_read_output"=>serde_json::to_value(target_handle.read().map_err(failure)?).map_err(failure),"task_send"=>{target_handle.send(arguments.get("value").cloned().unwrap_or(Value::Null)).map_err(failure)?;Ok(Value::Null)},_=>{let finished=target_handle.finish();tokio::select!{biased;_=caller_cancel.cancelled()=>Err(failure("caller cancelled while finishing target task")),result=finished=>{result.map_err(failure)?;Ok(Value::Null)}}}}
-  }
-  "execution_log"=>{
-    let mut record:storage_core::AgentLogRecord=serde_json::from_value(arguments).map_err(failure)?;
-    record.source=storage_core::AgentLogSource::Driver;
-    let mut trusted=record.context_json.take().unwrap_or_else(||json!({}));
-    let values=trusted.as_object_mut().ok_or_else(||failure("log context must be object"))?;
-    values.insert("instance".into(),json!(identity.instance));values.insert("source_address".into(),json!(identity.address));record.context_json=Some(trusted);
-    let agents=world(sender,move|world|{validate_execution(world,&identity)?;Ok(log_targets(world,&identity.instance).unwrap_or_default())}).await?;
-    let count=agents.len();for (storage,context) in agents{let mut record=record.clone();let mut full=record.context_json.take().unwrap_or_else(||json!({}));full.as_object_mut().ok_or_else(||failure("log context must be object"))?.extend(context.as_object().unwrap().clone());record.context_json=Some(full);tokio::task::spawn_blocking(move||storage_core::append_agent_log(&storage,record)).await.map_err(failure)?.map_err(failure)?;}Ok(json!(count))
-   }
-  "agent_info" => {
-      let target = arguments.as_str().filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| failure("agent.info requires an Agent address"))?.to_owned();
-      world(sender, move |world| {
-        validate_execution(world, &identity)?;
-        agent_info(world, &identity, &target)
-      }).await
-   }
-   "agent_data_dir"=>{
-     let target=arguments.as_str().filter(|value|!value.trim().is_empty()).ok_or_else(||failure("agent.data_dir requires an Agent address"))?.to_owned();
-     world(sender,move|world|{
-       validate_execution(world,&identity)?;
-       let address=address::Address::new(&target).map_err(failure)?;
-       let entity=world.query_with::<agent_core::Agent>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&address)).ok_or_else(||failure("Agent data directory target missing"))?;
-       if world.get_component::<agent_core::Agent>(entity).unwrap().workspace()!=identity.workspace{return Err(failure("Agent data directory target outside Workspace"));}
-       let storage=world.get_component::<storage_core::AgentStorage>(entity).ok_or_else(||failure("Agent storage missing"))?;
-       Ok(json!(storage.data_dir()))
-     }).await
-   }
-   "agent_stop"=>{
-    let target=arguments.as_str().ok_or_else(||failure("agent.stop requires Agent address"))?.to_owned();let(tx,rx)=oneshot::channel();
-    world(sender,move|world|{validate_execution(world,&identity)?;let parsed=address::Address::new(&target).map_err(failure)?;
-     let entity=world.query_with::<agent_core::Agent>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&parsed)).ok_or_else(||failure("stop Agent missing"))?;
-     if world.get_component::<agent_core::Agent>(entity).unwrap().workspace()!=identity.workspace{return Err(failure("stop target outside Workspace"));}
-     world.send_event(agent_core::StopAgent{address:target,reply:Arc::new(std::sync::Mutex::new(Some(tx)))});
-     // Stop may cancel the caller's own tool task: supervise the original reply externally.
-     world.get_resource::<async_runtime_plugin::AsyncRuntimeHandle>().expect("AsyncRuntime missing").spawn(async move{match rx.await{Ok(Ok(_))=>{},other=>tracing::error!(result=?other,"injected Agent stop failed")}});Ok(())
-    }).await?;Ok(json!({}))
-   }
-     "agent_create"=> create_agent(sender, identity, arguments).await,
-"wait"=>{
-   let target=arguments.as_str().ok_or_else(||failure("wait requires Agent address"))?.to_owned();let cancel=identity.cancel.clone();
-   let slot=world(sender,move|world|{validate_execution(world,&identity)?;let address=address::Address::new(&target).map_err(failure)?;let entity=world.query_with::<address::Address>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&address)).ok_or_else(||failure("wait Agent missing"))?;
-    if world.get_component::<agent_core::Agent>(entity).is_none_or(|agent|agent.workspace()!=identity.workspace){return Err(failure("wait target outside Workspace"));}
-    acknowledge_execution(world,&identity);
-     Ok(world.get_component::<agent_core::Agent>(entity).ok_or_else(||failure("Agent missing"))?.wake_slot())
-   }).await?;
-   tokio::select!{biased;_=cancel.cancelled()=>Err(failure("wait cancelled")),result=agent_core::AgentWakeSlot::wait(slot)=>{result.map_err(failure)?;Ok(Value::Null)}}
-  }
-  "mcl_execute"=>{
-   let target=arguments.get("target").and_then(Value::as_str).ok_or_else(||failure("MCL target address required"))?.to_owned();
-   let text=arguments.get("instruction").and_then(Value::as_str).ok_or_else(||failure("MCL instruction required"))?.to_owned();
-   let parameters=arguments.get("arguments").cloned().unwrap_or_else(||json!([]));let parameters=serde_json::from_value::<Vec<Value>>(parameters).map_err(failure)?;
-   let cancel=identity.cancel.clone();let(tx,rx)=oneshot::channel();
-   world(sender,move|world|{validate_execution(world,&identity)?;
-    let target=address::Address::new(&target).map_err(failure)?;
-    let entity=world.query_with::<address::Address>().result().into_iter().find(|entity|world.get_component::<address::Address>(*entity)==Some(&target)).ok_or_else(||failure("MCL target missing"))?;
-    let agent=world.get_component::<agent_core::Agent>(entity).ok_or_else(||failure("MCL target is not Agent"))?;
-    if agent.workspace()!=identity.workspace{return Err(failure("MCL target belongs to another Workspace"));}
-    world.send_event(mcl_core::MclCommand{id:format!("lua:{}:{}",identity.instance,next()),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:entity,instruction:mcl_core::MclInstruction{text,arguments:parameters},cancel:identity.cancel,reply:Arc::new(std::sync::Mutex::new(Some(tx)))});Ok(())
-   }).await?;
-   tokio::select!{biased;_=cancel.cancelled()=>Err(failure("MCL cancelled")),result=rx=>{let value=result.map_err(failure)?.map_err(failure)?;Ok(mcl_value(value))}}
-  }
-  _=>Err(failure(format!("unknown Lua host operation {method}"))),
- }
+    match method.as_str() {
+        "workspace_agents" => request!(sender, WorkspaceAgents { identity }),
+        "tools_register" => {
+            let registration: tool_resource_core::RegisterToolsRequest =
+                serde_json::from_value(arguments).map_err(failure)?;
+            let checked = identity.clone();
+            let source = identity.source;
+            let weak = Arc::downgrade(&sender);
+            let task = request!(sender, RegistrationTask { checked })?;
+            super::handler::register_from_execution(
+                weak,
+                source,
+                identity.instance,
+                task,
+                registration,
+            )
+            .await
+            .map_err(failure)?;
+            Ok(Value::Null)
+        }
+        "task_return_result" | "task_append_output" | "task_replace_output" => {
+            let output = match method.as_str() {
+                "task_return_result" => TaskOutput::Return(arguments),
+                "task_append_output" => TaskOutput::Append(arguments),
+                _ => TaskOutput::Replace(arguments),
+            };
+            request!(sender, PublishOutput { identity, output })
+        }
+        "task_list" => {
+            if !arguments.is_null() {
+                return Err(failure("task.list takes no arguments"));
+            }
+            request!(sender, ListTasks { identity })
+        }
+        "task_receive" => {
+            let cancel = identity.cancel.clone();
+            let input = request!(sender, TaskInput { identity })?;
+            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),value=async{input.lock().await.recv().await}=>value.ok_or_else(||failure("execution mailbox closed"))}
+        }
+        "task_read_output" | "task_send" | "task_finish" => {
+            let caller_cancel = identity.cancel.clone();
+            let value = if method == "task_send" {
+                arguments
+                    .get("target")
+                    .cloned()
+                    .ok_or_else(|| failure("task target missing"))?
+            } else {
+                arguments.clone()
+            };
+            let target = if let Some(id) = value.as_str() {
+                tool_resource_core::TaskReference {
+                    agent: None,
+                    task_id: id.into(),
+                }
+            } else {
+                serde_json::from_value::<tool_resource_core::TaskReference>(value)
+                    .map_err(failure)?
+            };
+            let finishing = method == "task_finish";
+            let target_handle = request!(
+                sender,
+                ResolveTask {
+                    identity,
+                    target,
+                    finishing
+                }
+            )?;
+            match method.as_str() {
+                "task_read_output" => {
+                    serde_json::to_value(target_handle.read().map_err(failure)?).map_err(failure)
+                }
+                "task_send" => {
+                    target_handle
+                        .send(arguments.get("value").cloned().unwrap_or(Value::Null))
+                        .map_err(failure)?;
+                    Ok(Value::Null)
+                }
+                _ => {
+                    let finished = target_handle.finish();
+                    tokio::select! {biased;_=caller_cancel.cancelled()=>Err(failure("caller cancelled while finishing target task")),result=finished=>{result.map_err(failure)?;Ok(Value::Null)}}
+                }
+            }
+        }
+        "execution_log" => {
+            let mut record: storage_core::AgentLogRecord =
+                serde_json::from_value(arguments).map_err(failure)?;
+            record.source = storage_core::AgentLogSource::Driver;
+            let mut trusted = record.context_json.take().unwrap_or_else(|| json!({}));
+            let values = trusted
+                .as_object_mut()
+                .ok_or_else(|| failure("log context must be object"))?;
+            values.insert("instance".into(), json!(identity.instance));
+            values.insert("source_address".into(), json!(identity.address));
+            record.context_json = Some(trusted);
+            let agents = request!(sender, LogTargets { identity })?;
+            let count = agents.len();
+            for (storage, context) in agents {
+                let mut record = record.clone();
+                let mut full = record.context_json.take().unwrap_or_else(|| json!({}));
+                full.as_object_mut()
+                    .ok_or_else(|| failure("log context must be object"))?
+                    .extend(context.as_object().unwrap().clone());
+                record.context_json = Some(full);
+                tokio::task::spawn_blocking(move || {
+                    storage_core::append_agent_log(&storage, record)
+                })
+                .await
+                .map_err(failure)?
+                .map_err(failure)?;
+            }
+            Ok(json!(count))
+        }
+        "agent_info" => {
+            let target = arguments
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| failure("agent.info requires an Agent address"))?
+                .to_owned();
+            request!(sender, AgentInfo { identity, target })
+        }
+        "agent_data_dir" => {
+            let target = arguments
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| failure("agent.data_dir requires an Agent address"))?
+                .to_owned();
+            request!(sender, AgentDataDir { identity, target })
+        }
+        "agent_stop" => {
+            let target = arguments
+                .as_str()
+                .ok_or_else(|| failure("agent.stop requires Agent address"))?
+                .to_owned();
+            request!(sender, StopAgent { identity, target })?;
+            Ok(json!({}))
+        }
+        "agent_create" => create_agent(sender, identity, arguments).await,
+        "wait" => {
+            let target = arguments
+                .as_str()
+                .ok_or_else(|| failure("wait requires Agent address"))?
+                .to_owned();
+            let cancel = identity.cancel.clone();
+            let slot = request!(sender, WaitSlot { identity, target })?;
+            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("wait cancelled")),result=agent_core::AgentWakeSlot::wait(slot)=>{result.map_err(failure)?;Ok(Value::Null)}}
+        }
+        "mcl_execute" => {
+            let target = arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .ok_or_else(|| failure("MCL target address required"))?
+                .to_owned();
+            let text = arguments
+                .get("instruction")
+                .and_then(Value::as_str)
+                .ok_or_else(|| failure("MCL instruction required"))?
+                .to_owned();
+            let parameters = arguments
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let parameters = serde_json::from_value::<Vec<Value>>(parameters).map_err(failure)?;
+            let cancel = identity.cancel.clone();
+            let (tx, rx) = oneshot::channel();
+            request!(
+                sender,
+                ExecuteMcl {
+                    identity,
+                    target,
+                    text,
+                    parameters,
+                    tx
+                }
+            )?;
+            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("MCL cancelled")),result=rx=>{let value=result.map_err(failure)?.map_err(failure)?;Ok(mcl_value(value))}}
+        }
+        _ => Err(failure(format!("unknown Lua host operation {method}"))),
+    }
 }
 fn agent_info(
     world: &World,
@@ -464,48 +1310,7 @@ async fn compensate(state: Arc<Mutex<Compensation>>) -> Result<(), tool_core::To
             .world
             .upgrade()
             .ok_or_else(|| tool_failure("World unavailable while checking failed Agent handoff"))?;
-        let close = world(sender, move |world| {
-            let matches = world
-                .query_with::<storage_core::AgentStorage>()
-                .result()
-                .into_iter()
-                .filter(|entity| {
-                    world
-                        .get_component::<storage_core::AgentStorage>(*entity)
-                        .is_some_and(|s| s.same_database(&pending.storage))
-                })
-                .collect::<Vec<_>>();
-            if matches.is_empty() {
-                return Ok(None);
-            }
-            if matches.len() != 1 {
-                return Err(failure(
-                    "ambiguous live storage ownership after failed handoff",
-                ));
-            }
-            let entity = matches[0];
-            let agent = world
-                .get_component::<agent_core::Agent>(entity)
-                .ok_or_else(|| failure("live failed-handoff storage has no Agent owner"))?;
-            if agent.parent() != pending.parent
-                || agent.task_id() != pending.task_id
-                || world
-                    .get_component::<address::Address>(entity)
-                    .is_none_or(|a| a.as_str() != pending.address)
-            {
-                return Err(failure("live failed-handoff storage ownership mismatch"));
-            }
-            let task = world
-                .get_component::<tool_core::ToolTasks>(pending.parent)
-                .ok_or_else(|| failure("failed-handoff parent task collection missing"))?
-                .get(&pending.task_id)
-                .map_err(failure)?;
-            task.child_close(entity)
-                .map(Some)
-                .ok_or_else(|| failure("live failed-handoff Agent has no retained close callback"))
-        })
-        .await
-        .map_err(tool_failure)?;
+        let close = request!(sender, FailedHandoff { pending }).map_err(tool_failure)?;
         if let Some(close) = close {
             close().await?;
         }
@@ -555,34 +1360,13 @@ async fn create_agent(
 ) -> Result<Value, LuaRuntimeError> {
     let args: CreateArguments = serde_json::from_value(arguments).map_err(failure)?;
     let checked = identity.clone();
-    let execution = identity.instance.clone();
     let (done, complete) = tokio::sync::watch::channel(false);
-    let invocation = world(sender.clone(), move |world| {
-        validate_execution(world, &checked)?;
-        let invocation = world
-            .get_resource::<ExecutionBindings>()
-            .unwrap()
-            .invocations
-            .lock()
-            .unwrap()
-            .get(&checked.instance)
-            .cloned()
-            .ok_or_else(|| failure("trusted Driver invocation missing"))?;
-        world
-            .get_resource::<ExecutionBindings>()
-            .unwrap()
-            .creating
-            .lock()
-            .unwrap()
-            .entry(checked.instance)
-            .or_default()
-            .push(complete);
-        Ok(invocation)
-    })
-    .await?;
+    // Cancellation can drop this future while BeginCreation's reply is in flight.
+    let done = CreationDone(done);
+    let invocation = request!(sender, BeginCreation { checked, complete })?;
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
-        let _done = CreationDone(done);
+        let _done = done;
         let result =
             std::panic::AssertUnwindSafe(create_supervised(sender, identity, args, invocation))
                 .catch_unwind()
@@ -590,7 +1374,6 @@ async fn create_agent(
                 .unwrap_or_else(|_| Err(failure("Agent creation supervisor panicked")));
         let _ = tx.send(result);
     });
-    let _ = execution;
     rx.await.map_err(failure)?
 }
 async fn create_supervised(
@@ -617,63 +1400,16 @@ async fn create_supervised(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let original = invocation.arguments;
-    let prepared = world(sender.clone(), move |world| {
-        validate_execution(world, &checked)?;
-        let (task_id, creator) = creator_task(world, checked.source, &checked.instance)?;
-        let workspace = world
-            .get_component::<workspace_core::Workspace>(checked.workspace)
-            .ok_or_else(|| failure("Workspace missing"))?;
-        if workspace.state != workspace_core::WorkspaceState::Running {
-            return Err(failure("Workspace is not running"));
+    let prepared = request!(
+        sender,
+        PrepareCreation {
+            checked,
+            node,
+            alias,
+            path,
+            original
         }
-        let database = workspace.database.clone();
-        let root = world
-            .get_component::<agent_core::Agent>(checked.source)
-            .map(|a| a.project_root().to_owned())
-            .unwrap_or_else(|| workspace.project_root.clone());
-        let key = match &node {
-            Some(node) => node.clone(),
-            None => database.temporary_operation_key().map_err(failure)?,
-        };
-        let operation = Arc::new(database.try_operation(&key).map_err(failure)?);
-        let record = database
-            .prepare_agent(
-                &operation,
-                checked.address.clone(),
-                node,
-                alias,
-                path,
-                original,
-            )
-            .map_err(failure)?;
-        let address = format!(
-            "{}/{}",
-            checked.address.trim_end_matches('/'),
-            record.runtime_name
-        );
-        if world
-            .query_with::<address::Address>()
-            .result()
-            .into_iter()
-            .any(|e| {
-                world
-                    .get_component::<address::Address>(e)
-                    .is_some_and(|a| a.as_str() == address)
-            })
-        {
-            return Err(failure("Agent node already running or closing"));
-        }
-        Ok(PreparedCreation {
-            database,
-            operation,
-            record,
-            creator,
-            task_id,
-            parent: checked.source,
-            root,
-        })
-    })
-    .await?;
+    )?;
     let directory = prepared
         .database
         .agent_directory(&prepared.record)
@@ -764,24 +1500,19 @@ async fn create_supervised(
         let task = prepared.creator.clone();
         let task_id = prepared.task_id.clone();
         let ui_path = args.ui_path;
-        world(sender.clone(), move |world| {
-            validate_execution(world, &checked)?;
-            if task.cancel_token().is_cancelled() {
-                return Err(failure("creator cancelled"));
-            }
-            world.send_event(agent_core::StartAgent {
-                workspace: checked.workspace,
-                parent: checked.source,
+        request!(
+            sender,
+            StartAgent {
+                checked,
+                task,
                 task_id,
-                address: address.clone(),
+                address,
                 project_root,
                 ui_path,
-                persistence: storage,
-                reply: Arc::new(Mutex::new(Some(tx))),
-            });
-            Ok(address)
-        })
-        .await?;
+                storage,
+                tx
+            }
+        )?;
         let handle = rx.await.map_err(failure)?.map_err(failure)?;
         {
             let mut cleanup = cleanup.lock().unwrap_or_else(|e| e.into_inner());
@@ -797,45 +1528,19 @@ async fn create_supervised(
         let execution = identity.instance.clone();
         let expected_task = prepared.creator.clone();
         let parent = prepared.parent;
-        let info = world(sender.clone(), move |world| {
-            let agent = world
-                .get_component::<agent_core::Agent>(entity)
-                .ok_or_else(|| failure("created Agent missing"))?;
-            if agent.parent() != parent || agent.task_id() != invocation.task_id {
-                return Err(failure("created Agent binding mismatch"));
+        let task_id = invocation.task_id;
+        let driver_bound = invocation.driver_bound;
+        let info = request!(
+            sender,
+            BindAgent {
+                entity,
+                execution,
+                expected_task,
+                parent,
+                task_id,
+                driver_bound
             }
-            let storage = world
-                .get_component::<storage_core::AgentStorage>(entity)
-                .cloned()
-                .ok_or_else(|| failure("created storage missing"))?;
-            let registry = world.get_resource::<ExecutionBindings>().unwrap();
-            registry
-                .diagnostics
-                .lock()
-                .unwrap()
-                .entry(execution)
-                .or_default()
-                .insert(
-                    next(),
-                    MonitoredAgent {
-                        entity,
-                        session: agent.instance().into(),
-                        storage,
-                    },
-                );
-            let address = world
-                .get_component::<address::Address>(entity)
-                .ok_or_else(|| failure("Agent address missing"))?
-                .as_str();
-            if expected_task.cancel_token().is_cancelled() {
-                return Err(failure("creator cancelled during handoff"));
-            }
-            invocation
-                .driver_bound
-                .store(true, std::sync::atomic::Ordering::Release);
-            Ok(json!({"address":address}))
-        })
-        .await;
+        );
         if info.is_err() {
             handle.close().await.map_err(failure)?;
         }
@@ -866,32 +1571,14 @@ pub(crate) async fn finish_task(
     handle: tool_core::ToolTaskHandle,
 ) -> Result<(), tool_core::ToolError> {
     let execution = handle.execution_id().to_owned();
-    let mut pending = world(sender.clone(), move |world| {
-        Ok(world
-            .get_resource::<ExecutionBindings>()
-            .unwrap()
-            .creating
-            .lock()
-            .unwrap()
-            .remove(&execution)
-            .unwrap_or_default())
-    })
-    .await
-    .map_err(tool_failure)?;
+    let mut pending = request!(sender, TakeCreations { execution }).map_err(tool_failure)?;
     for watch in &mut pending {
         while !*watch.borrow_and_update() {
             watch.changed().await.map_err(tool_failure)?;
         }
     }
     let execution = handle.execution_id().to_owned();
-    world(sender, move |world| {
-        let state = world.get_resource::<ExecutionBindings>().unwrap();
-        state.diagnostics.lock().unwrap().remove(&execution);
-        state.invocations.lock().unwrap().remove(&execution);
-        Ok(())
-    })
-    .await
-    .map_err(tool_failure)?;
+    request!(sender, RemoveBindings { execution }).map_err(tool_failure)?;
     Ok(())
 }
 async fn finish_execution(
@@ -900,10 +1587,7 @@ async fn finish_execution(
     _diagnostic: Value,
 ) -> Result<Value, LuaRuntimeError> {
     let checked = identity.clone();
-    let handle = world(sender.clone(), move |world| {
-        creator_task(world, checked.source, &checked.instance).map(|(_, h)| h)
-    })
-    .await?;
+    let handle = request!(sender, ExecutionOwner { checked })?;
     finish_task(sender, handle.clone()).await.map_err(failure)?;
     handle.close_registrations();
     handle.finish_children().await.map_err(failure)?;

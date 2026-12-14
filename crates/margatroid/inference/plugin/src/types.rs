@@ -94,6 +94,18 @@ pub(crate) struct InferenceCleanupFinished {
 }
 impl Event for InferenceCleanupFinished {}
 
+#[derive(Clone)]
+pub(crate) struct InferenceSessionCommit {
+    pub agent: Entity,
+    pub instance: String,
+    pub request_id: String,
+    pub source: Arc<std::sync::atomic::AtomicBool>,
+    pub cancel: tokio_util::sync::CancellationToken,
+    pub value: String,
+    pub reply: async_runtime_plugin::Reply<Result<()>>,
+}
+impl Event for InferenceSessionCommit {}
+
 // Persisted session state is interpreted only at this plugin boundary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,7 +191,6 @@ pub(crate) struct InferenceContext {
     pub client: reqwest::Client,
     pub gate: Arc<Mutex<StreamGate>>,
     pub delivery: StreamDelivery,
-    pub cleanup_notification: Option<(RuntimeEventSender, InferenceCleanupFinished)>,
     #[cfg(test)]
     pub cleanup_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }

@@ -11,7 +11,6 @@ use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum::{extract::ws::WebSocketUpgrade, routing::get, Extension, Router};
 use axum_plugin::{AppAxumExt, AxumErrorKind, AxumHandle, AxumLifetime, AxumPlugin};
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, World};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -23,7 +22,6 @@ fn app(bind: SocketAddr) -> (App, AxumHandle) {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AxumPlugin::bind(bind));
     let handle = app.world().get_resource::<AxumHandle>().unwrap().clone();
     (app, handle)
@@ -135,10 +133,24 @@ async fn upgraded_work_is_registered_before_upgrade_and_delays_completion() {
 }
 
 #[tokio::test]
+async fn rejected_startup_cancels_lifetime_and_completes_without_another_tick() {
+    let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
+    app.world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    app.tick();
+    assert!(handle.lifetime().is_cancelled());
+    assert_eq!(
+        handle.result().unwrap().unwrap_err().kind,
+        AxumErrorKind::Cancelled
+    );
+}
+
+#[tokio::test]
 async fn bind_failure_completes_without_more_ecs_ticks() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (mut app, handle) = app(listener.local_addr().unwrap());
-    app.tick();
     app.tick();
     let error = tokio::time::timeout(Duration::from_secs(5), handle.wait_stopped())
         .await
@@ -199,15 +211,14 @@ async fn ordinary_request_finishes_before_shutdown_completion() {
 }
 
 #[test]
-fn dropping_queued_startup_task_preserves_completion() {
+fn dropping_app_immediately_after_startup_preserves_completion() {
     let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
     app.tick();
     drop(app);
     assert!(handle.lifetime().is_cancelled());
-    assert_eq!(
-        handle.result().unwrap().unwrap_err().kind,
-        AxumErrorKind::Cancelled
-    );
+    if let Err(error) = handle.result().expect("startup must settle on drop") {
+        assert_eq!(error.kind, AxumErrorKind::Cancelled);
+    }
 }
 
 #[tokio::test]

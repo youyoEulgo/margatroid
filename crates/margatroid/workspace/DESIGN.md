@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，不创建空模块。
 类型、函数使用二级标题；列出字段、签名及直接行为。
-System分别列出处理事件、接收闭包结果、提交闭包与产出事件，使用Rust类型和函数名；空项使用None。
+System分别列出处理事件、接收异步结果、提交任务与产出事件，使用Rust类型和函数名；空项使用None。
 不写Rust Attribute；持有关系使用树形图。
 ```
 
@@ -15,7 +15,7 @@ System分别列出处理事件、接收闭包结果、提交闭包与产出事�
 # events     workspace/core/src/events.rs                            工作区生命周期契约
 # system     workspace/plugin/src/system.rs                          事件收集与路由
 # handler    workspace/plugin/src/handler.rs                         生命周期编排
-# types      workspace/plugin/src/types.rs                           闭包参数与输出
+# types      workspace/plugin/src/types.rs                           私有完成事件
 # types pub  workspace/core/src/types.rs                             状态、定义与线程能力
 # error      workspace/core/src/error.rs                             Workspace错误
 ```
@@ -140,36 +140,37 @@ crate公开：
 ```text
 create_workspace_system(world: &mut World)
     处理事件：CreateWorkspace
-    接收闭包结果：None
-    提交闭包：create_workspace(root: PathBuf, event: CreateWorkspace, events: EventSender) -> Future<Output = ()>
+    接收异步结果：None
+    提交任务：create_workspace内直接spawn Future<Output = ()>
     产出事件：None
-    行为：收到CreateWorkspace后认领唯一reply，取得WorkspaceConfig.root、事件发送器及begin_create操作token，使用AsyncRuntimeHandle::spawn提交create_workspace异步闭包。
-        闭包先发送StartWorkspace或原失败reply，再发送私有WorkspaceWorkCompleted携带token，不能直接在异步任务末尾释放token。
+    行为：收到CreateWorkspace后认领唯一reply，取得WorkspaceConfig.root、事件发送器及begin_create操作token，使用AsyncRuntimeHandle::spawn提交任务；拒收释放token并回复DatabaseFailed。
+        受理后先发送StartWorkspace或原失败reply，再发送私有WorkspaceWorkCompleted携带token，不能直接在异步任务末尾释放token。
 
 load_workspace_system(world: &mut World)
     处理事件：None
-    接收闭包结果：None
-    提交闭包：load_workspaces(root: PathBuf, events: EventSender) -> Future<Output = ()>
+    接收异步结果：None
+    提交任务：load_workspaces内直接spawn Future<Output = ()>
     产出事件：None
-    行为：在初始化schedule执行一次，调用WorkspacePendingWork.begin_load取得token，取得root和发送器后提交load_workspaces异步闭包。
+    行为：在初始化schedule执行一次，调用WorkspacePendingWork.begin_load取得token，取得root和发送器后提交扫描任务；拒收释放token并记录错误。
         所有StartWorkspace发出后，无论扫描成功或失败都发送携带token的私有WorkspaceWorkCompleted。
 
 start_workspace_system(world: &mut World)
-    处理事件：StartWorkspace
-    接收闭包结果：None
-    提交闭包：None
+    处理事件：StartWorkspace、WorkspaceWorkCompleted
+    接收异步结果：StartWorkspace、WorkspaceWorkCompleted
+    提交任务：None
     产出事件：None
     行为：先接收并处理全部StartWorkspace，再接收私有WorkspaceWorkCompleted，take并释放其中token，使完成观察晚于实体装配或明确失败；不新增公开业务事件或额外System。
 
 delete_workspace_system(world: &mut World)
-    处理事件：DeleteWorkspace
-    接收闭包结果：WorkspaceCleanupResult普通事件
-    提交闭包：Future<Output = ()>，通过RuntimeEventSender发送WorkspaceCleanupResult
+    处理事件：WorkspaceCleanupResult、DeleteWorkspace
+    接收异步结果：WorkspaceCleanupResult普通事件
+    提交任务：Future<Output = ()>，通过RuntimeEventSender发送WorkspaceCleanupResult
     产出事件：None
     行为：接收DeleteWorkspace，校验目标Workspace及其管理目录，目录必须位于WorkspaceConfig.root内，且不包含project_root；仅Running或Error状态可受理删除，记录目录后将状态置为Deleting；Deleting状态拒绝重复删除；受理失败通过原reply直接回复错误。
         状态实际转为Deleting后，通过WorkspaceUpdateContext::notify(Changed)发布变化。
         同步关闭Workspace.database.close_admission()及ToolTasks.close_admission()，同时禁止直接Path工具请求和Lua新建Agent受理。
-        克隆ToolTasks、数据库及原reply交给异步闭包；先取消所有已受理任务并等待finish()，再等待database.wait_idle()确认在途创建及归档凭证全部释放。
+        克隆ToolTasks、数据库及原reply交给异步任务；拒收时置Error、通知Changed并回复CloseFailed，不关闭数据库或删除目录。
+        受理后先取消所有已受理任务并等待finish()，再等待database.wait_idle()确认在途创建及归档凭证全部释放。
         任一任务清理失败时仍等待本轮其他已请求关闭项收口，再返回清理错误，不继续wait_idle或关闭数据库。
         任务必须将已受理Agent创建监督收口，取消不会丢失StartAgent的reply或遗留未绑定实体。
         清理完成后发送携带完整Entity、原reply及Result<(), WorkspaceError>的WorkspaceCleanupResult普通事件，不跨await持有World或组件借用。
@@ -182,8 +183,8 @@ delete_workspace_system(world: &mut World)
 
 start_agent_system(world: &mut World)
     处理事件：StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>
-    接收闭包结果：None
-    提交闭包：None
+    接收异步结果：None
+    提交任务：None
     产出事件：tool_core::ToolExecuteRequest::Path
     行为：接收StartWorkspaceAgent并检查Workspace Running；Existing按Workspace内唯一node_name读取普通记录并调用database.ensure_startable(id)，New使用请求的tool_path和arguments。
         Driver工具参数是对象，专用node_name、alias及相对工作目录path由Driver参数提供；node_name缺省或null为临时，提供时必须为非空单段名且不能使用保留前缀~temporary-。
@@ -196,13 +197,13 @@ start_agent_system(world: &mut World)
 
 archive_agent_system(world: &mut World)
     处理事件：ArchiveAgent
-    接收闭包结果：None
-    提交闭包：Future<Output = ()>
+    接收异步结果：None
+    提交任务：Future<Output = ()>
     产出事件：None
     行为：同步阶段检查Workspace Running，调用database.try_operation(node_name)取得该节点归档操作凭证；已有创建或归档操作直接返回Busy，不阻塞World。
         从数据库读取记录及其parent_node，普通按node_name、临时按runtime_name定位记录；构造完整目标节点并查找Agent；找到后核对workspace、parent，从Agent.task_id在Agent.parent的ToolTasks取实际任务句柄。匹配Agent存在但父任务缺失是错误，不能当成None。
         无Agent时为None；节点已有在途创建则try_operation已拒绝，不能在此窗口创建新的同节点实体。
-        将Option<ToolTaskHandle>、操作凭证、数据库及原reply交给异步闭包；Some先调用finish()，等任务及其绑定Agent、存储和来源监控真实关闭，None跳过。
+        将Option<ToolTaskHandle>、操作凭证、数据库及原reply交给异步任务；拒收释放操作凭证并回复CloseFailed。Some先调用finish()，等任务及其绑定Agent、存储和来源监控真实关闭，None跳过。
         blocking worker调用database.archive_agent，在同一受保护操作下记录归档意图、移动目录并提交类别及曾用名；成功后通过原reply回复。
         移动或提交失败返回带阶段的WorkspaceError，保留数据库内归档意图阻止该节点重启；不丢失新旧目录路径，不假报回滚。
         所有分支释放操作凭证；不能恢复一致的归档意图必须在后续显式修复或加载恢复完成后才能继续操作。
@@ -226,20 +227,20 @@ handle_start_workspace(world: &mut World, event: StartWorkspace)
 
 私有：
 ```text
-create_workspace(root: PathBuf, event: CreateWorkspace, events: EventSender) -> Future<Output = ()>
-    行为：在异步闭包内通过blocking worker，根据CreateWorkspace创建Workspace目录及数据库文件，写入address、alias、project_root。
+create_workspace(w: &mut World, r: CreateWorkspace)
+    行为：在异步任务内通过blocking worker，根据CreateWorkspace创建Workspace目录及数据库文件，写入address、alias、project_root。
         Workspace地址只允许根下单段/name，管理目录为root/name；创建目录必须独占，不覆盖。创建workspace.sqlite和agents/normal、temporary、archived并初始化Schema。
         等待实际写入提交及目录同步完成，构造以空Agent列表为初始changes快照的数据库句柄，通过events直接发送携带address、alias、project_root、database及Some(event.reply)的StartWorkspace。
         目标已存在或写入失败时不覆盖已有Workspace，通过原reply返回错误，不发送启动事件；只回收本次独占创建且尚未对外发布的目录，回收失败在原错误中保留路径。
         不在创建流程建立实体或挂载组件。
 
-load_workspaces(root: PathBuf, events: EventSender) -> Future<Output = ()>
-    行为：在异步闭包内通过blocking worker检查root下所有Workspace目录。
+load_workspaces(w: &mut World)
+    行为：在异步任务内通过blocking worker检查root下所有Workspace目录。
         每个Workspace目录使用workspace.sqlite；只读写打开已存在文件，校验schema后recover_archives，再取得地址、别名和项目根构造句柄。
         初始化root/agents/normal、temporary、archived布局只由创建流程建立；加载不对不匹配结构静默补齐。
         初始化数据库句柄时读取WorkspaceMetadata及已提交Agent记录，作为同一changes初始快照；不以SQLite/WAL文件事件冒充数据库提交。
         每发现一个有效Workspace，通过events发送携带address、alias、project_root、database及reply=None的StartWorkspace。
-        无效或读取失败的目录记录tracing错误并继续检查其他目录；不创建目录或数据库，不在闭包内建立实体或挂载组件。
+        无效或读取失败的目录记录tracing错误并继续检查其他目录；不创建目录或数据库，不在异步任务内建立实体或挂载组件。
 ```
 
 # types

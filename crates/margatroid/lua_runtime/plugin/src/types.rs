@@ -15,7 +15,6 @@ pub(crate) struct RunContext {
     pub execution_task: Option<tool_core::ToolTaskHandle>,
     pub workspace: core_plugin::Entity,
     pub services: Option<LuaServices>,
-    pub closures: RuntimeEventSender,
     pub root: std::path::PathBuf,
     pub source_address: String,
     pub instance: DriverLuaVmInstance,
@@ -86,6 +85,7 @@ impl Resource for VmThreads {}
 
 #[derive(Clone)]
 pub(crate) struct VmThread {
+    pub drain_stop: Arc<Mutex<Option<oneshot::Sender<StopContext>>>>,
     joined: tokio::sync::watch::Receiver<Option<Result<(), LuaRuntimeError>>>,
     pub start_settled: Arc<std::sync::atomic::AtomicBool>,
     pub exited: Arc<std::sync::atomic::AtomicBool>,
@@ -97,10 +97,47 @@ impl VmThread {
     ) -> Result<Self, LuaRuntimeError> {
         let (finished, mut done) = tokio::sync::watch::channel(false);
         let (complete, joined) = tokio::sync::watch::channel(None);
+        let (drain_stop, rejected) = oneshot::channel::<StopContext>();
+        let (handoff, handle) = oneshot::channel::<std::thread::JoinHandle<()>>();
+        let events = context.events.clone();
+        // Reserve supervision before Lua can execute or request anything from the World.
+        runtime
+            .spawn(async move {
+                let Ok(join) = handle.await else { return };
+                while !*done.borrow_and_update() {
+                    if done.changed().await.is_err() {
+                        break;
+                    }
+                }
+                let result = tokio::task::spawn_blocking(move || join.join())
+                    .await
+                    .map_err(|error| {
+                        LuaRuntimeError::new(LuaRuntimeErrorKind::CleanupFailed, error.to_string())
+                    })
+                    .and_then(|result| {
+                        result.map_err(|_| {
+                            LuaRuntimeError::new(
+                                LuaRuntimeErrorKind::CleanupFailed,
+                                "Lua VM thread panicked",
+                            )
+                        })
+                    });
+                complete.send_replace(Some(result));
+                if let Ok(context) = rejected.await {
+                    events.send_event(StopResult(crate::handler::stop_vm(context).await));
+                }
+            })
+            .map_err(|error| {
+                LuaRuntimeError::new(LuaRuntimeErrorKind::Closed, error.to_string())
+            })?;
+        let (release, gate) = oneshot::channel();
         let join = std::thread::Builder::new()
             .name(format!("lua-{}", context.instance.start_id))
             .spawn(move || {
                 let _finished = ThreadDone(finished);
+                if gate.blocking_recv().is_err() {
+                    return;
+                }
                 match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -126,28 +163,23 @@ impl VmThread {
             .map_err(|error| {
                 LuaRuntimeError::new(LuaRuntimeErrorKind::EnvironmentFailed, error.to_string())
             })?;
-        runtime.spawn(async move {
-            while !*done.borrow_and_update() {
-                if done.changed().await.is_err() {
-                    break;
-                }
-            }
-            let result = tokio::task::spawn_blocking(move || join.join())
-                .await
-                .map_err(|error| {
-                    LuaRuntimeError::new(LuaRuntimeErrorKind::CleanupFailed, error.to_string())
-                })
-                .and_then(|result| {
-                    result.map_err(|_| {
-                        LuaRuntimeError::new(
-                            LuaRuntimeErrorKind::CleanupFailed,
-                            "Lua VM thread panicked",
-                        )
-                    })
-                });
-            complete.send_replace(Some(result));
-        });
+        if let Err(join) = handoff.send(join) {
+            // The gated thread cannot have started Lua or requested a World reply.
+            drop(release);
+            let _ = join.join();
+            return Err(LuaRuntimeError::new(
+                LuaRuntimeErrorKind::CleanupFailed,
+                "VM join supervision lost",
+            ));
+        }
+        release.send(()).map_err(|_| {
+            LuaRuntimeError::new(
+                LuaRuntimeErrorKind::EnvironmentFailed,
+                "VM thread exited before startup",
+            )
+        })?;
         Ok(Self {
+            drain_stop: Arc::new(Mutex::new(Some(drain_stop))),
             joined,
             start_settled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -182,3 +214,10 @@ impl core_plugin::Event for StartResult {}
 #[derive(Clone, Debug)]
 pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
 impl core_plugin::Event for StopResult {}
+
+#[derive(Clone)]
+pub(crate) struct LookupDriverTurn {
+    pub instance: DriverLuaVmInstance,
+    pub reply: async_runtime_plugin::Reply<Option<String>>,
+}
+impl core_plugin::Event for LookupDriverTurn {}

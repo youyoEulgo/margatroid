@@ -92,6 +92,7 @@ impl Plugin for ToolPlugin {
         let sender = Arc::new(app.world().event_sender());
         app.world_mut().insert_resource(ToolRuntime(sender));
         services::install(app);
+        handler::install_host_requests(app);
         self.limits.validate().expect("ToolPlugin limits invalid");
         let schedule = self.schedule.clone();
         app.world_mut().insert_resource(self);

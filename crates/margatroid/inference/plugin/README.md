@@ -4,7 +4,7 @@
 
 ## 核心对象
 
-`InitInference` 触发初始化。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
+`InitInference` 触发初始化。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceSessionCommit`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
 
 | 对象 | 职责 |
 | --- | --- |
@@ -24,7 +24,6 @@
 ```rust
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use inference_plugin::InferencePlugin;
 use std::path::Path;
@@ -33,13 +32,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(InferencePlugin::open(Path::new("models.toml"))?);
     Ok(())
 }
 ```
 
-默认 schedule 为 `UPDATE`，支持 `UPDATE`、`POST_UPDATE`，二者均在 `PRE_UPDATE` 中止控制之后执行。插件按一次安装配置并检查运行资源及推理 schedule；应用在 `PRE_UPDATE` 安装且仅安装一个 `ClosureSystem`，所有 `ClosureEvent` 由它派发。
+默认 schedule 为 `UPDATE`，支持 `UPDATE`、`POST_UPDATE`，二者均在 `PRE_UPDATE` 中止控制之后执行。插件按一次安装配置并检查运行资源及推理 schedule。
 
 ```toml
 [[models]]
@@ -246,7 +244,9 @@ Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasonin
 
 `InferenceMessage.extension` 对应 `ApiMessage<T>.extension`；具体请求携带通用 `session_identity`，Chat/Messages/Responses/Google 还保留来源校验后的 `session_extension` value；这些私有字段通过 `serde skip` 留在特化边界。缓存键只取稳定身份的 SHA-256 摘要，不读取可变状态。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入移除 extension 后的原始领域消息前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
 
-ProviderFragment::Extension与SessionExtension通过唯一累积器传递响应更新，二者计入现有响应字节预算。完整消息投影只带消息extension，Agent会话字符串只提交给World。HttpRuntime持有Arc<RuntimeEventSender>，执行材料仅持Weak，排队启动保持无自持队列环；启动 `ClosureEvent` 派发时才取得事件发送器与 `AsyncRuntimeHandle`，提交 `Output=()` 的 future。本地捕获启动 panic 并映射为 `TaskPanicked`，通过私有 `InferenceLaunchResult` 交现有结果 System 处理，launch guard 持续保护交接前原回复与共享句柄；成功会话更新等待实际World提交，再发送full和原oneshot回复。取消、来源退役、实例或请求替换及Closing均拒绝会话写回。写回前使用实际 HTTP 启动前捕获的路由来源包装 value，调用 `WorldAgentExt::agent_set_session_extension`，其 Agent 插件回调负责数据库先于内存更新。
+`handle_inference` 登记共享句柄后直接调用 `AsyncRuntimeHandle::spawn`。拒收时 launch guard 以 `TaskPanicked` 完成原回复和待启动句柄，并由提交方发送清理通知。受理后任务捕获启动 panic，通过 `InferenceLaunchResult` 交付启动结果，再等待共享句柄真实完成才发送 `InferenceCleanupFinished`，运行时停止受理后无需再提交等待任务。
+
+ProviderFragment::Extension与SessionExtension通过唯一累积器传递响应更新，二者计入现有响应字节预算。完整消息投影只带消息extension。监督任务通过 `InferenceSessionCommit` 提交带路由来源的会话字符串，等待 `Reply` 确认 World 提交后才发送 full 和原 oneshot 回复。取消、来源退役、实例或请求替换及 Closing 均拒绝写回。`WorldAgentExt::agent_set_session_extension` 的 Agent 插件回调负责数据库先于内存更新。
 
 会话持久格式为 `SessionEnvelope { version: 1, source: SessionSource { provider, api, model, scope }, value: String }`。scope 对 `(base_url, api_key, provider_config, thinking, reasoning_effort)` 的 JSON 元组编码计算 SHA-256，小写 64 位摘要不包含原始凭据。`build_request` 拒绝结构错误、未知字段、非 v1 或非法 scope 的保存值，并返回不带私有数据的 `InvalidRequest`；来源不匹配则本次忽略状态，不改写保存值。持久 envelope 只在插件解释，不序列化进厂商 HTTP 请求；当前处理器不将 value 映射为任何 wire 字段，当前解码器不生成 `SessionExtension`。响应状态变化不影响稳定身份，已有消息 extension 仍通过各自的原生来源校验跨重启回放。
 

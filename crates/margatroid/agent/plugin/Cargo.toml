@@ -15,7 +15,6 @@ address = { path = "../../address" }
 core_plugin = { path = "../../../mecs/core_plugin" }
 app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
 async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
-closure_plugin = { path = "../../../mecs/closure_plugin" }
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
 futures-util = "0.3"
 serde_json = "1"

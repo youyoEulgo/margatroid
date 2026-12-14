@@ -74,7 +74,7 @@ request_shutdown(stopping: &AtomicBool, handle: &RuntimeHandle)
 进程main
 ├── 信号监听任务与stopping标记
 └── App
-    ├── mecs Runtime/AsyncRuntime/Closure设施
+    ├── mecs Runtime/AsyncRuntime及具名事件调度
     ├── Margatroid AxumHandle（监听、退出及升级工作跟踪）
     ├── MargatroidConfig
     ├── WorkspaceDefinitions（路径和展示缓存）

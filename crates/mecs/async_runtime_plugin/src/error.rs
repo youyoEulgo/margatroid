@@ -8,6 +8,8 @@ pub enum AsyncRuntimeError {
     ExecutorThreadStartFailed { source: io::Error },
     ExecutorRuntimeBuildFailed { source: io::Error },
     ExecutorDisconnected,
+    NotAccepting,
+    ExecutorPanicked,
 }
 
 impl AsyncRuntimeError {
@@ -32,6 +34,8 @@ impl fmt::Display for AsyncRuntimeError {
                 )
             }
             Self::ExecutorDisconnected => formatter.write_str("async executor is disconnected"),
+            Self::NotAccepting => formatter.write_str("async executor is draining or closed"),
+            Self::ExecutorPanicked => formatter.write_str("async executor thread panicked"),
         }
     }
 }

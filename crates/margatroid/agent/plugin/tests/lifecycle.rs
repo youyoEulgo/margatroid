@@ -3,7 +3,6 @@ use agent_core::*;
 use agent_plugin::AgentPlugin;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use std::{
     sync::{
@@ -50,7 +49,6 @@ impl Fixture {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AgentPlugin::new(sync));
         let workspace = app.world_mut().spawn();
         app.world_mut()
@@ -142,12 +140,34 @@ impl Fixture {
             .unwrap();
         rt.spawn(async move {
             let _ = tx.send(wait.await);
-        });
+        }).unwrap();
         self.until(&mut rx)
     }
 }
 fn quiet() -> AgentUpdateContext {
     AgentUpdateContext::new(|_, _, _| vec![], |_, _| {})
+}
+
+#[test]
+fn draining_reports_close_rejection_to_shared_waiters() {
+    use futures_util::FutureExt;
+    let mut f = Fixture::new(quiet());
+    let (request, mut rx) = f.request();
+    f.app.world().send_event(request);
+    let handle = f.until(&mut rx).unwrap();
+    f.app.world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    let first = handle.close();
+    let second = handle.close();
+    f.tick();
+    for wait in [first, second] {
+        let error = wait.now_or_never().expect("close waiter stalled").unwrap_err();
+        assert_eq!(error.kind, AgentErrorKind::CleanupFailed);
+    }
+    assert!(f.app.world().is_alive(handle.entity()));
+    assert!(f.storage.is_open());
 }
 
 #[test]
@@ -357,7 +377,7 @@ fn close_waits_for_mcl_and_actual_inference_exit() {
             });
             worker.attach_task(join).unwrap();
             let _ = tx.send(());
-        });
+        }).unwrap();
     f.until(&mut installed);
     drop(handle.close());
     for _ in 0..100 {

@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
-System区分事件、闭包结果、提交闭包和oneshot回复，使用Rust名称，空项为None。
+System区分事件、异步结果、提交任务和oneshot回复，使用Rust名称，空项为None。
 不写独立逻辑段；持有关系使用树形图。
 ```
 
@@ -13,9 +13,9 @@ System区分事件、闭包结果、提交闭包和oneshot回复，使用Rust名
 # lib        lua_runtime/core/src/lib.rs；lua_runtime/plugin/src/lib.rs  VM通知扩展；共享宿主绑定；Plugin安装
 # components lua_runtime/core/src/components.rs                        DriverLuaVm组件
 # events     lua_runtime/core/src/events.rs                            VM启停请求及退出通知
-# system     lua_runtime/plugin/src/system.rs                          请求及闭包结果路由
+# system     lua_runtime/plugin/src/system.rs                          请求及异步结果路由
 # handler    lua_runtime/plugin/src/handler.rs；core/src/host/http.rs    VM提交、宿主注入与共享HTTP执行
-# types      lua_runtime/plugin/src/types.rs                           闭包上下文及结果
+# types      lua_runtime/plugin/src/types.rs                           任务上下文及结果
 # types pub  lua_runtime/core/src/types.rs                             程序、环境及通知能力
 # error      lua_runtime/core/src/error.rs                             LuaRuntimeError
 ```
@@ -43,9 +43,10 @@ LuaRuntimePlugin：VM执行插件
     impl Plugin for LuaRuntimePlugin
         build(self, app: &mut App)
             行为：检查运行设施及预算，拒绝重复安装，初始化plugin私有VmThreads资源；依次注册：
-                system(stop_driver_lua_vm_system).on::<StopDriverLuaVm>().on::<StopResult>()
-                system(start_driver_lua_vm_system).on::<StartDriverLuaVm>().on::<StartResult>()
-                system(driver_lua_vm_exit_system).on::<DriverLuaVmExited>()
+                core_plugin::system(stop_driver_lua_vm_system).on::<StopDriverLuaVm>().on::<StopResult>()
+                core_plugin::system(start_driver_lua_vm_system).on::<StartDriverLuaVm>().on::<StartResult>()
+                core_plugin::system(driver_lua_vm_exit_system).on::<DriverLuaVmExited>()
+                core_plugin::system(lookup_driver_turn_system).on::<LookupDriverTurn>()
 ```
 
 # components
@@ -96,32 +97,38 @@ crate公开：
 ```text
 stop_driver_lua_vm_system(world: &mut World)
     处理事件：StopDriverLuaVm
-    接收闭包结果：StopResult(Result<StopOutput, StopError>)
-    提交闭包：ClosureEvent -> submit_stop中的监督Future(Output = ()) -> stop_vm(StopContext)
-    产出事件：ClosureEvent
-    闭包产出事件：StopResult
+    接收异步结果：StopResult(Result<StopOutput, StopError>)
+    提交任务：submit_stop -> stop_vm(StopContext)
+    产出事件：None
+    任务产出事件：StopResult
     oneshot回复：Result<(), LuaRuntimeError>
     行为：StopDriverLuaVm -> handle_stop_driver_lua_vm；StopResult.0 -> handle_stop_result。
 
 start_driver_lua_vm_system(world: &mut World)
     处理事件：StartDriverLuaVm
-    接收闭包结果：StartResult(Result<StartOutput, StartError>)
-    提交闭包：ClosureEvent -> submit_start中的监督Future(Output = ()) -> start_vm(StartContext)
+    接收异步结果：StartResult(Result<StartOutput, StartError>)
+    提交任务：submit_start -> start_vm(StartContext)、VmThread::spawn中的join监督；已退出实例在启动确认后可触发submit_stop
     提交本地任务：run_driver(RunContext) -> LocalFuture
-    产出事件：ClosureEvent
-    闭包产出事件：StartResult、StopDriverLuaVm
-    本地任务产出事件：DriverLuaVmExited
+    产出事件：None
+    任务产出事件：StartResult、StopDriverLuaVm、StopResult
+    本地任务产出事件：DriverLuaVmExited、LookupDriverTurn
     oneshot回复：Result<DriverLuaVmInstance, LuaRuntimeError>
     行为：StartDriverLuaVm -> handle_start_driver_lua_vm；StartResult.0 -> handle_start_result。
 
 driver_lua_vm_exit_system(world: &mut World)
     处理事件：DriverLuaVmExited
-    接收闭包结果：None
-    提交闭包：ClosureEvent -> submit_stop中的监督Future(Output = ()) -> stop_vm(StopContext)--仅自然退出且无人收口时
-    产出事件：ClosureEvent--仅自然退出且无人收口时
-    闭包产出事件：StopResult
+    接收异步结果：None
+    提交任务：submit_stop -> stop_vm(StopContext)--仅启动已确认且自然退出无人收口时
+    产出事件：None
+    任务产出事件：StopResult
     oneshot回复：None
     行为：DriverLuaVmExited -> handle_driver_lua_vm_exited。
+
+lookup_driver_turn_system(world: &mut World)
+    处理事件：LookupDriverTurn
+    接收异步结果、提交任务、产出事件：None
+    oneshot回复：Option<String>
+    行为：current_instance核对owner和start_id，匹配则读取Agent.turn()；不匹配或无Agent返回None。调用request.reply.send一次，接收者已离开则忽略。
 ```
 
 # handler
@@ -135,7 +142,7 @@ handle_start_driver_lua_vm(world: &mut World, request: StartDriverLuaVm)
         认领reply，检查owner、workspace及预算，拒绝已有VM
         owner为调用方分配的Lua执行宿主实体，不能默认视为Agent或Workspace；此嵌入VM入口不参与新的Driver工具启动链，Driver工具在其runner进程内运行。
         运行线程归本次VM，不由Workspace组件持有；日志使用注入回调，不在core引用AgentStorage。
-        安装新实例和VM通知组件，由lua_runtime_plugin的VmThread::spawn创建受监督线程及其当前线程Tokio Runtime/LocalSet，运行本次run_driver；将共享线程控制存入VmThreads，再提交start_vm启动等待。
+        安装新实例和VM通知组件，submit_start先提交等待StartContext的监督，拒绝则移除组件并回复Closed。VmThread::spawn创建受监督线程；将线程控制存入VmThreads后交付StartContext，交接失败取消实例、回复Closed并请求停止。
         task、workspace、日志、Agent创建等能力均来自LuaServices及宿主回调；本plugin不依赖workspace_core的专属执行线程，不重复创建工具任务。
         受理时只从真实owner.ToolTasks按实际execution_id匹配当前实例，成功则克隆为RunContext.execution_task；无匹配则为None，不因HostKind、Lua参数或owner拥有其他任务就推定任务归属。
         VmThread创建失败撤销本次安装并回复错误，不修改启动事件字段
@@ -155,23 +162,27 @@ handle_driver_lua_vm_exited(world: &mut World, event: DriverLuaVmExited)
         不重复记录入口已捕获的同一Lua异常
         不修改Agent状态；若尚无停止等待者，取出ended并克隆线程控制，直接提交stop_vm自动收口，内部reply=None，不生成公共停止完成事件。
         已有停止等待者时只记录实际退出，不重复取ended；自动收口结果仍由stop_driver_lua_vm_system接收处理。
+
+current_instance(world: &World, instance: &DriverLuaVmInstance) -> bool
+    行为：读取instance.owner上的DriverLuaVm，仅组件存在且完整实例相等时返回true。
+
+stop_vm(context: StopContext) -> Future<Output = Result<StopOutput, StopError>>
+    行为：等待原ended后调用thread.wait_finished()；Lua、process registry及线程真实退出才返回成功。ended丢失时仍join线程再报告EndNotificationLost，不丢弃线程控制。
 ```
 
 私有：
 ```text
-submit_start(world: &World, context: StartContext)
-    行为：发送普通ClosureEvent，外层闭包取得AsyncRuntimeHandle及RuntimeEventSender，spawn持有上下文的Output=()监督Future；内部tokio::spawn(start_vm(context))并等待JoinHandle。
+submit_start(runtime: &AsyncRuntimeHandle, pending: oneshot::Receiver<StartContext>) -> Result<(), AsyncRuntimeError>
+    行为：直接返回runtime.spawn的提交结果。监督等待pending，发送端丢失则退出；收到上下文后tokio::spawn(start_vm(context))并等待JoinHandle。
         成功取得原领域Result；JoinError panic/cancel转CleanupFailed，保留instance及原reply，cancel后发送StopDriverLuaVm并等待清理回复，记录cleanup_completed；发送StartResult。
 submit_stop(world: &World, context: StopContext)
-    行为：发送普通ClosureEvent，外层闭包取得AsyncRuntimeHandle及RuntimeEventSender，spawn持有上下文的Output=()监督Future；内部tokio::spawn(stop_vm(context))并等待JoinHandle。
+    行为：取走thread.drain_stop，通过AsyncRuntimeHandle::spawn直接提交监督，受理后交付StopContext；监督内部tokio::spawn(stop_vm(context))并等待JoinHandle。
+        拒绝或交接失败时改由已受理的join监督接收原StopContext；两者都无法接收则回复CleanupFailed，无回复端时记录错误。
         成功取得原领域Result；JoinError panic/cancel时仍等待thread.wait_finished，保留instance及可选原reply并转CleanupFailed；发送StopResult。
 start_vm(context: StartContext) -> Future<Output = Result<StartOutput, StartError>>
     行为：等待ready；失败或超时请求cancel，发送StopDriverLuaVm并等待oneshot，返回错误及退出事实。
 
-stop_vm(context: StopContext) -> Future<Output = Result<StopOutput, StopError>>
-    行为：等待原ended后调用thread.wait_finished()；Lua、process registry及线程真实退出才返回成功。ended丢失时仍join线程再报告EndNotificationLost，不丢弃线程控制。
-
-run_driver(context: RunContext) -> LocalFuture
+pub(crate) run_driver(context: RunContext) -> LocalFuture
     行为：沿本次VM线程运行execute_lua，捕获诊断；日志只用宿主注入回调，有实际Agent则沿存储提交，无Agent则tracing，不创建独立日志库。
         执行完成后等待process registry真实cleanup；仅RunContext.execution_task为Some时调用LuaServices.execution_finished，等待本次实际任务的创建交接和子Agent关闭。None时独立VM只关闭自身资源、发ended并join线程，不触及owner的其他任务。Agent清理由公共服务登记的关闭句柄监督完成，不发送StopAgent关闭自身所属任务；独立VM不拥有Agent领域清理逻辑。
         具有实际任务能力时进程清理后通过LuaServices.execution_finished交付执行诊断，等待创建交接、绑定Agent真实停止及日志提交，再完成ended及DriverLuaVmExited；服务清理失败设置cleanup_result/ended错误且不确认task清理完成；尚未交接启动则短任务正常结束确认成功、失败确认原错误。
@@ -191,29 +202,33 @@ execute_lua(context, environment, logger, processes) -> Future<Output = Result<(
 
 私有：
 ```text
-StartContext：启动等待上下文--instance、ready接收端、cancel、RuntimeEventSender、原reply
+StartContext：启动等待上下文--instance、ready接收端、cancel、events: RuntimeEventSender、原reply、config
 StopContext：停止等待上下文--instance、ended接收端、thread: VmThread、可选原reply；内部自动收口不带业务reply
 InstalledRuntime：plugin私有Resource--config: LuaRuntimeConfig
-DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、closures: RuntimeEventSender、instance、source_address、origin及待捕获诊断
-    append：通过closures.send_event(ClosureEvent::new(...))在World内查询本次实例当前turn并等待oneshot；已有存储沿blocking提交，无Agent或来源已关闭时沿既有tracing输出，不维护runtime_logs持久库；故障通过execution_finished完成对应任务诊断。
+LookupDriverTurn：plugin私有事件，impl Event + Clone
+    instance: DriverLuaVmInstance
+    reply: async_runtime_plugin::Reply<Option<String>>
+DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、events: RuntimeEventSender、instance、source_address、origin及待捕获诊断
+    append：用Reply::channel()创建回复对，events.send_event(LookupDriverTurn { instance, reply })后等待当前turn，通道断开返回Closed。已有存储沿blocking提交，无存储的普通日志可经execution_log转交，未接收时沿既有tracing输出；故障通过execution_finished完成对应任务诊断。
 VmThreads：lua_runtime_plugin私有Resource
     entries: BTreeMap<String, VmThread>--按start_id定位，取用时复核完整owner Entity
 VmThread：lua_runtime_plugin私有共享线程控制
+    drain_stop: Arc<Mutex<Option<oneshot::Sender<StopContext>>>>--停止提交被拒绝时向join监督交接一次
     joined: watch::Receiver<Option<Result<(), LuaRuntimeError>>>--独立join监督的真实完成结果
     start_settled: Arc<AtomicBool>--启动reply已交接，允许自然退出自动收口
     exited: Arc<AtomicBool>--实际退出通知已抵达
     spawn(context: RunContext, runtime: &AsyncRuntimeHandle) -> Result<Self, LuaRuntimeError>
-        行为：创建本次std::thread，线程内建立当前线程Runtime和LocalSet运行run_driver；ThreadDone在所有退出路径通知真实线程执行已返回。
-            立即通过runtime.spawn登记独立join监督，监督等待ThreadDone后在blocking worker执行JoinHandle::join，并发布joined最终结果；不克隆AsyncRuntimeHandle，不让等待者拥有JoinHandle。
+        行为：先runtime.spawn登记独立join监督，拒绝返回Closed；再创建std::thread，交付JoinHandle成功后放行线程建立当前线程Runtime和LocalSet运行run_driver。交接失败关闭门闩并回收尚未执行Lua的线程。
+            监督等待ThreadDone后在blocking worker执行JoinHandle::join，并发布joined最终结果；若drain_stop交付了停止上下文则调用stop_vm并发送StopResult。
     wait_finished(&self) -> Future<Output = Result<(), LuaRuntimeError>>
         行为：克隆joined接收端等待最终结果；多个等待者共享同一真实join结果，等待者取消不取消join监督，World线程不join。
     impl Clone
-        行为：只共享本线程的joined观察与启动/退出标记，不创建新线程。
+        行为：共享drain_stop、joined观察与启动/退出标记，不创建新线程。
 ThreadDone：plugin私有线程退出guard
     done: watch::Sender<bool>
     impl Drop
         行为：线程执行返回或panic时将done置true，独立join监督随后取得真实线程结果。
-RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、events: RuntimeEventSender、closures: RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
+RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、events: RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
     execution_task: Option<tool_core::ToolTaskHandle>--plugin捕获并校验的本次真实任务能力，不由Lua提供
 StartResult(Result<StartOutput, StartError>)：plugin私有具名事件，impl Event + Clone
 StopResult(Result<StopOutput, StopError>)：plugin私有具名事件，impl Event + Clone
@@ -536,7 +551,8 @@ LuaRuntimeErrorKind：错误类别，公开枚举，Clone
     ├── 实例、通知及取消能力
     └── VmThread → run_driver及当前线程Runtime/LocalSet
 
-mecs全局异步设施（仅spawn Output=() Future）
+mecs全局异步设施（spawn提交Output=() Future并返回Result，Reply提供一次性类型化回复）
 ├── submit_start监督Future → Tokio JoinHandle → start_vm(StartContext) → StartResult
+├── VmThread::spawn监督Future → 真实join → 发布joined；停止提交拒绝时继续stop_vm → StopResult
 └── submit_stop监督Future → Tokio JoinHandle → stop_vm(StopContext) → StopResult
 ```

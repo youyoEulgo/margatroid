@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, World};
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -99,8 +98,7 @@ fn installation_accepts_only_schedules_after_abort_processing() {
         let installed = std::panic::catch_unwind(|| {
             let mut app = App::new();
             app.add_plugin(RuntimePlugin::default())
-                .add_plugin(AsyncRuntimePlugin)
-                .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem);
+                .add_plugin(AsyncRuntimePlugin);
             if schedule == "custom" {
                 app.add_schedule(schedule.to_owned());
             }
@@ -129,7 +127,6 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(ToolPlugin::new());
         let agent = app.world_mut().spawn();
         storage_fixture::mount(app.world_mut(), agent, root.path());

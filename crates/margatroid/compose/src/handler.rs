@@ -2,7 +2,6 @@ use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::AxumPlugin;
-use closure_plugin::ClosureSystem;
 use config_core::LogLevel as ConfigLogLevel;
 use core_plugin::App;
 use log_plugin::{LogLevel, LogPlugin};
@@ -84,7 +83,6 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
     };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(log);
     app.add_plugin(AxumPlugin::bind(bind))
         .add_plugin(config)
@@ -170,7 +168,8 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
                         database.wait_idle().await;
                     }
                     let _ = tx.send(failure.map_or(Ok(database), Err));
-                });
+                })
+                .map_err(|e| ComposeError::new("workspace", &path, e.to_string()))?;
             pending.push((entity, path, rx));
         }
         let mut next = Vec::new();
@@ -214,7 +213,28 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
             && app.world().query_with::<Workspace>().result().is_empty()
             && producers_idle
             && server.is_stopped()
+            && app.world().event_snapshot().normal_event_count == 0
         {
+            let runtime = app
+                .world_mut()
+                .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+                .unwrap();
+            runtime.begin_drain();
+            loop {
+                let joined = app
+                    .world_mut()
+                    .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+                    .unwrap()
+                    .try_join()
+                    .map_err(|e| ComposeError::new("runtime", "", e.to_string()))?;
+                if app.world().event_snapshot().normal_event_count != 0 {
+                    app.fast_forward_tick();
+                } else if joined {
+                    break;
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            }
             return server
                 .result()
                 .unwrap_or(Ok(()))

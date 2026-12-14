@@ -29,7 +29,7 @@ sample/
 
 1. 调用入口完成资源地址解析、资源种类与跨类别 alias 检查。
 2. 安装运行时及 `PromptResourcePlugin`，准备 owner 与绝对入口路径。
-3. 发送 `ImportPrompt`，plugin 在 blocking worker 中调用 core 的同步读取器。
+3. 发送 `ImportPrompt`，plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。拒绝提交时回复 `WorkerFailed`；受理后由 blocking worker 调用 core 的同步读取器。
 4. 文件校验完成后，ECS 结果入口复核 owner 与取消状态，登记规范路径并回复。
 5. 使用方通过 `prompt_path` 取路径，再调用 `read_prompt` 获取角色与正文。
 

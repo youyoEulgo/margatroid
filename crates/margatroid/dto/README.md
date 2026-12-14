@@ -37,7 +37,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 持久消息、MCL、日志 | 实际提交序号 |
 | Driver UI与模型配置 | 实际文件来源及读取结果 |
 
-World访问通过 `RuntimeEventSender` 投递普通 `ClosureEvent`，由装配方在PRE_UPDATE安装的唯一 `ClosureSystem` 执行。异步运行时只接收owned单元Future，DTO调用方负责原请求结果及监控错误处理。状态来源的关闭会退休对应投递能力，并等待读取任务完成。记录流沿提交序号递增，推理文本沿同一generation累积。同步来源的创建、替换和关闭与领域对象的生命周期关联。
+DTO通过 `RuntimeEventSender` 投递具体数据事件。PRE_UPDATE 处理工作目录查询、模型路由投影和中止控制；UPDATE 按 `DtoPayload` 变体处理普通请求。系统和来源安装入口直接提交异步任务，负责提交失败、请求回复和监控错误处理。状态来源的关闭会退休对应投递能力，并等待读取任务完成。记录流沿提交序号递增，推理文本沿同一generation累积。同步来源的创建、替换和关闭与领域对象的生命周期关联。
 
 ## 文件读取
 

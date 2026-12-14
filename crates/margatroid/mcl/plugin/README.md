@@ -6,6 +6,8 @@
 
 `mcl_command_system` 声明 `MclCommand` 和 `QueueUnlocked` 两个触发条件，只读取前者。持锁命令完成后发送一次 `QueueUnlocked`，使已排队的请求能在没有新命令时继续执行。
 
+`mcl_effect_system` 在同一 schedule 按具体私有事件类型注册 `.on`。异步任务通过事件传递命令身份、取消令牌、操作参数及 `async_runtime_plugin::Reply`。System 在 World 内复检身份和受理状态，直接回复结果；推理、工具和回合收尾的实际等待均在 World 外进行。
+
 | 对象 | 职责 |
 | --- | --- |
 | `MclPlugin` | 安装命令 System，配置 schedule 与导入资源根目录 |
@@ -24,14 +26,12 @@
 ```rust
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use mcl_plugin::{MclImportConfig, MclPlugin};
 
 let mut app = App::new();
 app.add_plugin(RuntimePlugin::default())
     .add_plugin(AsyncRuntimePlugin)
-    .add_system(RuntimePlugin::UPDATE, ClosureSystem)
     .add_plugin(MclPlugin::new().with_import_config(MclImportConfig {
         prompt_root: "resources/prompts".into(),
         tool_root: "resources/tools".into(),
@@ -39,7 +39,7 @@ app.add_plugin(RuntimePlugin::default())
     }));
 ```
 
-默认 schedule 为 `UPDATE`，支持 `UPDATE` 与 `POST_UPDATE`；两者均在 `PRE_UPDATE` 中止控制之后。安装时检查 Runtime、AsyncRuntime、目标 schedule、闭包入口与单次安装条件。三个默认资源根路径与示例一致。
+默认 schedule 为 `UPDATE`，支持 `UPDATE` 与 `POST_UPDATE`；两者均在 `PRE_UPDATE` 中止控制之后。安装时检查 Runtime、AsyncRuntime、目标 schedule 与单次安装条件。三个默认资源根路径与示例一致。
 
 ## 完整调用路径
 
@@ -74,6 +74,8 @@ Tools 中保存导入时的 alias、description、input_schema 与 path；推理
 解析、权限和执行错误转换为 `MclValue::Error`，消息携带原命令 request_id；推理领域错误转换为 `MclValue::Inference` 中的 error 消息及 `stop_reason=error`。工具批次逐项保留调用 ID，失败对应 failed 工具消息。
 
 CONFIG、Block、IMPORT 与普通状态操作持队列锁至实际执行和审计完成；推理、工具及 finish_turn 等待期间继续分派后续命令。完成 guard 负责一次回复、活动记录移除及实际解锁唤醒。关闭收口覆盖排队操作、领域任务、文件 worker 和回执。
+
+`AsyncRuntimeHandle::spawn` 拒绝提交时，未启动的 Future 被释放，完成 guard 直接回复错误并向 drain 记录 `CleanupFailed`。队列继续处理剩余命令，不重试已拒绝的命令。
 
 ## 源码与测试导航
 

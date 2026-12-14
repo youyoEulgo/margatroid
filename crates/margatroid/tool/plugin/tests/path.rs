@@ -3,7 +3,6 @@
 mod mailbox_tests;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Entity, World};
 use serde_json::{json, Value};
 use std::{
@@ -19,8 +18,11 @@ fn app() -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
+    app.add_system(
+        RuntimePlugin::PRE_UPDATE,
+        core_plugin::system(despawn_fixture_agent).on::<DespawnFixtureAgent>(),
+    );
     app
 }
 fn tool(root: &Path, name: &str, code: &str) -> std::path::PathBuf {
@@ -129,6 +131,25 @@ fn mount_workspace(app: &mut App, root: &Path) -> Entity {
     app.world_mut().insert_component(entity, ToolTasks::new());
     entity
 }
+
+struct DespawnFixtureAgent {
+    entity: Entity,
+    reply: Mutex<Option<oneshot::Sender<()>>>,
+}
+impl core_plugin::Event for DespawnFixtureAgent {}
+
+fn despawn_fixture_agent(world: &mut World) {
+    let requests = world
+        .event_reader::<DespawnFixtureAgent>()
+        .into_iter()
+        .filter_map(|event| Some((event.entity, event.reply.lock().unwrap().take()?)))
+        .collect::<Vec<_>>();
+    for (entity, reply) in requests {
+        world.despawn(entity);
+        let _ = reply.send(());
+    }
+}
+
 fn agent_fixture(world: &mut World) {
     let requests = world
         .event_reader::<agent_core::StartAgent<storage_core::AgentStorage>>()
@@ -172,10 +193,10 @@ fn agent_fixture(world: &mut World) {
                         )
                     })?;
                 let (tx, rx) = oneshot::channel();
-                sender.send_event(ClosureEvent::new(move |world| {
-                    world.despawn(entity);
-                    let _ = tx.send(());
-                }));
+                sender.send_event(DespawnFixtureAgent {
+                    entity,
+                    reply: Mutex::new(Some(tx)),
+                });
                 rx.await.unwrap();
                 Ok(())
             })

@@ -1,6 +1,5 @@
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use std::{
     sync::{Arc, Mutex},
@@ -14,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 fn app() -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(AsyncRuntimePlugin)
         .add_plugin(StoragePlugin::new());
     app
@@ -163,7 +161,6 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
         CancellationToken::new(),
     );
     app.tick();
-    app.tick();
     let mut writer = std::fs::OpenOptions::new().write(true).open(&cfg).unwrap();
     assert!(matches!(
         rx.try_recv(),
@@ -236,4 +233,40 @@ fn worker_appends_duplicate_payloads_with_distinct_sequences_and_original_conten
         assert_eq!(entry.sequence, (i + 1) as u64);
         assert_eq!(entry.record, expected);
     }
+}
+
+#[test]
+fn missing_executor_reports_submission_failure_not_cancellation() {
+    let mut app = app();
+    app.world_mut()
+        .remove_resource::<async_runtime_plugin::AsyncRuntimeHandle>();
+    assert_submission_failure(app);
+}
+
+#[test]
+fn draining_executor_reports_submission_failure_not_cancellation() {
+    let mut app = app();
+    app.world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    assert_submission_failure(app);
+}
+
+fn assert_submission_failure(mut app: App) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
+    let owner = app.world_mut().spawn();
+    app.world_mut().insert_component(owner, storage);
+    let mut rx = request(
+        &app,
+        owner,
+        StorageOperation::ReadHistoryEntries,
+        CancellationToken::new(),
+    );
+    app.tick();
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().kind,
+        StorageErrorKind::WorkerFailed
+    );
 }

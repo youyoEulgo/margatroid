@@ -5,7 +5,6 @@ use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::{AxumHandle, AxumPlugin};
 use client_core::{ClientSelector, Clients, ConnectionId};
 use client_plugin::ClientPlugin;
-use closure_plugin::ClosureSystem;
 use config_core::{LogLevel, MargatroidConfig};
 use core_plugin::{App, Entity, World};
 use dto_plugin::DtoPlugin;
@@ -85,7 +84,6 @@ impl Harness {
 
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(AxumPlugin::bind("127.0.0.1:0".parse().unwrap()))
             .add_plugin(ClientPlugin::new())
@@ -1884,7 +1882,8 @@ fn notify_sources(world: &mut World, owner: Entity, ui_path: Option<std::path::P
                 for wait in waits {
                     wait.await.unwrap();
                 }
-            });
+            })
+            .unwrap();
     }
 }
 

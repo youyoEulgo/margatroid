@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -84,7 +83,6 @@ impl Fixture {
         };
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(
                 ToolPlugin::new()
                     .with_runner_path(runner)
@@ -706,7 +704,8 @@ fn real_workspace_write_and_read_only_sandboxes_enforce_file_access() {
         "sandbox write"
     );
     assert!(!f.call("read-file", json!({"path":"original.txt"})).failed);
-    let outside = tempfile::tempdir().unwrap();
+    // workspace-write explicitly permits /tmp, including other tempdir() roots.
+    let outside = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
     let outside_file = outside.path().join("outside.txt");
     std::fs::write(&outside_file, "untouched").unwrap();
     assert!(f.fails(

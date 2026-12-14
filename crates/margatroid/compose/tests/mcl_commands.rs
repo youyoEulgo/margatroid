@@ -3,7 +3,6 @@ mod common;
 use agent_core::{Agent, AgentState, WorldAgentExt};
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity, World};
 use inference_core::*;
 use lua_runtime_core::*;
@@ -143,7 +142,6 @@ impl Fixture {
         }
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(StoragePlugin::new())
             .add_plugin(MclPlugin::new().with_import_config(roots));

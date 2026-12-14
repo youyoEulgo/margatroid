@@ -1,6 +1,5 @@
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 
 use crate::types::{AxumBind, AxumContext, AxumFinished, AxumStarted};
@@ -14,24 +13,25 @@ pub(crate) fn start_axum_system(world: &mut World) {
         .take()
         .unwrap();
     let handle = world.get_resource::<AxumHandle>().unwrap().clone();
-    let mut context = AxumContext {
+    let events = world.event_sender();
+    let context = AxumContext {
         router,
         bind: world.get_resource::<AxumBind>().unwrap().0,
         owner: Some(crate::handler::CompletionOwner(handle.clone())),
         handle,
-        events: None,
+        events: events.clone(),
     };
-    world.send_event(ClosureEvent::new(move |world| {
-        let events = world.event_sender();
-        context.events = Some(events.clone());
-        world
-            .get_resource::<AsyncRuntimeHandle>()
-            .unwrap()
-            .spawn(async move {
-                let result = crate::handler::run_axum(context).await;
-                events.send_event(AxumFinished(result));
-            });
-    }));
+    if let Err(error) = world
+        .get_resource::<AsyncRuntimeHandle>()
+        .unwrap()
+        .spawn(async move {
+            let result = crate::handler::run_axum(context).await;
+            events.send_event(AxumFinished(result));
+        })
+    {
+        // Dropping the rejected future runs CompletionOwner even without another tick.
+        tracing::error!(%error, "Axum service submission rejected");
+    }
 }
 
 pub(crate) fn axum_result_system(world: &mut World) {

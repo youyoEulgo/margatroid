@@ -3,17 +3,14 @@ use agent_core::Agent;
 use agent_driver_core::{
     DriverUiBundle, DriverUiError, DriverUiState, open_driver_ui_watch, run_driver_ui_monitor,
 };
-use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use client_core::ClientFrame;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::FutureExt;
 use margatroid_protocol::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
-    any::Any,
     panic::AssertUnwindSafe,
     sync::{Arc, RwLock},
 };
@@ -122,11 +119,10 @@ fn build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery {
         frame: Arc::from(frame),
     }
 }
-pub(crate) fn query_agent_ui(world: &World, object: Box<dyn Any + Send>) {
-    let Ok(request) = object.downcast::<Prepared<AgentTargetDto, Option<Arc<DriverUiBundle>>>>()
-    else {
-        return;
-    };
+pub(crate) fn query_agent_ui(
+    world: &World,
+    request: Prepared<AgentTargetDto, Option<Arc<DriverUiBundle>>>,
+) {
     let result = (|| {
         handler::client(world, request.ticket.connection)?;
         let entity = handler::agent(world, &request.input.address)
@@ -245,19 +241,25 @@ pub(crate) fn refresh_ui_watch(
                 sync,
             },
         );
-    world.send_event(ClosureEvent::new(move |world| {
+    if let Err(error) = world
+        .get_resource::<AsyncRuntimeHandle>()
+        .unwrap()
+        .spawn(async move {
+            let result = tokio::spawn(run_ui_watch(context))
+                .await
+                .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
+            if let Err(error) = result {
+                tracing::warn!(reason=%error.0, "ui monitor stopped");
+            }
+        })
+    {
         world
-            .get_resource::<AsyncRuntimeHandle>()
+            .get_resource_mut::<SyncObservations>()
             .unwrap()
-            .spawn(async move {
-                let result = tokio::spawn(run_ui_watch(context))
-                    .await
-                    .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
-                if let Err(error) = result {
-                    tracing::warn!(reason=%error.0, "ui monitor stopped");
-                }
-            });
-    }));
+            .ui
+            .remove(&entity);
+        tracing::warn!(%error, "UI monitor submission rejected");
+    }
     waits
 }
 

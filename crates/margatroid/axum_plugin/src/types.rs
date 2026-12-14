@@ -13,7 +13,7 @@ pub(crate) struct AxumContext {
     pub router: Router,
     pub bind: SocketAddr,
     pub handle: AxumHandle,
-    pub events: Option<RuntimeEventSender>,
+    pub events: RuntimeEventSender,
     pub owner: Option<crate::handler::CompletionOwner>,
 }
 

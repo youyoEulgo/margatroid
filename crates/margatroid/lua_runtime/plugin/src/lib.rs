@@ -78,6 +78,10 @@ impl Plugin for LuaRuntimePlugin {
             &schedule,
             core_plugin::system(system::driver_lua_vm_exit_system)
                 .on::<lua_runtime_core::DriverLuaVmExited>(),
+        )
+        .add_system(
+            &schedule,
+            core_plugin::system(system::lookup_driver_turn_system).on::<types::LookupDriverTurn>(),
         );
     }
 }
