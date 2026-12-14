@@ -19,12 +19,12 @@ fn main() {
     let observed = done.clone();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
+        .add_system(RuntimePlugin::UPDATE, core_plugin::system(move |world: &mut World| {
             for event in world.event_reader::<Loaded>() {
                 assert_eq!(event.0.as_ref().unwrap(), "ready");
                 observed.store(true, Ordering::Release);
             }
-        });
+        }).on::<Loaded>());
     let events = app.world().event_sender();
     let executor = app.world().get_resource::<AsyncRuntimeHandle>().unwrap();
     executor.spawn(async move {

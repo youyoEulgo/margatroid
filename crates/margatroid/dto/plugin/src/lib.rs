@@ -95,8 +95,14 @@ impl Plugin for DtoPlugin {
                 )
                 .with_state(state),
         )
-        .add_system(RuntimePlugin::PRE_UPDATE, system::abort_control_system)
-        .add_system(RuntimePlugin::UPDATE, system::dto_route_system);
+        .add_system(
+            RuntimePlugin::PRE_UPDATE,
+            core_plugin::system(system::abort_control_system).on::<AbortTurnControl>(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::dto_route_system).on::<DtoRequest>(),
+        );
     }
 }
 

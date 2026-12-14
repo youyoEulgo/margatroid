@@ -31,7 +31,9 @@ DtoPlugin：无字段，Default
                 Workspace登记来自workspace_core数据库确认提交通知，不再建立workspace.yaml定义监控；目录加载由Workspace初始化System负责。
                 注册GET /ws及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，不新增业务System或公共事件。
                 DtoState.world使用world.event_sender()；events保持Arc<OnceLock<RuntimeEventSender>>，初始化ClosureEvent执行时设置，保留入口就绪检查。
-                只安装PRE_UPDATE的abort_control_system和UPDATE的dto_route_system，不安装同步System；装配方通过add_system在PRE_UPDATE注册唯一ClosureSystem。
+                不安装同步System；装配方在PRE_UPDATE注册唯一ClosureSystem，插件依次注册：
+                PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
+                UPDATE: system(dto_route_system).on::<DtoRequest>()
 sync_bindings(clients: Clients) -> DtoSyncBindings
     行为：一次构造AgentUpdateContext及WorkspaceSyncBinding，资源工厂均从同一个AgentUpdateContext派生；任务绑定复用同一Clients但持独立集合来源表，不维护另一份聚合状态结构。
 task_sync_binding(clients: Clients) -> TaskObserverBinder

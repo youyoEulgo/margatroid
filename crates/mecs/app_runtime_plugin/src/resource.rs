@@ -215,17 +215,20 @@ mod tests {
     #[test]
     fn event_driven_initial_frame_runs_without_queued_events() {
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         };
 
         let calls = Arc::new(AtomicUsize::new(0));
         let startup_calls = Arc::clone(&calls);
         let mut app = App::new();
-        app.add_once_schedule("startup".into())
-            .add_system("startup", move |_world: &mut World| {
+        app.add_once_schedule("startup".into()).add_system(
+            "startup",
+            core_plugin::system(move |_world: &mut World| {
                 startup_calls.fetch_add(1, Ordering::Relaxed);
-            });
+            })
+            .always(),
+        );
         let mut control = control(RuntimeMode::EventDriven);
 
         control.run_initial_frame(&mut app);

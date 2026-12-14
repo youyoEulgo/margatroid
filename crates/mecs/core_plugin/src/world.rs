@@ -1,3 +1,4 @@
+use std::any::{type_name, TypeId};
 use std::sync::{Arc, RwLock};
 
 use crate::component::ComponentRegistry;
@@ -7,7 +8,7 @@ use crate::query::Query;
 use crate::resource::ResourceRegistry;
 use crate::{
     Component, Entity, Event, EventEmitter, EventQueue, EventReader, EventSnapshot, QueryResult,
-    Resource,
+    Resource, System,
 };
 
 pub struct World {
@@ -18,6 +19,7 @@ pub struct World {
     event_queue: Arc<RwLock<EventQueue>>,
     ready_events: Vec<Box<dyn ErasedEvent>>,
     event_registry: EventReadStorageRegistry,
+    system_reads: Option<Arc<[TypeId]>>,
 }
 
 impl World {
@@ -30,6 +32,7 @@ impl World {
             event_queue: Arc::new(RwLock::new(EventQueue::new())),
             ready_events: Vec::new(),
             event_registry: EventReadStorageRegistry::new(),
+            system_reads: None,
         }
     }
 
@@ -141,7 +144,36 @@ impl World {
     }
 
     pub fn event_reader<E: Event>(&self) -> EventReader<'_, E> {
+        if let Some(types) = &self.system_reads {
+            assert!(
+                types.contains(&TypeId::of::<E>()),
+                "undeclared event input: {}",
+                type_name::<E>()
+            );
+        }
         self.event_registry.reader()
+    }
+
+    pub(crate) fn active_events(&self) -> &[TypeId] {
+        &self.event_registry.active
+    }
+
+    pub(crate) fn run_system(&mut self, system: &mut dyn System, reads: Arc<[TypeId]>) {
+        struct Scope<'a> {
+            world: &'a mut World,
+            previous: Option<Arc<[TypeId]>>,
+        }
+        impl Drop for Scope<'_> {
+            fn drop(&mut self) {
+                self.world.system_reads = self.previous.take();
+            }
+        }
+        let previous = self.system_reads.replace(reads);
+        let scope = Scope {
+            world: self,
+            previous,
+        };
+        system.run(scope.world);
     }
 
     pub fn event_snapshot(&self) -> EventSnapshot {
@@ -159,6 +191,10 @@ impl World {
     }
 
     pub fn advance_event_frame(&mut self) {
+        assert!(
+            self.system_reads.is_none(),
+            "cannot advance event frame inside a system"
+        );
         self.tick();
     }
 

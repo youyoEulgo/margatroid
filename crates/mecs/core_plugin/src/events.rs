@@ -54,12 +54,14 @@ impl<E: Event> ErasedEventReadStorage for EventReadStorage<E> {
 }
 
 pub(crate) struct EventReadStorageRegistry {
+    pub(crate) active: Vec<TypeId>,
     storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>,
 }
 
 impl EventReadStorageRegistry {
     pub(crate) fn new() -> Self {
         Self {
+            active: Vec::new(),
             storages: HashMap::new(),
         }
     }
@@ -84,16 +86,19 @@ impl EventReadStorageRegistry {
             .storages
             .entry(TypeId::of::<E>())
             .or_insert_with(|| Box::new(EventReadStorage::<E>::new()));
-        storage
+        let storage = storage
             .as_any_mut()
             .downcast_mut::<EventReadStorage<E>>()
-            .expect("event storage type must match its TypeId")
-            .push(event);
+            .expect("event storage type must match its TypeId");
+        if storage.events.is_empty() {
+            self.active.push(TypeId::of::<E>());
+        }
+        storage.push(event);
     }
 
     pub(crate) fn clear(&mut self) {
-        for storage in self.storages.values_mut() {
-            storage.clear();
+        for id in self.active.drain(..) {
+            self.storages.get_mut(&id).unwrap().clear();
         }
     }
 }

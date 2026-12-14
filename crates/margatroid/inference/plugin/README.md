@@ -4,6 +4,8 @@
 
 ## 核心对象
 
+`InitInference` 触发初始化。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
+
 | 对象 | 职责 |
 | --- | --- |
 | `InferencePlugin` | `open(&Path)` 校验模型文件，`with_schedule` 选择运行阶段 |

@@ -5,7 +5,7 @@
 ## 从一个事件开始
 
 ```rust
-use core_plugin::{App, Event, Resource, World};
+use core_plugin::{system, App, Event, Resource};
 
 struct Notice(u32);
 impl Event for Notice {}
@@ -18,18 +18,24 @@ fn main() {
     let mut app = App::new();
     app.world_mut().insert_resource(Total::default());
     app.add_schedule("update".into())
-        .add_system("update", |world: &mut World| {
+        .add_system("update", system(|world| {
             let sum: u32 = world.event_reader::<Notice>()
                 .into_iter().map(|notice| notice.0).sum();
             world.get_resource_mut::<Total>().unwrap().0 += sum;
-        });
+        }).on::<Notice>());
     app.world().emit_event(Notice(7));
     app.tick();
     assert_eq!(app.world().get_resource::<Total>().unwrap().0, 7);
 }
 ```
 
-先创建 Schedule，再按执行顺序注册 System。`tick()` 更新本帧事件读取存储，然后按 Schedule 注册顺序运行各阶段；同一阶段内的 System 串行执行。
+先创建 Schedule，再按执行顺序注册 System。`tick()` 更新本帧事件读取存储，然后按 Schedule 注册顺序运行各阶段；同一阶段内被激活的 System 按注册顺序串行执行。独立使用 `Schedule::run` 时，由调用方在阶段外调用 `World::advance_event_frame()` 推进事件帧。
+
+函数和闭包必须用 `system(f)` 显式包装。`system(f).on::<A>().on::<B>()` 在本帧有 A 或 B 时执行；多条事件、多个类型同时命中或重复声明同一类型，每次阶段运行都只执行一次。自定义 `System` 在 `fn input(&self, input: &mut SystemInput)` 中调用 `input.on::<A>().on::<B>();`，在 `fn run(&mut self, world: &mut World)` 中处理事件。注册时只调用一次 `input`。
+
+不读事件时可用 `system(f).always()` 或 `input.always();`，每次阶段运行时执行，包括只运行首帧的单次阶段。`always` 与 `on` 混用会 panic。每帧阶段和独立 Schedule 注册空输入会 panic；单次阶段允许空输入，若声明事件则只在首帧匹配时执行。
+
+调度执行期间只能用 `event_reader` 读取 `on` 声明的类型。已声明但本帧没有的事件返回空视图；未声明则 panic，即使事件从未出现。`always` 和空输入均不能读事件。System 内不能推进事件帧。正常返回或 panic 展开时恢复外层读取权限，调度之外读取不受限制。
 
 帧开始时，World 在队列写锁内取出本帧到期事件并更新倒计时与快照。释放锁后，在 World 线程析构上帧事件，再装入本帧读取区。析构时可向同一队列发送事件，普通事件下一帧可见，延迟事件从下一帧开始倒计时。慢析构仍会延迟 System 执行，但不会占用事件队列写锁。
 

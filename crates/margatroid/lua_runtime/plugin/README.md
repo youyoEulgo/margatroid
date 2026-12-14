@@ -5,6 +5,8 @@
 工具 runner 的执行监督入口见 [tool_plugin](../../tool/plugin/README.md)。
 [Cargo 清单](Cargo.toml) 展示依赖，[lib](src/lib.rs) 展示公开插件配置。
 
+停止系统由 `StopDriverLuaVm` 或 `StopResult` 触发，启动系统由 `StartDriverLuaVm` 或 `StartResult` 触发，退出系统由 `DriverLuaVmExited` 触发。同帧按停止、启动、退出的顺序处理。
+
 ## 围绕这些对象接入
 
 | 对象 | 接入与生命周期职责 |

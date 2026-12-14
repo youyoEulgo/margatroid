@@ -4,6 +4,8 @@
 并通过请求携带的原始 oneshot 返回 `Result<StorageValue, StorageError>`。
 领域概念见 [Storage](../README.md)，同步文件与数据库接口见 [storage_core](../core/README.md)。
 
+`storage_system` 声明 `StorageRequest` 和私有 `StorageResult`。即使没有新请求，worker 返回的结果也会触发处理。
+
 ## 接入对象
 
 | 对象 | 作用 |

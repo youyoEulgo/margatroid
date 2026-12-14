@@ -42,7 +42,10 @@ LuaRuntimePlugin：VM执行插件
     config: LuaRuntimeConfig
     impl Plugin for LuaRuntimePlugin
         build(self, app: &mut App)
-            行为：检查运行设施及预算，拒绝重复安装，初始化plugin私有VmThreads资源；依次安装stop_driver_lua_vm_system、start_driver_lua_vm_system、driver_lua_vm_exit_system。
+            行为：检查运行设施及预算，拒绝重复安装，初始化plugin私有VmThreads资源；依次注册：
+                system(stop_driver_lua_vm_system).on::<StopDriverLuaVm>().on::<StopResult>()
+                system(start_driver_lua_vm_system).on::<StartDriverLuaVm>().on::<StartResult>()
+                system(driver_lua_vm_exit_system).on::<DriverLuaVmExited>()
 ```
 
 # components

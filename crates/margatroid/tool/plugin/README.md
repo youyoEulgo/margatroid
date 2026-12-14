@@ -5,6 +5,8 @@
 使用 [lua_runtime_core](../../lua_runtime/core/README.md) 安装共享 Lua 宿主能力。
 依赖和 runner 构建目标见 [Cargo 清单](Cargo.toml)。
 
+`InitToolTasks` 触发初始化。`ToolLaunchResult` 和 `ToolExecuteRequest` 都能触发 `tool_execute_system`，同帧先处理启动结果，再处理执行请求。
+
 ## 接入时需要的对象
 
 | 对象 | 作用 |

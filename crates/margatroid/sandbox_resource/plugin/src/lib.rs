@@ -65,6 +65,11 @@ impl Plugin for SandboxResourcePlugin {
         app.world_mut().insert_resource(ImportConfig {
             limits: self.limits,
         });
-        app.add_system(&self.schedule, system::sandbox_resource_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::sandbox_resource_system)
+                .on::<sandbox_resource_core::ImportSandbox>()
+                .on::<types::ImportResult>(),
+        );
     }
 }

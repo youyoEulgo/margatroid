@@ -4,6 +4,8 @@
 
 ## 装配一个 HTTP 入口
 
+`start_axum_system` 不读事件，在 `STARTUP` 用 `.always()` 执行一次。`UPDATE` 中的 `axum_result_system` 通过 `.on::<AxumStarted>().on::<AxumFinished>()` 声明输入，任一事件即可触发。未声明的事件读取会 panic，`.always()` 也不授予读取权限。
+
 ```rust
 use app_runtime_plugin::{AppRunExt, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimePlugin;

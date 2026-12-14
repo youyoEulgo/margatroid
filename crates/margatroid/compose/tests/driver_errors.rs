@@ -111,118 +111,126 @@ impl Fixture {
         })}));
         let commands = Arc::new(Mutex::new(Commands::default()));
         let state = commands.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            let requests: Vec<_> = world.event_reader::<MclCommand>().into_iter().cloned().collect();
-            for request in requests {
-                let text = request.instruction.text.as_str();
-                let mut state = state.lock().unwrap();
-                state.calls.push(text.to_owned());
-                if text.starts_with("EFFECT inference ") {
-                    state.inference_turns.push(request.instruction.arguments[0].clone());
-                    assert_eq!(request.instruction.arguments.len(), 2);
-                    assert!(request.instruction.arguments[1].is_object());
-                    assert!(request.instruction.arguments[1]["token"].is_string());
-                    if text.contains("msg.compact_context") {
-                        assert_eq!(text, "EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?");
-                        assert_eq!(request.instruction.arguments[0], Value::Null);
-                    } else {
-                        assert_eq!(text, "EFFECT inference (msg.instructions, session.conversation) ? ?");
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                let requests: Vec<_> = world.event_reader::<MclCommand>().into_iter().cloned().collect();
+                for request in requests {
+                    let text = request.instruction.text.as_str();
+                    let mut state = state.lock().unwrap();
+                    state.calls.push(text.to_owned());
+                    if text.starts_with("EFFECT inference ") {
+                        state.inference_turns.push(request.instruction.arguments[0].clone());
+                        assert_eq!(request.instruction.arguments.len(), 2);
+                        assert!(request.instruction.arguments[1].is_object());
+                        assert!(request.instruction.arguments[1]["token"].is_string());
+                        if text.contains("msg.compact_context") {
+                            assert_eq!(text, "EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?");
+                            assert_eq!(request.instruction.arguments[0], Value::Null);
+                        } else {
+                            assert_eq!(text, "EFFECT inference (msg.instructions, session.conversation) ? ?");
+                        }
+                        let label = state.history.iter().rev().find(|item| item["type"] == "tag" && item["tag"]["token"] == request.instruction.arguments[1]["token"]).map(|item| {
+                            if item["tag"].get("retry").is_some() { "retry".to_owned() }
+                            else if item["tag"].get("compact").is_some() { "compact".to_owned() }
+                            else { "inference".to_owned() }
+                        });
+                        state.inference_labels.push(label);
+                        state.inference_times.push(Instant::now());
+                        state.inference_tags.push(Some(request.instruction.arguments[1].clone()));
                     }
-                    let label = state.history.iter().rev().find(|item| item["type"] == "tag" && item["tag"]["token"] == request.instruction.arguments[1]["token"]).map(|item| {
-                        if item["tag"].get("retry").is_some() { "retry".to_owned() }
-                        else if item["tag"].get("compact").is_some() { "compact".to_owned() }
-                        else { "inference".to_owned() }
-                    });
-                    state.inference_labels.push(label);
-                    state.inference_times.push(Instant::now());
-                    state.inference_tags.push(Some(request.instruction.arguments[1].clone()));
-                }
-                let failed = state.fail.as_deref() == Some(text) || state.recovery_fail.as_deref() == Some(text);
-                let result = if failed {
-                    if state.fail.as_deref() == Some(text) {
-                        state.fail = None;
-                        state.recovery_fail = state.recovery_after_failure.take();
-                    }
-                    if state.recovery_fail.as_deref() == Some(text) { state.recovery_fail = None; }
-                    MclValue::Error(json!({"type":"error", "message":format!("injected {text}"), "request_id":request.id}))
-                } else if text == "CONFIG GET" {
-                    if state.malformed_config {
-                        state.malformed_config = false;
+                    let failed = state.fail.as_deref() == Some(text) || state.recovery_fail.as_deref() == Some(text);
+                    let result = if failed {
+                        if state.fail.as_deref() == Some(text) {
+                            state.fail = None;
+                            state.recovery_fail = state.recovery_after_failure.take();
+                        }
+                        if state.recovery_fail.as_deref() == Some(text) { state.recovery_fail = None; }
+                        MclValue::Error(json!({"type":"error", "message":format!("injected {text}"), "request_id":request.id}))
+                    } else if text == "CONFIG GET" {
+                        if state.malformed_config {
+                            state.malformed_config = false;
+                            MclValue::Unit
+                        } else {
+                            let mut config:toml::Table=toml::from_str("sandbox='read_only'\n[compaction]\nthreshold=0.8\nkeep_messages=2\n").unwrap();
+                            let initialization=state.initialization.clone().unwrap_or_else(||toml::from_str::<Value>(include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml")).unwrap()["initialization"].clone());
+                            config.insert("initialization".into(),toml::Value::try_from(initialization).unwrap());
+                            MclValue::Config(config)
+                        }
+                    } else if text=="EFFECT model_set ?"{MclValue::Unit
+                    } else if text == "GET session.conversation" {
+                        MclValue::Array(MessageArray::Message(state.conversation.clone()))
+                    } else if text == "EFFECT block_snapshot ?" {
+                        assert_eq!(request.instruction.arguments, vec![json!("session")]);
+                        let saved = state.conversation.clone();
+                        state.snapshots.push(saved);
+                        MclValue::Unit
+                    } else if text == "INJECT ? TO msg.compact_context" {
+                        state.compact_prefixes.push(request.instruction.arguments[0].as_array().unwrap().clone());
+                        MclValue::Unit
+                    } else if text == "INJECT ? TO session.conversation" {
+                        state.conversation = request.instruction.arguments[0].as_array().unwrap().clone();
+                        MclValue::Unit
+                    } else if text == "GET entry.pending[0]" {
+                        MclValue::Array(MessageArray::Message(state.pending.front().cloned().into_iter().collect()))
+                    } else if text == "INJECT [] TO entry.pending[0,1]" {
+                        state.pending.pop_front();
+                        MclValue::Unit
+                    } else if text == "INJECT ? TO entry.pending[-1]" {
+                        state.pending.extend(request.instruction.arguments[0].as_array().unwrap().iter().cloned());
+                        MclValue::Unit
+                    } else if text == "EFFECT history_append ?" {
+                        let mut recorded = Vec::new();
+                        for mut message in request.instruction.arguments[0].as_array().unwrap().iter().cloned() {
+                            if message.get("sequence").is_none() {
+                                message["sequence"] = json!(state.history.len() + 1);
+                                state.history.push(message.clone());
+                            }
+                            recorded.push(message);
+                        }
+                        MclValue::Array(MessageArray::Message(recorded))
+                    } else if text.starts_with("EFFECT inference ") && std::mem::take(&mut state.inference_error) {
+                        MclValue::Inference{message:json!({"type":"error","message":"provider connection refused","request_id":request.id,"tag":request.instruction.arguments[1]}),stop_reason:"error".into()}
+                    } else if text.starts_with("EFFECT inference ") {
+                        let mut message=state.inference_responses.pop_front().unwrap_or_else(||json!({"type":"assistant", "content":"done", "stop_reason":"completed"}));
+                        message["tag"] = request.instruction.arguments[1].clone();
+                        let stop_reason=if message["type"]=="error"{"error"}else{"completed"}.into();
+                        MclValue::Inference {message,stop_reason}
+                    } else if text == "EFFECT start_turn" {
+                        state.working = true;
+                        MclValue::Turn("driver-error-turn".into())
+                    } else if text == "EFFECT finish_turn" {
+                        state.working = false;
+                        state.finished += 1;
                         MclValue::Unit
                     } else {
-                        let mut config:toml::Table=toml::from_str("sandbox='read_only'\n[compaction]\nthreshold=0.8\nkeep_messages=2\n").unwrap();
-                        let initialization=state.initialization.clone().unwrap_or_else(||toml::from_str::<Value>(include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml")).unwrap()["initialization"].clone());
-                        config.insert("initialization".into(),toml::Value::try_from(initialization).unwrap());
-                        MclValue::Config(config)
+                        MclValue::Unit
+                    };
+                    drop(state);
+                    if text == "EFFECT ready" && !failed {
+                        world.driver_ready(&DriverLuaVmInstance {owner:match &request.source {mcl_core::MclSource::Entity{entity,..}=>*entity,_=>panic!("expected entity source")}, start_id:request.source.instance().unwrap().to_owned()}).unwrap();
                     }
-                } else if text=="EFFECT model_set ?"{MclValue::Unit
-                } else if text == "GET session.conversation" {
-                    MclValue::Array(MessageArray::Message(state.conversation.clone()))
-                } else if text == "EFFECT block_snapshot ?" {
-                    assert_eq!(request.instruction.arguments, vec![json!("session")]);
-                    let saved = state.conversation.clone();
-                    state.snapshots.push(saved);
-                    MclValue::Unit
-                } else if text == "INJECT ? TO msg.compact_context" {
-                    state.compact_prefixes.push(request.instruction.arguments[0].as_array().unwrap().clone());
-                    MclValue::Unit
-                } else if text == "INJECT ? TO session.conversation" {
-                    state.conversation = request.instruction.arguments[0].as_array().unwrap().clone();
-                    MclValue::Unit
-                } else if text == "GET entry.pending[0]" {
-                    MclValue::Array(MessageArray::Message(state.pending.front().cloned().into_iter().collect()))
-                } else if text == "INJECT [] TO entry.pending[0,1]" {
-                    state.pending.pop_front();
-                    MclValue::Unit
-                } else if text == "INJECT ? TO entry.pending[-1]" {
-                    state.pending.extend(request.instruction.arguments[0].as_array().unwrap().iter().cloned());
-                    MclValue::Unit
-                } else if text == "EFFECT history_append ?" {
-                    let mut recorded = Vec::new();
-                    for mut message in request.instruction.arguments[0].as_array().unwrap().iter().cloned() {
-                        if message.get("sequence").is_none() {
-                            message["sequence"] = json!(state.history.len() + 1);
-                            state.history.push(message.clone());
-                        }
-                        recorded.push(message);
+                    if let Some(reply) = request.reply.lock().unwrap().take() {
+                        let _ = reply.send(Ok(result));
                     }
-                    MclValue::Array(MessageArray::Message(recorded))
-                } else if text.starts_with("EFFECT inference ") && std::mem::take(&mut state.inference_error) {
-                    MclValue::Inference{message:json!({"type":"error","message":"provider connection refused","request_id":request.id,"tag":request.instruction.arguments[1]}),stop_reason:"error".into()}
-                } else if text.starts_with("EFFECT inference ") {
-                    let mut message=state.inference_responses.pop_front().unwrap_or_else(||json!({"type":"assistant", "content":"done", "stop_reason":"completed"}));
-                    message["tag"] = request.instruction.arguments[1].clone();
-                    let stop_reason=if message["type"]=="error"{"error"}else{"completed"}.into();
-                    MclValue::Inference {message,stop_reason}
-                } else if text == "EFFECT start_turn" {
-                    state.working = true;
-                    MclValue::Turn("driver-error-turn".into())
-                } else if text == "EFFECT finish_turn" {
-                    state.working = false;
-                    state.finished += 1;
-                    MclValue::Unit
-                } else {
-                    MclValue::Unit
-                };
-                drop(state);
-                if text == "EFFECT ready" && !failed {
-                    world.driver_ready(&DriverLuaVmInstance {owner:match &request.source {mcl_core::MclSource::Entity{entity,..}=>*entity,_=>panic!("expected entity source")}, start_id:request.source.instance().unwrap().to_owned()}).unwrap();
                 }
-                if let Some(reply) = request.reply.lock().unwrap().take() {
-                    let _ = reply.send(Ok(result));
-                }
-            }
-        });
+            })
+            .on::<MclCommand>(),
+        );
         let exits = Arc::new(Mutex::new(Vec::new()));
         let records = exits.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            records.lock().unwrap().extend(
-                world
-                    .event_reader::<DriverLuaVmExited>()
-                    .into_iter()
-                    .cloned(),
-            );
-        });
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                records.lock().unwrap().extend(
+                    world
+                        .event_reader::<DriverLuaVmExited>()
+                        .into_iter()
+                        .cloned(),
+                );
+            })
+            .on::<DriverLuaVmExited>(),
+        );
         Self {
             app,
             _root: root,

@@ -32,7 +32,7 @@ pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &
 pub fn config_system(app: &mut core_plugin::App) {
     app.add_system(
         app_runtime_plugin::RuntimePlugin::UPDATE,
-        |world: &mut core_plugin::World| {
+        core_plugin::system(move |world: &mut core_plugin::World| {
             let requests = world
                 .event_reader::<mcl_core::MclCommand>()
                 .into_iter()
@@ -75,6 +75,7 @@ pub fn config_system(app: &mut core_plugin::App) {
                     .send(value)
                     .ok();
             }
-        },
+        })
+        .on::<mcl_core::MclCommand>(),
     );
 }

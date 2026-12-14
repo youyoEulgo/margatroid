@@ -55,6 +55,11 @@ impl Plugin for ToolResourcePlugin {
             "ToolResourcePlugin requires a recurring schedule"
         );
         app.world_mut().insert_resource(ImportConfig {});
-        app.add_system(&self.schedule, system::tool_resource_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::tool_resource_system)
+                .on::<tool_resource_core::ImportTool>()
+                .on::<types::ImportResult>(),
+        );
     }
 }

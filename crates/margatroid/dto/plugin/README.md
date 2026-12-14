@@ -4,6 +4,8 @@
 
 ## 接入应用
 
+`AbortTurnControl` 在 `PRE_UPDATE` 触发中止控制，`DtoRequest` 在 `UPDATE` 触发路由。`ClosureSystem` 自行声明 `ClosureEvent`，装配时直接注册该系统。
+
 完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、World闭包、Axum服务、配置及客户端集合，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包System，再安装领域插件和 `DtoPlugin::new()`。闭包API仅使用 `closure_plugin::{ClosureEvent, ClosureSystem}`；保留中止控制和业务路由System的既有顺序。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：

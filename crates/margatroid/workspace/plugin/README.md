@@ -4,6 +4,8 @@
 它协调 workspace、agent、tool 的 core 能力与 mecs 运行设施。
 领域概念见 [Workspace](../README.md)，登记库接入见 [workspace_core](../core/README.md)。
 
+`load_workspace_system` 用 `.always()` 在 `STARTUP` 加载一次，不读取事件。`UPDATE` 按创建、启动、删除、启动 Agent、归档的顺序处理各自声明的请求。`WorkspaceWorkCompleted` 和 `WorkspaceCleanupResult` 还可分别触发启动和删除系统，无需等待新请求。
+
 ## 接入对象
 
 | 对象 | 在插件流程中的作用 |

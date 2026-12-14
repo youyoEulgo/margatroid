@@ -131,9 +131,13 @@ mod tests {
         app.world().get_resource::<RuntimeHandle>().unwrap().wake();
         let calls = Arc::new(AtomicBool::new(false));
         let startup_calls = Arc::clone(&calls);
-        app.add_system(RuntimePlugin::STARTUP, move |_world: &mut World| {
-            startup_calls.store(true, Ordering::Release);
-        });
+        app.add_system(
+            RuntimePlugin::STARTUP,
+            core_plugin::system(move |_world: &mut World| {
+                startup_calls.store(true, Ordering::Release);
+            })
+            .always(),
+        );
         app.run_until(|| calls.load(Ordering::Acquire));
         assert!(app.world().contains_resource::<RuntimeControl>());
         app.world().get_resource::<RuntimeHandle>().unwrap().wake();
@@ -170,9 +174,13 @@ mod tests {
             (RuntimePlugin::POST_UPDATE, "post_update"),
         ] {
             let calls = Arc::clone(&calls);
-            app.add_system(schedule, move |_world: &mut World| {
-                calls.lock().unwrap().push(label);
-            });
+            app.add_system(
+                schedule,
+                core_plugin::system(move |_world: &mut World| {
+                    calls.lock().unwrap().push(label);
+                })
+                .always(),
+            );
         }
 
         app.tick();

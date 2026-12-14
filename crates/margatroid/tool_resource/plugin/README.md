@@ -3,6 +3,8 @@
 本 crate 将 `ImportTool` 转为异步文件校验，再向 owner 的 `Tools` 发布完整定义。
 资源地址解析、资源种类检查和跨类别 alias 协调由调用入口完成。
 
+`tool_resource_system` 声明 `ImportTool` 和私有 `ImportResult`，异步校验完成后无需新的导入请求即可处理结果。
+
 ## 主要对象
 
 | 对象 | 用途 |

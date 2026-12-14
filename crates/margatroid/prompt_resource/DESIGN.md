@@ -43,7 +43,7 @@ PromptResourcePlugin：提示词路径登记插件
     limits: PromptReadLimits
     impl Plugin for PromptResourcePlugin
         build(self, app: &mut App)
-            行为：检查异步设施，拒绝重复安装；安装prompt_resource_system。
+            行为：检查异步设施，拒绝重复安装；注册system(prompt_resource_system).on::<ImportPrompt>().on::<ImportResult>()。
 ```
 
 ## 函数

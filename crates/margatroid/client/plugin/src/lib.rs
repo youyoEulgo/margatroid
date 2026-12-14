@@ -52,7 +52,13 @@ impl Plugin for ClientPlugin {
             app.world_mut().insert_resource(Clients::default());
         }
         app.world_mut().insert_resource(ClientPluginInstalled);
-        app.add_system(&self.schedule, system::client_registration_system)
-            .add_system(&self.schedule, system::client_disconnect_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::client_registration_system).on::<RegisterClient>(),
+        )
+        .add_system(
+            &self.schedule,
+            core_plugin::system(system::client_disconnect_system).on::<ClientDisconnected>(),
+        );
     }
 }

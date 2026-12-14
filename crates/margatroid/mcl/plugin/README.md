@@ -4,6 +4,8 @@
 
 ## 核心对象
 
+`mcl_command_system` 声明 `MclCommand` 和 `QueueUnlocked` 两个触发条件，只读取前者。持锁命令完成后发送一次 `QueueUnlocked`，使已排队的请求能在没有新命令时继续执行。
+
 | 对象 | 职责 |
 | --- | --- |
 | `MclPlugin` | 安装命令 System，配置 schedule 与导入资源根目录 |

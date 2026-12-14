@@ -48,8 +48,16 @@ impl Plugin for AxumPlugin {
             router: Some(Router::new()),
         });
         app.world_mut().insert_resource(types::AxumBind(self.bind));
-        app.add_system(RuntimePlugin::STARTUP, system::start_axum_system)
-            .add_system(RuntimePlugin::UPDATE, system::axum_result_system);
+        app.add_system(
+            RuntimePlugin::STARTUP,
+            core_plugin::system(system::start_axum_system).always(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::axum_result_system)
+                .on::<types::AxumStarted>()
+                .on::<types::AxumFinished>(),
+        );
     }
 }
 

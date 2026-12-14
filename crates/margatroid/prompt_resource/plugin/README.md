@@ -3,6 +3,8 @@
 本 crate 异步校验 `ImportPrompt` 指定的文件，并向 owner 的 `Prompts` 集合发布规范路径。
 调用入口负责资源地址解析、种类检查及跨类别 alias 协调。
 
+`prompt_resource_system` 声明 `ImportPrompt` 和私有 `ImportResult`，异步校验完成后无需新的导入请求即可处理结果。
+
 ## 主要对象
 
 | 对象 | 用途 |

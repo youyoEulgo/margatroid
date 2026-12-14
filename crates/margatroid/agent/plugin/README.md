@@ -3,6 +3,8 @@
 `agent_plugin` 把 Agent 生命周期接入 mecs 调度和异步运行时。
 它使用 Agent、Workspace、工具、推理、MCL、存储等领域 core 完成创建和关闭编排。
 
+停止和启动系统分别声明 `StopAgent` 和 `StartAgent<AgentStorage>`。同帧收到两类事件时先处理停止。
+
 ## 核心入口
 
 - `AgentPlugin::new(sync)` 接收装配层提供的 `AgentUpdateContext`。

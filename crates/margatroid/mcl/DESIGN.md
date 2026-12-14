@@ -58,6 +58,8 @@ MclPlugin：MCL执行插件
         build(self, app: &mut App)
             行为：
                 检查运行设施，schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule，安装mcl_command_system，不提供Lua宿主函数。
+                system(mcl_command_system).on::<MclCommand>().on::<QueueUnlocked>()
+                只读取MclCommand；私有单元事件QueueUnlocked仅在持锁命令解锁后触发队列检查。
 ```
 
 # components
@@ -127,7 +129,7 @@ handle_queue(world: &mut World, target: Entity)
         目标locked为true时跳过；否则循环pop_front，取消/无效来源/语法错误直接原oneshot回复并drain.completed，继续下一条；
         工具调用、推理及等待推理收口的finish_turn不持队列锁，其他操作先store(true)再提交异步闭包；
         分派时登记active[id]=原reply、取得目标Session/turn/Prompt快照及CommandCompletion，构造owned CommandContext；
-        调用既有AsyncRuntimeHandle::spawn提交无返回事件的owned执行Future；不锁操作发出后继续分派下一条，锁操作发出后停止处理该队列；真实完成解锁时RuntimeEventSender发送一次空ClosureEvent触发后续事件帧继续处理队列；
+        调用既有AsyncRuntimeHandle::spawn提交owned执行Future；不锁操作发出后继续分派下一条，锁操作发出后停止处理该队列；真实完成解锁时RuntimeEventSender发送QueueUnlocked触发后续事件帧继续处理队列；
         不处理MCL返回事件，不在队列保留已分派命令，不实现隔离或多指令事务。
 ```
 
@@ -248,7 +250,7 @@ CommandCompletion：执行收尾guard
     world: RuntimeEventSender
     settled: bool
     finish(&mut self,result:Result<MclValue,MclError>)
-        行为：至多一次；记录CleanupFailed/CommitUnknown供drain，移除active，持锁者Release解锁，通过原reply回复后drain.completed；持锁者再提交一次World空闭包触发事件驱动执行器处理排队请求。
+        行为：至多一次；记录CleanupFailed/CommitUnknown供drain，移除active，持锁者Release解锁，通过原reply回复后drain.completed；持锁者再发送QueueUnlocked触发处理排队请求。
     Drop
         行为：没有确认结果则以CleanupFailed收尾，不留下锁或丢失原reply。
 check_action(world,request,cancel)

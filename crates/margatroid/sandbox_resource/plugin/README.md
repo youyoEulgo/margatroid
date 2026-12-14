@@ -3,6 +3,8 @@
 本 crate 异步校验 `ImportSandbox` 指定的Shell启动脚本，并向 owner 的 `Sandboxes` 发布规范路径。
 调用入口负责地址解析、资源种类检查及跨类别 alias 协调。
 
+`sandbox_resource_system` 声明 `ImportSandbox` 和私有 `ImportResult`，异步校验完成后无需新的导入请求即可处理结果。
+
 ## 主要对象
 
 | 对象 | 用途 |

@@ -1,4 +1,7 @@
-use core_plugin::{App, Component, Event, Plugin, Resource, Schedule, World};
+use core_plugin::{
+    system, App, Component, Event, Plugin, Resource, Schedule, System, SystemInput, World,
+};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 struct Position(i32);
 impl Component for Position {}
@@ -8,6 +11,104 @@ impl Resource for Settings {}
 
 struct Updated;
 impl Event for Updated {}
+
+struct Other;
+impl Event for Other {}
+
+struct Calls(Vec<usize>);
+impl Resource for Calls {}
+
+struct Listener;
+impl System for Listener {
+    fn input(&self, input: &mut SystemInput) {
+        input.on::<Updated>().on::<Other>();
+    }
+
+    fn run(&mut self, world: &mut World) {
+        let count = world.event_reader::<Updated>().len() + world.event_reader::<Other>().len();
+        world.get_resource_mut::<Calls>().unwrap().0.push(count);
+    }
+}
+
+#[test]
+fn activation_uses_current_frame_in_registration_order_once_per_system() {
+    let mut app = App::new();
+    app.world_mut().insert_resource(Calls(Vec::new()));
+    let record =
+        |value| system(move |world| world.get_resource_mut::<Calls>().unwrap().0.push(value));
+    app.add_schedule("update".into())
+        .add_system("update", record(10).on::<Updated>())
+        .add_system("update", record(20).always())
+        .add_system("update", Listener)
+        .add_system(
+            "update",
+            record(30).on::<Other>().on::<Updated>().on::<Updated>(),
+        );
+    app.world().emit_event(Other);
+    app.world().emit_event(Updated);
+    app.world().emit_event(Updated);
+    app.world().emit_event_after(Other, 5);
+    app.tick();
+    app.tick();
+    app.fast_forward_tick();
+    assert_eq!(
+        app.world().get_resource::<Calls>().unwrap().0,
+        [10, 20, 3, 30, 20, 20, 1, 30]
+    );
+}
+
+#[test]
+fn empty_input_is_only_allowed_for_once_schedules() {
+    let empty = || system(|world| world.insert_resource(Settings(1)));
+    assert!(catch_unwind(|| {
+        Schedule::new().add_system(empty());
+    })
+    .is_err());
+    let mut app = App::new();
+    app.add_once_schedule("init".into())
+        .add_system("init", empty());
+    app.tick();
+    assert_eq!(app.world_mut().remove_resource::<Settings>().unwrap().0, 1);
+    app.tick();
+    assert!(!app.world().contains_resource::<Settings>());
+}
+
+#[test]
+fn always_and_event_inputs_are_mutually_exclusive() {
+    assert!(catch_unwind(|| system(|_| {}).always().on::<Updated>()).is_err());
+    assert!(catch_unwind(|| system(|_| {}).on::<Updated>().always()).is_err());
+}
+
+#[test]
+fn panic_restores_outer_system_permissions_then_unrestricted_reads() {
+    let mut inner = Schedule::new();
+    inner.add_system(
+        system(|world| {
+            world.event_reader::<Updated>();
+        })
+        .always(),
+    );
+    let mut outer = Schedule::new();
+    outer.add_system(
+        system(move |world| {
+            assert!(catch_unwind(AssertUnwindSafe(|| inner.run(world))).is_err());
+            assert_eq!(world.event_reader::<Updated>().len(), 1);
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| world.event_reader::<Other>().len())).is_err()
+            );
+        })
+        .on::<Updated>(),
+    );
+    let mut world = World::new();
+    world.emit_event(Updated);
+    world.advance_event_frame();
+    outer.run(&mut world);
+    assert!(world.event_reader::<Other>().is_empty());
+    let mut failing = Schedule::new();
+    failing.add_system(system(|world| world.advance_event_frame()).always());
+    assert!(catch_unwind(AssertUnwindSafe(|| failing.run(&mut world))).is_err());
+    assert_eq!(world.event_reader::<Updated>().len(), 1);
+}
 
 struct TestPlugin;
 
@@ -24,11 +125,15 @@ fn documented_public_api_composes_from_an_external_crate() {
     app.add_plugin(TestPlugin);
     let entity = app.world_mut().spawn();
     assert!(app.world_mut().insert_component(entity, Position(1)));
-    app.add_system("update", move |world: &mut World| {
-        world.get_component_mut::<Position>(entity).unwrap().0 += 1;
-        world.get_resource_mut::<Settings>().unwrap().0 += 1;
-        world.emit_event(Updated);
-    });
+    app.add_system(
+        "update",
+        system(move |world| {
+            world.get_component_mut::<Position>(entity).unwrap().0 += 1;
+            world.get_resource_mut::<Settings>().unwrap().0 += 1;
+            world.emit_event(Updated);
+        })
+        .always(),
+    );
 
     app.tick();
     app.tick();
@@ -41,9 +146,12 @@ fn documented_public_api_composes_from_an_external_crate() {
 #[test]
 fn schedule_is_independently_usable() {
     let mut schedule = Schedule::new();
-    schedule.add_system(|world: &mut World| {
-        world.insert_resource(Settings(7));
-    });
+    schedule.add_system(
+        system(|world| {
+            world.insert_resource(Settings(7));
+        })
+        .always(),
+    );
     let mut world = World::new();
 
     schedule.run(&mut world);

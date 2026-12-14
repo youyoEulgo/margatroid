@@ -245,7 +245,7 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
     -> 调用AppRunExt::run
     -> 从World移出RuntimeControl，避免同时借用World内部Resource与整个App
     -> RuntimeControl独占驱动App并进入运行循环
-    -> 同一Schedule按System注册顺序执行；PRE_UPDATE同步状态修改先于UPDATE生效
+    -> 同一Schedule按注册顺序执行本帧已激活的System；PRE_UPDATE同步状态修改先于UPDATE生效
     -> PRE_UPDATE内发送的新事件仍在下一帧可读；取消等控制System由应用显式挂载，不由Runtime解释
 
 固定帧运行循环：

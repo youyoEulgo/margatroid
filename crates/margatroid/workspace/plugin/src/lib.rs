@@ -25,11 +25,38 @@ impl Plugin for WorkspacePlugin {
             .insert_resource(WorkspaceConfig { root: self.root });
         app.world_mut()
             .insert_resource(workspace_core::WorkspacePendingWork::default());
-        app.add_system(RuntimePlugin::STARTUP, system::load_workspace_system)
-            .add_system(RuntimePlugin::UPDATE, system::create_workspace_system)
-            .add_system(RuntimePlugin::UPDATE, system::start_workspace_system)
-            .add_system(RuntimePlugin::UPDATE, system::delete_workspace_system)
-            .add_system(RuntimePlugin::UPDATE, system::start_agent_system)
-            .add_system(RuntimePlugin::UPDATE, system::archive_agent_system);
+        app.add_system(
+            RuntimePlugin::STARTUP,
+            core_plugin::system(system::load_workspace_system).always(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::create_workspace_system)
+                .on::<workspace_core::CreateWorkspace>(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::start_workspace_system)
+                .on::<workspace_core::StartWorkspace>()
+                .on::<types::WorkspaceWorkCompleted>(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::delete_workspace_system)
+                .on::<types::WorkspaceCleanupResult>()
+                .on::<workspace_core::DeleteWorkspace>(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::start_agent_system)
+                .on::<workspace_core::StartWorkspaceAgent<
+                    tool_core::ToolExecuteResponse,
+                    tool_core::ToolError,
+                >>(),
+        )
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(system::archive_agent_system).on::<workspace_core::ArchiveAgent>(),
+        );
     }
 }

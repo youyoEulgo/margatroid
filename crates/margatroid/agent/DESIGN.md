@@ -72,7 +72,9 @@ AgentPlugin：Agent启动插件
     with_schedule(self, schedule: impl Into<String>) -> Self
     impl Plugin for AgentPlugin
         build(self, app: &mut App)
-            行为：核对运行设施及schedule，插入私有AgentInstalled并在同一schedule安装stop_agent_system、start_agent_system。
+            行为：核对运行设施及schedule，插入私有AgentInstalled，在同一schedule依次注册：
+                system(stop_agent_system).on::<StopAgent>()
+                system(start_agent_system).on::<StartAgent<AgentStorage>>()
 ```
 
 # components

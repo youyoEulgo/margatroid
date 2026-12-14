@@ -30,7 +30,9 @@ AxumPlugin：Margatroid的Axum服务装配基础设施，不属于业务领域pl
     bind: SocketAddr
     impl Plugin
         build(self, app: &mut App)
-            行为：检查既有Runtime、AsyncRuntime与Closure设施；注册空AxumRoutes、AxumHandle及启动System；不注册任何业务路由、协议分类器或通用请求事件。
+            行为：检查Runtime、AsyncRuntime及单次安装条件；注册空AxumRoutes、AxumHandle；不注册任何业务路由、协议分类器或通用请求事件。
+                STARTUP: system(start_axum_system).always()
+                UPDATE: system(axum_result_system).on::<AxumStarted>().on::<AxumFinished>()
 
 AppAxumExt：原生路由装配入口
     add_axum_routes(&mut self, router: axum::Router) -> &mut Self

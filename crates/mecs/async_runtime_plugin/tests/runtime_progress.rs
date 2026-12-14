@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use app_runtime_plugin::{AppRunExt, RuntimePlugin, WorldEventExt};
@@ -19,11 +19,15 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
         .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem);
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
-    app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-        if !world.event_reader::<Ready>().is_empty() {
-            seen.store(true, Ordering::Release);
-        }
-    });
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(move |world: &mut World| {
+            if !world.event_reader::<Ready>().is_empty() {
+                seen.store(true, Ordering::Release);
+            }
+        })
+        .on::<Ready>(),
+    );
     let (release_tx, release_rx) = oneshot::channel();
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let (started_tx, started_rx) = mpsc::sync_channel(1);

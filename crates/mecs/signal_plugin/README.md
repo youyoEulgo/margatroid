@@ -15,14 +15,14 @@ fn main() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(SignalPlugin::new())
-        .add_system(RuntimePlugin::UPDATE, |world: &mut World| {
+        .add_system(RuntimePlugin::UPDATE, core_plugin::system(|world: &mut World| {
             for event in world.event_reader::<ProcessSignalReceived>() {
                 println!("received {:?}", event.signal);
             }
             for failure in world.event_reader::<SignalListenerFailed>() {
                 eprintln!("signal listener: {}", failure.message);
             }
-        });
+        }).on::<ProcessSignalReceived>().on::<SignalListenerFailed>());
     app.run();
 }
 ```

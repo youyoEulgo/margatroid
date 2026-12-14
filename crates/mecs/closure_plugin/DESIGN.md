@@ -50,6 +50,7 @@ ClosureEvent：闭包事件，公开结构体--普通World事件，携带一个�
 
 ClosureSystem：闭包系统，公开单元结构体--收集本次更新的ClosureEvent并同步调用其中的闭包
     impl System for ClosureSystem
+        input(&self, input: &mut SystemInput) 只订阅ClosureEvent
         System：公开trait实现
         run(&mut self, world: &mut World)
             执行闭包：System方法

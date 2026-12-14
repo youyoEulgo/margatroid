@@ -321,15 +321,16 @@ ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有不
 crate公开：
 ```text
 EventReadStorageRegistry：事件读取存储注册表，crate公开结构体--由World持有
+    active: Vec<TypeId>--本帧非空读取存储的类型，crate公开
     storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>--按事件TypeId索引的读取存储
     new() -> Self
         构造读取注册表：创建空注册表
     reader<E: Event>(&self) -> EventReader<'_, E>
         获取读取器：对应类型存在时返回该类型本次事件切片，否则返回空切片
     push<E: Event>(&mut self, event: E)
-        装填事件：按TypeId创建或取得EventReadStorage<E>并转移事件所有权
+        装填事件：按TypeId创建或取得EventReadStorage<E>，若为空则将类型追加到active，再装入事件
     clear(&mut self)
-        清理本次事件：清空所有读取存储中的事件并保留已创建的存储
+        清理本次事件：排空active，逐类型清空对应读取存储，保留存储
 ```
 
 公开：
@@ -419,6 +420,7 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
     event_queue: Arc<RwLock<EventQueue>>--事件队列，私有
     ready_events: Vec<Box<dyn ErasedEvent>>--本帧到期事件的可复用缓冲区，私有
     event_registry: EventReadStorageRegistry--事件读取存储注册表，私有
+    system_reads: Option<Arc<[TypeId]>>--当前调度调用允许读取的类型，初始为None，私有
     new() -> Self
         构造：公开方法
         行为：
@@ -519,9 +521,14 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
     event_reader<E: Event>(&self) -> EventReader<'_, E>
         获取事件读取器：公开泛型方法
         行为：
-            通过&World访问事件读取存储注册表
+            system_reads为Some且不含E时panic，否则通过&World访问事件读取存储注册表
             调用事件读取存储注册表::reader获取指定E
             返回事件读取器
+    active_events(&self) -> &[TypeId]
+        获取本帧类型：crate公开方法，返回event_registry.active切片
+    run_system(&mut self, system: &mut dyn System, reads: Arc<[TypeId]>)
+        执行系统：crate公开方法，用Some(reads)替换system_reads
+        局部Scope持有World可变引用及原权限，调用system.run；Scope::drop在返回或panic展开时恢复原权限
     event_snapshot(&self) -> EventSnapshot
         获取事件快照：公开方法
         行为：获取事件队列读锁并调用事件队列::snapshot返回快照克隆，锁中毒时终止并报告错误
@@ -530,7 +537,7 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
         行为：获取事件队列写锁并调用事件队列::fast_forward，锁中毒时终止并报告错误
     advance_event_frame(&mut self)
         跨事件帧：公开方法
-        行为：调用World::tick
+        行为：system_reads为Some时panic，否则调用World::tick
         说明：本帧写入的事件在下一帧才可读，这是tick在System运行前完成的事；
             不运行Schedule而直接调用System的测试需要它来跨越帧边界
 
@@ -611,12 +618,33 @@ Query：查询器，crate公开单元结构体--由World持有的无状态只读
 ```text
 System：系统，公开trait--对World执行一次同步逻辑的最小单元
     继承：Send + 'static
+    input(&self, input: &mut SystemInput)
+        声明输入：注册时向input声明事件类型或always
     run(&mut self, world: &mut World)
         执行：公开方法
         行为：使用World执行一次System逻辑
-    impl<F> System for F
-        同步函数实现：公开泛型trait实现
+
+SystemInput：系统输入，公开结构体，实现Default和Clone
+    events: Vec<TypeId>--初始为空，crate公开
+    always: bool--初始为假，crate公开
+    on<E: Event>(&mut self) -> &mut Self
+        若always为真则panic，否则追加尚未登记的E类型并返回自身可变引用
+    always(&mut self) -> &mut Self
+        若events非空则panic，否则设置always为真并返回自身可变引用
+
+system<F: FnMut(&mut World) + Send + 'static>(f: F) -> FunctionSystem<F>
+    公开函数：用f与默认输入构造包装器
+FunctionSystem<F>：同步函数包装器，公开结构体
+    f: F--函数或闭包，私有
+    input: SystemInput--输入声明，私有
+    on<E: Event>(mut self) -> Self
+        调用input.on::<E>()后返回自身
+    always(mut self) -> Self
+        调用input.always()后返回自身
+    impl<F> System for FunctionSystem<F>
         约束：F: FnMut(&mut World) + Send + 'static
+        input(&self, input: &mut SystemInput)
+            将包装器保存的输入克隆到input
         run(&mut self, world: &mut World)
             执行：调用该同步函数或闭包，并传入world
 ```
@@ -660,7 +688,7 @@ SchedulePlan：计划表，crate公开结构体--由App持有，组织单次Sche
         行为：
             如果已经启动或contains返回真，返回假
             将是否单次执行设为真，以首帧执行长度作为Schedule下标，推入首帧计划
-            创建Schedule，与阶段名封装成元组，推入首帧执行
+            创建once为真的Schedule，与阶段名封装成元组，推入首帧执行
             返回真
     contains(&self, name: &str) -> bool
         查询Schedule：crate公开方法
@@ -692,22 +720,29 @@ SchedulePlan：计划表，crate公开结构体--由App持有，组织单次Sche
 
 公开：
 ```text
+RegisteredSystem = (Box<dyn System>, Arc<[TypeId]>)--系统与读取权限，私有类型别名
 Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
-    systems: Vec<Box<dyn System>>--系统，私有
+    systems: Vec<RegisteredSystem>--已注册系统，私有
+    once: bool--是否为单次阶段，私有
+    by_event: HashMap<TypeId, Vec<usize>>--事件类型到系统下标的索引，私有
+    unconditional: Vec<usize>--无事件条件的系统下标，私有
+    active: Vec<usize>--复用的激活下标缓冲区，私有
     new() -> Self
         构造：公开方法
-        行为：构造不包含任何System的Schedule
+        行为：调用Self::default()
     add_system<S: System>(&mut self, system: S) -> &mut Self
         添加System：公开泛型方法
-        行为：擦除System具体类型并追加到System数组末尾，返回Schedule可变引用
+        行为：调用一次system.input填充默认SystemInput，以systems长度为下标
+            无事件时要求once或always为真，否则panic；通过后将下标追加至unconditional
+            有事件时将下标追加至by_event中各声明类型对应的数组
+            将装箱的System与声明类型的共享切片追加至systems，返回Schedule可变引用
     run(&mut self, world: &mut World)
         执行：公开方法
-        行为：按System数组顺序依次调用System::run，并为每个System传入同一个&mut World
+        行为：按执行Schedule逻辑激活并依次调用World::run_system
     impl Default for Schedule
         Default：公开trait实现
         default() -> Self
-            构造默认Schedule：调用Schedule::new
-            行为：返回空Schedule
+            派生默认值：once为假，所有集合为空
 ```
 
 ## 逻辑
@@ -727,9 +762,9 @@ Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
         依次调用Schedule::run
 
 执行Schedule：
-    遍历System数组
-    依次可变借用每个System
-    调用System::run并传入&mut World
+    将unconditional复制到active，对World::active_events返回的每个类型追加by_event命中的下标
+    对active按下标升序排序并去重，依次取得对应系统和读取权限
+    调用World::run_system，传入系统可变引用和读取权限的Arc克隆
     前一个System返回后再执行下一个System
 
 约束：
@@ -815,8 +850,8 @@ App：应用，公开结构体--持有World和计划表的ECS组合根
     World完成事件倒计时推进和到期事件装填
     App::tick调用计划表::run
     计划表通过当前执行逻辑运行首帧计划或每帧Schedule
-    Schedule依次执行System
-    所有System执行完成后App::tick返回
+    Schedule依次执行激活的System
+    所有激活的System执行完成后App::tick返回
 
 快进App：
     App::fast_forward_tick调用World::fast_forward_events
