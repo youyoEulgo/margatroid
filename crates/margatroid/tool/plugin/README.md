@@ -65,7 +65,8 @@ Agent stop 的独立等待 Future 持有原停止回复，等待失败通过 tra
 `install_lua_services` 建立带 `LuaExecutionIdentity` 的服务边界，在 World 闭包中核对来源与目标。
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。
-日志和执行故障沿宿主诊断能力记录：绑定 Agent 的记录使用 AgentStorage，其余执行使用 tracing。
+任务创建 Agent 前，普通工具日志归发起 Agent；Workspace 没有 AgentStorage，此时按实际级别输出 tracing。创建成功后，Driver 主动日志与 Lua 异常按执行绑定写入目标 Agent 的 `agent_logs`，来源为 `driver`，宿主故障保持 `host`。同任务创建多个 Agent 时，每个有效实例各收到一条，使用自己的地址与当前回合；失效绑定不会回写父 Agent。未绑定输出包含调用、任务、阶段及可用的重试次数、等待时间和请求 ID，不展开整个 details 对象。
+`cargo test -p compose --test unified_lua` 覆盖真实 worker 的父子归属和共享任务多目标写入。
 [诊断测试](tests/diagnostics.rs) 展示来源关联、原始 traceback 保存与调用方错误结果。
 
 ## 平台与后续导航

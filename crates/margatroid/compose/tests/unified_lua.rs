@@ -246,7 +246,13 @@ impl Harness {
 }
 fn nested_creators_own_actual_task_identity_and_close_descendants(runner: PathBuf) {
     let mut h = Harness::with_runner(runner);
-    let path = h.driver("shared", DRIVER);
+    let path = h.driver(
+        "shared",
+        &DRIVER.replace(
+            "command('EFFECT ready')",
+            "command('EFFECT ready')\n margatroid:log('warn',agent.address,{attempt=2,total=5})",
+        ),
+    );
     let parent = h.start(
         h.workspace,
         &path,
@@ -262,6 +268,21 @@ fn nested_creators_own_actual_task_identity_and_close_descendants(runner: PathBu
     let child_agent = h.app.world().get_component::<Agent>(child).unwrap();
     assert_eq!(child_agent.parent(), parent);
     let task = child_agent.task_id().to_owned();
+    for (entity, address) in [(parent, "/demo/parent"), (child, "/demo/parent/child")] {
+        let storage = h.app.world().get_component::<AgentStorage>(entity).unwrap();
+        let logs = storage_core::read_agent_logs(storage, None, 100).unwrap();
+        let own: Vec<_> = logs
+            .iter()
+            .filter(|r| r.record.message.starts_with("/demo/"))
+            .collect();
+        assert_eq!(own.len(), 1);
+        let record = &own[0].record;
+        assert_eq!(record.message, address);
+        assert_eq!(record.level, storage_core::AgentLogLevel::Warn);
+        assert_eq!(record.source, storage_core::AgentLogSource::Driver);
+        assert_eq!(record.context_json.as_ref().unwrap()["agent"], address);
+        assert_eq!(record.details_json.as_ref().unwrap()["attempt"], 2);
+    }
     assert!(
         h.app
             .world()
@@ -310,6 +331,7 @@ function execute(args,context)
   local ready=margatroid.mcl:execute(a.address,'EFFECT ready');assert(not ready.Error)
   addresses[#addresses+1]=a.address
  end
+ margatroid:log('error','shared diagnostic')
  margatroid.task:return_result(addresses)
  margatroid.task:receive()
 end
@@ -320,6 +342,17 @@ end
     assert_eq!(addresses.len(), 2);
     let alpha = h.app.world().entity_by_address(&addresses[0]).unwrap();
     let beta = h.app.world().entity_by_address(&addresses[1]).unwrap();
+    for entity in [alpha, beta] {
+        let storage = h.app.world().get_component::<AgentStorage>(entity).unwrap();
+        let logs = storage_core::read_agent_logs(storage, None, 100).unwrap();
+        assert_eq!(
+            logs.iter()
+                .filter(|r| r.record.message == "shared diagnostic"
+                    && r.record.source == storage_core::AgentLogSource::Driver)
+                .count(),
+            1
+        );
+    }
     assert_eq!(
         h.app
             .world()

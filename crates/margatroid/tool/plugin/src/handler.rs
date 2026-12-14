@@ -334,7 +334,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         return;
     }
     observe_tasks(world, request.agent);
-    let trusted_path = crate::services::register_invocation(
+    let (trusted_path, driver_bound) = crate::services::register_invocation(
         world,
         &handle,
         &request.id,
@@ -343,6 +343,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         &request.arguments,
     );
     let context = ToolExecutionContext {
+        driver_bound,
         storage,
         agent_name: agent_address.rsplit('/').next().unwrap_or("").to_owned(),
         agent_address,
@@ -3043,6 +3044,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             _directory: storage_root,
         });
         let context = ToolExecutionContext {
+            driver_bound: Default::default(),
             storage: Some(storage.clone()),
             agent_name: "test".into(),
             agent_address: "/agents/test/source-dev".into(),

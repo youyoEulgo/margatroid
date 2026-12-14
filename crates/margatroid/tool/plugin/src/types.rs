@@ -22,6 +22,7 @@ pub(crate) struct ToolInvocation {
 }
 
 pub(crate) struct ToolExecutionContext {
+    pub driver_bound: Arc<std::sync::atomic::AtomicBool>,
     pub request: ToolInvocation,
     pub storage: Option<storage_core::AgentStorage>,
     pub agent_name: String,

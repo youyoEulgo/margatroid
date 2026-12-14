@@ -5,7 +5,7 @@ use closure_plugin::ClosureEvent;
 use core_plugin::{App, World};
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -103,12 +103,12 @@ async fn invoke(
   }
   "execution_log"=>{
     let mut record:storage_core::AgentLogRecord=serde_json::from_value(arguments).map_err(failure)?;
-    record.source=if identity.instance.starts_with("task-instance:"){storage_core::AgentLogSource::Tool}else{storage_core::AgentLogSource::Driver};
+    record.source=storage_core::AgentLogSource::Driver;
     let mut trusted=record.context_json.take().unwrap_or_else(||json!({}));
     let values=trusted.as_object_mut().ok_or_else(||failure("log context must be object"))?;
     values.insert("instance".into(),json!(identity.instance));values.insert("source_address".into(),json!(identity.address));record.context_json=Some(trusted);
-    let agents=world(sender,move|world|{validate_execution(world,&identity)?;let agents=world.get_resource::<ExecutionBindings>().unwrap().diagnostics.lock().unwrap().get(&identity.instance).map(|agents|agents.values().cloned().collect::<Vec<_>>()).unwrap_or_default();Ok(agents.into_iter().map(|agent|{let context=bound_context(world,&agent);(agent,context)}).collect::<Vec<_>>())}).await?;
-    let count=agents.len();for (agent,context) in agents{let mut record=record.clone();let mut full=record.context_json.take().unwrap_or_else(||json!({}));full.as_object_mut().ok_or_else(||failure("log context must be object"))?.extend(context.as_object().unwrap().clone());record.context_json=Some(full);tokio::task::spawn_blocking(move||storage_core::append_agent_log(&agent.storage,record)).await.map_err(failure)?.map_err(failure)?;}Ok(json!(count))
+    let agents=world(sender,move|world|{validate_execution(world,&identity)?;Ok(log_targets(world,&identity.instance).unwrap_or_default())}).await?;
+    let count=agents.len();for (storage,context) in agents{let mut record=record.clone();let mut full=record.context_json.take().unwrap_or_else(||json!({}));full.as_object_mut().ok_or_else(||failure("log context must be object"))?.extend(context.as_object().unwrap().clone());record.context_json=Some(full);tokio::task::spawn_blocking(move||storage_core::append_agent_log(&storage,record)).await.map_err(failure)?.map_err(failure)?;}Ok(json!(count))
    }
   "agent_info" => {
       let target = arguments.as_str().filter(|value| !value.trim().is_empty())
@@ -328,6 +328,7 @@ struct MonitoredAgent {
 }
 #[derive(Clone)]
 struct Invocation {
+    driver_bound: Arc<std::sync::atomic::AtomicBool>,
     task_id: String,
     path: Arc<Mutex<PathBuf>>,
     arguments: Value,
@@ -346,7 +347,8 @@ pub(crate) fn register_invocation(
     _source: core_plugin::Entity,
     path: &std::path::Path,
     arguments: &Value,
-) -> Arc<Mutex<PathBuf>> {
+) -> (Arc<Mutex<PathBuf>>, Arc<std::sync::atomic::AtomicBool>) {
+    let driver_bound = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let path = Arc::new(Mutex::new(path.to_path_buf()));
     world
         .get_resource::<ExecutionBindings>()
@@ -357,12 +359,13 @@ pub(crate) fn register_invocation(
         .insert(
             handle.execution_id().into(),
             Invocation {
+                driver_bound: driver_bound.clone(),
                 task_id: task_id.into(),
                 path: path.clone(),
                 arguments: arguments.clone(),
             },
         );
-    path
+    (path, driver_bound)
 }
 fn tool_failure(message: impl ToString) -> tool_core::ToolError {
     tool_core::ToolError::new(tool_core::ToolErrorKind::CleanupFailed, message.to_string())
@@ -382,11 +385,33 @@ fn creator_task(
         })
         .ok_or_else(|| failure("Agent creator task missing"))
 }
-fn bound_context(world: &World, agent: &MonitoredAgent) -> Value {
-    let current = world
-        .get_component::<agent_core::Agent>(agent.entity)
-        .filter(|a| a.instance() == agent.session);
-    json!({"agent":world.get_component::<address::Address>(agent.entity).map(|a|a.as_str()),"turn":current.and_then(|a|a.turn().clone())})
+pub(crate) fn log_targets(
+    world: &World,
+    execution: &str,
+) -> Option<Vec<(storage_core::AgentStorage, Value)>> {
+    let registry = world.get_resource::<ExecutionBindings>()?;
+    let bindings = registry.diagnostics.lock().unwrap();
+    let agents = bindings.get(execution)?;
+    Some(
+        agents
+            .values()
+            .filter_map(|bound| {
+                let agent = world.get_component::<agent_core::Agent>(bound.entity)?;
+                let address = world.get_component::<address::Address>(bound.entity)?;
+                let storage = world.get_component::<storage_core::AgentStorage>(bound.entity)?;
+                if agent.instance() != bound.session
+                    || !storage.same_database(&bound.storage)
+                    || !storage.is_open()
+                {
+                    return None;
+                }
+                Some((
+                    storage.clone(),
+                    json!({"agent":address.as_str(),"turn":agent.turn()}),
+                ))
+            })
+            .collect(),
+    )
 }
 struct CreationDone(tokio::sync::watch::Sender<bool>);
 impl Drop for CreationDone {
@@ -805,6 +830,9 @@ async fn create_supervised(
             if expected_task.cancel_token().is_cancelled() {
                 return Err(failure("creator cancelled during handoff"));
             }
+            invocation
+                .driver_bound
+                .store(true, std::sync::atomic::Ordering::Release);
             Ok(json!({"address":address}))
         })
         .await;
