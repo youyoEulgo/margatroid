@@ -117,10 +117,7 @@ pub(super) async fn persist_log(
             record.source = AgentLogSource::Driver;
         }
         let execution = context.handle.execution_id().to_owned();
-        in_world(&context.world, move |world| {
-            Ok(crate::services::log_targets(world, &execution).unwrap_or_default())
-        })
-        .await?
+        host_request(&context.world, |r| HostRequest::Logs(execution, r)).await?
     } else {
         context
             .storage

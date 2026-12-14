@@ -1,7 +1,6 @@
 use core_plugin::{Entity, Event, Resource};
 use margatroid_protocol::*;
 use std::{
-    any::Any,
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
@@ -9,13 +8,25 @@ use tokio::sync::oneshot;
 
 #[derive(Clone)]
 pub(crate) struct DtoState {
-    pub world: app_runtime_plugin::RuntimeEventSender,
+    pub events: app_runtime_plugin::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
-    pub events: Arc<std::sync::OnceLock<app_runtime_plugin::RuntimeEventSender>>,
     pub clients: Clients,
     pub lifetime: axum_plugin::AxumLifetime,
 }
 impl Resource for DtoState {}
+
+pub(crate) struct WorkspaceRootRequest {
+    pub workspace: String,
+    pub reply: async_runtime_plugin::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
+}
+impl Event for WorkspaceRootRequest {}
+
+#[derive(Clone)]
+pub(crate) struct ModelRoutesLoaded {
+    pub routes: inference_core::ModelRoutes,
+    pub reply: async_runtime_plugin::Reply<()>,
+}
+impl Event for ModelRoutesLoaded {}
 
 pub(crate) type Ticket = client_core::RequestTicket;
 pub(crate) type PreparedReply<R, E> = Arc<Mutex<Option<oneshot::Sender<Result<R, E>>>>>;
@@ -24,11 +35,35 @@ pub(crate) struct Prepared<T, R, E = ProtocolErrorDto> {
     pub input: T,
     pub reply: PreparedReply<R, E>,
 }
-#[derive(Clone)]
-pub(crate) struct DtoRequest {
-    pub route: String,
-    pub object: Arc<Mutex<Option<Box<dyn Any + Send>>>>,
+pub(crate) enum DtoPayload {
+    ConnectionRegister(
+        Prepared<RegisterConnectionDto, client_core::RegisteredClient, client_core::ClientError>,
+    ),
+    ResourceReq(Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>),
+    WorkspaceCreate(Prepared<WorkspaceCreateDto, Entity, workspace_core::WorkspaceError>),
+    WorkspaceDelete(Prepared<WorkspaceTargetDto, (), workspace_core::WorkspaceError>),
+    WorkspaceRename(Prepared<WorkspaceRenameDto, (), workspace_core::WorkspaceError>),
+    AgentRename(Prepared<AgentRenameDto, (), workspace_core::WorkspaceError>),
+    AgentStart(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_core::ToolError>),
+    AgentStop(Prepared<AgentTargetDto, (), agent_core::AgentError>),
+    AgentArchive(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>),
+    MclExecute(Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>),
+    AgentUiReq(Prepared<AgentTargetDto, Option<Arc<agent_driver_core::DriverUiBundle>>>),
+    WorkspaceReq(Prepared<(), Vec<WorkspaceInfoDto>>),
+    AgentReq(Prepared<(), Vec<AgentStateDto>>),
+    AgentUsageReq(Prepared<AgentTargetDto, storage_core::AgentTokenUsage>),
+    AgentTurnReq(Prepared<AgentTargetDto, AgentTurnStateDto>),
+    AgentTaskReq(Prepared<AgentTargetDto, AgentTaskStateDto>),
+    ModelConfigReq(Prepared<(), String>),
+    ModelConfigUpdate(Prepared<ModelConfigUpdateDto, ()>),
+    AgentHistoryReq(RecordRequest<storage_core::StoredHistoryRecord>),
+    AgentLogReq(RecordRequest<storage_core::StoredAgentLog>),
+    AgentMclReq(RecordRequest<storage_core::StoredHistoryRecord>),
 }
+pub(crate) type RecordRequest<T> =
+    Prepared<AgentRecordsQueryDto, storage_core::RecordPage<T>, storage_core::StorageError>;
+#[derive(Clone)]
+pub(crate) struct DtoRequest(pub Arc<Mutex<Option<DtoPayload>>>);
 impl Event for DtoRequest {}
 #[derive(Clone)]
 pub(crate) struct AbortTurnControl {

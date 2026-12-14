@@ -1,10 +1,7 @@
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use inference_core::{ActiveInference, InferenceRequest, InitInference};
 
-use crate::types::{InferenceCleanupFinished, InferenceLaunchResult};
+use crate::types::{InferenceCleanupFinished, InferenceLaunchResult, InferenceSessionCommit};
 
 pub(crate) fn init_inference_system(world: &mut World) {
     let requests = world
@@ -25,13 +22,16 @@ pub(crate) fn inference_system(world: &mut World) {
             }
         }
     }
-    let cleanups = world
-        .event_reader::<InferenceCleanupFinished>()
+    let commits = world
+        .event_reader::<InferenceSessionCommit>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
-    for cleanup in cleanups {
-        handle_cleanup_finished(world, cleanup);
+    for commit in commits {
+        crate::handler::handle_session_commit(world, commit);
+    }
+    for cleanup in world.event_reader::<InferenceCleanupFinished>() {
+        wake_current(world, cleanup);
     }
     let requests = world
         .event_reader::<InferenceRequest>()
@@ -43,7 +43,7 @@ pub(crate) fn inference_system(world: &mut World) {
     }
 }
 
-fn wake_current(world: &mut World, cleanup: InferenceCleanupFinished) {
+fn wake_current(world: &World, cleanup: &InferenceCleanupFinished) {
     if !cleanup.source.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
@@ -72,34 +72,4 @@ fn wake_current(world: &mut World, cleanup: InferenceCleanupFinished) {
             .unwrap_or_else(|e| e.into_inner())
             .wake();
     }
-}
-
-pub(crate) fn handle_cleanup_finished(world: &mut World, cleanup: InferenceCleanupFinished) {
-    if !cleanup.source.load(std::sync::atomic::Ordering::Acquire) {
-        return;
-    }
-    let Some(handle) = world
-        .get_component::<ActiveInference>(cleanup.agent)
-        .and_then(|active| active.current.as_ref())
-        .filter(|handle| {
-            handle.request_id == cleanup.request_id
-                && std::sync::Arc::ptr_eq(&handle.source_lease(), &cleanup.source)
-        })
-        .cloned()
-    else {
-        return;
-    };
-    if handle.is_finished() {
-        wake_current(world, cleanup);
-        return;
-    }
-    let sender = world.event_sender();
-    world
-        .get_resource::<AsyncRuntimeHandle>()
-        .expect("inference async runtime missing")
-        .spawn(async move {
-            if handle.wait_finished().await.is_ok() {
-                sender.send_event(ClosureEvent::new(move |world| wake_current(world, cleanup)));
-            }
-        });
 }

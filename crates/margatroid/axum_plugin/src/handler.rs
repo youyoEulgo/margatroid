@@ -40,11 +40,7 @@ async fn serve(context: AxumContext) -> Result<(), AxumError> {
         .local_addr()
         .map_err(|error| AxumError::new(AxumErrorKind::Bind, error.to_string()))?;
     *context.handle.address.write().unwrap() = Some(address);
-    context
-        .events
-        .as_ref()
-        .unwrap()
-        .send_event(AxumStarted(address));
+    context.events.send_event(AxumStarted(address));
     let lifetime = context.handle.lifetime();
     let shutdown = lifetime.shutdown.clone();
     axum::serve(

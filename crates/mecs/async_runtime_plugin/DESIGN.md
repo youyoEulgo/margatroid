@@ -40,6 +40,8 @@ AsyncRuntimeError：异步Runtime错误，公开枚举--描述执行器安装及
     ExecutorThreadStartFailed { source: io::Error }
     ExecutorRuntimeBuildFailed { source: io::Error }
     ExecutorDisconnected
+    NotAccepting
+    ExecutorPanicked
     panic(self) -> !
         终止：crate公开方法，消费错误并使用Display文本panic
     impl fmt::Display for AsyncRuntimeError
@@ -52,16 +54,26 @@ AsyncRuntimePlugin：异步Runtime插件，公开单元结构体
         build(self, app: &mut App)
             安装执行器：重复安装报告AsyncRuntimePluginAlreadyInstalled，否则启动执行器并将AsyncRuntimeHandle插入World
 
+Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>)：Clone共享一次发送权
+    new(sender: oneshot::Sender<T>) -> Self
+    channel() -> (Self, oneshot::Receiver<T>)
+    send(&self, value: T) -> Result<(), T>：锁内取出发送端，锁外发送，已消费或接收端关闭时返还原值
+AsyncRuntimeState：Running、Draining、Closed
 AsyncRuntimeHandle：异步Runtime句柄，公开结构体--提交调用方构造的owned Future
     sender: Option<UnboundedSender<ErasedExecutionTask>>--任务发送端，私有
     thread: Option<JoinHandle<()>>--执行器线程，私有
-    new(sender: UnboundedSender<ErasedExecutionTask>, thread: JoinHandle<()>) -> Self
+    abort: Option<oneshot::Sender<()>>--异常退出信号
+    new(sender: UnboundedSender<ErasedExecutionTask>, thread: JoinHandle<()>, abort: oneshot::Sender<()>) -> Self
         构造：保存任务发送端和执行器线程
-    spawn(&self, task: impl Future<Output = ()> + Send + 'static)
+    state(&self) -> AsyncRuntimeState：线程句柄已回收为Closed，仅发送端已移除为Draining，否则Running
+    begin_drain(&mut self)：移除唯一提交端，保留所有已受理工作
+    try_join(&mut self) -> Result<bool,AsyncRuntimeError>：线程未退出返回false，已退出则取走句柄join，成功返回true，线程panic返回ExecutorPanicked
+    spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<(),AsyncRuntimeError>
+        发送端已关闭返回NotAccepting，成功只表示已入队
         提交任务：公开方法，擦除Future类型后发送至执行器；通道断开时报告ExecutorDisconnected；不返回任务结果、不创建事件、不等待Future
     impl Drop for AsyncRuntimeHandle
         drop(&mut self)
-            回收执行器：关闭发送端并join执行器线程
+            异常回收：发出abort、关闭发送端并join尚未回收的线程，线程panic写tracing
     impl Resource for AsyncRuntimeHandle
         Resource：公开trait实现
 ```
@@ -82,9 +94,9 @@ start_executor() -> AsyncRuntimeHandle
 
 私有：
 ```text
-run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_sender: SyncSender<Result<(), io::Error>>)
+run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_sender: SyncSender<Result<(), io::Error>>, interrupted: oneshot::Receiver<()>)
     执行任务：在专用线程建立current-thread Tokio Runtime并运行接收循环
-    行为：向启动发送端报告Runtime创建结果；逐个接收Future并以tokio::spawn提交该Runtime
+    行为：报告创建结果；select接收Future放入JoinSet、join_next回收并报告失败、处理异常退出信号。队列读尽后继续join至空；异常退出时报告积压并shutdown任务集合。
 ```
 
 ## 逻辑
@@ -105,7 +117,7 @@ run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_send
     工作期间ECS主循环继续根据自身事件和运行模式推进
 
 回收：
-    AsyncRuntimeHandle::drop关闭任务提交通道并join执行器线程
+    begin_drain关闭提交端，调用方维持必要的World进度直到try_join回收线程；未完成正常关闭时Drop执行异常回收
 ```
 
 ## 职责
@@ -129,5 +141,5 @@ App
 
 executor thread
 └── Tokio current-thread Runtime
-    └── tokio::spawn(caller-owned Future)
+    └── JoinSet<()>--持有直接提交的任务
 ```

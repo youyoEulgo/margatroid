@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::{App, Entity};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -59,7 +58,6 @@ fn app() -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
         .add_plugin(ToolResourcePlugin::default());
     app
 }
@@ -99,9 +97,7 @@ fn finish(
     }
 }
 
-fn await_validation(app: &mut App) {
-    // Dispatch the ordinary validation closure before waiting for its typed result.
-    app.tick();
+fn await_validation(app: &App) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.world().event_snapshot().normal_event_count == 0 {
         assert!(Instant::now() < deadline, "validation timed out");
@@ -208,7 +204,7 @@ fn cancellation_after_validation_prevents_publication_and_preserves_old_path() {
     let cancel = request.cancel.clone();
     app.world().emit_event(request);
     app.tick();
-    await_validation(&mut app);
+    await_validation(&app);
     assert!(matches!(
         reply.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
@@ -237,7 +233,7 @@ fn completed_validation_cannot_write_into_reused_entity_index() {
     let (request, mut reply) = import_request(owner, "sample", path);
     app.world().emit_event(request);
     app.tick();
-    await_validation(&mut app);
+    await_validation(&app);
     app.world_mut().despawn(owner);
     let replacement = app.world_mut().spawn();
     assert_eq!(owner.index(), replacement.index());
@@ -337,8 +333,7 @@ fn imports_complete_materials_on_the_configured_schedule() {
     let path = fixture.entry("sample");
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem);
+        .add_plugin(AsyncRuntimePlugin);
     app.add_plugin(ToolResourcePlugin::new().with_schedule(RuntimePlugin::POST_UPDATE));
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", path);
@@ -379,13 +374,13 @@ fn canonicalizes_a_real_entry_symlink_before_publication() {
 }
 
 #[test]
-fn dropping_a_queued_validation_closure_completes_the_original_reply() {
+fn shutdown_before_publication_completes_the_original_reply() {
     let mut app = app();
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", PathBuf::from("/unopened/entry"));
     app.world().emit_event(request);
-    // UPDATE queues the closure after this tick's PRE_UPDATE consumer has run.
     app.tick();
+    await_validation(&app);
     assert!(matches!(
         reply.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
@@ -395,4 +390,33 @@ fn dropping_a_queued_validation_closure_completes_the_original_reply() {
         reply.try_recv().unwrap().unwrap_err().kind,
         Kind::WorkerFailed
     );
+}
+
+#[test]
+fn missing_executor_completes_the_original_reply() {
+    let mut app = app();
+    app.world_mut()
+        .remove_resource::<async_runtime_plugin::AsyncRuntimeHandle>();
+    assert_submission_failure(app);
+}
+
+#[test]
+fn draining_executor_completes_the_original_reply() {
+    let mut app = app();
+    app.world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    assert_submission_failure(app);
+}
+
+fn assert_submission_failure(mut app: App) {
+    let owner = app.world_mut().spawn();
+    let path = PathBuf::from("/unopened/entry");
+    let (request, mut reply) = import_request(owner, "sample", path.clone());
+    app.world().emit_event(request);
+    app.tick();
+    let error = reply.try_recv().unwrap().unwrap_err();
+    assert_eq!(error.kind, Kind::WorkerFailed);
+    assert_eq!(error.path, Some(path));
 }

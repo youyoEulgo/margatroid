@@ -13,7 +13,6 @@ agent_core = { path = "../../agent/core" }
 storage_core = { path = "../../storage/core" }
 app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
 async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
-closure_plugin = { path = "../../../mecs/closure_plugin" }
 core_plugin = { path = "../../../mecs/core_plugin" }
 futures-util = "0.3"
 mlua = { version = "0.11", features = ["lua54", "vendored", "async"] }

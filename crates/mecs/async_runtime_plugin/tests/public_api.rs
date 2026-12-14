@@ -21,7 +21,8 @@ fn owned_future_sends_result_and_progress_as_normal_events() {
         .spawn(async move {
             events.send_event(Progress(50));
             events.send_event(OperationFinished(Ok(100)));
-        });
+        })
+        .unwrap();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let mut progress_seen = false;
@@ -64,7 +65,8 @@ fn task_context_is_captured_by_the_caller() {
         .unwrap()
         .spawn(async move {
             events.send_event(OperationFinished(Ok(value * 2)));
-        });
+        })
+        .unwrap();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -96,7 +98,8 @@ fn executor_runs_without_a_main_loop_or_event_runtime() {
         .unwrap()
         .spawn(async move {
             sender.send(42).unwrap();
-        });
+        })
+        .unwrap();
     assert_eq!(
         receiver
             .recv_timeout(std::time::Duration::from_secs(2))

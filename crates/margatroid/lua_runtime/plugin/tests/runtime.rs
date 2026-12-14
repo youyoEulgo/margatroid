@@ -1,6 +1,5 @@
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{ClosureEvent, ClosureSystem};
+use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
 use core_plugin::{App, Entity, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
@@ -22,6 +21,22 @@ struct CommandRecord {
     arguments: Vec<serde_json::Value>,
 }
 
+struct LookupWake {
+    instance: DriverLuaVmInstance,
+    reply: Reply<Option<Arc<Mutex<DriverWakeSlot>>>>,
+}
+impl core_plugin::Event for LookupWake {}
+
+fn lookup_wake(world: &mut World) {
+    for request in world.event_reader::<LookupWake>() {
+        let wake = world
+            .get_component::<DriverLuaVm>(request.instance.owner)
+            .filter(|vm| vm.instance == request.instance)
+            .map(|vm| vm.wake.clone());
+        let _ = request.reply.send(wake);
+    }
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
     app: App,
@@ -35,8 +50,11 @@ impl Fixture {
     fn new(config: LuaRuntimeConfig) -> Self {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
+            .add_system(
+                RuntimePlugin::PRE_UPDATE,
+                core_plugin::system(lookup_wake).on::<LookupWake>(),
+            )
             .add_plugin(LuaRuntimePlugin::new().with_config(config).unwrap());
         let owner = app.world_mut().spawn();
         app.world_mut()
@@ -68,12 +86,17 @@ impl Fixture {
             }),
         );
         let events = app.world().event_sender();
-        let closures = app.world().event_sender();
-        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let closures=closures.clone();Box::pin(async move{
+        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();Box::pin(async move{
             let invalid=|message:&str|LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,message);
             if method=="execution_finished" { Ok(json!({}))
             }else if method=="wait" {
-                let(tx,rx)=oneshot::channel();let source=identity.source;closures.send_event(ClosureEvent::new(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(source).unwrap().wake.clone());}));let slot=rx.await.unwrap();let cancel=identity.cancel.clone();
+                let (reply, rx) = Reply::channel();
+                events.send_event(LookupWake {
+                    instance: DriverLuaVmInstance { owner: identity.source, start_id: identity.instance },
+                    reply,
+                });
+                let slot = rx.await.ok().flatten().ok_or_else(|| invalid("VM unavailable"))?;
+                let cancel = identity.cancel;
                 tokio::select!{_=cancel.cancelled()=>Err(invalid("wait cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}
             }else if method=="mcl_execute"{
                 if args["target"]!="/test/runtime"{return Ok(json!({"Error":{"type":"error","message":"target mismatch"}}));}
@@ -81,7 +104,7 @@ impl Fixture {
                 let arguments=serde_json::from_value::<Vec<serde_json::Value>>(args["arguments"].clone()).map_err(|_|invalid("arguments must be array"))?;
                 let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text,arguments},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});
                 match rx.await {Ok(Ok(value))=>Ok(serde_json::to_value(value).unwrap()),other=>Ok(json!({"Error":{"type":"error","message":format!("{other:?}"),"request_id":"fixture-mcl"}}))}
-            }else{let _=&closures;Err(invalid("unknown fixture service"))}
+            }else{Err(invalid("unknown fixture service"))}
         })}));
         let commands = Arc::new(Mutex::new(Vec::new()));
         let recorded = commands.clone();
@@ -244,6 +267,60 @@ async fn drive<T>(app: &mut App, receiver: &mut oneshot::Receiver<T>) -> T {
             Err(oneshot::error::TryRecvError::Empty) => (),
         }
         assert!(Instant::now() < deadline, "request did not settle");
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn draining_rejects_start_before_vm_execution() {
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    fixture
+        .app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    let error = fixture.start("error('must not run')").await.unwrap_err();
+    assert_eq!(error.kind, LuaRuntimeErrorKind::Closed);
+    assert!(
+        !fixture
+            .app
+            .world()
+            .contains_component::<DriverLuaVm>(fixture.owner)
+    );
+    assert!(fixture.exits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn draining_still_joins_an_active_vm_before_stop_reply() {
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    let instance = fixture
+        .start("margatroid.mcl:execute('/test/runtime', 'EFFECT ready'); while true do end")
+        .await
+        .unwrap();
+    fixture
+        .app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    fixture.stop(instance).await.unwrap();
+    assert!(
+        !fixture
+            .app
+            .world()
+            .contains_component::<DriverLuaVm>(fixture.owner)
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !fixture
+        .app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .try_join()
+        .unwrap()
+    {
+        assert!(Instant::now() < deadline, "VM supervisor did not drain");
         tokio::task::yield_now().await;
     }
 }

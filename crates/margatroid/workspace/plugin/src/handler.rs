@@ -79,7 +79,8 @@ pub(crate) fn create_workspace(w: &mut World, mut r: CreateWorkspace) {
         .get_resource::<WorkspacePendingWork>()
         .unwrap()
         .begin_create();
-    runtime(w).spawn(async move{
+    let rejected = r.reply.clone();
+    if let Err(e) = runtime(w).spawn(async move{
   let request=r.clone();let result=tokio::task::spawn_blocking(move||{
    let root=managed_root(&root)?;let directory=workspace_directory(&root,&request.address)?;
    let project=request.project_root.canonicalize().map_err(|e|error(WorkspaceErrorKind::InvalidRequest,e))?;
@@ -93,7 +94,9 @@ pub(crate) fn create_workspace(w: &mut World, mut r: CreateWorkspace) {
   }).await;
   match result{Ok(Ok(start))=>events.send_event(start),Ok(Err(e))=>reply(&r.reply,Err(e)),Err(e)=>reply(&r.reply,Err(error(WorkspaceErrorKind::DatabaseFailed,e)))}
    events.send_event(crate::types::WorkspaceWorkCompleted::new(work));
- });
+ }) {
+        reply(&rejected, Err(error(WorkspaceErrorKind::DatabaseFailed, e)));
+    }
 }
 pub(crate) fn load_workspaces(w: &mut World) {
     let root = w.get_resource::<WorkspaceConfig>().unwrap().root.clone();
@@ -105,7 +108,7 @@ pub(crate) fn load_workspaces(w: &mut World) {
     else {
         return;
     };
-    runtime(w).spawn(async move{
+    if let Err(e) = runtime(w).spawn(async move{
   let result=tokio::task::spawn_blocking(move||->Result<Vec<StartWorkspace>,WorkspaceError>{
    if !root.exists(){return Ok(Vec::new());}
    let root=root.canonicalize().map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?;let mut requests=Vec::new();
@@ -120,7 +123,9 @@ pub(crate) fn load_workspaces(w: &mut World) {
   }).await;
   match result{Ok(Ok(req))=>for r in req{events.send_event(r);},Ok(Err(e))=>tracing::error!(error=%e,"Workspace scan failed"),Err(e)=>tracing::error!(error=%e,"Workspace scan worker failed")}
    events.send_event(crate::types::WorkspaceWorkCompleted::new(work));
- });
+ }) {
+        tracing::error!(error=%e, "Workspace scan rejected");
+    }
 }
 pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
     if let Some(original) = &r.reply {
@@ -386,7 +391,8 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
     database.close_admission();
     tasks.close_admission();
     let events = w.event_sender();
-    runtime(w).spawn(async move {
+    let rejected = r.reply.clone();
+    if let Err(e) = runtime(w).spawn(async move {
         let mut failure = None;
         let list = tasks.list();
         for (_, t) in &list {
@@ -406,7 +412,13 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
             reply: r.reply,
             result: failure.map_or(Ok(()), Err),
         });
-    });
+    }) {
+        w.get_component_mut::<Workspace>(r.workspace)
+            .unwrap()
+            .set_state(WorkspaceState::Error);
+        notify(w, r.workspace, WorkspaceUpdateKind::Changed);
+        reply(&rejected, Err(error(WorkspaceErrorKind::CloseFailed, e)));
+    }
 }
 pub(crate) fn delete_result(w: &mut World, r: WorkspaceCleanupResult) {
     let result = (|| {
@@ -514,7 +526,8 @@ pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
             return;
         }
     };
-    runtime(w).spawn(async move {
+    let rejected = r.reply.clone();
+    if let Err(e) = runtime(w).spawn(async move {
         if let Some(task) = task {
             if let Err(e) = task.finish().await {
                 reply(&r.reply, Err(error(WorkspaceErrorKind::CloseFailed, e)));
@@ -531,5 +544,7 @@ pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
                 Err(e) => Err(error(WorkspaceErrorKind::ArchivePending, e)),
             },
         );
-    });
+    }) {
+        reply(&rejected, Err(error(WorkspaceErrorKind::CloseFailed, e)));
+    }
 }

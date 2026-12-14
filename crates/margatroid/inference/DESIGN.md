@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
 类型、函数使用二级标题，列出字段、签名和直接行为。
-System分别列出事件、闭包结果、提交闭包及oneshot回复，使用Rust名称，空项为None。
+System分别列出事件、异步结果、提交任务及oneshot回复，使用Rust名称，空项为None。
 不写独立逻辑段；持有关系使用树形图。
 方法使用下列层级；--仅承载简短说明，执行逻辑写入行为。
 method(args) -> xxx
@@ -77,8 +77,8 @@ InferencePlugin：单次推理执行插件
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
                 安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载init_inference_system和inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
                 system(init_inference_system).on::<InitInference>()
-                system(inference_system).on::<InferenceLaunchResult>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
-                推理启动通过ClosureEvent进入World闭包，再由AsyncRuntimeHandle::spawn提交Output=()的监督future；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
+                system(inference_system).on::<InferenceLaunchResult>().on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
+                推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
 
 # components
@@ -136,23 +136,24 @@ InferenceRequest：推理请求，公开事件
 -- crate公开
 init_inference_system(world: &mut World)
     处理事件：InitInference
-    接收闭包结果：None
-    提交闭包：None
+    接收异步结果：None
+    提交任务：None
     产出事件：None
     oneshot回复：Result<(), InferenceError>
     行为：
         InitInference -> handle_init_inference。
 
 inference_system(world: &mut World)
-    处理事件：InferenceLaunchResult、InferenceCleanupFinished、InferenceRequest
-    接收闭包结果：InferenceLaunchResult(Result<InferenceLaunchOutput, InferenceLaunchError>)
-    提交闭包：handle_inference提交ClosureEvent；handle_cleanup_finished必要时提交唤醒ClosureEvent
-    产出事件：None
+    处理事件：InferenceLaunchResult、InferenceSessionCommit、InferenceCleanupFinished、InferenceRequest
+    接收异步结果：InferenceLaunchResult、InferenceCleanupFinished
+    提交任务：handle_inference直接spawn启动和等待监督任务的future
+    产出事件：启动拒收时发送InferenceCleanupFinished
     oneshot回复：Result<InferenceResponse, InferenceError>
     行为：
         所在schedule严格晚于中止System所在schedule；
-        InferenceRequest -> handle_inference；
-        闭包启动结果只收口启动交接，InferenceCleanupFinished核对Agent来源租约及真实完成后才唤醒Agent.wake。
+        启动失败时调用已有fallback.fail；InferenceSessionCommit -> handle_session_commit；
+        InferenceCleanupFinished -> wake_current，核对来源存活、Entity、非Closing的Agent实例、请求id、来源Arc和句柄完成状态后才唤醒Agent，不自动finish_turn；
+        InferenceRequest -> handle_inference。
 ```
 
 # handler
@@ -189,14 +190,13 @@ handle_inference(world: &mut World, request: InferenceRequest)
         通过请求id及当前活跃推理校验后，分别取得Agent.session_identity()与可选session_extension的owned快照交给DomainRequest；不初始化或改写会话状态。实际选择的路由来源写入InferenceContext.session_source，在HTTP启动前固定。
         取得ModelConfigFile来源能力；真实文件插件不从启动快照选择执行路由。仅显式内存测试没有文件服务时沿用注入ModelRoutes。
         直接遍历当前Agent的Tools，以每条记录的alias、description及input_schema构造本次工具定义。
-        将本次owned工具定义快照与请求交付监督闭包，文件型来源的HTTP请求在重新读文件后才构造。
+        将本次owned工具定义快照与请求交付监督任务，文件型来源的HTTP请求在重新读文件后才构造。
         无文件服务的显式内存测试仍在受理时prepare_domain/build_request并交付已有http_request；后续工具调用始终按当前Tools查找并校验参数。
         从World唯一Clients克隆共享槽位；使用本次InferenceHandle持有的source_alive租约，固定完整Agent Entity/Agent.instance、显式可选turn及generation身份；每次发送重新筛选当前webui接收者，不固定起始发送器快照；
         同步登记尚未启动的共享InferenceHandle，防止异步提交窗口受理重叠请求；
-        通过WorldEventExt::send_event(ClosureEvent::new(...))提交启动闭包；排队期间只持有launch guard及Weak提交能力。
-        World闭包派发时取得RuntimeEventSender及AsyncRuntimeHandle，设置cleanup_notification后spawn Output=()的future；FutureExt::catch_unwind在本地将启动panic映射为TaskPanicked并保留fallback，发送私有InferenceLaunchResult。
-        launch_inference在闭包内部创建监督任务并把JoinHandle交给同一共享句柄，不依赖全局执行器。ClientFrame::Text只携带已编码分片，不导入Axum消息、DTO插件或服务器框架发送器。
-        提交失败回复错误。
+        取得RuntimeEventSender，直接由AsyncRuntimeHandle::spawn提交持有launch guard的future；FutureExt::catch_unwind将launch_inference的panic映射为TaskPanicked并保留fallback，发送私有InferenceLaunchResult，再await notify_cleanup。
+        spawn拒收时future释放guard，完成原reply与待启动句柄；记录错误并发送InferenceCleanupFinished。
+        ClientFrame::Text只携带已编码分片，不导入Axum消息、DTO插件或服务器框架发送器。
 ```
 
 ```text
@@ -215,15 +215,16 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
         完成响应时仅校验调用ID、名称和参数的结构，不校验名称是否已提供给模型。
         运行receive_stream，以其累积器作为唯一内容结果来源。
         正常结束校验协议终态；
-        中止直接使用Agent上ActiveInference保存的当前取消句柄，控制本次分片接收闭包，先冻结接受门、关闭接收端并请求worker退出；
+        中止直接使用Agent上ActiveInference保存的当前取消句柄，控制本次分片接收，先冻结接受门、关闭接收端并请求worker退出；
         不等工具或推理自然完成才取消。
         已确认的provider或流错误立即通过原reply交付一次；
         后台继续等待worker真实join，不提前释放ActiveInference。
         用户中止且清理成功返回冻结内容的Completed结果；
         清理预算耗尽及时返回CleanupFailed并发送完整error同步，原监督继续真实清理；若先前已交付终态则只记录CleanupFailed诊断并继续真实清理，不再次回复oneshot或发送第二条full。
-        全部真实清理结束发送绑定Agent、实际来源有效租约和request_id的私有完成事件；
-        通过原共享InferenceHandle的真实退出完成观察唤醒目标Agent.wake；完整Entity及Agent.instance仍匹配且非Closing时才唤醒。退出观察未完成则由异步等待者继续等待后提交一次World闭包，不逐帧复查，不自动finish_turn。
         不写历史、不执行工具、不重试推理。
+
+notify_cleanup(handle: InferenceHandle, events: RuntimeEventSender, cleanup: InferenceCleanupFinished) -> Future<Output = ()>
+    行为：在同一受理任务内await handle.wait_finished()，失败记录错误，完成后发送一次cleanup；不另行提交任务或逐帧复查。
 
 ProviderDiagnosticSink：私有，定义于handler.rs
     storage: Option<AgentStorage>
@@ -275,7 +276,10 @@ push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
 prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_identity: String, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
     行为：复制请求内容与通用参数，使用route.model，携带独立稳定身份与不透明会话状态快照并调用normalize。
 commit_session_extension(context: &InferenceContext, value: String) -> Future<Output = Result<(),InferenceError>>
-    行为：用context.session_source包装响应value为SessionEnvelope字符串，来源缺失返回InvalidRequest；升级Weak提交能力；World闭包验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id和同一来源Arc后调用WorldAgentExt::agent_set_session_extension；Agent插件回调负责数据库先于内存更新，等待实际提交回复。旧来源拒绝写回。
+    行为：用context.session_source包装响应value为SessionEnvelope字符串，来源缺失返回InvalidRequest；升级Weak提交能力，通过Reply::channel发送InferenceSessionCommit并等待实际提交回复。
+
+handle_session_commit(world: &mut World, commit: InferenceSessionCommit)
+    行为：验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id、同一来源Arc及句柄未取消后调用WorldAgentExt::agent_set_session_extension；Agent插件回调负责数据库先于内存更新。旧来源拒绝写回，通过reply.send返回结果。
 finish_inference(context: &mut InferenceContext, result: Result<InferenceResponse, InferenceError>)
     行为：关闭接受门，认领唯一reply时先调用push_full投影本次完整结果，再通过原oneshot发送result；不写历史或确认持久化。
 
@@ -345,10 +349,10 @@ StreamDelivery：前端出口，私有类型
 InferenceLaunchOutput：已将监督任务交给共享句柄的启动事实
 InferenceLaunchError：error: InferenceError及fallback: Option<InferenceLaunchFallback>，Clone
 InferenceLaunchResult(Result<InferenceLaunchOutput, InferenceLaunchError>)：私有Event，Clone，由inference_system读取
-InferenceLaunchFallback：slot: Arc<Mutex<Option<InferenceContext>>>、handle: InferenceHandle；fail标记启动失败，认领context后finish_inference并发送已有cleanup_notification
+InferenceLaunchFallback：slot: Arc<Mutex<Option<InferenceContext>>>、handle: InferenceHandle；fail标记启动失败，认领context后finish_inference
 InferenceLaunchGuard：fallback: InferenceLaunchFallback、armed: bool；Drop在armed时通过fallback.fail收口启动失败
 InferenceCleanupFinished：agent: Entity、request_id: String、source: Arc<AtomicBool>、instance: String；私有Event，Clone
-InferenceContext.cleanup_notification: Option<(RuntimeEventSender, InferenceCleanupFinished)>，仅启动闭包实际派发时设置
+InferenceSessionCommit：agent: Entity、instance: String、request_id: String、source: Arc<AtomicBool>、cancel: CancellationToken、value: String、reply: Reply<Result<(), InferenceError>>；私有Event，Clone
 
 StreamTextSnapshot
     sequence: u64

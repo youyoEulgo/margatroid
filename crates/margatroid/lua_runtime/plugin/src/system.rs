@@ -1,7 +1,20 @@
 use crate::handler::*;
-use crate::types::{StartResult, StopResult};
+use crate::types::{LookupDriverTurn, StartResult, StopResult};
 use core_plugin::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
+
+pub(crate) fn lookup_driver_turn_system(world: &mut World) {
+    for request in world.event_reader::<LookupDriverTurn>() {
+        let turn = if current_instance(world, &request.instance) {
+            world
+                .get_component::<agent_core::Agent>(request.instance.owner)
+                .and_then(|agent| agent.turn().clone())
+        } else {
+            None
+        };
+        let _ = request.reply.send(turn);
+    }
+}
 
 pub(crate) fn stop_driver_lua_vm_system(world: &mut World) {
     let requests = world

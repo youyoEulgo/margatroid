@@ -94,6 +94,7 @@ impl Plugin for InferencePlugin {
             &self.schedule,
             core_plugin::system(system::inference_system)
                 .on::<types::InferenceLaunchResult>()
+                .on::<types::InferenceSessionCommit>()
                 .on::<types::InferenceCleanupFinished>()
                 .on::<inference_core::InferenceRequest>(),
         );

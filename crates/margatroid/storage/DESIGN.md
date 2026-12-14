@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
-System分别列出事件、闭包结果、提交闭包及oneshot回复，使用Rust名称，空项为None。
+System分别列出请求事件、结果事件、任务提交及oneshot回复，使用Rust名称，空项为None。
 不写独立逻辑段；持有关系使用树形图。
 ```
 
@@ -13,7 +13,7 @@ System分别列出事件、闭包结果、提交闭包及oneshot回复，使用R
 # lib        storage/core/src/lib.rs、blocks.rs、blocks/publication.rs、messages.rs、pages.rs、logs.rs；storage/plugin/src/lib.rs  文件、快照和数据库入口；Plugin安装
 # components storage/core/src/components.rs                     AgentStorage
 # events     storage/core/src/events.rs                         存储请求
-# system     storage/plugin/src/system.rs                       请求和闭包结果路由
+# system     storage/plugin/src/system.rs                       请求和异步结果路由
 # handler    storage/plugin/src/handler.rs                      句柄取得、worker提交与回复
 # types      storage/plugin/src/types.rs                        异步上下文和输出
 # types pub  storage/core/src/types.rs                          Block、设置、历史、Agent日志及推理会话状态类型
@@ -329,11 +329,11 @@ crate公开：
 ```text
 storage_system(world: &mut World)
     处理事件：StorageRequest
-    接收闭包结果：StorageResult普通事件，载荷为Result<StorageOutput, StorageTaskError>
-    提交闭包：ClosureEvent中的同步闭包获取执行器，再spawn Future<Output = ()>
-    产出事件：None
+    接收结果事件：StorageResult(Result<StorageOutput, StorageTaskError>)
+    提交任务：handle_storage_request直接调用AsyncRuntimeHandle::spawn
+    产出事件：监督Future发送StorageResult
     oneshot回复：Result<StorageValue, StorageError>
-    行为：StorageRequest -> handle_storage_request；StorageResult.0 -> handle_storage_result。
+    行为：分别收集请求和结果；先逐条handle_storage_result(world, result.0)，再逐条handle_storage_request(world, request)。
 ```
 
 # handler
@@ -343,7 +343,11 @@ storage_system(world: &mut World)
 crate公开：
 ```text
 handle_storage_request(world: &mut World, request: StorageRequest)
-    行为：认领reply并核对完整owner；克隆AgentStorage及参数投递普通ClosureEvent；该闭包取得AsyncRuntimeHandle和RuntimeEventSender，spawn拥有上下文的监督Future，await tokio::spawn(storage_task(context))的实际结果，将JoinError转换为保留owner和reply的WorkerFailed，然后发送StorageResult。排队或提交失败仍由原回复守卫收口。
+    行为：
+        认领reply，按完整owner克隆AgentStorage；缺组件回复OwnerMissing，已取消回复Cancelled。
+        构造StorageContext；保留Arc<PendingReply>至提交结束，在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
+        句柄缺失、拒绝提交或提交panic时先deliver WorkerFailed，避免PendingReply先回复Cancelled。
+        Future等待tokio::spawn(storage_task(context))，将JoinError映射为保留owner和reply的WorkerFailed，发送StorageResult。
 
 handle_storage_result(world: &mut World, result: Result<StorageOutput, StorageTaskError>)
     行为：检查原owner是否存在，向原reply交付storage_task已确认的真实执行结果；不把已提交写入改报为取消，不自动重试。worker真实join由storage_task承担。
@@ -352,7 +356,12 @@ handle_storage_result(world: &mut World, result: Result<StorageOutput, StorageTa
 私有：
 ```text
 storage_task(context: StorageContext) -> Future<Output = Result<StorageOutput, StorageTaskError>>
-    行为：spawn_blocking执行execute_storage并等待真实join；保留原reply及提交事实，错误转换为StorageTaskError。
+    行为：WorkerGuard接管回复，停用PendingReply；spawn_blocking复检取消后调用execute_storage，经同步通道返回结果。
+        等待真实join并读取结果；worker panic、join失败或结果丢失映射CommitUnknown。停用WorkerGuard并返回StorageOutput或StorageTaskError。
+WorkerGuard::drop(&mut self)
+    行为：仍active时等待已有worker退出，从通道取得结果并deliver；结果丢失回复CommitUnknown。
+deliver(reply: &Reply, result: Result<StorageValue, StorageError>)
+    行为：在锁内取出尚未使用的sender并回复一次。
 ```
 
 # types
@@ -361,9 +370,10 @@ storage_task(context: StorageContext) -> Future<Output = Result<StorageOutput, S
 
 私有：
 ```text
-StorageContext：执行上下文--owner、AgentStorage、StorageOperation、cancel、原reply
-StorageOutput：执行成功载荷--owner、原reply、StorageValue
-StorageTaskError：执行失败载荷--owner、原reply、StorageError
+StorageContext：执行上下文--owner、AgentStorage、StorageOperation、cancel、reply、pending: Arc<PendingReply>
+PendingReply：reply、active: AtomicBool；最后释放时若仍active且sender未取走，回复Cancelled
+StorageOutput：owner、reply、StorageValue；Drop时若sender未取走，回复成功值
+StorageTaskError：Option<Entity>、Option<Reply>、StorageError；Drop时若sender未取走，回复错误
 StorageResult(Result<StorageOutput, StorageTaskError>)：Clone，plugin私有普通Event，由storage_system读取
 ```
 
@@ -556,9 +566,11 @@ Agent Entity
     ├── settings_path
     └── settings_lock
 
-mecs全局异步设施
-└── storage_task
-    ├── owned请求及reply
-    └── blocking worker
-        └── SQLite事务或TOML文件操作
+监督Future
+├── RuntimeEventSender
+└── storage_task的JoinHandle
+    └── storage_task
+        ├── StorageContext及共享reply
+        └── WorkerGuard
+            └── blocking worker的JoinHandle及结果接收端
 ```

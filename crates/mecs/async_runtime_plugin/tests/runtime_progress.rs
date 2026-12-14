@@ -1,10 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use app_runtime_plugin::{AppRunExt, RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin};
-use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, Event, World};
 use tokio::sync::oneshot;
 
@@ -15,8 +14,7 @@ impl Event for Ready {}
 fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem);
+        .add_plugin(AsyncRuntimePlugin);
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
     app.add_system(
@@ -31,14 +29,14 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
     let (release_tx, release_rx) = oneshot::channel();
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    app.world().send_event(ClosureEvent::new(move |world| {
-        let executor = world.get_resource::<AsyncRuntimeHandle>().unwrap();
-        executor.spawn(async move {
+    let executor = app.world().get_resource::<AsyncRuntimeHandle>().unwrap();
+    executor
+        .spawn(async move {
             started_tx.send(()).unwrap();
             let _ = release_rx.await;
             let _ = done_tx.send(());
-        });
-    }));
+        })
+        .unwrap();
     let sender = app.world().event_sender();
     let producer = std::thread::spawn(move || {
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -51,4 +49,67 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
     release_tx.send(()).unwrap();
     done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     producer.join().unwrap();
+}
+
+#[test]
+fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
+    use async_runtime_plugin::{AsyncRuntimeError, AsyncRuntimeState, Reply};
+    struct Ask(Reply<u32>);
+    impl Event for Ask {}
+    let mut app = App::new();
+    app.add_plugin(RuntimePlugin::default())
+        .add_plugin(AsyncRuntimePlugin)
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(|w: &mut World| {
+                for ask in w.event_reader::<Ask>() {
+                    ask.0.send(42).unwrap();
+                    assert_eq!(ask.0.clone().send(43), Err(43));
+                }
+            })
+            .on::<Ask>(),
+        );
+    let events = app.world().event_sender();
+    let (done, rx) = mpsc::channel();
+    let runtime = app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap();
+    assert_eq!(runtime.state(), AsyncRuntimeState::Running);
+    runtime
+        .spawn(async { panic!("supervised failure") })
+        .unwrap();
+    runtime
+        .spawn(async move {
+            let (tx, value) = Reply::channel();
+            events.send_event(Ask(tx));
+            done.send(value.await.unwrap()).unwrap();
+        })
+        .unwrap();
+    runtime.begin_drain();
+    assert_eq!(runtime.state(), AsyncRuntimeState::Draining);
+    assert!(matches!(
+        runtime.spawn(async {}),
+        Err(AsyncRuntimeError::NotAccepting)
+    ));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .try_join()
+        .unwrap()
+    {
+        assert!(Instant::now() < deadline);
+        app.tick();
+        std::thread::yield_now();
+    }
+    assert_eq!(rx.try_recv(), Ok(42));
+    assert_eq!(
+        app.world()
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .state(),
+        AsyncRuntimeState::Closed
+    );
 }

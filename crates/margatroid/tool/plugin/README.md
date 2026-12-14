@@ -22,8 +22,7 @@
 
 ## 跑通一次路径调用
 
-[路径执行测试](tests/path.rs) 展示完整的最小应用：安装 `RuntimePlugin`、`AsyncRuntimePlugin`、
-通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包系统，再安装 `ToolPlugin`，给执行实体挂载 `ToolTasks::new()`。
+[路径执行测试](tests/path.rs) 展示如何安装 `RuntimePlugin`、`AsyncRuntimePlugin` 和 `ToolPlugin`，并给执行实体挂载 `ToolTasks::new()`。`ToolPlugin` 调用 `install_lua_services`；应用已有 `LuaServices` 时保留原服务，不重复安装。
 应用把实际 runner 路径传入安装函数：
 
 ```rust
@@ -45,15 +44,13 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 ## 一次执行的所有权交接
 
 1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中脚本的 owned 数据。
-2. 注册任务后发送普通 `ClosureEvent`；外层闭包取得 `AsyncRuntimeHandle` 和结果发送器，提交拥有上下文的 `Future<Output = ()>`，启动监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
+2. 注册任务后，System 从 World 取得 `AsyncRuntimeHandle`，直接 `spawn` 持有启动保护和结果发送器的 Future。启动任务把监督器的 `JoinHandle` 交给任务句柄后才放行监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
 3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 execute。
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
 5. 结束时监督器回收 worker、后代、管道与临时资源，再通过 core 完成移除。
 
-World 请求通过 `RuntimeEventSender::send_event(ClosureEvent::new(closure))` 投递，发送器不绑定调度。
-`ToolRuntime` 与服务所有者持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调持有 `Weak`，保持关闭时的所有权释放。
+`ToolRuntime` 与 `ServiceOwner` 各持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调只保留对应的 `Weak`。
 启动 Future 捕获 panic 并发送私有 `ToolLaunchResult`，由既有执行 System 处理失败；launch guard 在取消或交接前失败时保留原回复与清理责任。
-Agent stop 的独立等待 Future 持有原停止回复，等待失败通过 tracing 记录。
 
 协议帧经 stdout 的双向版本化 NDJSON 传输，诊断使用 stderr；相关实现入口见 [handler](src/handler.rs)。
 `return_result` 保留任务存活，自身 `finish` 通过执行控制结束 Lua，结束其他任务则等待实际清理。
@@ -64,7 +61,9 @@ Agent stop 的独立等待 Future 持有原停止回复，等待失败通过 tra
 工具记录保存description与input_schema值及script_path。Registered按登记的schema快照校验，每次执行读取script_path；Path按main.lua定位同目录description.md与input.schema.json。context.resource_dir取实际脚本父目录，source_origin为实际脚本路径。
 
 动态注册要求显式script_path。描述支持description字符串或description_path文件，schema支持input_schema值或schema_path文件，每对来源选择一项。异步worker读取并校验材料，World阶段复核执行身份、目标及lifetime，再原子发布整批值快照。
-`install_lua_services` 建立带 `LuaExecutionIdentity` 的服务边界，在 World 闭包中核对来源与目标。
+自动任务和工具 worker 转发的共享服务调用都携带 `LuaExecutionIdentity`。需要访问 World 时，`request!` 将具名 `ServiceRequest` 和对应类型的 oneshot 回复端封装为 `ServiceEvent`。`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。`with_schedule` 不改变服务系统的调度。
+
+服务回复与业务完成可能是两个步骤。`mcl_execute` 提交命令后在系统外等待原命令回复。`agent_stop` 先用 `AsyncRuntimeHandle::spawn` 安排独立等待，再发送 `StopAgent`；Lua 得到的是提交确认。调用任务被取消不影响等待，停止失败或回复丢失由 tracing 记录。
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。
 任务创建 Agent 前，普通工具日志归发起 Agent；Workspace 没有 AgentStorage，此时按实际级别输出 tracing。创建成功后，Driver 主动日志与 Lua 异常按执行绑定写入目标 Agent 的 `agent_logs`，来源为 `driver`，宿主故障保持 `host`。同任务创建多个 Agent 时，每个有效实例各收到一条，使用自己的地址与当前回合；失效绑定不会回写父 Agent。未绑定输出包含调用、任务、阶段及可用的重试次数、等待时间和请求 ID，不展开整个 details 对象。

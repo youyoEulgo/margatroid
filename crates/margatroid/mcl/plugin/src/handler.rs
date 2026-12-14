@@ -2,9 +2,8 @@ use crate::MclImportConfig;
 use crate::types::*;
 use address::{Address, ParsedAddress, resolve_file};
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
+use app_runtime_plugin::WorldEventExt;
+use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, World};
 use futures_util::FutureExt;
 use inference_core::{
@@ -219,6 +218,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             owns_lock,
             drain: queue.drain.clone(),
             world: world.event_sender(),
+            started: false,
             settled: false,
         };
         let instance = world
@@ -229,7 +229,6 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             operation,
             cancel,
             events: world.event_sender(),
-            world: world.event_sender(),
             instance,
             turn: world
                 .get_component::<Agent>(target)
@@ -246,10 +245,16 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             imports: world.get_resource::<MclImportConfig>().unwrap().clone(),
             completion,
         };
-        world
+        if world
             .get_resource::<AsyncRuntimeHandle>()
             .expect("MCL async runtime missing")
-            .spawn(execute_command(context));
+            .spawn(execute_command(context))
+            .is_err()
+        {
+            // Rejection drops the unpolled future. Its completion guard has
+            // already replied, removed the active entry and released any lock.
+            continue;
+        }
         if owns_lock {
             return;
         }
@@ -257,6 +262,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
 }
 
 async fn execute_command(mut context: CommandContext) {
+    context.completion.started = true;
     let request = context.request.clone();
     let outcome = AssertUnwindSafe(async {
         let operation = execute_operation(&context);
@@ -635,17 +641,493 @@ fn alias_parameter(
     Ok(aliases)
 }
 
-async fn in_world<T: Send + 'static>(
-    sender: &RuntimeEventSender,
-    work: impl FnOnce(&mut World) -> Result<T, MclError> + Send + 'static,
-) -> Result<T, MclError> {
-    let (reply, receiver) = oneshot::channel();
-    sender.send_event(ClosureEvent::new(move |world| {
-        let _ = reply.send(work(world));
-    }));
+type PendingTool = (
+    InferenceToolCall,
+    Option<oneshot::Receiver<Result<tool_core::ToolExecuteResponse, tool_core::ToolError>>>,
+    Option<String>,
+);
+
+async fn effect_reply<T>(receiver: oneshot::Receiver<Result<T, MclError>>) -> Result<T, MclError> {
     receiver
         .await
-        .map_err(|_| error(MclErrorKind::CleanupFailed, "World action reply was lost"))?
+        .map_err(|_| error(MclErrorKind::CleanupFailed, "MCL effect reply was lost"))?
+}
+
+async fn agent_storage(context: &CommandContext) -> Result<storage_core::AgentStorage, MclError> {
+    let (reply, receiver) = Reply::channel();
+    context.events.send_event(GetAgentStorage {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        reply,
+    });
+    effect_reply(receiver).await
+}
+
+#[derive(Clone)]
+pub(super) struct CheckImportAlias {
+    request: MclCommand,
+    cancel: CancellationToken,
+    alias: String,
+    reply: Reply<Result<(), MclError>>,
+}
+impl core_plugin::Event for CheckImportAlias {}
+
+impl CheckImportAlias {
+    fn apply(self, world: &mut World) -> Result<(), MclError> {
+        let Self {
+            request,
+            cancel,
+            alias,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        if alias_exists(world, request.target, &alias) {
+            return Err(error(
+                MclErrorKind::AliasConflict,
+                "alias is already registered in this Agent",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SetModel {
+    request: MclCommand,
+    cancel: CancellationToken,
+    parameters: inference_core::InferenceParameters,
+    reply: Reply<Result<MclValue, MclError>>,
+}
+impl core_plugin::Event for SetModel {}
+
+impl SetModel {
+    fn apply(self, world: &mut World) -> Result<MclValue, MclError> {
+        let Self {
+            request,
+            cancel,
+            parameters,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        let routes = world
+            .get_resource::<inference_core::ModelRoutes>()
+            .ok_or_else(|| error(MclErrorKind::EffectFailed, "ModelRoutes missing"))?
+            .clone();
+        routes
+            .get(&parameters.model)
+            .ok_or_else(|| error(MclErrorKind::EffectFailed, "model route missing"))?;
+        if let Some(config) =
+            world.get_component_mut::<inference_core::AgentInferenceConfig>(request.target)
+        {
+            config.set(parameters, &routes);
+        } else {
+            let binding = world
+                .get_resource::<inference_core::ModelObserverFactory>()
+                .ok_or_else(|| error(MclErrorKind::EffectFailed, "model binding missing"))?
+                .for_owner(request.target);
+            let config = inference_core::AgentInferenceConfig::new(parameters, binding);
+            config.publish_current(&routes);
+            world.insert_component(request.target, config);
+        }
+        Ok(MclValue::Unit)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct GetAgentStorage {
+    request: MclCommand,
+    cancel: CancellationToken,
+
+    reply: Reply<Result<storage_core::AgentStorage, MclError>>,
+}
+impl core_plugin::Event for GetAgentStorage {}
+
+impl GetAgentStorage {
+    fn apply(self, world: &mut World) -> Result<storage_core::AgentStorage, MclError> {
+        let Self {
+            request, cancel, ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        world
+            .get_component::<storage_core::AgentStorage>(request.target)
+            .cloned()
+            .ok_or_else(|| error(MclErrorKind::StorageFailed, "Agent storage is missing"))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SelectSandbox {
+    request: MclCommand,
+    cancel: CancellationToken,
+    alias: Option<String>,
+    reply: Reply<Result<MclValue, MclError>>,
+}
+impl core_plugin::Event for SelectSandbox {}
+
+impl SelectSandbox {
+    fn apply(self, world: &mut World) -> Result<MclValue, MclError> {
+        let Self {
+            request,
+            cancel,
+            alias,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        if let Some(name) = alias.as_deref() {
+            world
+                .sandbox_path(request.target, name)
+                .map_err(|failed| error(MclErrorKind::AliasMissing, failed.to_string()))?;
+        }
+        if !world.contains_component::<sandbox_resource_core::Sandboxes>(request.target)
+            || !world.contains_component::<sandbox_resource_core::SelectedSandbox>(request.target)
+        {
+            let (entries_changed, selection_changed) = world
+                .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+                .ok_or_else(|| {
+                    error(
+                        MclErrorKind::EffectFailed,
+                        "sandbox observer factory missing",
+                    )
+                })?
+                .for_owner(request.target);
+            if !world.contains_component::<sandbox_resource_core::Sandboxes>(request.target) {
+                world.insert_component(
+                    request.target,
+                    sandbox_resource_core::Sandboxes::new(entries_changed),
+                );
+            }
+            if !world.contains_component::<sandbox_resource_core::SelectedSandbox>(request.target) {
+                world.insert_component(
+                    request.target,
+                    sandbox_resource_core::SelectedSandbox::new(None, selection_changed),
+                );
+            }
+        }
+        world
+            .sandbox_select(request.target, alias)
+            .map_err(|failed| error(MclErrorKind::AliasMissing, failed.to_string()))?;
+        Ok(MclValue::Unit)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct StartTurn {
+    request: MclCommand,
+    cancel: CancellationToken,
+
+    reply: Reply<Result<MclValue, MclError>>,
+}
+impl core_plugin::Event for StartTurn {}
+
+impl StartTurn {
+    fn apply(self, world: &mut World) -> Result<MclValue, MclError> {
+        let Self {
+            request, cancel, ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        world
+            .agent_start_turn(request.target)
+            .map(MclValue::Turn)
+            .map_err(|failed| error(MclErrorKind::EffectFailed, failed.to_string()))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SignalAgent {
+    request: MclCommand,
+    cancel: CancellationToken,
+    ready: bool,
+    reply: Reply<Result<MclValue, MclError>>,
+}
+impl core_plugin::Event for SignalAgent {}
+
+impl SignalAgent {
+    fn apply(self, world: &mut World) -> Result<MclValue, MclError> {
+        let Self {
+            request,
+            cancel,
+            ready,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        if ready {
+            world
+                .agent_ready(request.target)
+                .map_err(|error| self::error(MclErrorKind::EffectFailed, error.to_string()))?;
+        } else {
+            let slot = world
+                .get_component::<agent_core::Agent>(request.target)
+                .ok_or_else(|| error(MclErrorKind::TargetMissing, "Agent wait slot missing"))?;
+            slot.wake_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .wake()
+                .map_err(|e| error(MclErrorKind::EffectFailed, e.to_string()))?;
+        }
+        Ok(MclValue::Unit)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct GetTurnInference {
+    request: MclCommand,
+    cancel: CancellationToken,
+    expected: Option<String>,
+    reply: Reply<Result<Option<inference_core::InferenceHandle>, MclError>>,
+}
+impl core_plugin::Event for GetTurnInference {}
+
+impl GetTurnInference {
+    fn apply(self, world: &mut World) -> Result<Option<inference_core::InferenceHandle>, MclError> {
+        let Self {
+            request,
+            cancel,
+            expected,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        Ok(world
+            .get_component::<ActiveInference>(request.target)
+            .and_then(|active| active.current.clone())
+            .filter(|handle| expected.is_some() && handle.turn == expected))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct FinishTurn {
+    request: MclCommand,
+    cancel: CancellationToken,
+    expected: Option<String>,
+    completed_request: Option<String>,
+    reply: Reply<Result<MclValue, MclError>>,
+}
+impl core_plugin::Event for FinishTurn {}
+
+impl FinishTurn {
+    fn apply(self, world: &mut World) -> Result<MclValue, MclError> {
+        let Self {
+            request,
+            cancel,
+            expected,
+            completed_request,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        world
+            .agent_finish_turn(
+                request.target,
+                expected.as_deref().unwrap_or(request.id.as_str()),
+            )
+            .map_err(|failure| error(MclErrorKind::EffectFailed, failure.to_string()))?;
+        if let Some(active) = world
+            .get_component_mut::<ActiveInference>(request.target)
+            .filter(|active| {
+                active.current.as_ref().is_some_and(|handle| {
+                    completed_request.as_deref() == Some(handle.request_id.as_str())
+                        && handle.turn == expected
+                        && handle.is_finished()
+                })
+            })
+        {
+            active.current.take();
+        }
+        Ok(MclValue::Unit)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SubmitInference {
+    request: MclCommand,
+    cancel: CancellationToken,
+    expected_turn: Option<String>,
+    tag: Option<Value>,
+    typed: Vec<InferenceMessage>,
+    reply: Reply<
+        Result<
+            oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>,
+            MclError,
+        >,
+    >,
+}
+impl core_plugin::Event for SubmitInference {}
+
+impl SubmitInference {
+    fn apply(
+        self,
+        world: &mut World,
+    ) -> Result<
+        oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>,
+        MclError,
+    > {
+        let Self {
+            request,
+            cancel,
+            expected_turn,
+            tag,
+            typed,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        let config = world
+            .get_component::<AgentInferenceConfig>(request.target)
+            .ok_or_else(|| {
+                error(
+                    MclErrorKind::EffectFailed,
+                    "Agent inference configuration is missing",
+                )
+            })?
+            .parameters
+            .clone();
+        let (sender, receiver) = oneshot::channel();
+        world.send_event(InferenceRequest {
+            id: request.id,
+            agent: request.target,
+            turn: expected_turn,
+            tag,
+            messages: typed,
+            config,
+            cancel,
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        Ok(receiver)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SubmitToolBatch {
+    request: MclCommand,
+    cancel: CancellationToken,
+    expected_turn: Option<String>,
+    task_prefix: String,
+    calls: Vec<(InferenceToolCall, Option<String>)>,
+    reply: Reply<Result<Vec<PendingTool>, MclError>>,
+}
+impl core_plugin::Event for SubmitToolBatch {}
+
+impl SubmitToolBatch {
+    fn apply(self, world: &mut World) -> Result<Vec<PendingTool>, MclError> {
+        let Self {
+            request,
+            cancel,
+            expected_turn,
+            task_prefix,
+            calls,
+            ..
+        } = self;
+        check_action(world, &request, &cancel)?;
+        let mut pending = Vec::new();
+        for (index, (call, failed)) in calls.into_iter().enumerate() {
+            if let Some(failed) = failed {
+                pending.push((call, None, Some(failed)));
+                continue;
+            }
+            let (sender, receiver) = oneshot::channel();
+            world.send_event(ToolExecuteRequest::Registered {
+                id: format!("tool:{task_prefix}:{index}"),
+                agent: request.target,
+                turn: expected_turn.clone(),
+                alias: call.name.clone(),
+                call_id: call.id.clone(),
+                arguments: call.arguments.clone(),
+                reply: Arc::new(Mutex::new(Some(sender))),
+            });
+            pending.push((call, Some(receiver), None));
+        }
+        Ok(pending)
+    }
+}
+
+pub(super) fn mcl_effect_system(world: &mut World) {
+    for event in world
+        .event_reader::<CheckImportAlias>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<SetModel>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<GetAgentStorage>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<SelectSandbox>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<StartTurn>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<SignalAgent>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<GetTurnInference>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<FinishTurn>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<SubmitInference>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
+    for event in world
+        .event_reader::<SubmitToolBatch>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let reply = event.reply.clone();
+        let _ = reply.send(event.apply(world));
+    }
 }
 
 fn check_action(
@@ -733,21 +1215,17 @@ async fn execute_import(
     })
     .await
     .map_err(|failed| error(MclErrorKind::CleanupFailed, failed.to_string()))??;
-    let request = context.request.clone();
+    let (reply, result) = Reply::channel();
+    context.events.send_event(CheckImportAlias {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        alias: alias.clone(),
+        reply,
+    });
+    effect_reply(result).await?;
+    let events = &context.events;
+    let owner = context.request.target;
     let cancel = context.cancel.clone();
-    let response = in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        if alias_exists(world, request.target, &alias) {
-            return Err(error(
-                MclErrorKind::AliasConflict,
-                "alias is already registered in this Agent",
-            ));
-        }
-        let events = world.event_sender();
-        Ok((events, request.target, alias, path, cancel))
-    })
-    .await?;
-    let (events, owner, alias, path, cancel) = response;
     let result = match kind {
         ImportKind::Message => {
             let (sender, receiver) = oneshot::channel();
@@ -817,33 +1295,14 @@ async fn execute_effect(
             parameters
                 .validate()
                 .map_err(|e| error(MclErrorKind::InvalidMessage, e.to_string()))?;
-            let request = context.request.clone();
-            let cancel = context.cancel.clone();
-            in_world(&context.world, move |world| {
-                check_action(world, &request, &cancel)?;
-                let routes = world
-                    .get_resource::<inference_core::ModelRoutes>()
-                    .ok_or_else(|| error(MclErrorKind::EffectFailed, "ModelRoutes missing"))?
-                    .clone();
-                routes
-                    .get(&parameters.model)
-                    .ok_or_else(|| error(MclErrorKind::EffectFailed, "model route missing"))?;
-                if let Some(config) =
-                    world.get_component_mut::<inference_core::AgentInferenceConfig>(request.target)
-                {
-                    config.set(parameters, &routes);
-                } else {
-                    let binding = world
-                        .get_resource::<inference_core::ModelObserverFactory>()
-                        .ok_or_else(|| error(MclErrorKind::EffectFailed, "model binding missing"))?
-                        .for_owner(request.target);
-                    let config = inference_core::AgentInferenceConfig::new(parameters, binding);
-                    config.publish_current(&routes);
-                    world.insert_component(request.target, config);
-                }
-                Ok(MclValue::Unit)
-            })
-            .await
+            let (reply, result) = Reply::channel();
+            context.events.send_event(SetModel {
+                request: context.request.clone(),
+                cancel: context.cancel.clone(),
+                parameters,
+                reply,
+            });
+            effect_reply(result).await
         }
         "inference" => {
             let messages = effect_messages(context, arguments.next().unwrap()).await?;
@@ -890,16 +1349,7 @@ async fn execute_effect(
         }
         "history_append" => {
             let messages = effect_messages(context, arguments.next().unwrap()).await?;
-            let request = context.request.clone();
-            let cancel = context.cancel.clone();
-            let storage = in_world(&context.world, move |world| {
-                check_action(world, &request, &cancel)?;
-                world
-                    .get_component::<storage_core::AgentStorage>(request.target)
-                    .cloned()
-                    .ok_or_else(|| error(MclErrorKind::StorageFailed, "Agent storage is missing"))
-            })
-            .await?;
+            let storage = agent_storage(context).await?;
             let turn = context.turn.clone();
             let cancel = context.cancel.clone();
             let recorded = tokio::task::spawn_blocking(move || {
@@ -925,90 +1375,35 @@ async fn execute_effect(
                 ));
             }
             let alias = aliases.pop();
-            let request = context.request.clone();
-            let cancel = context.cancel.clone();
-            in_world(&context.world, move |world| {
-                check_action(world, &request, &cancel)?;
-                if let Some(name) = alias.as_deref() {
-                    world
-                        .sandbox_path(request.target, name)
-                        .map_err(|failed| error(MclErrorKind::AliasMissing, failed.to_string()))?;
-                }
-                if !world.contains_component::<sandbox_resource_core::Sandboxes>(request.target)
-                    || !world.contains_component::<sandbox_resource_core::SelectedSandbox>(
-                        request.target,
-                    )
-                {
-                    let (entries_changed, selection_changed) = world
-                        .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
-                        .ok_or_else(|| {
-                            error(
-                                MclErrorKind::EffectFailed,
-                                "sandbox observer factory missing",
-                            )
-                        })?
-                        .for_owner(request.target);
-                    if !world.contains_component::<sandbox_resource_core::Sandboxes>(request.target)
-                    {
-                        world.insert_component(
-                            request.target,
-                            sandbox_resource_core::Sandboxes::new(entries_changed),
-                        );
-                    }
-                    if !world.contains_component::<sandbox_resource_core::SelectedSandbox>(
-                        request.target,
-                    ) {
-                        world.insert_component(
-                            request.target,
-                            sandbox_resource_core::SelectedSandbox::new(None, selection_changed),
-                        );
-                    }
-                }
-                world
-                    .sandbox_select(request.target, alias)
-                    .map_err(|failed| error(MclErrorKind::AliasMissing, failed.to_string()))?;
-                Ok(MclValue::Unit)
-            })
-            .await
+            let (reply, result) = Reply::channel();
+            context.events.send_event(SelectSandbox {
+                request: context.request.clone(),
+                cancel: context.cancel.clone(),
+                alias,
+                reply,
+            });
+            effect_reply(result).await
         }
         "start_turn" => {
-            let request = context.request.clone();
-            let cancel = context.cancel.clone();
-            in_world(&context.world, move |world| {
-                check_action(world, &request, &cancel)?;
-                world
-                    .agent_start_turn(request.target)
-                    .map(MclValue::Turn)
-                    .map_err(|failed| error(MclErrorKind::EffectFailed, failed.to_string()))
-            })
-            .await
+            let (reply, result) = Reply::channel();
+            context.events.send_event(StartTurn {
+                request: context.request.clone(),
+                cancel: context.cancel.clone(),
+                reply,
+            });
+            effect_reply(result).await
         }
         "finish_turn" => finish_turn(context).await,
         "ready" | "wake" => {
             let ready = name == "ready";
-            let request = context.request.clone();
-            let cancel = context.cancel.clone();
-            in_world(&context.world, move |world| {
-                check_action(world, &request, &cancel)?;
-                if ready {
-                    world.agent_ready(request.target).map_err(|error| {
-                        self::error(MclErrorKind::EffectFailed, error.to_string())
-                    })?;
-                } else {
-                    let slot = world
-                        .get_component::<agent_core::Agent>(request.target)
-                        .ok_or_else(|| {
-                            error(MclErrorKind::TargetMissing, "Agent wait slot missing")
-                        })?;
-                    slot.wake_slot()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .wake()
-                        .map_err(|e| error(MclErrorKind::EffectFailed, e.to_string()))?;
-                }
-                Ok(MclValue::Unit)
-            })
-            .await
+            let (reply, result) = Reply::channel();
+            context.events.send_event(SignalAgent {
+                request: context.request.clone(),
+                cancel: context.cancel.clone(),
+                ready,
+                reply,
+            });
+            effect_reply(result).await
         }
         _ => Err(error(MclErrorKind::ParseFailed, "unsupported effect")),
     }
@@ -1067,16 +1462,7 @@ async fn execute_block_effect(
     } else {
         None
     };
-    let request = context.request.clone();
-    let cancel = context.cancel.clone();
-    let storage = in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        world
-            .get_component::<storage_core::AgentStorage>(request.target)
-            .cloned()
-            .ok_or_else(|| error(MclErrorKind::StorageFailed, "Agent storage is missing"))
-    })
-    .await?;
+    let storage = agent_storage(context).await?;
     let instance = context.instance.clone();
     let name = name.to_owned();
     let cancel = context.cancel.clone();
@@ -1112,17 +1498,15 @@ async fn execute_block_effect(
 }
 
 async fn finish_turn(context: &CommandContext) -> Result<MclValue, MclError> {
-    let request = context.request.clone();
-    let cancel = context.cancel.clone();
     let expected = context.turn.clone();
-    let handle = in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        Ok(world
-            .get_component::<ActiveInference>(request.target)
-            .and_then(|active| active.current.clone())
-            .filter(|handle| expected.is_some() && handle.turn == expected))
-    })
-    .await?;
+    let (reply, result) = Reply::channel();
+    context.events.send_event(GetTurnInference {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        expected,
+        reply,
+    });
+    let handle = effect_reply(result).await?;
     let completed_request = handle.as_ref().map(|handle| handle.request_id.clone());
     if let Some(handle) = handle {
         handle
@@ -1130,32 +1514,16 @@ async fn finish_turn(context: &CommandContext) -> Result<MclValue, MclError> {
             .await
             .map_err(|failure| error(MclErrorKind::CleanupFailed, failure.to_string()))?;
     }
-    let request = context.request.clone();
-    let cancel = context.cancel.clone();
     let expected = context.turn.clone();
-    in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        world
-            .agent_finish_turn(
-                request.target,
-                expected.as_deref().unwrap_or(request.id.as_str()),
-            )
-            .map_err(|failure| error(MclErrorKind::EffectFailed, failure.to_string()))?;
-        if let Some(active) = world
-            .get_component_mut::<ActiveInference>(request.target)
-            .filter(|active| {
-                active.current.as_ref().is_some_and(|handle| {
-                    completed_request.as_deref() == Some(handle.request_id.as_str())
-                        && handle.turn == expected
-                        && handle.is_finished()
-                })
-            })
-        {
-            active.current.take();
-        }
-        Ok(MclValue::Unit)
-    })
-    .await
+    let (reply, result) = Reply::channel();
+    context.events.send_event(FinishTurn {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        expected,
+        completed_request,
+        reply,
+    });
+    effect_reply(result).await
 }
 
 fn explicit_inference_turn(
@@ -1209,35 +1577,17 @@ async fn execute_inference(
 ) -> Result<MclValue, MclError> {
     let typed = inference_messages(messages)?;
     let response_tag = tag.clone();
-    let request = context.request.clone();
-    let cancel = context.cancel.clone();
     let expected_turn = turn;
-    let receiver = in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        let config = world
-            .get_component::<AgentInferenceConfig>(request.target)
-            .ok_or_else(|| {
-                error(
-                    MclErrorKind::EffectFailed,
-                    "Agent inference configuration is missing",
-                )
-            })?
-            .parameters
-            .clone();
-        let (sender, receiver) = oneshot::channel();
-        world.send_event(InferenceRequest {
-            id: request.id,
-            agent: request.target,
-            turn: expected_turn,
-            tag,
-            messages: typed,
-            config,
-            cancel,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        Ok(receiver)
-    })
-    .await?;
+    let (reply, result) = Reply::channel();
+    context.events.send_event(SubmitInference {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        expected_turn,
+        tag,
+        typed,
+        reply,
+    });
+    let receiver = effect_reply(result).await?;
     match receiver
         .await
         .map_err(|_| error(MclErrorKind::CleanupFailed, "inference reply was lost"))?
@@ -1291,8 +1641,6 @@ async fn execute_tools(
     turn: Option<String>,
 ) -> Result<MclValue, MclError> {
     let calls = executable_calls(&Value::Array(messages))?;
-    let request = context.request.clone();
-    let cancel = context.cancel.clone();
     let expected_turn = turn;
     static NEXT_TOOL_BATCH: AtomicU64 = AtomicU64::new(1);
     let task_prefix = format!(
@@ -1300,29 +1648,16 @@ async fn execute_tools(
         std::process::id(),
         NEXT_TOOL_BATCH.fetch_add(1, Ordering::Relaxed)
     );
-    let pending = in_world(&context.world, move |world| {
-        check_action(world, &request, &cancel)?;
-        let mut pending = Vec::new();
-        for (index, (call, failed)) in calls.into_iter().enumerate() {
-            if let Some(failed) = failed {
-                pending.push((call, None, Some(failed)));
-                continue;
-            }
-            let (sender, receiver) = oneshot::channel();
-            world.send_event(ToolExecuteRequest::Registered {
-                id: format!("tool:{task_prefix}:{index}"),
-                agent: request.target,
-                turn: expected_turn.clone(),
-                alias: call.name.clone(),
-                call_id: call.id.clone(),
-                arguments: call.arguments.clone(),
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            pending.push((call, Some(receiver), None));
-        }
-        Ok(pending)
-    })
-    .await?;
+    let (reply, result) = Reply::channel();
+    context.events.send_event(SubmitToolBatch {
+        request: context.request.clone(),
+        cancel: context.cancel.clone(),
+        expected_turn,
+        task_prefix,
+        calls,
+        reply,
+    });
+    let pending = effect_reply(result).await?;
     let results = futures_util::future::join_all(pending.into_iter().map(
         |(call, receiver, fallback)| async move {
             if let Some(content) = fallback {

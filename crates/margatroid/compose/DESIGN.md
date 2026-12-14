@@ -11,7 +11,7 @@ Resource写在lib板块；持有关系在文末使用树形图。
 
 # 设计范围
 
-Margatroid领域使用原生Axum装配及普通异步闭包。网络服务属于本应用基础设施；mecs仅提供通用运行与异步事件、闭包能力，不提供服务器封装或长期任务专用接口。
+Margatroid领域使用原生Axum装配及具名领域事件。网络服务属于本应用基础设施；mecs提供通用运行与异步任务监督，不提供服务器封装或长期任务专用接口。
 
 # 板块格式
 
@@ -48,7 +48,7 @@ resolve_tool_limits(config: &FileToolConfig) -> Result<ToolExecutionLimits, Conf
     行为：将lua_vm_memory_limit和task_output_buffer_window直接映射到lua_vm_memory_bytes和cache_bytes；缺省值只取工具领域默认2GiB及128MiB，两项拒绝显式零值并报告tools字段路径；lua_vm_memory_bytes只限制工具Lua VM分配器，cache_bytes独立约束任务输出窗口，不限制Rust或外部进程，不限制返回结果容量。
 
 install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
-    行为：先安装既有mecs Runtime、AsyncRuntime、Closure和日志设施，再安装Margatroid axum_plugin及各业务插件。
+    行为：先安装mecs Runtime、AsyncRuntime和日志设施，再安装Margatroid axum_plugin及各业务插件。
         install先按options.data_root构造address::ResourceRoots并作为Resource插入World；不扫描目录或启动监控。
         install先创建唯一Clients，只调用一次dto_plugin::sync_bindings(clients.clone())，取得共享AgentUpdateContext衍生的通用绑定包；WorkspaceSyncBinding与任务来源分别持有自己的视图。
         将唯一Clients、WorkspaceUpdateContext、AgentUpdateContext以及推理和沙箱core定义的ObserverFactory作为Resource插入同一World；网络探针和集合绑定状态由DTO plugin持有，其他plugin只取得core通用入口或装配方注入的回调，不依赖DTO或资源plugin的类型。
@@ -59,7 +59,7 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         不注册统一通用HTTP/WebSocket事件路由；bind参数交AxumPlugin，ingress由config_core拥有并由DTO handler直接校验。
         Client共享槽位同时拥有连接身份及sender，World与Axum持有同一Arc；取消ConnState副本和长期固定sender快照，发送源每次直接筛选当前Client。
         DtoPlugin在build中自行注册/ws原生Router及自有State，UiPlugin自行注册静态Router；Compose不再手工调用UiPlugin::router后add_http_routes。
-        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP投递普通ClosureEvent，由该闭包通过AsyncRuntimeHandle::spawn运行整个Axum服务，ECS继续推进。
+        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP直接通过AsyncRuntimeHandle::spawn运行Axum服务，ECS继续推进。
         handler可直接返回Response、使用专用channel/oneshot或发送自己的事件，不要求统一通用网络事件。
         AxumPlugin仅作为领域基础设施允许DTO/UI依赖；业务plugin之间仍不得互相依赖。
         安装时固定abort_control_system于RuntimePlugin::PRE_UPDATE；mcl_command_system、inference_system和tool_execute_system只允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；不新增调度metadata，不修改mecs调度实现。
@@ -77,7 +77,8 @@ shutdown_application(app: &mut App) -> Future<Output = Result<(), ComposeError>>
         ApplicationDraining私有组件区分应用关停与已受理DeleteWorkspace；后者继续由原监督和reply完成，不被应用退出抢占。
         每个Workspace从AsyncRuntimeHandle::spawn启动独立清理，顺序等待已取消的任务finish；无任务错误才等待database.wait_idle，经原oneshot返回database或错误。
         shutdown_application每轮app.tick并try_recv pending；失败保留ApplicationDraining实体及任务能力返回ComposeError，后续显式调用可重试；不能丢弃已受理清理Future。
-        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle及server.is_stopped同时满足才返回；其余循环异步等待1ms，不阻塞World。
+        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle、server.is_stopped且事件队列为空时调用begin_drain；其余循环异步等待1ms。提交失败通过ComposeError返回。
+        停止受理后反复try_join，事件非空时fast_forward_tick，等待期间空闲则异步等待1ms。执行器线程已回收且队列为空才返回服务结果；join错误映射runtime错误。
         调用Workspace探针Closing失效来源，再关闭实际数据库连接；watch收到None后结束，monitor的真实退出由AxumWorkGuard跟踪，不借用World或数据库连接。
         World阶段移除已清理Workspace并notify(Removed)，最终Axum停止等待也覆盖这些monitor guard；正常退出不删除目录。普通退出不发DeleteWorkspace，不删除文件。
         等所有UI、配置、记录、模型监控和客户端prepare worker退出，再等待socket writer及AxumHandle真实停止，最后释放World运行设施。
@@ -123,7 +124,7 @@ ComposeError：装配错误--保留失败领域、文件路径及原错误，不
 Daemon
 └── build_app
     ├── ApplicationOptions
-    ├── mecs Runtime / AsyncRuntime / Closure / Log（本阶段不修改）
+    ├── mecs Runtime / AsyncRuntime / Log
     ├── Margatroid AxumPlugin
     │   └── Router集合、AxumHandle及共享退出跟踪
     └── 各领域Plugin
@@ -133,7 +134,7 @@ Daemon
 
 应用退出编排
 ├── 关闭新受理，通知Axum和Workspace停止
-├── 保持World继续处理在途事件和异步闭包结果
+├── 保持World继续处理在途事件和异步任务结果
 ├── 等待领域真实收口及Axum/升级工作退出
 └── 最后释放mecs设施
 ```

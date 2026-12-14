@@ -2,19 +2,19 @@
 
 ```text
 板块使用一级标题，一行注明文件；类型、函数使用二级标题，列出字段、签名及直接行为。
-Resource在lib板块；System区分事件、闭包结果、提交闭包及回复。
+Resource在lib板块；System区分事件、任务结果、提交任务及回复。
 持有关系使用树形图，无内容不建立空模块。
 ```
 
 # 设计范围
 
-本文定义Margatroid的Axum基础设施实现。各领域使用原生Router及普通异步闭包；mecs仅提供通用运行设施，不提供服务器和长期任务专用接口。不增加旧网络桥兼容层，不改变现有外部业务协议，不实现Driver WebUI。
+本文定义Margatroid的Axum基础设施实现。各领域使用原生Router及异步任务；mecs仅提供通用运行设施，不提供服务器和长期任务专用接口。不增加旧网络桥兼容层，不改变现有外部业务协议，不实现Driver WebUI。
 
 # 板块格式
 
 ```text
 # lib     axum_plugin/src/lib.rs      插件安装、路由注册与共享生命周期
-# system  axum_plugin/src/system.rs   服务启动及异步闭包结果收口
+# system  axum_plugin/src/system.rs   服务启动及异步任务结果收口
 # handler axum_plugin/src/handler.rs  Axum监听、停止及真实退出
 # types   axum_plugin/src/types.rs    服务材料与结果
 # error   axum_plugin/src/error.rs    服务错误
@@ -84,15 +84,14 @@ crate公开：
 ```text
 start_axum_system(world: &mut World)
     处理事件：None
-    接收闭包结果：None
-    提交闭包：run_axum(AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskError>>
-    产出事件：None
-    行为：STARTUP取走Router；取得owned监听参数、AxumHandle和运行通知能力，投递普通ClosureEvent；闭包从World取得RuntimeEventSender和AsyncRuntimeHandle，spawn执行整个Axum服务的owned Future，等待run_axum返回后发送AxumFinished普通结果事件。不暂停ECS运行循环。
+    提交任务：AsyncRuntimeHandle::spawn(async move { ... })
+    产出事件：任务等待run_axum(context)后发送AxumFinished(result)
+    行为：STARTUP取走Router；从World取得监听参数、AxumHandle、RuntimeEventSender与AsyncRuntimeHandle，直接提交owned单元Future。拒绝提交时tracing记录错误，任务释放CompletionOwner，不依赖UPDATE完成通知。
 
 axum_result_system(world: &mut World)
     处理事件：AxumStarted--本封装自己的监听生命周期通知
-    接收闭包结果：AxumFinished
-    提交闭包：None
+    接收任务结果：AxumFinished
+    提交任务：None
     产出事件：None
     行为：更新可观察监听状态及最终结果；bind/serve/panic错误交付AxumHandle和应用诊断。通知只描述服务生命周期，不描述网络请求或业务消息。
 ```
@@ -105,7 +104,7 @@ axum_result_system(world: &mut World)
 ```text
 run_axum(context: AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskError>>
     行为：
-        在普通异步闭包内TcpListener::bind；成功取得真实SocketAddr写入共享句柄并发送AxumStarted，不用阻塞握手获取执行器。
+        取出CompletionOwner，捕获serve(context)的panic并转为Panicked。serve内TcpListener::bind；成功取得真实SocketAddr写入共享句柄并发送AxumStarted。
         将AxumLifetime作为Extension注入Router，运行axum::serve(...).with_graceful_shutdown(...)。
         收到停止请求或serve错误时取消共享shutdown；各插件handler自行响应并关闭连接。
         停止接收后等待普通HTTP请求和升级注册收口；关闭connections tracker并等待已登记Future全部退出，只有此后确认AxumStopped。
@@ -120,7 +119,8 @@ run_axum(context: AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskEr
 
 私有：
 ```text
-AxumContext：owned Router、监听参数、AxumHandle及RuntimeEventSender
+AxumContext：owned Router、监听参数、AxumHandle、RuntimeEventSender及Option<CompletionOwner>
+CompletionOwner(AxumHandle)：Drop请求停止；若尚无结果则写入Cancelled，不报告清理成功。
 AxumStarted：监听地址生命周期通知，插件私有Event
 AxumStopped：服务及已登记工作全部退出的完成载荷
 AxumTaskError：AxumError包装，由run_axum在领域内转换业务错误
@@ -143,14 +143,14 @@ AxumError：安装、路由冻结、bind、serve及清理错误
 
 ```text
 Margatroid App
-├── mecs Runtime + AsyncRuntime + Closure（本阶段保留原实现）
+├── mecs Runtime + AsyncRuntime
 ├── AxumPlugin
 │   ├── AxumRoutes--只在启动前持有Router
 │   └── AxumHandle--停止与真实完成
 ├── DtoPlugin--提供/ws Router及自有State
 └── UiPlugin--提供静态Router
 
-普通异步闭包run_axum
+异步任务run_axum
 ├── TcpListener + 合并后的原生Router
 ├── graceful shutdown Future
 └── AxumLifetime

@@ -191,7 +191,7 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
         let weak = Arc::downgrade(&source);
         let guard = state.lifetime.track();
         let lifetime = state.lifetime;
-        world.get_resource::<async_runtime_plugin::AsyncRuntimeHandle>().unwrap().spawn(async move{
+        if let Err(error) = world.get_resource::<async_runtime_plugin::AsyncRuntimeHandle>().unwrap().spawn(async move {
    let _guard=guard;
    loop {
     let value=changes.borrow_and_update().clone();
@@ -202,7 +202,10 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
     }else{break;}
     tokio::select!{_=cancel.cancelled()=>break,_=lifetime.cancelled()=>break,result=changes.changed()=>if result.is_err(){break;}}
    }
-  });
+  }) {
+            source.sources.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
+            tracing::warn!(%error, "workspace monitor submission rejected");
+        }
     });
     WorkspaceSyncBinding { updates, views }
 }

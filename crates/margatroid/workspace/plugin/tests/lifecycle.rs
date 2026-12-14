@@ -2,8 +2,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::Agent;
 use app_runtime_plugin::RuntimePlugin;
 use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{ClosureEvent, ClosureSystem};
+use async_runtime_plugin::{AsyncRuntimePlugin, Reply};
 use core_plugin::{App, Entity, Resource, World};
 use serde_json::json;
 use std::{
@@ -38,10 +37,30 @@ fn capture_tools(world: &mut World) {
         .0
         .extend(events);
 }
+#[derive(Clone)]
+struct DespawnFakeAgent {
+    entity: Entity,
+    reply: Reply<()>,
+}
+impl core_plugin::Event for DespawnFakeAgent {}
+fn despawn_fake_agents(world: &mut World) {
+    let requests = world
+        .event_reader::<DespawnFakeAgent>()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    for request in requests {
+        world.despawn(request.entity);
+        let _ = request.reply.send(());
+    }
+}
 fn app(root: &Path) -> App {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
-        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(despawn_fake_agents).on::<DespawnFakeAgent>(),
+        )
         .add_plugin(AsyncRuntimePlugin);
     app.world_mut().insert_resource(Captured::default());
     app.add_plugin(WorkspacePlugin { root: root.into() })
@@ -190,11 +209,8 @@ fn bind_fake_agent(
         Arc::new(move || {
             let sender = sender.clone();
             Box::pin(async move {
-                let (tx, rx) = oneshot::channel();
-                sender.send_event(ClosureEvent::new(move |world| {
-                    world.despawn(entity);
-                    let _ = tx.send(());
-                }));
+                let (reply, rx) = Reply::channel();
+                sender.send_event(DespawnFakeAgent { entity, reply });
                 rx.await
                     .map_err(|e| ToolError::new(ToolErrorKind::CleanupFailed, e.to_string()))
             })
@@ -948,6 +964,58 @@ fn directory_replacement_during_cleanup_is_rejected_before_database_close() {
         "external"
     );
     assert!(root.path().join("held/workspace.sqlite").exists());
+}
+
+#[test]
+fn draining_runtime_releases_work_and_rejects_mutations_without_deleting() {
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let db = disk_workspace(root.path(), "demo", project.path());
+    registered(&db, "coder", "/demo");
+    db.close().unwrap();
+    let mut app = app(root.path());
+    let workspace = loaded(&mut app, "/demo");
+    app.world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    let (sender, mut rx) = reply();
+    app.world().emit_event(CreateWorkspace {
+        address: "/new".into(),
+        alias: "New".into(),
+        project_root: project.path().into(),
+        reply: sender,
+    });
+    assert!(receive(&mut app, &mut rx).is_err());
+    assert!(!root.path().join("new").exists());
+    assert!(app
+        .world()
+        .get_resource::<WorkspacePendingWork>()
+        .unwrap()
+        .is_idle());
+    let (sender, mut rx) = reply();
+    app.world().emit_event(ArchiveAgent {
+        workspace,
+        node_name: "coder".into(),
+        reply: sender,
+    });
+    assert!(receive(&mut app, &mut rx).is_err());
+    let db = &app
+        .world()
+        .get_component::<Workspace>(workspace)
+        .unwrap()
+        .database;
+    drop(db.try_operation("coder").unwrap());
+    let (sender, mut rx) = reply();
+    app.world().emit_event(DeleteWorkspace {
+        workspace,
+        reply: sender,
+    });
+    assert!(receive(&mut app, &mut rx).is_err());
+    let retained = app.world().get_component::<Workspace>(workspace).unwrap();
+    assert_eq!(retained.state, WorkspaceState::Error);
+    assert!(retained.database.is_open());
+    assert!(root.path().join("demo").exists());
 }
 
 #[test]

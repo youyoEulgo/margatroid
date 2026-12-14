@@ -220,7 +220,8 @@ impl Harness {
             .unwrap()
             .spawn(async move {
                 let _ = tx.send(task.finish().await);
-            });
+            })
+            .unwrap();
         drive(&mut self.app, &mut rx).unwrap();
     }
     pub fn config(&self, agent: Entity) -> toml::Table {

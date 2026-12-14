@@ -14,7 +14,6 @@ fn fixture(url: String, format: &str) -> (App, Entity) {
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::PRE_UPDATE, closure_plugin::ClosureSystem)
         .add_plugin(crate::InferencePlugin {
             schedule: RuntimePlugin::UPDATE.into(),
             path: None,
@@ -77,6 +76,28 @@ fn submit(
     input.reply = Arc::new(Mutex::new(Some(sender)));
     app.world().send_event(input);
     receiver
+}
+
+#[tokio::test]
+async fn draining_runtime_rejects_launch_and_finishes_original_handle() {
+    let (mut app, agent) = fixture("http://127.0.0.1:1".into(), "chat_completions");
+    app.world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    let mut reply = submit(&app, agent, "rejected");
+    app.tick();
+    assert_eq!(
+        reply.try_recv().unwrap().unwrap_err().kind,
+        Kind::TaskPanicked
+    );
+    let active = app.world().get_component::<ActiveInference>(agent).unwrap();
+    let handle = active.current.as_ref().unwrap();
+    assert!(handle.is_finished());
+    assert_eq!(
+        handle.wait_finished().await.unwrap_err().kind,
+        Kind::TaskPanicked
+    );
 }
 
 async fn response(

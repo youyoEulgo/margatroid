@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use core_plugin::{Entity, Event, Resource};
 use tokio_util::sync::CancellationToken;
@@ -8,7 +9,6 @@ pub(crate) struct ImportConfig {}
 
 impl Resource for ImportConfig {}
 
-#[derive(Clone)]
 pub(crate) struct ImportContext {
     pub owner: Entity,
     pub alias: String,
@@ -19,7 +19,7 @@ pub(crate) struct ImportContext {
 
 #[derive(Clone)]
 pub(crate) struct ImportOutput {
-    pub context: ImportContext,
+    pub context: Arc<ImportContext>,
     pub description: String,
     pub input_schema: serde_json::Value,
     pub script_path: PathBuf,
@@ -27,11 +27,11 @@ pub(crate) struct ImportOutput {
 
 #[derive(Clone)]
 pub(crate) struct ImportError {
-    pub context: ImportContext,
+    pub context: Arc<ImportContext>,
     pub error: ToolResourceError,
 }
 
-/// Infrastructure failures are covered by the closure's owned reply guard.
+/// Infrastructure failures are covered by the shared import context.
 #[derive(Clone)]
 pub(crate) enum ImportTaskError {
     Validation(ImportError),

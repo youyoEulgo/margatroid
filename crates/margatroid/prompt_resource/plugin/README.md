@@ -19,7 +19,7 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 展示可执行流程：
 
-1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包执行器，再安装 `PromptResourcePlugin`。
+1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin` 和 `PromptResourcePlugin`。
 2. 创建 owner，准备提示词目录的绝对入口路径与 alias。
 3. 创建 oneshot channel，包装 sender 为 `Arc<Mutex<Option<_>>>`，构造 `ImportPrompt`。
 4. 调用 `world.emit_event(request)`，持续驱动 App 并接收最终回复。
@@ -39,7 +39,12 @@ Handler 认领回复端后，提交异步服务；blocking worker 规范化路�
 同 alias 的成功结果替换旧路径，失败保留原条目；发布后发送 `Result<(), PromptResourceError>`。
 正文在本次校验完成后释放，集合保存路径。后续内容读取使用 [core 入口](../core/README.md)。
 
-导入通过普通 `ClosureEvent` 取得 `AsyncRuntimeHandle` 和 `event_sender()`，再以 `spawn` 提交拥有上下文的 `Future<Output = ()>`。任务等待 `tokio::spawn` 的 join，将成功、校验失败或映射后的 `JoinError` 包装为私有 `ImportResult(Result<ImportOutput, ImportTaskError>)` 事件，由现有领域 System 消费。任务 panic 或提交期间丢弃任务时，拥有回复端的 `ImportReplyGuard` 回复 `WorkerFailed`；正常结果在发布后回复。闭包执行器独立注册在 `PRE_UPDATE`，领域结果由配置的循环 schedule 处理。
+Handler 从 World 取得 `AsyncRuntimeHandle` 和 `event_sender()`，直接 `spawn` 监督 Future。
+句柄缺失、运行时拒绝提交或提交 panic 时，Handler 在当前 tick 通过原 oneshot 回复带原路径的 `WorkerFailed`。
+
+监督 Future 等待 `tokio::spawn(validate_import(...))` 完成，通过私有 `ImportResult` 事件交回结果。
+校验任务和结果事件副本共享 `Arc<ImportContext>`。校验任务的 `JoinError` 映射为 `Runtime`，System 不再重复回复。
+若任务异常退出或结果在发布前被丢弃，最后一个上下文释放时向尚未使用的回复端发送 `WorkerFailed`。
 
 ## 接口参考
 

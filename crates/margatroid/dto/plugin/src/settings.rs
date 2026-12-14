@@ -100,10 +100,18 @@ pub(crate) fn refresh_settings_watch(
                 completion,
             },
         );
-    world
+    if let Err(error) = world
         .get_resource::<AsyncRuntimeHandle>()
         .expect("settings monitor requires async runtime")
-        .spawn(run_settings_watch(context));
+        .spawn(run_settings_watch(context))
+    {
+        world
+            .get_resource_mut::<SettingsObservations>()
+            .unwrap()
+            .0
+            .remove(&entity);
+        tracing::warn!(%error, "settings monitor submission rejected");
+    }
     waits
 }
 
@@ -346,7 +354,6 @@ mod tests {
     async fn lifecycle_refresh_is_idempotent_and_stop_returns_real_completion() {
         use app_runtime_plugin::RuntimePlugin;
         use app_runtime_plugin::WorldEventExt;
-        use closure_plugin::ClosureSystem;
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
             &root.path().join("state.sqlite"),
@@ -357,7 +364,6 @@ mod tests {
         let mut app = core_plugin::App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()));
         let lifetime = app
             .world()
@@ -366,9 +372,8 @@ mod tests {
             .lifetime();
         let world = app.world().event_sender();
         app.world_mut().insert_resource(DtoState {
-            world,
+            events: world,
             ingress: config_core::IngressPolicy::Localhost,
-            events: Arc::default(),
             clients: client_core::Clients::default(),
             lifetime,
         });
@@ -414,10 +419,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_record_and_ui_monitors_await_queued_closure_execution() {
+    async fn cancelled_record_and_ui_monitors_finish_without_another_tick() {
         use crate::{records, types::SyncObservations, ui};
         use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-        use closure_plugin::ClosureSystem;
 
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
@@ -429,7 +433,6 @@ mod tests {
         let mut app = core_plugin::App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-            .add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()));
         let lifetime = app
             .world()
@@ -438,13 +441,13 @@ mod tests {
             .lifetime();
         let sender = app.world().event_sender();
         app.world_mut().insert_resource(DtoState {
-            world: sender,
+            events: sender,
             ingress: config_core::IngressPolicy::Localhost,
-            events: Arc::default(),
             clients: client_core::Clients::default(),
             lifetime,
         });
         app.world_mut().insert_resource(SyncObservations::default());
+        app.tick();
         let entity = app.world_mut().spawn();
         app.world_mut().insert_component(
             entity,
@@ -460,11 +463,6 @@ mod tests {
         let mut waits = records::stop_record_watch(app.world_mut(), entity);
         waits.extend(ui::stop_ui_watch(app.world_mut(), entity));
         assert_eq!(waits.len(), 2);
-        for wait in &mut waits {
-            assert!(wait.as_mut().now_or_never().is_none());
-        }
-        // Cancellation cannot complete a monitor still owned by its queued ClosureEvent.
-        app.tick();
         for wait in waits {
             tokio::time::timeout(Duration::from_secs(3), wait)
                 .await
@@ -479,7 +477,6 @@ mod tests {
             .unwrap()
             .clone();
         server.request_shutdown();
-        app.tick();
         tokio::time::timeout(Duration::from_secs(3), server.wait_stopped())
             .await
             .unwrap()

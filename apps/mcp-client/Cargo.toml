@@ -25,7 +25,6 @@ tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
 core_plugin = { path = "../../crates/mecs/core_plugin" }
 app_runtime_plugin = { path = "../../crates/mecs/app_runtime_plugin" }
 async_runtime_plugin = { path = "../../crates/mecs/async_runtime_plugin" }
-closure_plugin = { path = "../../crates/mecs/closure_plugin" }
 tempfile = "3"
 
 [[test]]

@@ -714,7 +714,7 @@ local info = margatroid.agent:info(address)
 
 返回：
 
-object，字段见 [AgentInfo](#agentinfo)。查询在World闭包内取得一次状态快照，当前推理参数来自AgentInferenceConfig，模型公共信息按对应路由读取。参数和模型通过 `inference`、`model` 分别表达；尚待选模时两项为JSON null，路由缺失时model为JSON null。
+object，字段见 [AgentInfo](#agentinfo)。查询取得一次World状态快照，当前推理参数来自AgentInferenceConfig，模型公共信息按对应路由读取。参数和模型通过 `inference`、`model` 分别表达；尚待选模时两项为JSON null，路由缺失时model为JSON null。
 
 example:
 

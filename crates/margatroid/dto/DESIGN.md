@@ -3,7 +3,7 @@
 ```text
 板块使用一级标题，类型及函数使用二级标题。
 类型列出实际Rust字段和持有关系，函数列出签名及直接行为。
-System列出处理事件、闭包结果、产出事件及回复；实施状态见README。
+System列出处理事件、提交任务、产出事件及回复；实施状态见README。
 ```
 
 # 板块格式
@@ -30,8 +30,9 @@ DtoPlugin：无字段，Default
                 对安装前已有实体初始化一次探针来源；后续只由实际Installed、SourcesInstalled、Changed、Closing及Removed回调驱动，不逐帧查找。
                 Workspace登记来自workspace_core数据库确认提交通知，不再建立workspace.yaml定义监控；目录加载由Workspace初始化System负责。
                 注册GET /ws及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，不新增业务System或公共事件。
-                DtoState.world使用world.event_sender()；events保持Arc<OnceLock<RuntimeEventSender>>，初始化ClosureEvent执行时设置，保留入口就绪检查。
-                不安装同步System；装配方在PRE_UPDATE注册唯一ClosureSystem，插件依次注册：
+                DtoState.events直接使用world.event_sender()；插件依次注册：
+                PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
+                PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
                 PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
                 UPDATE: system(dto_route_system).on::<DtoRequest>()
 sync_bindings(clients: Clients) -> DtoSyncBindings
@@ -61,17 +62,21 @@ sync_selectors() -> Arc<[ClientSelector]>
 
 crate公开：
 ```text
+workspace_root_system(world: &mut World)
+    处理事件：WorkspaceRootRequest
+    行为：按完整地址查找Workspace，不存在回复404，Deleting回复409，其他状态回复实例的project_root。
+model_routes_system(world: &mut World)
+    处理事件：ModelRoutesLoaded
+    行为：逐条收集当前AgentInferenceConfig，若有ModelRoutes资源，调用replace(routes.entries().clone(), &configs)；处理后回复()。
 dto_route_system(world: &mut World)
     处理事件：DtoRequest
-    接收闭包结果：None
-    提交闭包：rename_alias内部一次性异步数据库操作--workspace.rename / agent.rename
+    提交任务：rename_alias、resources、model_config、records直接调用AsyncRuntimeHandle::spawn；提交拒绝分别回复DatabaseFailed、ResourceReadFailed、Closed、WorkerFailed。
     产出事件：RegisterClient、CreateWorkspace、DeleteWorkspace、StartWorkspaceAgent、StopAgent、ArchiveAgent、MclCommand
     回复：各请求原oneshot
     行为：逐条受理普通请求，业务更新由所属领域统一入口直接同步，不在此轮询投影。
 
 abort_control_system(world: &mut World)
     处理事件：AbortTurnControl
-    接收闭包结果：None
     产出事件：None
     回复：Result<(), ProtocolErrorDto>
     行为：调用handle_abort_control，经Agent统一入口同步清turn，再仅对显式绑定该turn的推理执行冻结、对该turn的工具执行中止裁决；自由调用不参与回合中止；各领域入口直接发布实际变化。
@@ -86,7 +91,7 @@ crate公开：
 workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: OriginalUri, method: Method, path: Result<Path<(String, String)>, PathRejection>) -> Future<Output = Response>
     行为：GET/HEAD只读访问，不需要Agent、turn、MCL或预先注册WebSocket；使用现有ingress策略检查peer、Host和可选Origin，不将缺失Origin当成自动授权。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；不接受展示名称、定义文件路径、主机绝对路径或其他kind作为别名。
-        通过state.world.send_event(ClosureEvent::new(...))提交一次World闭包，按完整Address取得实际Workspace，读取其project_root及生命周期；不存在404、Deleting409，Running/Error允许读取；不从重载定义的project_root代替仍在运行实例的实际工作目录。
+        通过state.events发送WorkspaceRootRequest，等待Reply结果；停止或回复丢失时返回503，目录以World中实际运行的Workspace为准。
         取得owned根路径后在持有AxumWorkGuard的受监督blocking读取中调用read_workspace_file；只允许工作目录内的普通文件，不产生写入、任务、历史或MCL审计；文件响应由同一Axum普通HTTP生命周期监督，不借出World或数据库。
         成功返回200、准确Content-Type、Content-Length、Cache-Control: no-store、X-Content-Type-Options: nosniff；GET原始字节流，HEAD相同响应头且无正文；不base64包装，不重定向到文件系统路径，不返回目录列表。
         路径/编码不合法400，越界/符号链接或权限拒绝403，Workspace/文件不存在或不是普通文件404，关闭中的Workspace409，服务停止503，其他读取失败500；非Unix目标在尚无安全锚定打开实现时返回501，不降级为不安全路径读取；错误正文为空，不泄露主机路径。
@@ -109,7 +114,7 @@ ws_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketA
         WebSocket消息与帧大小均设置usize::MAX，不叠加Axum/Tungstenite默认字节上限；JSON字段语义仍由protocol校验。
 
 handle_dto_request(world: &mut World, request: DtoRequest)
-    行为：取出具体owned对象，resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余按route转换领域请求或只读查询；原reply继续沿领域执行链回复；agent.start/stop/archive按新事件分派，不接受restart旧接口。
+    行为：一次取出DtoPayload，按枚举变体分派。resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余转换为领域请求或查询；原reply继续沿领域执行链回复；agent.start/stop/archive按新事件分派，不接受restart旧接口。
 
 handle_abort_control(world: &mut World, event: AbortTurnControl)
     行为：认领原请求，校验真实Client、Agent及turn，调用WorldAgentExt的统一turn入口及相关领域取消能力；原oneshot回复。
@@ -137,7 +142,7 @@ install_resource_bindings(world: &mut World, context: AgentUpdateContext)
 refresh_ui_watch(world: &mut World, entity: Entity, ui_path: Option<PathBuf>) -> Vec<AgentObservationWait>
 refresh_record_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
     行为：只在SourcesInstalled回调绑定实际AgentStorage及显式ui_path；路径和数据库共享身份相同则不重复建立。先订阅真实来源再取初始快照，旧来源失效、取消并返回真实完成等待，新来源持AxumWorkGuard。
-        UI/记录监控通过普通ClosureEvent外层取得AsyncRuntimeHandle，spawn提交owned Future<Output=()>；调用方await tokio::spawn的监控结果，join失败映射DtoAsyncError(error.to_string())，失败用tracing诊断，不发通用Result事件。
+        UI/记录监控直接取得AsyncRuntimeHandle，spawn提交owned Future<Output=()>；调用方await tokio::spawn的监控结果，join失败映射DtoAsyncError(error.to_string())，失败用tracing诊断。UI、记录、设置和Workspace监控提交被拒时移除本次登记并记录诊断，任务释放工作凭证。
         ui_path来自Driver创建注入方法的可信宿主材料，不从tool_path、Workspace目录或配置内容猜测；持久化来源从实际AgentStorage取得。
         read、req/res与重复ready不创建监控，SourcesClosing必须等待已返回的完成句柄。
         refresh_record_watch同时订阅storage_core::subscribe_usage，注册按地址区分的agent.usage.sync来源，snapshot从watch读取同版本完整值，encode经usage_dto、encoded投影。外层监督任务持MonitorCompletionGuard与AxumWorkGuard，tokio::join!等待记录监控与独立用量监听。用量监听只在changed后publish实际revision，不等待记录批次完成；共享取消和服务退出信号。
@@ -162,16 +167,16 @@ read_batch(storage: &AgentStorage, position: RecordWatermarks, high: RecordWater
 encode_batch(address: &str, batch: &RecordBatch) -> Result<Vec<Arc<ClientFrame>>, DtoAsyncError>
     行为：每类最多50条，当前高水位限定排他范围；有request_id的assistant/error由推理通道完成，记录监控跳过其网络投影但照常推进游标；纯tag和其余持久消息按原消息对象交付，message.tag保留Driver定义对象；非生成消息full保留真实持久序号、generation=null、外层tag=null。执行tag仅来自Inference本次请求，MCL和日志过滤内部VM信息；服务端完整记录不套用客户端参数节点/深度预算，完整编码/协议校验失败进入重试诊断并保留游标。
 install_model_config_monitor(world: &mut World)
-    行为：取得实际ModelConfigFile；无来源时不创建伪监控。使用同一Clients及固定webui目标建立model.config.sync的state_source，来源view与SyncContext同归ModelConfigSource；创建持AxumWorkGuard的watch_model_config；普通ClosureEvent外层取得AsyncRuntimeHandle，提交owned单元Future，await任务结果及join错误并以tracing报告。
+    行为：取得实际ModelConfigFile；无来源时不创建伪监控。使用同一Clients及固定webui目标建立model.config.sync的state_source，来源view与SyncContext同归ModelConfigSource；直接调用AsyncRuntimeHandle::spawn提交持AxumWorkGuard的任务，await watch_model_config的任务结果及join错误并以tracing报告。提交被拒则移除ModelConfigView并记录诊断。
 watch_model_config(source: ModelConfigView) -> Future<Output=Result<(),String>>
     行为：notify观察文件父目录NonRecursive，只接受目标来源路径的实际变更及观察错误，忽略Access和其他文件；先挂观察再初读，AtomicBool/Notify合并脏信号，顺序await read，闲时等待；取消仍等待当前文件worker完成，不产出ECS同步事件或逐帧调查。
 ModelConfigView::read(&self) -> Future<Output=Result<String,ProtocolErrorDto>>
 ModelConfigView::replace(&self, content:String) -> Future<Output=Result<(),ProtocolErrorDto>>
 ModelConfigView::refresh_locked(&self) -> Future<Output=Result<String,ProtocolErrorDto>>
-    行为：operations锁统一串行监控/查询/修改；调用inference的read/load能力取得原文与最近校验路由，通过RuntimeEventSender发送ClosureEvent，将ModelRoutes::replace和AgentInferenceConfig安全投影提交回World；无效来源清空路由投影，不回退旧模型。
+    行为：operations锁统一串行监控/查询/修改；调用inference的read/load能力取得原文与最近校验路由，通过RuntimeEventSender发送ModelRoutesLoaded，等待Reply确认后更新来源；停止或回复丢失返回Closed。无效来源发送空路由，不回退旧模型。
         原文读取成功即可供编辑，不要求当前文本语义有效；读取失败发布content=None及error。视图实际变化经update直接提交SyncContext，初始None/None表示尚未读取。
         replace先await inference的完整校验和原子写入能力，成功后refresh_locked，再完成请求；校验/写入失败返回原错误，不伪造成功。
-rename_alias(world: &World, object: Box<dyn Any + Send>, agent: bool)
+rename_alias(world: &World, ticket: Arc<Ticket>, workspace: String, rename: Rename, reply: PreparedReply<(), WorkspaceError>)
     行为：workspace.rename认领Prepared<WorkspaceRenameDto, (), WorkspaceError>；agent.rename认领Prepared<AgentRenameDto, (), WorkspaceError>，校验真实Client和完整Workspace实体。
         Workspace必须Running；克隆database、owned参数及AxumWorkGuard，提交AsyncRuntimeHandle::spawn，再在spawn_blocking调用rename_workspace_alias或rename_agent_alias。
         Agent只按所属Workspace数据库中的agent_id定位，不查运行Agent实体；normal、temporary、archived及未运行登记都可修改。
@@ -179,16 +184,16 @@ rename_alias(world: &World, object: Box<dyn Any + Send>, agent: bool)
         成功只返回()；失败映射InvalidRequest、WorkspaceMissing、AgentRecordMissing、StateRejected或实际数据库错误。sync不代替原result，先后按实际调度到达。
         Agent别名为必填nullable参数，None清空；不修改node、目录、Driver参数或任务状态；相同值不重复发布同步。
 
-resources(world: &World, object: Box<dyn Any + Send>)
+resources(world: &World, request: Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>)
     行为：认领Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>，校验真实已注册Client，克隆address::ResourceRoots及AxumWorkGuard。
         以AsyncRuntimeHandle::spawn提交owned单元Future，再用spawn_blocking调用address::query_resources；将owned条目转为协议字段，显式提供nullable tool_path。
         目录读取、worker或UTF-8路径转换失败通过原reply返回ResourceReadFailed并省略resources；成功返回完整列表，没有匹配为[]。
-        World只克隆值，不进行扫描；闭包不借用World、不创建任务或订阅，网络回复不需要另一次World帧。
-model_config(world: &World, object: Box<dyn Any+Send>, write:bool)
-    行为：按req/update取Prepared，校验真实注册Client，克隆ModelConfigView及AxumWorkGuard；发送ClosureEvent，外层取得AsyncRuntimeHandle并提交owned单元Future执行read/replace，原oneshot回复；不创建Workspace/Agent/turn或新领域事件。
+        World只克隆值，不进行扫描；任务不借用World，网络回复不需要另一次World帧。
+model_config<T, R, F>(world: &World, request: Prepared<T, R>, operation: impl FnOnce(ModelConfigView, T) -> F)
+    行为：校验真实注册Client，克隆ModelConfigView并取得AxumWorkGuard；直接提交owned单元Future执行read/replace，原oneshot回复。
 install_workspace_monitor(world: &mut World)
     行为：DTO首次安装时，对已有Workspace调用Installed并发布当前rows；后续依赖领域探针，不按帧扫描。
-Workspace Installed回调中的spawn异步闭包
+Workspace Installed回调中的spawn异步任务
     行为：subscribe_changes后先borrow_and_update当前确认快照，再等待changes.changed/cancel/lifetime；在同一视图锁下更新owner的metadata.alias及agents并publish，不修改运行state。
         组件Changed投影也读取同一数据库确认快照，禁止用启动时旧alias或旧登记列表回滚已提交更名；整个Workspace快照按同来源revision拒绝迟到值。
         WorkspaceWatch保存实际database、active及cancel；Closing/Removed移除watch时先失效active再cancel。工作Future持AxumWorkGuard，退出后释放。
@@ -225,16 +230,16 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         客户端断开取消本连接token及网络等待，MCL来源受此token约束；已经受理的其他业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
 
-request<T, R, E>(ticket: Arc<RequestTicket>, route: &str, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static) -> (DtoRequest, ReplyFuture)
+request<T, R, E>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoRequest, ReplyFuture)
     行为：原接收端与纯投影组成ReplyFuture，原发送端交给具体领域。
-dispatch<T: IntoEvent>(world: &mut World, object: Box<dyn Any + Send>)
-    行为：具体TryFrom后发送领域请求事件；这是业务请求受理，不承担sync中转。
-query<T, R>(world: &World, object: Box<dyn Any + Send>, read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>)
+dispatch<T: IntoEvent>(world: &World, request: T)
+    行为：into_event成功后发送领域请求事件；这是业务请求受理，不承担sync中转。
+query<T, R>(world: &World, r: Prepared<T, R>, read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>)
     行为：校验真实Client及目标后只读并完成原reply。agent.usage.req读取活跃AgentStorage的token_usage内存快照，成功投影revision及usage，失败不返回统计，响应保留address及原请求id。
-records(world: &World, route: &str, object: Box<dyn Any + Send>)
-    行为：克隆实际AgentStorage及分页范围，发送ClosureEvent，外层取得AsyncRuntimeHandle并提交owned单元Future；await spawn_blocking调用对应分页core函数，join失败映射StorageErrorKind::WorkerFailed，通过原reply返回，不建立监控。
+records<T>(world: &World, r: RecordRequest<T>, read: fn(&AgentStorage, RecordRange) -> Result<RecordPage<T>, StorageError>)
+    行为：克隆实际AgentStorage及分页范围，直接提交持AxumWorkGuard的单元Future；await spawn_blocking调用对应分页core函数，join失败映射StorageErrorKind::WorkerFailed，通过原reply返回，不建立监控。
 
-query_agent_ui(world: &World, object: Box<dyn Any + Send>)
+query_agent_ui(world: &World, request: Prepared<AgentTargetDto, Option<Arc<DriverUiBundle>>>)
     行为：按实际Agent实体读取SourcesInstalled绑定的UI来源已有观察状态；未就绪返回AgentUiNotReady，不依赖旧AgentResources组件，不创建监控。
 
 project_agent_ui(value: Option<Arc<DriverUiBundle>>) -> Result<Option<AgentUiBundleDto>, ProtocolErrorDto>
@@ -304,9 +309,8 @@ ModelConfigSource
     Drop：关闭sync来源
 ModelConfigView(Arc<ModelConfigSource>)--Resource、Clone
 DtoState
-    world: RuntimeEventSender--文件请求沿普通ClosureEvent通道（装配方在PRE_UPDATE注册唯一ClosureSystem）一次取得实际Workspace根，不缓存第二份目录
+    events: RuntimeEventSender--文件请求、业务请求和连接生命周期
     ingress: IngressPolicy
-    events: Arc<OnceLock<RuntimeEventSender>>--只用于业务请求和连接生命周期
     clients: Clients
     lifetime: AxumLifetime
     impl Resource + Clone
@@ -320,9 +324,11 @@ Prepared<T, R, E = ProtocolErrorDto>
     ticket: Arc<Ticket>
     input: T
     reply: PreparedReply<R, E>
-DtoRequest
-    route: String
-    object: Arc<Mutex<Option<Box<dyn Any + Send>>>>
+WorkspaceRootRequest { workspace: String, reply: Reply<Result<PathBuf, StatusCode>> } impl Event
+ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
+RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
+DtoPayload：枚举，与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；历史、MCL和日志分页使用RecordRequest。
+DtoRequest(Arc<Mutex<Option<DtoPayload>>>)
     impl Event + Clone
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
@@ -338,7 +344,7 @@ AgentStartDto(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_
 AgentStopDto(Prepared<AgentTargetDto, (), agent_core::AgentError>)
 AgentArchiveDto(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>)
 MclCommandDto(Prepared<MclExecuteDto, MclValue, MclError>)
-    impl TryFrom<Box<dyn Any + Send>> + IntoEvent
+    impl IntoEvent
 BoundaryError
     boundary(value: ProtocolErrorDto) -> Self
     external(self) -> ProtocolErrorDto
@@ -453,6 +459,8 @@ compose
     └── 每连接唯一有界出站队列 → Axum唯一writer → WS
 
 World DTO
+├── workspace_root_system：实际工作目录
+├── model_routes_system：模型路由投影
 ├── dto_route_system：业务请求
 └── abort_control_system：中止控制
 

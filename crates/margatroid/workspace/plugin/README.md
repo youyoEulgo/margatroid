@@ -21,13 +21,12 @@
 
 ## 安装与创建请求
 
-`root` 要求绝对路径，每个 App 安装一次插件，安装时要求异步运行时已就绪。
+`root` 要求绝对路径，每个 App 安装一次插件，安装时要求异步运行时已就绪。直接调用 `AsyncRuntimeHandle::spawn` 被拒时，扫描记录错误，创建和归档回复失败，未受理的任务释放所持凭证。删除被拒时保留实体、数据库和目录，将状态改为 `Error` 并回复 `CloseFailed`。
 下例中的项目路径由调用方准备为实际目录，管理根与项目目录各自独立：
 
 ```rust
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::App;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -36,7 +35,6 @@ use workspace_plugin::WorkspacePlugin;
 
 let mut app = App::new();
 app.add_plugin(RuntimePlugin::default())
-    .add_system(RuntimePlugin::UPDATE, ClosureSystem)
     .add_plugin(AsyncRuntimePlugin)
     .add_plugin(WorkspacePlugin { root: "/srv/margatroid/workspaces".into() });
 let (sender, receiver) = oneshot::channel();

@@ -3,7 +3,7 @@
 `agent_plugin` 把 Agent 生命周期接入 mecs 调度和异步运行时。
 它使用 Agent、Workspace、工具、推理、MCL、存储等领域 core 完成创建和关闭编排。
 
-停止和启动系统分别声明 `StopAgent` 和 `StartAgent<AgentStorage>`。同帧收到两类事件时先处理停止。
+同一调度按注册顺序处理私有 `AgentCloseEvent`、`StopAgent` 和 `StartAgent<AgentStorage>`。各系统通过 `core_plugin::system(f).on::<E>()` 声明触发事件。
 
 ## 核心入口
 
@@ -14,14 +14,13 @@
 
 ## 装配插件
 
-应用先安装运行时和闭包系统，再安装 AgentPlugin：
+应用先安装两个运行时插件，再安装 AgentPlugin：
 
 ```rust
 use agent_core::AgentUpdateContext;
 use agent_plugin::AgentPlugin;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::ClosureSystem;
 use core_plugin::App;
 
 fn main() {
@@ -29,7 +28,6 @@ fn main() {
     let updates = AgentUpdateContext::new(|_, _, _| vec![], |_, _| {});
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_system(RuntimePlugin::UPDATE, ClosureSystem)
         .add_plugin(AgentPlugin::new(updates));
 }
 ```
@@ -49,8 +47,9 @@ ToolTask，以及已打开的 AgentStorage。`StartAgent` 中的 `address` 使�
 插件先调用`storage_core::read_session_state`读取稳定identity和不透明extension，再通过`Agent::with_session_state`安装到内存，并注入持有同一存储句柄的提交回调；完成后才发布实体。读取失败返回StartFailed，不创建或发布实体。运行instance每次创建独立生成，稳定会话身份由存储恢复。
 
 插件将 handle 绑定到创建任务，并安装 MclQueue、Tools、ToolTasks、ActiveInference 和存储。
-关闭先切换 Closing，再等待各实际活动及存储完成清理，最终移除实体。
-调度中按添加顺序执行 stop 系统和 start 系统。
+`AgentHandle::close` 投递 `AgentCloseEvent::Begin`，并发等待者共享 watch 结果。系统先切换 Closing，关闭受理并请求取消，再通过 `AsyncRuntimeHandle::spawn` 提交独立监督。监督等待 MCL、推理和任务结束，通过 `CloseSources` 取得并等待来源清理，关闭存储后通过 `Remove` 移除实体。这两次请求使用 `Reply::channel()`，等待期间应用仍须驱动调度。
+
+停止任务、创建回滚和关闭监督均检查提交结果。拒绝时通过原回复或共享状态报告 `CleanupFailed`，不会将未完成的清理标为成功；关闭失败后可显式重试。
 
 会话扩展统一通过`WorldAgentExt::agent_set_session_extension`更新，回调先调用`storage_core::write_session_extension`提交数据库，成功后才改变内存并发布Changed；失败转StateRejected且不改变内存或发布。无需新增事件或System，也不创建额外临时存储。生命周期测试覆盖关闭并重新打开同一存储后的身份和扩展恢复，以及存储提交失败时的观察行为。
 

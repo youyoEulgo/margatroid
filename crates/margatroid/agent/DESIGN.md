@@ -4,7 +4,7 @@
 板块：一级标题，一行注明core与plugin文件，不创建空模块。
 类型、函数：二级标题，区分公开、crate公开与私有。
 类型列出字段；函数列出签名及直接行为。
-System分别列出处理事件、接收闭包结果、提交闭包与产出事件，使用Rust类型和函数名；空项使用None。
+System分别列出处理事件、接收异步结果、提交任务与产出事件，使用Rust类型和函数名；空项使用None。
 属性不写Rust Attribute；持有关系使用树形图。
 方法使用下列层级；--仅承载简短说明，执行逻辑写入行为。
 method(args) -> xxx
@@ -73,8 +73,9 @@ AgentPlugin：Agent启动插件
     impl Plugin for AgentPlugin
         build(self, app: &mut App)
             行为：核对运行设施及schedule，插入私有AgentInstalled，在同一schedule依次注册：
-                system(stop_agent_system).on::<StopAgent>()
-                system(start_agent_system).on::<StartAgent<AgentStorage>>()
+                core_plugin::system(agent_close_system).on::<AgentCloseEvent>()
+                core_plugin::system(stop_agent_system).on::<StopAgent>()
+                core_plugin::system(start_agent_system).on::<StartAgent<AgentStorage>>()
 ```
 
 # components
@@ -147,10 +148,17 @@ StopAgent：关闭目标Agent所属启动任务的事件
 
 ```text
 -- crate公开
+agent_close_system(world: &mut World)
+    处理事件：AgentCloseEvent
+    接收异步结果：None
+    提交任务：Begin经handle_agent_close提交close_agent监督
+    产出事件：None；监督按进度发送CloseSources和Remove
+    行为：逐项调用handle_agent_close。
+
 start_agent_system(world: &mut World)
     处理事件：StartAgent<storage_core::AgentStorage>
-    接收闭包结果：None
-    提交闭包：retain_and_rollback中的独立异步补偿--仅创建后绑定/发布失败或原reply丢失
+    接收异步结果：None
+    提交任务：retain_and_rollback中的独立异步补偿--仅创建后绑定/发布失败或原reply丢失
     产出事件：None
     行为：接收StartAgent并从原reply短锁take唯一AgentReply；已被认领则跳过；校验Workspace仍Running、parent仍存活。parent为Workspace时必须等于event.workspace，为Agent时其workspace必须等于event.workspace；其他实体不能作为Agent创建父节点。
         核对parent的ToolTasks中task_id存在、未取消且仍允许绑定子Agent；在本System回复前绑定，事件不可伪造跨Workspace任务归属。
@@ -161,20 +169,20 @@ start_agent_system(world: &mut World)
         在plugin构造AgentHandle；将其关闭回调和完成等待通过tool_core::ToolTaskHandle::bind_child登记到实际创建任务，再回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。
         首次安装的完整Entity没有旧来源，Installed和首次SourcesInstalled回调必须返回空等待；来源替换仅由既有实体的独立异步受理流程完成，不把等待塞进本System。
-        bind_child拒绝或组件安装后失败时，将新句柄通过父任务retain_child_for_cleanup保存为补偿能力，再把句柄、原Sender及错误交给rollback_created_agent；必须等其close实际完成后才用原Sender回复Err。
+        bind_child拒绝或组件安装后失败时，调用retain_and_rollback保留补偿能力；受理后等待close实际完成再回复Err，提交拒绝则报告清理失败。
         创建监督在收到上述错误reply前始终持有节点操作凭证；不是先回复错误再后台清理。接收端丢失时也独立执行同一关闭监督，不丢弃新实例。
         成功通过原reply返回AgentHandle；Sender接收者已丢失也由创建监督关闭刚创建的实体。
-        只经storage_core读取已打开存储中的会话状态，不打开数据库、不提交初始化闭包、不启动Driver Lua VM；core事件以泛型P承载存储，agent_core不依赖storage_core。
+        只经storage_core读取已打开存储中的会话状态，不打开数据库、不启动Driver Lua VM；core事件以泛型P承载存储，agent_core不依赖storage_core。
 
 stop_agent_system(world: &mut World)
     处理事件：StopAgent
-    接收闭包结果：None
-    提交闭包：Future<Output = ()>
+    接收异步结果：None
+    提交任务：AsyncRuntimeHandle::spawn(Future<Output = ()>)
     产出事件：None
     行为：接收StopAgent，按完整节点查找Agent；不存在返回AgentMissing，地址重复返回错误。
         从Agent读取parent、task_id，并核对该parent的实际Address与目标父节点一致；从parent.ToolTasks按task_id取得唯一ToolTaskHandle，不按工具路径、别名或参数猜测。
-        将句柄及原reply交给异步闭包调用finish()；该任务的异步子Agent清理调用AgentHandle.close，不再发送StopAgent。
-        任务及生命周期绑定的Agent全部实际关闭后回复Ok(())；失败回复AgentError并保留监督。目标及任务均在World同步阶段按完整Entity核对，闭包不借用World。
+        handle_stop_agent用Reply::new包装原回复，克隆交给异步任务等待finish()；提交拒绝由保留端回复CleanupFailed。子Agent清理调用AgentHandle.close，不再发送StopAgent。
+        任务及生命周期绑定的Agent全部实际关闭后回复Ok(())；失败回复AgentError。目标及任务均在World同步阶段按完整Entity核对，Future不借用World。
 
 ```
 
@@ -184,28 +192,35 @@ stop_agent_system(world: &mut World)
 
 ```text
 -- crate公开
+handle_agent_close(world: &mut World, event: AgentCloseEvent)
+    行为：Begin调用prepare_close；已不存在或准备失败直接finish_close；否则runtime.spawn独立监督，catch_unwind将panic转CleanupFailed，提交拒绝同样通过finish_close发布失败。
+        CloseSources读取AgentUpdateContext并notify(SourcesClosing)，reply.send返回等待集合或错误；Remove核对存活后调用agent_core::remove_agent，reply.send(())。
+handle_stop_agent(world: &mut World, request: StopAgent)
+    行为：认领回复，执行stop_agent_system所述查找与任务提交。
+handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
+    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取sync，并从World取得RuntimeEventSender，创建CloseControl和AgentHandle。
+        notify安装发生panic或返回非空清理等待时，把等待存入CloseControl.observations并走retain_and_rollback，不在System内await。
 ```
 
 ```text
 -- 私有
-handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
-    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取sync，并从World取得RuntimeEventSender，创建CloseControl和AgentHandle。
-        notify安装发生panic或返回非空清理等待时，把等待存入CloseControl.observations并走retain_and_rollback，不在System内await。
 retain_and_rollback(runtime: &AsyncRuntimeHandle, parent: ToolTaskHandle, handle: AgentHandle, reply: Option<AgentReply>, failure: AgentError)
-    行为：parent.retain_child_for_cleanup保留关闭能力，runtime.spawn独立任务等待handle.close后回复原错误；接收者已丢失则不回复但仍完成清理。
+    行为：parent.retain_child_for_cleanup保留关闭能力，runtime.spawn独立任务等待handle.close后回复原错误或合并清理错误；提交拒绝用保留的Reply报告CleanupFailed，无回复端则tracing记录。
 request_close(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>) -> AgentCloseFuture
     行为：立即订阅result，在status短锁中裁决Idle/Failed转Running、Closed直接成功；Running只共享本次结果。
-        通过sender.send_event(ClosureEvent::new(...))向World投递一次普通闭包事件，从World取得AsyncRuntimeHandle后spawn独立close_agent监督；catch_unwind转CleanupFailed，最终更新status及watch。
+        转Running时通过sender.send_event投递AgentCloseEvent::Begin { entity, control }。
         返回Future只等待watch，取消或丢弃等待不取消已排队关闭监督；Failed后显式close可重试。
-world_call<R: Send + 'static>(sender: &RuntimeEventSender, op: impl FnOnce(&mut World) -> Result<R, AgentError> + Send + 'static) -> Future<Output = Result<R, AgentError>>
-    行为：一次World闭包及原oneshot交接，不跨await持World或组件借用。
-close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>) -> Future<Output = Result<(), AgentError>>
-    行为：world_call校验完整Entity，已不存在则成功；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
-        tasks.close_admission后同步取消全部任务，推理retire_source并cancel；World外依次等drain、推理，再join_all所有自身任务finish，汇总清理错误。
+finish_close(control: &CloseControl, result: Result<(), AgentError>)
+    行为：同步更新status与watch为Closed或Failed。
+prepare_close(world: &mut World, entity: Entity) -> Result<Option<CloseContext>, AgentError>
+    行为：校验完整Entity，已不存在则Ok(None)；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
+        tasks.close_admission后同步取消全部任务，推理retire_source并cancel；返回CloseContext { drain, tasks, inference, storage }。
+close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>, context: CloseContext) -> Future<Output = Result<(), AgentError>>
+    行为：World外依次等drain、推理，再join_all所有自身任务finish，汇总清理错误。
         不关闭Agent.parent内的创建任务；只清理本实体拥有的任务，避免父任务finish与Agent关闭形成回路。
-        执行收口成功后world_call执行SourcesClosing，将返回等待并入control.observations，take后join_all；监控及当前blocking读取全部真实退出才继续。
+        执行收口成功后通过Reply::channel()发送AgentCloseEvent::CloseSources，将返回等待并入control.observations，take后join_all；监控及当前blocking读取全部真实退出才继续。
         spawn_blocking执行storage_core::close_storage并等待成功；所有克隆统一拒绝后续访问，不以drop一个Arc代替关闭。
-        最后world_call核对Entity并调用agent_core::remove_agent，despawn后notify(Removed)。错误保留Closing实体和控制能力，供显式重试；不移动或删除目录。
+        最后发送AgentCloseEvent::Remove并等待Reply确认；不移动或删除目录。
 
 ```
 
@@ -215,6 +230,10 @@ close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseContro
 
 ```text
 -- 私有，定义于agent_plugin
+AgentCloseEvent：Clone + Event
+    Begin { entity: Entity, control: Arc<CloseControl> }
+    CloseSources { entity: Entity, reply: Reply<Result<Vec<AgentObservationWait>, AgentError>> }
+    Remove { entity: Entity, reply: Reply<()> }
 AgentInstalled：plugin内部Resource
     sync: AgentUpdateContext
 CloseControl

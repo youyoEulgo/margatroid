@@ -7,9 +7,8 @@ use std::time::Duration;
 use address::Address;
 use agent_core::{Agent, AgentState, WorldAgentExt};
 use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimeHandle;
+use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use client_core::ClientFrame;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use futures_util::{FutureExt, StreamExt};
 use inference_core::{
@@ -318,8 +317,8 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         source: source_alive.clone(),
         instance: agent_instance.clone(),
     };
+    let events = world.event_sender();
     let context = InferenceContext {
-        cleanup_notification: None,
         delivery: StreamDelivery {
             diagnostic_storage: world
                 .get_component::<storage_core::AgentStorage>(agent)
@@ -362,42 +361,45 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
     let launch = InferenceLaunchGuard {
         fallback: InferenceLaunchFallback {
             slot: Arc::new(Mutex::new(Some(context))),
-            handle,
+            handle: handle.clone(),
         },
         armed: true,
     };
-    // The owned guard survives submission, dispatch, and future cancellation.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        world.send_event(ClosureEvent::new(move |world| {
-            // Acquire queue senders only after dispatch, avoiding a queued self-cycle.
-            let events = world.event_sender();
-            if let Some(context) = launch
-                .fallback
-                .slot
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_mut()
-            {
-                context.cleanup_notification = Some((events.clone(), cleanup));
-            }
-            let fallback = launch.fallback.clone();
-            world
-                .get_resource::<AsyncRuntimeHandle>()
-                .expect("inference async runtime missing")
-                .spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(launch_inference(launch))
-                        .catch_unwind()
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(InferenceLaunchError {
-                                fallback: Some(fallback),
-                                error: error(Kind::TaskPanicked, "inference launch panicked"),
-                            })
-                        });
-                    events.send_event(InferenceLaunchResult(result));
+    let fallback = launch.fallback.clone();
+    let rejected_cleanup = cleanup.clone();
+    if let Err(failure) = world
+        .get_resource::<AsyncRuntimeHandle>()
+        .expect("inference async runtime missing")
+        .spawn(async move {
+            let result = std::panic::AssertUnwindSafe(launch_inference(launch))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    Err(InferenceLaunchError {
+                        fallback: Some(fallback),
+                        error: error(Kind::TaskPanicked, "inference launch panicked"),
+                    })
                 });
-        }));
-    }));
+            events.send_event(InferenceLaunchResult(result));
+            // Keep the runtime's tracked task alive through the supervisor join.
+            notify_cleanup(handle, events, cleanup).await;
+        })
+    {
+        // The rejected future drops the armed guard before spawn returns.
+        tracing::error!(%failure, "inference launch rejected");
+        world.send_event(rejected_cleanup);
+    }
+}
+
+async fn notify_cleanup(
+    handle: InferenceHandle,
+    events: app_runtime_plugin::RuntimeEventSender,
+    cleanup: InferenceCleanupFinished,
+) {
+    if let Err(failure) = handle.wait_finished().await {
+        tracing::error!(%failure, "inference task failed");
+    }
+    events.send_event(cleanup);
 }
 
 #[derive(Clone)]
@@ -415,9 +417,6 @@ impl InferenceLaunchFallback {
             .take()
         {
             finish_inference(&mut context, Err(failure));
-            if let Some((events, notification)) = context.cleanup_notification.take() {
-                events.send_event(notification);
-            }
         }
     }
 }
@@ -584,9 +583,6 @@ async fn supervise_inference(mut context: InferenceContext) {
         Err(failure) => Err(failure),
     };
     finish_inference(&mut context, result);
-    if let Some((events, notification)) = context.cleanup_notification.take() {
-        events.send_event(notification);
-    }
 }
 
 async fn commit_session_extension(
@@ -603,39 +599,58 @@ async fn commit_session_extension(
     let request_id = context.request.id.clone();
     let cancel = context.request.cancel.clone();
     let source = context.delivery.source_alive.clone();
-    let (reply, result) = tokio::sync::oneshot::channel();
+    let (reply, result) = Reply::channel();
     let sender = context
         .world
         .upgrade()
         .ok_or_else(|| error(Kind::Cancelled, "inference runtime retired"))?;
-    sender.send_event(ClosureEvent::new(move |world| {
-        let current = !cancel.is_cancelled()
-            && source.load(std::sync::atomic::Ordering::Acquire)
-            && world
-                .get_component::<Agent>(agent)
-                .is_some_and(|component| {
-                    component.instance() == instance && component.state() != AgentState::Closing
-                })
-            && world
-                .get_component::<ActiveInference>(agent)
-                .and_then(|active| active.current.as_ref())
-                .is_some_and(|handle| {
-                    handle.request_id == request_id
-                        && Arc::ptr_eq(&handle.source_lease(), &source)
-                        && !handle.cancel.is_cancelled()
-                });
-        let outcome = if current {
-            world
-                .agent_set_session_extension(agent, &instance, Some(value))
-                .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))
-        } else {
-            Err(error(Kind::Cancelled, "stale inference session extension"))
-        };
-        let _ = reply.send(outcome);
-    }));
+    sender.send_event(InferenceSessionCommit {
+        agent,
+        instance,
+        request_id,
+        cancel,
+        source,
+        value,
+        reply,
+    });
     result
         .await
         .map_err(|_| error(Kind::CleanupFailed, "session extension commit reply closed"))?
+}
+
+pub(crate) fn handle_session_commit(world: &mut World, commit: InferenceSessionCommit) {
+    let InferenceSessionCommit {
+        agent,
+        instance,
+        request_id,
+        cancel,
+        source,
+        value,
+        reply,
+    } = commit;
+    let current = !cancel.is_cancelled()
+        && source.load(std::sync::atomic::Ordering::Acquire)
+        && world
+            .get_component::<Agent>(agent)
+            .is_some_and(|component| {
+                component.instance() == instance && component.state() != AgentState::Closing
+            })
+        && world
+            .get_component::<ActiveInference>(agent)
+            .and_then(|active| active.current.as_ref())
+            .is_some_and(|handle| {
+                handle.request_id == request_id
+                    && Arc::ptr_eq(&handle.source_lease(), &source)
+                    && !handle.cancel.is_cancelled()
+            });
+    let outcome = if current {
+        world
+            .agent_set_session_extension(agent, &instance, Some(value))
+            .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))
+    } else {
+        Err(error(Kind::Cancelled, "stale inference session extension"))
+    };
+    let _ = reply.send(outcome);
 }
 
 fn finish_inference(

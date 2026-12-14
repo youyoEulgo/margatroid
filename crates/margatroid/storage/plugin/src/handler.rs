@@ -1,7 +1,6 @@
 use crate::types::{Reply, StorageContext, StorageOutput, StorageResult, StorageTaskError};
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
 use core_plugin::World;
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -47,39 +46,39 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
         );
         return;
     }
+    // Keep the guard alive until spawn returns so rejection wins over cancellation.
+    let pending = Arc::new(crate::types::PendingReply {
+        reply: reply.clone(),
+        active: true.into(),
+    });
     let context = StorageContext {
         owner: request.owner,
         storage,
         operation: request.operation,
         cancel: request.cancel,
         reply: reply.clone(),
-        pending: crate::types::PendingReply {
-            reply: reply.clone(),
-            active: true,
-        },
+        pending: pending.clone(),
     };
     let submitted = catch_unwind(AssertUnwindSafe(|| {
-        world.send_event(ClosureEvent::new(move |world| {
-            let events = world.event_sender();
-            world
-                .get_resource::<AsyncRuntimeHandle>()
-                .unwrap()
-                .spawn(async move {
-                    let owner = context.owner;
-                    let reply = context.reply.clone();
-                    let result = match tokio::spawn(storage_task(context)).await {
-                        Ok(result) => result,
-                        Err(error) => Err(StorageTaskError {
-                            owner: Some(owner),
-                            reply: Some(reply),
-                            error: StorageError::new(K::WorkerFailed, error),
-                        }),
-                    };
-                    events.send_event(StorageResult(result));
-                });
-        }));
+        let runtime = world.get_resource::<AsyncRuntimeHandle>()?;
+        let events = world.event_sender();
+        runtime
+            .spawn(async move {
+                let owner = context.owner;
+                let reply = context.reply.clone();
+                let result = match tokio::spawn(storage_task(context)).await {
+                    Ok(result) => result,
+                    Err(error) => Err(StorageTaskError {
+                        owner: Some(owner),
+                        reply: Some(reply),
+                        error: StorageError::new(K::WorkerFailed, error),
+                    }),
+                };
+                events.send_event(StorageResult(result));
+            })
+            .ok()
     }));
-    if submitted.is_err() {
+    if !matches!(submitted, Ok(Some(()))) {
         deliver(
             &reply,
             Err(StorageError::new(
@@ -150,7 +149,7 @@ async fn storage_task(context: StorageContext) -> Result<StorageOutput, StorageT
         operation,
         cancel,
         reply,
-        mut pending,
+        pending,
     } = context;
     let (sender, receiver) = mpsc::sync_channel(1);
     let mut guard = WorkerGuard {
@@ -159,7 +158,9 @@ async fn storage_task(context: StorageContext) -> Result<StorageOutput, StorageT
         active: true,
         worker: None,
     };
-    pending.active = false;
+    pending
+        .active
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     guard.worker = Some(tokio::task::spawn_blocking(move || {
         let result = catch_unwind(AssertUnwindSafe(|| {
             if cancel.is_cancelled() {

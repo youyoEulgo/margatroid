@@ -22,7 +22,7 @@ fn create_backend(
 
 应用启动入口负责创建初始目录，安装器负责部署配置及资源。[主程序](../../../apps/margatroid/src/main.rs)展示了创建目录、运行应用、打印地址和响应退出信号的完整流程。
 
-装配仅在 PRE_UPDATE 注册一个 `ClosureSystem`。后台 World 回写通过 `RuntimeEventSender` 投递普通 `ClosureEvent`；异步工作由闭包捕获所属领域上下文并提交 `AsyncRuntimeHandle::spawn`，完成后发送私有具名结果事件。各业务 System 的阶段及相对注册顺序沿原装配保留，主循环不等待某个任务的结果。
+各领域显式注册 System 的事件输入，直接用 `AsyncRuntimeHandle::spawn` 提交异步工作。需要 World 处理的请求通过 `RuntimeEventSender` 发送具名事件，一次性结果可直接回复。关闭时先等待业务生产者收口，再停止提交；执行器回收任务期间 World 继续处理剩余请求，线程回收且事件队列为空才正常退出。
 
 ## 运行与退出
 

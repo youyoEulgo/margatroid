@@ -40,6 +40,8 @@ TEMP Block 以运行 instance 与 Block 名为键保存在内存，快照同样�
 4. 历史或日志确认提交后更新 watch 水位，监控方按真实 sequence 分页追齐记录。
 5. Agent 生命周期等待任务、记录写入和文件 worker 收口，再显式调用 `close_storage`。
 
+`StorageRequest` 由 [plugin](plugin/README.md) 直接调用 `AsyncRuntimeHandle::spawn` 提交。运行时拒绝提交时，原 oneshot 收到 `WorkerFailed`；提交成功不代表写入已完成。
+
 Agent 的 token 用量在打开管理库时从全部持久 assistant 历史重建，不增加表或列。
 两种历史追加入口都在同一连接锁内增量累计，提交成功且用量变化后才更新独立的 watch。
 `token_usage` 读取当前汇总，`subscribe_usage` 订阅完整汇总；Block 回档不影响用量。

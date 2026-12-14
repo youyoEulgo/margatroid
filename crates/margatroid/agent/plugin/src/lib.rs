@@ -44,6 +44,10 @@ impl Plugin for AgentPlugin {
             .insert_resource(AgentInstalled { sync: self.sync });
         app.add_system(
             &self.schedule,
+            core_plugin::system(system::agent_close_system).on::<types::AgentCloseEvent>(),
+        )
+        .add_system(
+            &self.schedule,
             core_plugin::system(system::stop_agent_system).on::<agent_core::StopAgent>(),
         )
         .add_system(

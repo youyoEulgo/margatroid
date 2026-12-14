@@ -5,13 +5,13 @@
 工具 runner 的执行监督入口见 [tool_plugin](../../tool/plugin/README.md)。
 [Cargo 清单](Cargo.toml) 展示依赖，[lib](src/lib.rs) 展示公开插件配置。
 
-停止系统由 `StopDriverLuaVm` 或 `StopResult` 触发，启动系统由 `StartDriverLuaVm` 或 `StartResult` 触发，退出系统由 `DriverLuaVmExited` 触发。同帧按停止、启动、退出的顺序处理。
+停止系统由 `StopDriverLuaVm` 或 `StopResult` 触发，启动系统由 `StartDriverLuaVm` 或 `StartResult` 触发，退出系统由 `DriverLuaVmExited` 触发，日志回合查询系统由 `LookupDriverTurn` 触发。四个系统通过 `core_plugin::system(f).on::<E>()` 在同一调度中依次注册。
 
 ## 围绕这些对象接入
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |
-| `LuaRuntimePlugin` | 配置调度与 VM 预算，安装启停及退出处理 System |
+| `LuaRuntimePlugin` | 配置调度与 VM 预算，安装启停、退出和日志回合查询系统 |
 | `LuaRuntimeConfig` | 保存内存、源码、启动等待与 hook 配置 |
 | `StartDriverLuaVm` | 传入 owner、workspace、程序、环境及启动回复端 |
 | `DriverLuaVmInstance` | 用完整 owner Entity 和 start_id 标识一次启动 |
@@ -22,7 +22,7 @@
 ## 从应用安装到启动回复
 
 完整应用安装见 [运行测试](tests/runtime.rs) 的 `Fixture::new`：
-先安装 `RuntimePlugin`，在 `RuntimePlugin::PRE_UPDATE` 安装一次 `ClosureSystem`，再安装 `AsyncRuntimePlugin`，
+先安装 `RuntimePlugin` 和 `AsyncRuntimePlugin`，
 随后使用下面的公开入口安装独立 VM 处理：
 
 ```rust
@@ -55,11 +55,11 @@ fn install_lua_runtime(app: &mut App) {
 启停事件与内部结果的调度入口见 [system](src/system.rs)，处理流程见 [handler](src/handler.rs)，线程监督见 [types](src/types.rs)。
 多个线程等待者共享 join 结果；收口失败时组件和控制能力继续由监督者持有。
 
-启停协调通过普通 `ClosureEvent` 进入 World，外层闭包取得 `AsyncRuntimeHandle`，
-再提交持有完整上下文且 `Output = ()` 的监督 Future。内部 Tokio 任务返回原领域 Result，
+启停处理直接调用 `AsyncRuntimeHandle::spawn`。启动与 join 监督均受理后才创建线程；拒绝时撤销组件并回复 `Closed`。停止提交若在运行时排空期间被拒绝，已受理的 join 监督接管停止上下文，仍须确认 ended 和线程 join 才能回复成功。
+内部 Tokio 任务返回原领域 Result，
 监督者通过 `RuntimeEventSender` 发送私有 `StartResult` / `StopResult` 事件，原启停 System 读取并回复。
 内部任务 panic/cancel 的 `JoinError` 转为 `CleanupFailed`，保留实例和原 reply；启动失败仍取消并等待停止清理，停止失败仍等待真实线程 join。
-`with_schedule` 只配置领域 System，闭包事件不绑定 schedule；日志查询当前 turn 同样发送 `ClosureEvent`。
+日志通过 `Reply::channel()` 创建一次回复，发送私有事件 `LookupDriverTurn`。系统核对 owner 和 start_id，再读取 Agent 当前 turn；实例不匹配或没有 Agent 时返回 `None`。等待回复和排空运行时期间仍须驱动 `with_schedule` 指定的调度。
 
 ## 业务身份怎样保留
 
@@ -69,7 +69,7 @@ owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspac
 并通过 `execution_finished` 等待其任务创建交接与子 Agent 清理。
 独立 VM 自身的 ready/wake 服务于嵌入入口，业务 Agent 等待由 `LuaServices` 转交实际 AgentWakeSlot。
 
-MECS be55e7e 适配后，现有 29 个运行集成测试通过，覆盖启动失败清理、宿主 panic、重复停止、自然退出及真实线程/进程收口。
+`cargo test -p lua_runtime_plugin --test runtime` 覆盖运行时排空时的启动拒绝和停止收口、日志回合查询、宿主 panic、重复停止、自然退出及真实线程/进程收口。
 
 ## 继续查接口与示例
 

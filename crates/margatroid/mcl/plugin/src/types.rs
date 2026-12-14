@@ -14,7 +14,6 @@ pub(crate) struct CommandContext {
     pub operation: MclOperation,
     pub cancel: CancellationToken,
     pub events: RuntimeEventSender,
-    pub world: RuntimeEventSender,
     pub instance: Option<String>,
     pub turn: Option<String>,
     pub prompts: BTreeMap<String, PathBuf>,
@@ -35,6 +34,7 @@ pub(crate) struct CommandCompletion {
     pub owns_lock: bool,
     pub drain: mcl_core::MclDrain,
     pub world: RuntimeEventSender,
+    pub started: bool,
     pub settled: bool,
 }
 impl CommandCompletion {
@@ -70,7 +70,11 @@ impl Drop for CommandCompletion {
         if !self.settled {
             self.finish(Err(mcl_core::MclError::new(
                 mcl_core::MclErrorKind::CleanupFailed,
-                "MCL worker ended without confirmed completion",
+                if self.started {
+                    "MCL worker ended without confirmed completion"
+                } else {
+                    "MCL execution was not started by the async runtime"
+                },
             )));
         }
     }

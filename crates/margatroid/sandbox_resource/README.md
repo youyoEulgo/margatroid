@@ -25,7 +25,7 @@
 1. 调用入口完成资源地址解析、资源种类和跨类别 alias 检查。
 2. 装配运行时、`SandboxObserverFactory` 与 `SandboxResourcePlugin`。
 3. 为存活 owner 发送 `ImportSandbox`，提供合法 alias、绝对路径、取消令牌和回复端。
-4. blocking worker 调用 `read_sandbox`，完成后由 ECS 登记规范路径并回复。
+4. plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。拒绝提交时回复 `WorkerFailed`；受理后由 blocking worker 调用 `read_sandbox`，完成后由 ECS 登记规范路径并回复。
 5. 为 owner 装配 `SelectedSandbox`，通过 `sandbox_select` 选择已登记 alias。
 6. 活动创建方按登记路径调用 `read_sandbox`，取得规范脚本入口。
 

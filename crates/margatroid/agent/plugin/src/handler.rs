@@ -1,5 +1,5 @@
 use crate::{
-    types::{CloseControl, CloseStatus},
+    types::{AgentCloseEvent, CloseControl, CloseStatus},
     AgentInstalled,
 };
 use address::{Address, WorldAddressExt};
@@ -8,15 +8,13 @@ use agent_core::{
     AgentUpdateContext, AgentUpdateKind, StartAgent, StopAgent, WorldAgentExt,
 };
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use closure_plugin::ClosureEvent;
+use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, World};
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
 use mcl_core::{MclQueue, WorldMclExt};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use storage_core::AgentStorage;
-use tokio::sync::oneshot;
 use tool_core::{ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};
 use tool_resource_core::Tools;
 use workspace_core::{Workspace, WorkspaceState};
@@ -253,7 +251,10 @@ fn retain_and_rollback(
     if let Err(e) = parent.retain_child_for_cleanup(handle.entity(), task_close(handle.clone())) {
         tracing::error!(%e,"could not retain failed Agent creation cleanup");
     }
-    runtime.spawn(async move {
+    let reply = reply.map(Reply::new);
+    let pending = reply.clone();
+    let original = failure.clone();
+    if let Err(error) = runtime.spawn(async move {
         let result = handle.close().await;
         let failure = match result {
             Ok(()) => failure,
@@ -262,7 +263,14 @@ fn retain_and_rollback(
         if let Some(reply) = reply {
             let _ = reply.send(Err(failure));
         }
-    });
+    }) {
+        let failure = cleanup(format!("{original}; creation rollback rejected: {error}"));
+        if let Some(reply) = pending {
+            let _ = reply.send(Err(failure));
+        } else {
+            tracing::error!(%failure);
+        }
+    }
 }
 
 pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
@@ -304,10 +312,14 @@ pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
             let runtime = world
                 .get_resource::<AsyncRuntimeHandle>()
                 .expect("async runtime missing");
-            runtime.spawn(async move {
+            let pending = Reply::new(reply);
+            let reply = pending.clone();
+            if let Err(error) = runtime.spawn(async move {
                 let result = task.finish().await.map_err(cleanup);
                 let _ = reply.send(result);
-            });
+            }) {
+                let _ = pending.send(Err(cleanup(error)));
+            }
         }
     }
 }
@@ -326,26 +338,7 @@ fn request_close(
         if !matches!(*status, CloseStatus::Running) {
             *status = CloseStatus::Running;
             control.result.send_replace(CloseStatus::Running);
-            let ctl = control.clone();
-            let execute = sender.clone();
-            sender.send_event(ClosureEvent::new(move |world| {
-                world
-                    .get_resource::<AsyncRuntimeHandle>()
-                    .expect("async runtime missing")
-                    .spawn(async move {
-                        let result = AssertUnwindSafe(close_agent(execute, entity, ctl.clone()))
-                            .catch_unwind()
-                            .await
-                            .unwrap_or_else(|_| Err(cleanup("Agent close supervisor panicked")));
-                        let state = match result {
-                            Ok(()) => CloseStatus::Closed,
-                            Err(e) => CloseStatus::Failed(e),
-                        };
-                        let mut phase = ctl.status.lock().unwrap_or_else(|e| e.into_inner());
-                        *phase = state.clone();
-                        ctl.result.send_replace(state);
-                    });
-            }));
+            sender.send_event(AgentCloseEvent::Begin { entity, control: control.clone() });
         }
     }
     Box::pin(async move {
@@ -363,22 +356,59 @@ fn request_close(
     })
 }
 
-async fn world_call<R: Send + 'static>(
-    sender: &RuntimeEventSender,
-    op: impl FnOnce(&mut World) -> Result<R, AgentError> + Send + 'static,
-) -> Result<R, AgentError> {
-    let (tx, rx) = oneshot::channel();
-    sender.send_event(ClosureEvent::new(move |world| {
-        let _ = tx.send(op(world));
-    }));
-    rx.await.map_err(|_| cleanup("World close response lost"))?
+fn finish_close(control: &CloseControl, result: Result<(), AgentError>) {
+    let state = match result {
+        Ok(()) => CloseStatus::Closed,
+        Err(e) => CloseStatus::Failed(e),
+    };
+    let mut phase = control.status.lock().unwrap_or_else(|e| e.into_inner());
+    *phase = state.clone();
+    control.result.send_replace(state);
 }
-async fn close_agent(
-    sender: RuntimeEventSender,
-    entity: Entity,
-    control: Arc<CloseControl>,
-) -> Result<(), AgentError> {
-    let context = world_call(&sender, move |world| {
+
+pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
+    match event {
+        AgentCloseEvent::Begin { entity, control } => {
+            let context = match prepare_close(world, entity) {
+                Ok(Some(context)) => context,
+                Ok(None) => return finish_close(&control, Ok(())),
+                Err(error) => return finish_close(&control, Err(error)),
+            };
+            let sender = world.event_sender();
+            let runtime = world.get_resource::<AsyncRuntimeHandle>().expect("async runtime missing");
+            let ctl = control.clone();
+            if let Err(error) = runtime.spawn(async move {
+                let result = AssertUnwindSafe(close_agent(sender, entity, ctl.clone(), context))
+                    .catch_unwind().await
+                    .unwrap_or_else(|_| Err(cleanup("Agent close supervisor panicked")));
+                finish_close(&ctl, result);
+            }) {
+                finish_close(&control, Err(cleanup(error)));
+            }
+        }
+        AgentCloseEvent::CloseSources { entity, reply } => {
+            let waits = world.get_resource::<AgentUpdateContext>().cloned()
+                .ok_or_else(|| cleanup("Agent update context missing"))
+                .map(|sync| sync.notify(world, entity, AgentUpdateKind::SourcesClosing));
+            let _ = reply.send(waits);
+        }
+        AgentCloseEvent::Remove { entity, reply } => {
+            if world.is_alive(entity) {
+                agent_core::remove_agent(world, entity);
+            }
+            let _ = reply.send(());
+        }
+    }
+}
+
+struct CloseContext {
+    drain: mcl_core::MclDrain,
+    tasks: ToolTasks,
+    inference: Option<inference_core::InferenceHandle>,
+    storage: AgentStorage,
+}
+
+fn prepare_close(world: &mut World, entity: Entity) -> Result<Option<CloseContext>, AgentError> {
         if !world.is_alive(entity) {
             return Ok(None);
         }
@@ -407,12 +437,16 @@ async fn close_agent(
             .get_component::<AgentStorage>(entity)
             .ok_or_else(|| cleanup("Agent storage missing"))?
             .clone();
-        Ok(Some((drain, tasks, inference, storage)))
-    })
-    .await?;
-    let Some((drain, tasks, inference, storage)) = context else {
-        return Ok(());
-    };
+        Ok(Some(CloseContext { drain, tasks, inference, storage }))
+}
+
+async fn close_agent(
+    sender: RuntimeEventSender,
+    entity: Entity,
+    control: Arc<CloseControl>,
+    context: CloseContext,
+) -> Result<(), AgentError> {
+    let CloseContext { drain, tasks, inference, storage } = context;
     let mut errors = Vec::new();
     if let Err(e) = drain.wait().await {
         errors.push(e.to_string());
@@ -437,14 +471,9 @@ async fn close_agent(
     if !errors.is_empty() {
         return Err(cleanup(errors.join("; ")));
     }
-    let waits = world_call(&sender, move |world| {
-        let sync = world
-            .get_resource::<AgentUpdateContext>()
-            .cloned()
-            .ok_or_else(|| cleanup("Agent update context missing"))?;
-        Ok(sync.notify(world, entity, AgentUpdateKind::SourcesClosing))
-    })
-    .await?;
+    let (reply, rx) = Reply::channel();
+    sender.send_event(AgentCloseEvent::CloseSources { entity, reply });
+    let waits = rx.await.map_err(|_| cleanup("World close response lost"))??;
     control
         .observations
         .lock()
@@ -468,11 +497,7 @@ async fn close_agent(
         .await
         .map_err(cleanup)?
         .map_err(cleanup)?;
-    world_call(&sender, move |world| {
-        if world.is_alive(entity) {
-            agent_core::remove_agent(world, entity);
-        }
-        Ok(())
-    })
-    .await
+    let (reply, rx) = Reply::channel();
+    sender.send_event(AgentCloseEvent::Remove { entity, reply });
+    rx.await.map_err(|_| cleanup("World close response lost"))
 }

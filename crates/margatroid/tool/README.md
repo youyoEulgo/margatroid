@@ -20,10 +20,12 @@ Tool 领域把一次工具调用组织为可回复、可交互、可清理的任
 ## 跟随一次调用
 
 1. 调用者提交请求；plugin 取得工具程序、schema、工作目录和沙箱启动脚本路径。
-2. 宿主登记任务，通过普通 `ClosureEvent` 取得异步运行时并提交 owned Future，启动独立 runner；Lua 加载程序，调用 `configure(arguments, context)`。
+2. 宿主登记任务，直接调用 `AsyncRuntimeHandle::spawn` 提交启动任务。监督器启动独立 runner；Lua 加载程序，调用 `configure(arguments, context)`。
 3. 宿主确认配置，开放执行能力，再调用 `execute(arguments, context)`。
 4. Lua 用 `return_result` 交付原调用的一次回复，随后继续处理输入与输出。
 5. `finish` 或程序退出进入清理；监督器等到实际资源回收后移除任务。
+
+自动 Lua 任务和工具 worker 通过 `LuaServices` 访问共享业务能力。插件在 `PRE_UPDATE` 处理私有 `ServiceEvent`，因此等待服务回复和任务清理期间仍需推进应用调度。
 
 下面的即时工具把参数作为结果交付，并显式结束自身：
 

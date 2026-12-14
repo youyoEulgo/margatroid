@@ -4,9 +4,9 @@
 
 ## 接入应用
 
-`AbortTurnControl` 在 `PRE_UPDATE` 触发中止控制，`DtoRequest` 在 `UPDATE` 触发路由。`ClosureSystem` 自行声明 `ClosureEvent`，装配时直接注册该系统。
+`PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统，`DtoRequest` 在 `UPDATE` 触发路由。各系统通过 `.on::<事件类型>()` 声明输入。普通请求按 `DtoPayload` 枚举携带对应输入与回复，不携带可执行代码。
 
-完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、World闭包、Axum服务、配置及客户端集合，通过 `add_system(RuntimePlugin::PRE_UPDATE, ClosureSystem)` 注册唯一闭包System，再安装领域插件和 `DtoPlugin::new()`。闭包API仅使用 `closure_plugin::{ClosureEvent, ClosureSystem}`；保留中止控制和业务路由System的既有顺序。
+完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、Axum服务、配置及客户端集合，再安装领域插件和 `DtoPlugin::new()`。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：
 
@@ -47,11 +47,11 @@ let workspace_updates = bindings.workspace;
 
 客户端注册身份保存在共享Clients Resource的连接槽位，字段为connection_id、client_type与name。注册成功返回name和client_type，网络MCL使用独立External来源及该连接的取消token；Workspace与Agent继续按自己的实体地址定位。
 
-World回调通过 `RuntimeEventSender::send_event(ClosureEvent::new(...))` 投递；只发送通知的上下文也使用 `RuntimeEventSender`，入口就绪状态继续保存在共享 `Arc<OnceLock<_>>`。异步操作由外层ClosureEvent取得运行时，提交owned `Future<Output = ()>`；业务结果通过原oneshot回复，监控调用方显式等待结果并报告任务失败。没有通用兼容层或新增公开业务事件。
+装配时直接取得 `RuntimeEventSender`。文件请求与模型刷新通过 `Reply` 等待目录或投影确认，等待期间响应 Axum 停止信号。异步操作直接调用 `AsyncRuntimeHandle::spawn`，业务结果通过原请求回复；拒绝提交时回复错误或撤销监控登记并记录诊断。监控持有工作凭证直至实际退出。
 
 来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份并取消连接token。领域中已受理的任务继续沿各自的监督流程完成。
 
-DTO单元测试覆盖磁盘来源过滤、原子替换、设置来源生命周期，以及记录/UI监控在ClosureEvent尚未执行时取消仍必须等待真实完成。`records`回归还覆盖内部压缩审计超过100000节点时，用户消息与工具完成记录仍保留真实序号并完整编码。`cargo test -p dto_plugin --lib`的9项测试通过。
+`cargo test -p dto_plugin --lib` 覆盖磁盘来源过滤、原子替换、设置来源生命周期、记录/UI监控取消后无需新帧即可收口、目录与模型事件注册，以及投影待回复时停止监控。`records`回归还覆盖内部压缩审计超过100000节点时，用户消息与工具完成记录仍保留真实序号并完整编码。
 
 [WebSocket集成测试](../../compose/tests/dto_websocket.rs)中的`large_internal_compaction_audit_keeps_later_user_and_tool_messages_live`使用临时存储与独立loopback服务，在一条大型内部压缩审计之后连续两轮写入用户/工具完成消息，确认同一连接持续收到通知且能查询完整审计，无需刷新或重连。服务端完整记录不套用客户端参数节点/深度预算；客户端入站限制仍由protocol执行。测试不连接生产服务或修改用户Agent数据。
 

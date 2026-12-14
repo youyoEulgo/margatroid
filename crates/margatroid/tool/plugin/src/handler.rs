@@ -12,32 +12,32 @@ use std::time::{Duration, Instant};
 
 use agent_core::{Agent, AgentState};
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use closure_plugin::ClosureEvent;
-use core_plugin::World;
+use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
+use core_plugin::{Entity, Event, World};
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
-use sandbox_resource_core::{read_sandbox, SandboxReadLimits, Sandboxes, SelectedSandbox};
-use serde::de::DeserializeOwned;
+use sandbox_resource_core::{SandboxReadLimits, Sandboxes, SelectedSandbox, read_sandbox};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tool_core::{
-    parse_tool_result, InitToolTasks, ToolConfiguration, ToolError, ToolErrorKind as Kind,
-    ToolExecuteRequest, ToolTaskHandle, ToolTasks,
+    InitToolTasks, ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
+    ToolTaskHandle, ToolTasks, parse_tool_result,
 };
 use tool_resource_core::{RegisterToolsRequest, RegistrationId, TaskReference, ToolEntry, Tools};
 use workspace_core::Workspace;
 
+use crate::ToolPlugin;
 use crate::types::{
     HostFrame, HostWire, NoExternalSchema, RunnerFrame, RunnerRequest, RunnerWire, SharedBridge,
     ToolContext, ToolExecutionContext, ToolLaunchError, ToolLaunchOutput, ToolLaunchResult,
     WorkerBridge,
 };
-use crate::ToolPlugin;
 
 fn error(kind: Kind, message: impl Into<String>) -> ToolError {
     ToolError::new(kind, message)
@@ -266,52 +266,17 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
     let finish_id = request.id.clone();
     let finish_world = weak.clone();
     let finish: tool_core::TaskFinish = Arc::new(move |handle| {
-        let (tx, rx) = oneshot::channel();
-        let gate = cleanup.clone();
-        let tasks = finish_tasks.clone();
-        let id = finish_id.clone();
-        let world = finish_world.clone();
-        let cleanup_world = world.upgrade();
-        let proof = finish_proven.clone();
-        let cleanup_task = async move {
-            let _gate = gate.lock().await;
-            let result = async {
-                if handle.is_cleanup_complete() {
-                    return Ok(());
-                }
-                handle.wait_execution_ended().await?;
-                if !proof.load(Ordering::Acquire) {
-                    return Err(error(
-                        Kind::CleanupFailed,
-                        "execution exited without runner cleanup proof; task retained",
-                    ));
-                }
-                if let Some(sender) = world.upgrade() {
-                    crate::services::finish_task(sender, handle.clone()).await?;
-                }
-                handle.finish_children().await?;
-                handle.retry_cleanups().await?;
-                if !tasks.complete_cleanup(&id, &handle, None) && !handle.is_cleanup_complete() {
-                    return Err(error(
-                        Kind::CleanupFailed,
-                        "task has pending child or retry cleanup",
-                    ));
-                }
-                Ok(())
-            }
-            .await;
-            if let Err(failure) = &result {
-                handle.set_error(failure.clone());
-            }
-            let _ = tx.send(result);
-        };
-        if let Some(sender) = cleanup_world {
-            sender.send_event(ClosureEvent::new(move |world| {
-                world
-                    .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
-                    .expect("AsyncRuntime missing")
-                    .spawn(cleanup_task)
-            }));
+        let (reply, rx) = Reply::channel();
+        if let Some(sender) = finish_world.upgrade() {
+            sender.send_event(CleanupToolTask {
+                gate: cleanup.clone(),
+                tasks: finish_tasks.clone(),
+                id: finish_id.clone(),
+                world: finish_world.clone(),
+                proof: finish_proven.clone(),
+                handle,
+                reply,
+            });
         }
         Box::pin(async move {
             rx.await
@@ -371,25 +336,76 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         },
         armed: true,
     };
-    world.send_event(ClosureEvent::new(move |world| {
-        let runtime = world
-            .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
-            .expect("AsyncRuntime missing");
-        let sender = world.event_sender();
-        let fallback = launch.fallback.clone();
-        runtime.spawn(async move {
-            let result = std::panic::AssertUnwindSafe(launch_tool(launch))
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| {
-                    Err(ToolLaunchError {
-                        fallback: Some(fallback),
-                        error: error(Kind::SubmitFailed, "tool launch panicked"),
-                    })
-                });
-            sender.send_event(ToolLaunchResult(result));
-        });
-    }));
+    let Some(runtime) = world.get_resource::<AsyncRuntimeHandle>() else {
+        return; // The armed guard reports SubmitFailed and releases the registered task.
+    };
+    let sender = world.event_sender();
+    let fallback = launch.fallback.clone();
+    if let Err(failure) = runtime.spawn(async move {
+        let result = std::panic::AssertUnwindSafe(launch_tool(launch))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                Err(ToolLaunchError {
+                    fallback: Some(fallback),
+                    error: error(Kind::SubmitFailed, "tool launch panicked"),
+                })
+            });
+        sender.send_event(ToolLaunchResult(result));
+    }) {
+        // Rejection drops the future and its armed launch guard.
+        tracing::error!(?failure, "tool launch submission failed");
+    }
+}
+
+#[derive(Clone)]
+struct CleanupToolTask {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    tasks: ToolTasks,
+    id: String,
+    world: std::sync::Weak<RuntimeEventSender>,
+    proof: Arc<std::sync::atomic::AtomicBool>,
+    handle: ToolTaskHandle,
+    reply: ToolReply<()>,
+}
+impl Event for CleanupToolTask {}
+
+impl CleanupToolTask {
+    async fn cleanup(&self) -> Result<(), ToolError> {
+        let handle = &self.handle;
+        if handle.is_cleanup_complete() {
+            return Ok(());
+        }
+        handle.wait_execution_ended().await?;
+        if !self.proof.load(Ordering::Acquire) {
+            return Err(error(
+                Kind::CleanupFailed,
+                "execution exited without runner cleanup proof; task retained",
+            ));
+        }
+        if let Some(sender) = self.world.upgrade() {
+            crate::services::finish_task(sender, handle.clone()).await?;
+        }
+        handle.finish_children().await?;
+        handle.retry_cleanups().await?;
+        if !self.tasks.complete_cleanup(&self.id, handle, None) && !handle.is_cleanup_complete() {
+            return Err(error(
+                Kind::CleanupFailed,
+                "task has pending child or retry cleanup",
+            ));
+        }
+        Ok(())
+    }
+    fn respond(&self, result: Result<(), ToolError>) {
+        if let Err(failure) = &result {
+            self.handle.set_error(failure.clone());
+        }
+        let _ = self.reply.send(result);
+    }
+    async fn supervise(self) {
+        let _gate = self.gate.lock().await;
+        self.respond(self.cleanup().await);
+    }
 }
 
 #[derive(Clone)]
@@ -664,17 +680,125 @@ fn read_program(path: &Path) -> Result<String, ToolError> {
     String::from_utf8(bytes).map_err(|_| error(Kind::ReadFailed, "tool program is not UTF-8"))
 }
 
-async fn in_world<T: Send + 'static>(
+type ToolReply<T> = Reply<Result<T, ToolError>>;
+type Definitions = (
+    Option<String>,
+    Vec<(
+        tool_resource_core::InjectedToolDefinition,
+        String,
+        Value,
+        PathBuf,
+    )>,
+);
+type Services = (
+    lua_runtime_core::LuaServices,
+    lua_runtime_core::LuaExecutionIdentity,
+);
+struct Caller(Entity, String, ToolTaskHandle);
+impl Caller {
+    fn check(&self, world: &World) -> Result<(), ToolError> {
+        ensure_invocation(world, self.0, &self.1, &self.2)
+    }
+}
+struct HostEvent(Mutex<Option<HostRequest>>);
+impl Event for HostEvent {}
+enum HostRequest {
+    Check(Caller, ToolReply<()>),
+    Register(
+        Caller,
+        Definitions,
+        std::sync::Weak<RuntimeEventSender>,
+        ToolReply<()>,
+    ),
+    Revoke(Entity, String, RegistrationId),
+    Revoked(ToolReply<()>),
+    Agents(Caller, ToolReply<Value>),
+    Target(Caller, TaskReference, ToolReply<ToolTaskHandle>),
+    Read(Caller, TaskReference, ToolReply<Value>),
+    Send(Caller, TaskReference, Value, ToolReply<Value>),
+    Services(Caller, ToolReply<Services>),
+    Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
+}
+pub(crate) fn install_host_requests(app: &mut core_plugin::App) {
+    app.add_system(
+        app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
+        core_plugin::system(host_requests)
+            .on::<HostEvent>()
+            .on::<CleanupToolTask>(),
+    );
+}
+fn host_requests(world: &mut World) {
+    let requests = world
+        .event_reader::<HostEvent>()
+        .into_iter()
+        .filter_map(|e| e.0.lock().unwrap().take())
+        .collect::<Vec<_>>();
+    for request in requests {
+        match request {
+            HostRequest::Check(c, r) => {
+                let _ = r.send(c.check(world));
+            }
+            HostRequest::Register(Caller(source, id, handle), defs, weak, r) => {
+                let _ = r.send(publish_registration(world, source, id, handle, defs, weak));
+            }
+            HostRequest::Revoke(target, alias, id) => {
+                if let Some(tools) = world.get_component_mut::<Tools>(target) {
+                    tools.revoke(&alias, id);
+                }
+            }
+            HostRequest::Revoked(r) => {
+                let _ = r.send(Ok(()));
+            }
+            HostRequest::Agents(Caller(source, id, handle), r) => {
+                let _ = r.send(list_agents(world, source, id, handle));
+            }
+            HostRequest::Target(c, t, r) => {
+                let _ = r.send(c.check(world).and_then(|_| task_target(world, c.0, &t)));
+            }
+            HostRequest::Read(c, t, r) => {
+                let _ = r.send(
+                    c.check(world)
+                        .and_then(|_| task_target(world, c.0, &t)?.read())
+                        .and_then(|v| {
+                            serde_json::to_value(v).map_err(|_| {
+                                error(Kind::RunnerProtocolFailed, "task read serialization failed")
+                            })
+                        }),
+                );
+            }
+            HostRequest::Send(c, t, v, r) => {
+                let _ = r.send(
+                    c.check(world)
+                        .and_then(|_| task_target(world, c.0, &t)?.send(v))
+                        .map(|_| Value::Null),
+                );
+            }
+            HostRequest::Services(Caller(source, id, handle), r) => {
+                let _ = r.send(resolve_services(world, source, id, handle));
+            }
+            HostRequest::Logs(execution, r) => {
+                let _ = r.send(Ok(
+                    crate::services::log_targets(world, &execution).unwrap_or_default()
+                ));
+            }
+        }
+    }
+    for task in world.event_reader::<CleanupToolTask>() {
+        let runtime = world.get_resource::<AsyncRuntimeHandle>().unwrap();
+        if let Err(e) = runtime.spawn(task.clone().supervise()) {
+            task.respond(Err(error(Kind::CleanupFailed, e.to_string())));
+        }
+    }
+}
+async fn host_request<T: Send + 'static>(
     sender: &std::sync::Weak<RuntimeEventSender>,
-    work: impl FnOnce(&mut World) -> Result<T, ToolError> + Send + 'static,
+    build: impl FnOnce(ToolReply<T>) -> HostRequest,
 ) -> Result<T, ToolError> {
     let sender = sender
         .upgrade()
         .ok_or_else(|| error(Kind::CleanupFailed, "tool World is no longer available"))?;
-    let (reply, receiver) = oneshot::channel();
-    sender.send_event(ClosureEvent::new(move |world| {
-        let _ = reply.send(work(world));
-    }));
+    let (reply, receiver) = Reply::channel();
+    sender.send_event(HostEvent(Mutex::new(Some(build(reply)))));
     drop(sender);
     receiver
         .await
@@ -816,8 +940,8 @@ pub(crate) async fn register_from_execution(
     // the invocation, target and lifetime and publishes the entire batch atomically.
     let checked = invocation.clone();
     let checked_id = task_id.clone();
-    in_world(&weak, move |world| {
-        ensure_invocation(world, source, &checked_id, &checked)
+    host_request(&weak, |r| {
+        HostRequest::Check(Caller(source, checked_id, checked), r)
     })
     .await?;
     let definitions = tokio::task::spawn_blocking(move || {
@@ -847,81 +971,100 @@ pub(crate) async fn register_from_execution(
     .await
     .map_err(|_| error(Kind::TaskPanicked, "tool registration reader failed"))??;
     let dispatch = weak.clone();
-    in_world(&dispatch, move |world| {
-        ensure_invocation(world, source, &task_id, &invocation)?;
-        let target = resolve_agent(world, source, definitions.0.as_deref())?;
-        let mut entries = Vec::new();
-        let mut registrations = Vec::new();
-        for (definition, description, input_schema, script_path) in definitions.1 {
-            let mut owner_task_id = None;
-            let mut owner_agent = None;
-            if let Some(owner) = definition.lifetime {
-                let agent = resolve_task_entity(world, source, owner.agent.as_deref())?;
-                let handle = task_target(world, source, &owner)?;
-                if handle.cancel_token().is_cancelled() || handle.is_cleanup_complete() {
-                    return Err(error(Kind::InvalidRequest, "lifetime task is closed"));
-                }
-                owner_agent = Some(
-                    world
-                        .get_component::<address::Address>(agent)
-                        .ok_or_else(|| error(Kind::AgentMissing, "lifetime Agent address missing"))?
-                        .as_str()
-                        .to_owned(),
-                );
-                owner_task_id = Some(owner.task_id);
-                let id = RegistrationId::fresh();
-                let alias = definition.alias.clone();
-                let sender = weak.clone();
-                let guard = handle.registration_scope().bind(move || {
-                    if let Some(sender) = sender.upgrade() {
-                        sender.send_event(ClosureEvent::new(move |world| {
-                            if let Some(tools) = world.get_component_mut::<Tools>(target) {
-                                tools.revoke(&alias, id);
-                            }
-                        }));
-                    }
-                })?;
-                registrations.push((
-                    definition.alias.clone(),
-                    id,
-                    Box::new(guard) as Box<dyn Send + Sync>,
-                    handle.registration_scope().availability(),
-                ));
-            }
-            entries.push((
-                definition.alias,
-                ToolEntry {
-                    description,
-                    input_schema,
-                    script_path,
-                    owner_task_id,
-                    owner_agent,
-                    binding: definition.binding,
-                },
-            ));
-        }
-        world
-            .get_component_mut::<Tools>(target)
-            .ok_or_else(|| error(Kind::AgentMissing, "target Tools missing"))?
-            .insert_registered_batch(entries, registrations)
-            .map_err(|failure| error(Kind::InvalidDefinition, failure.to_string()))
+    host_request(&dispatch, |r| {
+        HostRequest::Register(Caller(source, task_id, invocation), definitions, weak, r)
     })
     .await
+}
+fn publish_registration(
+    world: &mut World,
+    source: Entity,
+    task_id: String,
+    invocation: ToolTaskHandle,
+    definitions: Definitions,
+    weak: std::sync::Weak<RuntimeEventSender>,
+) -> Result<(), ToolError> {
+    ensure_invocation(world, source, &task_id, &invocation)?;
+    let target = resolve_agent(world, source, definitions.0.as_deref())?;
+    let mut entries = Vec::new();
+    let mut registrations = Vec::new();
+    for (definition, description, input_schema, script_path) in definitions.1 {
+        let mut owner_task_id = None;
+        let mut owner_agent = None;
+        if let Some(owner) = definition.lifetime {
+            let agent = resolve_task_entity(world, source, owner.agent.as_deref())?;
+            let handle = task_target(world, source, &owner)?;
+            if handle.cancel_token().is_cancelled() || handle.is_cleanup_complete() {
+                return Err(error(Kind::InvalidRequest, "lifetime task is closed"));
+            }
+            owner_agent = Some(
+                world
+                    .get_component::<address::Address>(agent)
+                    .ok_or_else(|| error(Kind::AgentMissing, "lifetime Agent address missing"))?
+                    .as_str()
+                    .to_owned(),
+            );
+            owner_task_id = Some(owner.task_id);
+            let id = RegistrationId::fresh();
+            let alias = definition.alias.clone();
+            let sender = weak.clone();
+            let guard = handle.registration_scope().bind(move || {
+                if let Some(sender) = sender.upgrade() {
+                    sender.send_event(HostEvent(Mutex::new(Some(HostRequest::Revoke(
+                        target, alias, id,
+                    )))));
+                }
+            })?;
+            registrations.push((
+                definition.alias.clone(),
+                id,
+                Box::new(guard) as Box<dyn Send + Sync>,
+                handle.registration_scope().availability(),
+            ));
+        }
+        entries.push((
+            definition.alias,
+            ToolEntry {
+                description,
+                input_schema,
+                script_path,
+                owner_task_id,
+                owner_agent,
+                binding: definition.binding,
+            },
+        ));
+    }
+    world
+        .get_component_mut::<Tools>(target)
+        .ok_or_else(|| error(Kind::AgentMissing, "target Tools missing"))?
+        .insert_registered_batch(entries, registrations)
+        .map_err(|failure| error(Kind::InvalidDefinition, failure.to_string()))
 }
 
 async fn cleanup_owner(context: &ToolExecutionContext) -> Result<(), ToolError> {
     context.handle.cancel();
-    // All revocation closures are submitted before this barrier on the same sender.
-    in_world(&context.world, |_| Ok(())).await
+    // The same typed queue preserves revocation order before acknowledgement.
+    host_request(&context.world, HostRequest::Revoked).await
 }
 async fn workspace_agents(context: &ToolExecutionContext) -> Result<Value, ToolError> {
     let source = context.request.agent;
     let task_id = context.request.id.clone();
     let invocation = context.handle.clone();
-    in_world(&context.world,move|world|{
-  ensure_invocation(world,source,&task_id,&invocation)?;let workspace=workspace_of(world,source)?;
-  let agents=world.query_with::<Agent>().result().into_iter().filter_map(|entity|{let agent=world.get_component::<Agent>(entity)?;if agent.workspace()!=workspace{return None;}let address=world.get_component::<address::Address>(entity)?;Some(json!({"address":address.as_str(),"name":world.get_component::<address::Address>(entity).map(|a|a.as_str().rsplit('/').next().unwrap_or("")),"state":format!("{:?}",agent.state()).to_lowercase()}))}).collect::<Vec<_>>();Ok(json!(agents))
- }).await
+    host_request(&context.world, |r| {
+        HostRequest::Agents(Caller(source, task_id, invocation), r)
+    })
+    .await
+}
+fn list_agents(
+    world: &World,
+    source: Entity,
+    task_id: String,
+    invocation: ToolTaskHandle,
+) -> Result<Value, ToolError> {
+    ensure_invocation(world, source, &task_id, &invocation)?;
+    let workspace = workspace_of(world, source)?;
+    let agents=world.query_with::<Agent>().result().into_iter().filter_map(|entity|{let agent=world.get_component::<Agent>(entity)?;if agent.workspace()!=workspace{return None;}let address=world.get_component::<address::Address>(entity)?;Some(json!({"address":address.as_str(),"name":world.get_component::<address::Address>(entity).map(|a|a.as_str().rsplit('/').next().unwrap_or("")),"state":format!("{:?}",agent.state()).to_lowercase()}))}).collect::<Vec<_>>();
+    Ok(json!(agents))
 }
 
 impl jsonschema::Retrieve for NoExternalSchema {
@@ -1086,15 +1229,8 @@ async fn host_frame(
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
-            let result = in_world(&context.world, move |world| {
-                ensure_invocation(world, source, &task_id, &invocation)?;
-                task_target(world, source, &target)?
-                    .read()
-                    .and_then(|value| {
-                        serde_json::to_value(value).map_err(|_| {
-                            error(Kind::RunnerProtocolFailed, "task read serialization failed")
-                        })
-                    })
+            let result = host_request(&context.world, |r| {
+                HostRequest::Read(Caller(source, task_id, invocation), target, r)
             })
             .await;
             (request_id, result)
@@ -1107,11 +1243,8 @@ async fn host_frame(
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
-            let result = in_world(&context.world, move |world| {
-                ensure_invocation(world, source, &task_id, &invocation)?;
-                task_target(world, source, &target)?
-                    .send(value)
-                    .map(|()| Value::Null)
+            let result = host_request(&context.world, |r| {
+                HostRequest::Send(Caller(source, task_id, invocation), target, value, r)
             })
             .await;
             (request_id, result)
@@ -1149,9 +1282,8 @@ async fn host_frame(
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
-            let handle = in_world(&context.world, move |world| {
-                ensure_invocation(world, source, &task_id, &invocation)?;
-                task_target(world, source, &target)
+            let handle = host_request(&context.world, |r| {
+                HostRequest::Target(Caller(source, task_id, invocation), target, r)
             })
             .await;
             let result = match handle {
@@ -1191,28 +1323,8 @@ async fn call_host(
     method: String,
     arguments: Value,
 ) -> Result<HostFrame, ToolError> {
-    let (services, identity) = in_world(&weak, move |world| {
-        ensure_invocation(world, source, &id, &expected)?;
-        let workspace = workspace_of(world, source)?;
-        let address = world
-            .get_component::<address::Address>(source)
-            .ok_or_else(|| error(Kind::InvalidRequest, "host operation needs an address"))?
-            .as_str()
-            .to_owned();
-        let services = world
-            .get_resource::<lua_runtime_core::LuaServices>()
-            .ok_or_else(|| error(Kind::InvalidRequest, "Lua services unavailable"))?
-            .clone();
-        Ok((
-            services,
-            lua_runtime_core::LuaExecutionIdentity {
-                source,
-                workspace,
-                address,
-                instance: expected.execution_id().into(),
-                cancel: expected.cancel_token(),
-            },
-        ))
+    let (services, identity) = host_request(&weak, |r| {
+        HostRequest::Services(Caller(source, id, expected), r)
     })
     .await?;
     let result = services
@@ -1220,6 +1332,34 @@ async fn call_host(
         .await
         .map_err(|failure| error(Kind::ExecutionFailed, failure.to_string()));
     Ok(HostFrame::Response { request_id, result })
+}
+fn resolve_services(
+    world: &World,
+    source: Entity,
+    id: String,
+    expected: ToolTaskHandle,
+) -> Result<Services, ToolError> {
+    ensure_invocation(world, source, &id, &expected)?;
+    let workspace = workspace_of(world, source)?;
+    let address = world
+        .get_component::<address::Address>(source)
+        .ok_or_else(|| error(Kind::InvalidRequest, "host operation needs an address"))?
+        .as_str()
+        .to_owned();
+    let services = world
+        .get_resource::<lua_runtime_core::LuaServices>()
+        .ok_or_else(|| error(Kind::InvalidRequest, "Lua services unavailable"))?
+        .clone();
+    Ok((
+        services,
+        lua_runtime_core::LuaExecutionIdentity {
+            source,
+            workspace,
+            address,
+            instance: expected.execution_id().into(),
+            cancel: expected.cancel_token(),
+        },
+    ))
 }
 
 async fn run_runner(
@@ -1878,7 +2018,7 @@ impl MacProcessTracker {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn shutdown_signal() -> std::io::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hangup = signal(SignalKind::hangup())?;
@@ -2837,7 +2977,6 @@ mod world_sender_tests {
     }
     use app_runtime_plugin::RuntimePlugin;
     use async_runtime_plugin::AsyncRuntimePlugin;
-    use closure_plugin::ClosureSystem;
     use core_plugin::App;
     use tool_core::ToolExecutionLimits;
     use workspace_core::WorkspaceState;
@@ -2988,8 +3127,8 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         use app_runtime_plugin::WorldEventExt;
 
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem);
+        app.add_plugin(RuntimePlugin::default());
+        super::install_host_requests(&mut app);
         let workspace = app.world_mut().spawn();
         app.world_mut().insert_component(
             workspace,
@@ -3199,12 +3338,13 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         world_action(&mut app, cleanup_owner(&context))
             .await
             .unwrap();
-        assert!(app
-            .world()
-            .get_component::<Tools>(context.request.agent)
-            .unwrap()
-            .get("owned")
-            .is_none());
+        assert!(
+            app.world()
+                .get_component::<Tools>(context.request.agent)
+                .unwrap()
+                .get("owned")
+                .is_none()
+        );
         assert!(owner.cancel_token().is_cancelled());
         assert!(caller.cancel_token().is_cancelled());
         assert!(!accepted.cancel_token().is_cancelled());
@@ -3282,11 +3422,28 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     }
 
     #[test]
-    fn app_drop_releases_queued_tool_launch_and_its_reply() {
+    fn dropping_accepted_launch_before_handoff_retires_registration() {
+        let (_app, _sender, context) = injection_fixture();
+        let tasks = context.tasks.clone();
+        let handle = context.handle.clone();
+        let launch = super::ToolLaunchGuard {
+            fallback: super::ToolLaunchFallback {
+                slot: Arc::new(Mutex::new(Some(context))),
+                handle: handle.clone(),
+            },
+            armed: true,
+        };
+        drop(super::launch_tool(launch));
+        assert!(handle.has_returned());
+        assert!(handle.is_cleanup_complete());
+        assert!(tasks.list().is_empty());
+    }
+
+    #[test]
+    fn draining_rejects_tool_launch_and_releases_its_reply() {
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
-            .add_system(app_runtime_plugin::RuntimePlugin::PRE_UPDATE, ClosureSystem)
             .add_plugin(ToolPlugin::new());
         let root = tempfile::tempdir().unwrap();
         let workspace = app.world_mut().spawn();
@@ -3344,6 +3501,10 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         app.world_mut().insert_component(agent, tasks.clone());
         let sender = Arc::downgrade(&app.world().get_resource::<crate::ToolRuntime>().unwrap().0);
         let (reply, mut receiver) = oneshot::channel();
+        app.world_mut()
+            .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .unwrap()
+            .begin_drain();
         handle_tool_execute(
             app.world_mut(),
             ToolExecuteRequest::Registered {
@@ -3356,7 +3517,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
                 reply: Arc::new(Mutex::new(Some(reply))),
             },
         );
-        assert_eq!(tasks.list().len(), 1);
+        assert!(tasks.list().is_empty());
         drop(app);
         assert!(sender.upgrade().is_none());
         assert_eq!(

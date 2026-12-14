@@ -1,6 +1,5 @@
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
-use closure_plugin::{ClosureEvent, ClosureSystem};
 use core_plugin::{App, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
@@ -60,7 +59,6 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
-            .add_system(RuntimePlugin::UPDATE, ClosureSystem)
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(LuaRuntimePlugin::new());
         let owner = app.world_mut().spawn();
@@ -96,14 +94,26 @@ impl Fixture {
         let output = Arc::new(Mutex::new(Vec::new()));
         let forwarded = output.clone();
         let events = app.world().event_sender();
-        let closures = app.world().event_sender();
-        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let closures=closures.clone();let forwarded=forwarded.clone();Box::pin(async move{
+        struct WakeQuery(async_runtime_plugin::Reply<Arc<Mutex<DriverWakeSlot>>>);
+        impl core_plugin::Event for WakeQuery {}
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |w: &mut World| {
+                for query in w.event_reader::<WakeQuery>() {
+                    let _ = query
+                        .0
+                        .send(w.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());
+                }
+            })
+            .on::<WakeQuery>(),
+        );
+        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let forwarded=forwarded.clone();Box::pin(async move{
             match method.as_str(){
                 "execution_finished"|"tools_register"|"task_return_result"=>Ok(json!({})),
                 "agent_create"=>Ok(json!({"address":"/unit/driver-errors"})),
                 "task_append_output"=>{forwarded.lock().unwrap().push(args);Ok(Value::Null)},
                 "agent_info"=>Ok(json!({"address":"/unit/driver-errors","inference":{"model":"fixture"},"model":{"context_window_tokens":4096}})),
-                "wait"=>{let(tx,rx)=oneshot::channel();closures.send_event(ClosureEvent::new(move|world|{let _=tx.send(world.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());}));let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
+                "wait"=>{let(tx,rx)=async_runtime_plugin::Reply::channel();events.send_event(WakeQuery(tx));let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
                 "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
                 "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
                 _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"unknown service")),

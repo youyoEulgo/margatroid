@@ -17,7 +17,6 @@ mod ui;
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
 use axum_plugin::{AppAxumExt, AxumHandle};
-use closure_plugin::ClosureEvent;
 use config_core::MargatroidConfig;
 use core_plugin::{App, Plugin};
 use types::*;
@@ -62,14 +61,13 @@ impl Plugin for DtoPlugin {
         let agent_context = probes::get_or_create_agent_context(app.world_mut());
         probes::install_resource_bindings(app.world_mut(), agent_context);
         let state = DtoState {
-            world: app.world().event_sender(),
+            events: app.world().event_sender(),
             ingress: app
                 .world()
                 .get_resource::<MargatroidConfig>()
                 .expect("configuration required")
                 .server_ingress()
                 .clone(),
-            events: Default::default(),
             clients: app
                 .world()
                 .get_resource::<client_core::Clients>()
@@ -77,10 +75,6 @@ impl Plugin for DtoPlugin {
                 .clone(),
             lifetime,
         };
-        let events = state.events.clone();
-        app.world().send_event(ClosureEvent::new(move |world| {
-            let _ = events.set(world.event_sender());
-        }));
         app.world_mut().insert_resource(state.clone());
         app.world_mut().insert_resource(SyncObservations::default());
         probes::initialize_agent_sources(app.world_mut());
@@ -94,6 +88,14 @@ impl Plugin for DtoPlugin {
                     axum::routing::get(handler::workspace_file_handler),
                 )
                 .with_state(state),
+        )
+        .add_system(
+            RuntimePlugin::PRE_UPDATE,
+            core_plugin::system(system::workspace_root_system).on::<WorkspaceRootRequest>(),
+        )
+        .add_system(
+            RuntimePlugin::PRE_UPDATE,
+            core_plugin::system(system::model_routes_system).on::<ModelRoutesLoaded>(),
         )
         .add_system(
             RuntimePlugin::PRE_UPDATE,
