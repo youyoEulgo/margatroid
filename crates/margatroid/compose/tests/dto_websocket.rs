@@ -3342,3 +3342,72 @@ fn alias_requests_reject_missing_records_invalid_aliases_old_agent_addresses_and
     );
     assert_eq!(workspace_database(&h).metadata().unwrap().alias, "demo");
 }
+
+#[test]
+fn large_internal_compaction_audit_keeps_later_user_and_tool_messages_live() {
+    let mut harness = Harness::new();
+    let mut socket = harness.connect();
+    harness.register(&mut socket, "webui", "large-audit");
+    harness.collect(&mut socket, 5);
+    let storage = harness
+        .app
+        .world()
+        .get_component::<AgentStorage>(harness.agent)
+        .unwrap()
+        .clone();
+    let context =
+        json!([{"type":"user","content":"compact","extension":{"values":vec![0;179_707]}}]);
+    execute_storage(&storage, StorageOperation::AppendHistory {
+        records:vec![HistoryRecord {
+            source:Some("/demo/coder".into()),turn:None,kind:"mcl".into(),
+            content:"INJECT ? TO msg.compact_context".into(),
+            payload:json!({"text":"INJECT ? TO msg.compact_context","arguments":[context.clone()],"succeeded":true}),
+            created_at_ms:Some(1),
+        }],
+    }).unwrap();
+    let mut received_audit = false;
+    for round in 0..2 {
+        let user = format!("user-after-compaction-{round}");
+        let call_id = format!("completed-call-{round}");
+        storage_core::append_message_history(&storage, &[
+            json!({"type":"user","content":user}),
+            json!({"type":"tool_call","tool_call_id":call_id,"tool_name":"test","content":"done","data":[],"failed":false}),
+        ], None).unwrap();
+        let mut received_user = false;
+        let mut received_tool = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !received_audit || !received_user || !received_tool {
+            for frame in harness.collect(&mut socket, 1) {
+                if frame["type"] == "agent.mcl.sync" {
+                    assert_eq!(frame["records"][0]["payload"]["arguments"][0], context);
+                    received_audit = true;
+                }
+                if frame["type"] == "agent.message.full.sync" {
+                    assert_eq!(frame["history_sequence"], frame["message"]["sequence"]);
+                    if frame["message"]["type"] == "user" && frame["message"]["content"] == user {
+                        received_user = true;
+                    }
+                    if frame["message"]["type"] == "tool_call"
+                        && frame["message"]["tool_call_id"] == call_id
+                    {
+                        assert_eq!(frame["message"]["failed"], false);
+                        received_tool = true;
+                    }
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "record synchronization stalled in round {round}"
+            );
+        }
+    }
+    harness.request(
+        &mut socket,
+        "agent.mcl.req",
+        "large-audit-query",
+        harness.target(),
+    );
+    let result = harness.next(&mut socket, |frame| frame["id"] == "large-audit-query");
+    assert_eq!(result["success"], true);
+    assert_eq!(result["records"][0]["payload"]["arguments"][0], context);
+}

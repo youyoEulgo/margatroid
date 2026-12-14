@@ -868,8 +868,9 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     }
     serde_json::from_value::<types::ServerWire>(value.clone())
         .map_err(|_| invalid("invalid response shape or unknown field"))?;
-    let mut nodes = 0;
-    validate_value(value, 0, &mut nodes, false)?;
+    // Server records can contain complete internally assembled Block contexts.
+    // The client argument budget must not reject persisted data or whole pages
+    // and stall the record monitor behind an otherwise valid audit entry.
     if !kind.starts_with("agent.log.") {
         validate_internal_message_fields(value)?;
     }

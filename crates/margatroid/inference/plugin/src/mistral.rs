@@ -631,6 +631,7 @@ struct StreamCall {
     args: String,
 }
 pub(crate) struct MistralDecoder {
+    pub(crate) diagnostics: crate::types::SharedDecoderDiagnostics,
     sse: RawSse,
     source: Source,
     content: String,
@@ -643,6 +644,7 @@ pub(crate) struct MistralDecoder {
 impl MistralDecoder {
     fn new(source: Source) -> Self {
         Self {
+            diagnostics: Default::default(),
             sse: RawSse::default(),
             source,
             content: String::new(),
@@ -685,6 +687,20 @@ impl MistralDecoder {
     fn events(&mut self, events: Vec<Value>) -> Result<Vec<ProviderFragment>> {
         let mut out = Vec::new();
         for v in events {
+            if v.get("error").is_some_and(|error| !error.is_null()) {
+                return Err(decode("Mistral provider reported an error"));
+            }
+            if v.get("choices").is_none() {
+                if let Some(kind) = v.get("type").and_then(Value::as_str) {
+                    let name = types::protocol_diagnostic_name(kind);
+                    types::report_provider_diagnostic(
+                        &self.diagnostics,
+                        format!("mistral.event:{name}"),
+                        format!("unconverted Mistral event={name}; continuing supported output"),
+                    );
+                    continue;
+                }
+            }
             let choices = v["choices"]
                 .as_array()
                 .ok_or_else(|| decode("invalid Mistral choices"))?;
@@ -754,7 +770,11 @@ impl MistralDecoder {
                                     self.text(event_str(t, "text")?, true, &mut out);
                                 }
                             }
-                            _ => return Err(decode("unknown Mistral content type")),
+                            Some(kind) => {
+                                let name = types::protocol_diagnostic_name(kind);
+                                types::report_provider_diagnostic(&self.diagnostics, format!("mistral.content:{name}"), format!("unconverted Mistral content type={name}; continuing supported output"));
+                            }
+                            None => return Err(decode("invalid Mistral content type")),
                         }
                     }
                 }
@@ -949,6 +969,49 @@ mod tests {
     fn event(v: Value) -> Vec<u8> {
         format!("data: {v}\r\n\r\n").into_bytes()
     }
+    #[test]
+    fn unknown_content_reports_while_known_text_and_finish_remain_usable() {
+        let d = domain(vec![user()]);
+        let mut decoder = adapter(None)
+            .process_request(ChatCompletionsRequest::try_from(d).unwrap())
+            .unwrap()
+            .decoder;
+        let diagnostics = decoder.diagnostics();
+        let mut fragments = decoder
+            .push(&event(
+                json!({"type":"future_event","data":"private-payload"}),
+            ))
+            .unwrap();
+        fragments.extend(decoder.push(&event(json!({"choices":[{"index":0,"delta":{"content":[{"type":"future_media","data":"private-media"},{"type":"text","text":"OK"}]},"finish_reason":"stop"}]}))).unwrap());
+        fragments.extend(decoder.finish().unwrap());
+        assert!(fragments
+            .iter()
+            .any(|fragment| matches!(fragment, ProviderFragment::Content(text) if text == "OK")));
+        assert!(matches!(
+            fragments.last(),
+            Some(ProviderFragment::Finished(InferenceStopReason::Completed))
+        ));
+        let reports = diagnostics.lock().unwrap().drain(true);
+        assert_eq!(reports.len(), 2);
+        assert!(!reports.join(" ").contains("private-"));
+        for fragment in fragments {
+            if let ProviderFragment::Extension(extension) = fragment {
+                assert!(!serde_json::to_string(&extension)
+                    .unwrap()
+                    .contains("private-"));
+            }
+        }
+        let mut malformed = adapter(None)
+            .process_request(ChatCompletionsRequest::try_from(domain(vec![user()])).unwrap())
+            .unwrap()
+            .decoder;
+        assert!(malformed
+            .push(&event(
+                json!({"choices":[{"delta":{"content":[{"type":"text","text":17}]}}]})
+            ))
+            .is_err());
+    }
+
     #[test]
     fn actual_request_native_reasoning_media_tools_and_stable_cache() {
         let call = InferenceToolCall {

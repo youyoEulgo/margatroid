@@ -912,6 +912,7 @@ struct StreamBlock {
     tool_name: Option<String>,
 }
 pub(crate) struct BedrockDecoder {
+    pub(crate) diagnostics: crate::types::SharedDecoderDiagnostics,
     source: ReplaySource,
     buffer: Vec<u8>,
     bytes: usize,
@@ -919,6 +920,7 @@ pub(crate) struct BedrockDecoder {
     reason: Option<InferenceStopReason>,
     metadata: bool,
     blocks: BTreeMap<usize, StreamBlock>,
+    unsupported_blocks: HashSet<usize>,
     content: String,
     reasoning: String,
     usage: Option<InferenceUsage>,
@@ -926,6 +928,7 @@ pub(crate) struct BedrockDecoder {
 impl BedrockDecoder {
     pub(crate) fn new(source: ReplaySource) -> Self {
         Self {
+            diagnostics: Default::default(),
             source,
             buffer: Vec::new(),
             bytes: 0,
@@ -933,11 +936,20 @@ impl BedrockDecoder {
             reason: None,
             metadata: false,
             blocks: BTreeMap::new(),
+            unsupported_blocks: HashSet::new(),
             content: String::new(),
             reasoning: String::new(),
             usage: None,
         }
     }
+    fn report(&self, subject: &str) {
+        crate::types::report_provider_diagnostic(
+            &self.diagnostics,
+            format!("bedrock:{subject}"),
+            format!("unconverted Bedrock behavior: {subject}; continuing supported output"),
+        );
+    }
+
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
         self.bytes = self
             .bytes
@@ -991,7 +1003,13 @@ impl BedrockDecoder {
                 return Err(decode("Bedrock provider reported an EventStream exception"))
             }
             "event" => (),
-            _ => return Err(decode("unknown Bedrock EventStream message type")),
+            _ => {
+                self.report(&format!(
+                    "message type={}",
+                    crate::types::protocol_diagnostic_name(message_type)
+                ));
+                return Ok(vec![]);
+            }
         }
         let kind = headers
             .get(":event-type")
@@ -1000,13 +1018,29 @@ impl BedrockDecoder {
             .get(":content-type")
             .is_some_and(|v| v != "application/json")
         {
-            return Err(decode("unsupported Bedrock event content type"));
+            self.report("unsupported event content type");
+            return Ok(vec![]);
         }
         let value: Value = serde_json::from_slice(&frame[12 + headers_len..total - 4])
             .map_err(|_| decode("invalid Bedrock event JSON"))?;
         self.event(kind, value)
     }
     fn event(&mut self, kind: &str, value: Value) -> Result<Vec<ProviderFragment>> {
+        if !matches!(
+            kind,
+            "messageStart"
+                | "metadata"
+                | "messageStop"
+                | "contentBlockStart"
+                | "contentBlockDelta"
+                | "contentBlockStop"
+        ) {
+            self.report(&format!(
+                "event={}",
+                crate::types::protocol_diagnostic_name(kind)
+            ));
+            return Ok(vec![]);
+        }
         if !value.is_object() {
             return Err(decode("Bedrock event payload is not an object"));
         }
@@ -1080,8 +1114,34 @@ impl BedrockDecoder {
             if self.blocks.contains_key(&index) {
                 return Err(decode("duplicate Bedrock content block start"));
             }
-            let tool: ToolUseStart = serde_json::from_value(value["start"]["toolUse"].clone())
-                .map_err(|_| decode("unsupported Bedrock content block start"))?;
+            let start = value["start"]
+                .as_object()
+                .ok_or_else(|| decode("invalid Bedrock content block start"))?;
+            if !start.contains_key("toolUse") {
+                if start.is_empty() {
+                    return Err(decode("empty Bedrock content block start"));
+                }
+                self.report("unsupported content block start");
+                self.unsupported_blocks.insert(index);
+                return Ok(vec![]);
+            }
+            if start.len() > 1 {
+                self.report("additional content block start fields");
+            }
+            let mut tool_value = start["toolUse"].clone();
+            let fields = tool_value
+                .as_object_mut()
+                .ok_or_else(|| decode("invalid Bedrock tool start"))?;
+            if fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "toolUseId" | "name"))
+            {
+                self.report("additional tool start fields");
+                fields.retain(|key, _| matches!(key.as_str(), "toolUseId" | "name"));
+            }
+            let tool: ToolUseStart = serde_json::from_value(tool_value)
+                .map_err(|_| decode("invalid Bedrock tool start"))?;
+            self.unsupported_blocks.remove(&index);
             valid_tool_id(&tool.tool_use_id)
                 .map_err(|_| decode("invalid Bedrock streamed tool id"))?;
             if tool.name.is_empty()
@@ -1112,6 +1172,9 @@ impl BedrockDecoder {
             }]);
         }
         if kind == "contentBlockStop" {
+            if self.unsupported_blocks.remove(&index) && !self.blocks.contains_key(&index) {
+                return Ok(vec![]);
+            }
             let block = self
                 .blocks
                 .get_mut(&index)
@@ -1127,19 +1190,65 @@ impl BedrockDecoder {
             block.closed = true;
             return Ok(vec![]);
         }
+        if self.blocks.get(&index).is_some_and(|block| block.closed) {
+            return Err(decode("Bedrock delta for closed content block"));
+        }
         let delta = value["delta"]
             .as_object()
             .ok_or_else(|| decode("invalid Bedrock content delta"))?;
-        if delta.len() != 1 {
-            return Err(decode("Bedrock delta must contain exactly one variant"));
+        let mut known = delta
+            .iter()
+            .filter(|(key, _)| matches!(key.as_str(), "text" | "reasoningContent" | "toolUse"));
+        let first = known.next();
+        if known.next().is_some() || delta.is_empty() {
+            return Err(decode(
+                "Bedrock delta must contain exactly one known variant",
+            ));
         }
-        let (variant, data) = delta.iter().next().unwrap();
+        let Some((variant, data)) = first else {
+            self.report("unsupported content delta variants");
+            if !self.blocks.contains_key(&index) {
+                self.unsupported_blocks.insert(index);
+            }
+            return Ok(vec![]);
+        };
+        if delta.len() > 1 {
+            self.report("additional content delta fields");
+        }
         let block_kind = match variant.as_str() {
             "text" => "text",
             "reasoningContent" => "reasoning",
             "toolUse" => "tool",
-            _ => return Err(decode("unsupported Bedrock content delta")),
+            _ => {
+                self.report(&format!(
+                    "content delta type={}",
+                    crate::types::protocol_diagnostic_name(variant)
+                ));
+                if !self.blocks.contains_key(&index) {
+                    self.unsupported_blocks.insert(index);
+                }
+                return Ok(vec![]);
+            }
         };
+        if variant == "reasoningContent" {
+            let fields = data
+                .as_object()
+                .ok_or_else(|| decode("invalid Bedrock reasoning delta"))?;
+            let unknown = fields
+                .keys()
+                .filter(|key| !matches!(key.as_str(), "text" | "signature" | "redactedContent"))
+                .count();
+            if unknown > 0 {
+                self.report("additional reasoning delta fields");
+                if unknown == fields.len() {
+                    if !self.blocks.contains_key(&index) {
+                        self.unsupported_blocks.insert(index);
+                    }
+                    return Ok(vec![]);
+                }
+            }
+        }
+        self.unsupported_blocks.remove(&index);
         if let std::collections::btree_map::Entry::Vacant(entry) = self.blocks.entry(index) {
             if block_kind == "tool" {
                 return Err(decode("Bedrock tool delta preceded tool start"));
@@ -1188,7 +1297,11 @@ impl BedrockDecoder {
                 }])
             }
             "reasoningContent" => {
-                let delta: ReasoningDelta = serde_json::from_value(data.clone())
+                let mut supported = data.clone();
+                supported.as_object_mut().unwrap().retain(|key, _| {
+                    matches!(key.as_str(), "text" | "signature" | "redactedContent")
+                });
+                let delta: ReasoningDelta = serde_json::from_value(supported)
                     .map_err(|_| decode("invalid Bedrock reasoning delta"))?;
                 if delta.text.is_none()
                     && delta.signature.is_none()
@@ -1542,7 +1655,7 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_corruption_lengths_sse_unknown_and_truncated_frames() {
+    fn rejects_corruption_lengths_sse_and_truncated_frames() {
         let good = frame("messageStart", json!({"role":"assistant"}));
         for offset in [0, 4, 8, good.len() - 1] {
             let mut bad = good.clone();
@@ -1556,9 +1669,74 @@ mod tests {
         assert!(decoder.finish().is_err());
         let mut decoder = BedrockDecoder::new(source());
         decoder.push(&good).unwrap();
-        assert!(decoder.push(&frame("unexpected", json!({}))).is_err());
+        assert!(decoder
+            .push(&frame("unexpected", json!({})))
+            .unwrap()
+            .is_empty());
+        assert!(decoder.diagnostics.lock().unwrap().drain(true)[0].contains("unexpected"));
         assert!(event_headers(&[1, b'x', 7, 0, 4, b'a']).is_err());
     }
+    #[test]
+    fn unknown_events_and_content_blocks_report_without_blocking_known_completion() {
+        let mut decoder = BedrockDecoder::new(source());
+        let diagnostics = decoder.diagnostics.clone();
+        let mut fragments = Vec::new();
+        for (kind, value) in [
+            ("futureEvent", json!("private-payload")),
+            ("messageStart", json!({"role":"assistant"})),
+            (
+                "contentBlockStart",
+                json!({"contentBlockIndex":0,"start":{"futureMedia":"private-media"}}),
+            ),
+            (
+                "contentBlockDelta",
+                json!({"contentBlockIndex":0,"delta":{"futureMedia":"private-media"}}),
+            ),
+            (
+                "contentBlockDelta",
+                json!({"contentBlockIndex":1,"delta":{"text":"OK","futureMetadata":"private-metadata"}}),
+            ),
+            ("contentBlockStop", json!({"contentBlockIndex":0})),
+            ("contentBlockStop", json!({"contentBlockIndex":1})),
+            ("messageStop", json!({"stopReason":"end_turn"})),
+            (
+                "metadata",
+                json!({"usage":{"inputTokens":1,"outputTokens":2}}),
+            ),
+            ("futureTrailer", json!({})),
+        ] {
+            fragments.extend(decoder.push(&frame(kind, value)).unwrap());
+        }
+        fragments.extend(decoder.finish().unwrap());
+        assert!(fragments
+            .iter()
+            .any(|fragment| matches!(fragment, ProviderFragment::Content(text) if text == "OK")));
+        assert!(matches!(
+            fragments.last(),
+            Some(ProviderFragment::Finished(InferenceStopReason::Completed))
+        ));
+        let reports = diagnostics.lock().unwrap().drain(true);
+        assert!(reports.len() >= 3);
+        assert!(!reports.join(" ").contains("private-"));
+        for fragment in fragments {
+            if let ProviderFragment::Extension(extension) = fragment {
+                assert!(!serde_json::to_string(&extension)
+                    .unwrap()
+                    .contains("private-"));
+            }
+        }
+        let mut malformed = BedrockDecoder::new(source());
+        malformed
+            .push(&frame("messageStart", json!({"role":"assistant"})))
+            .unwrap();
+        assert!(malformed
+            .push(&frame(
+                "contentBlockDelta",
+                json!({"contentBlockIndex":0,"delta":{"text":17,"futureMetadata":true}})
+            ))
+            .is_err());
+    }
+
     #[test]
     fn tools_need_native_start_valid_json_and_explicit_stop() {
         let mut decoder = BedrockDecoder::new(source());

@@ -1063,6 +1063,7 @@ impl GoogleTransport {
 
 /// Native SSE state. Replay metadata contains ranges and signatures, never text copies.
 pub(crate) struct GoogleDecoder {
+    pub(crate) diagnostics: crate::types::SharedDecoderDiagnostics,
     buffer: Vec<u8>,
     data: Vec<u8>,
     bytes: usize,
@@ -1090,6 +1091,7 @@ impl GoogleDecoder {
         prefix: String,
     ) -> Self {
         Self {
+            diagnostics: Default::default(),
             buffer: vec![],
             data: vec![],
             bytes: 0,
@@ -1153,6 +1155,26 @@ impl GoogleDecoder {
             serde_json::from_slice(&data).map_err(|_| decode("invalid Google SSE JSON"))?;
         if value.get("error").is_some() {
             return Err(decode("Google stream returned a native error"));
+        }
+        let fields = value
+            .as_object()
+            .ok_or_else(|| decode("invalid Google response object"))?;
+        let unknown = fields
+            .keys()
+            .filter(|key| {
+                !matches!(
+                    key.as_str(),
+                    "candidates"
+                        | "promptFeedback"
+                        | "usageMetadata"
+                        | "modelVersion"
+                        | "responseId"
+                        | "createTime"
+                )
+            })
+            .count();
+        if unknown > 0 {
+            crate::types::report_provider_diagnostic(&self.diagnostics, "google.response.fields".into(), format!("unconverted Google response fields(count={unknown}); continuing supported output"));
         }
         if let Some(id) = value
             .get("responseId")
@@ -1261,15 +1283,17 @@ impl GoogleDecoder {
         let object = value
             .as_object()
             .ok_or_else(|| decode("invalid Google response part"))?;
-        if object.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "text" | "thought" | "thoughtSignature" | "functionCall"
-            )
-        }) {
-            return Err(decode(
-                "Google response contains an unsupported media or native part",
-            ));
+        let unknown_fields = object
+            .keys()
+            .filter(|key| {
+                !matches!(
+                    key.as_str(),
+                    "text" | "thought" | "thoughtSignature" | "functionCall"
+                )
+            })
+            .count();
+        if unknown_fields > 0 {
+            crate::types::report_provider_diagnostic(&self.diagnostics, "google.part.fields".into(), format!("unconverted Google response part fields(count={unknown_fields}); continuing supported output"));
         }
         let signature = object
             .get("thoughtSignature")
@@ -1330,9 +1354,8 @@ impl GoogleDecoder {
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| decode("Google function call has no name"))?;
             if call.get("partialArgs").is_some() || call.get("willContinue").is_some() {
-                return Err(decode(
-                    "Google incremental function arguments require an explicit supported protocol",
-                ));
+                crate::types::report_provider_diagnostic(&self.diagnostics, "google.function.partial".into(), "unconverted Google incremental function arguments; call omitted, continuing supported output".into());
+                return Ok(());
             }
             let arguments = call.get("args").cloned().unwrap_or_else(|| json!({}));
             if !arguments.is_object() {
@@ -1387,7 +1410,7 @@ impl GoogleDecoder {
         if !represented {
             if let Some(signature) = signature {
                 self.parts.push(GoogleNativePart::Signature { signature });
-            } else {
+            } else if unknown_fields == 0 {
                 return Err(decode("empty Google response part"));
             }
         }
@@ -1442,6 +1465,44 @@ mod tests {
             "prefix".into(),
         )
     }
+    #[test]
+    fn unknown_response_parts_report_and_preserve_text_without_native_payload() {
+        let mut decoder = decoder();
+        let diagnostics = decoder.diagnostics.clone();
+        let value = json!({"futureField":"private-root","candidates":[{"content":{"parts":[{"inlineData":{"data":"private-media"}},{"text":"OK","futureMetadata":"private-metadata"}]},"finishReason":"STOP"}]});
+        let mut fragments = decoder
+            .push(format!("data: {value}\n\n").as_bytes())
+            .unwrap();
+        fragments.extend(decoder.finish().unwrap());
+        assert!(fragments
+            .iter()
+            .any(|fragment| matches!(fragment, ProviderFragment::Content(text) if text == "OK")));
+        assert!(matches!(
+            fragments.last(),
+            Some(ProviderFragment::Finished(InferenceStopReason::Completed))
+        ));
+        let reports = diagnostics.lock().unwrap().drain(true);
+        assert!(reports
+            .iter()
+            .any(|message| message.contains("Google response part")));
+        assert!(!reports.join(" ").contains("private-"));
+        for fragment in fragments {
+            if let ProviderFragment::Extension(extension) = fragment {
+                assert!(!serde_json::to_string(&extension)
+                    .unwrap()
+                    .contains("private-"));
+            }
+        }
+        let mut malformed = super::GoogleDecoder::new(
+            "google",
+            "google_generative_ai",
+            "model".into(),
+            "scope".into(),
+            "prefix".into(),
+        );
+        assert!(malformed.push(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":17,\"futureField\":true}]}}]}\n\n").is_err());
+    }
+
     fn input(messages: Vec<InferenceMessage>) -> DomainRequest {
         DomainRequest {
             session_identity: "stable-test-session".into(),

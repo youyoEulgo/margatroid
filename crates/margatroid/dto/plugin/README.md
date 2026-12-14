@@ -47,7 +47,9 @@ World回调通过 `RuntimeEventSender::send_event(ClosureEvent::new(...))` 投�
 
 来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份并取消连接token。领域中已受理的任务继续沿各自的监督流程完成。
 
-DTO单元测试覆盖磁盘来源过滤、原子替换、设置来源生命周期，以及记录/UI监控在ClosureEvent尚未执行时取消仍必须等待真实完成。验证命令为 `cargo test -p dto_plugin --lib`，父级集成编译为 `cargo check -p compose --tests --keep-going`。本次运行均受DTO范围之外尚未完成的MECS API适配阻塞：DTO测试在axum_plugin依赖编译处停止，父级编译还报告其他领域的旧异步/闭包接口与Result事件错误；尚未获得测试通过结果。
+DTO单元测试覆盖磁盘来源过滤、原子替换、设置来源生命周期，以及记录/UI监控在ClosureEvent尚未执行时取消仍必须等待真实完成。`records`回归还覆盖内部压缩审计超过100000节点时，用户消息与工具完成记录仍保留真实序号并完整编码。`cargo test -p dto_plugin --lib`的9项测试通过。
+
+[WebSocket集成测试](../../compose/tests/dto_websocket.rs)中的`large_internal_compaction_audit_keeps_later_user_and_tool_messages_live`使用临时存储与独立loopback服务，在一条大型内部压缩审计之后连续两轮写入用户/工具完成消息，确认同一连接持续收到通知且能查询完整审计，无需刷新或重连。服务端完整记录不套用客户端参数节点/深度预算；客户端入站限制仍由protocol执行。测试不连接生产服务或修改用户Agent数据。
 
 ## 查阅实现
 

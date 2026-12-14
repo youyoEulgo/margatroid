@@ -153,7 +153,7 @@ run_record_watch(context: RecordMonitorContext) -> Future<Output = Result<(), Dt
         取消时停止新读取，等待在途blocking读取结束后完成monitor；来源替换使用独立active标记，旧批次不能投递到新实例。
 read_batch(storage: &AgentStorage, position: RecordWatermarks, high: RecordWatermarks) -> Result<RecordBatch, StorageError>
 encode_batch(address: &str, batch: &RecordBatch) -> Result<Vec<Arc<ClientFrame>>, DtoAsyncError>
-    行为：每类最多50条，当前高水位限定排他范围；有request_id的assistant/error由推理通道完成，记录监控跳过其网络投影但照常推进游标；纯tag和其余持久消息按原消息对象交付，message.tag保留Driver定义对象；非生成消息full保留真实持久序号、generation=null、外层tag=null。执行tag仅来自Inference本次请求，MCL和日志过滤内部VM信息，完整编码/预算失败进入重试诊断并保留游标。
+    行为：每类最多50条，当前高水位限定排他范围；有request_id的assistant/error由推理通道完成，记录监控跳过其网络投影但照常推进游标；纯tag和其余持久消息按原消息对象交付，message.tag保留Driver定义对象；非生成消息full保留真实持久序号、generation=null、外层tag=null。执行tag仅来自Inference本次请求，MCL和日志过滤内部VM信息；服务端完整记录不套用客户端参数节点/深度预算，完整编码/协议校验失败进入重试诊断并保留游标。
 install_model_config_monitor(world: &mut World)
     行为：取得实际ModelConfigFile；无来源时不创建伪监控。使用同一Clients及固定webui目标建立model.config.sync的state_source，来源view与SyncContext同归ModelConfigSource；创建持AxumWorkGuard的watch_model_config；普通ClosureEvent外层取得AsyncRuntimeHandle，提交owned单元Future，await任务结果及join错误并以tracing报告。
 watch_model_config(source: ModelConfigView) -> Future<Output=Result<(),String>>

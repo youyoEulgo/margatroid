@@ -7,6 +7,7 @@ edition = "2021"
 tempfile = "3"
 inference_core = { path = "../core" }
 agent_core = { path = "../../agent/core" }
+storage_core = { path = "../../storage/core" }
 client_core = { path = "../../client/core" }
 address = { path = "../../address" }
 tool_resource_core = { path = "../../tool_resource/core" }

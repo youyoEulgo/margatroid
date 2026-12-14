@@ -321,6 +321,9 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
     let context = InferenceContext {
         cleanup_notification: None,
         delivery: StreamDelivery {
+            diagnostic_storage: world
+                .get_component::<storage_core::AgentStorage>(agent)
+                .cloned(),
             id: request_id.clone(),
             agent: agent_address,
             turn: turn.clone(),
@@ -504,7 +507,12 @@ async fn supervise_inference(mut context: InferenceContext) {
         let request = context.http_request.take().expect("inference HTTP request prepared before launch");
         let upstream = CancellationToken::new();
         let (sender, receiver) = mpsc::channel(FRAGMENT_CAPACITY);
-        let provider = read_provider(context.client.clone(), request, upstream.clone(), sender);
+        let provider = read_provider_with_diagnostics(context.client.clone(), request, upstream.clone(), sender,
+            (Duration::from_secs(180), Duration::from_secs(60)),
+            ProviderDiagnosticSink {
+                storage: context.delivery.diagnostic_storage.clone(),
+                context: json!({"agent":context.delivery.agent,"request_id":context.request.id,"turn":context.request.turn,"instance":context.agent_instance}),
+            });
         #[cfg(test)]
         let cleanup_gate = context.cleanup_gate.clone();
         let (completed, mut completion) = tokio::sync::oneshot::channel();
@@ -553,7 +561,10 @@ async fn supervise_inference(mut context: InferenceContext) {
                 return Err(failure);
             }
         };
-        if received.as_ref().is_err_and(|failure| failure.kind == Kind::Cancelled) || context.request.cancel.is_cancelled() { return Ok(frozen_response(&context.gate)); }
+        if received.as_ref().is_err_and(|failure| failure.kind == Kind::Cancelled) || context.request.cancel.is_cancelled() {
+            if let Err(failure) = &provider { if failure.kind == Kind::CleanupFailed { return Err(failure.clone()); } }
+            return Ok(frozen_response(&context.gate));
+        }
         received?;
         provider?;
         let result = context.gate.lock().unwrap_or_else(|error| error.into_inner()).accumulator.response()?;
@@ -695,6 +706,7 @@ async fn receive_stream(
     }
 }
 
+#[cfg(test)]
 async fn read_provider(
     client: reqwest::Client,
     request: ProviderHttpRequest,
@@ -711,12 +723,84 @@ async fn read_provider(
     .await
 }
 
+#[cfg(test)]
 async fn read_provider_with_timeouts(
     client: reqwest::Client,
     request: ProviderHttpRequest,
     cancel: CancellationToken,
     sender: mpsc::Sender<ProviderFragment>,
     deadlines: (Duration, Duration),
+) -> Result<(), InferenceError> {
+    read_provider_with_diagnostics(
+        client,
+        request,
+        cancel,
+        sender,
+        deadlines,
+        ProviderDiagnosticSink::default(),
+    )
+    .await
+}
+
+#[derive(Default)]
+struct ProviderDiagnosticSink {
+    storage: Option<storage_core::AgentStorage>,
+    context: serde_json::Value,
+}
+
+async fn report_provider_diagnostics(
+    diagnostics: &SharedDecoderDiagnostics,
+    finished: bool,
+    secrets: &[String],
+    sink: &ProviderDiagnosticSink,
+) -> Result<(), InferenceError> {
+    let messages = diagnostics
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .drain(finished);
+    let mut failed = false;
+    for message in messages {
+        let message = safe_error_field(&message, secrets, 4096);
+        if let Some(storage) = sink.storage.clone() {
+            let record = storage_core::AgentLogRecord {
+                created_at_ms: None,
+                level: storage_core::AgentLogLevel::Warn,
+                source: storage_core::AgentLogSource::Host,
+                stage: "inference.decode".into(),
+                message: message.clone(),
+                details_json: None,
+                context_json: Some(sink.context.clone()),
+                origin: None,
+                raw_error: None,
+                traceback: None,
+            };
+            // The HTTP worker owns and awaits this write even if its consumer cancels.
+            let written = tokio::task::spawn_blocking(move || {
+                storage_core::append_agent_log(&storage, record)
+            })
+            .await;
+            if !matches!(written, Ok(Ok(_))) {
+                failed = true;
+                tracing::error!(message=%message, "Agent provider compatibility report persistence failed");
+            }
+        } else {
+            tracing::warn!(message=%message, "provider compatibility report");
+        }
+    }
+    if failed {
+        Err(error(Kind::CleanupFailed, "provider compatibility reports could not be persisted or joined; reports emitted to tracing"))
+    } else {
+        Ok(())
+    }
+}
+
+async fn read_provider_with_diagnostics(
+    client: reqwest::Client,
+    request: ProviderHttpRequest,
+    cancel: CancellationToken,
+    sender: mpsc::Sender<ProviderFragment>,
+    deadlines: (Duration, Duration),
+    diagnostic_sink: ProviderDiagnosticSink,
 ) -> Result<(), InferenceError> {
     let secrets = provider_error_secrets(&request.headers);
     let mut outbound = reqwest::Request::new(request.method, request.url);
@@ -733,33 +817,48 @@ async fn read_provider_with_timeouts(
         return Err(read_provider_status_error(response, &cancel, deadlines.1, &secrets).await);
     }
     let mut decoder = request.decoder;
-    let mut body = response.bytes_stream();
-    loop {
-        let chunk = tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), chunk = tokio::time::timeout(deadlines.1, body.next()) => chunk.map_err(|_| error(Kind::Timeout, "provider stream idle timeout"))? };
-        let Some(chunk) = chunk else {
-            break;
-        };
-        let chunk = chunk.map_err(|failure| {
-            if failure.is_timeout() {
-                error(Kind::Timeout, "provider stream idle timeout")
-            } else {
-                error(Kind::ResponseIncomplete, "provider stream disconnected")
+    let diagnostics = decoder.diagnostics();
+    let result = async {
+        let mut body = response.bytes_stream();
+        loop {
+            let chunk = tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), chunk = tokio::time::timeout(deadlines.1, body.next()) => chunk.map_err(|_| error(Kind::Timeout, "provider stream idle timeout"))? };
+            let Some(chunk) = chunk else { break; };
+            let chunk = chunk.map_err(|failure| {
+                if failure.is_timeout() { error(Kind::Timeout, "provider stream idle timeout") }
+                else { error(Kind::ResponseIncomplete, "provider stream disconnected") }
+            })?;
+            let decoded = decoder.push(&chunk).map_err(|failure| safe_stream_error(failure, &secrets));
+            // Drain before propagating an error: earlier unknown events in the
+            // same HTTP chunk must still be reported.
+            let reported = report_provider_diagnostics(&diagnostics, false, &secrets, &diagnostic_sink).await;
+            if let Err(report) = reported {
+                return Err(match decoded {
+                    Err(primary) => error(Kind::CleanupFailed, format!("{}; original inference failure: {}", report.message, primary)),
+                    Ok(_) => report,
+                });
             }
-        })?;
-        for fragment in decoder
-            .push(&chunk)
-            .map_err(|failure| safe_stream_error(failure, &secrets))?
-        {
+            for fragment in decoded? {
+                tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), result = sender.send(fragment) => if result.is_err() { return Err(error(Kind::Cancelled, "fragment receiver closed")); } }
+            }
+        }
+        for fragment in decoder.finish().map_err(|failure| safe_stream_error(failure, &secrets))? {
             tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), result = sender.send(fragment) => if result.is_err() { return Err(error(Kind::Cancelled, "fragment receiver closed")); } }
         }
+        Ok(())
+    }.await;
+    let reported =
+        report_provider_diagnostics(&diagnostics, true, &secrets, &diagnostic_sink).await;
+    match (result, reported) {
+        (Err(primary), Err(report)) => Err(error(
+            Kind::CleanupFailed,
+            format!(
+                "{}; original inference failure: {}",
+                report.message, primary
+            ),
+        )),
+        (Err(primary), Ok(())) => Err(primary),
+        (Ok(()), reported) => reported,
     }
-    for fragment in decoder
-        .finish()
-        .map_err(|failure| safe_stream_error(failure, &secrets))?
-    {
-        tokio::select! { biased; () = cancel.cancelled() => return Err(error(Kind::Cancelled, "upstream cancelled")), result = sender.send(fragment) => if result.is_err() { return Err(error(Kind::Cancelled, "fragment receiver closed")); } }
-    }
-    Ok(())
 }
 
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;

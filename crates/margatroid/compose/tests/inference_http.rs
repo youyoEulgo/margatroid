@@ -458,20 +458,31 @@ fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
     for provider in ["openai", "deepseek"] {
         let server = HttpServer::new(response_trace.clone());
         let mut fixture = Fixture::new(&server.url, provider, "responses");
+        let storage = storage_core::open_storage(
+            &fixture.root.path().join("state.sqlite"),
+            &fixture.root.path().join("setting.toml"),
+            "",
+        )
+        .unwrap();
+        fixture
+            .app
+            .world_mut()
+            .insert_component(fixture.agent, storage.clone());
         let (request, reply) = fixture.request("metadata-request");
         let result = fixture.run(request, reply);
-        if provider == "openai" {
-            let response = result.unwrap();
-            assert_eq!(response.content.as_deref(), Some("ok"));
-            assert_eq!(response.stop_reason, InferenceStopReason::Completed);
-            assert_eq!(response.usage.as_ref().unwrap().output_tokens, 2);
-            assert!(
-                !serde_json::to_string(&response)
-                    .unwrap()
-                    .contains("metadata")
-            );
-        } else {
-            assert_eq!(result.unwrap_err().kind, Kind::ResponseInvalid);
+        let response = result.unwrap();
+        assert_eq!(response.content.as_deref(), Some("ok"));
+        assert_eq!(response.stop_reason, InferenceStopReason::Completed);
+        assert_eq!(response.usage.as_ref().unwrap().output_tokens, 2);
+        assert!(
+            !serde_json::to_string(&response)
+                .unwrap()
+                .contains("metadata")
+        );
+        let logs = storage_core::read_agent_logs(&storage, None, 100).unwrap();
+        assert_eq!(logs.len(), usize::from(provider != "openai"));
+        if provider != "openai" {
+            assert!(logs[0].record.message.contains("response.metadata"));
         }
         fixture.idle();
         let mut frames = Vec::new();
@@ -493,13 +504,9 @@ fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
                 .count(),
             1
         );
-        if provider == "openai" {
-            assert_eq!(full["message"]["content"], "ok");
-            assert_eq!(full["message"]["stop_reason"], "completed");
-            assert!(full["error"].is_null());
-        } else {
-            assert_eq!(full["error"]["code"], "ResponseInvalid");
-        }
+        assert_eq!(full["message"]["content"], "ok");
+        assert_eq!(full["message"]["stop_reason"], "completed");
+        assert!(full["error"].is_null());
         let (path, _, body) = server
             .received
             .recv_timeout(Duration::from_secs(1))
@@ -507,6 +514,57 @@ fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
         assert_eq!(path, "/v1/responses");
         assert_eq!(body["model"], "upstream-model");
     }
+}
+
+#[test]
+fn unknown_responses_audio_events_report_to_agent_logs_and_preserve_successful_full() {
+    let audio = json!({"type":"response.audio.delta","delta":"private-audio-payload"});
+    let marker = "event: response.output_item.done\n";
+    let response_trace = trace("responses").replace(marker,
+        &format!("event: response.audio.delta\ndata: {audio}\n\nevent: response.audio.done\ndata: {{\"type\":\"response.audio.done\"}}\n\n{marker}"));
+    let server = HttpServer::new(response_trace);
+    let mut fixture = Fixture::new(&server.url, "openai", "responses");
+    let storage = storage_core::open_storage(
+        &fixture.root.path().join("state.sqlite"),
+        &fixture.root.path().join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    fixture
+        .app
+        .world_mut()
+        .insert_component(fixture.agent, storage.clone());
+    let changes = storage_core::subscribe_record_changes(&storage);
+    let (request, reply) = fixture.request("unknown-audio-request");
+    let response = fixture.run(request, reply).unwrap();
+    assert_eq!(response.content.as_deref(), Some("ok"));
+    assert_eq!(response.stop_reason, InferenceStopReason::Completed);
+    fixture.idle();
+    let logs = storage_core::read_agent_logs(&storage, None, 100).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(changes.has_changed().unwrap());
+    assert!(logs.iter().all(|log| log.record.stage == "inference.decode"
+        && log.record.level == storage_core::AgentLogLevel::Warn));
+    assert_eq!(
+        logs[0].record.context_json.as_ref().unwrap()["request_id"],
+        "unknown-audio-request"
+    );
+    assert!(
+        !serde_json::to_string(&logs)
+            .unwrap()
+            .contains("private-audio-payload")
+    );
+    let mut full_count = 0;
+    while let Ok(client_core::ClientFrame::Text(text)) = fixture.frames.try_recv() {
+        assert!(!text.contains("private-audio-payload"));
+        let value: Value = serde_json::from_str(&text).unwrap();
+        if value["type"] == "agent.message.full.sync" {
+            full_count += 1;
+            assert_eq!(value["message"]["content"], "ok");
+            assert!(value["error"].is_null());
+        }
+    }
+    assert_eq!(full_count, 1);
 }
 
 #[test]

@@ -56,3 +56,64 @@ fn inference_error_preserves_machine_code_and_size_details() {
         value
     );
 }
+
+#[test]
+fn server_audit_records_preserve_contexts_above_the_client_argument_node_limit() {
+    let context =
+        json!([{"type":"user","content":"compact","extension":{"values":vec![0; 100_001]}}]);
+    let record = json!({
+        "sequence":1,"turn":null,"source":"/demo/coder",
+        "content":"INJECT ? TO msg.compact_context","created_at_ms":1,
+        "payload":{"arguments":[context],"succeeded":true}
+    });
+    for frame in [
+        json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[record.clone()]}),
+        json!({"type":"agent.mcl.res","id":"audit","success":true,"address":"/demo/coder","records":[record],"next_before_sequence":null,"next_after_sequence":null}),
+    ] {
+        let message: ServerMessage = serde_json::from_value(frame.clone())
+            .expect("persisted internal contexts are not client request arguments");
+        let text = encode_server_message(&message).unwrap();
+        let decoded: ServerMessage = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+    }
+}
+
+#[test]
+fn server_audit_batch_is_not_limited_by_the_combined_argument_node_count() {
+    let records = (1..=50)
+        .map(|sequence| {
+            json!({
+                "sequence":sequence,"turn":null,"source":"/demo/coder",
+                "content":"INJECT ? TO msg.compact_context","created_at_ms":1,
+                "payload":{"arguments":[vec![0; 2_500]],"succeeded":true}
+            })
+        })
+        .collect::<Vec<_>>();
+    let message: ServerMessage = serde_json::from_value(json!({
+        "type":"agent.mcl.sync","address":"/demo/coder","records":records
+    }))
+    .unwrap();
+    let text = encode_server_message(&message).unwrap();
+    let decoded: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(decoded["records"].as_array().unwrap().len(), 50);
+    assert_eq!(
+        decoded["records"][49]["payload"]["arguments"][0]
+            .as_array()
+            .unwrap()
+            .len(),
+        2_500
+    );
+}
+
+#[test]
+fn client_argument_structure_limits_remain_enforced() {
+    let text = json!({
+        "type":"mcl.execute","id":"too-many-nodes",
+        "message":{"address":"/demo/coder","command":"CONFIG SET ? ?","arguments":["context",vec![0;100_001]]}
+    }).to_string();
+    let error = parse_client_message(&text).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "InvalidRequest: argument structure exceeds limits"
+    );
+}
