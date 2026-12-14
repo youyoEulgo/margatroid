@@ -9,7 +9,7 @@ struct QueuedEvent {
     remaining_delay_frames: u64,
 }
 
-trait ErasedEvent: Send + Sync + 'static {
+pub(crate) trait ErasedEvent: Send + Sync + 'static {
     fn push_into(self: Box<Self>, registry: &mut EventReadStorageRegistry);
 }
 
@@ -149,7 +149,7 @@ impl EventQueue {
         self.snapshot.clone()
     }
 
-    pub(crate) fn pull_events(&mut self, registry: &mut EventReadStorageRegistry) {
+    pub(crate) fn pull_events(&mut self, ready: &mut Vec<Box<dyn ErasedEvent>>) {
         self.snapshot.nearest_normal_event_delay = None;
         let count = self.queued.len();
         for _ in 0..count {
@@ -158,7 +158,7 @@ impl EventQueue {
                 .pop_front()
                 .expect("event queue length must match its bounded iteration");
             if queued.remaining_delay_frames == 0 {
-                queued.body.push_into(registry);
+                ready.push(queued.body);
                 self.snapshot.normal_event_count -= 1;
             } else {
                 queued.remaining_delay_frames -= 1;

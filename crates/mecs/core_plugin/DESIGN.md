@@ -283,7 +283,7 @@ QueuedEvent：排队事件，私有结构体--队列持有已构造、尚待Syst
     body: Box<dyn ErasedEvent>--擦除事件体
     remaining_delay_frames: u64--到期前还需推进的事件帧数
 
-ErasedEvent：擦除事件，私有trait--擦除事件具体类型，等待到期后在主线程恢复对应读取存储
+ErasedEvent：擦除事件，crate公开trait--擦除事件具体类型，等待到期后在主线程恢复对应读取存储
     继承：Send + Sync + 'static
     push_into(self: Box<Self>, registry: &mut EventReadStorageRegistry)
         装填读取存储：私有方法
@@ -349,8 +349,8 @@ EventQueue：事件队列，公开结构体--由World持有，对外不暴露字
         构造队列：创建空队列、0个事件且最近延迟为空的快照
     snapshot(&self) -> EventSnapshot
         获取快照：克隆当前快照
-    pull_events(&mut self, registry: &mut EventReadStorageRegistry)
-        推进事件并装填到期事件：遍历本次调用开始时的队列长度；延迟到期的事件转移到读取存储，其余事件更新剩余延迟并留队
+    pull_events(&mut self, ready: &mut Vec<Box<dyn ErasedEvent>>)
+        遍历调用开始时的队列长度；到期事件按顺序移入ready，其余事件推进倒计时并留队，更新队列快照
     send_event<E: Event>(&mut self, event: E)
         发送普通事件：将已构造事件以0延迟追加至队尾，更新事件数及最近延迟
     send_event_after<E: Event>(&mut self, event: E, extra_delay_frames: u64)
@@ -389,7 +389,7 @@ EventReader<'a, E: Event>：事件读取器，公开结构体--System临时持�
 
 读取和推进事件：
     World::event_reader<E>()读取本次更新已装入存储的&E，同一批事件可由多个System读取
-    每次tick开始清空上次读取存储并调用EventQueue::pull_events
+    每次tick先调用EventQueue::pull_events固定本帧到期批次，再在锁外清空上次读取存储
     到期事件按队列顺序转移到对应读取存储
     未到期事件推进其延迟帧并保持在队列
     新发事件在后续tick装入读取存储
@@ -417,11 +417,12 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
     resources: ResourceRegistry--资源注册表，私有
     query: Query--查询器，私有
     event_queue: Arc<RwLock<EventQueue>>--事件队列，私有
+    ready_events: Vec<Box<dyn ErasedEvent>>--本帧到期事件的可复用缓冲区，私有
     event_registry: EventReadStorageRegistry--事件读取存储注册表，私有
     new() -> Self
         构造：公开方法
         行为：
-            构造事件队列并放入写锁
+            构造事件队列并放入写锁，初始化空ready_events
             分别构造实体分配器、组件注册表、资源注册表、Query和事件读取存储注册表
             返回持有以上字段的World
     impl Default for World
@@ -538,9 +539,10 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
         行为：
             条件：通过&mut World调用
             获取事件队列写锁，锁中毒时终止并报告错误
-            调用事件读取存储注册表::clear--清空读取存储
-            调用事件队列::pull_events--装填到期事件并推进未到期事件的倒计时
+            调用事件队列::pull_events将到期事件移入ready_events，推进未到期事件的倒计时
             释放事件队列写锁
+            调用事件读取存储注册表::clear，析构旧事件；析构期间新发事件留待后续帧
+            顺序drain ready_events，逐项调用push_into装入读取存储，保留缓冲区容量
 ```
 
 # Query
