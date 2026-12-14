@@ -2,7 +2,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::component::ComponentRegistry;
 use crate::entity::EntityAllocator;
-use crate::events::EventReadStorageRegistry;
+use crate::events::{ErasedEvent, EventReadStorageRegistry};
 use crate::query::Query;
 use crate::resource::ResourceRegistry;
 use crate::{
@@ -16,6 +16,7 @@ pub struct World {
     resources: ResourceRegistry,
     query: Query,
     event_queue: Arc<RwLock<EventQueue>>,
+    ready_events: Vec<Box<dyn ErasedEvent>>,
     event_registry: EventReadStorageRegistry,
 }
 
@@ -27,6 +28,7 @@ impl World {
             resources: ResourceRegistry::new(),
             query: Query::new(),
             event_queue: Arc::new(RwLock::new(EventQueue::new())),
+            ready_events: Vec::new(),
             event_registry: EventReadStorageRegistry::new(),
         }
     }
@@ -161,9 +163,15 @@ impl World {
     }
 
     pub(crate) fn tick(&mut self) {
-        let mut queue = self.event_queue.write().expect("event queue lock poisoned");
+        {
+            let mut queue = self.event_queue.write().expect("event queue lock poisoned");
+            queue.pull_events(&mut self.ready_events);
+        }
+        // Old events may emit from Drop. Freeze this frame before running destructors.
         self.event_registry.clear();
-        queue.pull_events(&mut self.event_registry);
+        for event in self.ready_events.drain(..) {
+            event.push_into(&mut self.event_registry);
+        }
     }
 }
 
@@ -176,6 +184,39 @@ impl Default for World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_can_emit_without_reentering_the_queue_lock_or_the_current_frame() {
+        struct Notice(u32);
+        impl Event for Notice {}
+        struct OnDrop(EventEmitter, Arc<RwLock<EventQueue>>);
+        impl Event for OnDrop {}
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                // Fail immediately instead of hanging on a lock regression.
+                assert!(self.1.try_write().is_ok());
+                self.0.emit_event(Notice(2));
+                self.0.emit_event_after(Notice(3), 1);
+            }
+        }
+        let mut world = World::new();
+        world.emit_event(OnDrop(world.event_emitter(), world.event_queue.clone()));
+        world.tick();
+        world.emit_event(Notice(1));
+        for expected in 1..=3 {
+            world.tick();
+            let values: Vec<_> = world
+                .event_reader::<Notice>()
+                .into_iter()
+                .map(|v| v.0)
+                .collect();
+            assert_eq!(values, [expected]);
+            assert_eq!(
+                world.event_snapshot().normal_event_count,
+                3 - expected as usize
+            );
+        }
+    }
 
     #[derive(Debug, PartialEq)]
     struct Health(u32);
