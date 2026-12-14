@@ -138,6 +138,11 @@ refresh_record_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationW
         UI/记录监控通过普通ClosureEvent外层取得AsyncRuntimeHandle，spawn提交owned Future<Output=()>；调用方await tokio::spawn的监控结果，join失败映射DtoAsyncError(error.to_string())，失败用tracing诊断，不发通用Result事件。
         ui_path来自Driver创建注入方法的可信宿主材料，不从tool_path、Workspace目录或配置内容猜测；持久化来源从实际AgentStorage取得。
         read、req/res与重复ready不创建监控，SourcesClosing必须等待已返回的完成句柄。
+        refresh_record_watch同时订阅storage_core::subscribe_usage，注册按地址区分的agent.usage.sync来源，snapshot从watch读取同版本完整值，encode经usage_dto、encoded投影。外层监督任务持MonitorCompletionGuard与AxumWorkGuard，tokio::join!等待记录监控与独立用量监听。用量监听只在changed后publish实际revision，不等待记录批次完成；共享取消和服务退出信号。
+usage_dto(v: storage_core::AgentTokenUsage) -> AgentTokenUsageDto
+    行为：投影五个累计计数，revision由调用方置于消息顶层。
+encoded(message: ServerMessage) -> Result<Arc<ClientFrame>, ClientPrepareError>
+    行为：用协议编码完整状态帧，失败映射TooLarge。
 stop_ui_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
 stop_record_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
 refresh_settings_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
@@ -223,7 +228,7 @@ request<T, R, E>(ticket: Arc<RequestTicket>, route: &str, input: T, response: &s
 dispatch<T: IntoEvent>(world: &mut World, object: Box<dyn Any + Send>)
     行为：具体TryFrom后发送领域请求事件；这是业务请求受理，不承担sync中转。
 query<T, R>(world: &World, object: Box<dyn Any + Send>, read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>)
-    行为：校验真实Client及目标后只读并完成原reply。
+    行为：校验真实Client及目标后只读并完成原reply。agent.usage.req读取活跃AgentStorage的token_usage内存快照，成功投影revision及usage，失败不返回统计，响应保留address及原请求id。
 records(world: &World, route: &str, object: Box<dyn Any + Send>)
     行为：克隆实际AgentStorage及分页范围，发送ClosureEvent，外层取得AsyncRuntimeHandle并提交owned单元Future；await spawn_blocking调用对应分页core函数，join失败映射StorageErrorKind::WorkerFailed，通过原reply返回，不建立监控。
 
@@ -361,11 +366,12 @@ UiWatchSlot
     sync: SyncContext<UiDelivery>
     impl Drop：失效source并取消watch。
 RecordWatchSlot
+    usage: SyncContext<storage_core::AgentTokenUsage>
     completion: Arc<MonitorCompletion>
     storage: AgentStorage
     cancel: CancellationToken
     active: Arc<AtomicBool>
-    impl Drop：active=false并取消monitor。
+    impl Drop：关闭usage来源、active=false并取消monitor。
 UiMonitorContext
     completion: MonitorCompletionGuard
     monitor: DriverUiMonitor
@@ -373,7 +379,6 @@ UiMonitorContext
     lifetime: AxumLifetime
     guard: AxumWorkGuard
 RecordMonitorContext
-    completion: MonitorCompletionGuard
     storage: AgentStorage
     address: String
     clients: Clients
@@ -383,7 +388,6 @@ RecordMonitorContext
     position: RecordWatermarks
     cancel: CancellationToken
     lifetime: AxumLifetime
-    guard: AxumWorkGuard
 RecordBatch
     messages: Vec<StoredHistoryRecord>
     mcl: Vec<StoredHistoryRecord>
@@ -441,7 +445,7 @@ compose
 │   ├── Agent/Turn/Tools/Sandbox/Model公共信息统一入口
 │   ├── Task创建、输出、Return、错误、移除统一入口
 │   ├── 创建时传入的UI目录磁盘监控
-│   ├── 成功提交驱动的持久记录监控
+│   ├── 成功提交驱动的持久记录监控及独立用量快照同步
 │   └── 推理chunk/full执行链
 └── 所有发送源直接遍历Clients并投递ClientSender
     └── 每连接唯一有界出站队列 → Axum唯一writer → WS

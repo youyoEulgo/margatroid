@@ -30,7 +30,8 @@ valid_request_id(id: &str) -> bool
     行为：检查非空白、无控制字符及512字节上限。
 
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
-    行为：检查当前目录52种严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
+    行为：检查33种服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
+        agent.usage.res及agent.usage.sync要求合法address。失败响应要求error，禁止出现revision和usage；成功响应和同步要求完整usage及revision。revision为0时五项计数必须全零，否则为不超过i64::MAX的真实正序号，协议层只校验范围。
         服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条审计聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
         agent.ui.res成功必须出现可空ui，失败省略ui并提供error；agent.ui.sync始终出现ui及error，error非空时ui为null。
@@ -75,6 +76,7 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentTurnReq { id: String, message: AgentTargetDto }
     AgentTurnAbort { id: String, message: AgentTurnAbortDto }
     AgentTaskReq { id: String, message: AgentTargetDto }
+    AgentUsageReq { id: String, message: AgentTargetDto }--agent.usage.req，校验目标地址
     AgentHistoryReq { id: String, message: AgentRecordsQueryDto }
     AgentLogReq { id: String, message: AgentRecordsQueryDto }
     AgentMclReq { id: String, message: AgentRecordsQueryDto }
@@ -104,6 +106,8 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     AgentTurnAbortResult { id: String, success: bool, error: Option<ProtocolErrorDto> }
     AgentTaskRes { id: String, success: bool, address: AddressDto, tasks: Option<Vec<AgentTaskDto>>, error: Option<ProtocolErrorDto> }
     AgentTaskSync { address: AddressDto, tasks: Vec<AgentTaskDto> }
+    AgentUsageRes { id: String, success: bool, address: String, revision: Option<u64>, usage: Option<AgentTokenUsageDto>, error: Option<ProtocolErrorDto> }
+    AgentUsageSync { address: String, revision: u64, usage: AgentTokenUsageDto }
     AgentHistoryRes { id: String, success: bool, address: AddressDto, records: Option<Vec<HistoryMessageDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentLogRes { id: String, success: bool, address: AddressDto, records: Option<Vec<AgentLogRecordDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentLogSync { address: AddressDto, records: Vec<AgentLogRecordDto> }
@@ -298,6 +302,12 @@ ToolCallDto
     id: String
     tool_name: String
     arguments: String
+AgentTokenUsageDto
+    input_tokens: u64
+    output_tokens: u64
+    cache_hit_tokens: u64
+    cache_reported_input_tokens: u64
+    inference_count: u64
 TokenUsageDto
     input_tokens: u64
     output_tokens: u64

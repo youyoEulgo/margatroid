@@ -10,6 +10,18 @@ use std::time::Duration;
 use storage_core::{AgentStorage, RecordRange, RecordWatermarks};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) fn usage_dto(
+    v: storage_core::AgentTokenUsage,
+) -> margatroid_protocol::AgentTokenUsageDto {
+    margatroid_protocol::AgentTokenUsageDto {
+        input_tokens: v.input_tokens,
+        output_tokens: v.output_tokens,
+        cache_hit_tokens: v.cache_hit_tokens,
+        cache_reported_input_tokens: v.cache_reported_input_tokens,
+        inference_count: v.inference_count,
+    }
+}
+
 pub(crate) fn refresh_record_watch(
     world: &mut World,
     entity: core_plugin::Entity,
@@ -55,6 +67,32 @@ pub(crate) fn refresh_record_watch(
     let completion = std::sync::Arc::new(crate::monitor::MonitorCompletion::default());
     let mut changes = storage_core::subscribe_record_changes(&storage);
     let position = *changes.borrow_and_update();
+    let mut usage_changes = storage_core::subscribe_usage(&storage);
+    let snapshot = usage_changes.clone();
+    let target = address.clone();
+    let usage = client_core::SyncContext::new(
+        state.clients.clone(),
+        client_core::SyncKey {
+            topic: "agent.usage.sync".into(),
+            object: address.clone(),
+        },
+        crate::sync_selectors(),
+        move || {
+            let value = *snapshot.borrow();
+            Ok((value.revision, value))
+        },
+        move |value| {
+            crate::probes::encoded(ServerMessage::AgentUsageSync {
+                address: target.clone(),
+                revision: value.revision,
+                usage: usage_dto(value),
+            })
+        },
+    );
+    let stop = cancel.clone();
+    let lifetime = state.lifetime.clone();
+    let guard = state.lifetime.track();
+    let done = crate::monitor::MonitorCompletionGuard(completion.clone());
     let context = RecordMonitorContext {
         changes,
         position,
@@ -65,8 +103,6 @@ pub(crate) fn refresh_record_watch(
         active: active.clone(),
         cancel: cancel.clone(),
         lifetime: state.lifetime.clone(),
-        guard: state.lifetime.track(),
-        completion: crate::monitor::MonitorCompletionGuard(completion.clone()),
     };
     world
         .get_resource_mut::<SyncObservations>()
@@ -75,6 +111,7 @@ pub(crate) fn refresh_record_watch(
         .insert(
             entity,
             RecordWatchSlot {
+                usage: usage.clone(),
                 storage,
                 cancel,
                 active,
@@ -86,9 +123,28 @@ pub(crate) fn refresh_record_watch(
             .get_resource::<AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
-                let result = tokio::spawn(run_record_watch(context))
-                    .await
-                    .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
+                let result = tokio::spawn(async move {
+                    let _done = done;
+                    let _guard = guard;
+                    let watch_usage = async move {
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = stop.cancelled() => break,
+                                _ = lifetime.cancelled() => break,
+                                changed = usage_changes.changed() => {
+                                    if changed.is_err() { break; }
+                                    let revision = usage_changes.borrow_and_update().revision;
+                                    usage.publish(revision);
+                                }
+                            }
+                        }
+                    };
+                    let (records, ()) = tokio::join!(run_record_watch(context), watch_usage);
+                    records
+                })
+                .await
+                .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));
                 if let Err(error) = result {
                     tracing::warn!(reason=%error.0, "record monitor stopped");
                 }
@@ -187,8 +243,6 @@ fn encode_batch(
         .collect()
 }
 async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAsyncError> {
-    let _guard = context.guard;
-    let _completion = context.completion;
     let mut position = context.position;
     loop {
         tokio::select! {

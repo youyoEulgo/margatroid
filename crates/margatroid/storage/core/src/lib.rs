@@ -149,6 +149,7 @@ pub fn open_storage(
         let (record_changes, _) =
             tokio::sync::watch::channel(pages::record_watermarks(&connection)?);
         let shared = Arc::new(types::DatabaseState {
+            usage: tokio::sync::watch::channel(messages::load_usage(&connection)?).0,
             record_changes,
             block_root: {
                 let mut path = db_path.as_os_str().to_os_string();
@@ -445,7 +446,8 @@ pub fn execute_storage(
         })
         .map_err(write_err)?;
     let records = matches!(operation, StorageOperation::AppendHistory { .. });
-    let outcome = database_operation(connection, operation).and_then(|value| {
+    let mut usage = token_usage(storage);
+    let outcome = database_operation(connection, operation, &mut usage).and_then(|value| {
         Ok((
             value,
             if records {
@@ -458,6 +460,7 @@ pub fn execute_storage(
     let (value, committed) =
         finish_transaction(connection, &storage.database.shared.retired, outcome)?;
     if let Some(committed) = committed {
+        publish_usage(&storage.database.shared, usage);
         publish_record_changes(&storage.database.shared, committed);
     }
     Ok(value)
@@ -507,6 +510,7 @@ fn range(
 fn database_operation(
     db: &Connection,
     operation: StorageOperation,
+    usage: &mut AgentTokenUsage,
 ) -> Result<StorageValue, StorageError> {
     match operation {
         StorageOperation::AppendHistory { records } => {
@@ -536,7 +540,13 @@ fn database_operation(
                 );
                 let timestamp = i64::try_from(timestamp).map_err(|e| err(K::InvalidRecord, e))?;
                 if record.kind == "message" {
-                    messages::append(db, &record.payload, record.turn.as_deref(), timestamp)?;
+                    messages::append(
+                        db,
+                        &record.payload,
+                        record.turn.as_deref(),
+                        timestamp,
+                        usage,
+                    )?;
                 } else {
                     let sequence = messages::next_sequence(db)?;
                     db.execute("INSERT INTO mcl_records(sequence,turn,source,content,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",params![sequence,record.turn,record.source,record.content,serde_json::to_string(&record.payload).map_err(write_err)?,timestamp]).map_err(write_err)?;
@@ -758,6 +768,20 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<(), StorageE
             .map_err(|e| err(K::CleanupFailed, format!("temporary cleanup failed: {e}")))?;
     }
     outcome
+}
+
+pub fn subscribe_usage(storage: &AgentStorage) -> tokio::sync::watch::Receiver<AgentTokenUsage> {
+    storage.database.shared.usage.subscribe()
+}
+
+pub fn token_usage(storage: &AgentStorage) -> AgentTokenUsage {
+    *storage.database.shared.usage.borrow()
+}
+
+fn publish_usage(database: &types::DatabaseState, committed: AgentTokenUsage) {
+    if *database.usage.borrow() != committed {
+        database.usage.send_replace(committed);
+    }
 }
 
 pub fn subscribe_record_changes(storage: &AgentStorage) -> RecordChanges {

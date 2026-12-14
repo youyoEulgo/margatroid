@@ -14,6 +14,7 @@
 | `MessageSelector` / `MessageSource` | 描述消息字段、数组范围，以及存储或字面量来源 |
 | `RecordRange` / `RecordPage<T>` | 描述排他序号范围、升序记录和双向续读游标 |
 | `RecordChanges` / `RecordWatermarks` | watch 接收器与消息、MCL、日志的已提交水位 |
+| `AgentTokenUsage` | 全部已提交 assistant 历史的 token 用量与推理次数 |
 | `StorageError` / `StorageErrorKind` | 结构化错误及调用方分支依据 |
 
 对象定义见 [types](src/types.rs)，句柄访问方法见 [components](src/components.rs)。
@@ -67,6 +68,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 日志：`append_agent_log`、`read_agent_logs`，见 [日志测试](tests/agent_logs.rs)。
 - 分页：`read_message_page`、`read_mcl_page`、`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
 - 提交观察：先 `subscribe_record_changes`，再读取基线与增量；通知允许合并，按水位追齐实际记录。
+- 用量：`token_usage(&storage)` 复制当前汇总；`subscribe_usage(&storage)` 返回 watch 接收器，当前值及后续通知均为完整汇总，不能相加。
+
+每条顶层 assistant 历史中的 `usage` 对象计一次推理，`revision` 为最后一条这类记录的真实 sequence，初始为 0。
+`cache_reported_input_tokens` 只累计明确报告 `cache_hit_tokens` 的输入量，报告 0 也计入，缺失或 null 不计入。
+`append_message_history` 和 `AppendHistory` 的提交、回滚与重开行为见[历史测试](tests/history_entries.rs)。
 
 `RecordRange.limit` 要求正数，双界要求 `after_sequence < before_sequence`，
 数值要求位于 SQLite 整数范围；范围错误返回 `InvalidRange`。

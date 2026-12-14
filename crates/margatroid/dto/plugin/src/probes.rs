@@ -29,7 +29,7 @@ pub(crate) fn state_source<T: Clone + Send + 'static>(
         encode,
     )
 }
-fn encoded(message: ServerMessage) -> Result<Arc<ClientFrame>, ClientPrepareError> {
+pub(crate) fn encoded(message: ServerMessage) -> Result<Arc<ClientFrame>, ClientPrepareError> {
     encode_server_message(&message)
         .map(|text| Arc::new(ClientFrame::Text(text)))
         .map_err(|_| ClientPrepareError::TooLarge)

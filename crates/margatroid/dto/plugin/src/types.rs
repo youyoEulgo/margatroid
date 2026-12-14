@@ -44,6 +44,7 @@ pub(crate) struct SyncObservations {
 }
 impl Resource for SyncObservations {}
 pub(crate) struct RecordWatchSlot {
+    pub usage: client_core::SyncContext<storage_core::AgentTokenUsage>,
     pub completion: Arc<crate::monitor::MonitorCompletion>,
     pub storage: storage_core::AgentStorage,
     pub cancel: tokio_util::sync::CancellationToken,
@@ -51,13 +52,13 @@ pub(crate) struct RecordWatchSlot {
 }
 impl Drop for RecordWatchSlot {
     fn drop(&mut self) {
+        self.usage.close();
         self.active
             .store(false, std::sync::atomic::Ordering::Release);
         self.cancel.cancel();
     }
 }
 pub(crate) struct RecordMonitorContext {
-    pub completion: crate::monitor::MonitorCompletionGuard,
     pub storage: storage_core::AgentStorage,
     pub address: String,
     pub clients: client_core::Clients,
@@ -67,7 +68,6 @@ pub(crate) struct RecordMonitorContext {
     pub position: storage_core::RecordWatermarks,
     pub cancel: tokio_util::sync::CancellationToken,
     pub lifetime: axum_plugin::AxumLifetime,
-    pub guard: axum_plugin::AxumWorkGuard,
 }
 pub(crate) use client_core::Clients;
 #[derive(Clone, Debug, PartialEq, Eq)]

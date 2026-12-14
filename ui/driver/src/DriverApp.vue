@@ -61,6 +61,7 @@ import { formatToolPayload, inlineToolPayload } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
 import { formatRecordTime } from "@/lib/time";
+import { compactTokenNumber, usageMetrics } from "@/lib/usage";
 import {
   IMAGE_ACCEPT,
   importImage,
@@ -75,7 +76,8 @@ const store = useWorkbenchStore();
 const {
   endpoint,
   driverContextPath,
-  tokenUsage,
+  selectedAgentUsage,
+  selectedAgentUsageError,
   contextTokens,
   contextWindowTokens,
   connectionStatus,
@@ -283,47 +285,22 @@ const connectionLabel = computed(() => {
   return "Offline";
 });
 
-function compactTokenNumber(value: number) {
-  const units = [
-    { threshold: 1_000_000_000_000, suffix: "t" },
-    { threshold: 1_000_000_000, suffix: "b" },
-    { threshold: 1_000_000, suffix: "m" },
-    { threshold: 1_000, suffix: "k" },
-  ];
-  const unit = units.find(({ threshold }) => value >= threshold);
-  if (!unit) return String(value);
-  const scaled = value / unit.threshold;
-  const formatted =
-    scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1).replace(/\.0$/, "");
-  return `${formatted}${unit.suffix}`;
-}
+const tokenUsageTitle = computed(() => {
+  const snapshot = selectedAgentUsage.value;
+  return snapshot
+    ? `Lifetime usage · revision ${snapshot.revision}`
+    : "Lifetime usage";
+});
 
 const tokenUsageItems = computed(() => {
-  const input = tokenUsage.value.input;
-  const output = tokenUsage.value.output;
-  const cached = tokenUsage.value.cached;
-  const hitRate = input > 0 ? cached / input : 0;
+  const usage = selectedAgentUsage.value?.usage;
+  if (usage) return usageMetrics(usage);
   return [
-    {
-      label: "In",
-      value: compactTokenNumber(input),
-      title: `Input tokens: ${input.toLocaleString()}`,
-    },
-    {
-      label: "Out",
-      value: compactTokenNumber(output),
-      title: `Output tokens: ${output.toLocaleString()}`,
-    },
-    {
-      label: "Cached",
-      value: compactTokenNumber(cached),
-      title: `Cache-hit tokens: ${cached.toLocaleString()}`,
-    },
-    {
-      label: "Hit",
-      value: `${(hitRate * 100).toFixed(1)}%`,
-      title: `Cache hit rate: ${(hitRate * 100).toFixed(2)}%`,
-    },
+    { label: "In", value: "—", title: "Lifetime input tokens: not loaded" },
+    { label: "Out", value: "—", title: "Lifetime output tokens: not loaded" },
+    { label: "Cached", value: "—", title: "Lifetime cache-hit tokens: not loaded" },
+    { label: "Hit", value: "—", title: "Cache hit rate: not loaded" },
+    { label: "Calls", value: "—", title: "Lifetime inference count: not loaded" },
   ];
 });
 
@@ -1506,7 +1483,11 @@ const conversationRows = computed<ConversationRow[]>(() => {
           >
             <SlidersHorizontal :size="13" /> Advanced
           </button>
-          <div class="token-usage" aria-label="Agent token usage">
+          <div
+            class="token-usage"
+            aria-label="Agent lifetime token usage"
+            :title="tokenUsageTitle"
+          >
             <span
               v-for="item in tokenUsageItems"
               :key="item.label"
@@ -1516,6 +1497,13 @@ const conversationRows = computed<ConversationRow[]>(() => {
               <span>{{ item.label }}</span>
               <strong>{{ item.value }}</strong>
             </span>
+            <span
+              v-if="selectedAgentUsageError"
+              class="token-usage-error"
+              role="status"
+              :title="selectedAgentUsageError"
+              >Usage error: {{ selectedAgentUsageError }}</span
+            >
             <span
               class="context-window-usage"
               role="img"

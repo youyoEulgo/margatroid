@@ -211,6 +211,45 @@ pub(crate) fn join(row: MessageRow, with_sequence: bool) -> Result<Value, Storag
     Ok(value)
 }
 
+impl AgentTokenUsage {
+    fn record_assistant(&mut self, sequence: u64, payload: &Value) {
+        let Some(usage) = payload.get("usage").and_then(Value::as_object) else {
+            return;
+        };
+        let tokens = |key: &str| usage.get(key).and_then(Value::as_u64);
+        let input = tokens("input_tokens").unwrap_or_default();
+        self.revision = sequence;
+        self.inference_count += 1;
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(tokens("output_tokens").unwrap_or_default());
+        if let Some(hits) = tokens("cache_hit_tokens") {
+            self.cache_hit_tokens = self.cache_hit_tokens.saturating_add(hits);
+            self.cache_reported_input_tokens =
+                self.cache_reported_input_tokens.saturating_add(input);
+        }
+    }
+}
+
+pub(crate) fn load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError> {
+    let mut query = db
+        .prepare(
+            "SELECT sequence,payload FROM agent_messages WHERE role='assistant' ORDER BY sequence",
+        )
+        .map_err(read_err)?;
+    let mut rows = query.query([]).map_err(read_err)?;
+    let mut usage = AgentTokenUsage::default();
+    while let Some(row) = rows.next().map_err(read_err)? {
+        let payload: String = row.get(1).map_err(read_err)?;
+        usage.record_assistant(
+            row.get(0).map_err(read_err)?,
+            &serde_json::from_str(&payload).map_err(schema_err)?,
+        );
+    }
+    Ok(usage)
+}
+
 pub(crate) fn next_sequence(db: &Connection) -> Result<i64, StorageError> {
     let last:i64=db.query_row("SELECT max(sequence) FROM (SELECT coalesce(max(sequence),0) AS sequence FROM agent_messages UNION ALL SELECT coalesce(max(sequence),0) FROM mcl_records)",[],|r|r.get(0)).map_err(read_err)?;
     last.checked_add(1)
@@ -221,10 +260,15 @@ pub(crate) fn append(
     message: &Value,
     turn: Option<&str>,
     timestamp: i64,
+    usage: &mut AgentTokenUsage,
 ) -> Result<Value, StorageError> {
     let mut row = split(message)?;
-    row.sequence = Some(next_sequence(db)?);
+    let sequence = next_sequence(db)?;
+    row.sequence = Some(sequence);
     db.execute("INSERT INTO agent_messages(sequence,turn,role,content,data,tool_call,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![row.sequence,turn,row.role,row.content,row.data,row.tool_call,row.payload,timestamp]).map_err(write_err)?;
+    if row.role == "assistant" {
+        usage.record_assistant(sequence as u64, message);
+    }
     join(row, true)
 }
 
@@ -246,12 +290,14 @@ pub fn append_message_history(
         .try_into()
         .map_err(write_err)?;
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
+    let mut usage = token_usage(storage);
     let result: Result<Vec<Value>, StorageError> = messages
         .iter()
-        .map(|m| append(db, m, turn, timestamp))
+        .map(|m| append(db, m, turn, timestamp, &mut usage))
         .collect();
     let result = result.and_then(|value| Ok((value, pages::record_watermarks(db)?)));
     let (value, committed) = finish_transaction(db, &state.retired, result)?;
+    publish_usage(state, usage);
     publish_record_changes(state, committed);
     Ok(value)
 }

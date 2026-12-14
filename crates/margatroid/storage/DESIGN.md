@@ -29,6 +29,8 @@ System分别列出事件、闭包结果、提交闭包及oneshot回复，使用R
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
 
+        新建DatabaseState时调用messages::load_usage初始化usage监控值；复用共享连接时沿用当前值。
+
 read_session_state(storage: &AgentStorage) -> Result<AgentSessionState, StorageError>
     行为：取得同一管理连接受理锁，检查retired及Connection；DEFERRED事务中调用session_state校验并读取唯一会话行，经finish_transaction确认完成后返回；不缓存当前状态，不发事件。异步调用方使用blocking worker并等待真实join。
 
@@ -52,7 +54,7 @@ execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<S
         跨文件来源不修改，失败不改目标，不宣称跨文件SQL写事务；普通写入不访问snapshot文件
         DropTemporaryBlocks仅移除temporary中指定VM的Block及内存快照，不读写管理库或文件；其余变体保持历史、日志和设置各自契约
         等待写入及必要清理确认后返回，不让旧工作连接绕过回档受理门；raw Connection不外借。
-        AppendHistory确认提交新增消息或MCL后调用publish_record_changes，使用本次实际提交的sequence；其余操作不触发记录更新通知。
+        AppendHistory在连接锁内复制token_usage，经database_operation传给messages::append逐条累计；MCL不计用量。确认提交后依次调用publish_usage和publish_record_changes再释放锁。
 
 append_agent_log(storage: &AgentStorage, record: AgentLogRecord) -> Result<StoredAgentLog, StorageError>
     行为：
@@ -83,6 +85,12 @@ read_agent_log_page(storage: &AgentStorage, query: RecordRange) -> Result<Record
 read_record_watermarks(storage: &AgentStorage) -> Result<RecordWatermarks, StorageError>
     行为：在同一管理库读事务取得消息、MCL和Agent日志各表已提交最大sequence，空表为0；只返回事实，不创建记录、不增加本地序号。
 
+subscribe_usage(storage: &AgentStorage) -> tokio::sync::watch::Receiver<AgentTokenUsage>
+    行为：返回共享usage的独立接收端，当前值及变化均为完整汇总。
+
+token_usage(storage: &AgentStorage) -> AgentTokenUsage
+    行为：复制共享usage当前值，不查询数据库。
+
 subscribe_record_changes(storage: &AgentStorage) -> RecordChanges
     行为：取得共享管理库record_changes的独立watch接收端，当前值为已提交的三个真实高水位；只登记进程内观察者，不修改业务数据或发ECS事件。
         同一共享数据库句柄的所有成功写入经publish_record_changes统一推进；失败、回滚、相同配置写入、分页读取和工具输出游标读取不制造新增记录通知。
@@ -109,7 +117,7 @@ append_message_history(storage: &AgentStorage, messages: &[serde_json::Value], t
         取得管理连接锁并检查retired，BEGIN IMMEDIATE后逐条调用messages::append，全部完成才提交
         每次显式调用按消息/MCL共享历史MAX分配新的真实序号并返回，不依据输入sequence复用旧记录
         返回带真实sequence的完整内部消息，错误回滚整个批次，不修改Block或MCL审计
-        仅在事务提交且实际新增消息时调用publish_record_changes；复用已有sequence的读取结果不产生更新通知。
+        锁内复制token_usage供messages::append累计，确认提交后依次调用publish_usage和publish_record_changes再释放锁；失败丢弃副本。
 
 read_block_snapshots(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<serde_json::Value, StorageError>
     行为：
@@ -143,6 +151,15 @@ restore_block(storage: &AgentStorage, name: &str, instance: Option<&str>, snapsh
 ```text
 session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
+
+messages::load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
+    行为：从默认零值开始，按sequence升序遍历agent_messages全部assistant行，读取sequence并解析payload，逐条调用record_assistant。
+
+AgentTokenUsage::record_assistant(&mut self, sequence: u64, payload: &Value)
+    行为：开库使用持久payload；messages::append插入顶层assistant后使用新分配的真实sequence和消息对象。仅usage为对象时更新revision并累加一次推理；输入输出按u64读取，缺失或无效按0。仅命中数可读为u64时累计命中数及对应输入，含显式0；token计数饱和相加。
+
+publish_usage(database: &DatabaseState, committed: AgentTokenUsage)
+    行为：仍持连接锁，仅汇总不同于当前值时send_replace，即使没有订阅者也保留最新值。
 
 publish_record_changes(database: &DatabaseState, committed: RecordWatermarks)
     行为：
@@ -360,6 +377,7 @@ DatabaseState：私有，定义于storage/core/src/types.rs
     connection: Mutex<Option<Connection>>--管理库连接同时作为串行受理门；None表示已物理关闭
     retired: AtomicBool
     record_changes: tokio::sync::watch::Sender<RecordWatermarks>
+    usage: tokio::sync::watch::Sender<AgentTokenUsage>
     block_root: PathBuf--管理库完整路径追加.blocks
     temporary: Mutex<BTreeMap<(String,String),MemoryBlock>>--只保存实例内存内容与快照
 Mapping：私有，定义于storage/core/src/blocks.rs
@@ -472,6 +490,13 @@ RecordPage<T>：有界读取结果，公开纯值类型
     next_before_sequence: Option<u64>--当前范围内仍有更早记录时为本页最小sequence
     next_after_sequence: Option<u64>--当前范围内仍有更新记录时为本页最大sequence
     行为：记录与游标由同一读事务确定；无对应方向剩余记录为None，空页不是查询失败。
+AgentTokenUsage：公开纯值类型，Copy、Clone、Debug、Default、PartialEq、Eq
+    revision: u64--最后一条带usage对象的assistant历史sequence，无则0
+    input_tokens: u64
+    output_tokens: u64
+    cache_hit_tokens: u64
+    cache_reported_input_tokens: u64
+    inference_count: u64
 RecordChanges = tokio::sync::watch::Receiver<RecordWatermarks>
 RecordWatermarks：独立持久记录水位
     message: u64

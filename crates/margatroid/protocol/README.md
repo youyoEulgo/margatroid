@@ -43,6 +43,7 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 | `AgentMessageDto` | system、user、assistant、tool_call、inject、error和tag消息 |
 | `WorkspaceInfoDto` | Workspace状态及持久Agent登记 |
 | `AgentTaskDto` | 活跃任务与保留输出窗口 |
+| `AgentTokenUsageDto` | Agent累计输入、输出、缓存命中、报告缓存统计的输入token数及推理次数 |
 | `AgentUiBundleDto` | 带revision和文件内容的Driver UI资源集合 |
 | `ProtocolError` / `ProtocolErrorDto` | Rust错误与网络错误载荷 |
 
@@ -53,6 +54,8 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 assistant的stop_reason仅表达completed、tool_calls、length和content_filter四种标准结束原因。Driver定义的压缩、重试等过程状态保存在tag对象，tag内部字段保持不透明。MCL推理结果包装层的stop_reason="error"专用于错误结果交付。
 
 ## 流式生成与历史记录
+
+`agent.usage.req` 通过 `message.address` 查询累计用量。成功的 `agent.usage.res` 和无请求ID的 `agent.usage.sync` 都携带 `address`、`revision` 和完整的 `usage`。空快照的 `revision` 和五项计数均为0；否则 `revision` 使用不超过 `i64::MAX` 的真实正序号。失败响应保留 `address` 并提供 `error`，省略 `revision` 和 `usage`，不能传null。
 
 `agent.message.chunk.sync` 携带同一 `generation` 的累计正文和reasoning。接收方按 `sequence` 更新该生成的显示内容。`agent.message.full.sync` 交付终态，用完整消息校正生成内容。
 

@@ -43,6 +43,13 @@ export interface TokenUsage {
   output_tokens: number;
   cache_hit_tokens?: number | null;
 }
+export interface AgentTokenUsage {
+  input_tokens: bigint;
+  output_tokens: bigint;
+  cache_hit_tokens: bigint;
+  cache_reported_input_tokens: bigint;
+  inference_count: bigint;
+}
 export interface ToolCall {
   id: string;
   tool_name: string;
@@ -301,6 +308,7 @@ export type ClientMessage =
       id: string;
       message: AgentTarget;
     }
+  | { type: 'agent.usage.req'; id: string; message: AgentTarget }
   | {
       type: 'agent.history.req' | 'agent.log.req' | 'agent.mcl.req';
       id: string;
@@ -356,6 +364,9 @@ export type ServerMessage =
   | ({ type: 'agent.task.res'; id: string } & AgentTarget &
       ({ success: true; tasks: TaskSnapshot[] } | Failure))
   | ({ type: 'agent.task.sync'; tasks: TaskSnapshot[] } & AgentTarget)
+  | ({ type: 'agent.usage.res'; id: string } & AgentTarget &
+      ({ success: true; revision: bigint; usage: AgentTokenUsage } | Failure))
+  | ({ type: 'agent.usage.sync'; revision: bigint; usage: AgentTokenUsage } & AgentTarget)
   | ({ type: 'agent.history.res' } & Page<HistoryMessage>)
   | ({ type: 'agent.log.res' } & Page<AgentLogRecord>)
   | ({ type: 'agent.mcl.res' } & Page<AgentMclRecord>)
@@ -626,9 +637,68 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
       return false;
   }
 }
+const TOKEN_USAGE_FIELDS = [
+  'input_tokens',
+  'output_tokens',
+  'cache_hit_tokens',
+  'cache_reported_input_tokens',
+  'inference_count',
+] as const;
+const TOKEN_USAGE_FIELD_SET = new Set<string>(TOKEN_USAGE_FIELDS);
+const U64_MAX = 18446744073709551615n;
+const I64_MAX = 9223372036854775807n;
+const usageCount = (value: unknown): value is bigint =>
+  typeof value === 'bigint' && value >= 0n && value <= U64_MAX;
+const usageRevision = (value: unknown): value is bigint =>
+  typeof value === 'bigint' && value >= 0n && value <= I64_MAX;
+function tokenUsage(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    Object.keys(value).length === TOKEN_USAGE_FIELDS.length &&
+    TOKEN_USAGE_FIELDS.every((field) => field in value && usageCount(value[field]))
+  );
+}
+function zeroTokenUsage(value: unknown): boolean {
+  return isRecord(value) && TOKEN_USAGE_FIELDS.every((field) => value[field] === 0n);
+}
+function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every((key) => key in value);
+}
+function jsonParent(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+interface JsonParseContext {
+  source?: string;
+}
+type LosslessReviver = (
+  this: unknown,
+  key: string,
+  value: unknown,
+  context?: JsonParseContext,
+) => unknown;
+const parseJson = JSON.parse as unknown as (text: string, reviver: LosslessReviver) => unknown;
+function parseWireJson(raw: string): unknown {
+  return parseJson(raw, function (key, value, context) {
+    if (typeof value !== 'number') return value;
+    const parent = jsonParent(this);
+    if (!parent) return value;
+    const usageField =
+      TOKEN_USAGE_FIELD_SET.has(key) &&
+      'cache_reported_input_tokens' in parent &&
+      'inference_count' in parent;
+    const usageRevisionField =
+      key === 'revision' &&
+      (parent.type === 'agent.usage.res' || parent.type === 'agent.usage.sync');
+    if (!usageField && !usageRevisionField) return value;
+    const source = context?.source;
+    if (typeof source === 'string' && /^-?\d+$/.test(source)) return BigInt(source);
+    if (Number.isSafeInteger(value)) return BigInt(value);
+    return value;
+  });
+}
 export function parseServerMessage(raw: string): ServerMessage | null {
   try {
-    const v: unknown = JSON.parse(raw);
+    const v: unknown = parseWireJson(raw);
     if (!isRecord(v) || !string(v.type)) return null;
     const failure = v.success === false && protocolError(v.error);
     const reply = string(v.id) && (v.success === true ? v.error === undefined : failure);
@@ -721,6 +791,26 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         break;
       case 'agent.task.sync':
         valid = v.id === undefined && target(v) && tasks(v.tasks);
+        break;
+      case 'agent.usage.res': {
+        if (!reply || !target(v)) break;
+        if (v.success === false) {
+          valid = exactKeys(v, ['type', 'id', 'success', 'address', 'error']);
+        } else {
+          valid =
+            exactKeys(v, ['type', 'id', 'success', 'address', 'revision', 'usage']) &&
+            usageRevision(v.revision) &&
+            tokenUsage(v.usage) &&
+            (v.revision !== 0n || zeroTokenUsage(v.usage));
+        }
+        break;
+      }
+      case 'agent.usage.sync':
+        valid =
+          exactKeys(v, ['type', 'address', 'revision', 'usage']) &&
+          usageRevision(v.revision) &&
+          tokenUsage(v.usage) &&
+          (v.revision !== 0n || zeroTokenUsage(v.usage));
         break;
       case 'agent.history.res':
         valid = page(historyRecord);

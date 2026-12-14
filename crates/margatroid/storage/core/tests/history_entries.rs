@@ -22,6 +22,110 @@ fn entries(storage: &AgentStorage) -> Vec<StoredHistoryRecord> {
     entries
 }
 #[test]
+fn usage_tracks_both_history_paths_and_rebuilds_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        open_storage(
+            &dir.path().join("db"),
+            &dir.path().join("settings.toml"),
+            "",
+        )
+        .unwrap()
+    };
+    let storage = open();
+    let mut rx = subscribe_usage(&storage);
+    assert_eq!(*rx.borrow(), AgentTokenUsage::default());
+    let assistant = |usage| json!({"type":"assistant","sequence":99,"usage":usage});
+    let first = assistant(json!({"input_tokens":10,"output_tokens":2,"cache_hit_tokens":4}));
+    append_message_history(
+        &storage,
+        &[first.clone(), assistant(json!({"input_tokens":5}))],
+        None,
+    )
+    .unwrap();
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(rx.borrow_and_update().revision, 2);
+    let append = |payload| HistoryRecord {
+        payload,
+        ..record("")
+    };
+    execute_storage(
+        &storage,
+        StorageOperation::AppendHistory {
+            records: vec![
+                HistoryRecord {
+                    kind: "mcl".into(),
+                    source: Some("test".into()),
+                    payload: json!({"text":"x"}),
+                    ..record("x")
+                },
+                append(assistant(
+                    json!({"input_tokens":7,"output_tokens":1,"cache_hit_tokens":null}),
+                )),
+                append(assistant(json!({"input_tokens":3,"cache_hit_tokens":0}))),
+                append(assistant(json!(null))),
+            ],
+        },
+    )
+    .unwrap();
+    let expected = AgentTokenUsage {
+        revision: 5,
+        input_tokens: 25,
+        output_tokens: 3,
+        cache_hit_tokens: 4,
+        cache_reported_input_tokens: 13,
+        inference_count: 4,
+    };
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(*rx.borrow_and_update(), expected);
+    append_message_history(
+        &storage,
+        &[
+            json!({"type":"inject","messages":[first]}),
+            json!({"type":"user","content":"x","usage":{"input_tokens":10}}),
+            json!({"type":"assistant"}),
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(!rx.has_changed().unwrap());
+    assert_eq!(token_usage(&storage), expected);
+    close_storage(&storage).unwrap();
+    let reopened = open();
+    assert_eq!(token_usage(&reopened), expected);
+    assert_eq!(*subscribe_usage(&reopened).borrow(), expected);
+}
+
+#[test]
+fn rollback_never_publishes_or_retains_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open_storage(
+        &dir.path().join("db"),
+        &dir.path().join("settings.toml"),
+        "",
+    )
+    .unwrap();
+    let valid = json!({"type":"assistant","usage":{"input_tokens":8}});
+    append_message_history(&storage, std::slice::from_ref(&valid), None).unwrap();
+    let rx = subscribe_usage(&storage);
+    let before = token_usage(&storage);
+    assert_eq!(before.input_tokens, 8);
+    let batch = [valid, json!({"type":"invalid"})];
+    assert!(append_message_history(&storage, &batch, None).is_err());
+    let records = batch
+        .into_iter()
+        .map(|payload| HistoryRecord {
+            payload,
+            ..record("")
+        })
+        .collect();
+    assert!(execute_storage(&storage, StorageOperation::AppendHistory { records }).is_err());
+    assert!(!rx.has_changed().unwrap());
+    assert_eq!(token_usage(&storage), before);
+    assert_eq!(entries(&storage).len(), 1);
+}
+
+#[test]
 fn actual_sequences_and_timestamps_survive_duplicate_appends_and_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("db");

@@ -12,7 +12,7 @@ fn error() -> Value {
 }
 
 #[test]
-fn all_twenty_one_client_types_round_trip_and_keep_request_ids() {
+fn all_client_types_round_trip_and_keep_request_ids() {
     let cases = vec![
         (
             "connection.register",
@@ -52,6 +52,7 @@ fn all_twenty_one_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","turn":"turn-1"}),
         ),
         ("agent.task.req", target()),
+        ("agent.usage.req", target()),
         ("agent.history.req", target()),
         ("agent.log.req", target()),
         ("agent.mcl.req", target()),
@@ -60,7 +61,7 @@ fn all_twenty_one_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","command":"CONFIG GET"}),
         ),
     ];
-    assert_eq!(cases.len(), 21);
+    assert_eq!(cases.len(), 22);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -134,7 +135,52 @@ fn record_queries_use_exclusive_bounds_and_positive_limits() {
 }
 
 #[test]
-fn all_thirty_one_server_types_round_trip_and_distinguish_sync_ids() {
+fn agent_usage_requires_complete_snapshots_or_an_addressed_error() {
+    assert!(parse("agent.usage.req", json!({"address":"relative"})).is_err());
+    let usage = json!({"input_tokens":10,"output_tokens":5,"cache_hit_tokens":3,
+        "cache_reported_input_tokens":8,"inference_count":2});
+    let failure = json!({"type":"agent.usage.res","id":"u","address":"/demo/coder",
+        "success":false,"error":error()});
+    let message: ServerMessage = serde_json::from_value(failure.clone()).unwrap();
+    assert_eq!(serde_json::to_value(message).unwrap(), failure);
+    let mut missing = failure.clone();
+    missing.as_object_mut().unwrap().remove("address");
+    assert!(serde_json::from_value::<ServerMessage>(missing).is_err());
+    for (key, value) in [
+        ("revision", json!(1)),
+        ("usage", usage.clone()),
+        ("revision", Value::Null),
+        ("usage", Value::Null),
+    ] {
+        let mut bad = failure.clone();
+        bad[key] = value;
+        assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+    }
+    for raw in [
+        json!({"type":"agent.usage.res","id":"u","success":true,"address":"/demo/coder","revision":7,"usage":usage}),
+        json!({"type":"agent.usage.sync","address":"/demo/coder","revision":7,"usage":usage}),
+    ] {
+        for key in ["usage", "revision", "address"] {
+            let mut bad = raw.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+        }
+        for revision in [json!(0), json!(-1), json!(i64::MAX as u64 + 1)] {
+            let mut bad = raw.clone();
+            bad["revision"] = revision;
+            assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+        }
+        let mut bad = raw.clone();
+        bad["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("inference_count");
+        assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+    }
+}
+
+#[test]
+fn all_server_types_round_trip_and_distinguish_sync_ids() {
     let mut cases = Vec::new();
     for kind in [
         "agent.start.result",
@@ -164,6 +210,8 @@ fn all_thirty_one_server_types_round_trip_and_distinguish_sync_ids() {
         json!({"type":"agent.turn.sync","address":"/demo/coder","turn":null}),
         json!({"type":"agent.task.res","id":"request-1","success":true,"address":"/demo/coder","tasks":[]}),
         json!({"type":"agent.task.sync","address":"/demo/coder","tasks":[]}),
+        json!({"type":"agent.usage.res","id":"request-1","success":true,"address":"/demo/coder","revision":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_hit_tokens":0,"cache_reported_input_tokens":0,"inference_count":0}}),
+        json!({"type":"agent.usage.sync","address":"/demo/coder","revision":i64::MAX,"usage":{"input_tokens":u64::MAX,"output_tokens":5,"cache_hit_tokens":3,"cache_reported_input_tokens":8,"inference_count":2}}),
         json!({"type":"agent.message.chunk.sync","tag":null,"address":"/demo/coder","turn":"turn-1","generation":"gen-1","sequence":1,"content":"","reasoning":"think"}),
         json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":null,"message":{"type":"user","content":"hello","data":[]},"error":null}),
     ]);
@@ -173,7 +221,7 @@ fn all_thirty_one_server_types_round_trip_and_distinguish_sync_ids() {
     cases.push(json!({"type":"agent.log.sync","address":"/demo/coder","records":[{"sequence":1,"created_at_ms":0,"level":"info","source":"driver","stage":"execute","message":"ready","details_json":null,"context_json":null,"origin":null,"raw_error":null,"traceback":null}]}));
     cases.push(json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":2,"created_at_ms":0,"source":"client:1:browser","turn":null,"content":"CONFIG GET","payload":{"text":"CONFIG GET"}}]}));
     cases.push(json!({"type":"resource.res","id":"query","success":true,"resources":[]}));
-    assert_eq!(cases.len(), 31);
+    assert_eq!(cases.len(), 33);
     for raw in cases {
         let message: ServerMessage =
             serde_json::from_value(raw.clone()).unwrap_or_else(|e| panic!("{}: {e}", raw["type"]));
