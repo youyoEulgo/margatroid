@@ -33,13 +33,17 @@ impl Plugin for SignalPlugin {
         let startup_handle = handle.clone();
         let signals = self.options.signals;
         app.world_mut().insert_resource(handle);
-        app.add_system(RuntimePlugin::STARTUP, move |world: &mut World| {
-            if let Err(error) = startup_handle.start(&signals, world.event_sender()) {
-                world.send_event(SignalListenerFailed {
-                    message: error.to_string(),
-                });
-            }
-        });
+        app.add_system(
+            RuntimePlugin::STARTUP,
+            core_plugin::system(move |world: &mut World| {
+                if let Err(error) = startup_handle.start(&signals, world.event_sender()) {
+                    world.send_event(SignalListenerFailed {
+                        message: error.to_string(),
+                    });
+                }
+            })
+            .always(),
+        );
     }
 }
 

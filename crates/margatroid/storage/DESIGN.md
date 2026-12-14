@@ -281,7 +281,7 @@ StoragePlugin：存储执行插件
     schedule: String
     impl Plugin for StoragePlugin
         build(self, app: &mut App)
-            行为：检查异步设施，拒绝重复安装；安装storage_system。
+            行为：检查异步设施，拒绝重复安装；注册system(storage_system).on::<StorageRequest>().on::<StorageResult>()。
 ```
 
 # components

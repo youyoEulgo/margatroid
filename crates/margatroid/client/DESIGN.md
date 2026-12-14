@@ -96,6 +96,8 @@ ClientPlugin
     impl Plugin
         build(self, app: &mut App)
             行为：检查运行计划和安装标记；复用已插入Clients，无槽位时安装唯一默认槽位，安装注册及断连System；不创建服务器或同步分发任务。
+                system(client_registration_system).on::<RegisterClient>()
+                system(client_disconnect_system).on::<ClientDisconnected>()
 ```
 
 私有，定义于client_plugin：

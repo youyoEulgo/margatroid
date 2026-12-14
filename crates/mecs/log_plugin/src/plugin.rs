@@ -128,7 +128,10 @@ impl Plugin for LogPlugin {
         let _ = build_filter(&self);
 
         install_tracing(&self, app);
-        app.add_system(&self.schedule, event_log_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(event_log_system).on::<crate::EventLog>(),
+        );
         app.world_mut().insert_resource(LogPluginInstalled);
     }
 }

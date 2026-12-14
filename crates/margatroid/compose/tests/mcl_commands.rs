@@ -195,38 +195,42 @@ impl Fixture {
         let submitted = inference_submissions.clone();
         let auto_inference = Arc::new(AtomicBool::new(true));
         let automatic = auto_inference.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            let requests = world
-                .event_reader::<InferenceRequest>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            for request in requests {
-                submitted.lock().unwrap().push(request.clone());
-                if world
-                    .get_component::<Agent>(request.agent)
-                    .is_none_or(|agent| {
-                        !matches!(agent.state(), AgentState::Starting | AgentState::Running)
-                            || request.turn.as_ref().is_some_and(|turn| {
-                                turn.is_empty()
-                                    || agent.state() != AgentState::Running
-                                    || agent.turn().as_ref() != Some(turn)
-                            })
-                    })
-                {
-                    if let Some(sender) = request.reply.lock().unwrap().take() {
-                        let _ = sender.send(Ok(InferenceResponse::empty_completed()));
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                let requests = world
+                    .event_reader::<InferenceRequest>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for request in requests {
+                    submitted.lock().unwrap().push(request.clone());
+                    if world
+                        .get_component::<Agent>(request.agent)
+                        .is_none_or(|agent| {
+                            !matches!(agent.state(), AgentState::Starting | AgentState::Running)
+                                || request.turn.as_ref().is_some_and(|turn| {
+                                    turn.is_empty()
+                                        || agent.state() != AgentState::Running
+                                        || agent.turn().as_ref() != Some(turn)
+                                })
+                        })
+                    {
+                        if let Some(sender) = request.reply.lock().unwrap().take() {
+                            let _ = sender.send(Ok(InferenceResponse::empty_completed()));
+                        }
+                        continue;
                     }
-                    continue;
+                    recorded.lock().unwrap().push(request.clone());
+                    if automatic.load(Ordering::Acquire)
+                        && let Some(sender) = request.reply.lock().unwrap().take()
+                    {
+                        let _ = sender.send(Ok(response()));
+                    }
                 }
-                recorded.lock().unwrap().push(request.clone());
-                if automatic.load(Ordering::Acquire)
-                    && let Some(sender) = request.reply.lock().unwrap().take()
-                {
-                    let _ = sender.send(Ok(response()));
-                }
-            }
-        });
+            })
+            .on::<InferenceRequest>(),
+        );
         let tools = Arc::new(Mutex::new(Vec::new()));
         let tool_error = Arc::new(Mutex::new(None::<tool_core::ToolError>));
         let configured_error = tool_error.clone();
@@ -235,240 +239,250 @@ impl Fixture {
         let recorded = tools.clone();
         let tool_submissions = Arc::new(Mutex::new(Vec::new()));
         let submitted = tool_submissions.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            let requests = world
-                .event_reader::<ToolExecuteRequest>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            for request in requests {
-                let ToolExecuteRequest::Registered {
-                    id,
-                    agent,
-                    turn,
-                    alias,
-                    call_id,
-                    arguments,
-                    reply,
-                } = request
-                else {
-                    panic!("MCL must submit registered tools");
-                };
-                let request = RecordedToolRequest {
-                    id,
-                    agent,
-                    turn,
-                    alias,
-                    call_id,
-                    arguments,
-                    reply,
-                };
-                submitted.lock().unwrap().push(request.clone());
-                if world
-                    .get_component::<Agent>(request.agent)
-                    .is_none_or(|agent| {
-                        !matches!(agent.state(), AgentState::Starting | AgentState::Running)
-                            || request.turn.as_ref().is_some_and(|turn| {
-                                turn.is_empty()
-                                    || agent.state() != AgentState::Running
-                                    || agent.turn().as_ref() != Some(turn)
-                            })
-                    })
-                {
-                    if let Some(sender) = request.reply.lock().unwrap().take() {
-                        let _ = sender.send(Ok(ToolExecuteResponse::aborted(
-                            request.call_id.clone(),
-                            request.alias.clone(),
-                        )));
-                    }
-                    continue;
-                }
-                if world
-                    .get_component::<Tools>(request.agent)
-                    .and_then(|tools| tools.get(&request.alias))
-                    .is_none()
-                {
-                    if let Some(sender) = request.reply.lock().unwrap().take() {
-                        let _ = sender.send(Ok(ToolExecuteResponse {
-                            call_id: request.call_id.clone(),
-                            alias: request.alias.clone(),
-                            content: "tool is not imported".into(),
-                            images: Vec::new(),
-                            failed: true,
-                        }));
-                    }
-                    continue;
-                }
-                recorded.lock().unwrap().push(request.clone());
-                if let Some(mode) = configured_modes
-                    .lock()
-                    .unwrap()
-                    .get(&request.call_id)
-                    .copied()
-                {
-                    let sender = request.reply.lock().unwrap().take().unwrap();
-                    match mode {
-                        1 | 2 => {
-                            let _ = sender.send(Ok(ToolExecuteResponse {
-                                call_id: if mode == 1 {
-                                    "wrong-call".into()
-                                } else {
-                                    request.call_id.clone()
-                                },
-                                alias: if mode == 2 {
-                                    "wrong-alias".into()
-                                } else {
-                                    request.alias.clone()
-                                },
-                                content: "untrusted response".into(),
-                                images: vec![],
-                                failed: false,
-                            }));
-                        }
-                        3 => drop(sender),
-                        4 => {
-                            let _ = sender.send(Err(tool_core::ToolError::new(
-                                tool_core::ToolErrorKind::CleanupFailed,
-                                "cleanup not proven",
-                            )));
-                        }
-                        5 => {
-                            let (handle, _input) = ToolTaskHandle::new(
-                                &ToolExecutionLimits::default(),
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                let requests = world
+                    .event_reader::<ToolExecuteRequest>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for request in requests {
+                    let ToolExecuteRequest::Registered {
+                        id,
+                        agent,
+                        turn,
+                        alias,
+                        call_id,
+                        arguments,
+                        reply,
+                    } = request
+                    else {
+                        panic!("MCL must submit registered tools");
+                    };
+                    let request = RecordedToolRequest {
+                        id,
+                        agent,
+                        turn,
+                        alias,
+                        call_id,
+                        arguments,
+                        reply,
+                    };
+                    submitted.lock().unwrap().push(request.clone());
+                    if world
+                        .get_component::<Agent>(request.agent)
+                        .is_none_or(|agent| {
+                            !matches!(agent.state(), AgentState::Starting | AgentState::Running)
+                                || request.turn.as_ref().is_some_and(|turn| {
+                                    turn.is_empty()
+                                        || agent.state() != AgentState::Running
+                                        || agent.turn().as_ref() != Some(turn)
+                                })
+                        })
+                    {
+                        if let Some(sender) = request.reply.lock().unwrap().take() {
+                            let _ = sender.send(Ok(ToolExecuteResponse::aborted(
                                 request.call_id.clone(),
                                 request.alias.clone(),
-                                sender,
+                            )));
+                        }
+                        continue;
+                    }
+                    if world
+                        .get_component::<Tools>(request.agent)
+                        .and_then(|tools| tools.get(&request.alias))
+                        .is_none()
+                    {
+                        if let Some(sender) = request.reply.lock().unwrap().take() {
+                            let _ = sender.send(Ok(ToolExecuteResponse {
+                                call_id: request.call_id.clone(),
+                                alias: request.alias.clone(),
+                                content: "tool is not imported".into(),
+                                images: Vec::new(),
+                                failed: true,
+                            }));
+                        }
+                        continue;
+                    }
+                    recorded.lock().unwrap().push(request.clone());
+                    if let Some(mode) = configured_modes
+                        .lock()
+                        .unwrap()
+                        .get(&request.call_id)
+                        .copied()
+                    {
+                        let sender = request.reply.lock().unwrap().take().unwrap();
+                        match mode {
+                            1 | 2 => {
+                                let _ = sender.send(Ok(ToolExecuteResponse {
+                                    call_id: if mode == 1 {
+                                        "wrong-call".into()
+                                    } else {
+                                        request.call_id.clone()
+                                    },
+                                    alias: if mode == 2 {
+                                        "wrong-alias".into()
+                                    } else {
+                                        request.alias.clone()
+                                    },
+                                    content: "untrusted response".into(),
+                                    images: vec![],
+                                    failed: false,
+                                }));
+                            }
+                            3 => drop(sender),
+                            4 => {
+                                let _ = sender.send(Err(tool_core::ToolError::new(
+                                    tool_core::ToolErrorKind::CleanupFailed,
+                                    "cleanup not proven",
+                                )));
+                            }
+                            5 => {
+                                let (handle, _input) = ToolTaskHandle::new(
+                                    &ToolExecutionLimits::default(),
+                                    request.call_id.clone(),
+                                    request.alias.clone(),
+                                    sender,
+                                    world
+                                        .get_component::<ToolTasks>(request.agent)
+                                        .unwrap()
+                                        .update_context(),
+                                    request.turn.clone(),
+                                    test_finish(),
+                                )
+                                .unwrap();
                                 world
                                     .get_component::<ToolTasks>(request.agent)
                                     .unwrap()
-                                    .update_context(),
-                                request.turn.clone(),
-                                test_finish(),
-                            )
-                            .unwrap();
-                            world
-                                .get_component::<ToolTasks>(request.agent)
-                                .unwrap()
-                                .register(request.id.clone(), handle)
-                                .unwrap();
+                                    .register(request.id.clone(), handle)
+                                    .unwrap();
+                            }
+                            _ => unreachable!(),
                         }
-                        _ => unreachable!(),
+                        continue;
                     }
-                    continue;
-                }
-                if let Some(error) = configured_error.lock().unwrap().clone() {
-                    if let Some(sender) = request.reply.lock().unwrap().take() {
-                        let _ = sender.send(Err(error));
+                    if let Some(error) = configured_error.lock().unwrap().clone() {
+                        if let Some(sender) = request.reply.lock().unwrap().take() {
+                            let _ = sender.send(Err(error));
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                let sender = request.reply.lock().unwrap().take().unwrap();
-                let (handle, _input) = ToolTaskHandle::new(
-                    &ToolExecutionLimits::default(),
-                    request.call_id.clone(),
-                    request.alias.clone(),
-                    sender,
+                    let sender = request.reply.lock().unwrap().take().unwrap();
+                    let (handle, _input) = ToolTaskHandle::new(
+                        &ToolExecutionLimits::default(),
+                        request.call_id.clone(),
+                        request.alias.clone(),
+                        sender,
+                        world
+                            .get_component::<ToolTasks>(request.agent)
+                            .unwrap()
+                            .update_context(),
+                        request.turn.clone(),
+                        test_finish(),
+                    )
+                    .unwrap();
+                    handle
+                        .return_result(Ok(ToolExecuteResponse {
+                            call_id: request.call_id,
+                            alias: request.alias,
+                            content: request.arguments.to_string(),
+                            images: vec![],
+                            failed: false,
+                        }))
+                        .unwrap();
                     world
                         .get_component::<ToolTasks>(request.agent)
                         .unwrap()
-                        .update_context(),
-                    request.turn.clone(),
-                    test_finish(),
-                )
-                .unwrap();
-                handle
-                    .return_result(Ok(ToolExecuteResponse {
-                        call_id: request.call_id,
-                        alias: request.alias,
-                        content: request.arguments.to_string(),
-                        images: vec![],
-                        failed: false,
-                    }))
-                    .unwrap();
-                world
-                    .get_component::<ToolTasks>(request.agent)
-                    .unwrap()
-                    .register(request.id.clone(), handle)
-                    .unwrap();
-            }
-        });
+                        .register(request.id.clone(), handle)
+                        .unwrap();
+                }
+            })
+            .on::<ToolExecuteRequest>(),
+        );
         let imports = Arc::new(Mutex::new(Vec::new()));
         let recorded = imports.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            for request in world
-                .event_reader::<ImportPrompt>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(format!("prompt:{}", request.alias));
-                if !world.contains_component::<Prompts>(request.owner) {
-                    world.insert_component(request.owner, Prompts::new());
-                }
-                world
-                    .get_component_mut::<Prompts>(request.owner)
-                    .unwrap()
-                    .insert(request.alias, request.path);
-                if let Some(sender) = request.reply.lock().unwrap().take() {
-                    let _ = sender.send(Ok(()));
-                }
-            }
-            for request in world
-                .event_reader::<ImportTool>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(format!("tool:{}", request.alias));
-                if !world.contains_component::<Tools>(request.owner) {
-                    world.insert_component(request.owner, Tools::new());
-                }
-                world
-                    .get_component_mut::<Tools>(request.owner)
-                    .unwrap()
-                    .insert(request.alias, common::tool(request.path))
-                    .unwrap();
-                if let Some(sender) = request.reply.lock().unwrap().take() {
-                    let _ = sender.send(Ok(()));
-                }
-            }
-            for request in world
-                .event_reader::<ImportSandbox>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(format!("sandbox:{}", request.alias));
-                if !world.contains_component::<Sandboxes>(request.owner) {
-                    world.insert_component(request.owner, Sandboxes::new(Arc::new(|_| {})));
-                    if world
-                        .get_component::<sandbox_resource_core::SelectedSandbox>(request.owner)
-                        .is_none()
-                    {
-                        world.insert_component(
-                            request.owner,
-                            sandbox_resource_core::SelectedSandbox::new(None, Arc::new(|_| {})),
-                        );
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                for request in world
+                    .event_reader::<ImportPrompt>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("prompt:{}", request.alias));
+                    if !world.contains_component::<Prompts>(request.owner) {
+                        world.insert_component(request.owner, Prompts::new());
+                    }
+                    world
+                        .get_component_mut::<Prompts>(request.owner)
+                        .unwrap()
+                        .insert(request.alias, request.path);
+                    if let Some(sender) = request.reply.lock().unwrap().take() {
+                        let _ = sender.send(Ok(()));
                     }
                 }
-                world
-                    .get_component_mut::<Sandboxes>(request.owner)
-                    .unwrap()
-                    .insert(request.alias, request.path);
-                if let Some(sender) = request.reply.lock().unwrap().take() {
-                    let _ = sender.send(Ok(()));
+                for request in world
+                    .event_reader::<ImportTool>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("tool:{}", request.alias));
+                    if !world.contains_component::<Tools>(request.owner) {
+                        world.insert_component(request.owner, Tools::new());
+                    }
+                    world
+                        .get_component_mut::<Tools>(request.owner)
+                        .unwrap()
+                        .insert(request.alias, common::tool(request.path))
+                        .unwrap();
+                    if let Some(sender) = request.reply.lock().unwrap().take() {
+                        let _ = sender.send(Ok(()));
+                    }
                 }
-            }
-        });
+                for request in world
+                    .event_reader::<ImportSandbox>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(format!("sandbox:{}", request.alias));
+                    if !world.contains_component::<Sandboxes>(request.owner) {
+                        world.insert_component(request.owner, Sandboxes::new(Arc::new(|_| {})));
+                        if world
+                            .get_component::<sandbox_resource_core::SelectedSandbox>(request.owner)
+                            .is_none()
+                        {
+                            world.insert_component(
+                                request.owner,
+                                sandbox_resource_core::SelectedSandbox::new(None, Arc::new(|_| {})),
+                            );
+                        }
+                    }
+                    world
+                        .get_component_mut::<Sandboxes>(request.owner)
+                        .unwrap()
+                        .insert(request.alias, request.path);
+                    if let Some(sender) = request.reply.lock().unwrap().take() {
+                        let _ = sender.send(Ok(()));
+                    }
+                }
+            })
+            .on::<ImportPrompt>()
+            .on::<ImportTool>()
+            .on::<ImportSandbox>(),
+        );
         Self {
             app,
             owner,
@@ -1957,7 +1971,7 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
             let signal = exited.clone();
             fixture.app.add_system(
                 RuntimePlugin::UPDATE,
-                move |world: &mut core_plugin::World| {
+                core_plugin::system(move |world: &mut core_plugin::World| {
                     if world
                         .event_reader::<lua_runtime_core::DriverLuaVmExited>()
                         .into_iter()
@@ -1966,7 +1980,8 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
                     {
                         signal.store(true, Ordering::Release);
                     }
-                },
+                })
+                .on::<lua_runtime_core::DriverLuaVmExited>(),
             );
 
             tool_plugin::install_lua_services(&mut fixture.app);

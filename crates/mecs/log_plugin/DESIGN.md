@@ -317,7 +317,7 @@ record_from_event<S>(event: &tracing::Event<'_>, context: Context<'_, S>) -> Tra
     -> 如果进程已有外部Subscriber，终止并报告LogError::SubscriberAlreadyInstalled
     -> 将不含schedule的TracingConfiguration、TracingStream和WorkerGuard保存到INSTALLED_TRACING
     -> 如果启用诊断流，将TracingStream克隆作为Resource插入World
-    -> 向指定schedule添加event_log_system
+    -> 向指定schedule添加只订阅EventLog的event_log_system
     -> 将LogPluginInstalled插入World
 
 在另一个App挂载LogPlugin：

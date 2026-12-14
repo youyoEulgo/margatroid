@@ -45,7 +45,7 @@ SandboxResourcePlugin
     limits: SandboxReadLimits
     impl Plugin
         build(self, app: &mut App)
-            行为：检查运行设施并拒绝重复安装，安装sandbox_resource_system；导入创建集合时从core的SandboxObserverFactory取得通用回调，不依赖其他plugin类型。
+            行为：检查运行设施并拒绝重复安装，注册system(sandbox_resource_system).on::<ImportSandbox>().on::<ImportResult>()；导入创建集合时从core的SandboxObserverFactory取得通用回调，不依赖其他plugin类型。
 ```
 
 ## 函数

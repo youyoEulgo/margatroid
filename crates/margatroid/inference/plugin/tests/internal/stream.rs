@@ -461,7 +461,13 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
 
     let mut app = App::new();
     app.add_plugin(RuntimePlugin::default());
-    app.add_system(RuntimePlugin::UPDATE, crate::system::inference_system);
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(crate::system::inference_system)
+            .on::<InferenceLaunchResult>()
+            .on::<InferenceCleanupFinished>()
+            .on::<InferenceRequest>(),
+    );
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());
@@ -613,7 +619,13 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
         world,
         client: reqwest::Client::new(),
     });
-    app.add_system(RuntimePlugin::UPDATE, crate::system::inference_system);
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(crate::system::inference_system)
+            .on::<InferenceLaunchResult>()
+            .on::<InferenceCleanupFinished>()
+            .on::<InferenceRequest>(),
+    );
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());

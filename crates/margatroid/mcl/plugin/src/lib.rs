@@ -86,7 +86,12 @@ impl Plugin for MclPlugin {
         );
         app.world_mut().insert_resource(self.imports);
         app.world_mut().insert_resource(InstalledMcl);
-        app.add_system(&self.schedule, system::mcl_command_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::mcl_command_system)
+                .on::<mcl_core::MclCommand>()
+                .on::<types::QueueUnlocked>(),
+        );
     }
 }
 

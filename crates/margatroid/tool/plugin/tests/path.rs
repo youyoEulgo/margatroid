@@ -207,7 +207,11 @@ fn driver_creation_registers_connected_storage_reuses_files_and_rejects_other_dr
     .unwrap();
     let mut app = app();
     let workspace = mount_workspace(&mut app, root.path());
-    app.add_system(RuntimePlugin::UPDATE, agent_fixture);
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(agent_fixture)
+            .on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
+    );
     let code = r#"function execute(arguments) local a=margatroid.agent:create({node_name=arguments.node_name,alias=arguments.alias,project_root=arguments.project_root,config_path=arguments.config_path,ui_path=arguments.ui_path});margatroid.task:return_result(a) end"#;
     let driver = tool(root.path(), "driver-a", code);
     let args = json!({"node_name":"coder","alias":"Coder","project_root":root.path(),"config_path":root.path().join("default.toml"),"ui_path":root.path().join("ui")});

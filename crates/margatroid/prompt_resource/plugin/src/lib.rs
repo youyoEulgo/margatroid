@@ -65,6 +65,11 @@ impl Plugin for PromptResourcePlugin {
         app.world_mut().insert_resource(ImportConfig {
             limits: self.limits,
         });
-        app.add_system(&self.schedule, system::prompt_resource_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::prompt_resource_system)
+                .on::<prompt_resource_core::ImportPrompt>()
+                .on::<types::ImportResult>(),
+        );
     }
 }

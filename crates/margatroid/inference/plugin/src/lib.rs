@@ -85,7 +85,17 @@ impl Plugin for InferencePlugin {
         let world = std::sync::Arc::new(app.world().event_sender());
         app.world_mut()
             .insert_resource(HttpRuntime { world, client });
-        app.add_system(&self.schedule, system::init_inference_system);
-        app.add_system(&self.schedule, system::inference_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::init_inference_system)
+                .on::<inference_core::InitInference>(),
+        );
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::inference_system)
+                .on::<types::InferenceLaunchResult>()
+                .on::<types::InferenceCleanupFinished>()
+                .on::<inference_core::InferenceRequest>(),
+        );
     }
 }

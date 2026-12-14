@@ -165,25 +165,47 @@ impl Harness {
         app.world_mut().agent_ready(agent).unwrap();
         let workspace_creates = Arc::new(Mutex::new(Vec::new()));
         let recorded = workspace_creates.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            recorded
-                .lock()
-                .unwrap()
-                .extend(world.event_reader::<CreateWorkspace>().into_iter().cloned());
-        });
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .extend(world.event_reader::<CreateWorkspace>().into_iter().cloned());
+            })
+            .on::<CreateWorkspace>(),
+        );
         let agent_starts = Arc::new(Mutex::new(Vec::new()));
         let recorded = agent_starts.clone();
-        app.add_system(RuntimePlugin::UPDATE,move|world:&mut World|{recorded.lock().unwrap().extend(world.event_reader::<StartWorkspaceAgent<tool_core::ToolExecuteResponse,tool_core::ToolError>>().into_iter().cloned());});
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                recorded.lock().unwrap().extend(
+                    world
+                        .event_reader::<StartWorkspaceAgent<
+                            tool_core::ToolExecuteResponse,
+                            tool_core::ToolError,
+                        >>()
+                        .into_iter()
+                        .cloned(),
+                );
+            })
+            .on::<StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>>(),
+        );
         let inference = Arc::new(Mutex::new(Vec::new()));
         let recorded = inference.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            recorded.lock().unwrap().extend(
-                world
-                    .event_reader::<InferenceRequest>()
-                    .into_iter()
-                    .cloned(),
-            );
-        });
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                recorded.lock().unwrap().extend(
+                    world
+                        .event_reader::<InferenceRequest>()
+                        .into_iter()
+                        .cloned(),
+                );
+            })
+            .on::<InferenceRequest>(),
+        );
         if real_workspace {
             app.add_plugin(agent_plugin::AgentPlugin::new(
                 app.world()
@@ -202,10 +224,14 @@ impl Harness {
         notify_sources(app.world_mut(), agent, None);
         app.add_plugin(ui_plugin::UiPlugin::new());
         if let Some((frames, events)) = counters {
-            app.add_system(RuntimePlugin::UPDATE, move |_world: &mut World| {
-                frames.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                let _ = &events;
-            });
+            app.add_system(
+                RuntimePlugin::UPDATE,
+                core_plugin::system(move |_world: &mut World| {
+                    frames.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    let _ = &events;
+                })
+                .always(),
+            );
         }
         app.tick();
         let deadline = Instant::now() + Duration::from_secs(5);

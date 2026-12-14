@@ -60,9 +60,13 @@ async fn native_http_and_ecs_keep_running_without_request_events() {
     ));
     let ticks = Arc::new(AtomicUsize::new(0));
     let observed = ticks.clone();
-    app.add_system(RuntimePlugin::UPDATE, move |_: &mut World| {
-        observed.fetch_add(1, Ordering::Relaxed);
-    });
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(move |_: &mut World| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        })
+        .always(),
+    );
     let address = start(&mut app, &handle).await;
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream

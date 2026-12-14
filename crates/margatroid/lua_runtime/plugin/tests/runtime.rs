@@ -85,73 +85,81 @@ impl Fixture {
         })}));
         let commands = Arc::new(Mutex::new(Vec::new()));
         let recorded = commands.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            let commands = world
-                .event_reader::<MclCommand>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            for command in commands {
-                let mcl_core::MclSource::Entity { entity: source, address, instance } = &command.source else {
-                    panic!("runtime fixture requires an entity source");
-                };
-                assert_eq!(address, "/test/runtime");
-                recorded.lock().unwrap().push(CommandRecord {
-                    source: *source,
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                let commands = world
+                    .event_reader::<MclCommand>()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for command in commands {
+                    let mcl_core::MclSource::Entity { entity: source, address, instance } = &command.source else {
+                        panic!("runtime fixture requires an entity source");
+                    };
+                    assert_eq!(address, "/test/runtime");
+                    recorded.lock().unwrap().push(CommandRecord {
+                        source: *source,
 
-                    instance: instance.clone(),
-                    target: command.target,
-                    text: command.instruction.text.clone(),
-                    arguments: command.instruction.arguments.clone(),
-                });
-                if command.instruction.text == "HOLD" {
-                    continue;
-                }
-                if command.instruction.text == "LOST_REPLY" {
-                    drop(command.reply.lock().unwrap().take());
-                    continue;
-                }
-                if matches!(command.instruction.text.as_str(), "REJECT" | "CANCEL_CALL") {
-                    if let Some(sender) = command.reply.lock().unwrap().take() {
-                        let kind = if command.instruction.text == "CANCEL_CALL" {
-                            MclErrorKind::Cancelled
-                        } else {
-                            MclErrorKind::EffectFailed
-                        };
-                        let _ = sender.send(Err(MclError::new(kind, "business failure")));
+                        instance: instance.clone(),
+                        target: command.target,
+                        text: command.instruction.text.clone(),
+                        arguments: command.instruction.arguments.clone(),
+                    });
+                    if command.instruction.text == "HOLD" {
+                        continue;
                     }
-                    continue;
+                    if command.instruction.text == "LOST_REPLY" {
+                        drop(command.reply.lock().unwrap().take());
+                        continue;
+                    }
+                    if matches!(command.instruction.text.as_str(), "REJECT" | "CANCEL_CALL") {
+                        if let Some(sender) = command.reply.lock().unwrap().take() {
+                            let kind = if command.instruction.text == "CANCEL_CALL" {
+                                MclErrorKind::Cancelled
+                            } else {
+                                MclErrorKind::EffectFailed
+                            };
+                            let _ = sender.send(Err(MclError::new(kind, "business failure")));
+                        }
+                        continue;
+                    }
+                    if command.instruction.text == "EFFECT ready" {
+                        world
+                            .driver_ready(&DriverLuaVmInstance {
+                                owner: *source,
+                                start_id: instance.clone().unwrap(),
+                            })
+                            .unwrap();
+                    }
+                    let value = if command.instruction.text == "ERROR_VALUE" {
+                        MclValue::Error(json!({"type": "error", "message": "normalized failure", "request_id": command.id}))
+                    } else if command.instruction.text == "ECHO" {
+                        MclValue::Array(MessageArray::Message(command.instruction.arguments))
+                    } else {
+                        MclValue::Unit
+                    };
+                    if let Some(sender) = command.reply.lock().unwrap().take() {
+                        let _ = sender.send(Ok(value));
+                    }
                 }
-                if command.instruction.text == "EFFECT ready" {
-                    world
-                        .driver_ready(&DriverLuaVmInstance {
-                            owner: *source,
-                            start_id: instance.clone().unwrap(),
-                        })
-                        .unwrap();
-                }
-                let value = if command.instruction.text == "ERROR_VALUE" {
-                    MclValue::Error(json!({"type": "error", "message": "normalized failure", "request_id": command.id}))
-                } else if command.instruction.text == "ECHO" {
-                    MclValue::Array(MessageArray::Message(command.instruction.arguments))
-                } else {
-                    MclValue::Unit
-                };
-                if let Some(sender) = command.reply.lock().unwrap().take() {
-                    let _ = sender.send(Ok(value));
-                }
-            }
-        });
+            })
+            .on::<MclCommand>(),
+        );
         let exits = Arc::new(Mutex::new(Vec::new()));
         let recorded = exits.clone();
-        app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-            recorded.lock().unwrap().extend(
-                world
-                    .event_reader::<DriverLuaVmExited>()
-                    .into_iter()
-                    .cloned(),
-            );
-        });
+        app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut World| {
+                recorded.lock().unwrap().extend(
+                    world
+                        .event_reader::<DriverLuaVmExited>()
+                        .into_iter()
+                        .cloned(),
+                );
+            })
+            .on::<DriverLuaVmExited>(),
+        );
         Self {
             _directory: directory,
             app,

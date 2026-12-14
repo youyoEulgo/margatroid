@@ -45,7 +45,10 @@ fn app(root: &Path) -> App {
         .add_plugin(AsyncRuntimePlugin);
     app.world_mut().insert_resource(Captured::default());
     app.add_plugin(WorkspacePlugin { root: root.into() })
-        .add_system(RuntimePlugin::UPDATE, capture_tools);
+        .add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(capture_tools).on::<ToolExecuteRequest>(),
+        );
     app
 }
 fn until(app: &mut App, mut condition: impl FnMut(&App) -> bool) {

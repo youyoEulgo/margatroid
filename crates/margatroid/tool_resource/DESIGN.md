@@ -46,7 +46,7 @@ ToolResourcePlugin：工具路径登记插件
         build(self, app: &mut App)
             行为：
                 检查异步设施，拒绝重复安装；
-                安装tool_resource_system。
+                注册system(tool_resource_system).on::<ImportTool>().on::<ImportResult>()。
 ```
 
 ## 函数

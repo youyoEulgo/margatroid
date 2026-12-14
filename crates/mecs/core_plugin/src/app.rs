@@ -93,7 +93,7 @@ impl Default for App {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crate::Event;
+    use crate::{system, Event};
 
     use super::*;
 
@@ -105,16 +105,24 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reader_seen = Arc::clone(&seen);
         let mut app = App::new();
-        app.add_schedule("update".into())
-            .add_system("update", move |world: &mut World| {
-                let values = world
-                    .event_reader::<Notice>()
-                    .into_iter()
-                    .map(|notice| notice.0)
-                    .collect::<Vec<_>>();
-                reader_seen.lock().unwrap().extend(values);
-                world.emit_event(Notice(7));
-            });
+        app.add_once_schedule("startup".into())
+            .add_system(
+                "startup",
+                system(|world| world.emit_event(Notice(7))).always(),
+            )
+            .add_schedule("update".into())
+            .add_system(
+                "update",
+                system(move |world| {
+                    let values = world
+                        .event_reader::<Notice>()
+                        .into_iter()
+                        .map(|notice| notice.0)
+                        .collect::<Vec<_>>();
+                    reader_seen.lock().unwrap().extend(values);
+                })
+                .on::<Notice>(),
+            );
 
         app.tick();
         assert!(seen.lock().unwrap().is_empty());

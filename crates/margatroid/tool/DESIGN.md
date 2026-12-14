@@ -53,7 +53,8 @@ ToolPlugin：工具执行插件
             行为：
                 require 执行设施可用、预算有效、未安装
                 require schedule in [RuntimePlugin::UPDATE, RuntimePlugin::POST_UPDATE]
-                install init_tool_tasks_system, tool_execute_system
+                install system(init_tool_tasks_system).on::<InitToolTasks>()
+                install system(tool_execute_system).on::<ToolLaunchResult>().on::<ToolExecuteRequest>()
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
 ToolRuntime(Arc<RuntimeEventSender>)：plugin私有Resource

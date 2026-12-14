@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use app_runtime_plugin::{AppRunExt, RuntimeHandle, RuntimePlugin, WorldEventExt};
@@ -35,9 +35,13 @@ fn external_stop_wakes_event_driven_runtime_and_allows_event_ticks() {
     let sender = app.world().event_sender();
     let startup = Arc::new(AtomicUsize::new(0));
     let startup_calls = Arc::clone(&startup);
-    app.add_system(RuntimePlugin::STARTUP, move |_world: &mut World| {
-        startup_calls.fetch_add(1, Ordering::Relaxed);
-    });
+    app.add_system(
+        RuntimePlugin::STARTUP,
+        core_plugin::system(move |_world: &mut World| {
+            startup_calls.fetch_add(1, Ordering::Relaxed);
+        })
+        .always(),
+    );
 
     stop_from_thread(&mut app, handle.clone());
 
@@ -58,9 +62,13 @@ fn already_stopped_preserves_startup_and_runtime_for_both_modes() {
         app.add_plugin(plugin);
         let startup = Arc::new(AtomicUsize::new(0));
         let startup_calls = Arc::clone(&startup);
-        app.add_system(RuntimePlugin::STARTUP, move |_world: &mut World| {
-            startup_calls.fetch_add(1, Ordering::Relaxed);
-        });
+        app.add_system(
+            RuntimePlugin::STARTUP,
+            core_plugin::system(move |_world: &mut World| {
+                startup_calls.fetch_add(1, Ordering::Relaxed);
+            })
+            .always(),
+        );
 
         app.run_until(|| true);
 
@@ -91,12 +99,22 @@ fn event_driven_run_until_keeps_delayed_event_fast_forwarding() {
     let stop_signal = Arc::clone(&stopped);
     let frames = Arc::new(AtomicUsize::new(0));
     let frame_count = Arc::clone(&frames);
-    app.add_system(RuntimePlugin::UPDATE, move |world: &mut World| {
-        frame_count.fetch_add(1, Ordering::Relaxed);
-        if !world.event_reader::<Notice>().is_empty() {
-            stop_signal.store(true, Ordering::Release);
-        }
-    });
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(move |_: &mut World| {
+            frame_count.fetch_add(1, Ordering::Relaxed);
+        })
+        .always(),
+    );
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        core_plugin::system(move |world: &mut World| {
+            if !world.event_reader::<Notice>().is_empty() {
+                stop_signal.store(true, Ordering::Release);
+            }
+        })
+        .on::<Notice>(),
+    );
     app.world().send_event_after(Notice, 10_000);
 
     app.run_until(|| stopped.load(Ordering::Acquire));

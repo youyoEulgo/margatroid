@@ -42,7 +42,14 @@ impl Plugin for AgentPlugin {
         app.world_mut().insert_resource(self.sync.clone());
         app.world_mut()
             .insert_resource(AgentInstalled { sync: self.sync });
-        app.add_system(&self.schedule, system::stop_agent_system)
-            .add_system(&self.schedule, system::start_agent_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::stop_agent_system).on::<agent_core::StopAgent>(),
+        )
+        .add_system(
+            &self.schedule,
+            core_plugin::system(system::start_agent_system)
+                .on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
+        );
     }
 }

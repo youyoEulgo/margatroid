@@ -64,7 +64,13 @@ WorkspacePlugin：工作区插件
     root: PathBuf--插件安装时提供的Workspace目录根路径
     impl Plugin for WorkspacePlugin
         build(self, app: &mut App)
-            行为：校验root为绝对路径，写入独立的WorkspaceConfig及WorkspacePendingWork资源；在只执行一次的RuntimePlugin::STARTUP安装load_workspace_system，在RuntimePlugin::UPDATE安装create_workspace_system、start_workspace_system、delete_workspace_system、start_agent_system和archive_agent_system。
+            行为：校验root为绝对路径，写入独立的WorkspaceConfig及WorkspacePendingWork资源，依次注册：
+                STARTUP: system(load_workspace_system).always()
+                UPDATE: system(create_workspace_system).on::<CreateWorkspace>()
+                UPDATE: system(start_workspace_system).on::<StartWorkspace>().on::<WorkspaceWorkCompleted>()
+                UPDATE: system(delete_workspace_system).on::<WorkspaceCleanupResult>().on::<DeleteWorkspace>()
+                UPDATE: system(start_agent_system).on::<StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>>()
+                UPDATE: system(archive_agent_system).on::<ArchiveAgent>()
 ```
 
 # components

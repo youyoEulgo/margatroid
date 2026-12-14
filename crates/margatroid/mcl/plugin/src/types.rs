@@ -1,11 +1,13 @@
 use crate::MclImportConfig;
 use app_runtime_plugin::RuntimeEventSender;
-use closure_plugin::ClosureEvent;
 use mcl_core::{MclCommand, MclOperation};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) struct QueueUnlocked;
+impl core_plugin::Event for QueueUnlocked {}
 
 pub(crate) struct CommandContext {
     pub request: MclCommand,
@@ -59,7 +61,7 @@ impl CommandCompletion {
         super::handler::respond(&self.request, result);
         self.drain.completed(cleanup);
         if self.owns_lock {
-            self.world.send_event(ClosureEvent::new(|_| {}));
+            self.world.send_event(QueueUnlocked);
         }
     }
 }

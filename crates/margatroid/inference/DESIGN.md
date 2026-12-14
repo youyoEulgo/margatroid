@@ -76,6 +76,8 @@ InferencePlugin：单次推理执行插件
                 检查运行设施，拒绝重复安装；
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
                 安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载init_inference_system和inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
+                system(init_inference_system).on::<InitInference>()
+                system(inference_system).on::<InferenceLaunchResult>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
                 推理启动通过ClosureEvent进入World闭包，再由AsyncRuntimeHandle::spawn提交Output=()的监督future；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
 

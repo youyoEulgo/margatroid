@@ -95,8 +95,16 @@ impl Plugin for ToolPlugin {
         self.limits.validate().expect("ToolPlugin limits invalid");
         let schedule = self.schedule.clone();
         app.world_mut().insert_resource(self);
-        app.add_system(&schedule, system::init_tool_tasks_system);
-        app.add_system(&schedule, system::tool_execute_system);
+        app.add_system(
+            &schedule,
+            core_plugin::system(system::init_tool_tasks_system).on::<tool_core::InitToolTasks>(),
+        );
+        app.add_system(
+            &schedule,
+            core_plugin::system(system::tool_execute_system)
+                .on::<types::ToolLaunchResult>()
+                .on::<tool_core::ToolExecuteRequest>(),
+        );
     }
 }
 

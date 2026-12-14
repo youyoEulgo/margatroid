@@ -19,5 +19,5 @@ pub use plugin::Plugin;
 pub use query::QueryResult;
 pub use resource::Resource;
 pub use schedule::Schedule;
-pub use system::System;
+pub use system::{system, System, SystemInput};
 pub use world::World;

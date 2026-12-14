@@ -38,6 +38,11 @@ impl Plugin for StoragePlugin {
             "StoragePlugin requires AsyncRuntimePlugin"
         );
         app.world_mut().insert_resource(StorageInstalled);
-        app.add_system(&self.schedule, system::storage_system);
+        app.add_system(
+            &self.schedule,
+            core_plugin::system(system::storage_system)
+                .on::<storage_core::StorageRequest>()
+                .on::<types::StorageResult>(),
+        );
     }
 }

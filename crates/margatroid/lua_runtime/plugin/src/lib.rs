@@ -62,8 +62,22 @@ impl Plugin for LuaRuntimePlugin {
         app.world_mut().insert_resource(InstalledRuntime {
             config: self.config,
         });
-        app.add_system(&schedule, system::stop_driver_lua_vm_system)
-            .add_system(&schedule, system::start_driver_lua_vm_system)
-            .add_system(&schedule, system::driver_lua_vm_exit_system);
+        app.add_system(
+            &schedule,
+            core_plugin::system(system::stop_driver_lua_vm_system)
+                .on::<lua_runtime_core::StopDriverLuaVm>()
+                .on::<types::StopResult>(),
+        )
+        .add_system(
+            &schedule,
+            core_plugin::system(system::start_driver_lua_vm_system)
+                .on::<lua_runtime_core::StartDriverLuaVm>()
+                .on::<types::StartResult>(),
+        )
+        .add_system(
+            &schedule,
+            core_plugin::system(system::driver_lua_vm_exit_system)
+                .on::<lua_runtime_core::DriverLuaVmExited>(),
+        );
     }
 }

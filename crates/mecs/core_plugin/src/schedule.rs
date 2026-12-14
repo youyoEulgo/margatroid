@@ -1,31 +1,57 @@
-use crate::{System, World};
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::{System, SystemInput, World};
+
+type RegisteredSystem = (Box<dyn System>, Arc<[TypeId]>);
+
+#[derive(Default)]
 pub struct Schedule {
-    systems: Vec<Box<dyn System>>,
+    systems: Vec<RegisteredSystem>,
+    once: bool,
+    by_event: HashMap<TypeId, Vec<usize>>,
+    unconditional: Vec<usize>,
+    active: Vec<usize>,
 }
 
 impl Schedule {
     pub fn new() -> Self {
-        Self {
-            systems: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn add_system<S: System>(&mut self, system: S) -> &mut Self {
-        self.systems.push(Box::new(system));
+        let mut input = SystemInput::default();
+        system.input(&mut input);
+        let index = self.systems.len();
+        if input.events.is_empty() {
+            assert!(
+                self.once || input.always,
+                "recurring system requires on or always"
+            );
+            self.unconditional.push(index);
+        } else {
+            for &id in &input.events {
+                self.by_event.entry(id).or_default().push(index);
+            }
+        }
+        self.systems.push((Box::new(system), input.events.into()));
         self
     }
 
     pub fn run(&mut self, world: &mut World) {
-        for system in &mut self.systems {
-            system.run(world);
+        self.active.clone_from(&self.unconditional);
+        for id in world.active_events() {
+            if let Some(indices) = self.by_event.get(id) {
+                self.active.extend_from_slice(indices);
+            }
         }
-    }
-}
-
-impl Default for Schedule {
-    fn default() -> Self {
-        Self::new()
+        self.active.sort_unstable();
+        self.active.dedup();
+        for &index in &self.active {
+            let (system, reads) = &mut self.systems[index];
+            world.run_system(system.as_mut(), Arc::clone(reads));
+        }
     }
 }
 
@@ -64,7 +90,13 @@ impl SchedulePlan {
             return false;
         }
         self.first_plan.push((true, self.once.len()));
-        self.once.push((name, Schedule::new()));
+        self.once.push((
+            name,
+            Schedule {
+                once: true,
+                ..Schedule::new()
+            },
+        ));
         true
     }
 
@@ -131,7 +163,7 @@ mod tests {
             let calls = Arc::clone(&calls);
             plan.schedule_mut(name)
                 .unwrap()
-                .add_system(move |_world: &mut World| calls.lock().unwrap().push(value));
+                .add_system(crate::system(move |_| calls.lock().unwrap().push(value)).always());
         }
 
         let mut world = World::new();

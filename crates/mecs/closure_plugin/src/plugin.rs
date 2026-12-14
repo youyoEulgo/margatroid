@@ -31,6 +31,10 @@ impl Event for ClosureEvent {}
 pub struct ClosureSystem;
 
 impl System for ClosureSystem {
+    fn input(&self, input: &mut core_plugin::SystemInput) {
+        input.on::<ClosureEvent>();
+    }
+
     fn run(&mut self, world: &mut World) {
         let closures = world
             .event_reader::<ClosureEvent>()
