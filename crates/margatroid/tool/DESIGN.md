@@ -200,7 +200,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
             固定规范tool_path及原始arguments到宿主ToolExecutionContext，读取和运行在worker中执行，参数副本及Lua context修改不能改变这些材料。
             若有实际Address和observe_tasks，则登记后绑定该集合的公共来源；无地址的通用执行对象不伪造网络地址。
             原reply只有工具监督拥有，task_id及call_id内部生成；Path结果call_id为实际task_id，alias为工具路径，不追加请求字段。
-            错误日志无绑定存储时走tracing；有AgentStorage时使用实际克隆写入，但在所绑定Agent关闭前释放诊断引用，关闭后只用tracing。
+            未创建Agent的调用使用发起方的有效AgentStorage；没有存储时按实际级别走tracing。创建成功后按执行绑定选择目标，不回退发起方。
         Registered变体核对Agent完整Entity、实际Agent.instance、调用身份与权限、取消状态及任务受理组件；Closing拒绝。
         turn=None为自由调用，Starting/Running可受理；省略不自动继承当前Agent或调用者turn，初始化工具无需伪造回合。
         turn=Some(id)必须非空且Agent为Running、当前有效turn与id匹配；失效或不匹配返回保留call_id/alias的中止工具结果，不注册任务、不启动闭包或进程。
@@ -344,6 +344,8 @@ run_tool_worker(request: RunnerRequest) -> Result<(), ToolError>
         已task_return后发生异常仍记录诊断，但不得再次回复；后台任务error只保存可对外展示的说明
         自动诊断只由该入口捕获边界记录一次，不在上层重复记录同一异常
         诊断写入失败走现有stderr通道，保留原执行错误，不递归记录日志失败
+    persist_log(context: &ToolExecutionContext, record: AgentLogRecord) -> Future<Output=Result<(),ToolError>>
+        行为：driver_bound为真时通过in_world按execution_id调用log_targets，Lua日志标记Driver，Host故障保留Host。否则使用发起方存储。没有目标时按Debug/Info/Warn/Error原级别输出tracing及任务、调用和重试关联。存在目标时在blocking worker逐一写入，等待结束并报告写入错误。
 ```
 
 ## Lua宿主对象
@@ -577,6 +579,7 @@ ToolInvocation：plugin内部Clone值
     arguments: Value
 ToolExecutionContext：plugin内部owned材料
     request: ToolInvocation
+    driver_bound: Arc<AtomicBool>--与Invocation共享，成功创建Agent后置真
     storage: Option<storage_core::AgentStorage>
     agent_name: String
     agent_address: String
@@ -662,9 +665,14 @@ LuaServices安装（tool/plugin/src/services.rs）
         config_path: PathBuf
         ui_path: PathBuf
     Invocation：Clone
+        driver_bound: Arc<AtomicBool>
         task_id: String
         path: Arc<Mutex<PathBuf>>--实际入口规范化后更新到同一可信来源
         arguments: Value
+    register_invocation(world: &World, handle: &ToolTaskHandle, task_id: &str, _source: Entity, path: &Path, arguments: &Value) -> (Arc<Mutex<PathBuf>>, Arc<AtomicBool>)
+        行为：按执行ID登记Invocation，返回共享的可信路径和初始为假的绑定标记。create_supervised完成创建交接后发布绑定标记。
+    log_targets(world: &World, execution: &str) -> Option<Vec<(AgentStorage, Value)>>
+        行为：读取既有diagnostics登记，核对Agent实例、数据库身份和打开状态，返回各有效目标存储及实际地址、当前turn。无登记返回None。
     ExecutionBindings：Resource
         invocations: Mutex<HashMap<String, Invocation>>
         diagnostics: Arc<Mutex<HashMap<String, BTreeMap<u64, MonitoredAgent>>>>

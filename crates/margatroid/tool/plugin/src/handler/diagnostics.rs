@@ -109,21 +109,70 @@ pub(super) async fn persist_log(
     metadata.extend(serde_json::json!({"agent": context.agent_name, "turn": context.request.turn,
         "task_id": context.request.id, "call_id": context.request.call_id, "alias": context.request.alias,
         "resource_path": context.tool_entry.script_path, "stage": record.stage}).as_object().unwrap().clone());
-    record.context_json = Some(Value::Object(metadata));
-    let Some(storage) = context.storage.clone().filter(|s| s.is_open()) else {
-        tracing::event!(tracing::Level::INFO, level=?record.level, message=%record.message, "unbound tool diagnostic");
-        return Ok(());
+    let targets = if context
+        .driver_bound
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        if record.source != AgentLogSource::Host {
+            record.source = AgentLogSource::Driver;
+        }
+        let execution = context.handle.execution_id().to_owned();
+        in_world(&context.world, move |world| {
+            Ok(crate::services::log_targets(world, &execution).unwrap_or_default())
+        })
+        .await?
+    } else {
+        context
+            .storage
+            .clone()
+            .filter(|s| s.is_open())
+            .map(|s| (s, serde_json::json!({})))
+            .into_iter()
+            .collect()
     };
-    tokio::task::spawn_blocking(move || storage_core::append_agent_log(&storage, record))
-        .await
-        .map_err(|failure| {
-            eprintln!("tool log writer join failed: {failure}");
-            error(Kind::LogFailed, "agent log persistence failed")
-        })?
-        .map_err(|failure| {
-            eprintln!("tool log persistence failed: {failure}");
-            error(Kind::LogFailed, "agent log persistence failed")
-        })?;
+    if targets.is_empty() {
+        let details = record.details_json.as_ref();
+        let number = |key: &str| details.and_then(|d| d.get(key)).and_then(Value::as_u64);
+        macro_rules! emit {
+            ($level:expr) => {
+                tracing::event!($level, source=?record.source, address=%context.agent_address,
+                    turn=?context.request.turn, task_id=%context.request.id, call_id=%context.request.call_id,
+                    alias=%context.request.alias, stage=%record.stage, attempt=number("attempt"),
+                    total=number("total"), delay_ms=number("delay_ms"),
+                    request_id=details.and_then(|d|d.get("request_id")).and_then(serde_json::Value::as_str),
+                    "unbound tool diagnostic: {}", record.message)
+            };
+        }
+        match record.level {
+            AgentLogLevel::Debug => emit!(tracing::Level::DEBUG),
+            AgentLogLevel::Info => emit!(tracing::Level::INFO),
+            AgentLogLevel::Warn => emit!(tracing::Level::WARN),
+            AgentLogLevel::Error => emit!(tracing::Level::ERROR),
+        }
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut result = Ok(());
+        for (storage, bound) in targets {
+            let mut entry = record.clone();
+            let mut fields = metadata.clone();
+            fields.extend(bound.as_object().unwrap().clone());
+            entry.context_json = Some(Value::Object(fields));
+            if let Err(e) = storage_core::append_agent_log(&storage, entry) {
+                result = Err(e);
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|failure| {
+        eprintln!("tool log writer join failed: {failure}");
+        error(Kind::LogFailed, "agent log persistence failed")
+    })?
+    .map_err(|failure| {
+        eprintln!("tool log persistence failed: {failure}");
+        error(Kind::LogFailed, "agent log persistence failed")
+    })?;
     Ok(())
 }
 
