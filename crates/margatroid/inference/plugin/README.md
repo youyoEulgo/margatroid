@@ -204,7 +204,11 @@ Mistral 向 origin 或 gateway prefix 直接追加 `/v1/chat/completions`，Pi �
 
 全部HTTP失败在details中提供http_status，以及可用的provider_code、provider_type和request_id，供Driver按状态与机器字段决定后续处理。HTTP 413 或明确的请求体超限机器 code/type 映射为 `RequestBodyTooLarge`。诊断文本经认证信息清理及有界读取后交付；清理覆盖实际 Authorization、Azure api-key、Google x-goog-api-key 及 AWS 临时凭据、access key ID 等实际认证头值。协议终态、工具 ID/名称/参数完整性、图片格式及大小均按对应入口校验。
 
-原有九种具体厂商处理器各自选择对应的 `ProviderDecoder` 原生变体并持有 `NativeDecoder`，复用 `FormatDecoder` 的字节缓冲、协议校验与终态处理，在厂商边界捕获原生项元数据及通用文本区间。OpenAI Responses 路径同时识别 `response.metadata`：校验 metadata 对象和非空 response_id 后消费。通用 Responses 未知事件返回 `ResponseInvalid` 并附上有界事件名。
+原有九种具体厂商处理器各自选择对应的 `ProviderDecoder` 原生变体并持有 `NativeDecoder`，复用 `FormatDecoder` 的字节缓冲、协议校验与终态处理，在厂商边界捕获原生项元数据及通用文本区间。OpenAI Responses 路径识别 `response.metadata`，校验 metadata 对象和非空 response_id 后消费。
+
+响应采用“容忍未知行为、明确报告未转换内容”的策略。未知事件、输出项、内容块或增量类型在对应协议解码边界记录兼容警告，继续交付可识别的正文、思考、工具调用和 usage；不将未知数据拼入文本或存入原生扩展。`response.audio.done` 与当前不支持的 `response.audio.delta` 均报告后继续处理，它们不代表整轮响应结束，也不表示已经支持音频输出。Google/Vertex 对未知 part 字段报告后保留已知字段，Bedrock 与 Pi 用协议内索引跟踪未转换的块以保持后续已知内容关联，Mistral 对未知字符串内容类型报告；未知元数据的任意字段值不会写入诊断。未知项不阻塞已知项的合法终态；若响应只有无法转换的内容，仍由领域结果校验明确报告无可用内容。JSON 损坏、已知字段类型错误、已知内容或工具参数矛盾、明确上游错误、缺少真实终态和超出预算继续失败；未知结束原因不被推测为成功。请求输入能力、路由组合及配置仍按原规则显式校验。
+
+兼容诊断独立于正文分片，仅驻请求内存。每轮最多记录 32 类不同未知行为，重复或超过上限的行为在收口时报告合并次数。Responses 诊断包含有界事件名、最近 8 个事件类型（连续相同类型合并）、输出项计数和固定字段的 JSON 类型及长度；不包含原始正文、媒体、ID 或任意字段值。HTTP worker 在每次解码后及退出时提取诊断，即使同一字节块中后续事件失败，或 EOF 解码产生报告，也保留已产生的诊断；清理等待真实 worker 及日志写入收口。诊断先清理实际认证值和 URL，再限制为 4096 字符；绑定 Agent 时通过 `storage_core::append_agent_log` 写入既有 Agent 日志并触发提交探针（`source=host`、`stage=inference.decode`，附 Agent/request/turn/instance），未绑定时使用受过滤配置控制的 `tracing::warn`。日志写入或 join 失败时通过 `tracing::error` 输出该条已脱敏诊断，继续尝试其余条目，最终返回 `CleanupFailed`；若同时有推理错误，报告错误中保留原推理失败说明，取消也不能覆盖报告失败；不新增日志库、持久布局、领域消息字段或前端事件。
 
 OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付，details保留可用的provider_code、provider_type和request_id。HTTP边界先清理实际认证值与URL，再应用4096字符消息预算；机器字段分别采用48、48、96字符预算。错误字段缺失时保留事件类型与通用失败说明。
 
@@ -234,9 +238,9 @@ Anthropic Messages 的 `thinking=enabled` 生成 `thinking={type:"enabled",budge
 
 OpenRouter Responses 以 bearer 鉴权调用 `/responses`，写入 `prompt_cache_key`、`x-session-id` 并请求 `reasoning.encrypted_content`。OpenRouter Messages 以 `x-api-key` 和 `anthropic-version: 2023-06-01` 调用 `/messages`，附上 `x-session-id`，缓存块位置沿用 Anthropic Messages。两个 OpenRouter 原生解码路径分别绑定 `provider=openrouter`，以同一格式的原生还原函数解释自己的扩展。
 
-OpenAI、DeepSeek 与 OpenRouter Chat 在原生边界捕获 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted`，以及字符串 `reasoning_opaque`。文本与 summary 合并流片后变为单份 reasoning 的区间；加密详情保留 data。原始 `reasoning`、`reasoning_content`、`reasoning_text` 的字段选择随来源保留，`reasoning_text` 由原生 wrapper 归一后进入公共解码器。未知详情类型明确返回 `ResponseInvalid`。来源匹配时，`restore_chat_message` 将详情、签名、opaque 及原始 reasoning 字段还原到具体 Chat assistant；来源失效时继续按目标正文、工具与思考能力构造请求。OpenRouter Chat 亦附上会话摘要 `x-session-id`。
+OpenAI、DeepSeek 与 OpenRouter Chat 在原生边界捕获 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted`，以及字符串 `reasoning_opaque`。文本与 summary 合并流片后变为单份 reasoning 的区间；加密详情保留 data。原始 `reasoning`、`reasoning_content`、`reasoning_text` 的字段选择随来源保留，`reasoning_text` 由原生 wrapper 归一后进入公共解码器。未知详情类型记录兼容警告并排除该详情，继续处理已知正文、思考和工具调用。来源匹配时，`restore_chat_message` 将详情、签名、opaque 及原始 reasoning 字段还原到具体 Chat assistant；来源失效时继续按目标正文、工具与思考能力构造请求。OpenRouter Chat 亦附上会话摘要 `x-session-id`。
 
-Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasoning_parts` 保存数字索引与字节区间，按原类型重建正文、refusal、summary 与 reasoning 内容。相同索引的类型变化返回 `ResponseInvalid`。原生 metadata 字段按字符串类型校验；phase 接受 `commentary/final_answer`，status 接受 `in_progress/completed/incomplete`。三种 Responses 的纯思考历史要求匹配的原生布局；三种 Messages 的纯思考历史要求匹配布局中的实际 thinking 签名，否则在发出 HTTP 前返回 `InvalidParameters`。签名历史还原采用消息扩展，Anthropic 本次生成的 thinking 选项采用模型路由配置。
+Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasoning_parts` 保存数字索引与字节区间，按原类型重建正文、refusal、summary 与 reasoning 内容。相同索引的类型变化返回 `ResponseInvalid`。原生 metadata 字段按字符串类型校验；phase 保留 `commentary/final_answer`，status 保留 `in_progress/completed/incomplete`；其他字符串值记录兼容警告并排除该元数据，非字符串仍返回 `ResponseInvalid`。三种 Responses 的纯思考历史要求匹配的原生布局；三种 Messages 的纯思考历史要求匹配布局中的实际 thinking 签名，否则在发出 HTTP 前返回 `InvalidParameters`。签名历史还原采用消息扩展，Anthropic 本次生成的 thinking 选项采用模型路由配置。
 
 `InferenceMessage.extension` 对应 `ApiMessage<T>.extension`；具体请求携带通用 `session_identity`，Chat/Messages/Responses/Google 还保留来源校验后的 `session_extension` value；这些私有字段通过 `serde skip` 留在特化边界。缓存键只取稳定身份的 SHA-256 摘要，不读取可变状态。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入移除 extension 后的原始领域消息前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
 

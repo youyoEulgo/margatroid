@@ -255,3 +255,59 @@ async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAs
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_compaction_audit_does_not_block_user_or_tool_completion_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_core::open_storage(
+            &dir.path().join("state.sqlite"),
+            &dir.path().join("setting.toml"),
+            "",
+        )
+        .unwrap();
+        let position = storage_core::read_record_watermarks(&storage).unwrap();
+        let context =
+            json!([{"type":"user","content":"context","extension":{"values":vec![0;179_707]}}]);
+        storage_core::execute_storage(&storage, storage_core::StorageOperation::AppendHistory {
+            records: vec![storage_core::HistoryRecord {
+                source: Some("/demo/coder".into()), turn: None, kind: "mcl".into(),
+                content: "INJECT ? TO msg.compact_context".into(),
+                payload: json!({"text":"INJECT ? TO msg.compact_context","arguments":[context.clone()],"succeeded":true}),
+                created_at_ms: Some(1),
+            }],
+        }).unwrap();
+        storage_core::append_message_history(&storage, &[
+            json!({"type":"user","content":"after compaction"}),
+            json!({"type":"tool_call","tool_call_id":"call-1","tool_name":"test","content":"done","data":[],"failed":false}),
+        ], None).unwrap();
+        let high = storage_core::read_record_watermarks(&storage).unwrap();
+        let batch = read_batch(&storage, position, high).unwrap();
+        let frames = encode_batch("/demo/coder", &batch).unwrap();
+        let frames = frames
+            .iter()
+            .map(|frame| {
+                let client_core::ClientFrame::Text(text) = frame.as_ref() else {
+                    panic!("expected text");
+                };
+                serde_json::from_str::<Value>(text).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["type"], "agent.message.full.sync");
+        assert_eq!(frames[0]["message"]["type"], "user");
+        assert_eq!(frames[1]["message"]["type"], "tool_call");
+        assert_eq!(frames[1]["message"]["failed"], false);
+        for (frame, record) in frames.iter().zip(&batch.messages) {
+            assert_eq!(frame["history_sequence"], record.sequence);
+            assert_eq!(frame["message"]["sequence"], record.sequence);
+        }
+        assert_eq!(frames[2]["type"], "agent.mcl.sync");
+        assert_eq!(frames[2]["records"][0]["payload"]["arguments"][0], context);
+        let empty = read_batch(&storage, high, high).unwrap();
+        assert!(encode_batch("/demo/coder", &empty).unwrap().is_empty());
+    }
+}

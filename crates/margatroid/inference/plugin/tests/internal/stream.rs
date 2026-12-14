@@ -109,6 +109,7 @@ fn request() -> InferenceRequest {
 
 fn delivery() -> StreamDelivery {
     StreamDelivery {
+        diagnostic_storage: None,
         id: "request".into(),
         agent: "agent:test/agent:dev".into(),
         turn: Some("turn".into()),
@@ -975,7 +976,7 @@ fn native_chat_details_and_opaque_sse_preserve_exact_payload_without_duplicate_r
         &[json!({"reasoning_details":[{"type":"reasoning.unknown","data":"unsupported"}]})],
     )
     .unwrap_err();
-    assert_eq!(error.kind, Kind::ResponseInvalid);
+    assert_eq!(error.kind, Kind::ResponseIncomplete);
 }
 
 #[test]
@@ -1075,7 +1076,7 @@ fn native_responses_multipart_summary_reasoning_text_and_refusal_keep_separate_l
     assert_eq!(body["input"][2], message);
     for (field, malformed) in [
         ("id", json!(17)),
-        ("phase", json!("unsupported")),
+        ("phase", json!(17)),
         ("status", json!(false)),
         ("encrypted_content", json!({})),
     ] {
@@ -2689,28 +2690,86 @@ fn responses_provider_decoder(provider: &str) -> ProviderDecoder {
 }
 
 fn decode_provider_events(
-    mut decoder: ProviderDecoder,
+    decoder: ProviderDecoder,
     events: &[Value],
 ) -> Result<InferenceResponse, InferenceError> {
-    let trace = events
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect::<String>();
-    let mut accumulator = ResponseAccumulator::default();
-    for byte in trace.as_bytes() {
-        for fragment in decoder.push(&[*byte])? {
+    decode_provider_events_with_diagnostics(decoder, events).0
+}
+
+fn decode_provider_events_with_diagnostics(
+    mut decoder: ProviderDecoder,
+    events: &[Value],
+) -> (Result<InferenceResponse, InferenceError>, Vec<String>) {
+    let diagnostics = decoder.diagnostics();
+    let result = (|| {
+        let trace = events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect::<String>();
+        let mut accumulator = ResponseAccumulator::default();
+        for byte in trace.as_bytes() {
+            for fragment in decoder.push(&[*byte])? {
+                accumulator.accept(fragment)?;
+            }
+        }
+        for fragment in decoder.finish()? {
             accumulator.accept(fragment)?;
         }
+        accumulator.response()
+    })();
+    let messages = diagnostics.lock().unwrap().drain(true);
+    (result, messages)
+}
+
+#[test]
+fn responses_queued_preserves_stream_content_usage_and_terminal_checks() {
+    let queued =
+        json!({"type":"response.queued","response":{"id":"response-test","status":"queued"}});
+    let events = [
+        json!({"type":"response.created","response":{"id":"response-test"}}),
+        queued.clone(),
+        queued.clone(),
+        json!({"type":"response.in_progress"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"你好"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"你好"}]}}),
+        json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}),
+    ];
+    let result = decode_events(ApiFormat::Responses, &events).unwrap();
+    assert_eq!(result.content.as_deref(), Some("你好"));
+    assert_eq!(result.stop_reason, InferenceStopReason::Completed);
+    assert_eq!(result.usage.as_ref().unwrap().output_tokens, 2);
+    for provider in ["openai", "deepseek", "openrouter"] {
+        let result = decode_provider_events(responses_provider_decoder(provider), &events).unwrap();
+        assert_eq!(result.content.as_deref(), Some("你好"));
+        assert_eq!(result.stop_reason, InferenceStopReason::Completed);
+        assert_eq!(result.usage.unwrap().output_tokens, 2);
+        assert_eq!(
+            decode_provider_events(responses_provider_decoder(provider), &events[..2])
+                .unwrap_err()
+                .kind,
+            Kind::ResponseIncomplete
+        );
+        assert_eq!(
+            decode_provider_events(responses_provider_decoder(provider), &[queued.clone()])
+                .unwrap_err()
+                .kind,
+            Kind::ResponseIncomplete
+        );
+        let mut after_terminal = events.to_vec();
+        after_terminal.push(queued.clone());
+        assert_eq!(
+            decode_provider_events(responses_provider_decoder(provider), &after_terminal)
+                .unwrap_err()
+                .kind,
+            Kind::ResponseInvalid
+        );
     }
-    for fragment in decoder.finish()? {
-        accumulator.accept(fragment)?;
-    }
-    accumulator.response()
 }
 
 #[test]
@@ -2794,22 +2853,20 @@ fn responses_metadata_is_isolated_to_openai_responses() {
     ];
     assert_eq!(
         decode_events(ApiFormat::Responses, &events)
-            .unwrap_err()
-            .kind,
-        Kind::ResponseInvalid
-    );
-    assert_eq!(
-        decode_provider_events(responses_provider_decoder("deepseek"), &events)
-            .unwrap_err()
-            .kind,
-        Kind::ResponseInvalid
-    );
-    assert_eq!(
-        decode_provider_events(responses_provider_decoder("openai"), &events)
             .unwrap()
-            .stop_reason,
-        InferenceStopReason::Completed
+            .content
+            .as_deref(),
+        Some("ok")
     );
+    for provider in ["deepseek", "openai"] {
+        let (result, diagnostics) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder(provider), &events);
+        assert_eq!(result.unwrap().stop_reason, InferenceStopReason::Completed);
+        assert_eq!(diagnostics.is_empty(), provider == "openai");
+        if provider == "deepseek" {
+            assert!(diagnostics[0].contains("response.metadata"));
+        }
+    }
 
     let mut decoder = responses_provider_decoder("openai");
     decoder
@@ -2823,30 +2880,407 @@ fn responses_metadata_is_isolated_to_openai_responses() {
 }
 
 #[test]
-fn unsupported_responses_events_report_only_a_bounded_safe_event_name() {
-    let events = [
-        json!({"type":"response.created"}),
-        json!({"type":"response.future_event","private":"not-for-diagnostics"}),
-    ];
-    let failure = decode_events(ApiFormat::Responses, &events).unwrap_err();
-    let specialized_failure =
-        decode_provider_events(responses_provider_decoder("openai"), &events).unwrap_err();
-    assert_eq!(specialized_failure.kind, Kind::ResponseInvalid);
-    assert!(specialized_failure
-        .message
-        .contains("response.future_event"));
-    assert!(failure.message.contains("response.future_event"));
-    assert!(!failure.message.contains("not-for-diagnostics"));
+fn unknown_responses_events_are_reported_without_payloads_or_unsafe_names() {
     for name in [
+        "response.future_event".to_owned(),
         "https://user:private@host/event?api_key=secret".to_owned(),
         "response.".to_owned() + &"x".repeat(1000),
     ] {
-        let events = [json!({"type":"response.created"}), json!({"type":name})];
-        let failure = decode_events(ApiFormat::Responses, &events).unwrap_err();
-        assert!(failure.message.contains("<invalid event name>"));
-        assert!(!failure.message.contains("api_key"));
-        assert!(failure.message.len() < 128);
+        let events = [
+            json!({"type":"response.created"}),
+            json!({"type":name,"private":"not-for-diagnostics"}),
+        ];
+        let (result, reports) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+        assert_eq!(result.unwrap_err().kind, Kind::ResponseIncomplete);
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].contains(if name == "response.future_event" {
+            "response.future_event"
+        } else {
+            "<invalid event name>"
+        }));
+        assert!(!reports[0].contains("api_key"));
+        assert!(!reports[0].contains("not-for-diagnostics"));
+        assert!(reports[0].len() < 2048);
     }
+}
+
+#[test]
+fn unknown_responses_reports_keep_context_even_when_a_later_event_fails() {
+    let events = [
+        json!({"type":"response.created"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+        json!({"type":"response.content_part.added","output_index":0}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"private-body"}),
+        json!({"type":"response.output_text.done","output_index":0}),
+        json!({"type":"response.content_part.done","output_index":0}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"private-body"}]}}),
+        json!({"type":"response.metadata","response_id":"private-response","metadata":{"secret":"private-metadata"}}),
+        json!({"type":"response.audio.done","sequence_number":10,"output_index":0,"item_id":"private-item","audio":null,"delta":"private-audio","private-key":"private-value"}),
+    ];
+    let (result, reports) =
+        decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+    assert_eq!(result.unwrap_err().kind, Kind::ResponseIncomplete);
+    let report = &reports[0];
+    assert!(report.contains("event=response.audio.done;"));
+    assert!(report.contains("recent=[response.output_item.added,response.content_part.added,response.output_text.delta,response.output_text.done,response.content_part.done,response.output_item.done,response.metadata,response.audio.done]"));
+    assert!(report.contains("output_items(message=1,reasoning=0,function_call=0,open=0)"));
+    assert!(report.contains("sequence_number=number"));
+    assert!(report.contains("item_id=string(bytes=12)"));
+    assert!(report.contains("audio=null"));
+    assert!(!report.contains("private-"));
+    assert!(report.len() < 2048);
+    let mut failing = events.to_vec();
+    failing.push(json!({"type":"response.output_text.delta","output_index":255,"delta":"invalid"}));
+    let mut decoder = responses_provider_decoder("openai");
+    let diagnostics = decoder.diagnostics();
+    let trace = failing
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect::<String>();
+    assert_eq!(
+        decoder.push(trace.as_bytes()).err().unwrap().kind,
+        Kind::ResponseInvalid
+    );
+    assert_eq!(diagnostics.lock().unwrap().drain(true), reports);
+}
+
+#[test]
+fn repeated_responses_notifications_do_not_evict_useful_report_context() {
+    let mut events = vec![json!({"type":"response.created"})];
+    events.extend((0..100).map(|_| json!({"type":"response.queued"})));
+    events.push(json!({"type":"response.audio.done"}));
+    let (result, reports) =
+        decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+    assert_eq!(result.unwrap_err().kind, Kind::ResponseIncomplete);
+    assert!(reports[0].contains("recent=[response.created,response.queued,response.audio.done]"));
+}
+
+fn compatible_responses_trace() -> Vec<Value> {
+    vec![
+        json!({"type":"response.created"}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":[]}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"OK"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"OK"}]}}),
+        json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}),
+    ]
+}
+
+#[test]
+fn unknown_responses_events_continue_supported_content_without_becoming_terminal() {
+    for provider in ["openai", "deepseek", "openrouter"] {
+        let mut events = compatible_responses_trace();
+        events.insert(0, json!({"type":"response.future_before_start"}));
+        events.insert(
+            3,
+            json!({"type":"response.audio.delta","delta":"private-audio"}),
+        );
+        events.insert(4, json!({"type":"response.audio.done"}));
+        events.push(json!({"type":"response.future_after_terminal"}));
+        let (result, reports) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder(provider), &events);
+        let response = result.unwrap();
+        assert_eq!(response.content.as_deref(), Some("OK"));
+        assert_eq!(response.stop_reason, InferenceStopReason::Completed);
+        assert_eq!(response.usage.as_ref().unwrap().output_tokens, 2);
+        assert_eq!(reports.len(), 4);
+        assert!(reports
+            .iter()
+            .any(|message| message.contains("response.audio.delta")));
+        assert!(!serde_json::to_string(&response)
+            .unwrap()
+            .contains("private-audio"));
+        assert!(!reports.join(" ").contains("private-audio"));
+        let (result, reports) = decode_provider_events_with_diagnostics(
+            responses_provider_decoder(provider),
+            &events[..5],
+        );
+        assert_eq!(result.unwrap_err().kind, Kind::ResponseIncomplete);
+        assert!(!reports.is_empty());
+    }
+}
+
+#[test]
+fn unsupported_responses_items_and_parts_are_reported_beside_supported_text() {
+    let mut events = compatible_responses_trace();
+    events.insert(2, json!({"type":"response.output_item.added","output_index":1,"item":{"type":"future_media","status":"future","data":"private-media"}}));
+    events.insert(3, json!({"type":"response.content_part.added","output_index":0,"content_index":1,"part":{"type":"output_audio","data":"private-audio"}}));
+    events[5]["item"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"output_audio","data":"private-audio"}));
+    events.last_mut().unwrap()["response"]["output"] = json!([{ "type":"message","content":[{"type":"output_text","text":"OK"},{"type":"output_audio","data":"private-audio"}]},{"type":"future_media","status":"future","content":["private-media"]}]);
+    let (result, reports) =
+        decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+    let response = result.unwrap();
+    assert_eq!(response.content.as_deref(), Some("OK"));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("future_media")));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("output_audio")));
+    let encoded = serde_json::to_string(&response).unwrap();
+    assert!(!encoded.contains("private-"));
+    assert!(!encoded.contains("future_media"));
+    assert!(!encoded.contains("output_audio"));
+    assert!(!reports.join(" ").contains("private-"));
+}
+
+#[test]
+fn unfamiliar_native_metadata_is_reported_and_excluded_from_captured_items() {
+    let mut events = compatible_responses_trace();
+    events[1]["item"]["phase"] = json!("future_phase");
+    events[1]["item"]["status"] = json!("future_status");
+    events[3]["item"]["phase"] = json!("future_phase");
+    events[3]["item"]["status"] = json!("future_status");
+    let (result, reports) =
+        decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+    let response = result.unwrap();
+    assert_eq!(response.content.as_deref(), Some("OK"));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("phase=unknown string")));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("status=unknown string")));
+    let encoded = serde_json::to_string(&response).unwrap();
+    assert!(!encoded.contains("future_phase"));
+    assert!(!encoded.contains("future_status"));
+    assert!(!reports.join(" ").contains("future_phase"));
+    assert!(!reports.join(" ").contains("future_status"));
+}
+
+#[test]
+fn messages_unknown_events_blocks_and_deltas_are_reported_without_losing_text() {
+    let mut selected = route("http://example.invalid/v1".into());
+    selected.provider = "anthropic".into();
+    selected.api_type = "messages".into();
+    let decoder = build_request(
+        DomainRequest {
+            session_identity: "diagnostic-session".into(),
+            messages: request().messages,
+            tools: vec![],
+            config: request().config,
+            session_extension: None,
+        },
+        &selected,
+    )
+    .unwrap()
+    .decoder;
+    let events = [
+        json!({"type":"future_event","data":"private-payload"}),
+        json!({"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":4,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"future_media","data":"private-media"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"future_delta","data":"private-media"}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"future_delta","data":"private-media"}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"OK"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),
+        json!({"type":"message_stop"}),
+    ];
+    let (result, reports) = decode_provider_events_with_diagnostics(decoder, &events);
+    let response = result.unwrap();
+    assert_eq!(response.content.as_deref(), Some("OK"));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("future_event")));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("future_media")));
+    assert!(reports
+        .iter()
+        .any(|message| message.contains("future_delta")));
+    assert!(!reports.join(" ").contains("private-"));
+    let encoded = serde_json::to_string(&response).unwrap();
+    assert!(!encoded.contains("future_media"));
+    assert!(!encoded.contains("private-"));
+}
+
+#[test]
+fn messages_unknown_deltas_still_require_an_existing_open_block() {
+    for closed in [false, true] {
+        let mut selected = route("http://example.invalid/v1".into());
+        selected.provider = "anthropic".into();
+        selected.api_type = "messages".into();
+        let decoder = build_request(
+            DomainRequest {
+                session_identity: "diagnostic-session".into(),
+                messages: request().messages,
+                tools: vec![],
+                config: request().config,
+                session_extension: None,
+            },
+            &selected,
+        )
+        .unwrap()
+        .decoder;
+        let mut events = vec![
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":4,"output_tokens":0}}}),
+        ];
+        if closed {
+            events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"OK"}}));
+            events.push(json!({"type":"content_block_stop","index":0}));
+        }
+        events
+            .push(json!({"type":"content_block_delta","index":0,"delta":{"type":"future_delta"}}));
+        assert_eq!(
+            decode_provider_events(decoder, &events).unwrap_err().kind,
+            Kind::ResponseInvalid
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_final_diagnostic_write_remains_visible_beside_missing_terminal() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage_core::open_storage(
+        &directory.path().join("state.sqlite"),
+        &directory.path().join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    storage_core::close_storage(&storage).unwrap();
+    let (url, sender, server) = http_server().await;
+    let mut selected = route(url);
+    selected.api_type = "responses".into();
+    let outbound = build_request(
+        DomainRequest {
+            session_identity: "diagnostic-session".into(),
+            messages: request().messages,
+            tools: vec![],
+            config: request().config,
+            session_extension: None,
+        },
+        &selected,
+    )
+    .unwrap();
+    let (fragments, _receiver) = mpsc::channel(FRAGMENT_CAPACITY);
+    sender
+        .send(
+            "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.audio.done\"}"
+                .into(),
+        )
+        .await
+        .unwrap();
+    drop(sender);
+    let failure = read_provider_with_diagnostics(
+        reqwest::Client::new(),
+        outbound,
+        CancellationToken::new(),
+        fragments,
+        (Duration::from_secs(2), Duration::from_secs(2)),
+        ProviderDiagnosticSink {
+            storage: Some(storage),
+            context: json!({"request_id":"test-request"}),
+        },
+    )
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(failure.kind, Kind::CleanupFailed);
+    assert!(failure.message.contains("reports could not be persisted"));
+    assert!(failure
+        .message
+        .contains("original inference failure: ResponseIncomplete"));
+}
+
+#[test]
+fn provider_reports_coalesce_repetition_and_bound_distinct_behavior_count() {
+    let mut events = compatible_responses_trace();
+    for index in 0..40 {
+        for _ in 0..3 {
+            events.insert(1, json!({"type":format!("response.future_{index}")}));
+        }
+    }
+    let (result, reports) =
+        decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &events);
+    assert_eq!(result.unwrap().content.as_deref(), Some("OK"));
+    assert_eq!(reports.len(), 33);
+    assert!(reports
+        .last()
+        .unwrap()
+        .contains("88 additional unknown behaviors coalesced"));
+}
+
+#[tokio::test]
+async fn real_http_unknown_behavior_uses_bound_agent_logs_and_existing_commit_probe() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = storage_core::open_storage(
+        &directory.path().join("state.sqlite"),
+        &directory.path().join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    let changes = storage_core::subscribe_record_changes(&storage);
+    let (url, sender, server) = http_server().await;
+    let mut selected = route(url);
+    selected.api_type = "responses".into();
+    selected.api_key = "diagnostic-secret-token".into();
+    let outbound = build_request(
+        DomainRequest {
+            session_identity: "diagnostic-session".into(),
+            messages: request().messages,
+            tools: vec![],
+            config: request().config,
+            session_extension: None,
+        },
+        &selected,
+    )
+    .unwrap();
+    let (fragments, mut receiver) = mpsc::channel(FRAGMENT_CAPACITY);
+    let mut events = compatible_responses_trace();
+    events.insert(
+        2,
+        json!({"type":"response.diagnostic-secret-token","delta":"private-payload"}),
+    );
+    let mut trace = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect::<String>();
+    // A trailing event without a newline is decoded during finish, after the
+    // decoder is consumed; its diagnostic still belongs to this request.
+    trace.push_str("data: {\"type\":\"response.audio.done\"}");
+    sender.send(trace).await.unwrap();
+    drop(sender);
+    read_provider_with_diagnostics(
+        reqwest::Client::new(),
+        outbound,
+        CancellationToken::new(),
+        fragments,
+        (Duration::from_secs(2), Duration::from_secs(2)),
+        ProviderDiagnosticSink {
+            storage: Some(storage.clone()),
+            context: json!({"agent":"test-agent","request_id":"test-request","turn":"test-turn"}),
+        },
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    let mut accumulator = ResponseAccumulator::default();
+    while let Some(fragment) = receiver.recv().await {
+        accumulator.accept(fragment).unwrap();
+    }
+    assert_eq!(
+        accumulator.response().unwrap().content.as_deref(),
+        Some("OK")
+    );
+    let logs = storage_core::read_agent_logs(&storage, None, 100).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(logs[0].record.level, storage_core::AgentLogLevel::Warn);
+    assert_eq!(logs[0].record.source, storage_core::AgentLogSource::Host);
+    assert_eq!(logs[0].record.stage, "inference.decode");
+    assert_eq!(
+        logs[0].record.context_json.as_ref().unwrap()["request_id"],
+        "test-request"
+    );
+    let encoded = serde_json::to_string(&logs).unwrap();
+    assert!(!encoded.contains("diagnostic-secret-token"));
+    assert!(!encoded.contains("private-payload"));
+    assert!(encoded.contains("[REDACTED]"));
+    assert!(encoded.contains("response.audio.done"));
 }
 
 #[test]

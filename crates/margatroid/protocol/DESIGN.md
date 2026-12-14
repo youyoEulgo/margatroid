@@ -31,11 +31,12 @@ valid_request_id(id: &str) -> bool
 
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
     行为：检查当前目录52种严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
+        服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条审计聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
         agent.ui.res成功必须出现可空ui，失败省略ui并提供error；agent.ui.sync始终出现ui及error，error非空时ui为null。
 
 validate_value / validate_internal_message_fields / require_fields
-    行为：检查递归预算、媒体、已删除旧消息字段、真实正sequence及必有字段；不推断领域权限或实例受理。
+    行为：validate_value仅对客户端参数检查递归预算及媒体；validate_internal_message_fields检查已删除旧消息字段及真实正sequence，require_fields检查必有字段；不推断领域权限或实例受理。
 
 validate_ui_bundle(value: &AgentUiBundleDto) -> Result<(), ProtocolError>
     行为：校验sha256内容摘要格式、entry=index.html、files路径唯一且升序、相对路径段、媒体类型及标准base64；不设置完整网络信封字节上限。
@@ -277,7 +278,7 @@ AgentMessageDto：厂商无关消息枚举
     Tag { sequence: Option<u64>, tag: Map<String,Value>, extension: Option<Map<String,Value>> }
     行为：JSON type为system/user/assistant/tool_call/inject/error/tag；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象；Tag的tag对象必填。sequence存在时要求真实正整数形状。
         inject_messages复用本枚举解码，再限制为System/User/Assistant/ToolCall四种；messages必填，保持原顺序及各项自有tag与extension。
-        标签对象内部按任意JSON值保存，协议只进行结构预算校验。extension载荷同样只进行结构预算校验。纯Tag提供type、sequence、tag及可选extension。
+        标签对象内部按任意JSON值保存；客户端入站参数内的tag和extension受结构预算约束，服务端出站不累计此预算，载荷保持不透明。纯Tag提供type、sequence、tag及可选extension。
         data为媒体数组，reasoning和content各保存一份；codec按sequence/role/content/data/tool_call/payload重建，payload仅保存剩余字段及各一份tag和extension。
 assistant_stop_reason(deserializer: D) -> Result<Option<String>,D::Error>
     行为：字段存在时要求completed、tool_calls、length或content_filter字符串，返回Some；字段省略时使用None。

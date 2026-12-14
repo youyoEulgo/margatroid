@@ -209,7 +209,7 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
         有ModelConfigFile时先await load，从最新校验结果按request.config.model查找路由，然后prepare_domain/build_request；不存在id或文件损坏明确失败，不使用旧ModelRoutes继续推理。
         文件worker真实返回后复检取消、关闭接受门及受理时起算deadline，失效不发HTTP；已构造请求后文件变化不改本次owned请求。
         无文件服务则取受理时已有http_request。
-        建立有界mpsc::channel<ProviderFragment>并启动read_provider。成功响应提供session_extension时先await commit_session_extension，再调用finish_inference。
+        建立有界mpsc::channel<ProviderFragment>并启动read_provider_with_diagnostics；ProviderDiagnosticSink取本次StreamDelivery捕获的可选AgentStorage和Agent/request/turn/instance上下文。成功响应提供session_extension时先await commit_session_extension，再调用finish_inference。
         完成响应时仅校验调用ID、名称和参数的结构，不校验名称是否已提供给模型。
         运行receive_stream，以其累积器作为唯一内容结果来源。
         正常结束校验协议终态；
@@ -223,11 +223,18 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
         通过原共享InferenceHandle的真实退出完成观察唤醒目标Agent.wake；完整Entity及Agent.instance仍匹配且非Closing时才唤醒。退出观察未完成则由异步等待者继续等待后提交一次World闭包，不逐帧复查，不自动finish_turn。
         不写历史、不执行工具、不重试推理。
 
-read_provider(client:reqwest::Client,request:ProviderHttpRequest,cancel:CancellationToken,sender:mpsc::Sender<ProviderFragment>) -> Future<Output = Result<(), InferenceError>>
+ProviderDiagnosticSink：私有，定义于handler.rs
+    storage: Option<AgentStorage>
+    context: Value--本次Agent/request_id/turn/instance对象，默认未绑定
+read_provider_with_diagnostics(client:reqwest::Client,request:ProviderHttpRequest,cancel:CancellationToken,sender:mpsc::Sender<ProviderFragment>,deadlines:(Duration,Duration),diagnostic_sink:ProviderDiagnosticSink) -> Future<Output = Result<(), InferenceError>>
     行为：
-        执行HTTP，将任意网络字节块交请求所选ProviderDecoder有界解析SSE或AWS二进制EventStream，按顺序发送ProviderFragment；
-        不向前端发送，不维护另一份最终正文；
-        发送失败或取消后退出并释放连接。
+        执行HTTP，将网络字节块交所选ProviderDecoder有界解析SSE或AWS EventStream，按顺序发送ProviderFragment；不维护另一份正文。
+        HTTP成功后持有decoder.diagnostics返回的独立共享句柄；每次push后先await report_provider_diagnostics，再交付已知分片或传播解码错误；finish消费decoder后仍使用该句柄，成功、错误、取消、断流均最后提取诊断与合并计数。
+        正常报告后保留推理结果；若同时有推理和报告失败，返回CleanupFailed并附原错误。取消结果不能覆盖报告CleanupFailed；取消后仍等待已开始的日志worker，监督沿既有真实join收口。
+report_provider_diagnostics(diagnostics:&SharedDecoderDiagnostics,finished:bool,secrets:&[String],sink:&ProviderDiagnosticSink) -> Future<Output=Result<(),InferenceError>>
+    行为：drain后释放诊断锁；逐条safe_error_field脱敏并限4096字符。已绑定storage时spawn_blocking调用append_agent_log，使用Warn/Host、stage=inference.decode及本次上下文，await真实join与提交探针；未绑定时tracing::warn。写入或join失败时对该条已脱敏报告使用tracing::error显式输出，继续尝试其余条目，最终返回CleanupFailed；不创建独立日志库。
+#[cfg(test)] read_provider / read_provider_with_timeouts
+    行为：使用未绑定ProviderDiagnosticSink委托read_provider_with_diagnostics；read_provider使用180秒请求与60秒流空闲期限。
 
 provider_error_secrets(headers: &HeaderMap) -> Vec<String>
     行为：收集实际authorization/x-api-key/api-key/x-goog-api-key/x-amz-security-token及Bearer值、SigV4 Credential中的access key ID，按长度降序去重，供HTTP与decoder错误清理。
@@ -298,6 +305,20 @@ build_request(input: DomainRequest, route: &ModelRoute) -> Result<ProviderHttpRe
 
 ```text
 -- 私有
+DecoderDiagnostics：请求内兼容诊断缓冲，Default；不进入领域消息或响应
+    pending: Vec<String>
+    reported: HashSet<String>
+    repeated: u64
+    report(&mut self,key:String,message:String)
+        行为：首次且已报告种类少于32时保存key并排入pending；重复或超过上限时仅饱和累计repeated。
+    drain(&mut self,finished:bool) -> Vec<String>
+        行为：取走pending；finished且repeated>0时追加合并次数报告并归零计数。
+SharedDecoderDiagnostics = Arc<Mutex<DecoderDiagnostics>>
+protocol_diagnostic_name(name:&str) -> &str
+    行为：保留非空、最多128字节、仅ASCII字母数字及._-的名称，其余返回固定占位符。
+report_provider_diagnostic(diagnostics:&SharedDecoderDiagnostics,key:String,message:String)
+    行为：锁定同一缓冲并调用report，锁中不执行IO。
+
 HttpRuntime：HTTP客户端及world: Arc<RuntimeEventSender>，World持有的共享提交能力
 InferenceContext：请求执行材料--session_identity: String、session_extension: Option<String>、session_source: Option<SessionSource>（实际HTTP路由启动前捕获）、agent_instance: String、world: Weak<RuntimeEventSender>、原请求及reply、可选http_request、model_config: Option<ModelConfigFile>、tools: Vec<InferenceToolDefinition>、deadline、HTTP客户端、取消能力和推流投影；原样保留Option<String>回合，不将None改成当前turn
 
@@ -317,6 +338,7 @@ StreamDelivery：前端出口，私有类型
     turn: Option<String>
     tag: Option<serde_json::Value>--请求受理时克隆固定，chunk/full顶层始终出现，None输出null；完整assistant/error消息在Some时携带同一对象
     clients: Clients
+    diagnostic_storage: Option<AgentStorage>--受理时从同一Agent捕获的既有存储，供HTTP worker报告，不进入Client载荷
     source_alive: Arc<AtomicBool>--本次InferenceHandle持有的来源租约，不来自Agent字段；Agent关闭或实际来源替换时显式退休；普通取消与回合中止保留租约，允许同generation终态full
 InferenceLaunchOutput：已将监督任务交给共享句柄的启动事实
 InferenceLaunchError：error: InferenceError及fallback: Option<InferenceLaunchFallback>，Clone
@@ -354,10 +376,22 @@ ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、us
 stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason>
     行为：按明确API格式映射标准结束值。ChatCompletions识别stop/tool_calls/length/content_filter；Messages识别end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses未完成原因识别max_output_tokens/model_context_window_exceeded/content_filter。未知或跨格式值返回ResponseInvalid。
 
+responses_event_name(kind: &str) -> &str
+    行为：仅保留最多128字节、以response.开头且仅含ASCII字母数字及._-的事件名；其余返回固定占位说明。
+
 FormatDecoder：公共Chat/Messages/Responses格式的SSE解析状态--跨字节缓冲、协议索引、格式事件及完整结束校验
+    diagnostics: SharedDecoderDiagnostics
+    recent_response_events: VecDeque<String>--仅驻内存，最近8个经responses_event_name处理的Responses事件名，连续相同名称合并
     codex_events: bool--仅NativeDecoder的provider=openai-codex启用；response.done按response.status归一completed/incomplete，failed/cancelled与未知状态失败
     responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>>
-        行为：response.created建立开始状态；公共Responses事件形成正文、工具、usage及终态分片。未知事件返回ResponseInvalid，附最多128字节、以response.开头且仅含ASCII字母数字及._-的事件名；其余名称使用固定占位说明。
+        行为：response.created建立开始状态；queued/in_progress不产生内容或终态；已知输出项形成正文、思考、工具、usage及真实终态分片。未知事件调用report_response_behavior后返回空分片；未知输出项按索引记录有界类型但不投影内容，未知完成项及内容part报告后不计入已知文本哈希，终态只要求已知项关闭；终态快照中的未知项及part也报告。已知项索引、类型、工具参数、正文哈希及终态status仍校验。
+    report_response_behavior(&self,kind:&str,value:&Value,subject:&str)
+        行为：report_provider_diagnostic写入有界当前事件名、subject、最近事件、已解析输出种类与未关闭数量；对固定字段sequence_number/output_index/content_index/item_id/delta/audio/transcript/text/response/item/part仅报告缺失、JSON类型与长度，不复制字段内容。
+    report_messages_behavior(&self,kind:&str,subject:&str)
+        行为：报告有界事件及未知块/增量类型，继续已知内容。
+    messages_event(&mut self,kind:&str,value:&Value) -> Result<Vec<ProviderFragment>>
+        行为：未知事件报告并返回空分片；未知块按索引记录有界类型，不生成内容；未知增量及未知块上的增量报告；已知类型不匹配、索引错误及已知块未关闭继续失败；message_delta/message_stop只以已知块检查闭合，仍要求真实stop_reason和message_stop。
+
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：以始终返回false的事件消费函数委托公共解析。
@@ -365,7 +399,12 @@ FormatDecoder：公共Chat/Messages/Responses格式的SSE解析状态--跨字节
     finish_with(self, consume_event: impl FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
     line_with(&mut self, line: &[u8], consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
     dispatch_with(&mut self, consume_event: &mut dyn FnMut(&str, &mut Value) -> Result<bool>) -> Result<Vec<ProviderFragment>>
-        行为：由本次已选适配器提供事件消费函数；公共解析先完成字节预算、JSON、event/type一致性、终态和Responses开始状态校验，再调用消费函数；被消费的事件返回空分片，其余事件交回公共格式处理。finish_with继续要求完整终态。
+        行为：所选适配器提供事件消费函数；沿用字节预算、JSON和event/type一致性校验；Responses记录有界原始事件名。已终态后只允许未知Responses/Messages事件被报告而无状态变化，已知数据仍失败；Codex按既有配置归一response.done；error/response.failed先交厂商处理。Responses创建前的未知事件及queued/in_progress报告后继续但不建立开始状态，已知内容仍要求response.created；其余事件经厂商观察后交公共格式解码。finish_with仍要求真实终态。
+supported_messages_block(kind:&str) -> bool--text/thinking/redacted_thinking/tool_use
+known_messages_event(kind:&str) -> bool--公共Messages已知事件与error的分类
+supported_response_item(kind:&str) -> bool--message/reasoning/function_call
+known_responses_event(kind:&str) -> bool--公共Responses生命周期、内容、metadata、Codex done及失败事件的分类
+
 ProviderDecoder：本次请求明确选择的响应解码路径，私有枚举
     OpenAiChat(NativeDecoder)
     DeepSeekChat(NativeDecoder)
@@ -386,6 +425,7 @@ ProviderDecoder：本次请求明确选择的响应解码路径，私有枚举
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：原有九条路径及Azure/Codex委托NativeDecoder，在同一FormatDecoder观察原生事件并保留公共缓冲、开始及终态校验；Google/Vertex、Bedrock、Mistral、Pi分别委托对应具体decoder的push/finish。
+    diagnostics(&self) -> SharedDecoderDiagnostics--取得本次解码器的诊断缓冲，生命周期独立于消耗型finish
     #[cfg(test)] format(&self) -> ApiFormat--测试读取选定路径的公共API格式
 
 ReplaySource：具体厂商原生扩展的来源
@@ -407,6 +447,7 @@ NativeDecoder
         行为：公共解析调用capture.observe观察事件，再将通用分片交capture.accept。
 NativeCapture
     source: ReplaySource
+    diagnostics: SharedDecoderDiagnostics--与FormatDecoder持有同一缓冲
     items: BTreeMap<usize,Value>
     content_bytes: usize
     reasoning_bytes: usize
@@ -415,17 +456,19 @@ NativeCapture
     chat_reasoning: String--单次流解码材料
     calls: BTreeMap<usize,(String,String,String)>
     observe(&mut self, kind: &str, value: &mut Value) -> Result<bool>
-        行为：OpenAI Responses先调用consume_event；Responses校验原生字段并记录item身份、status、phase、call_id、name、encrypted_content及文本区间；按content_index/summary_index维护content_parts/summary_parts/reasoning_parts，每个part保留type及segments，索引必须小于256，同索引类型变化返回ResponseInvalid。Messages校验字段后记录块type、signature、data、id、name及区间，signature delta追加。Chat调用observe_chat；原生布局按4MiB预算校验，其余事件返回false交公共格式解码。
+        行为：OpenAI Responses先调用consume_event；Responses仅捕获支持的item及part，未知项交公共解码报告；校验原生字段并记录item身份、status、phase、call_id、name、encrypted_content及文本区间；按content_index/summary_index维护content_parts/summary_parts/reasoning_parts，每个part保留type及segments，索引必须小于256，同索引类型变化返回ResponseInvalid。Messages仅捕获支持的块及增量，校验字段后记录块type、signature、data、id、name及区间，signature delta追加。Chat调用observe_chat；原生布局按4MiB预算校验，其余事件返回false交公共格式解码。
     observe_chat(&mut self, value: &mut Value) -> Result<()>
-        行为：按reasoning_content/reasoning/reasoning_text顺序读取delta或完整message的首个非null字段，保存原字段选择；reasoning_text转换为公共reasoning_content后交格式解码。移出reasoning_opaque及reasoning_details，校验opaque字符串、详情类型及id/format/signature/index。text/summary按类型及index合并相邻片段，签名单独到达的text可为空；encrypted保留data；未知详情返回ResponseInvalid。
+        行为：按reasoning_content/reasoning/reasoning_text顺序读取delta或完整message的首个非null字段，保存原字段选择；reasoning_text转换为公共reasoning_content后交格式解码。移出reasoning_opaque及reasoning_details，校验opaque字符串、详情类型及id/format/signature/index。text/summary按类型及index合并相邻片段，签名单独到达的text可为空；encrypted保留data；未知详情在字段解析前报告并排除，继续已知内容。
     finish_chat_details(&mut self) -> Result<Vec<ProviderFragment>>
         行为：详情明文在单次chat_reasoning中查找，缺失则追加并产出Reasoning；将临时_text替换为segments字节区间，校验4MiB思考预算。
     accept(&mut self, fragments: Vec<ProviderFragment>) -> Result<Vec<ProviderFragment>>
         行为：正文及思考更新哈希；工具调用累积id/name/arguments并校验4MiB参数预算；Chat在Finished前调用finish_chat_details；生成guard与扩展，guard含正文/思考SHA-256及工具id/name/规范JSON参数SHA-256，扩展按4MiB校验后产出Extension，再交原Finished。
 replay_text(item: &Value, key: &str, text: &str) -> Option<String>
     行为：逐个读取[offset,length]字节区间，检查整数、溢出及UTF-8边界，拼合原生文本。
-validate_native_fields(source: &Value) -> Result<()>
-    行为：要求对象，id/status/phase/call_id/name/encrypted_content/signature/data若非null则要求字符串；phase仅commentary/final_answer，status仅in_progress/completed/incomplete；错误返回ResponseInvalid。
+validate_native_fields(source:&Value,diagnostics:&SharedDecoderDiagnostics) -> Result<()>
+    行为：要求对象，id/status/phase/call_id/name/encrypted_content/signature/data若非null则要求字符串；未知phase/status字符串报告，错误JSON类型返回ResponseInvalid。
+copy_supported_native_fields(source:&Value,target:&mut Value,fields:&[&str])
+    行为：调用copy_native_fields后排除未知phase/status；仅保留commentary/final_answer及in_progress/completed/incomplete，其他已知字段不变。
 copy_native_fields(source: &Value, target: &mut Value, fields: &[&str])
     行为：按指定键复制存在且非null的原生字段。
 replay_parts(item: &Value, key: &str, text: &str) -> Option<Vec<Value>>
@@ -645,12 +688,13 @@ Google<GoogleGenerateContentRequest> / Vertex<GoogleGenerateContentRequest>
     process_request(&self, request: GoogleGenerateContentRequest) -> Result<ProviderHttpRequest>
         行为：分别委托transport.prepare(request,false/true)。
 GoogleDecoder
+    diagnostics: SharedDecoderDiagnostics
     buffer/data: Vec<u8> / bytes: usize / reason: Option<InferenceStopReason>
     provider/api/model/scope/prefix: String / content/reasoning: Sha256 / content_len/reasoning_len: usize
     parts: Vec<GoogleNativePart> / calls: Vec<InferenceToolCall> / ids: HashSet<String> / response_id: Option<String>
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：有界SSE按candidate parts解码正文、thought、functionCall、签名、usage和finishReason；维护文本区间及原生call ID元数据；连续同类型跨事件片段按最后非空签名聚合，同事件独立签名块、signed到unsigned边界、跨事件不同非空签名保持分段；返回唯一累积器分片与opaque extension；未知结束值、非法签名、缺终态或截断明确失败。
+        行为：有界SSE按candidate parts解码正文、thought、functionCall、签名、usage和finishReason；维护文本区间及原生call ID元数据；连续同类型跨事件片段按最后非空签名聚合，同事件独立签名块、signed到unsigned边界、跨事件不同非空签名保持分段；返回唯一累积器分片与opaque extension；未知响应/part字段报告数量并继续处理已知字段，未知part不形成扩展；暂不支持的增量函数参数报告并排除该调用，不执行不完整工具。已知字段类型错误、未知结束值、非法签名、缺终态或截断明确失败。
 
 -- bedrock.rs
 ConverseRequest
@@ -681,11 +725,13 @@ Bedrock<ConverseRequest>
 sign_request(url,headers,body,region,access_key,secret,token,date) -> Result<()>
     行为：为POST规范化路径、排序查询及headers，计算body SHA256及日期/region/bedrock/aws4_request HMAC链，写host/x-amz-date/x-amz-content-sha256及AWS4-HMAC-SHA256 Authorization。
 BedrockDecoder
+    diagnostics: SharedDecoderDiagnostics / unsupported_blocks: HashSet<usize>
+    report(&self,subject:&str)--向同一诊断缓冲提交有界行为说明
     source: ReplaySource / buffer: Vec<u8> / bytes: usize / started: bool / reason: Option<InferenceStopReason> / metadata: bool
     blocks: BTreeMap<usize,StreamBlock> / content/reasoning: String / usage: Option<InferenceUsage>
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：任意chunk组装AWS帧，有界校验大端total/header长度及prelude CRC/message CRC；解析typed headers和JSON payload，按messageStart/contentBlockStart/Delta/Stop/messageStop/metadata顺序生成通用分片和源绑定扩展。unknown事件、异常、坏CRC、截断、缺stop/metadata或未知结束值失败；签名/redacted不复制明文reasoning。
+        行为：任意chunk组装AWS帧，有界校验大端total/header长度及prelude CRC/message CRC；解析typed headers和JSON payload，按messageStart/contentBlockStart/Delta/Stop/messageStop/metadata顺序生成通用分片和源绑定扩展。未知帧message-type、content-type及事件报告并跳过；未知内容块start/delta按索引记录unsupported_blocks，stop移除，后续已知delta恢复为已知块；未知块不形成原生扩展、不阻塞已知终态。额外tool start/reasoning字段报告后只解析已知字段；delta有多种已知variant仍失败。异常、坏CRC、不可解析的帧头、截断、缺stop/metadata、已知字段错误或未知结束值失败；签名/redacted不复制明文reasoning。
 
 -- responses_providers.rs
 AzureConfig：deployment:String,api_version:String,auth_mode:AzureAuth(ApiKey|BearerToken),endpoint_mode:AzureEndpoint(V1默认),developer_role:bool默认false；denyunknown
@@ -720,11 +766,12 @@ RawSse：Mistral/Pi私有共用的有界SSE字节缓冲
     pending:Vec<u8> / data:Vec<String> / total:usize / after_cr:bool / seen_line:bool
     push(&mut self,chunk:&[u8],eof:bool) -> Result<Vec<Value>>--按CR/LF及空行组装多行data，首行允许BOM，忽略[DONE]，解码JSON交具体协议
 MistralDecoder
+    diagnostics: SharedDecoderDiagnostics
     sse:RawSse / source:Source / content/reasoning:String / parts:Vec<Value>
     calls:BTreeMap<usize,StreamCall> / finished:bool / response_id:Option<String>
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：解析typed text/thinking/tool_calls增量，严格校验JSON参数及ID关联，映射finish_reason与usage，捕获签名及区间扩展；EOF必须已有合法finish_reason，单独[DONE]不足以完成。
+        行为：无choices但有type的未知事件报告后跳过，error仍失败；未知字符串内容类型报告后继续，缺失/错误类型判别符失败。解析已知text/thinking/tool_calls增量，严格校验JSON参数及ID关联，映射finish_reason与usage，捕获已知内容的签名及区间扩展；EOF必须已有合法finish_reason，单独[DONE]不足以完成。
 
 -- pi.rs
 PiConfig：reasoning:Option<Reasoning(Minimal|Low|Medium|High|Xhigh|Max)>,cache_retention:Option<CacheRetention>,tool_choice:Option<ToolChoice>,debug:bool默认false；denyunknown
@@ -744,9 +791,12 @@ Pi<PiMessagesRequest>
     process_request(&self, request: PiMessagesRequest) -> Result<ProviderHttpRequest>
         行为：核对Source、guard及prefix后恢复blocks与metadata；区间完整覆盖领域正文/思考并校验调用索引。纯redacted空thinking要求同源、非空signature且redacted=true；错源或无关opaque的空assistant明确失败。将typed配置写options，POST base+/messages，debug=true附debug=1，选择PiDecoder。
 PiDecoder：RawSse、Source、model/started/terminal、blocks、content/reasoning及calls
+    diagnostics: SharedDecoderDiagnostics
+    BlockKind: Unsupported | Text | Thinking | Tool
+    report(&self,subject:&str)--向同一诊断缓冲提交有界行为说明
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
-        行为：按自有start/text_*/thinking_*/toolcall_*/done/error事件解析typed块与metadata，工具参数及索引严格校验，沿唯一ProviderFragment通道交付文本、工具、usage、标准终态及opaque扩展；done保留usage、responseId/responseModel/providerThinkingLevel及rewrite诊断，error按aborted映射Cancelled、error映射ResponseInvalid且不保存错误metadata；EOF要求done或明确error，单独[DONE]不足以完成。
+        行为：先识别自有start/text_*/thinking_*/toolcall_*/done/error事件；未知事件报告后跳过，带合法contentIndex且为下一索引的未知_start创建Unsupported占位，未知_end只闭合该占位；已知事件关联Unsupported块时报告，不投影其数据；占位不进入原生blocks也不阻塞已知终态。已知toolCall与rewrite响应的额外字段报告后仅解析支持字段，历史/输入反序列化仍严格。按已知事件解析typed块与metadata，工具参数及索引严格校验，沿唯一ProviderFragment通道交付文本、工具、usage、标准终态及opaque扩展；done保留usage、responseId/responseModel/providerThinkingLevel及rewrite诊断，error按aborted映射Cancelled、error映射ResponseInvalid且不保存错误metadata；EOF要求done或明确error，单独[DONE]不足以完成。
 
 ProviderHttpRequest：HTTP请求--method、url、headers、body及本次厂商/API组合选择的响应解码器
     decoder: ProviderDecoder

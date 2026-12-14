@@ -695,6 +695,7 @@ fn validate_ranges(mut ranges: Vec<(usize, usize)>, len: usize) -> Result<()> {
     Ok(())
 }
 enum BlockKind {
+    Unsupported,
     Text,
     Thinking,
     Tool,
@@ -710,6 +711,7 @@ struct Block {
     tool_index: Option<usize>,
 }
 pub(crate) struct PiDecoder {
+    pub(crate) diagnostics: crate::types::SharedDecoderDiagnostics,
     sse: RawSse,
     source: Source,
     model: String,
@@ -723,6 +725,7 @@ pub(crate) struct PiDecoder {
 impl PiDecoder {
     fn new(source: Source, model: String) -> Self {
         Self {
+            diagnostics: Default::default(),
             sse: RawSse::default(),
             source,
             model,
@@ -734,6 +737,14 @@ impl PiDecoder {
             calls: vec![],
         }
     }
+    fn report(&self, subject: &str) {
+        types::report_provider_diagnostic(
+            &self.diagnostics,
+            format!("pi:{subject}"),
+            format!("unconverted Pi behavior: {subject}; continuing supported output"),
+        );
+    }
+
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<ProviderFragment>> {
         let events = self.sse.push(bytes, false)?;
         self.events(events)
@@ -749,10 +760,56 @@ impl PiDecoder {
     fn events(&mut self, events: Vec<Value>) -> Result<Vec<ProviderFragment>> {
         let mut out = Vec::new();
         for e in events {
+            let kind = event_str(&e, "type")?;
+            if !matches!(
+                kind,
+                "start"
+                    | "done"
+                    | "error"
+                    | "text_start"
+                    | "thinking_start"
+                    | "toolcall_start"
+                    | "text_delta"
+                    | "thinking_delta"
+                    | "toolcall_delta"
+                    | "text_end"
+                    | "thinking_end"
+                    | "toolcall_end"
+            ) {
+                self.report(&format!("event={}", types::protocol_diagnostic_name(kind)));
+                if !self.terminal {
+                    if let Some(index) = e["contentIndex"]
+                        .as_u64()
+                        .filter(|index| *index < 256)
+                        .map(|index| index as usize)
+                    {
+                        if kind.ends_with("_start") && index == self.blocks.len() {
+                            self.blocks.push(Block {
+                                kind: BlockKind::Unsupported,
+                                closed: false,
+                                text: String::new(),
+                                segments: vec![],
+                                signature: None,
+                                redacted: None,
+                                call: None,
+                                tool_index: None,
+                            });
+                        } else if kind.ends_with("_end") {
+                            if let Some(block) = self
+                                .blocks
+                                .get_mut(index)
+                                .filter(|block| matches!(block.kind, BlockKind::Unsupported))
+                            {
+                                block.closed = true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if self.terminal {
                 return Err(decode("Pi event after terminal event"));
             }
-            let kind = event_str(&e, "type")?;
             if kind == "start" {
                 if self.started || !self.blocks.is_empty() {
                     return Err(decode("duplicate Pi start"));
@@ -786,7 +843,11 @@ impl PiDecoder {
                             .unwrap_or("Pi stream failed"),
                     ));
                 }
-                if self.blocks.iter().any(|b| !b.closed) {
+                if self
+                    .blocks
+                    .iter()
+                    .any(|b| !matches!(b.kind, BlockKind::Unsupported) && !b.closed)
+                {
                     return Err(decode("Pi done with unclosed blocks"));
                 }
                 self.calls = self
@@ -815,7 +876,35 @@ impl PiDecoder {
                 metadata.response_model = optional_string(&e, "responseModel")?;
                 metadata.provider_thinking_level = optional_string(&e, "providerThinkingLevel")?;
                 if let Some(r) = e.get("rewrite") {
-                    let rewrite: Rewrite = serde_json::from_value(r.clone())
+                    let mut supported = r.clone();
+                    let fields = supported
+                        .as_object_mut()
+                        .ok_or_else(|| decode("invalid Pi rewrite"))?;
+                    if fields.keys().any(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "policyId"
+                                | "policyVersion"
+                                | "changed"
+                                | "tokenCountChange"
+                                | "messageCountChange"
+                                | "systemPromptChanged"
+                        )
+                    }) {
+                        self.report("additional rewrite metadata fields");
+                        fields.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "policyId"
+                                    | "policyVersion"
+                                    | "changed"
+                                    | "tokenCountChange"
+                                    | "messageCountChange"
+                                    | "systemPromptChanged"
+                            )
+                        });
+                    }
+                    let rewrite: Rewrite = serde_json::from_value(supported)
                         .map_err(|_| decode("invalid Pi rewrite"))?;
                     metadata.diagnostics = Some(vec![RewriteDiagnostic {
                         kind: "pi_messages_rewrite".into(),
@@ -826,7 +915,9 @@ impl PiDecoder {
                 let native = self
                     .blocks
                     .iter()
+                    .filter(|block| !matches!(block.kind, BlockKind::Unsupported))
                     .map(|b| match b.kind {
+                        BlockKind::Unsupported => unreachable!(),
                         BlockKind::Text => NativeBlock::Text {
                             segments: b.segments.clone(),
                             signature: b.signature.clone(),
@@ -918,6 +1009,17 @@ impl PiDecoder {
                 });
                 continue;
             }
+            if self
+                .blocks
+                .get(index)
+                .is_some_and(|block| matches!(block.kind, BlockKind::Unsupported))
+            {
+                self.report(&format!(
+                    "event={} for unsupported block",
+                    types::protocol_diagnostic_name(kind)
+                ));
+                continue;
+            }
             let block = self
                 .blocks
                 .get_mut(index)
@@ -983,6 +1085,34 @@ impl PiDecoder {
                     wire.as_object_mut()
                         .ok_or_else(|| decode("invalid Pi completed tool"))?
                         .remove("type");
+                    let fields = wire.as_object_mut().unwrap();
+                    if fields.keys().any(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "id" | "name"
+                                | "arguments"
+                                | "thoughtSignature"
+                                | "namespace"
+                                | "argumentsError"
+                        )
+                    }) {
+                        types::report_provider_diagnostic(
+                            &self.diagnostics,
+                            "pi.tool.fields".into(),
+                            "unconverted Pi tool metadata fields; continuing supported output"
+                                .into(),
+                        );
+                        fields.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "id" | "name"
+                                    | "arguments"
+                                    | "thoughtSignature"
+                                    | "namespace"
+                                    | "argumentsError"
+                            )
+                        });
+                    }
                     let call: PiToolCall = serde_json::from_value(wire)
                         .map_err(|_| decode("invalid Pi completed tool"))?;
                     let initial = block.call.as_ref().unwrap();
@@ -1109,6 +1239,45 @@ mod tests {
     fn done() -> Value {
         json!({"type":"done","reason":"stop","usage":usage(),"responseId":"r1","responseModel":"backend-model","providerThinkingLevel":"high"})
     }
+    #[test]
+    fn unknown_indexed_blocks_and_events_report_without_corrupting_known_indices() {
+        let d = domain(vec![user()]);
+        let mut decoder = PiDecoder::new(source(&d), d.config.model);
+        let diagnostics = decoder.diagnostics.clone();
+        let mut fragments = Vec::new();
+        for value in [
+            json!({"type":"future_event","data":"private-payload"}),
+            json!({"type":"start"}),
+            json!({"type":"audio_start","contentIndex":0}),
+            json!({"type":"audio_delta","contentIndex":0,"data":"private-audio"}),
+            json!({"type":"text_start","contentIndex":1}),
+            json!({"type":"text_delta","contentIndex":1,"delta":"OK"}),
+            json!({"type":"text_end","contentIndex":1,"content":"OK"}),
+            done(),
+            json!({"type":"future_trailer"}),
+        ] {
+            fragments.extend(decoder.push(&event(value)).unwrap());
+        }
+        fragments.extend(decoder.finish().unwrap());
+        assert!(fragments
+            .iter()
+            .any(|fragment| matches!(fragment, ProviderFragment::Content(text) if text == "OK")));
+        assert!(matches!(
+            fragments.last(),
+            Some(ProviderFragment::Finished(InferenceStopReason::Completed))
+        ));
+        let reports = diagnostics.lock().unwrap().drain(true);
+        assert_eq!(reports.len(), 4);
+        assert!(!reports.join(" ").contains("private-"));
+        for fragment in fragments {
+            if let ProviderFragment::Extension(extension) = fragment {
+                assert!(!serde_json::to_string(&extension)
+                    .unwrap()
+                    .contains("private-"));
+            }
+        }
+    }
+
     #[test]
     fn actual_request_transcript_media_association_and_stable_cache() {
         let mut d = domain(vec![

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use app_runtime_plugin::RuntimeEventSender;
@@ -22,6 +22,62 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 pub(crate) const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const FRAGMENT_CAPACITY: usize = 32;
+
+// Request-local diagnostics stay outside domain content and response metadata.
+#[derive(Default)]
+pub(crate) struct DecoderDiagnostics {
+    pending: Vec<String>,
+    reported: HashSet<String>,
+    repeated: u64,
+}
+
+pub(crate) type SharedDecoderDiagnostics = Arc<Mutex<DecoderDiagnostics>>;
+
+impl DecoderDiagnostics {
+    pub(crate) fn report(&mut self, key: String, message: String) {
+        if self.reported.contains(&key) || self.reported.len() >= 32 {
+            self.repeated = self.repeated.saturating_add(1);
+            return;
+        }
+        self.reported.insert(key);
+        self.pending.push(message);
+    }
+
+    pub(crate) fn drain(&mut self, finished: bool) -> Vec<String> {
+        let mut messages = std::mem::take(&mut self.pending);
+        if finished && self.repeated > 0 {
+            messages.push(format!(
+                "provider compatibility report: {} additional unknown behaviors coalesced; up to 32 distinct behaviors reported per response",
+                std::mem::take(&mut self.repeated)
+            ));
+        }
+        messages
+    }
+}
+
+pub(crate) fn protocol_diagnostic_name(name: &str) -> &str {
+    if !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        name
+    } else {
+        "<invalid name>"
+    }
+}
+
+pub(crate) fn report_provider_diagnostic(
+    diagnostics: &SharedDecoderDiagnostics,
+    key: String,
+    message: String,
+) {
+    diagnostics
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .report(key, message);
+}
 
 pub(crate) struct HttpRuntime {
     pub client: reqwest::Client,
@@ -135,6 +191,7 @@ pub(crate) struct StreamDelivery {
     pub turn: Option<String>,
     pub tag: Option<Value>,
     pub clients: Clients,
+    pub diagnostic_storage: Option<storage_core::AgentStorage>,
     pub source_alive: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -232,21 +289,24 @@ impl NativeDecoder {
         scope: String,
         prefix: String,
     ) -> Self {
+        let mut decoder = FormatDecoder::new(api);
+        decoder.codex_events = provider == "openai-codex";
+        let diagnostics = decoder.diagnostics.clone();
         Self {
-            decoder: {
-                let mut decoder = FormatDecoder::new(api);
-                decoder.codex_events = provider == "openai-codex";
-                decoder
-            },
-            capture: NativeCapture::new(ReplaySource {
-                provider: provider.into(),
-                api,
-                model: model.into(),
-                scope,
-                prefix,
-            }),
+            decoder,
+            capture: NativeCapture::new(
+                ReplaySource {
+                    provider: provider.into(),
+                    api,
+                    model: model.into(),
+                    scope,
+                    prefix,
+                },
+                diagnostics,
+            ),
         }
     }
+
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>> {
         let capture = &mut self.capture;
         let fragments = self
@@ -265,6 +325,7 @@ impl NativeDecoder {
 
 struct NativeCapture {
     source: ReplaySource,
+    diagnostics: SharedDecoderDiagnostics,
     items: BTreeMap<usize, Value>,
     content_bytes: usize,
     reasoning_bytes: usize,
@@ -275,9 +336,10 @@ struct NativeCapture {
     codex_end_turn: Option<bool>,
 }
 impl NativeCapture {
-    fn new(source: ReplaySource) -> Self {
+    fn new(source: ReplaySource, diagnostics: SharedDecoderDiagnostics) -> Self {
         Self {
             source,
+            diagnostics,
             items: BTreeMap::new(),
             content_bytes: 0,
             reasoning_bytes: 0,
@@ -315,9 +377,12 @@ impl NativeCapture {
                 "response.output_item.added" => {
                     let index = event_index(value, "output_index")?;
                     let item = &value["item"];
-                    validate_native_fields(item)?;
+                    if !supported_response_item(event_string(item, "type")?) {
+                        return Ok(false);
+                    }
+                    validate_native_fields(item, &self.diagnostics)?;
                     let mut native = json!({"type":item["type"],"content_segments":[],"reasoning_segments":[],"content_parts":{},"summary_parts":{},"reasoning_parts":{}});
-                    copy_native_fields(
+                    copy_supported_native_fields(
                         item,
                         &mut native,
                         &[
@@ -398,9 +463,12 @@ impl NativeCapture {
                     }
                 }
                 "response.output_item.done" => {
-                    validate_native_fields(&value["item"])?;
+                    if !supported_response_item(event_string(&value["item"], "type")?) {
+                        return Ok(false);
+                    }
+                    validate_native_fields(&value["item"], &self.diagnostics)?;
                     if let Some(item) = self.items.get_mut(&event_index(value, "output_index")?) {
-                        copy_native_fields(
+                        copy_supported_native_fields(
                             &value["item"],
                             item,
                             &[
@@ -417,9 +485,12 @@ impl NativeCapture {
                 "response.completed" | "response.incomplete" => {
                     if let Some(output) = value["response"]["output"].as_array() {
                         for (index, item) in output.iter().enumerate() {
-                            validate_native_fields(item)?;
+                            if !supported_response_item(event_string(item, "type")?) {
+                                continue;
+                            }
+                            validate_native_fields(item, &self.diagnostics)?;
                             if let Some(native) = self.items.get_mut(&index) {
-                                copy_native_fields(
+                                copy_supported_native_fields(
                                     item,
                                     native,
                                     &[
@@ -441,10 +512,17 @@ impl NativeCapture {
                 "content_block_start" => {
                     let index = event_index(value, "index")?;
                     let block = &value["content_block"];
-                    validate_native_fields(block)?;
+                    if !supported_messages_block(event_string(block, "type")?) {
+                        return Ok(false);
+                    }
+                    validate_native_fields(block, &self.diagnostics)?;
                     let mut native =
                         json!({"type":block["type"],"content_segments":[],"reasoning_segments":[]});
-                    copy_native_fields(block, &mut native, &["signature", "data", "id", "name"]);
+                    copy_supported_native_fields(
+                        block,
+                        &mut native,
+                        &["signature", "data", "id", "name"],
+                    );
                     if let Some(text) = block.get("text").and_then(Value::as_str) {
                         native["content_segments"] = json!([[self.content_bytes, text.len()]]);
                         self.content_bytes += text.len();
@@ -458,7 +536,16 @@ impl NativeCapture {
                 "content_block_delta" => {
                     if let Some(item) = self.items.get_mut(&event_index(value, "index")?) {
                         let delta = &value["delta"];
-                        validate_native_fields(delta)?;
+                        if !matches!(
+                            event_string(delta, "type")?,
+                            "text_delta"
+                                | "thinking_delta"
+                                | "signature_delta"
+                                | "input_json_delta"
+                        ) {
+                            return Ok(false);
+                        }
+                        validate_native_fields(delta, &self.diagnostics)?;
                         if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
                             let mut combined = item["signature"].as_str().unwrap_or("").to_owned();
                             combined.push_str(signature);
@@ -564,6 +651,14 @@ impl NativeCapture {
                     .ok_or_else(|| decode("invalid reasoning details"))?
                 {
                     let kind = event_string(detail, "type")?;
+                    if !matches!(
+                        kind,
+                        "reasoning.text" | "reasoning.summary" | "reasoning.encrypted"
+                    ) {
+                        let name = protocol_diagnostic_name(kind);
+                        report_provider_diagnostic(&self.diagnostics, format!("chat.reasoning_detail:{name}"), format!("unconverted Chat reasoning detail type={name}; continuing supported output"));
+                        continue;
+                    }
                     let mut native = json!({"type":kind});
                     for field in ["id", "format", "signature"] {
                         if let Some(value) = detail.get(field).filter(|value| !value.is_null()) {
@@ -730,7 +825,7 @@ impl NativeCapture {
         Ok(output)
     }
 }
-fn validate_native_fields(source: &Value) -> Result<()> {
+fn validate_native_fields(source: &Value, diagnostics: &SharedDecoderDiagnostics) -> Result<()> {
     if !source.is_object() {
         return Err(decode("invalid native content item"));
     }
@@ -751,22 +846,36 @@ fn validate_native_fields(source: &Value) -> Result<()> {
             return Err(decode("invalid native string metadata"));
         }
     }
-    if source
-        .get("phase")
-        .and_then(Value::as_str)
-        .is_some_and(|phase| !matches!(phase, "commentary" | "final_answer"))
-    {
-        return Err(decode("unsupported native message phase"));
-    }
-    if source
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|status| !matches!(status, "in_progress" | "completed" | "incomplete"))
-    {
-        return Err(decode("unsupported native item status"));
+    for (field, supported) in [
+        ("phase", &["commentary", "final_answer"][..]),
+        ("status", &["in_progress", "completed", "incomplete"][..]),
+    ] {
+        if let Some(value) = source
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|value| !supported.contains(value))
+        {
+            report_provider_diagnostic(diagnostics, format!("native.{field}"), format!("unconverted provider metadata: {field}=unknown string(bytes={}); omitted from native history metadata; continuing supported output", value.len()));
+        }
     }
     Ok(())
 }
+fn copy_supported_native_fields(source: &Value, target: &mut Value, fields: &[&str]) {
+    copy_native_fields(source, target, fields);
+    for (field, supported) in [
+        ("phase", &["commentary", "final_answer"][..]),
+        ("status", &["in_progress", "completed", "incomplete"][..]),
+    ] {
+        if source
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !supported.contains(&value))
+        {
+            target.as_object_mut().unwrap().remove(field);
+        }
+    }
+}
+
 fn copy_native_fields(source: &Value, target: &mut Value, fields: &[&str]) {
     for field in fields {
         if let Some(value) = source.get(*field).filter(|value| !value.is_null()) {
@@ -804,6 +913,26 @@ pub(crate) enum ProviderDecoder {
 }
 
 impl ProviderDecoder {
+    pub(crate) fn diagnostics(&self) -> SharedDecoderDiagnostics {
+        match self {
+            Self::Google(decoder) | Self::Vertex(decoder) => decoder.diagnostics.clone(),
+            Self::Bedrock(decoder) => decoder.diagnostics.clone(),
+            Self::Pi(decoder) => decoder.diagnostics.clone(),
+            Self::Mistral(decoder) => decoder.diagnostics.clone(),
+            Self::AzureResponses(decoder)
+            | Self::CodexResponses(decoder)
+            | Self::OpenAiResponses(decoder)
+            | Self::AnthropicMessages(decoder)
+            | Self::OpenRouterResponses(decoder)
+            | Self::OpenRouterMessages(decoder)
+            | Self::OpenAiChat(decoder)
+            | Self::DeepSeekChat(decoder)
+            | Self::OpenRouterChat(decoder)
+            | Self::DeepSeekResponses(decoder)
+            | Self::DeepSeekMessages(decoder) => decoder.decoder.diagnostics.clone(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn format(&self) -> ApiFormat {
         match self {
@@ -869,6 +998,8 @@ impl ProviderDecoder {
 pub(crate) struct FormatDecoder {
     pub format: ApiFormat,
     codex_events: bool,
+    recent_response_events: VecDeque<String>,
+    diagnostics: SharedDecoderDiagnostics,
     pub buffer: Vec<u8>,
     pub data: Vec<u8>,
     pub event: String,
@@ -3450,6 +3581,72 @@ fn event_index(value: &Value, key: &str) -> Result<usize> {
         .ok_or_else(|| decode("missing or invalid event index"))
 }
 
+fn supported_messages_block(kind: &str) -> bool {
+    matches!(kind, "text" | "thinking" | "redacted_thinking" | "tool_use")
+}
+
+fn known_messages_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ping"
+            | "message_start"
+            | "content_block_start"
+            | "content_block_delta"
+            | "content_block_stop"
+            | "message_delta"
+            | "message_stop"
+            | "error"
+    )
+}
+
+fn supported_response_item(kind: &str) -> bool {
+    matches!(kind, "message" | "reasoning" | "function_call")
+}
+
+fn known_responses_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "response.created"
+            | "response.queued"
+            | "response.in_progress"
+            | "response.output_item.added"
+            | "response.output_item.done"
+            | "response.output_text.delta"
+            | "response.output_text.done"
+            | "response.refusal.delta"
+            | "response.refusal.done"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_text.done"
+            | "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done"
+            | "response.completed"
+            | "response.incomplete"
+            | "response.content_part.added"
+            | "response.content_part.done"
+            | "response.reasoning_summary_part.added"
+            | "response.reasoning_summary_part.done"
+            | "response.metadata"
+            | "response.done"
+            | "response.failed"
+            | "error"
+    )
+}
+
+fn responses_event_name(kind: &str) -> &str {
+    if kind.len() <= 128
+        && kind.starts_with("response.")
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        kind
+    } else {
+        "<invalid event name>"
+    }
+}
+
 fn hash_matches(hash: &Sha256, text: &str) -> bool {
     hash.clone().finalize() == Sha256::digest(text.as_bytes())
 }
@@ -3478,6 +3675,8 @@ impl FormatDecoder {
         Self {
             format,
             codex_events: false,
+            recent_response_events: VecDeque::new(),
+            diagnostics: Arc::default(),
             buffer: vec![],
             data: vec![],
             event: String::new(),
@@ -3591,7 +3790,7 @@ impl FormatDecoder {
         if data.is_empty() {
             return Ok(vec![]);
         }
-        if self.terminal {
+        if self.terminal && self.format == ApiFormat::ChatCompletions {
             return Err(decode("data after provider terminal"));
         }
         if self.format == ApiFormat::ChatCompletions && data == b"[DONE]" {
@@ -3617,6 +3816,26 @@ impl FormatDecoder {
         if !event.is_empty() && event != kind {
             return Err(decode("SSE event and payload type disagree"));
         }
+        if self.format == ApiFormat::Responses {
+            let name = responses_event_name(&kind);
+            if self.recent_response_events.back().map(String::as_str) != Some(name) {
+                if self.recent_response_events.len() == 8 {
+                    self.recent_response_events.pop_front();
+                }
+                self.recent_response_events.push_back(name.to_owned());
+            }
+        }
+        if self.terminal {
+            if self.format == ApiFormat::Responses && !known_responses_event(&kind) {
+                self.report_response_behavior(&kind, &value, "unknown event after terminal");
+                return Ok(vec![]);
+            }
+            if self.format == ApiFormat::Messages && !known_messages_event(&kind) {
+                self.report_messages_behavior(&kind, "unknown event after terminal");
+                return Ok(vec![]);
+            }
+            return Err(decode("data after provider terminal"));
+        }
         if self.codex_events && kind == "response.done" {
             kind = match value["response"]["status"].as_str() {
                 Some("completed") => "response.completed",
@@ -3634,6 +3853,12 @@ impl FormatDecoder {
             return Ok(vec![]);
         }
         if self.format == ApiFormat::Responses && !self.started && kind != "response.created" {
+            if !known_responses_event(&kind)
+                || matches!(kind.as_str(), "response.queued" | "response.in_progress")
+            {
+                self.report_response_behavior(&kind, &value, "event before response.created");
+                return Ok(vec![]);
+            }
             return Err(decode("Responses event before response.created"));
         }
         if consume_event(&kind, &mut value)? {
@@ -3853,7 +4078,16 @@ impl FormatDecoder {
         Ok(ProviderFragment::Usage(self.usage.clone()))
     }
 
+    fn report_messages_behavior(&self, kind: &str, subject: &str) {
+        let name = protocol_diagnostic_name(kind);
+        report_provider_diagnostic(&self.diagnostics, format!("messages:{name}:{subject}"), format!("unconverted Messages behavior: {subject}; event={name}; continuing supported output"));
+    }
+
     fn messages_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>> {
+        if !known_messages_event(kind) {
+            self.report_messages_behavior(kind, "unknown event");
+            return Ok(vec![]);
+        }
         if kind == "ping" {
             return Ok(vec![]);
         }
@@ -3915,7 +4149,13 @@ impl FormatDecoder {
                             arguments,
                         });
                     }
-                    _ => return Err(decode("unsupported Messages block")),
+                    _ => {
+                        self.report_messages_behavior(
+                            "content_block_start",
+                            &format!("unsupported block type={}", protocol_diagnostic_name(&kind)),
+                        );
+                        state.kind = protocol_diagnostic_name(&kind).to_owned();
+                    }
                 }
                 if self.blocks.insert(index, state).is_some() {
                     return Err(decode("duplicate Messages block"));
@@ -3924,6 +4164,31 @@ impl FormatDecoder {
             }
             "content_block_delta" => {
                 let index = event_index(value, "index")?;
+                let declared = self
+                    .blocks
+                    .get(&index)
+                    .ok_or_else(|| decode("delta for unknown Messages block"))?;
+                if declared.closed {
+                    return Err(decode("delta for closed Messages block"));
+                }
+                let delta_kind = event_string(&value["delta"], "type")?;
+                if !matches!(
+                    delta_kind,
+                    "text_delta" | "thinking_delta" | "signature_delta" | "input_json_delta"
+                ) || self
+                    .blocks
+                    .get(&index)
+                    .is_some_and(|block| !supported_messages_block(&block.kind))
+                {
+                    self.report_messages_behavior(
+                        kind,
+                        &format!(
+                            "unsupported delta type={}",
+                            protocol_diagnostic_name(delta_kind)
+                        ),
+                    );
+                    return Ok(vec![]);
+                }
                 let state = self
                     .blocks
                     .get_mut(&index)
@@ -3977,7 +4242,12 @@ impl FormatDecoder {
                 Ok(vec![])
             }
             "message_delta" => {
-                if self.reason.is_some() || self.blocks.values().any(|block| !block.closed) {
+                if self.reason.is_some()
+                    || self
+                        .blocks
+                        .values()
+                        .any(|block| supported_messages_block(&block.kind) && !block.closed)
+                {
                     return Err(decode("message_delta before block completion or duplicate"));
                 }
                 self.reason = Some(stop_reason(
@@ -3987,7 +4257,11 @@ impl FormatDecoder {
                 Ok(vec![self.messages_usage(&value["usage"])?])
             }
             "message_stop" => {
-                if self.blocks.values().any(|block| !block.closed) {
+                if self
+                    .blocks
+                    .values()
+                    .any(|block| supported_messages_block(&block.kind) && !block.closed)
+                {
                     return Err(incomplete("Messages terminal with open blocks"));
                 }
                 let reason = self
@@ -4001,6 +4275,57 @@ impl FormatDecoder {
         }
     }
 
+    fn report_response_behavior(&self, kind: &str, value: &Value, subject: &str) {
+        let fields = [
+            "sequence_number",
+            "output_index",
+            "content_index",
+            "item_id",
+            "delta",
+            "audio",
+            "transcript",
+            "text",
+            "response",
+            "item",
+            "part",
+        ]
+        .map(|key| {
+            let shape = match value.get(key) {
+                None => "absent".to_owned(),
+                Some(Value::Null) => "null".to_owned(),
+                Some(Value::Bool(_)) => "bool".to_owned(),
+                Some(Value::Number(_)) => "number".to_owned(),
+                Some(Value::String(text)) => format!("string(bytes={})", text.len()),
+                Some(Value::Array(items)) => format!("array(len={})", items.len()),
+                Some(Value::Object(fields)) => format!("object(len={})", fields.len()),
+            };
+            format!("{key}={shape}")
+        })
+        .join(",");
+        let mut messages = 0;
+        let mut reasoning = 0;
+        let mut calls = 0;
+        let mut open = 0;
+        for block in self.blocks.values() {
+            match block.kind.as_str() {
+                "message" => messages += 1,
+                "reasoning" => reasoning += 1,
+                "function_call" => calls += 1,
+                _ => {}
+            }
+            open += usize::from(!block.closed);
+        }
+        report_provider_diagnostic(
+            &self.diagnostics,
+            format!("{}:{subject}", responses_event_name(kind)),
+            format!(
+                "unconverted Responses behavior: {subject}; event={}; recent=[{}]; output_items(message={messages},reasoning={reasoning},function_call={calls},open={open}); fields=[{fields}]; continuing supported output",
+                responses_event_name(kind),
+                self.recent_response_events.iter().map(String::as_str).collect::<Vec<_>>().join(",")
+            ),
+        );
+    }
+
     fn responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>> {
         if kind == "response.created" {
             if self.started {
@@ -4010,13 +4335,31 @@ impl FormatDecoder {
             return Ok(vec![]);
         }
         match kind {
-            "response.in_progress" => Ok(vec![]),
+            "response.queued" | "response.in_progress" => Ok(vec![]),
             "response.output_item.added" => {
                 let index = event_index(value, "output_index")?;
                 let item = &value["item"];
                 let kind = event_string(item, "type")?;
-                if !matches!(kind, "message" | "reasoning" | "function_call") {
-                    return Err(decode("unsupported Responses output item"));
+                if !supported_response_item(kind) {
+                    if self.blocks.contains_key(&index) {
+                        return Err(decode("duplicate Responses output index"));
+                    }
+                    self.report_response_behavior(
+                        "response.output_item.added",
+                        value,
+                        &format!(
+                            "unsupported output item type={}",
+                            protocol_diagnostic_name(kind)
+                        ),
+                    );
+                    self.blocks.insert(
+                        index,
+                        BlockState {
+                            kind: protocol_diagnostic_name(kind).to_owned(),
+                            ..Default::default()
+                        },
+                    );
+                    return Ok(vec![]);
                 }
                 if item
                     .get("content")
@@ -4057,6 +4400,14 @@ impl FormatDecoder {
             | "response.reasoning_summary_text.delta"
             | "response.reasoning_text.delta" => {
                 let index = event_index(value, "output_index")?;
+                if self
+                    .blocks
+                    .get(&index)
+                    .is_some_and(|block| !supported_response_item(&block.kind))
+                {
+                    self.report_response_behavior(kind, value, "delta for unsupported output item");
+                    return Ok(vec![]);
+                }
                 let block = self
                     .blocks
                     .get_mut(&index)
@@ -4085,6 +4436,14 @@ impl FormatDecoder {
             }
             "response.function_call_arguments.delta" => {
                 let index = event_index(value, "output_index")?;
+                if self
+                    .blocks
+                    .get(&index)
+                    .is_some_and(|block| !supported_response_item(&block.kind))
+                {
+                    self.report_response_behavior(kind, value, "delta for unsupported output item");
+                    return Ok(vec![]);
+                }
                 let block = self
                     .blocks
                     .get_mut(&index)
@@ -4102,6 +4461,19 @@ impl FormatDecoder {
                 }])
             }
             "response.function_call_arguments.done" => {
+                let index = event_index(value, "output_index")?;
+                if self
+                    .blocks
+                    .get(&index)
+                    .is_some_and(|block| !supported_response_item(&block.kind))
+                {
+                    self.report_response_behavior(
+                        kind,
+                        value,
+                        "completion for unsupported output item",
+                    );
+                    return Ok(vec![]);
+                }
                 let block = self
                     .blocks
                     .get(&event_index(value, "output_index")?)
@@ -4116,11 +4488,29 @@ impl FormatDecoder {
             }
             "response.output_item.done" => {
                 let index = event_index(value, "output_index")?;
+                let item = &value["item"];
+                let item_kind = event_string(item, "type")?;
+                if !supported_response_item(item_kind) {
+                    self.report_response_behavior(
+                        kind,
+                        value,
+                        &format!(
+                            "unsupported output item type={}",
+                            protocol_diagnostic_name(item_kind)
+                        ),
+                    );
+                    if let Some(block) = self.blocks.get_mut(&index) {
+                        if supported_response_item(&block.kind) {
+                            return Err(decode("Responses item changed to unsupported type"));
+                        }
+                        block.closed = true;
+                    }
+                    return Ok(vec![]);
+                }
                 let block = self
                     .blocks
                     .get_mut(&index)
                     .ok_or_else(|| decode("completion for unknown Responses item"))?;
-                let item = &value["item"];
                 if block.closed || item["type"] != block.kind {
                     return Err(decode("invalid Responses item completion"));
                 }
@@ -4131,6 +4521,7 @@ impl FormatDecoder {
                 {
                     return Err(decode("Responses completed call disagrees with deltas"));
                 }
+                let mut unsupported_parts = Vec::new();
                 if block.kind == "message" || block.kind == "reasoning" {
                     let channels = if block.kind == "message" {
                         vec![("content", &block.text)]
@@ -4153,7 +4544,26 @@ impl FormatDecoder {
                                     | ("reasoning", "summary", "summary_text")
                                     | ("reasoning", "content", "reasoning_text") => "text",
                                     ("message", "content", "refusal") => "refusal",
-                                    _ => return Err(decode("unsupported completed content part")),
+                                    (_, _, part_kind)
+                                        if matches!(
+                                            part_kind,
+                                            "output_text"
+                                                | "refusal"
+                                                | "summary_text"
+                                                | "reasoning_text"
+                                        ) =>
+                                    {
+                                        return Err(decode(
+                                            "Responses content part does not match item",
+                                        ));
+                                    }
+                                    (_, _, part_kind) => {
+                                        unsupported_parts.push((
+                                            protocol_diagnostic_name(part_kind).to_owned(),
+                                            part,
+                                        ));
+                                        continue;
+                                    }
                                 };
                                 digest.update(event_string(part, field)?.as_bytes());
                             }
@@ -4167,10 +4577,60 @@ impl FormatDecoder {
                 if block.kind == "reasoning" && item["id"] != block.id {
                     return Err(decode("reasoning item identity changed"));
                 }
+                for (part_kind, part) in unsupported_parts {
+                    self.report_response_behavior(
+                        kind,
+                        part,
+                        &format!("unsupported content part type={part_kind}"),
+                    );
+                }
                 Ok(vec![])
             }
             "response.completed" | "response.incomplete" => {
-                if self.blocks.values().any(|block| !block.closed) {
+                if let Some(items) = value["response"]["output"].as_array() {
+                    for item in items {
+                        let item_kind = event_string(item, "type")?;
+                        if !supported_response_item(item_kind) {
+                            self.report_response_behavior(
+                                kind,
+                                item,
+                                &format!(
+                                    "unsupported terminal output item type={}",
+                                    protocol_diagnostic_name(item_kind)
+                                ),
+                            );
+                            continue;
+                        }
+                        for channel in ["content", "summary"] {
+                            if let Some(parts) = item[channel].as_array() {
+                                for part in parts {
+                                    let part_kind = event_string(part, "type")?;
+                                    if !matches!(
+                                        part_kind,
+                                        "output_text"
+                                            | "refusal"
+                                            | "summary_text"
+                                            | "reasoning_text"
+                                    ) {
+                                        self.report_response_behavior(
+                                            kind,
+                                            part,
+                                            &format!(
+                                                "unsupported terminal content part type={}",
+                                                protocol_diagnostic_name(part_kind)
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if self
+                    .blocks
+                    .values()
+                    .any(|block| supported_response_item(&block.kind) && !block.closed)
+                {
                     return Err(incomplete("Responses terminal has open output items"));
                 }
                 let response = &value["response"];
@@ -4236,25 +4696,34 @@ impl FormatDecoder {
                     .blocks
                     .get(&event_index(value, "output_index")?)
                     .ok_or_else(|| decode("event for unknown Responses item"))?;
+                if !supported_response_item(&block.kind) {
+                    self.report_response_behavior(kind, value, "event for unsupported output item");
+                    return Ok(vec![]);
+                }
                 if block.closed {
                     return Err(decode("event for closed Responses item"));
+                }
+                if let Some(part) = value.get("part") {
+                    let part_kind = event_string(part, "type")?;
+                    if !matches!(
+                        part_kind,
+                        "output_text" | "refusal" | "summary_text" | "reasoning_text"
+                    ) {
+                        self.report_response_behavior(
+                            kind,
+                            part,
+                            &format!(
+                                "unsupported content part type={}",
+                                protocol_diagnostic_name(part_kind)
+                            ),
+                        );
+                    }
                 }
                 Ok(vec![])
             }
             _ => {
-                let name = if kind.len() <= 128
-                    && kind.starts_with("response.")
-                    && kind.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-                    }) {
-                    kind
-                } else {
-                    "<invalid event name>"
-                };
-                Err(InferenceError::new(
-                    InferenceErrorKind::ResponseInvalid,
-                    format!("unsupported Responses event: {name}"),
-                ))
+                self.report_response_behavior(kind, value, "unknown event");
+                Ok(vec![])
             }
         }
     }
