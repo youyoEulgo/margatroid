@@ -37,6 +37,8 @@ let workspace_updates = bindings.workspace;
 
 ## 状态、记录与来源
 
+`agent.usage.req`查询活跃Agent完整持久历史的用量快照，`agent.usage.sync`在有用量的消息成功提交后发布，可合并中间版本。二者均使用最后一条计入统计的消息序号作为revision，空统计为0。按地址、当前来源和版本接收，不能把快照累加。缓存命中率分母为`cache_reported_input_tokens`，零分母没有可用比例。刷新或翻页不改变用量；用量监控独立于历史批次编码，共用记录来源的关闭及完成等待。
+
 工具状态投影保留alias、description、input_schema与script_path，并附带owner_task_id和binding。资源查询的driver与tool入口统一指向main.lua。
 
 状态投递使用来源版本和当前快照，同一来源的连续更新可以合并。持久消息、MCL与日志读取Agent存储的提交水位，按实际序号交付新增记录。Driver UI和模型配置有各自的文件监控。

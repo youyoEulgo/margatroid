@@ -128,6 +128,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
         }
         ClientMessage::AgentTurnReq { message, .. }
         | ClientMessage::AgentTaskReq { message, .. }
+        | ClientMessage::AgentUsageReq { message, .. }
         | ClientMessage::AgentUiReq { message, .. } => validate_target(&message.address)?,
         ClientMessage::AgentTurnAbort { message, .. } => {
             validate_target(&message.address)?;
@@ -375,6 +376,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             | "agent.ui.sync"
             | "agent.turn.sync"
             | "agent.task.sync"
+            | "agent.usage.sync"
             | "agent.log.sync"
             | "agent.mcl.sync"
             | "agent.message.chunk.sync"
@@ -401,6 +403,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 | "agent.turn.res"
                 | "agent.turn.abort.result"
                 | "agent.task.res"
+                | "agent.usage.res"
                 | "agent.history.res"
                 | "agent.log.res"
                 | "agent.mcl.res"
@@ -470,6 +473,24 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                     return Err(invalid("failed page cannot contain cursors"));
                 }
             }
+        }
+    }
+    if matches!(kind, "agent.usage.res" | "agent.usage.sync") {
+        if sync || value["success"] == true {
+            let revision = value["revision"]
+                .as_u64()
+                .filter(|n| *n <= i64::MAX as u64)
+                .ok_or_else(|| invalid("invalid usage revision"))?;
+            let usage = value["usage"]
+                .as_object()
+                .ok_or_else(|| invalid("missing agent usage"))?;
+            if revision == 0 && usage.values().any(|count| count.as_u64() != Some(0)) {
+                return Err(invalid("zero revision requires empty usage"));
+            }
+        } else if value.get("revision").is_some() || value.get("usage").is_some() {
+            return Err(invalid(
+                "failed usage response cannot contain revision or usage",
+            ));
         }
     }
     if kind == "resource.res" && value["success"] == true {
@@ -559,7 +580,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             return Err(invalid("invalid response error"));
         }
     }
-    if value.get("success") != Some(&Value::Bool(false))
+    if (kind == "agent.usage.res" || value.get("success") != Some(&Value::Bool(false)))
         && let Some(address) = value.get("address").and_then(Value::as_str)
     {
         validate_address(address, "agent")?;

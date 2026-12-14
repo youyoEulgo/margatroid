@@ -11,9 +11,23 @@ pub(crate) struct DatabaseState {
     pub(crate) retired: AtomicBool,
     pub(crate) closing: AtomicBool,
     pub(crate) record_changes: tokio::sync::watch::Sender<RecordWatermarks>,
+    pub(crate) usage: tokio::sync::watch::Sender<AgentTokenUsage>,
     pub(crate) block_root: std::path::PathBuf,
     pub(crate) temporary:
         Mutex<std::collections::BTreeMap<(String, String), crate::blocks::MemoryBlock>>,
+}
+
+/// Cumulative usage from committed assistant history, independent of Block contents.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentTokenUsage {
+    /// Last assistant history sequence with usage, or zero.
+    pub revision: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_tokens: u64,
+    /// Inputs for which cache hits were reported, including explicit zero hits.
+    pub cache_reported_input_tokens: u64,
+    pub inference_count: u64,
 }
 
 /// Persistent Agent cache identity and opaque serialized provider session envelope.

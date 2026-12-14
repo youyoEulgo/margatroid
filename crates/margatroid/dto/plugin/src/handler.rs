@@ -215,6 +215,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
                 | "agent.log.res"
                 | "agent.mcl.res"
                 | "agent.task.res"
+                | "agent.usage.res"
                 | "agent.ui.res"
         ) && let Some(address) = address
         {
@@ -312,6 +313,13 @@ pub(crate) fn handle_dto_request(world: &mut World, request: DtoRequest) {
         }),
         "agent.req" => {
             query::<(), Vec<AgentStateDto>>(world, object, |w, _, _| Ok(projection::agents(w)))
+        }
+        "agent.usage.req" => {
+            query::<AgentTargetDto, storage_core::AgentTokenUsage>(world, object, |w, _, v| {
+                w.get_component::<AgentStorage>(agent(w, &v.address)?)
+                    .map(storage_core::token_usage)
+                    .ok_or_else(|| error("StorageMissing", "Agent storage is missing"))
+            })
         }
         "agent.turn.req" => query::<AgentTargetDto, AgentTurnStateDto>(world, object, |w, _, v| {
             projection::turn(w, agent(w, &v.address)?)
@@ -835,11 +843,15 @@ async fn prepare_request(
         format!("{route}.result")
     };
     let ticket = state.clients.claim(connection, &id).ok_or_else(|| {
-        frame(
+        let mut reply = frame(
             &response,
             &id,
             Err(error("DuplicateRequest", "request id is already in flight")),
-        )
+        );
+        if response == "agent.usage.res" {
+            reply["address"] = original["message"]["address"].clone();
+        }
+        reply
     })?;
     macro_rules! build {
         ($input:expr,$out:ty,$err:ty,$project:expr) => {{
@@ -925,6 +937,14 @@ async fn prepare_request(
         }
         ClientMessage::MclExecute { message, .. } => {
             build!(message, mcl_core::MclValue, mcl_core::MclError, mcl_result)
+        }
+        ClientMessage::AgentUsageReq { message, .. } => {
+            build!(
+                message,
+                storage_core::AgentTokenUsage,
+                ProtocolErrorDto,
+                |v| Ok(json!({"revision":v.revision,"usage":crate::records::usage_dto(v)}))
+            )
         }
         ClientMessage::AgentTurnReq { message, .. } => {
             build!(message, AgentTurnStateDto, ProtocolErrorDto, |v| Ok(
@@ -1338,6 +1358,7 @@ fn invalid_reply(text: &str) -> Option<Value> {
             | "agent.rename"
             | "agent.ui.req"
             | "agent.turn.req"
+            | "agent.usage.req"
             | "agent.turn.abort"
             | "agent.task.req"
             | "agent.history.req"
@@ -1359,7 +1380,12 @@ fn invalid_reply(text: &str) -> Option<Value> {
     );
     if matches!(
         response.as_str(),
-        "agent.task.res" | "agent.history.res" | "agent.log.res" | "agent.mcl.res" | "agent.ui.res"
+        "agent.task.res"
+            | "agent.usage.res"
+            | "agent.history.res"
+            | "agent.log.res"
+            | "agent.mcl.res"
+            | "agent.ui.res"
     ) {
         result["address"] = json!(raw["message"]["address"].as_str().unwrap_or_default());
     }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
-import { Boxes, ChevronRight, Cpu, History, ShieldCheck, Wrench } from 'lucide-vue-next';
+import { Activity, Boxes, ChevronRight, Cpu, History, ShieldCheck, Wrench } from 'lucide-vue-next';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { isRecord } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
+import { cacheHitRate, formatTokenCount } from '@/lib/usage';
 
 const store = useWorkbenchStore();
 const {
@@ -17,6 +18,8 @@ const {
   toolDefinitions,
   taskStates,
   sandboxOptions,
+  selectedAgentUsage,
+  selectedAgentUsageError,
 } = storeToRefs(store);
 
 const historyList = ref<HTMLElement | null>(null);
@@ -27,6 +30,15 @@ let olderTimer: ReturnType<typeof setTimeout> | undefined;
 const address = computed(() => selectedAgent.value ?? '');
 const agent = computed(() => selectedAgentState.value);
 const model = computed(() => agent.value?.model ?? null);
+const usage = computed(() => selectedAgentUsage.value?.usage ?? null);
+const usageRevision = computed(() =>
+  selectedAgentUsage.value ? selectedAgentUsage.value.revision.toLocaleString() : '',
+);
+const usageHitRate = computed(() =>
+  usage.value
+    ? cacheHitRate(usage.value.cache_hit_tokens, usage.value.cache_reported_input_tokens)
+    : null,
+);
 const tools = computed(() => toolDefinitions.value.get(address.value) ?? []);
 const tasks = computed(() => taskStates.value.get(address.value) ?? []);
 interface InfoHistoryRow {
@@ -207,6 +219,39 @@ onMounted(async () => {
           </div>
         </div>
         <p v-else class="info-empty">Model information is not available.</p>
+      </section>
+
+      <section class="info-section">
+        <h3>
+          <Activity :size="14" /> Usage
+          <span v-if="usageRevision">rev {{ usageRevision }}</span>
+        </h3>
+        <div v-if="usage" class="info-model">
+          <div>
+            <span>Input tokens</span><code>{{ formatTokenCount(usage.input_tokens) }}</code>
+          </div>
+          <div>
+            <span>Output tokens</span><code>{{ formatTokenCount(usage.output_tokens) }}</code>
+          </div>
+          <div>
+            <span>Cache hit</span
+            ><code
+              >{{ formatTokenCount(usage.cache_hit_tokens) }} /
+              {{ formatTokenCount(usage.cache_reported_input_tokens) }}</code
+            >
+          </div>
+          <div>
+            <span>Hit rate</span
+            ><code :title="usageHitRate?.title">{{ usageHitRate?.value ?? 'Unknown' }}</code>
+          </div>
+          <div>
+            <span>Inferences</span><code>{{ formatTokenCount(usage.inference_count) }}</code>
+          </div>
+        </div>
+        <p v-if="selectedAgentUsageError" class="info-error">
+          Usage error · {{ selectedAgentUsageError }}
+        </p>
+        <p v-else-if="!usage" class="info-empty">Usage snapshot is not loaded.</p>
       </section>
 
       <section class="info-section">

@@ -31,6 +31,7 @@ import {
 } from '../types/protocol';
 import { formatToolPayload, inlineToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
+import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
 import { buildDriverDocument } from '../lib/driverUi';
 import {
   validateImageBudget,
@@ -505,6 +506,151 @@ test('wire rejects removed aliases and legacy result envelopes', () => {
     null,
   );
 });
+test('lifetime usage metrics use the reported-cache denominator and lossless integers', () => {
+  const metrics = usageMetrics({
+    input_tokens: 18446744073709551615n,
+    output_tokens: 30n,
+    cache_hit_tokens: 40n,
+    cache_reported_input_tokens: 100n,
+    inference_count: 3n,
+  });
+  assert.equal(metrics.find((metric) => metric.label === 'Hit')?.value, '40.0%');
+  assert.equal(metrics.find((metric) => metric.label === 'Calls')?.value, '3');
+  assert.equal(metrics.find((metric) => metric.label === 'In')?.value, '18446744t');
+  const unknown = cacheHitRate(40n, 0n);
+  assert.equal(unknown.known, false);
+  assert.equal(unknown.value, 'Unknown');
+  assert.equal(compactTokenNumber(1500n), '1.5k');
+  assert.equal(compactTokenNumber(1_500_000_000_000n), '1.5t');
+});
+
+test('agent usage responses keep u64 counts and i64 revisions lossless', () => {
+  const raw =
+    '{"type":"agent.usage.res","id":"usage-001","success":true,"address":"/demo/coder","revision":9223372036854775807,"usage":{"input_tokens":18446744073709551615,"output_tokens":18446744073709551614,"cache_hit_tokens":9223372036854775808,"cache_reported_input_tokens":18446744073709551615,"inference_count":4294967296}}';
+  const parsed = parseServerMessage(raw);
+  assert.ok(parsed);
+  assert.equal(parsed.type, 'agent.usage.res');
+  assert.equal(parsed.revision, 9223372036854775807n);
+  assert.equal(parsed.usage.input_tokens, 18446744073709551615n);
+  assert.equal(parsed.usage.output_tokens, 18446744073709551614n);
+  assert.equal(parsed.usage.cache_hit_tokens, 9223372036854775808n);
+  assert.equal(parsed.usage.cache_reported_input_tokens, 18446744073709551615n);
+  assert.equal(parsed.usage.inference_count, 4294967296n);
+
+  const sync = parseServerMessage(
+    '{"type":"agent.usage.sync","address":"/demo/coder","revision":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_hit_tokens":0,"cache_reported_input_tokens":0,"inference_count":0}}',
+  );
+  assert.ok(sync);
+  assert.equal(sync.type, 'agent.usage.sync');
+  assert.equal(sync.revision, 0n);
+  assert.equal(sync.usage.inference_count, 0n);
+});
+
+test('agent usage parser enforces snapshot shape, bounds and zero revision rule', () => {
+  const usage = {
+    input_tokens: 150,
+    output_tokens: 30,
+    cache_hit_tokens: 40,
+    cache_reported_input_tokens: 100,
+    inference_count: 3,
+  };
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.usage.res',
+        id: 'u1',
+        success: true,
+        address: '/demo/coder',
+        revision: 9,
+        usage,
+      }),
+    ),
+  );
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.usage.sync',
+        address: '/demo/coder',
+        revision: 9,
+        usage,
+      }),
+    ),
+  );
+  for (const bad of [
+    { type: 'agent.usage.res', id: 'u1', success: true, address: '/demo/coder', revision: 9 },
+    {
+      type: 'agent.usage.res',
+      id: 'u1',
+      success: true,
+      address: '/demo/coder',
+      usage,
+    },
+    {
+      type: 'agent.usage.res',
+      id: 'u1',
+      success: false,
+      address: '/demo/coder',
+      error: { code: 'StorageMissing', message: 'missing' },
+      usage: null,
+    },
+    {
+      type: 'agent.usage.res',
+      id: 'u1',
+      success: false,
+      address: '/demo/coder',
+      error: { code: 'StorageMissing', message: 'missing' },
+      revision: 0,
+    },
+    {
+      type: 'agent.usage.res',
+      id: 'u1',
+      success: true,
+      address: '/demo/coder',
+      revision: 9,
+      usage,
+      error: { code: 'Extra', message: 'extra' },
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 9,
+      usage,
+      id: 'u1',
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 0,
+      usage,
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 9,
+      usage: { ...usage, input_tokens: -1 },
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 9,
+      usage: { ...usage, input_tokens: null },
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 9,
+      usage: { ...usage, extra: 1 },
+    },
+    {
+      type: 'agent.usage.sync',
+      address: '/demo/coder',
+      revision: 9223372036854775808,
+      usage,
+    },
+  ])
+    assert.equal(parseServerMessage(JSON.stringify(bad)), null);
+});
+
 test('Workspace sync includes inactive definitions and own status only', () => {
   const e = setup();
   try {
@@ -1724,6 +1870,216 @@ test('a completed send can submit identical content again after a later turn', a
       e.sent.filter((w) => w.message.command === 'INJECT ? TO entry.pending[-1]').length,
       2,
     );
+  } finally {
+    e.cleanup();
+  }
+});
+function usageSnapshot(input = 150, output = 30, hit = 40, reported = 100, inferences = 3) {
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_hit_tokens: hit,
+    cache_reported_input_tokens: reported,
+    inference_count: inferences,
+  };
+}
+const usageWorkspace: WorkspaceSnapshot = {
+  address: workspace,
+  alias: 'Demo',
+  project_root: '/project',
+  status: 'running',
+  agents: [
+    {
+      id: 'agent-1',
+      parent_node: workspace,
+      node_name: 'coder',
+      alias: null,
+      category: 'normal',
+      tool_path: '/tools/coder/main.lua',
+      tool_arguments: {},
+      previous_node_name: null,
+      previous_alias: null,
+    },
+  ],
+};
+const usageAgent: AgentInfo = {
+  ...agent,
+  tools: [
+    {
+      alias: 'read_file',
+      script_path: '/tools/read_file/main.lua',
+      description: 'Read a file',
+      input_schema: { type: 'object' },
+      owner_task_id: null,
+      binding: null,
+    },
+  ],
+};
+function usageSetup() {
+  return setup([usageWorkspace], [usageAgent]);
+}
+test('agent usage queries the selected identity and keeps the highest revision across res and sync', () => {
+  const e = usageSetup();
+  try {
+    const request = e.sent.find((wire) => wire.type === 'agent.usage.req');
+    assert.ok(request);
+    assert.deepEqual(request.message, { address });
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 12,
+      usage: usageSnapshot(170, 35, 40, 120, 4),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
+    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 170n);
+    e.receive({
+      type: 'agent.usage.res',
+      id: request.id,
+      success: true,
+      address,
+      revision: 9,
+      usage: usageSnapshot(),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
+    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 170n);
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 12,
+      usage: usageSnapshot(999, 999, 0, 0, 0),
+    });
+    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 170n);
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 15,
+      usage: usageSnapshot(200, 50, 50, 150, 6),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 15n);
+    assert.equal(e.store.selectedAgentUsage?.usage.inference_count, 6n);
+  } finally {
+    e.cleanup();
+  }
+});
+test('agent usage failure keeps the existing snapshot and reports the error', () => {
+  const e = usageSetup();
+  try {
+    const request = e.sent.find((wire) => wire.type === 'agent.usage.req')!;
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 3,
+      usage: usageSnapshot(60, 10, 20, 60, 1),
+    });
+    e.receive({
+      type: 'agent.usage.res',
+      id: request.id,
+      success: false,
+      address,
+      error: { code: 'StorageMissing', message: 'Agent storage is missing' },
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 3n);
+    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 60n);
+    assert.equal(e.store.selectedAgentUsageError, 'Agent storage is missing');
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 4,
+      usage: usageSnapshot(70, 12, 20, 70, 2),
+    });
+    assert.equal(e.store.selectedAgentUsageError, '');
+    assert.equal(e.store.selectedAgentUsage?.revision, 4n);
+  } finally {
+    e.cleanup();
+  }
+});
+test('agent usage resets on identity replacement and discards old responses', () => {
+  const e = usageSetup();
+  try {
+    const first = e.sent.find((wire) => wire.type === 'agent.usage.req')!;
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 5,
+      usage: usageSnapshot(80, 15, 30, 80, 1),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 5n);
+    const replacement = {
+      ...usageAgent,
+      creator: { ...usageAgent.creator, task_id: 'task:replacement' },
+    };
+    e.receive({ type: 'agent.sync', agents: [replacement] });
+    const requests = e.sent.filter((wire) => wire.type === 'agent.usage.req');
+    assert.equal(requests.length, 2);
+    assert.equal(e.store.selectedAgentUsage, null);
+    e.receive({
+      type: 'agent.usage.res',
+      id: first.id,
+      success: true,
+      address,
+      revision: 9,
+      usage: usageSnapshot(),
+    });
+    assert.equal(e.store.selectedAgentUsage, null);
+    e.receive({
+      type: 'agent.usage.res',
+      id: requests[1]!.id,
+      success: true,
+      address,
+      revision: 1,
+      usage: usageSnapshot(10, 2, 0, 10, 1),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 1n);
+    assert.equal(e.store.selectedAgentUsage?.usage.output_tokens, 2n);
+  } finally {
+    e.cleanup();
+  }
+});
+test('agent usage clears on disconnect and is queried again after reconnect', () => {
+  const e = usageSetup();
+  try {
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 7,
+      usage: usageSnapshot(90, 18, 35, 90, 2),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 7n);
+    const mark = e.sent.length;
+    e.store.connect();
+    assert.equal(e.store.selectedAgentUsage, null);
+    const socket = e.sockets.at(-1)!;
+    socket.onopen?.();
+    const register = e.sent.at(-1)!;
+    assert.equal(register.type, 'connection.register');
+    e.receive({
+      type: 'connection.register.result',
+      id: register.id,
+      success: true,
+      client: { name: 'webui-reconnect', client_type: 'webui' },
+    });
+    const afterRegister = e.sent.slice(mark);
+    const workspaceReq = afterRegister.find((wire) => wire.type === 'workspace.req')!;
+    e.receive({
+      type: 'workspace.res',
+      id: workspaceReq.id,
+      success: true,
+      workspaces: [usageWorkspace],
+    });
+    const agentReq = afterRegister.find((wire) => wire.type === 'agent.req')!;
+    e.receive({ type: 'agent.res', id: agentReq.id, success: true, agents: [usageAgent] });
+    const usageReq = e.sent.slice(mark).find((wire) => wire.type === 'agent.usage.req');
+    assert.ok(usageReq);
+    e.receive({
+      type: 'agent.usage.res',
+      id: usageReq.id,
+      success: true,
+      address,
+      revision: 0,
+      usage: usageSnapshot(0, 0, 0, 0, 0),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 0n);
+    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 0n);
   } finally {
     e.cleanup();
   }

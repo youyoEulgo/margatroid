@@ -68,6 +68,8 @@ pub enum ClientMessage {
     },
     #[serde(rename = "agent.task.req")]
     AgentTaskReq { id: String, message: AgentTargetDto },
+    #[serde(rename = "agent.usage.req")]
+    AgentUsageReq { id: String, message: AgentTargetDto },
     #[serde(rename = "agent.history.req")]
     AgentHistoryReq {
         id: String,
@@ -103,6 +105,7 @@ impl ClientMessage {
             Self::AgentTurnReq { id, .. } => id,
             Self::AgentTurnAbort { id, .. } => id,
             Self::AgentTaskReq { id, .. } => id,
+            Self::AgentUsageReq { id, .. } => id,
             Self::AgentHistoryReq { id, .. } => id,
             Self::AgentLogReq { id, .. } => id,
             Self::AgentMclReq { id, .. } => id,
@@ -232,6 +235,19 @@ pub enum ServerMessage {
         address: AddressDto,
 
         tasks: Vec<AgentTaskDto>,
+    },
+    AgentUsageRes {
+        id: String,
+        success: bool,
+        address: String,
+        revision: Option<u64>,
+        usage: Option<AgentTokenUsageDto>,
+        error: Option<ProtocolErrorDto>,
+    },
+    AgentUsageSync {
+        address: String,
+        revision: u64,
+        usage: AgentTokenUsageDto,
     },
     AgentHistoryRes {
         id: String,
@@ -468,6 +484,24 @@ pub(crate) enum ServerWire {
 
         tasks: Vec<AgentTaskDto>,
     },
+    #[serde(rename = "agent.usage.res")]
+    AgentUsageRes {
+        id: String,
+        success: bool,
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<AgentTokenUsageDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ProtocolErrorDto>,
+    },
+    #[serde(rename = "agent.usage.sync")]
+    AgentUsageSync {
+        address: String,
+        revision: u64,
+        usage: AgentTokenUsageDto,
+    },
     #[serde(rename = "agent.history.res")]
     AgentHistoryRes {
         id: String,
@@ -693,6 +727,30 @@ impl From<ServerMessage> for ServerWire {
             ServerMessage::AgentTaskSync { address, tasks } => {
                 Self::AgentTaskSync { address, tasks }
             }
+            ServerMessage::AgentUsageRes {
+                id,
+                success,
+                address,
+                revision,
+                usage,
+                error,
+            } => Self::AgentUsageRes {
+                id,
+                success,
+                address,
+                revision,
+                usage,
+                error,
+            },
+            ServerMessage::AgentUsageSync {
+                address,
+                revision,
+                usage,
+            } => Self::AgentUsageSync {
+                address,
+                revision,
+                usage,
+            },
             ServerMessage::AgentHistoryRes {
                 id,
                 success,
@@ -942,6 +1000,30 @@ impl From<ServerWire> for ServerMessage {
                 error,
             },
             ServerWire::AgentTaskSync { address, tasks } => Self::AgentTaskSync { address, tasks },
+            ServerWire::AgentUsageRes {
+                id,
+                success,
+                address,
+                revision,
+                usage,
+                error,
+            } => Self::AgentUsageRes {
+                id,
+                success,
+                address,
+                revision,
+                usage,
+                error,
+            },
+            ServerWire::AgentUsageSync {
+                address,
+                revision,
+                usage,
+            } => Self::AgentUsageSync {
+                address,
+                revision,
+                usage,
+            },
             ServerWire::AgentHistoryRes {
                 id,
                 success,
@@ -1120,6 +1202,8 @@ impl ServerMessage {
             Self::AgentTurnAbortResult { id, .. } => Some(id),
             Self::AgentTaskRes { id, .. } => Some(id),
             Self::AgentTaskSync { .. } => None,
+            Self::AgentUsageRes { id, .. } => Some(id),
+            Self::AgentUsageSync { .. } => None,
             Self::AgentHistoryRes { id, .. } => Some(id),
             Self::AgentLogRes { id, .. } => Some(id),
             Self::AgentLogSync { .. } => None,
@@ -1284,6 +1368,15 @@ pub struct ToolCallDto {
     pub id: String,
     pub tool_name: String,
     pub arguments: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTokenUsageDto {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_tokens: u64,
+    pub cache_reported_input_tokens: u64,
+    pub inference_count: u64,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

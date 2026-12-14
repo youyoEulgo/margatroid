@@ -1284,6 +1284,14 @@ textarea:focus-visible {
   font-weight: 500;
 }
 
+.token-usage-error {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--mg-error);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .context-window-usage {
   display: inline-flex;
   height: 18px;

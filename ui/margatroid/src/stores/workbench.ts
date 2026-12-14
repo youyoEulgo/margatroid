@@ -27,6 +27,7 @@ import {
   type AgentMclRecord,
   type RangeQuery,
   type MclData,
+  type AgentTokenUsage,
 } from '@/types/protocol';
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
@@ -105,6 +106,12 @@ interface StreamEntry extends ConversationEntry {
 interface Target {
   workspace: string;
   agent: string;
+}
+export interface AgentUsageSnapshot {
+  address: string;
+  identity: string;
+  revision: bigint;
+  usage: AgentTokenUsage;
 }
 interface PendingCommand {
   resolve: (value: unknown) => void;
@@ -669,6 +676,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const agentUiError = ref('');
   const agentUiAddress = ref('');
   const agentUiLoading = ref(false);
+  const agentUsage = ref<AgentUsageSnapshot | null>(null);
+  const agentUsageError = ref('');
+  const agentUsageQueries = new Map<string, { address: string; identity: string }>();
+  const agentInstanceEpochs = new Map<string, number>();
+  const knownAgentAddresses = new Set<string>();
+  let requestedAgentUsageIdentity: string | null = null;
   const uiQueries = new Map<string, string>();
   const workspaceSnapshots = ref<WorkspaceSnapshot[]>([]);
   const activeAgentInfos = ref<AgentInfo[]>([]);
@@ -766,6 +779,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           workspaceKey(state.workspace) === selectedRuntimeWorkspace.value?.id,
       ) ?? null,
   );
+  const selectedAgentUsage = computed<AgentUsageSnapshot | null>(() => {
+    const snapshot = agentUsage.value;
+    const address = selectedAgent.value;
+    if (!snapshot || !address || snapshot.address !== address) return null;
+    return agentIdentity(address) === snapshot.identity ? snapshot : null;
+  });
+  const selectedAgentUsageError = computed(() => {
+    const address = selectedAgent.value;
+    if (!address || !agentUsageError.value) return '';
+    return agentIdentity(address) === requestedAgentUsageIdentity ? agentUsageError.value : '';
+  });
   const selectedAgentName = computed(() => {
     const address = selectedAgent.value;
     if (!address) return 'Choose an agent';
@@ -941,6 +965,97 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function matchesTarget(target: Pick<Target, 'agent'>): boolean {
     return agentStates.value.some((s) => s.agent === target.agent);
   }
+  function updateAgentInstanceEpochs() {
+    const live = new Set(activeAgentInfos.value.map((agent) => agent.address));
+    for (const address of live) {
+      if (!knownAgentAddresses.has(address))
+        agentInstanceEpochs.set(address, (agentInstanceEpochs.get(address) ?? 0) + 1);
+    }
+    knownAgentAddresses.clear();
+    for (const address of live) knownAgentAddresses.add(address);
+  }
+  function agentIdentity(address: string): string | null {
+    const info = activeAgentInfos.value.find((agent) => agent.address === address);
+    if (!info) return null;
+    return [
+      info.address,
+      info.workspace,
+      info.creator.address,
+      info.creator.task_id,
+      String(agentInstanceEpochs.get(address) ?? 0),
+    ].join('\u001f');
+  }
+  function clearAgentUsage() {
+    agentUsage.value = null;
+    agentUsageError.value = '';
+    agentUsageQueries.clear();
+    requestedAgentUsageIdentity = null;
+  }
+  function sendAgentUsageRequest(address: string, identity: string): boolean {
+    if (!connected()) return false;
+    const id = randomId();
+    agentUsageQueries.set(id, { address, identity });
+    try {
+      socket!.send(
+        JSON.stringify({
+          type: 'agent.usage.req',
+          id,
+          message: { address },
+        } satisfies ClientMessage),
+      );
+    } catch {
+      agentUsageQueries.delete(id);
+      return false;
+    }
+    return true;
+  }
+  function reconcileAgentUsage() {
+    const address = selectedAgent.value;
+    const identity = address ? agentIdentity(address) : null;
+    if (!address || !identity || !connected() || !agentStateReady.value) {
+      clearAgentUsage();
+      return;
+    }
+    if (requestedAgentUsageIdentity === identity) return;
+    agentUsage.value = null;
+    agentUsageError.value = '';
+    agentUsageQueries.clear();
+    requestedAgentUsageIdentity = identity;
+    if (!sendAgentUsageRequest(address, identity)) requestedAgentUsageIdentity = null;
+  }
+  function applyAgentUsage(
+    address: string,
+    identity: string,
+    revision: bigint,
+    usage: AgentTokenUsage,
+  ): boolean {
+    const current = agentUsage.value;
+    if (current && current.identity === identity && revision <= current.revision) return false;
+    agentUsage.value = { address, identity, revision, usage };
+    agentUsageError.value = '';
+    return true;
+  }
+  function handleAgentUsageRes(event: Extract<ServerMessage, { type: 'agent.usage.res' }>) {
+    const query = agentUsageQueries.get(event.id);
+    if (!query) return;
+    agentUsageQueries.delete(event.id);
+    if (query.address !== event.address || selectedAgent.value !== event.address) return;
+    const identity = agentIdentity(event.address);
+    if (!identity || identity !== query.identity || identity !== requestedAgentUsageIdentity)
+      return;
+    if (!event.success) {
+      agentUsageError.value = event.error.message;
+      return;
+    }
+    agentUsageError.value = '';
+    applyAgentUsage(event.address, identity, event.revision, event.usage);
+  }
+  function handleAgentUsageSync(event: Extract<ServerMessage, { type: 'agent.usage.sync' }>) {
+    if (selectedAgent.value !== event.address) return;
+    const identity = agentIdentity(event.address);
+    if (!identity || identity !== requestedAgentUsageIdentity) return;
+    applyAgentUsage(event.address, identity, event.revision, event.usage);
+  }
   function queryAgentDetails(target: Target) {
     if (!connected()) return;
     for (const type of ['agent.turn.req', 'agent.task.req'] as const) {
@@ -1028,6 +1143,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     modelConfigQueries.clear();
     modelConfigLoading.value = false;
     streams.value = new Map();
+    clearAgentUsage();
     rejectPending('Backend WebSocket closed');
   }
   function connect(rawEndpoint?: string): boolean {
@@ -1081,6 +1197,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       modelConfigQueries.clear();
       modelConfigLoading.value = false;
       resourcesReset();
+      clearAgentUsage();
       rejectPending('Backend WebSocket disconnected');
       if (shouldReconnect)
         reconnectTimer = setTimeout(
@@ -1108,6 +1225,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectedAgent.value = agents.length === 1 ? agents[0]! : null;
     if (selectedWorkspaceKey.value) expandWorkspace(selectedWorkspaceKey.value);
     queryHistory();
+    reconcileAgentUsage();
   }
   function selectAgent(agent: string | null, path = selectedWorkspaceKey.value) {
     if (path !== selectedWorkspaceKey.value) selectWorkspace(path);
@@ -1117,6 +1235,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     autoSelectSingle = accepted !== null;
     queryHistory();
     requestAgentUi(accepted);
+    reconcileAgentUsage();
   }
   function requestAgentUi(address: string | null = selectedAgent.value): void {
     if (!address || !connected()) return;
@@ -1599,6 +1718,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     histories.value = histories.value.filter((history) => live.has(history.agent));
   }
   function projectSnapshots() {
+    updateAgentInstanceEpochs();
     definitions.value = workspaceSnapshots.value.map((workspace) => ({
       path: workspace.address,
       cache: {
@@ -1661,6 +1781,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       agentUiBundle.value = null;
       agentUiError.value = '';
     }
+    reconcileAgentUsage();
   }
   function mergeHistory(target: Target, records: HistoryMessage[]) {
     const previous = histories.value.find(
@@ -1914,6 +2035,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.task.sync':
         if (matchesTarget({ agent: event.address }))
           taskStates.value = new Map(taskStates.value).set(`${event.address}`, event.tasks);
+        break;
+      case 'agent.usage.res':
+        handleAgentUsageRes(event);
+        break;
+      case 'agent.usage.sync':
+        handleAgentUsageSync(event);
         break;
       case 'mcl.execute.result': {
         const command = pending.get(event.id);
@@ -2190,6 +2317,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     tokenUsage,
     contextTokens,
     contextWindowTokens,
+    selectedAgentUsage,
+    selectedAgentUsageError,
     logs,
     connect,
     disconnect,

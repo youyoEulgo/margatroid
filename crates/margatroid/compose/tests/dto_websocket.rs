@@ -1159,6 +1159,72 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
 }
 
 #[test]
+fn usage_snapshot_is_independent_of_history_pages_and_only_syncs_real_changes() {
+    let mut h = Harness::new();
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "usage-test");
+    let storage = h
+        .app
+        .world()
+        .get_component::<AgentStorage>(h.agent)
+        .unwrap()
+        .clone();
+    h.request(&mut socket, "agent.usage.req", "empty", h.target());
+    let empty = h.next(&mut socket, |v| v["id"] == "empty");
+    assert_eq!(empty["revision"], 0);
+    assert_eq!(empty["usage"]["inference_count"], 0);
+    storage_core::append_message_history(&storage,&[
+        json!({"type":"assistant","content":"one","usage":{"input_tokens":100,"output_tokens":3,"cache_hit_tokens":80}}),
+        json!({"type":"assistant","content":"two","usage":{"input_tokens":200,"output_tokens":4}}),
+        json!({"type":"assistant","content":"three","usage":{"input_tokens":50,"output_tokens":1,"cache_hit_tokens":0}}),
+        json!({"type":"user","content":"latest"}),
+    ],None).unwrap();
+    // Registration can still deliver the initial snapshot after the query reply.
+    let sync = h.next(&mut socket, |v| {
+        v["type"] == "agent.usage.sync" && v["revision"] != 0
+    });
+    assert_eq!(
+        sync,
+        json!({"type":"agent.usage.sync","address":"/demo/coder","revision":3,
+        "usage":{"input_tokens":350,"output_tokens":8,"cache_hit_tokens":80,"cache_reported_input_tokens":150,"inference_count":3}})
+    );
+    h.request(
+        &mut socket,
+        "agent.history.req",
+        "page",
+        json!({"address":"/demo/coder","limit":1}),
+    );
+    let page = h.next(&mut socket, |v| v["id"] == "page");
+    assert_eq!(page["records"][0]["sequence"], 4);
+    h.request(&mut socket, "agent.usage.req", "total", h.target());
+    let total = h.next(&mut socket, |v| v["id"] == "total");
+    assert_eq!(total["type"], "agent.usage.res");
+    assert_eq!(total["usage"], sync["usage"]);
+    assert_eq!(total["revision"], 3);
+    storage_core::append_message_history(
+        &storage,
+        &[json!({"type":"user","content":"no usage"})],
+        None,
+    )
+    .unwrap();
+    assert!(
+        h.collect(&mut socket, 15)
+            .iter()
+            .all(|v| v["type"] != "agent.usage.sync")
+    );
+    h.request(
+        &mut socket,
+        "agent.usage.req",
+        "missing",
+        json!({"address":"/demo/missing"}),
+    );
+    let failed = h.next(&mut socket, |v| v["id"] == "missing");
+    assert_eq!(failed["success"], false);
+    assert_eq!(failed["address"], "/demo/missing");
+    assert!(failed.get("usage").is_none() && failed.get("revision").is_none());
+}
+
+#[test]
 fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
     let mut harness = Harness::new();
     for (index, content) in [(1, "first"), (2, "second"), (3, "third")] {
