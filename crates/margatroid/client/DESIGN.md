@@ -13,12 +13,13 @@ Margatroid领域实现契约；共享Client槽位与直接同步投递已实现�
 # 板块格式
 
 ```text
-# lib        client/core/src/lib.rs；client/plugin/src/lib.rs  共享槽位与安装
-# events     client/core/src/events.rs                        注册和断连领域事件
-# system     client/plugin/src/system.rs                      事件路由
-# handler    client/plugin/src/handler.rs                     连接身份注册与清理
-# types pub  client/core/src/types.rs、shared.rs、output.rs、probe.rs、probe_factory.rs  共享槽位与同步能力
-# error      client/core/src/error.rs                         注册、发送与编码错误
+# lib         core/src/lib.rs；core/src/shared.rs；core/src/output.rs；core/src/probe.rs；core/src/probe_factory.rs；plugin/src/lib.rs  公开出口、Clients、SyncContext、UpdateProbe、ProbeFactory及插件安装
+# components  core/src/shared.rs  连接身份由Clients资源持有，不挂载实体组件
+# events      core/src/events.rs  注册和断连领域事件
+# system      plugin/src/system.rs  事件路由
+# handler     plugin/src/handler.rs  连接身份注册与清理
+# types pub   core/src/types.rs；core/src/shared.rs；core/src/output.rs；core/src/probe.rs；core/src/probe_factory.rs  身份、投递及同步能力
+# error       core/src/error.rs；core/src/output.rs  ClientError与ClientPrepareError
 ```
 
 # lib

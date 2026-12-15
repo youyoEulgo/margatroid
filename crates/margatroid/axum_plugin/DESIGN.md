@@ -13,11 +13,11 @@ Resource在lib板块；System区分事件、任务结果、提交任务及回复
 # 板块格式
 
 ```text
-# lib     axum_plugin/src/lib.rs      插件安装、路由注册与共享生命周期
-# system  axum_plugin/src/system.rs   服务启动及异步任务结果收口
-# handler axum_plugin/src/handler.rs  Axum监听、停止及真实退出
-# types   axum_plugin/src/types.rs    服务材料与结果
-# error   axum_plugin/src/error.rs    服务错误
+# lib         src/lib.rs  插件安装、路由注册与共享生命周期
+# system      src/system.rs  服务启动及异步任务结果收口
+# handler     src/handler.rs  Axum监听、停止及真实退出
+# types       src/types.rs；src/handler.rs  服务材料、结果及CompletionOwner
+# error       src/error.rs  服务错误
 ```
 
 # lib

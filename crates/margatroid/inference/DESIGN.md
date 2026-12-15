@@ -14,14 +14,14 @@ method(args) -> xxx
 # 板块定义
 
 ```text
-# lib       inference/core/src/lib.rs；inference/plugin/src/lib.rs  模型配置Resource；Plugin安装
-# components inference/core/src/components.rs                    ActiveInference
-# events    inference/core/src/events.rs                          InitInference、InferenceRequest
-# system    inference/plugin/src/system.rs                        请求路由
-# handler   inference/plugin/src/handler.rs                       受理、协议适配及流监督
-# types     inference/plugin/src/types.rs                         路由适配器、接收器及累积器
-# types pub inference/core/src/types.rs                           请求、消息、结果及模型配置
-# error     inference/core/src/error.rs                           InferenceError
+# lib         core/src/lib.rs；plugin/src/lib.rs  模型配置Resource；Plugin安装
+# components  core/src/components.rs  ActiveInference
+# events      core/src/events.rs  InitInference、InferenceRequest
+# system      plugin/src/system.rs  请求路由
+# handler     plugin/src/handler.rs；plugin/src/types.rs  受理、build_request请求构造及流监督
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/google.rs；plugin/src/bedrock.rs；plugin/src/responses_providers.rs；plugin/src/mistral.rs；plugin/src/pi.rs  适配器、协议请求、流接收与累积类型
+# types pub   core/src/types.rs；core/src/components.rs  请求、消息、结果、模型配置和公开模型信息
+# error       core/src/error.rs  InferenceError
 ```
 
 # lib
@@ -226,7 +226,7 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
 notify_cleanup(handle: InferenceHandle, events: RuntimeEventSender, cleanup: InferenceCleanupFinished) -> Future<Output = ()>
     行为：在同一受理任务内await handle.wait_finished()，失败记录错误，完成后发送一次cleanup；不另行提交任务或逐帧复查。
 
-ProviderDiagnosticSink：私有，定义于handler.rs
+ProviderDiagnosticSink：私有，定义于plugin/src/handler.rs
     storage: Option<AgentStorage>
     context: Value--本次Agent/request_id/turn/instance对象，默认未绑定
 read_provider_with_diagnostics(client:reqwest::Client,request:ProviderHttpRequest,cancel:CancellationToken,sender:mpsc::Sender<ProviderFragment>,deadlines:(Duration,Duration),diagnostic_sink:ProviderDiagnosticSink) -> Future<Output = Result<(), InferenceError>>
@@ -650,7 +650,7 @@ build_adapter(vendor: Vendor, format: ApiFormat, route: ProviderRouteInput) -> R
     行为：先拒绝不支持组合及api_key控制字符。新增七组合调用各具体new(route)并将配置错误归一InvalidModelRoute；原有九组合拒绝provider_config且要求非空api_key，再校验原有thinking/effort并构造具体handler及Transport。所有转换只创建本次owned材料。
 
 -- 同一src目录的私有modules，lib.rs声明mod，不改变core/plugin依赖方向
--- google.rs
+-- plugin/src/google.rs
 GoogleCapabilities：Default全部false，deny_unknown_fields
     images/function_call_ids/multimodal_function_response/require_thought_signatures/thinking_budget/thinking_level/strict_tools: bool
 GoogleThinking
@@ -702,7 +702,7 @@ GoogleDecoder
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：有界SSE按candidate parts解码正文、thought、functionCall、签名、usage和finishReason；维护文本区间及原生call ID元数据；连续同类型跨事件片段按最后非空签名聚合，同事件独立签名块、signed到unsigned边界、跨事件不同非空签名保持分段；返回唯一累积器分片与opaque extension；未知响应/part字段报告数量并继续处理已知字段，未知part不形成扩展；暂不支持的增量函数参数报告并排除该调用，不执行不完整工具。已知字段类型错误、未知结束值、非法签名、缺终态或截断明确失败。
 
--- bedrock.rs
+-- plugin/src/bedrock.rs
 ConverseRequest
     model: String / replay_prefix: String / session_identity: String--serde skip
     messages: Vec<ConverseMessage>--role、content及serde skip replay:Option<ReplayInput>
@@ -739,7 +739,7 @@ BedrockDecoder
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：任意chunk组装AWS帧，有界校验大端total/header长度及prelude CRC/message CRC；解析typed headers和JSON payload，按messageStart/contentBlockStart/Delta/Stop/messageStop/metadata顺序生成通用分片和源绑定扩展。未知帧message-type、content-type及事件报告并跳过；未知内容块start/delta按索引记录unsupported_blocks，stop移除，后续已知delta恢复为已知块；未知块不形成原生扩展、不阻塞已知终态。额外tool start/reasoning字段报告后只解析已知字段；delta有多种已知variant仍失败。异常、坏CRC、不可解析的帧头、截断、缺stop/metadata、已知字段错误或未知结束值失败；签名/redacted不复制明文reasoning。
 
--- responses_providers.rs
+-- plugin/src/responses_providers.rs
 AzureConfig：deployment:String,api_version:String,auth_mode:AzureAuth(ApiKey|BearerToken),endpoint_mode:AzureEndpoint(V1默认),developer_role:bool默认false；denyunknown
 CodexConfig：account_id:String,transport:CodexTransport(Sse默认),supports_max_output_tokens:bool默认true,service_tier:Option<ServiceTier>,developer_role:bool默认true；denyunknown
 ServiceTier：Auto|Default|Flex|Scale|Priority|Fast|Ultrafast
@@ -755,7 +755,7 @@ Azure<ResponsesRequest> / Codex<ResponsesRequest>
     process_request(&self, request: ResponsesRequest) -> Result<ProviderHttpRequest>
         行为：prepare_input先调用response_input按来源恢复原生项，可选system改developer及function_call status=completed。force_stateless_stream设置stream=true/store=false/include encrypted及max至少16。Azure替换wire model为deployment，使用api-key或Bearer发送完整prefix+/responses?api-version；Codex拒绝top_p及显式不支持的max，以Bearer及chatgpt-account-id、originator、OpenAI-Beta发送prefix+/responses，附text.verbosity=low/tool_choice=auto/parallel_tool_calls=true及service_tier。稳定session_identity的SHA256用于prompt_cache_key及Codex session-id/x-client-request-id。分别选择AzureResponses/CodexResponses NativeDecoder，保留原生身份、phase/status和加密项。
 
--- mistral.rs
+-- plugin/src/mistral.rs
 MistralConfig：prompt_mode:Option<PromptMode(Reasoning)>,reasoning_effort:Option<Effort(None|Low|Medium|High|Max)>,cache_retention:Option<CacheRetention(None|Short|Long)>,tool_choice:Option<ToolChoice>；denyunknown
 Mistral<ChatCompletionsRequest>
     base:Url / key:String / config:MistralConfig / marker:PhantomData<ChatCompletionsRequest>
@@ -779,7 +779,7 @@ MistralDecoder
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：无choices但有type的未知事件报告后跳过，error仍失败；未知字符串内容类型报告后继续，缺失/错误类型判别符失败。解析已知text/thinking/tool_calls增量，严格校验JSON参数及ID关联，映射finish_reason与usage，捕获已知内容的签名及区间扩展；EOF必须已有合法finish_reason，单独[DONE]不足以完成。
 
--- pi.rs
+-- plugin/src/pi.rs
 PiConfig：reasoning:Option<Reasoning(Minimal|Low|Medium|High|Xhigh|Max)>,cache_retention:Option<CacheRetention>,tool_choice:Option<ToolChoice>,debug:bool默认false；denyunknown
 PiMessagesRequest
     model:String / context:TranscriptContext{messages:Vec<TranscriptMessage>} / options:Options / replay_prefix:String / session_identity:String--最后两项serde skip

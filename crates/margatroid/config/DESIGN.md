@@ -12,10 +12,10 @@ Resource写在lib板块；持有关系在文末使用树形图。
 # 板块格式
 
 ```text
-# lib       config/core/src/lib.rs；config/plugin/src/lib.rs  MargatroidConfig；ConfigPlugin
-# handler   config/plugin/src/handler.rs                     文件读取与解析
-# types pub config/core/src/types.rs                         入口、日志和出站配置
-# error     config/core/src/error.rs                         ConfigError
+# lib         core/src/lib.rs；plugin/src/lib.rs  MargatroidConfig；ConfigPlugin
+# handler     plugin/src/handler.rs  文件读取与解析
+# types pub   core/src/types.rs  入口、日志和出站配置
+# error       core/src/error.rs  ConfigError
 ```
 
 # lib

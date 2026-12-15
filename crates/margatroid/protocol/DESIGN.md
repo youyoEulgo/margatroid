@@ -9,9 +9,10 @@
 # 板块格式
 
 ```text
-# lib       src/lib.rs     协议公开入口
-# types pub src/types.rs   纯网络信封与DTO
-# error     src/error.rs   网络错误类型
+# lib         src/lib.rs  协议公开入口
+# types pub   src/types.rs；src/lib.rs  网络信封、DTO及消息元数据和值校验
+# error       src/error.rs  网络错误类型
+# 中止与任务查询契约   src/types.rs  中止、回合及任务消息的协议字段
 ```
 
 # lib

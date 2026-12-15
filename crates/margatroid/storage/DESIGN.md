@@ -10,14 +10,14 @@ System分别列出请求事件、结果事件、任务提交及oneshot回复，�
 # 板块格式
 
 ```text
-# lib        storage/core/src/lib.rs、blocks.rs、blocks/publication.rs、messages.rs、pages.rs、logs.rs；storage/plugin/src/lib.rs  文件、快照和数据库入口；Plugin安装
-# components storage/core/src/components.rs                     AgentStorage
-# events     storage/core/src/events.rs                         存储请求
-# system     storage/plugin/src/system.rs                       请求和异步结果路由
-# handler    storage/plugin/src/handler.rs                      句柄取得、worker提交与回复
-# types      storage/plugin/src/types.rs                        异步上下文和输出
-# types pub  storage/core/src/types.rs                          Block、设置、历史、Agent日志及推理会话状态类型
-# error      storage/core/src/error.rs                          StorageError
+# lib         core/src/lib.rs；core/src/blocks.rs；core/src/blocks/publication.rs；core/src/messages.rs；core/src/pages.rs；core/src/logs.rs；core/src/types.rs；plugin/src/lib.rs；core/src/close_tests.rs  数据库、快照发布、消息、分页、日志与插件安装；close_tests仅在cfg(test)下编译
+# components  core/src/components.rs  AgentStorage
+# events      core/src/events.rs  存储请求
+# system      plugin/src/system.rs  请求和异步结果路由
+# handler     plugin/src/handler.rs  句柄取得、worker提交与回复
+# types       plugin/src/types.rs  异步上下文和输出
+# types pub   core/src/types.rs；core/src/blocks.rs；core/src/messages.rs  Block、设置、历史、Agent日志及推理会话状态类型
+# error       core/src/error.rs  StorageError
 ```
 
 # lib
@@ -383,14 +383,14 @@ StorageResult(Result<StorageOutput, StorageTaskError>)：Clone，plugin私有普
 
 公开：
 ```text
-DatabaseState：私有，定义于storage/core/src/types.rs
+DatabaseState：私有，定义于core/src/types.rs
     connection: Mutex<Option<Connection>>--管理库连接同时作为串行受理门；None表示已物理关闭
     retired: AtomicBool
     record_changes: tokio::sync::watch::Sender<RecordWatermarks>
     usage: tokio::sync::watch::Sender<AgentTokenUsage>
     block_root: PathBuf--管理库完整路径追加.blocks
     temporary: Mutex<BTreeMap<(String,String),MemoryBlock>>--只保存实例内存内容与快照
-Mapping：私有，定义于storage/core/src/blocks.rs
+Mapping：私有，定义于core/src/blocks.rs
     name: String
     instance: String--持久为空串
     id: i64--timeline=0、snapshot>0
@@ -398,12 +398,12 @@ Mapping：私有，定义于storage/core/src/blocks.rs
     fields: BTreeMap<String, String>--子项到fN
     upstream: Option<i64>
     intent: Option<Intent>
-Intent：私有，定义于storage/core/src/blocks.rs
+Intent：私有，定义于core/src/blocks.rs
     archive_id: i64
     target_id: i64
     target_fields: BTreeMap<String, String>
 
-MemoryBlock：私有，定义于storage/core/src/blocks.rs
+MemoryBlock：私有，定义于core/src/blocks.rs
     fields: BTreeMap<String,Vec<Value>>
     upstream: Option<u64>
     snapshots: BTreeMap<u64,MemorySnapshot>
@@ -411,10 +411,10 @@ MemoryBlock：私有，定义于storage/core/src/blocks.rs
     snapshot() -> Result<(),StorageError>--本Block分配ID并深复制全部子项
     restore(id) -> Result<(),StorageError>--目标存在才保存当前快照并替换全部子项
     query() -> Value--timeline/snapshot file_name均为null
-MemorySnapshot：私有，定义于storage/core/src/blocks.rs
+MemorySnapshot：私有，定义于core/src/blocks.rs
     fields: BTreeMap<String,Vec<Value>>
     upstream: Option<u64>
-MessageRow：私有，定义于storage/core/src/messages.rs
+MessageRow：私有，定义于core/src/messages.rs
     sequence: Option<i64>
     role: String
     content: Option<String>

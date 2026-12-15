@@ -12,14 +12,14 @@ method(args) -> xxx
 
 # 板块定义
 ```text
-# lib        tool_resource/core/src/lib.rs；tool_resource/plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
-# components tool_resource/core/src/components.rs                         Tools统一入口集合
-# events     tool_resource/core/src/events.rs                             ImportTool
-# system     tool_resource/plugin/src/system.rs                           导入请求与异步结果路由
-# handler    tool_resource/plugin/src/handler.rs                          导入校验及记录登记
-# types      tool_resource/plugin/src/types.rs                            导入上下文与异步载荷
-# types pub  tool_resource/core/src/types.rs                              临时读取材料
-# error      tool_resource/core/src/error.rs                              ToolResourceError
+# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# components  core/src/components.rs  Tools统一入口集合
+# events      core/src/events.rs  ImportTool
+# system      plugin/src/system.rs  导入请求与异步结果路由
+# handler     plugin/src/handler.rs  导入校验及记录登记
+# types       plugin/src/types.rs  导入上下文与异步载荷
+# types pub   core/src/types.rs；core/src/components.rs  临时读取材料与工具登记绑定
+# error       core/src/error.rs  ToolResourceError
 ```
 
 # lib
