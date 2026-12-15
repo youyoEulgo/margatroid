@@ -1421,10 +1421,10 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
 }
 
 #[tokio::test]
-async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_immediately() {
+async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
     let mut cases = Vec::new();
     for status in [408, 425, 429, 500, 502, 503, 504] {
-        cases.push(("ResponseStatus", json!({"http_status":status}), true));
+        cases.push(("ResponseStatus", json!({"http_status":status,"retryable":true}), true));
     }
     for code in [
         "server_is_overloaded",
@@ -1432,16 +1432,18 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
         "rate_limit_exceeded",
         "server_error",
         "temporarily_unavailable",
+        "upstream_error",
+        "stream_read_error",
     ] {
-        cases.push(("ResponseInvalid", json!({"provider_code":code}), true));
+        cases.push(("ProviderError", json!({"provider_code":code,"retryable":true}), true));
     }
     cases.push((
-        "ResponseInvalid",
-        json!({"provider_type":"server_error"}),
+        "ProviderError",
+        json!({"retryable":true}),
         true,
     ));
-    for status in [400, 401, 403, 404, 413, 501] {
-        cases.push(("ResponseStatus", json!({"http_status":status}), false));
+    for status in [400, 401, 402, 403, 404, 413, 501] {
+        cases.push(("ResponseStatus", json!({"http_status":status,"retryable":false}), false));
     }
     cases.extend([
         (
@@ -1450,6 +1452,10 @@ async fn retryable_status_and_provider_codes_retry_but_permanent_failures_stop_i
             false,
         ),
         ("ResponseInvalid", Value::Null, false),
+        ("ResponseInvalid", json!({"retryable":true}), false),
+        ("ProviderError", json!({"provider_code":"upstream_error","retryable":false}), false),
+        ("ProviderError", json!({"retryable":"true"}), false),
+        ("ProviderError", Value::Null, false),
         ("InvalidParameters", Value::Null, false),
     ]);
     futures_util::future::join_all(cases.into_iter().map(

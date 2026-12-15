@@ -2065,7 +2065,7 @@ fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
         let mut fixture = Fixture::new(&server.url, "openai", "responses");
         let (request, reply) = fixture.request("provider-error");
         let failure = fixture.run(request, reply).unwrap_err();
-        assert_eq!(failure.kind, Kind::ResponseInvalid);
+        assert_eq!(failure.kind, Kind::ProviderError);
         assert!(failure.message.contains("server_is_overloaded"));
         assert!(failure.message.contains("capacity exhausted"));
         assert!(!failure.message.contains("private-test-key"));
@@ -2073,7 +2073,7 @@ fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
         assert!(!failure.message.contains("private-payload-not-for-history"));
         assert_eq!(
             failure.details,
-            Some(json!({"provider_code":"server_is_overloaded"}))
+            Some(json!({"provider_code":"server_is_overloaded","retryable":true}))
         );
         fixture.idle();
         let mut found = false;

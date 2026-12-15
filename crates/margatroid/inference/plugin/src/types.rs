@@ -2774,8 +2774,15 @@ impl OpenAi<ResponsesRequest> {
                         details.insert("request_id".into(), json!(text));
                     }
                 }
-                let mut failure = InferenceError::new(InferenceErrorKind::ResponseInvalid, message);
-                failure.details = (!details.is_empty()).then_some(Value::Object(details));
+                // Prefer the specific code over a potentially broader error type.
+                let retryable = matches!(
+                    details.get("provider_code").or_else(|| details.get("provider_type")).and_then(Value::as_str),
+                    Some("server_is_overloaded" | "slow_down" | "rate_limit_exceeded"
+                        | "server_error" | "temporarily_unavailable" | "upstream_error" | "stream_read_error")
+                );
+                details.insert("retryable".into(), json!(retryable));
+                let mut failure = InferenceError::new(InferenceErrorKind::ProviderError, message);
+                failure.details = Some(Value::Object(details));
                 Err(failure)
             }
             _ => Ok(false),

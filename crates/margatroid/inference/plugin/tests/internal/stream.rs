@@ -3292,6 +3292,22 @@ async fn real_http_unknown_behavior_uses_bound_agent_logs_and_existing_commit_pr
 }
 
 #[test]
+fn openai_stream_failure_retry_advice_survives_redaction() {
+    for (event, expected) in [
+        (json!({"type":"response.failed","response":{"error":{"code":"upstream_error","message":"E5 response stream ended before a complete response"}}}),true),
+        (json!({"type":"error","error":{"code":"stream_read_error","type":"upstream_error"}}),true),
+        (json!({"type":"error","error":{"type":"server_error"}}),true),
+        (json!({"type":"error","error":{"code":"insufficient_balance_error","type":"upstream_error"}}),false),
+        (json!({"type":"error","code":"unknown","retryable":true}),false),
+    ] {
+        let failure = decode_provider_events(responses_provider_decoder("openai"), &[event]).unwrap_err();
+        let safe = safe_stream_error(failure, &[]);
+        assert_eq!(safe.kind, Kind::ProviderError);
+        assert_eq!(safe.details.unwrap()["retryable"], expected);
+    }
+}
+
+#[test]
 fn openai_failed_events_extract_only_error_code_and_message() {
     for event in [
         json!({"type":"error","code":"server_is_overloaded","message":"capacity exhausted","debug":"not-for-domain"}),
@@ -3301,7 +3317,7 @@ fn openai_failed_events_extract_only_error_code_and_message() {
         let events = [json!({"type":"response.created"}), event];
         let failure =
             decode_provider_events(responses_provider_decoder("openai"), &events).unwrap_err();
-        assert_eq!(failure.kind, Kind::ResponseInvalid);
+        assert_eq!(failure.kind, Kind::ProviderError);
         assert!(
             failure.message.contains("server_is_overloaded")
                 || failure.message.contains("slow_down")
@@ -3310,7 +3326,7 @@ fn openai_failed_events_extract_only_error_code_and_message() {
         assert!(failure.details.as_ref().unwrap()["provider_code"].is_string());
         assert_eq!(
             failure.details.as_ref().unwrap().as_object().unwrap().len(),
-            1
+            2
         );
         let generic = decode_events(ApiFormat::Responses, &events).unwrap_err();
         assert_eq!(generic.message, "provider reported stream failure");
@@ -3386,7 +3402,8 @@ fn stream_errors_redact_each_provider_credential_and_preserve_safe_machine_field
 
 #[test]
 fn every_http_failure_exposes_safe_status_and_machine_fields() {
-    for status in [400, 401, 403, 429, 500, 503] {
+    for status in [400, 401, 402, 403, 408, 425, 429, 500, 501, 502, 503, 504] {
+        let retryable = matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504);
         let body=br#"{"error":{"code":"machine_code","type":"machine_type","request_id":"request-correlation","message":"busy","unknown":"private-payload"}}"#;
         let failure = format_provider_status_error(
             reqwest::StatusCode::from_u16(status).unwrap(),
@@ -3399,7 +3416,7 @@ fn every_http_failure_exposes_safe_status_and_machine_fields() {
         assert_eq!(
             failure.details,
             Some(
-                json!({"http_status":status,"provider_code":"machine_code","provider_type":"machine_type","request_id":"request-correlation"})
+                json!({"http_status":status,"retryable":retryable,"provider_code":"machine_code","provider_type":"machine_type","request_id":"request-correlation"})
             )
         );
         assert!(!serde_json::to_string(&failure)
@@ -3413,7 +3430,7 @@ fn every_http_failure_exposes_safe_status_and_machine_fields() {
         None,
         &[],
     );
-    assert_eq!(failure.details, Some(json!({"http_status":429})));
+    assert_eq!(failure.details, Some(json!({"http_status":429,"retryable":true})));
 }
 
 #[test]
@@ -3425,7 +3442,7 @@ fn stream_machine_details_are_vendor_bound_and_sanitized_at_http_boundary() {
     assert_eq!(
         failure.details,
         Some(
-            json!({"provider_code":"server_is_overloaded","provider_type":"server_error","request_id":"outer-id"})
+            json!({"provider_code":"server_is_overloaded","provider_type":"server_error","request_id":"outer-id","retryable":true})
         )
     );
     assert!(
@@ -3438,11 +3455,11 @@ fn stream_machine_details_are_vendor_bound_and_sanitized_at_http_boundary() {
         json!({"type":"response.created"}),
         json!({"type":"error","message":"failed"}),
     ];
-    assert!(
+    assert_eq!(
         decode_provider_events(responses_provider_decoder("openai"), &missing)
             .unwrap_err()
-            .details
-            .is_none()
+            .details,
+        Some(json!({"retryable":false}))
     );
 
     let secret = "actual-private-credential";

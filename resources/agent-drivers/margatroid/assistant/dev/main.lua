@@ -199,20 +199,8 @@ function execute(arguments, context)
             if failure.code == "Timeout" or failure.code == "RequestFailed"
                 or failure.code == "ResponseIncomplete" then return true end
             local details = type(failure.details) == "table" and failure.details or {}
-            if failure.code == "ResponseStatus" then
-                local status = details.http_status
-                return status == 408 or status == 425 or status == 429
-                    or status == 500 or status == 502 or status == 503 or status == 504
-            end
-            if failure.code == "ResponseInvalid" then
-                local temporary = {
-                    server_is_overloaded = true, slow_down = true,
-                    rate_limit_exceeded = true, server_error = true,
-                    temporarily_unavailable = true,
-                }
-                return temporary[details.provider_code] == true or temporary[details.provider_type] == true
-            end
-            return false
+            return (failure.code == "ResponseStatus" or failure.code == "ProviderError")
+                and details.retryable == true
         end
 
         message = record_failure(message)

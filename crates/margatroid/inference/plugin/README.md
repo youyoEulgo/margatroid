@@ -210,7 +210,9 @@ Mistral 向 origin 或 gateway prefix 直接追加 `/v1/chat/completions`，Pi �
 
 兼容诊断独立于正文分片，仅驻请求内存。每轮最多记录 32 类不同未知行为，重复或超过上限的行为在收口时报告合并次数。Responses 诊断包含有界事件名、最近 8 个事件类型（连续相同类型合并）、输出项计数和固定字段的 JSON 类型及长度；不包含原始正文、媒体、ID 或任意字段值。HTTP worker 在每次解码后及退出时提取诊断，即使同一字节块中后续事件失败，或 EOF 解码产生报告，也保留已产生的诊断；清理等待真实 worker 及日志写入收口。诊断先清理实际认证值和 URL，再限制为 4096 字符；绑定 Agent 时通过 `storage_core::append_agent_log` 写入既有 Agent 日志并触发提交探针（`source=host`、`stage=inference.decode`，附 Agent/request/turn/instance），未绑定时使用受过滤配置控制的 `tracing::warn`。日志写入或 join 失败时通过 `tracing::error` 输出该条已脱敏诊断，继续尝试其余条目，最终返回 `CleanupFailed`；若同时有推理错误，报告错误中保留原推理失败说明，取消也不能覆盖报告失败；不新增日志库、持久布局、领域消息字段或前端事件。
 
-OpenAI Responses的流式error和response.failed由厂商特化提取code/message，沿既有ResponseInvalid错误消息交付，details保留可用的provider_code、provider_type和request_id。HTTP边界先清理实际认证值与URL，再应用4096字符消息预算；机器字段分别采用48、48、96字符预算。错误字段缺失时保留事件类型与通用失败说明。
+OpenAI Responses 的流式 `error` 和 `response.failed` 以 `ProviderError` 交付。适配器按具体错误码（缺失时取错误类型）生成布尔 `details.retryable`，涵盖 `upstream_error`、`stream_read_error` 等临时故障；未知码不重试，不采信上游自报的重试开关。HTTP 边界保留该建议与可用的 provider_code、provider_type、request_id，先脱敏再按 4096/48/48/96 字符限制消息和机器字段。
+
+`ResponseStatus` 仅对 HTTP 408、425、429、500、502、503、504 建议重试。Assistant 普通推理对这两种错误只接受布尔 true，重试间隔 5 秒，最多追加 5 次。协议错误 `ResponseInvalid` 不重试；请求体超限仍走压缩恢复。
 
 结束原因由各API格式解码后统一为completed、tool_calls、length或content_filter。Chat使用stop/tool_calls/length/content_filter；Messages使用end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses从正常终态、输出类型、拒绝内容及明确的incomplete原因取得语义。未知或属于其他API的结束值返回ResponseInvalid；压缩和重试由Driver对象tag表达。
 

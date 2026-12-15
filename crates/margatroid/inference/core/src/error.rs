@@ -22,6 +22,7 @@ pub enum InferenceErrorKind {
     RequestFailed,
     RequestBodyTooLarge,
     ResponseStatus,
+    ProviderError,
     ResponseInvalid,
     ResponseIncomplete,
     ResponseTooLarge,

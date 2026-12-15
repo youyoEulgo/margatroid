@@ -242,7 +242,7 @@ report_provider_diagnostics(diagnostics:&SharedDecoderDiagnostics,finished:bool,
 provider_error_secrets(headers: &HeaderMap) -> Vec<String>
     行为：收集实际authorization/x-api-key/api-key/x-goog-api-key/x-amz-security-token及Bearer值、SigV4 Credential中的access key ID，按长度降序去重，供HTTP与decoder错误清理。
 safe_stream_error(failure: InferenceError, secrets: &[String]) -> InferenceError
-    行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind，details仅选择provider_code/provider_type/request_id字符串并按48/48/96字符预算分别脱敏，空详情恢复None。
+    行为：HTTP读取边界对decoder.push及decoder.finish返回的错误消息调用safe_error_field，先清理实际认证值和URL，再限制为4096字符；保留错误kind，details选择provider_code/provider_type/request_id字符串并按48/48/96字符预算分别脱敏，仅ProviderError另保留适配器生成的布尔retryable，空详情恢复None。
 safe_error_field(value: &str, secrets: &[String], limit: usize) -> String
     行为：按完整认证值替换后清理URL与控制字符，最后按字符预算截断。
 
@@ -250,7 +250,7 @@ read_provider_status_error(response: reqwest::Response, cancel: &CancellationTok
     行为：在既有期限和64KiB诊断读取预算内读取非成功响应，取消保留Cancelled；将实际状态、响应头、读取到的正文及截断/断流事实交给format_provider_status_error。
 format_provider_status_error(status: StatusCode, headers: &HeaderMap, body: &[u8], diagnostic: Option<&str>, secrets: &[String]) -> InferenceError
     行为：保留有界脱敏HTTP状态、上游message/type/code/request_id；HTTP413或精确payload_too_large_error、payload_too_large、request_too_large、request_body_too_large机器code/type归一RequestBodyTooLarge。
-        全部HTTP错误的details含http_status及可取得的request_id/provider_type/provider_code，各字符串在认证值与URL清理后采用96/48/48字符预算。正文仅用于有界诊断，实际请求大小和供应商上限按已知事实表达。其余HTTP失败保持ResponseStatus，Driver通过状态和机器字段决定重试。
+        全部HTTP错误的details含http_status及可取得的request_id/provider_type/provider_code，各字符串在认证值与URL清理后采用96/48/48字符预算。正文仅用于有界诊断，实际请求大小和供应商上限按已知事实表达。其余HTTP失败保持ResponseStatus，仅408/425/429/500/502/503/504设置retryable=true，其他状态为false。
 
 receive_stream(gate:Arc<Mutex<StreamGate>>,cancel:CancellationToken,delivery:&mut StreamDelivery,receiver:mpsc::Receiver<ProviderFragment>) -> Future<Output=Result<(),InferenceError>>
     行为：
@@ -572,7 +572,7 @@ OpenAi<T> / Anthropic<T> / DeepSeek<T> / OpenRouter<T>：第三层具体厂商ha
             Anthropic Messages按AnthropicOptions发送thinking及output_config；Enabled预算固定1024、display=summarized，本次max_tokens<=1024返回InvalidParameters；Disabled仅发送type=disabled；Adaptive发送type=adaptive、display=summarized，effort仅在显式adaptive下接受low/medium/high/max。
             OpenRouter Responses使用同格式response_input，选定OpenRouterResponses原生解码器，以bearer发送/responses，写prompt_cache_key和x-session-id；OpenRouter Messages调用restore_anthropic_message、合并相邻assistant，设置与Anthropic相同缓存块，以x-api-key及anthropic-version发送/messages并附x-session-id，选定OpenRouterMessages原生解码器。两者ReplaySource.provider均为openrouter。
     OpenAi<ResponsesRequest>::consume_event(kind: &str, value: &Value) -> Result<bool>
-        行为：response.metadata要求metadata对象及非空response_id，校验成功返回true，由选定的专用解码路径消费；error和response.failed从顶层或嵌套error对象提取code/message形成ResponseInvalid，details保存可用provider_code/provider_type/request_id；顶层error事件的type仅为事件类型，provider_type取嵌套错误类型；请求关联优先错误对象再事件顶层；交HTTP边界脱敏；其余事件返回false。供应商审核元数据在此第三层释放，共享领域消息及累积器继续仅持有通用内容。
+        行为：response.metadata要求metadata对象及非空response_id，校验成功返回true；error和response.failed从顶层或嵌套error对象提取code/message形成ProviderError，details保存可用provider_code/provider_type/request_id。顶层error事件的type仅为事件类型，provider_type取嵌套错误类型；请求关联优先错误对象再事件顶层。优先按provider_code，缺失才按provider_type匹配server_is_overloaded、slow_down、rate_limit_exceeded、server_error、temporarily_unavailable、upstream_error、stream_read_error，命中生成retryable=true，否则false。交HTTP边界脱敏，其余事件返回false。
 response_input(request: &ResponsesRequest, source: &ReplaySource) -> Result<Vec<Value>>
     行为：按source_index分组，来源及guard匹配时按items区间还原message/reasoning/function_call；message优先还原content_parts，reasoning分别还原summary_parts及reasoning_parts，保留part原始类型和数字索引顺序；原生布局有效且非空则使用还原项，其余按公共消息投影。公共assistant正文项补type=message、status=completed、msg_margatroid_<index>及annotations=[]；无法还原的纯思考返回InvalidParameters。
 restore_anthropic_message(message: &mut ApiMessage<MessagesMessage>, source: &ReplaySource) -> Result<()>
@@ -920,7 +920,7 @@ InferenceError：执行错误
 InferenceErrorKind：错误类别，公开枚举
     InvalidRequest | AgentMissing | InferenceBusy | InvalidParameters | InvalidMessages | ToolMissing
     InvalidToolDefinition | ModelRouteMissing | InvalidModelRoute | UnsupportedFormat
-    RequestFailed | RequestBodyTooLarge | ResponseStatus | ResponseInvalid | ResponseIncomplete | ResponseTooLarge
+    RequestFailed | RequestBodyTooLarge | ResponseStatus | ProviderError | ResponseInvalid | ResponseIncomplete | ResponseTooLarge
     Timeout | Cancelled | ReplyClosed | TaskPanicked | CleanupFailed
 ```
 
