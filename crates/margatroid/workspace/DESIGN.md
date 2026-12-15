@@ -10,14 +10,14 @@ System分别列出处理事件、接收异步结果、提交任务与产出事�
 # 板块格式
 
 ```text
-# lib        workspace/core/src/lib.rs；workspace/plugin/src/lib.rs  Workspace Resource与扩展；Plugin安装
-# components workspace/core/src/components.rs                        Workspace与执行器组件
-# events     workspace/core/src/events.rs                            工作区生命周期契约
-# system     workspace/plugin/src/system.rs                          事件收集与路由
-# handler    workspace/plugin/src/handler.rs                         生命周期编排
-# types      workspace/plugin/src/types.rs                           私有完成事件
-# types pub  workspace/core/src/types.rs                             状态、定义与线程能力
-# error      workspace/core/src/error.rs                             Workspace错误
+# lib         core/src/lib.rs；core/src/pending.rs；core/src/sync.rs；plugin/src/lib.rs  配置、在途工作凭证、更新上下文与插件安装
+# components  core/src/components.rs  Workspace工作区组件
+# events      core/src/events.rs  工作区生命周期契约
+# system      plugin/src/system.rs  事件收集与路由
+# handler     plugin/src/handler.rs  生命周期编排
+# types       plugin/src/types.rs  私有完成事件
+# types pub   core/src/types.rs；core/src/database.rs  状态、定义、数据库与操作凭证
+# error       core/src/error.rs  Workspace错误
 ```
 
 # lib

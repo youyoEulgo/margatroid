@@ -14,14 +14,14 @@ method(args) -> xxx
 # 板块定义
 
 ```text
-# lib        mcl/core/src/lib.rs；mcl/plugin/src/lib.rs  解析入口与队列扩展；Plugin安装
-# components mcl/core/src/components.rs                MclQueue
-# events     mcl/core/src/events.rs                    MclCommand
-# system     mcl/plugin/src/system.rs                  请求受理、队列分派与执行锁
-# handler    mcl/plugin/src/handler.rs                 参数求值及领域调用
-# types      mcl/plugin/src/types.rs                   执行上下文和异步载荷
-# types pub  mcl/core/src/types.rs                     指令、语法树、选择器与结果值
-# error      mcl/core/src/error.rs                     MclError
+# lib         core/src/lib.rs；plugin/src/lib.rs  解析入口与队列扩展；Plugin安装
+# components  core/src/components.rs  MclQueue
+# events      core/src/events.rs；plugin/src/types.rs  MclCommand与内部队列通知
+# system      plugin/src/system.rs；plugin/src/handler.rs  指令调度与效果请求路由
+# handler     plugin/src/handler.rs  参数求值及领域调用
+# types       plugin/src/types.rs；plugin/src/handler.rs  执行上下文、异步载荷与效果请求
+# types pub   core/src/types.rs  指令、语法树、选择器与结果值
+# error       core/src/error.rs  MclError
 ```
 
 # lib

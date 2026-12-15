@@ -9,10 +9,10 @@ System列出处理事件、提交任务、产出事件及回复；实施状态�
 # 板块格式
 
 ```text
-# lib      dto/plugin/src/lib.rs
-# system   dto/plugin/src/system.rs
-# handler  dto/plugin/src/handler.rs、projection.rs、ui.rs、records.rs、probes.rs、workspaces.rs、monitor.rs
-# types    dto/plugin/src/types.rs
+# lib         plugin/src/lib.rs；plugin/src/probes.rs；plugin/src/workspaces.rs  插件、同步入口及工作区绑定
+# system      plugin/src/system.rs  请求和结果路由
+# handler     plugin/src/handler.rs；plugin/src/projection.rs；plugin/src/ui.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs  请求处理、状态投影、同步投递与监控
+# types       plugin/src/types.rs；plugin/src/lib.rs；plugin/src/handler.rs；plugin/src/monitor.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs  请求与回复、同步绑定、监控完成凭证、观察槽位及视图
 ```
 
 # lib

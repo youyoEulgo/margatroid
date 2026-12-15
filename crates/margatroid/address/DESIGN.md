@@ -15,11 +15,11 @@ TypeName：中文名称，可见性类型--用途
 # 板块格式
 
 ```text
-# lib        address/src/lib.rs          公开入口与World节点寻址、查重扩展
-# components address/src/components.rs   实体节点Address组件
-# handler    address/src/handler.rs      文件资源路径定位
-# types pub  address/src/types.rs        文件资源地址解析值
-# error      address/src/error.rs        解析、寻址与文件定位错误
+# lib         src/lib.rs  公开入口与World节点寻址、查重扩展
+# components  src/components.rs  实体节点Address组件
+# handler     src/handler.rs  文件资源路径定位
+# types pub   src/types.rs  文件资源地址解析值
+# error       src/error.rs  解析、寻址与文件定位错误
 ```
 
 # lib

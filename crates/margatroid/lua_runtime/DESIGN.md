@@ -10,14 +10,14 @@ System区分事件、异步结果、提交任务和oneshot回复，使用Rust名
 # 板块格式
 
 ```text
-# lib        lua_runtime/core/src/lib.rs；lua_runtime/plugin/src/lib.rs  VM通知扩展；共享宿主绑定；Plugin安装
-# components lua_runtime/core/src/components.rs                        DriverLuaVm组件
-# events     lua_runtime/core/src/events.rs                            VM启停请求及退出通知
-# system     lua_runtime/plugin/src/system.rs                          请求及异步结果路由
-# handler    lua_runtime/plugin/src/handler.rs；core/src/host/http.rs    VM提交、宿主注入与共享HTTP执行
-# types      lua_runtime/plugin/src/types.rs                           任务上下文及结果
-# types pub  lua_runtime/core/src/types.rs                             程序、环境及通知能力
-# error      lua_runtime/core/src/error.rs                             LuaRuntimeError
+# lib         core/src/lib.rs；plugin/src/lib.rs  VM通知扩展、公开出口与插件安装
+# components  core/src/components.rs  DriverLuaVm组件
+# events      core/src/events.rs  VM启停请求及退出通知
+# system      plugin/src/system.rs  请求及异步结果路由
+# handler     plugin/src/handler.rs  VM启停、宿主注入与执行
+# types       plugin/src/types.rs；plugin/src/handler.rs  执行上下文、诊断与启停结果
+# types pub   core/src/types.rs；core/src/components.rs；core/src/environment.rs；core/src/services.rs；core/src/host.rs；core/src/host/data.rs；core/src/host/diagnostic.rs；core/src/host/files.rs；core/src/host/http.rs；core/src/host/image.rs；core/src/host/process.rs；core/src/host/text.rs  程序、执行环境、服务、宿主接口及各命名空间实现
+# error       core/src/error.rs  LuaRuntimeError
 ```
 
 # lib
@@ -387,7 +387,7 @@ margatroid.data:image_prepare(bytes: LuaString, options?: ImagePrepareOptions) -
         JPEG先用quality，再依次min(quality,70)、min(quality,60)，当前尺寸首个符合target_bytes的输出成功；WebP不应用JPEG质量。
         仍超目标时根据目标与实际编码体积比例缩小最长边，再从原图等比重采样，重复编码；最小1x1仍无法达到目标则明确失败。
         原始字节不变，错误不返回损坏或超目标预览；选项只有显式格式/整数范围，不额外添加预览尺寸或体积硬quota。解码器本身的可分配内存及格式有效性检查照常。
-ImagePrepareOptions：host/image.rs私有
+ImagePrepareOptions：Lua选项表，由core/src/host/image.rs的私有类型Options解析
     max_dimension: u32--默认1280，正整数
     target_bytes: usize--默认307200，正整数
     quality: u8--默认80，1..=100

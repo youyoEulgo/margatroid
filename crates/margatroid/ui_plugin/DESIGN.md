@@ -1,7 +1,3 @@
-Margatroid领域实现契约；网络由领域原生handler处理，mecs仅提供通用运行设施。
-
-本文描述本轮源码实现的中止与ToolTask生命周期契约；不表示用户已部署或正在运行的daemon已更新。
-
 # 伪代码格式
 
 ```text
@@ -13,11 +9,9 @@ Margatroid领域实现契约；网络由领域原生handler处理，mecs仅提�
 # 板块格式
 
 ```text
-# lib     src/lib.rs                    UiPlugin与嵌入资源
-# handler src/handler.rs                静态资源响应
-# types   ui/margatroid/src/types/protocol.ts      网络DTO与前端状态类型
-# handler ui/margatroid/src/stores/workbench.ts    连接、请求、历史及流处理
-# lib     ui/margatroid/src/App.vue；ui/margatroid/src/components/  界面与树形组件
+# lib     src/lib.rs  UiPlugin、安装标记及静态资源嵌入
+# handler src/lib.rs；../../../ui/margatroid/src/lib/workspaceUrl.ts；../../../ui/margatroid/src/stores/workbench.ts  静态响应、工作区URL及消息处理
+# types   ../../../ui/margatroid/src/types/protocol.ts；../../../ui/margatroid/src/stores/workbench.ts  协议类型与流状态
 ```
 
 # lib
@@ -27,16 +21,27 @@ Margatroid领域实现契约；网络由领域原生handler处理，mecs仅提�
 公开：
 ```text
 UiPlugin：静态资源插件
+    schedule: String--保存阶段名，不注册System
+    new() -> Self
+        行为：使用RuntimePlugin::UPDATE作为阶段名。
+    with_schedule(mut self, schedule: impl Into<String>) -> Self
+        行为：保存传入的阶段名并返回自身。
     router() -> axum::Router
         行为：提供根路径、显式/assets/{*path}静态资源路由及原静态资源fallback，handler直接返回原生Response，完成自有State装配后返回Router<()>。
             /assets是平台保留前缀，优先于DTO的/{workspace}/{*path}匹配，不能让文件路由截获平台JS/CSS；/ws仍由DTO精确路由处理，静态fallback只查内嵌资源，不读取工作目录。
     impl Plugin for UiPlugin
         build(self, app: &mut App)
-            行为：检查AxumHandle，拒绝重复安装，写安装标记；自行调用AppAxumExt::add_axum_routes(Self::router())，共用AxumPlugin监听端口；不注册业务System。
-            行为：Compose只安装UiPlugin，无需手工注册router；不经过通用HTTP请求事件。
-            行为：axum_plugin是Margatroid基础设施依赖例外，不允许依赖DTO等业务plugin；本轮不实现Driver WebUI。
+            行为：World已有UiPluginInstalled时panic，否则插入安装标记，调用app.add_axum_routes(Self::router())。
+    impl Default for UiPlugin
+        default() -> Self
+            行为：调用Self::new()。
 
-UiAssets：编译期嵌入资源
+UiPluginInstalled：公开安装标记，impl Resource
+```
+
+私有：
+```text
+UiAssets：RustEmbed资源，目录为../../../ui/margatroid/dist
     get(path: &str) -> Option<EmbeddedFile>
 ```
 
@@ -46,32 +51,30 @@ UiAssets：编译期嵌入资源
 
 私有，Rust：
 ```text
-index_handler() -> Future<Output = Response>
-    行为：返回嵌入index.html。
-asset_handler(uri: OriginalUri) -> Future<Output = Response>
-    行为：从原请求URI取得完整静态资源路径，保留assets/前缀，供明确静态路由与fallback共用；仅查询嵌入资源，设置Content-Type，未命中返回404，不自行打开Workspace文件。
+index_handler() -> Future<Output = Result<Response<Body>, StatusCode>>
+    行为：调用asset_response("index.html")。
+asset_handler(OriginalUri(uri): OriginalUri) -> Future<Output = Result<Response<Body>, StatusCode>>
+    行为：取uri.path()去除开头的斜杠，将保留assets/前缀的路径传给asset_response。
+asset_response(path: &str) -> Result<Response<Body>, StatusCode>
+    行为：UiAssets::get未命中时返回404；命中时以资源字节构造200响应，按content_type设置Content-Type，构造失败返回500。
+content_type(path: &str) -> &'static str
+    行为：按最后一个点后的html、js、css、json、svg、ico、png、jpg、jpeg、webp、woff2、woff或ttf选择媒体类型，其余返回application/octet-stream。
 ```
 
-前端，TypeScript实际接口（ui/margatroid/src/lib/workspaceUrl.ts及stores/workbench.ts）：
+前端，TypeScript实际接口：
 ```text
 workspaceFileUrl(value:string,context:MarkdownResourceContext) -> string | undefined
     行为：context持Workspace完整地址、实际WebSocket endpoint及可选baseDir；缺少归属、路径为绝对/协议URL/含反斜杠则undefined；相对路径归一化且禁止越过Workspace根，按段encodeURIComponent，ws/wss映射http/https，构造/{编码Workspace地址}/{相对文件}并保留query/fragment。
     行为：Markdown图片/文件由实际renderMarkdown消费此URL，不生成工具调用或临时turn；独立http/data链接由渲染策略处理，Driver UI来源仍是agent.ui。
 
-handleServerMessage(message: ServerMessage): void
-    行为：校验网络形状并更新权威配置、实例及历史；delta按address、generation、sequence及冻结标记处理。
+handleServerMessage(event: ServerMessage): void
+    行为：按消息类型更新状态、历史、请求回执及流记录。
 
-startWorkspace(path: string): Promise<void>
-    行为：从所选path定位权威Workspace快照的address，发送workspace.start {address}，等待匹配回执，不上传展示缓存。
+abortTurn(): Promise<unknown>
+    行为：检查当前目标、可中止回合及连接；按请求id保存AbortGuard，冻结匹配目标的未完成流，发送agent.turn.abort。
 
-stopWorkspace(address: string): Promise<void>
-    行为：发送workspace.stop，等待权威状态，不乐观删除实例。
-
-abortTurn(): Promise<void>
-    行为：立即冻结当前address/generation的流，发送agent.turn.abort；后端先清turn，再取消推理、强制return并清理未return工具，已return后台任务保留。受理ack不表示清理完成；Agent始终running，以权威turn sync确认当前turn已撤销及后续回合关联，不以长任务自然结束作为中止响应条件。
-
-sendMessage(text: string, attachments: Attachment[]): Promise<void>
-    行为：固定当前目标；按INJECT及EFFECT wake契约发送，回执失败保留草稿，切换目标隔离迟到结果。
+sendMessage(content: string, images: UserImage[] = [], onStage?: (stage: 'injecting' | 'waking') => void): Promise<unknown>
+    行为：检查内容、目标空闲状态和在途请求；向当前目标注入消息并唤醒，若相同文本与图片已注入且仍待唤醒则只重试唤醒。
 ```
 
 # types
@@ -80,10 +83,9 @@ sendMessage(text: string, attachments: Attachment[]): Promise<void>
 
 前端：
 ```text
-WorkspaceConfigDto：展示条目--path、cache
-WorkbenchState：权威快照--workspace_definitions、workspaces、agents、histories
-StreamState：显示累积--address、generation、sequence、content、reasoning、frozen
-ComposerState：草稿--目标、文本、图片及等待回执状态
+WorkspaceConfig：工作区配置--path: string、cache: WorkspaceDefinition
+BackendState：状态快照--workspace_definitions: WorkspaceConfig[]、workspaces: WorkspaceInfo[]、agents: AgentState[]、histories: AgentHistory[]
+StreamEntry：继承ConversationEntry--tag?: AgentTag | null、lastSequence: number、completed: boolean、frozen: boolean
 ```
 
 # 持有关系
@@ -97,6 +99,5 @@ AxumPlugin（Margatroid基础设施）
 ├── WebSocket连接
 ├── Workspace完整Address、只读路径及展示缓存
 ├── 运行实例与权威历史
-├── StreamState（临时显示）
-└── ComposerState
+└── StreamEntry（临时显示）
 ```

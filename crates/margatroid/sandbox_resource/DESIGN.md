@@ -14,14 +14,14 @@ core提供沙箱读取、路径集合与选择；plugin通过mecs异步运行时
 # 板块格式
 
 ```text
-# lib        sandbox_resource/core/src/lib.rs；sandbox_resource/plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
-# components sandbox_resource/core/src/components.rs                         Sandboxes与SelectedSandbox
-# events     sandbox_resource/core/src/events.rs                             ImportSandbox
-# system     sandbox_resource/plugin/src/system.rs                           导入请求与异步结果路由
-# handler    sandbox_resource/plugin/src/handler.rs                          路径校验与登记
-# types      sandbox_resource/plugin/src/types.rs                            导入上下文与异步载荷
-# types pub  sandbox_resource/core/src/types.rs                              临时读取材料及预算
-# error      sandbox_resource/core/src/error.rs                              SandboxResourceError
+# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# components  core/src/components.rs  Sandboxes与SelectedSandbox
+# events      core/src/events.rs  ImportSandbox
+# system      plugin/src/system.rs  导入请求与异步结果路由
+# handler     plugin/src/handler.rs  路径校验与登记
+# types       plugin/src/types.rs  导入上下文与异步载荷
+# types pub   core/src/types.rs；core/src/lib.rs  临时读取材料、预算和沙箱观察回调
+# error       core/src/error.rs  SandboxResourceError
 ```
 
 # lib

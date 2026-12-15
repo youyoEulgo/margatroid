@@ -9,9 +9,9 @@
 # 板块格式
 
 ```text
-# lib       agent_driver/core/src/lib.rs、ui.rs    Driver读取及UI资源观察入口
-# types pub agent_driver/core/src/types.rs、ui.rs  清单、预算、UI资源及本次启动材料
-# error     agent_driver/core/src/error.rs  Driver读取错误
+# lib         core/src/lib.rs；core/src/ui.rs  Driver读取及UI资源观察入口
+# types pub   core/src/types.rs；core/src/ui.rs  清单、预算、UI资源及本次启动材料
+# error       core/src/error.rs；core/src/ui.rs  Driver读取错误、DriverUiError
 ```
 
 # lib

@@ -14,14 +14,14 @@ method(args) -> xxx
 # 板块定义
 
 ```text
-# lib       tool/core/src/lib.rs；tool/plugin/src/lib.rs  结果校验入口；Plugin安装
-# components tool/core/src/components.rs                ToolTasks
-# events    tool/core/src/events.rs                      InitToolTasks、ToolExecuteRequest
-# system    tool/plugin/src/system.rs                    工具请求路由
-# handler   tool/plugin/src/handler.rs                   同步受理与独立runner监督
-# types     tool/plugin/src/types.rs                     执行上下文及runner协议
-# types pub tool/core/src/types.rs、lifetime.rs            工具调用、结果及生命周期
-# error     tool/core/src/error.rs                       ToolError
+# lib         core/src/lib.rs；plugin/src/lib.rs；plugin/src/bin/tool_runner.rs  校验入口、插件安装与独立runner进程入口
+# components  core/src/components.rs；core/src/execution.rs  ToolTasks与LuaExecutionTask
+# events      core/src/events.rs  InitToolTasks、ToolExecuteRequest
+# system      plugin/src/system.rs；plugin/src/handler.rs；plugin/src/services.rs  工具请求、宿主请求及服务事件路由
+# handler     plugin/src/handler.rs；plugin/src/handler/diagnostics.rs；plugin/src/services.rs；core/src/sync.rs  执行监督、诊断、宿主服务和任务更新
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/services.rs；core/src/execution.rs；core/src/types.rs  执行上下文、runner协议与服务绑定
+# types pub   core/src/types.rs；core/src/lifetime.rs；core/src/sync.rs；core/src/components.rs  工具调用、结果、任务生命周期与同步观察
+# error       core/src/error.rs  ToolError
 ```
 
 # lib
@@ -180,7 +180,7 @@ tool_execute_system(world: &mut World)
         ToolLaunchResult为Err时调用其fallback.fail；ToolExecuteRequest -> handle_tool_execute。
         Registered变体逐请求复检原Agent身份、回合及权限；Path变体仅要求initiator实体存在并拥有ToolTasks，不要求Agent、Tools、MclQueue或AgentStorage。
 
-install_host_requests(app: &mut App)（tool/plugin/src/handler.rs）
+install_host_requests(app: &mut App)（plugin/src/handler.rs）
     行为：在PRE_UPDATE注册host_requests，声明HostEvent与CleanupToolTask。
 host_requests(world: &mut World)
     处理事件：HostEvent(Mutex<Option<HostRequest>>)、CleanupToolTask
@@ -192,7 +192,7 @@ host_requests(world: &mut World)
 host_request<T: Send + 'static>(sender: &Weak<RuntimeEventSender>, build: impl FnOnce(ToolReply<T>) -> HostRequest) -> Future<Output=Result<T, ToolError>>
     行为：创建Reply通道，就地构造并发送具名请求，释放sender后等待结果；来源或回复丢失报CleanupFailed。
 
-service_system(world: &mut World)（tool/plugin/src/services.rs）
+service_system(world: &mut World)（plugin/src/services.rs）
     处理事件：ServiceEvent
     接收闭包结果：None
     提交闭包：None
@@ -676,7 +676,7 @@ LuaExecutionTask（tool_core公开组件）
     input: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>
     resource_dir: PathBuf--自动任务的真实Lua入口路径
     行为：复用原任务scope/输入/输出/Return能力，创建的Agent通过同一任务scope登记清理责任；对象与网络同步由plugin绑定，不在core构造时要求Agent身份。
-LuaServices安装（tool/plugin/src/services.rs）
+LuaServices安装（plugin/src/services.rs）
     install(app: &mut App)
         行为：应用内唯一服务表，ServiceOwner持有Arc<RuntimeEventSender>，LuaServices捕获Weak避免环；自动执行和tool bin转发使用同一invoke。
         已有LuaServices则直接返回；否则在RuntimePlugin::PRE_UPDATE注册system(service_system).on::<ServiceEvent>()，插入ExecutionBindings、ServiceOwner及LuaServices。

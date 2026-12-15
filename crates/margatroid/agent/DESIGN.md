@@ -15,14 +15,14 @@ method(args) -> xxx
 # 板块定义
 
 ```text
-# lib        agent/core/src/lib.rs；agent/plugin/src/lib.rs  公开启动契约与关闭句柄；Plugin安装
-# components agent/core/src/components.rs                    Agent组件；其他领域组件只引用其core定义
-# events     agent/core/src/events.rs                        StartAgent
-# system     agent/plugin/src/system.rs                      同步创建实体、挂载组件和回复
-# handler    agent/plugin/src/handler.rs                     关闭句柄的清理行为
-# types      agent/plugin/src/types.rs                       关闭操作的内部状态
-# types pub  agent/core/src/types.rs                         AgentHandle
-# error      agent/core/src/error.rs                         AgentError
+# lib         core/src/lib.rs；core/src/sync.rs；plugin/src/lib.rs  World更新入口、AgentUpdateContext与插件安装
+# components  core/src/components.rs  Agent组件；其他领域组件只引用其core定义
+# events      core/src/events.rs  StartAgent、StopAgent及回复类型
+# system      plugin/src/system.rs  同步创建实体、挂载组件和回复
+# handler     plugin/src/handler.rs  启停处理、回滚和关闭清理
+# types       plugin/src/types.rs；plugin/src/lib.rs  关闭操作的内部状态及AgentInstalled安装标记
+# types pub   core/src/types.rs；core/src/sync.rs  AgentHandle、公开状态与同步数据
+# error       core/src/error.rs  AgentError
 ```
 
 # lib

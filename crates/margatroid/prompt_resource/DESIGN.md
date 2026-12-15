@@ -14,14 +14,14 @@ core提供提示词读取与路径集合；plugin通过mecs异步运行时提交
 # 板块格式
 
 ```text
-# lib        prompt_resource/core/src/lib.rs；prompt_resource/plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
-# components prompt_resource/core/src/components.rs                         Prompts路径集合
-# events     prompt_resource/core/src/events.rs                             ImportPrompt
-# system     prompt_resource/plugin/src/system.rs                           导入请求与异步结果路由
-# handler    prompt_resource/plugin/src/handler.rs                          路径校验与登记
-# types      prompt_resource/plugin/src/types.rs                            导入上下文与异步载荷
-# types pub  prompt_resource/core/src/types.rs                              临时读取材料及预算
-# error      prompt_resource/core/src/error.rs                              PromptResourceError
+# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# components  core/src/components.rs  Prompts路径集合
+# events      core/src/events.rs  ImportPrompt
+# system      plugin/src/system.rs  导入请求与异步结果路由
+# handler     plugin/src/handler.rs  路径校验与登记
+# types       plugin/src/types.rs  导入上下文与异步载荷
+# types pub   core/src/types.rs  临时读取材料及预算
+# error       core/src/error.rs  PromptResourceError
 ```
 
 # lib
