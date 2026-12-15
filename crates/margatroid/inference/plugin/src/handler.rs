@@ -921,6 +921,9 @@ fn safe_stream_error(mut failure: InferenceError, secrets: &[String]) -> Inferen
     failure.message = safe_error_field(&failure.message, secrets, MAX_STATUS_ERROR_BYTES);
     failure.details = failure.details.and_then(|details| {
         let mut safe = serde_json::Map::new();
+        if failure.kind == Kind::ProviderError {
+            safe.insert("retryable".into(), json!(details["retryable"].as_bool().unwrap_or(false)));
+        }
         for (name, limit) in [
             ("provider_code", 48),
             ("provider_type", 48),
@@ -1130,6 +1133,9 @@ fn format_provider_status_error(
         output,
     );
     let mut details = json!({"http_status": status.as_u16()});
+    if !is_body_too_large {
+        details["retryable"] = json!(matches!(status.as_u16(), 408 | 425 | 429 | 500 | 502 | 503 | 504));
+    }
     for (name, value, limit) in [
         ("request_id", request_id, 96),
         ("provider_type", provider_type, 48),
