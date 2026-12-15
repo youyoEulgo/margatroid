@@ -97,18 +97,6 @@ IMPORT TOOL tool:margatroid/task-list:dev AS task_list
 
 Assistant默认初始化保存在资源的 `setting.toml`，每条指令为 `{command, arguments}`，先执行default再执行custom。公共Lua宿主、注册能力及工具生命周期见 [工具说明](crates/margatroid/tool/README.md) 和 [Lua运行时说明](crates/margatroid/lua_runtime/README.md)。
 
-Assistant默认 `[inference]` 为空；初始化遇到空配置时跳过选模，由前端在首次推理前通过 `EFFECT model_set ?` 激活模型，已有非空配置时直接按该配置设置模型。子代理在初始化时通过 `margatroid.agent:info` 获取父Agent当前生效的推理配置，写入自己的配置后设置模型，沿用父Agent的模型选择和采样参数。自动压缩同样查询当前模型的上下文窗口。子代理使用独立对话，其余初始设置取自Driver资源模板。
-
-Assistant在每次普通推理或压缩前向历史追加纯tag消息，以Driver自定义的inference或compact对象表达过程，并用token关联本次响应。推理参数携带同一对象tag，返回结果使用普通assistant或error；超限压缩完成后的推理复用原token，压缩自身使用独立token。全部错误写入历史，保留关联标签。inject容器按顺序装入system、user、assistant和tool_call基础消息；纯tag留在历史展示侧。
-
-Assistant通过handle_error统一接收错误。请求体超限先调用普通压缩；超时、连接失败、断流、HTTP 408/425/429/500/502/503/504及上游明确的临时繁忙错误按5秒间隔重试，最多5次。每次等待前写入同token的retry标签，包含attempt、total和delay_ms，并记录日志；成功响应进入entry.pending继续正常处理，不可重试、压缩失败或次数耗尽则结束当前回合。摘要调用自身的错误由当前压缩流程记录并返回。append_history只写入历史并返回带真实序号的消息，子代理正文输出由assistant分支负责，错误日志与子代理错误输出由handle_error负责。
-
-Assistant Driver 在最终失败时写入同 token 的纯 `failed:{}` 标签，覆盖永久错误、重试耗尽及压缩失败等路径；错误正文保留在 error 历史中。压缩恢复失败分别结束压缩组与原推理组。前端需据此替换等待状态并直接展示错误，具体接入要求见 共享 API 的前端交付说明；现有前端尚未接入。
-
-Agent的state.sqlite保存独立会话记录：稳定session_identity与来源绑定的不透明session_extension，启动时恢复为内存当前值。缓存标识从稳定身份生成，跨同一持久Agent重启保持不变；运行实例身份仍每次重新生成。会话扩展更新先核对当前请求，再提交数据库并更新内存；会话记录不参与Block快照或回档。数据库结构版本为6，旧结构明确失败，不自动迁移。消息extension随历史、Block与快照保存在已有payload中；专用层按厂商、API、模型、路由及内容前缀校验来源后重组原生内容项。OpenAI缓存标识由稳定会话值生成，Anthropic缓存使用ephemeral标记；具体组合、配置及来源绑定见 [推理说明](crates/margatroid/inference/README.md)。
-
-持久Agent布局包含 `state.sqlite`、`setting.toml` 和 `state.sqlite.blocks/<Block名>/`，timeline及业务快照与Agent一起管理。
-
 ## 许可证
 
 项目采用 [MIT许可证](LICENSE)，第三方说明见 [NOTICE](NOTICE)。
