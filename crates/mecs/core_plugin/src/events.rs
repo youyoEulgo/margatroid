@@ -2,7 +2,9 @@ use std::any::{Any, TypeId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
-pub trait Event: Send + Sync + 'static {}
+pub trait Event: Send + Sync + 'static {
+    const REQUIRES_LISTENER: bool = true;
+}
 
 struct QueuedEvent {
     body: Box<dyn ErasedEvent>,
@@ -20,6 +22,7 @@ impl<E: Event> ErasedEvent for E {
 }
 
 trait ErasedEventReadStorage: Any + Send + Sync + 'static {
+    fn required_name(&self) -> Option<&'static str>;
     fn clear(&mut self);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
@@ -40,6 +43,9 @@ impl<E: Event> EventReadStorage<E> {
 }
 
 impl<E: Event> ErasedEventReadStorage for EventReadStorage<E> {
+    fn required_name(&self) -> Option<&'static str> {
+        E::REQUIRES_LISTENER.then_some(std::any::type_name::<E>())
+    }
     fn clear(&mut self) {
         self.events.clear();
     }
@@ -59,6 +65,9 @@ pub(crate) struct EventReadStorageRegistry {
 }
 
 impl EventReadStorageRegistry {
+    pub(crate) fn required_name(&self, id: &TypeId) -> Option<&'static str> {
+        self.storages.get(id)?.required_name()
+    }
     pub(crate) fn new() -> Self {
         Self {
             active: Vec::new(),
@@ -103,8 +112,11 @@ impl EventReadStorageRegistry {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventSnapshot {
+    pub peak_event_count: usize,
+    pub total_enqueued: u64,
+    pub total_delivered: u64,
     pub normal_event_count: usize,
     pub nearest_normal_event_delay: Option<u64>,
 }
@@ -143,10 +155,7 @@ impl EventQueue {
     pub(crate) fn new() -> Self {
         Self {
             queued: VecDeque::new(),
-            snapshot: EventSnapshot {
-                normal_event_count: 0,
-                nearest_normal_event_delay: None,
-            },
+            snapshot: EventSnapshot::default(),
         }
     }
 
@@ -165,6 +174,7 @@ impl EventQueue {
             if queued.remaining_delay_frames == 0 {
                 ready.push(queued.body);
                 self.snapshot.normal_event_count -= 1;
+                self.snapshot.total_delivered = self.snapshot.total_delivered.saturating_add(1);
             } else {
                 queued.remaining_delay_frames -= 1;
                 if self
@@ -189,6 +199,8 @@ impl EventQueue {
             remaining_delay_frames: extra_delay_frames,
         });
         self.snapshot.normal_event_count += 1;
+        self.snapshot.total_enqueued = self.snapshot.total_enqueued.saturating_add(1);
+        self.snapshot.peak_event_count = self.snapshot.peak_event_count.max(self.queued.len());
         if self
             .snapshot
             .nearest_normal_event_delay

@@ -59,18 +59,27 @@ Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>)：Clone共享一次发送权
     channel() -> (Self, oneshot::Receiver<T>)
     send(&self, value: T) -> Result<(), T>：锁内取出发送端，锁外发送，已消费或接收端关闭时返还原值
 AsyncRuntimeState：Running、Draining、Closed
+AsyncRuntimeSnapshot：执行器快照，公开结构体，字段均公开
+    state: AsyncRuntimeState--句柄生命周期状态
+    queued_tasks: usize--已受理尚未转入活动的任务数
+    active_tasks: usize--已启动尚未回收的任务数
+    submitted_tasks: u64--累计受理数
+    completed_tasks: u64--累计正常返回并回收数
+    panicked_tasks: u64--累计panic并回收数
 AsyncRuntimeHandle：异步Runtime句柄，公开结构体--提交调用方构造的owned Future
+    counts: Arc<Mutex<TaskCounts>>--与执行器线程共享的直接任务计数
     sender: Option<UnboundedSender<ErasedExecutionTask>>--任务发送端，私有
     thread: Option<JoinHandle<()>>--执行器线程，私有
     abort: Option<oneshot::Sender<()>>--异常退出信号
-    new(sender: UnboundedSender<ErasedExecutionTask>, thread: JoinHandle<()>, abort: oneshot::Sender<()>) -> Self
-        构造：保存任务发送端和执行器线程
+    new(sender: UnboundedSender<ErasedExecutionTask>, thread: JoinHandle<()>, abort: oneshot::Sender<()>, counts: Arc<Mutex<TaskCounts>>) -> Self
+        构造：保存任务发送端、执行器线程、异常退出信号和共享计数
+    snapshot(&self) -> AsyncRuntimeSnapshot：公开方法，在同一计数锁内调用state()并复制五项计数，不参与受理或排空判断
     state(&self) -> AsyncRuntimeState：线程句柄已回收为Closed，仅发送端已移除为Draining，否则Running
     begin_drain(&mut self)：移除唯一提交端，保留所有已受理工作
     try_join(&mut self) -> Result<bool,AsyncRuntimeError>：线程未退出返回false，已退出则取走句柄join，成功返回true，线程panic返回ExecutorPanicked
     spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<(),AsyncRuntimeError>
         发送端已关闭返回NotAccepting，成功只表示已入队
-        提交任务：公开方法，擦除Future类型后发送至执行器；通道断开时报告ExecutorDisconnected；不返回任务结果、不创建事件、不等待Future
+        提交任务：公开方法，装箱后在计数锁内发送擦除类型的Future，仅成功时将queued和submitted各加一；解锁后处理发送结果，断开时报告ExecutorDisconnected；不等待Future
     impl Drop for AsyncRuntimeHandle
         drop(&mut self)
             异常回收：发出abort、关闭发送端并join尚未回收的线程，线程panic写tracing
@@ -81,6 +90,12 @@ AsyncRuntimeHandle：异步Runtime句柄，公开结构体--提交调用方构�
 crate公开：
 ```text
 ErasedExecutionTask：擦除任务，Pin<Box<dyn Future<Output = ()> + Send + 'static>>
+TaskCounts：直接任务计数，crate公开结构体，初值全零
+    queued: usize--排队数
+    active: usize--活动数
+    submitted: u64--累计受理数，私有
+    completed: u64--累计正常回收数
+    panicked: u64--累计panic回收数
 ```
 
 ## 函数
@@ -88,15 +103,17 @@ ErasedExecutionTask：擦除任务，Pin<Box<dyn Future<Output = ()> + Send + 's
 crate公开：
 ```text
 start_executor() -> AsyncRuntimeHandle
-    启动执行器：创建unbounded任务队列和专用线程，等待Tokio Runtime成功建立后返回句柄
+    启动执行器：创建unbounded任务队列、共享计数和专用线程，向run_executor传入计数Arc的克隆，等待Tokio Runtime成功建立后返回持有同一计数的句柄
     行为：创建线程失败时报告ExecutorThreadStartFailed；Runtime建立失败时join已创建的线程后报告ExecutorRuntimeBuildFailed
 ```
 
 私有：
 ```text
-run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_sender: SyncSender<Result<(), io::Error>>, interrupted: oneshot::Receiver<()>)
+run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_sender: SyncSender<Result<(), io::Error>>, interrupted: oneshot::Receiver<()>, counts: Arc<Mutex<TaskCounts>>)
     执行任务：在专用线程建立current-thread Tokio Runtime并运行接收循环
-    行为：报告创建结果；select接收Future放入JoinSet、join_next回收并报告失败、处理异常退出信号。队列读尽后继续join至空；异常退出时报告积压并shutdown任务集合。
+    行为：报告创建结果；select接收Future放入JoinSet后在同一锁内queued减一、active加一。
+        join_next每回收一项，在同一锁内active减一，正常返回则completed加一，panic则panicked加一；解锁后报告失败。
+        队列读尽后继续join至空；异常退出时报告积压并shutdown任务集合。
 ```
 
 ## 逻辑
@@ -136,10 +153,12 @@ Runtime：仅因运行模式、事件和外部唤醒休眠或推进，不被单�
 App
 └── World
     └── AsyncRuntimeHandle Resource
+        ├── Arc<Mutex<TaskCounts>>--与执行器线程共享
         ├── UnboundedSender<ErasedExecutionTask>
         └── JoinHandle<executor thread>
 
 executor thread
+├── Arc<Mutex<TaskCounts>>
 └── Tokio current-thread Runtime
     └── JoinSet<()>--持有直接提交的任务
 ```

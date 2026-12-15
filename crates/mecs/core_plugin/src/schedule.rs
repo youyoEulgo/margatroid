@@ -1,5 +1,5 @@
 use std::any::TypeId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::{System, SystemInput, World};
@@ -57,7 +57,16 @@ impl Schedule {
 
 type RunPlan = fn(&mut SchedulePlan, &mut World);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleSnapshot {
+    pub registered_systems: usize,
+    pub active_systems: usize,
+    pub total_frames: u64,
+}
+
 pub(crate) struct SchedulePlan {
+    pub(crate) snapshot: ScheduleSnapshot,
+    warned: HashSet<TypeId>,
     first_plan: Vec<(bool, usize)>,
     once: Vec<(String, Schedule)>,
     recurring: Vec<(String, Schedule)>,
@@ -69,6 +78,8 @@ impl SchedulePlan {
     pub(crate) fn new() -> Self {
         Self {
             first_plan: Vec::new(),
+            snapshot: ScheduleSnapshot::default(),
+            warned: HashSet::new(),
             once: Vec::new(),
             recurring: Vec::new(),
             started: false,
@@ -122,11 +133,13 @@ impl SchedulePlan {
 
     fn first_run(&mut self, world: &mut World) {
         for &(is_once, index) in &self.first_plan {
-            if is_once {
-                self.once[index].1.run(world);
+            let schedule = if is_once {
+                &mut self.once[index].1
             } else {
-                self.recurring[index].1.run(world);
-            }
+                &mut self.recurring[index].1
+            };
+            schedule.run(world);
+            self.snapshot.active_systems += schedule.active.len();
         }
         self.first_plan.clear();
         self.once.clear();
@@ -137,11 +150,30 @@ impl SchedulePlan {
     fn continued_run(&mut self, world: &mut World) {
         for (_, schedule) in &mut self.recurring {
             schedule.run(world);
+            self.snapshot.active_systems += schedule.active.len();
         }
     }
 
+    pub(crate) fn has_listener(&self, id: &TypeId) -> bool {
+        self.recurring
+            .iter()
+            .chain(&self.once)
+            .any(|(_, s)| s.by_event.contains_key(id))
+    }
+
     pub(crate) fn run(&mut self, world: &mut World) {
+        for id in world.active_events() {
+            if !self.has_listener(id) {
+                if let Some(name) = world.required_event_name(id) {
+                    if self.warned.insert(*id) {
+                        tracing::warn!(target: "mecs::event", event = name, "event has no registered System");
+                    }
+                }
+            }
+        }
+        self.snapshot.active_systems = 0;
         (self.run_plan)(self, world);
+        self.snapshot.total_frames = self.snapshot.total_frames.saturating_add(1);
     }
 }
 
@@ -150,6 +182,40 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn warnings_follow_delivery_and_are_local_to_each_plan() {
+        struct Required;
+        impl crate::Event for Required {}
+        struct Optional;
+        impl crate::Event for Optional {
+            const REQUIRES_LISTENER: bool = false;
+        }
+        let mut world = World::new();
+        let mut plan = SchedulePlan::new();
+        world.emit_event(Optional);
+        world.emit_event_after(Required, 1);
+        world.tick();
+        plan.run(&mut world);
+        assert!(plan.warned.is_empty());
+        for _ in 0..2 {
+            world.emit_event(Required);
+            world.tick();
+            plan.run(&mut world);
+            assert_eq!(plan.warned, HashSet::from([TypeId::of::<Required>()]));
+            assert!(!world.event_reader::<Required>().is_empty());
+        }
+        let mut other = SchedulePlan::new();
+        other.add_once_schedule("init".into());
+        other
+            .schedule_mut("init")
+            .unwrap()
+            .add_system(crate::system(|_| {}).on::<Required>());
+        other.run(&mut world);
+        assert!(other.warned.is_empty());
+        other.run(&mut world);
+        assert_eq!(other.warned, plan.warned);
+    }
 
     #[test]
     fn first_run_preserves_mixed_registration_order() {
