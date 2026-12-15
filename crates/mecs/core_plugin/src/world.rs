@@ -158,6 +158,10 @@ impl World {
         &self.event_registry.active
     }
 
+    pub(crate) fn required_event_name(&self, id: &TypeId) -> Option<&'static str> {
+        self.event_registry.required_name(id)
+    }
+
     pub(crate) fn run_system(&mut self, system: &mut dyn System, reads: Arc<[TypeId]>) {
         struct Scope<'a> {
             world: &'a mut World,

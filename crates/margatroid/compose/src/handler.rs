@@ -118,8 +118,9 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
     type DrainReply =
         tokio::sync::oneshot::Receiver<Result<workspace_core::WorkspaceDatabase, String>>;
     let mut pending: Vec<(core_plugin::Entity, std::path::PathBuf, DrainReply)> = Vec::new();
+    // Shutdown may drive the startup frame. Keep delayed events out of it.
+    app.tick();
     loop {
-        app.tick();
         for entity in app.world().query_with::<Workspace>().result() {
             if pending.iter().any(|(current, _, _)| *current == entity) {
                 continue;
@@ -241,6 +242,7 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
                 .map_err(|e| ComposeError::new("axum", "", e.to_string()));
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        app.fast_forward_tick();
     }
 }
 

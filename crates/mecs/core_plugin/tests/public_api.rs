@@ -48,13 +48,70 @@ fn activation_uses_current_frame_in_registration_order_once_per_system() {
     app.world().emit_event(Updated);
     app.world().emit_event(Updated);
     app.world().emit_event_after(Other, 5);
+    assert_eq!(app.schedule_snapshot().registered_systems, 4);
     app.tick();
+    assert_eq!(app.schedule_snapshot().active_systems, 4);
     app.tick();
+    assert_eq!(app.schedule_snapshot().active_systems, 1);
     app.fast_forward_tick();
+    assert_eq!(app.schedule_snapshot().active_systems, 3);
+    assert_eq!(app.schedule_snapshot().total_frames, 3);
     assert_eq!(
         app.world().get_resource::<Calls>().unwrap().0,
         [10, 20, 3, 30, 20, 20, 1, 30]
     );
+}
+
+#[test]
+fn listener_checks_follow_live_subscriptions_not_registration_counts() {
+    struct Notice;
+    impl Event for Notice {
+        const REQUIRES_LISTENER: bool = false;
+    }
+    let mut app = App::new();
+    assert!(!app.has_listener::<Notice>());
+    assert_eq!(app.check_listener::<Notice>(), Ok(()));
+    let missing = Err(std::any::type_name::<Updated>());
+    assert_eq!(app.check_listener::<Updated>(), missing);
+    app.add_once_schedule("init".into())
+        .add_system("init", system(|_| {}).on::<Updated>());
+    assert!(app.has_listener::<Updated>());
+    assert_eq!(app.check_listener::<Updated>(), Ok(()));
+    app.world().emit_event(Updated);
+    app.tick();
+    assert_eq!(app.schedule_snapshot().active_systems, 1);
+    assert_eq!(app.check_listener::<Updated>(), missing);
+    app.tick();
+    assert_eq!(
+        app.schedule_snapshot(),
+        core_plugin::ScheduleSnapshot {
+            registered_systems: 1,
+            active_systems: 0,
+            total_frames: 2,
+        }
+    );
+}
+
+#[test]
+fn event_snapshot_tracks_pending_and_delivered_events_across_fast_forward() {
+    let mut app = App::new();
+    app.world().emit_event(Updated);
+    app.world().emit_event_after(Other, 5);
+    app.tick();
+    let first = app.world().event_snapshot();
+    assert_eq!(first.normal_event_count, 1);
+    assert_eq!(first.nearest_normal_event_delay, Some(4));
+    assert_eq!(first.peak_event_count, 2);
+    assert_eq!(first.total_enqueued, 2);
+    assert_eq!(first.total_delivered, 1);
+    app.fast_forward_tick();
+    let last = app.world().event_snapshot();
+    assert_eq!(last.normal_event_count, 0);
+    assert_eq!(last.nearest_normal_event_delay, None);
+    assert_eq!(last.peak_event_count, 2);
+    assert_eq!(last.total_enqueued, 2);
+    assert_eq!(last.total_delivered, 2);
+    assert_eq!(app.world().event_reader::<Other>().len(), 1);
 }
 
 #[test]

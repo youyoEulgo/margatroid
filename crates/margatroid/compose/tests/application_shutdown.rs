@@ -249,6 +249,91 @@ async fn shutdown(app: &mut App) {
         .unwrap();
 }
 
+struct Delayed;
+impl core_plugin::Event for Delayed {}
+struct FollowUp;
+impl core_plugin::Event for FollowUp {}
+
+#[tokio::test]
+async fn shutdown_fast_forwards_delayed_events_after_startup_and_drains_follow_up() {
+    use app_runtime_plugin::RuntimePlugin;
+    use core_plugin::{World, system};
+
+    let root = tempfile::tempdir().unwrap();
+    prepare_root(root.path());
+    let mut app = build_app(ApplicationOptions {
+        data_root: root.path().into(),
+        runner_path: runner(),
+    })
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let trace = seen.clone();
+    app.add_system(
+        RuntimePlugin::STARTUP,
+        system(move |_: &mut World| {
+            trace.lock().unwrap().push("startup");
+        })
+        .always(),
+    );
+    app.add_system(
+        RuntimePlugin::STARTUP,
+        system(|_: &mut World| panic!("delayed event reached startup")).on::<Delayed>(),
+    );
+    let trace = seen.clone();
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        system(move |world: &mut World| {
+            trace.lock().unwrap().push("delayed");
+            world.emit_event_after(FollowUp, u64::MAX);
+        })
+        .on::<Delayed>(),
+    );
+    let trace = seen.clone();
+    app.add_system(
+        RuntimePlugin::UPDATE,
+        system(move |_: &mut World| trace.lock().unwrap().push("follow-up")).on::<FollowUp>(),
+    );
+    app.world().emit_event_after(Delayed, u64::MAX);
+    shutdown(&mut app).await;
+    assert_eq!(*seen.lock().unwrap(), ["startup", "delayed", "follow-up"]);
+    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+}
+
+#[tokio::test]
+async fn shutdown_fast_forwards_delayed_create_submitted_during_business_drain() {
+    let (root, mut app, workspace) = fixture().await;
+    let database = app
+        .world()
+        .get_component::<Workspace>(workspace)
+        .unwrap()
+        .database
+        .clone();
+    let operation = database.try_operation("preparing").unwrap();
+    let emitter = app.world().event_emitter();
+    let (tx, mut rx) = oneshot::channel();
+    let project_root = root.path().join("project");
+    let submit = tokio::spawn(async move {
+        while database.is_accepting() {
+            tokio::task::yield_now().await;
+        }
+        emitter.emit_event_after(
+            CreateWorkspace {
+                address: "/late".into(),
+                alias: "Late".into(),
+                project_root,
+                reply: Arc::new(Mutex::new(Some(tx))),
+            },
+            u64::MAX,
+        );
+        drop(operation);
+    });
+    shutdown(&mut app).await;
+    submit.await.unwrap();
+    let created = rx.try_recv().unwrap().unwrap();
+    assert!(!app.world().is_alive(created));
+    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+}
+
 #[tokio::test]
 async fn shutdown_running_and_error_workspaces_closes_agents_without_deleting_data() {
     for phase in [WorkspaceState::Running, WorkspaceState::Error] {

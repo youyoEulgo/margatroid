@@ -18,6 +18,6 @@ pub use events::{Event, EventEmitter, EventQueue, EventReader, EventSnapshot};
 pub use plugin::Plugin;
 pub use query::QueryResult;
 pub use resource::Resource;
-pub use schedule::Schedule;
+pub use schedule::{Schedule, ScheduleSnapshot};
 pub use system::{system, System, SystemInput};
 pub use world::World;

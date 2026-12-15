@@ -72,12 +72,12 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
 
 shutdown_application(app: &mut App) -> Future<Output = Result<(), ComposeError>>--handler私有
     行为：关闭外部新业务受理并请求Axum停止；保持World和AsyncRuntime推进。
-        每轮继续推进World并发现新增Workspace，WorkspacePendingWork.is_idle且实体集合为空后才允许完成；异步初始化加载和已受理创建须先交接到实体，再按正常关闭清理。
+        进入循环前执行一次app.tick，保留普通启动帧；每轮发现新增Workspace，异步初始化加载和已受理创建须先交接到实体，再按正常关闭清理。
         World阶段逐个Workspace关闭database及ToolTasks的受理门，克隆所有实际工具任务及在途操作等待；不删除Workspace或Agent持久目录。
         ApplicationDraining私有组件区分应用关停与已受理DeleteWorkspace；后者继续由原监督和reply完成，不被应用退出抢占。
         每个Workspace从AsyncRuntimeHandle::spawn启动独立清理，顺序等待已取消的任务finish；无任务错误才等待database.wait_idle，经原oneshot返回database或错误。
-        shutdown_application每轮app.tick并try_recv pending；失败保留ApplicationDraining实体及任务能力返回ComposeError，后续显式调用可重试；不能丢弃已受理清理Future。
-        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle、server.is_stopped且事件队列为空时调用begin_drain；其余循环异步等待1ms。提交失败通过ComposeError返回。
+        每轮try_recv pending；失败保留ApplicationDraining实体及任务能力返回ComposeError，后续显式调用可重试；不能丢弃已受理清理Future。
+        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle、server.is_stopped且事件队列为空时调用begin_drain；否则异步等待1ms，调用app.fast_forward_tick推进到最近事件帧后继续循环，空队列仍推进普通帧。提交失败通过ComposeError返回。
         停止受理后反复try_join，事件非空时fast_forward_tick，等待期间空闲则异步等待1ms。执行器线程已回收且队列为空才返回服务结果；join错误映射runtime错误。
         调用Workspace探针Closing失效来源，再关闭实际数据库连接；watch收到None后结束，monitor的真实退出由AxumWorkGuard跟踪，不借用World或数据库连接。
         World阶段移除已清理Workspace并notify(Removed)，最终Axum停止等待也覆盖这些monitor guard；正常退出不删除目录。普通退出不发DeleteWorkspace，不删除文件。

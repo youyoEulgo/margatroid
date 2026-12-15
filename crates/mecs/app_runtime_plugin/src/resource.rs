@@ -197,10 +197,7 @@ mod tests {
             mode,
             (mode == RuntimeMode::FixedFrame).then_some(60),
             receiver,
-            EventSnapshot {
-                normal_event_count: 0,
-                nearest_normal_event_delay: None,
-            },
+            EventSnapshot::default(),
         )
     }
 
@@ -215,8 +212,8 @@ mod tests {
     #[test]
     fn event_driven_initial_frame_runs_without_queued_events() {
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
 
         let calls = Arc::new(AtomicUsize::new(0));

@@ -3,7 +3,10 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use app_runtime_plugin::{AppRunExt, RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin};
+use async_runtime_plugin::{
+    AsyncRuntimeError, AsyncRuntimeHandle, AsyncRuntimePlugin, AsyncRuntimeSnapshot,
+    AsyncRuntimeState, Reply,
+};
 use core_plugin::{App, Event, World};
 use tokio::sync::oneshot;
 
@@ -52,8 +55,72 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
 }
 
 #[test]
+fn snapshot_tracks_queued_and_active_work_across_drain() {
+    let mut app = App::new();
+    app.add_plugin(AsyncRuntimePlugin);
+    let runtime = app
+        .world_mut()
+        .get_resource_mut::<AsyncRuntimeHandle>()
+        .unwrap();
+    let empty = AsyncRuntimeSnapshot {
+        state: AsyncRuntimeState::Running,
+        queued_tasks: 0,
+        active_tasks: 0,
+        submitted_tasks: 0,
+        completed_tasks: 0,
+        panicked_tasks: 0,
+    };
+    assert_eq!(runtime.snapshot(), empty);
+
+    // Hold the single executor thread so it cannot dequeue the second task.
+    let (started, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    runtime
+        .spawn(async move {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        })
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    runtime.spawn(async {}).unwrap();
+    let busy = AsyncRuntimeSnapshot {
+        queued_tasks: 1,
+        active_tasks: 1,
+        submitted_tasks: 2,
+        ..empty
+    };
+    assert_eq!(runtime.snapshot(), busy);
+    runtime.begin_drain();
+    assert!(matches!(
+        runtime.spawn(async {}),
+        Err(AsyncRuntimeError::NotAccepting)
+    ));
+    assert_eq!(
+        runtime.snapshot(),
+        AsyncRuntimeSnapshot {
+            state: AsyncRuntimeState::Draining,
+            ..busy
+        }
+    );
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !runtime.try_join().unwrap() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        runtime.snapshot(),
+        AsyncRuntimeSnapshot {
+            state: AsyncRuntimeState::Closed,
+            submitted_tasks: 2,
+            completed_tasks: 2,
+            ..empty
+        }
+    );
+}
+
+#[test]
 fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
-    use async_runtime_plugin::{AsyncRuntimeError, AsyncRuntimeState, Reply};
     struct Ask(Reply<u32>);
     impl Event for Ask {}
     let mut app = App::new();
@@ -109,7 +176,14 @@ fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
         app.world()
             .get_resource::<AsyncRuntimeHandle>()
             .unwrap()
-            .state(),
-        AsyncRuntimeState::Closed
+            .snapshot(),
+        AsyncRuntimeSnapshot {
+            state: AsyncRuntimeState::Closed,
+            queued_tasks: 0,
+            active_tasks: 0,
+            submitted_tasks: 2,
+            completed_tasks: 1,
+            panicked_tasks: 1,
+        }
     );
 }

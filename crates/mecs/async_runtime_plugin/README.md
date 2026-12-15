@@ -43,6 +43,7 @@ fn main() {
 ## 公开入口与生命周期
 
 - `AsyncRuntimePlugin`：启动并安装 AsyncRuntimeHandle。
+- `AsyncRuntimeHandle::snapshot()` 返回一致的 `AsyncRuntimeSnapshot`，仅供观察，不控制受理或关闭。`state` 与 `state()` 一致。`submitted_tasks` 只累计成功受理的直接任务；任务从排队（`queued_tasks`）转入 JoinSet（`active_tasks`），直到回收才按正常返回或 panic 分别计入 `completed_tasks` 或 `panicked_tasks`。正常排空并回收线程后，排队和活动数归零，累计值仍可读取。
 - `AsyncRuntimeHandle::spawn`：提交 `Future<Output = ()> + Send + 'static`，返回受理结果。任务不会因等待者离开而自动结束。JoinSet 监督直接提交的任务并报告 panic，子任务的 join 仍由调用方负责。
 - `RuntimeEventSender`：需要向 ECS 通知进度或完成时，用调用方定义的普通 Event 发送。
 - `Reply<T>::channel()` 返回可克隆的单次回复端和 Tokio oneshot 接收端，多个读取者只有一次发送机会；重复发送或接收端关闭时返还原值。

@@ -42,6 +42,8 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 
 `shutdown_app` 关闭HTTP受理门，持续推进World，依次等待初始化加载、Workspace与Agent创建交接、工具和推理监督、来源监控及数据库关闭。返回的 `ComposeError` 包含领域、路径和错误说明，宿主可据此呈现退出状态并继续监督清理。
 
+退出时先执行一次普通 `tick`，即使宿主尚未运行首帧，也不会把延迟事件提前交给启动系统。之后按 `EventDriven` 的方式快进到最近的事件帧，处理退出前已排队、退出期间异步提交的事件及其后续事件。延迟帧数不会转化为逐帧等待时间；快进不跳过业务清理，也不缩短实际任务和数据库操作的等待时间。
+
 ## 装配中的对象关系
 
 一个Workspace关联项目目录，并通过数据库管理Agent登记。Driver任务创建Agent，Agent再持有自己的MCL队列、推理句柄、工具任务和存储。停止创建任务会等待它绑定的Agent完成关闭。

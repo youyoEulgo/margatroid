@@ -1,5 +1,5 @@
 use crate::schedule::SchedulePlan;
-use crate::{CoreError, Plugin, System, World};
+use crate::{CoreError, Event, Plugin, ScheduleSnapshot, System, World};
 
 pub struct App {
     world: World,
@@ -69,7 +69,24 @@ impl App {
                 .panic()
             })
             .add_system(system);
+        self.schedules.snapshot.registered_systems += 1;
         self
+    }
+
+    pub fn has_listener<E: Event>(&self) -> bool {
+        self.schedules.has_listener(&std::any::TypeId::of::<E>())
+    }
+
+    pub fn check_listener<E: Event>(&self) -> Result<(), &'static str> {
+        if E::REQUIRES_LISTENER && !self.has_listener::<E>() {
+            Err(std::any::type_name::<E>())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn schedule_snapshot(&self) -> ScheduleSnapshot {
+        self.schedules.snapshot
     }
 
     pub fn tick(&mut self) {

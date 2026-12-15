@@ -300,6 +300,8 @@ EventReadStorage<E: Event>：事件读取存储，私有结构体--持有单一�
     push(&mut self, event: E)
         装填事件：取得事件体所有权并追加到数组
     impl<E: Event> ErasedEventReadStorage for EventReadStorage<E>
+        required_name(&self) -> Option<&'static str>
+            E::REQUIRES_LISTENER为真时返回Some(type_name::<E>())，否则返回None
         擦除存储：私有trait实现
         clear(&mut self)
             清空：清空本次更新事件但保留存储
@@ -310,6 +312,8 @@ EventReadStorage<E: Event>：事件读取存储，私有结构体--持有单一�
 
 ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有不同事件类型的读取存储
     继承：Any + Send + Sync + 'static
+    required_name(&self) -> Option<&'static str>
+        查询要求订阅的事件类型名：私有方法
     clear(&mut self)
         清空本次事件：私有方法
     as_any(&self) -> &dyn Any
@@ -323,6 +327,8 @@ crate公开：
 EventReadStorageRegistry：事件读取存储注册表，crate公开结构体--由World持有
     active: Vec<TypeId>--本帧非空读取存储的类型，crate公开
     storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>--按事件TypeId索引的读取存储
+    required_name(&self, id: &TypeId) -> Option<&'static str>
+        按类型查找存储并调用required_name，缺失时返回None
     new() -> Self
         构造读取注册表：创建空注册表
     reader<E: Event>(&self) -> EventReader<'_, E>
@@ -337,9 +343,13 @@ EventReadStorageRegistry：事件读取存储注册表，crate公开结构体--�
 ```text
 Event：事件，公开trait--可排入World事件队列并由System读取的已构造通知
     继承：Send + Sync + 'static
+    const REQUIRES_LISTENER: bool = true--是否要求System订阅
     实现：由开发者为事件类型显式实现；操作结果由具名普通事件承载Result或其他结果数据，关联标识由调用方定义
 
 EventSnapshot：事件快照，公开结构体--事件队列状态的只读克隆
+    peak_event_count: usize--队列长度历史峰值
+    total_enqueued: u64--累计入队数
+    total_delivered: u64--累计移入ready的事件数
     normal_event_count: usize--已排队且未进入读取存储的事件数，包含延迟事件
     nearest_normal_event_delay: Option<u64>--到下一事件帧最近事件的剩余延迟
 
@@ -351,11 +361,11 @@ EventQueue：事件队列，公开结构体--由World持有，对外不暴露字
     snapshot(&self) -> EventSnapshot
         获取快照：克隆当前快照
     pull_events(&mut self, ready: &mut Vec<Box<dyn ErasedEvent>>)
-        遍历调用开始时的队列长度；到期事件按顺序移入ready，其余事件推进倒计时并留队，更新队列快照
+        遍历调用开始时的队列长度；到期事件按顺序移入ready，每条扣减当前数量并饱和递增total_delivered，其余事件推进倒计时并留队，更新最近延迟
     send_event<E: Event>(&mut self, event: E)
-        发送普通事件：将已构造事件以0延迟追加至队尾，更新事件数及最近延迟
+        发送普通事件：调用send_event_after(event, 0)
     send_event_after<E: Event>(&mut self, event: E, extra_delay_frames: u64)
-        延迟发送普通事件：将已构造事件和额外延迟追加至队尾，更新事件数及最近延迟
+        延迟发送普通事件：将已构造事件和额外延迟追加至队尾，递增当前数量，饱和递增total_enqueued，按队列长度更新峰值，再更新最近延迟
     fast_forward(&mut self)
         快进：若最近延迟大于0，将所有延迟事件的剩余帧数统一减去最近延迟，并将最近延迟更新为0
 
@@ -526,6 +536,8 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
             返回事件读取器
     active_events(&self) -> &[TypeId]
         获取本帧类型：crate公开方法，返回event_registry.active切片
+    required_event_name(&self, id: &TypeId) -> Option<&'static str>
+        查询要求订阅的类型名：crate公开方法，调用event_registry.required_name(id)
     run_system(&mut self, system: &mut dyn System, reads: Arc<[TypeId]>)
         执行系统：crate公开方法，用Some(reads)替换system_reads
         局部Scope持有World可变引用及原权限，调用system.run；Scope::drop在返回或panic展开时恢复原权限
@@ -668,6 +680,8 @@ FunctionSystem<F>：同步函数包装器，公开结构体
 crate公开：
 ```text
 SchedulePlan：计划表，crate公开结构体--由App持有，组织单次Schedule和每帧Schedule的执行顺序
+    snapshot: ScheduleSnapshot--调度统计，crate公开，初始全零
+    warned: HashSet<TypeId>--已发出缺少订阅警告的类型，初始为空
     first_plan: Vec<(bool, usize)>--首帧计划，bool表示是否单次执行
     once: Vec<(String, Schedule)>--单次Schedule
     recurring: Vec<(String, Schedule)>--每帧Schedule
@@ -705,22 +719,32 @@ SchedulePlan：计划表，crate公开结构体--由App持有，组织单次Sche
     first_run(&mut self, world: &mut World)
         执行首帧计划表：私有方法
         行为：
-            按首帧计划记录的类型和下标依次执行对应Schedule
+            按首帧计划记录的类型和下标依次执行对应Schedule，每次返回后将其active长度累加到snapshot.active_systems
             清空首帧计划
             清空首帧执行
             将是否已启动设为真
             将执行逻辑改为continued_run
     continued_run(&mut self, world: &mut World)
         执行计划表：私有方法
-        行为：按数组顺序执行每帧执行中的全部Schedule
+        行为：按数组顺序执行每帧执行中的全部Schedule，每次返回后将其active长度累加到snapshot.active_systems
+    has_listener(&self, id: &TypeId) -> bool
+        查询订阅：crate公开方法，依次查找recurring和once中是否存在by_event含id的阶段
     run(&mut self, world: &mut World)
         执行：crate公开方法
-        行为：调用执行逻辑指向的函数，并传入计划表和&mut World
+        行为：
+            遍历World::active_events，对has_listener为假的类型调用World::required_event_name
+            若取得类型名且插入warned成功，调用tracing::warn，target为mecs::event，event字段为类型名
+            清零snapshot.active_systems，调用执行逻辑指向的函数，并传入计划表和&mut World
+            返回后饱和递增snapshot.total_frames
 ```
 
 公开：
 ```text
 RegisteredSystem = (Box<dyn System>, Arc<[TypeId]>)--系统与读取权限，私有类型别名
+ScheduleSnapshot：调度快照，公开结构体
+    registered_systems: usize--App累计注册的系统数，含单次阶段
+    active_systems: usize--本次调度各阶段去重后执行的系统数之和
+    total_frames: u64--已完成的调度帧数
 Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
     systems: Vec<RegisteredSystem>--已注册系统，私有
     once: bool--是否为单次阶段，私有
@@ -823,8 +847,15 @@ App：应用，公开结构体--持有World和计划表的ECS组合根
             调用计划表::schedule_mut查找阶段
             如果计划表已经启动，终止并报告CoreError::AppAlreadyStarted
             如果阶段不存在，终止并报告CoreError::ScheduleNotFound
-            调用Schedule::add_system转移System所有权
+            调用Schedule::add_system转移System所有权，成功后递增计划表的snapshot.registered_systems
             返回App可变引用
+
+    has_listener<E: Event>(&self) -> bool
+        查询订阅：公开方法，以TypeId::of::<E>()调用计划表::has_listener
+    check_listener<E: Event>(&self) -> Result<(), &'static str>
+        检查订阅：公开方法，E::REQUIRES_LISTENER为真且没有订阅时返回Err(type_name::<E>())，否则返回Ok(())
+    schedule_snapshot(&self) -> ScheduleSnapshot
+        获取调度快照：公开方法，复制计划表的snapshot
 
     tick(&mut self)
         执行一次更新：公开方法

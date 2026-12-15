@@ -39,6 +39,12 @@ fn main() {
 
 帧开始时，World 在队列写锁内取出本帧到期事件并更新倒计时与快照。释放锁后，在 World 线程析构上帧事件，再装入本帧读取区。析构时可向同一队列发送事件，普通事件下一帧可见，延迟事件从下一帧开始倒计时。慢析构仍会延迟 System 执行，但不会占用事件队列写锁。
 
+装配后可用 `app.has_listener::<E>()` 查询当前订阅，或在启动和 CI 中用 `app.check_listener::<E>()` 检查必需类型，缺失时返回 `Err(类型名)`。仅供外部观察、允许无人订阅的通知可在 `impl Event` 中设置 `const REQUIRES_LISTENER: bool = false;`。单次阶段的订阅只在首帧结束前有效。
+
+App 在事件到期后、执行阶段前通过 `mecs::event` 对缺少订阅的必需类型各警告一次，不记录载荷，不影响帧后读取。独立推进 World 或运行 Schedule 不检查订阅。
+
+`world.event_snapshot()` 包含当前队列长度、最近延迟、历史峰值和累计入队、到期出队数。`app.schedule_snapshot()` 返回累计注册数（含单次阶段）、最近一帧实际执行数（含 `always`，多输入去重）和已完成帧数。一次快进只算一帧。字段和排查方法见[开发与诊断](../DEVELOPMENT.md)。
+
 ## 核心对象
 
 - `App`：装配插件、Schedule 与 System，提供 `tick()` 和 `fast_forward_tick()`。
