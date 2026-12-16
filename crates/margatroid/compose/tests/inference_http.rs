@@ -16,7 +16,7 @@ use core_plugin::{App, Entity};
 use inference_core::{
     ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
     InferenceParameters, InferenceRequest, InferenceResponse, InferenceStopReason,
-    InferenceToolCall, InitInference,
+    InferenceToolCall,
 };
 use inference_plugin::InferencePlugin;
 use serde_json::{Value, json};
@@ -240,13 +240,7 @@ impl Fixture {
         let address = app.world_mut().register_address(agent, "/demo/agent").unwrap();
         app.world_mut().insert_component(agent, address);
         install_vm(app.world_mut(), agent, "driver-fixture");
-        let (sender, mut reply) = oneshot::channel();
-        app.world().emit_event(InitInference {
-            agent,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        app.tick();
-        assert!(reply.try_recv().unwrap().is_ok());
+        app.world_mut().insert_component(agent, ActiveInference::default());
         Self {
             app,
             agent,

@@ -57,7 +57,7 @@ assert!(tasks.snapshot().is_empty());
 `ToolConfiguration.timeout_ms` 的正整数表示配置确认后的存活毫秒数，零表示持续存活至显式结束或自然退出。
 `observe` 与 `TaskUpdateContext` 把集合实际变化交给观察者，读游标和输入消息沿各自操作推进。
 
-- 请求和初始化事件：[events](src/events.rs)。
+- 工具执行请求：[events](src/events.rs)。
 - 文字与图片结果转换：[`parse_tool_result`](src/lib.rs) 及 [结果测试](tests/results.rs)。
 - 任务归属与快照：[归属测试](tests/ownership.rs)。
 - 配置预算与截止时间：[配置测试](tests/configuration.rs)。

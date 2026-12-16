@@ -5,7 +5,7 @@ mod types;
 pub use components::{ActiveInference, AgentInferenceConfig};
 use core_plugin::Resource;
 pub use error::{InferenceError, InferenceErrorKind};
-pub use events::{InferenceReply, InferenceRequest, InitInference};
+pub use events::{InferenceReply, InferenceRequest};
 use std::collections::BTreeMap;
 pub use types::*;
 #[derive(Clone, Default, Debug)]

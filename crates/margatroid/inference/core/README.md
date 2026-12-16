@@ -14,7 +14,7 @@
 | `ModelRoutes` / `AgentInferenceConfig` | 路由集合、Agent 参数及安全公共投影 |
 | `ModelConfigFile` / `ModelObserverFactory` | 文件操作闭包及按 owner 绑定的变化回调 |
 
-`InitInference` 为 Agent 挂载默认 `ActiveInference`，已有组件沿用当前值。`InferenceRequest.config.model` 对应路由 id，`ModelRoute.model` 对应上游模型名。
+Agent 创建时同步挂载 `ActiveInference::default()`。`InferenceRequest.config.model` 对应路由 id，`ModelRoute.model` 对应上游模型名。
 
 ## 构造一份领域输入
 
@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## 源码与测试导航
 
 - [公开导出与模型资源](src/lib.rs)：路由、观察工厂和文件闭包接口。
-- [请求事件](src/events.rs)：`InitInference`、`InferenceRequest` 及回复别名。
+- [请求事件](src/events.rs)：`InferenceRequest` 及回复别名。
 - [消息、结果与句柄](src/types.rs)：参数校验、序列化和任务等待。
 - [Agent 组件](src/components.rs)：当前推理及模型公共投影。
 - [错误类型](src/error.rs)：错误分类、说明与结构化 details。

@@ -20,7 +20,7 @@ use core_plugin::{App, Entity};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tool_core::{
-    InitToolTasks, ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
+    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
     ToolExecuteResponse, ToolExecutionLimits, ToolTasks,
 };
 use tool_plugin::ToolPlugin;
@@ -117,13 +117,7 @@ impl Fixture {
                 crate::test_agent_context(),
             ),
         );
-        let (sender, mut reply) = oneshot::channel();
-        app.world().emit_event(InitToolTasks {
-            agent,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        app.tick();
-        assert!(reply.try_recv().unwrap().is_ok());
+        app.world_mut().insert_component(agent, ToolTasks::new());
         Self {
             app,
             agent,

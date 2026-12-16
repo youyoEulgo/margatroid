@@ -19,7 +19,7 @@ mod linux {
     };
     use tokio::sync::oneshot;
     use tool_core::{
-        InitToolTasks, ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks,
+        ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks,
     };
     use tool_plugin::ToolPlugin;
     use tool_resource_core::{read_tool, ToolEntry, Tools};
@@ -108,13 +108,7 @@ mod linux {
                 ),
             );
             app.world_mut().insert_component(agent, tools);
-            let (sender, mut reply) = oneshot::channel();
-            app.world().emit_event(InitToolTasks {
-                agent,
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            app.tick();
-            assert!(reply.try_recv().unwrap().is_ok());
+            app.world_mut().insert_component(agent, ToolTasks::new());
             Self {
                 app,
                 agent,

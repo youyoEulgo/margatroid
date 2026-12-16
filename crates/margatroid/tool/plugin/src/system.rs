@@ -1,17 +1,6 @@
 use crate::types::ToolLaunchResult;
 use core_plugin::World;
-use tool_core::{InitToolTasks, ToolExecuteRequest};
-
-pub(crate) fn init_tool_tasks_system(world: &mut World) {
-    let requests = world
-        .event_reader::<InitToolTasks>()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    for request in requests {
-        crate::handler::handle_init_tool_tasks(world, request);
-    }
-}
+use tool_core::ToolExecuteRequest;
 
 pub(crate) fn tool_execute_system(world: &mut World) {
     for result in world.event_reader::<ToolLaunchResult>() {
