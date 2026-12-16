@@ -15,7 +15,7 @@ use inference_core::ActiveInference;
 use mcl_core::{MclQueue, WorldMclExt};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use storage_core::AgentStorage;
-use tool_core::{ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};
+use tool_core::{TaskChildBinding, ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};
 use tool_resource_core::Tools;
 use workspace_core::{Workspace, WorkspaceState};
 
@@ -176,18 +176,20 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         let control = control.clone();
         move || request_close(sender.clone(), entity, control.clone())
     });
-    if let Err(e) = parent_task.bind_child(entity, task_close(handle.clone())) {
-        retain_and_rollback(
-            world
-                .get_resource::<AsyncRuntimeHandle>()
-                .expect("async runtime missing"),
-            parent_task,
-            handle,
-            Some(reply),
-            error(AgentErrorKind::StartFailed, e),
-        );
-        return;
-    }
+    let binding = match parent_task.bind_child(entity, task_close(handle.clone())) {
+        Ok(binding) => binding,
+        Err(e) => {
+            retain_and_rollback(
+                world.get_resource::<AsyncRuntimeHandle>().expect("async runtime missing"),
+                parent_task,
+                handle,
+                Some(reply),
+                error(AgentErrorKind::StartFailed, e),
+            );
+            return;
+        }
+    };
+    world.insert_component(entity, binding);
     let publication = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let mut waits = installed
             .sync
@@ -378,8 +380,7 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
     match event {
         AgentCloseEvent::Begin { entity, control } => {
             let context = match prepare_close(world, entity) {
-                Ok(Some(context)) => context,
-                Ok(None) => return finish_close(&control, Ok(())),
+                Ok(context) => context,
                 Err(error) => return finish_close(&control, Err(error)),
             };
             let sender = world.event_sender();
@@ -401,10 +402,16 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
             let _ = reply.send(waits);
         }
         AgentCloseEvent::Remove { entity, reply } => {
-            if world.is_alive(entity) {
-                agent_core::remove_agent(world, entity);
+            if !world.contains_component::<Agent>(entity) {
+                let _ = reply.send(Err(cleanup("Agent disappeared before removal")));
+                return;
             }
-            let _ = reply.send(());
+            let binding = world.remove_component::<TaskChildBinding>(entity);
+            agent_core::remove_agent(world, entity);
+            if let Some(binding) = binding {
+                binding.confirm_closed();
+            }
+            let _ = reply.send(Ok(()));
         }
     }
 }
@@ -416,10 +423,7 @@ struct CloseContext {
     storage: AgentStorage,
 }
 
-fn prepare_close(world: &mut World, entity: Entity) -> Result<Option<CloseContext>, AgentError> {
-        if !world.is_alive(entity) {
-            return Ok(None);
-        }
+fn prepare_close(world: &mut World, entity: Entity) -> Result<CloseContext, AgentError> {
         if !world.contains_component::<Agent>(entity) {
             return Err(cleanup("close target is no longer an Agent"));
         }
@@ -445,7 +449,7 @@ fn prepare_close(world: &mut World, entity: Entity) -> Result<Option<CloseContex
             .get_component::<AgentStorage>(entity)
             .ok_or_else(|| cleanup("Agent storage missing"))?
             .clone();
-        Ok(Some(CloseContext { drain, tasks, inference, storage }))
+        Ok(CloseContext { drain, tasks, inference, storage })
 }
 
 async fn close_agent(
@@ -507,5 +511,5 @@ async fn close_agent(
         .map_err(cleanup)?;
     let (reply, rx) = Reply::channel();
     sender.send_event(AgentCloseEvent::Remove { entity, reply });
-    rx.await.map_err(|_| cleanup("World close response lost"))
+    rx.await.map_err(|_| cleanup("World close response lost"))?
 }

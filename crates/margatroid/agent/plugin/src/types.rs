@@ -8,7 +8,7 @@ use tokio::sync::watch;
 pub(crate) enum AgentCloseEvent {
     Begin { entity: Entity, control: Arc<CloseControl> },
     CloseSources { entity: Entity, reply: Reply<Result<Vec<AgentObservationWait>, AgentError>> },
-    Remove { entity: Entity, reply: Reply<()> },
+    Remove { entity: Entity, reply: Reply<Result<(), AgentError>> },
 }
 impl Event for AgentCloseEvent {}
 

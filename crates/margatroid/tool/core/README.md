@@ -39,6 +39,8 @@ assert!(tasks.snapshot().is_empty());
 ```
 
 包含真实句柄、回复端和 finish 回调的完整构造见 [任务测试](tests/tasks.rs) 的 `handle_for`，
+`bind_child` 返回不可克隆的 `TaskChildBinding`，由子实体持有，不延长父任务寿命。同一实体不能重复绑定。子实体独立关闭时，移除前取出凭证，实际清理及移除成功后调用 `confirm_closed()`，凭证析构自动解绑。未经确认就丢弃凭证时，父任务仍保留关闭回调。父任务主动关闭时，`finish_children()` 仍等待各项关闭，失败项保留供重试。创建交接失败时可用 `retain_child_for_cleanup` 保留补偿回调。
+
 异步子资源与补偿清理见 [通用任务测试](tests/generic_tasks.rs)。
 
 ## 输出、输入与查询

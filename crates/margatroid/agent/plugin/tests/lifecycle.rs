@@ -191,13 +191,31 @@ fn creates_all_components_synchronously_and_closes_storage_without_finishing_cre
     assert!(world.contains_component::<ToolTasks>(entity));
     assert!(world.contains_component::<inference_core::ActiveInference>(entity));
     assert!(world.contains_component::<AgentStorage>(entity));
+    assert!(world.contains_component::<TaskChildBinding>(entity));
+    assert!(f.task.child_close(entity).is_some());
     f.close(handle).unwrap();
+    assert!(f.task.child_close(entity).is_none());
     assert!(!f.app.world().is_alive(entity));
     assert!(!f.storage.is_open());
     assert!(
         !f.task.cancel_token().is_cancelled(),
         "Agent close cannot close creator task"
     );
+}
+
+#[test]
+fn unexpected_despawn_does_not_confirm_child_cleanup() {
+    let mut f = Fixture::new(quiet());
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let handle = f.until(&mut rx).unwrap();
+    let entity = handle.entity();
+    assert!(f.app.world_mut().despawn(entity));
+    assert!(f.task.child_close(entity).is_some());
+    assert_eq!(f.close(handle).unwrap_err().kind, AgentErrorKind::CleanupFailed);
+    assert!(f.task.child_close(entity).is_some());
+    assert!(f.storage.is_open());
+    storage_core::close_storage(&f.storage).unwrap();
 }
 
 #[test]
@@ -313,6 +331,7 @@ fn failed_close_can_retry_without_reopening_admission() {
     f.app.world().send_event(req);
     let handle = f.until(&mut rx).unwrap();
     assert!(f.close(handle.clone()).is_err());
+    assert!(f.task.child_close(handle.entity()).is_some());
     let agent = f
         .app
         .world()
@@ -326,6 +345,7 @@ fn failed_close_can_retry_without_reopening_admission() {
         .unwrap()
         .is_accepting());
     f.close(handle.clone()).unwrap();
+    assert!(f.task.child_close(handle.entity()).is_none());
     assert!(!f.app.world().is_alive(handle.entity()));
     assert!(attempts.load(Ordering::Acquire) >= 2);
 }
