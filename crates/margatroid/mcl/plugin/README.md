@@ -4,7 +4,9 @@
 
 ## 核心对象
 
-`mcl_command_system` 声明 `MclCommand` 和 `QueueUnlocked` 两个触发条件，只读取前者。持锁命令完成后发送一次 `QueueUnlocked`，使已排队的请求能在没有新命令时继续执行。
+`mcl_command_system` 只处理本帧 `MclCommand` 和 `QueueUnlocked` 指向的目标，同一目标去重。只有队列非空且被执行锁阻挡时，完成端才发出带完整实体标识的唤醒事件。没有后续命令时，解锁不额外推进一帧。
+
+历史追加和 Block 快照、恢复在实际出队并验证来源后取得目标 `AgentStorage`，无需额外事件索取句柄。执行前检查命令、队列与来源的取消信号，存储操作仍在阻塞工作线程完成；审计仍通过 `StorageRequest` 提交。
 
 `mcl_effect_system` 在同一 schedule 按具体私有事件类型注册 `.on`。异步任务通过事件传递命令身份、取消令牌、操作参数及 `async_runtime_plugin::Reply`。System 在 World 内复检身份和受理状态，直接回复结果；推理、工具和回合收尾的实际等待均在 World 外进行。
 

@@ -5,7 +5,7 @@
 使用 [lua_runtime_core](../../lua_runtime/core/README.md) 安装共享 Lua 宿主能力。
 依赖和 runner 构建目标见 [Cargo 清单](Cargo.toml)。
 
-Agent 和 Workspace 在创建实体时同步挂载 `ToolTasks::new()`。`ToolLaunchResult` 和 `ToolExecuteRequest` 都能触发 `tool_execute_system`，同帧先处理启动结果，再处理执行请求。
+Agent 和 Workspace 在创建实体时同步挂载 `ToolTasks::new()`。`tool_execute_system` 仅由 `ToolExecuteRequest` 触发。
 
 ## 接入时需要的对象
 
@@ -44,13 +44,13 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 ## 一次执行的所有权交接
 
 1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中脚本的 owned 数据。
-2. 注册任务后，System 从 World 取得 `AsyncRuntimeHandle`，直接 `spawn` 持有启动保护和结果发送器的 Future。启动任务把监督器的 `JoinHandle` 交给任务句柄后才放行监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
+2. 注册任务后，System 从 World 取得 `AsyncRuntimeHandle`，直接 `spawn` 持有 `ToolLaunchGuard` 的 Future。启动任务把监督器的 `JoinHandle` 交给任务句柄后才放行监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
 3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 execute。
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
 5. 结束时监督器回收 worker、后代、管道与临时资源，再通过 core 完成移除。
 
 `ToolRuntime` 与 `ServiceOwner` 各持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调只保留对应的 `Weak`。
-启动 Future 捕获 panic 并发送私有 `ToolLaunchResult`，由既有执行 System 处理失败；launch guard 在取消或交接前失败时保留原回复与清理责任。
+启动端直接处理交接错误，并将交接 panic 转为 `SubmitFailed`，无需等待下一帧。显式补偿先解除 guard，避免析构时重复回复或取消。缺少运行时、提交被拒或启动 Future 在交接前被丢弃时，由 guard 析构补偿。交接成功只表示监督器接管，执行结果和真实清理仍由监督器负责。
 
 协议帧经 stdout 的双向版本化 NDJSON 传输，诊断使用 stderr；相关实现入口见 [handler](src/handler.rs)。
 `return_result` 保留任务存活，自身 `finish` 通过执行控制结束 Lua，结束其他任务则等待实际清理。

@@ -461,7 +461,6 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
     app.add_system(
         RuntimePlugin::UPDATE,
         core_plugin::system(crate::system::inference_system)
-            .on::<InferenceLaunchResult>()
             .on::<InferenceSessionCommit>()
             .on::<InferenceCleanupFinished>()
             .on::<InferenceRequest>(),
@@ -625,7 +624,6 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     app.add_system(
         RuntimePlugin::UPDATE,
         core_plugin::system(crate::system::inference_system)
-            .on::<InferenceLaunchResult>()
             .on::<InferenceSessionCommit>()
             .on::<InferenceCleanupFinished>()
             .on::<InferenceRequest>(),
@@ -2092,36 +2090,83 @@ async fn shared_handle_waiters_cover_pending_launch_and_real_join() {
     handle.wait_finished().await.unwrap();
 }
 
+fn launch_guard(
+    handle: &InferenceHandle,
+    request: InferenceRequest,
+    reply: oneshot::Sender<Result<InferenceResponse>>,
+) -> InferenceLaunchGuard {
+    InferenceLaunchGuard {
+        handle: handle.clone(),
+        slot: Arc::new(Mutex::new(Some(InferenceContext {
+            request,
+            reply: Some(reply),
+            http_request: Some(outbound_to("http://127.0.0.1:1".into())),
+            model_config: None,
+            tools: vec![],
+            deadline: tokio::time::Instant::now() + Duration::from_secs(180),
+            client: reqwest::Client::new(),
+            gate: Arc::new(Mutex::new(StreamGate::default())),
+            delivery: delivery(),
+            cleanup_gate: None,
+            session_extension: None,
+            session_identity: "stable-test-session".into(),
+            session_source: Some(SessionSource::from_route(&route(
+                "http://example.invalid/v1".into(),
+            ))),
+            agent_instance: String::new(),
+            world: detached_world_sender(),
+        }))),
+        armed: true,
+    }
+}
+
+#[test]
+fn launch_panic_completes_reply_and_handle_without_world_update() {
+    let handle = pending_handle();
+    let (reply, mut received) = oneshot::channel();
+    // Poll outside Tokio so spawning the supervisor panics.
+    launch_inference(launch_guard(&handle, request(), reply))
+        .now_or_never()
+        .unwrap();
+    let failure = received.try_recv().unwrap().unwrap_err();
+    assert_eq!(failure.kind, Kind::TaskPanicked);
+    assert_eq!(failure.message, "inference launch panicked");
+    assert_eq!(
+        handle
+            .wait_finished()
+            .now_or_never()
+            .unwrap()
+            .unwrap_err()
+            .message,
+        failure.message
+    );
+}
+
+#[tokio::test]
+async fn failed_handoff_replies_directly_and_preserves_existing_join() {
+    let handle = pending_handle();
+    let (release, blocked) = oneshot::channel();
+    handle
+        .attach_task(tokio::spawn(async move { blocked.await.unwrap() }))
+        .unwrap();
+    let (reply, mut received) = oneshot::channel();
+    launch_inference(launch_guard(&handle, request(), reply)).await;
+    let failure = received.try_recv().unwrap().unwrap_err();
+    assert_eq!(failure.kind, Kind::TaskPanicked);
+    assert_eq!(
+        failure.message,
+        "inference task already attached or launch failed"
+    );
+    assert!(handle.wait_finished().now_or_never().is_none());
+    release.send(()).unwrap();
+    handle.wait_finished().await.unwrap();
+}
+
 #[tokio::test]
 async fn launch_guard_preserves_original_reply_and_finishes_pending_handle() {
     let handle = pending_handle();
     let (reply, received) = oneshot::channel();
-    let guard = InferenceLaunchGuard {
-        fallback: InferenceLaunchFallback {
-            handle: handle.clone(),
-            slot: Arc::new(Mutex::new(Some(InferenceContext {
-                request: request(),
-                reply: Some(reply),
-                http_request: Some(outbound_to("http://127.0.0.1:1".into())),
-                model_config: None,
-                tools: vec![],
-                deadline: tokio::time::Instant::now() + Duration::from_secs(180),
-                client: reqwest::Client::new(),
-                gate: Arc::new(Mutex::new(StreamGate::default())),
-                delivery: delivery(),
-                cleanup_gate: None,
-
-                session_extension: None,
-                session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route(
-                    "http://example.invalid/v1".into(),
-                ))),
-                agent_instance: String::new(),
-                world: detached_world_sender(),
-            }))),
-        },
-        armed: true,
-    };
+    let guard = launch_guard(&handle, request(), reply);
     assert!(!handle.is_finished());
     drop(guard);
     assert_eq!(
@@ -2141,33 +2186,7 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
     let (reply, received) = oneshot::channel();
     let input = request();
     input.cancel.cancel();
-    let guard = InferenceLaunchGuard {
-        fallback: InferenceLaunchFallback {
-            handle: handle.clone(),
-            slot: Arc::new(Mutex::new(Some(InferenceContext {
-                request: input,
-                reply: Some(reply),
-                http_request: Some(outbound_to("http://127.0.0.1:1".into())),
-                model_config: None,
-                tools: vec![],
-                deadline: tokio::time::Instant::now() + Duration::from_secs(180),
-                client: reqwest::Client::new(),
-                gate: Arc::new(Mutex::new(StreamGate::default())),
-                delivery: delivery(),
-                cleanup_gate: None,
-
-                session_extension: None,
-                session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route(
-                    "http://example.invalid/v1".into(),
-                ))),
-                agent_instance: String::new(),
-                world: detached_world_sender(),
-            }))),
-        },
-        armed: true,
-    };
-    assert!(launch_inference(guard).await.is_ok());
+    launch_inference(launch_guard(&handle, input, reply)).await;
     handle.wait_finished().await.unwrap();
     let result = received.await.unwrap().unwrap();
     assert_eq!(result.stop_reason, InferenceStopReason::Completed);
@@ -2183,33 +2202,8 @@ async fn ordinary_launch_hands_supervisor_to_registered_shared_handle() {
 async fn dropping_unpolled_launch_releases_context_and_original_reply() {
     let handle = pending_handle();
     let (reply, received) = oneshot::channel();
-    let launch = InferenceLaunchGuard {
-        fallback: InferenceLaunchFallback {
-            handle: handle.clone(),
-            slot: Arc::new(Mutex::new(Some(InferenceContext {
-                request: request(),
-                reply: Some(reply),
-                http_request: Some(outbound_to("http://127.0.0.1:1".into())),
-                model_config: None,
-                tools: vec![],
-                deadline: tokio::time::Instant::now() + Duration::from_secs(180),
-                client: reqwest::Client::new(),
-                gate: Arc::new(Mutex::new(StreamGate::default())),
-                delivery: delivery(),
-                cleanup_gate: None,
-
-                session_extension: None,
-                session_identity: "stable-test-session".into(),
-                session_source: Some(SessionSource::from_route(&route(
-                    "http://example.invalid/v1".into(),
-                ))),
-                agent_instance: String::new(),
-                world: detached_world_sender(),
-            }))),
-        },
-        armed: true,
-    };
-    let context = Arc::downgrade(&launch.fallback.slot);
+    let launch = launch_guard(&handle, request(), reply);
+    let context = Arc::downgrade(&launch.slot);
     let pending = launch_inference(launch);
     assert!(!handle.is_finished());
     drop(pending);
@@ -3573,7 +3567,6 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
             .add_system(
                 app_runtime_plugin::RuntimePlugin::UPDATE,
                 core_plugin::system(crate::system::inference_system)
-                    .on::<InferenceLaunchResult>()
                     .on::<InferenceSessionCommit>()
                     .on::<InferenceCleanupFinished>()
                     .on::<InferenceRequest>(),

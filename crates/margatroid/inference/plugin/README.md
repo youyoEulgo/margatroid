@@ -4,7 +4,7 @@
 
 ## 核心对象
 
-Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceSessionCommit`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
+Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` 通过 `.on()` 分别声明 `InferenceSessionCommit`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
 
 | 对象 | 职责 |
 | --- | --- |
@@ -246,7 +246,7 @@ Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasonin
 
 `InferenceMessage.extension` 对应 `ApiMessage<T>.extension`；具体请求携带通用 `session_identity`，Chat/Messages/Responses/Google 还保留来源校验后的 `session_extension` value；这些私有字段通过 `serde skip` 留在特化边界。缓存键只取稳定身份的 SHA-256 摘要，不读取可变状态。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入移除 extension 后的原始领域消息前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
 
-`handle_inference` 登记共享句柄后直接调用 `AsyncRuntimeHandle::spawn`。拒收时 launch guard 以 `TaskPanicked` 完成原回复和待启动句柄，并由提交方发送清理通知。受理后任务捕获启动 panic，通过 `InferenceLaunchResult` 交付启动结果，再等待共享句柄真实完成才发送 `InferenceCleanupFinished`，运行时停止受理后无需再提交等待任务。
+`handle_inference` 登记共享句柄后直接调用 `AsyncRuntimeHandle::spawn`。拒收或启动前取消时，launch guard 释放时以 `TaskPanicked` 完成原回复和待启动句柄；拒收时由提交方发送清理通知。受理后，启动端直接用交接错误或启动 panic 对应的 `TaskPanicked` 完成补偿，不投递启动结果事件。同一任务等待共享句柄确认启动失败或真实 join 后才发送 `InferenceCleanupFinished`，运行时停止受理后无需再提交等待任务。
 
 ProviderFragment::Extension与SessionExtension通过唯一累积器传递响应更新，二者计入现有响应字节预算。完整消息投影只带消息extension。监督任务通过 `InferenceSessionCommit` 提交带路由来源的会话字符串，等待 `Reply` 确认 World 提交后才发送 full 和原 oneshot 回复。取消、来源退役、实例或请求替换及 Closing 均拒绝写回。`WorldAgentExt::agent_set_session_extension` 的 Agent 插件回调负责数据库先于内存更新。
 

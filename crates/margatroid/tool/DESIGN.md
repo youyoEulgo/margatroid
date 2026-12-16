@@ -54,7 +54,7 @@ ToolPlugin：工具执行插件
                 require 执行设施可用、预算有效、未安装
                 require schedule in [RuntimePlugin::UPDATE, RuntimePlugin::POST_UPDATE]
                 services::install(app)
-                install system(tool_execute_system).on::<ToolLaunchResult>().on::<ToolExecuteRequest>()
+                install system(tool_execute_system).on::<ToolExecuteRequest>()
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
 ToolRuntime(Arc<RuntimeEventSender>)：plugin私有Resource
@@ -155,14 +155,14 @@ ToolExecuteRequest：单次工具请求，公开事件枚举
 crate公开：
 ```text
 tool_execute_system(world: &mut World)
-    处理事件：ToolExecuteRequest、ToolLaunchResult
+    处理事件：ToolExecuteRequest
     接收闭包结果：None
     提交闭包：None
     产出事件：None
     oneshot回复：Result<ToolExecuteResponse, ToolError>
     行为：
         在中止schedule之后执行；
-        ToolLaunchResult为Err时调用其fallback.fail；ToolExecuteRequest -> handle_tool_execute。
+        克隆本帧ToolExecuteRequest，逐个调用handle_tool_execute。
         Registered变体逐请求复检原Agent身份、回合及权限；Path变体仅要求initiator实体存在并拥有ToolTasks，不要求Agent、Tools、MclQueue或AgentStorage。
 
 install_host_requests(app: &mut App)（plugin/src/handler.rs）
@@ -214,8 +214,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         固定本次工具、脚本路径和目录参数，准备owned执行材料，不跨await借用World。
         受理后ToolTask独立持有执行材料；之后Tools记录被删除不影响该任务。
         在plugin构造独立cleanup异步锁、cleanup_proven及TaskFinish回调，从ToolTasks.updates衍生同一来源的ToolTaskHandle，经统一Register入口登记，再把该能力克隆交给工作任务；
-        构造armed的ToolLaunchGuard，直接从World取得AsyncRuntimeHandle及event_sender()，spawn持有guard与结果发送器的Future<Output=()>。缺少运行时或提交被拒时由guard析构收口。
-        Future用AssertUnwindSafe(launch_tool(launch)).catch_unwind捕获panic，转换为带fallback的SubmitFailed，再发送私有ToolLaunchResult；原guard在取消或交接前失败时仍通过原reply收口。
+        构造ToolLaunchGuard::new(context)，从World取得AsyncRuntimeHandle并spawn(launch_tool(launch))。缺少运行时、提交被拒或Future在交接前被丢弃时由guard析构收口，提交被拒另记tracing错误。
         不缓存执行器Handle。
 ```
 
@@ -225,10 +224,15 @@ update_task<R>(context: &TaskUpdateContext, change: impl FnOnce() -> Result<(R, 
     行为：取得必需context.gate，在同一更新门执行具体修改，失败不发布；返回的changed仅在可观察状态实际改变时为true。同门内递增revision，释放门后调用已登记的通用变更回调；客户端投递由plugin绑定的回调负责。
     生产唯一写能力由ToolTaskHandle/ToolTasks方法构造具体闭包，内部可变字段保持私有；网络准备只持Weak集合，读取完整快照时取得同一更新门。
 
-launch_tool(launch: ToolLaunchGuard) -> Future<Output = Result<ToolLaunchOutput, ToolLaunchError>>
+launch_tool(launch: ToolLaunchGuard) -> Future<Output = ()>
     行为：
-        从ToolLaunchGuard取得context槽位，tokio::spawn监督任务先等私有start oneshot；先把真实JoinHandle attach到已登记ToolTaskHandle，再释放start，最后解除guard。
-        attach/提交失败由ToolLaunchFallback保留原context和reply收口；成功返回无字段ToolLaunchOutput，仅表示交接。supervise_tool负责实际结果和执行清理。
+        guard留在catch_unwind外，使用AssertUnwindSafe包装借用guard调用handoff_tool的闭包。
+        成功置armed=false；返回错误直接调用launch.fail，panic转SubmitFailed后调用launch.fail。
+
+handoff_tool(launch: &ToolLaunchGuard) -> Result<(), ToolError>
+    行为：
+        克隆slot，tokio::spawn监督任务等待私有start oneshot；接收失败直接退出，成功则取出slot中的context并在存在时await supervise_tool(context)。
+        先把真实JoinHandle通过attach_task交给已登记的ToolTaskHandle，失败原样返回；再发送start，接收端已关闭则返回SubmitFailed。
 
 supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
     行为：
@@ -632,21 +636,14 @@ RunnerRequest
     arguments: Value
     context: ToolContext
     limits: ToolExecutionLimits
-ToolLaunchResult(pub Result<ToolLaunchOutput, ToolLaunchError>)：plugin私有事件
-    impl Event for ToolLaunchResult
-ToolLaunchOutput：无字段
-ToolLaunchError
-    fallback: Option<ToolLaunchFallback>
-    error: ToolError
-ToolLaunchFallback：Clone
+ToolLaunchGuard
     slot: Arc<Mutex<Option<ToolExecutionContext>>>
     handle: ToolTaskHandle
-    fail(&self, failure: ToolError)
-        行为：未交接context仍在slot时认领原reply、确认未启动清理并complete_cleanup；已交接则只return_result/set_error/cancel，保留实际监督。
-ToolLaunchGuard
-    fallback: ToolLaunchFallback
     armed: bool
-    impl Drop：armed时调用fallback.fail(SubmitFailed)，不丢失尚未交接context。
+    new(context: ToolExecutionContext) -> Self：克隆handle，把context放入slot，置armed=true。
+    fail(&mut self, failure: ToolError)
+        行为：先置armed=false；能取出context则通过原reply返回错误、置cleanup_proven=true并complete_cleanup；已被监督器取走则只return_result/set_error/cancel，保留实际监督。
+    impl Drop：仅armed时调用self.fail(SubmitFailed)。
 RunnerFrame::Host { request_id: String, method: String, arguments: Value }
     行为：工具bin复用公共Lua宿主服务协议，宿主自动绑定实际任务身份，不接受脚本伪造source。
 LuaExecutionTask（tool_core公开组件）

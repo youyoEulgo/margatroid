@@ -1,5 +1,4 @@
-use crate::types::{Reply, StorageContext, StorageOutput, StorageResult, StorageTaskError};
-use app_runtime_plugin::WorldEventExt;
+use crate::types::{Reply, StorageContext};
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::World;
 use std::{
@@ -52,7 +51,6 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
         active: true.into(),
     });
     let context = StorageContext {
-        owner: request.owner,
         storage,
         operation: request.operation,
         cancel: request.cancel,
@@ -61,20 +59,12 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
     };
     let submitted = catch_unwind(AssertUnwindSafe(|| {
         let runtime = world.get_resource::<AsyncRuntimeHandle>()?;
-        let events = world.event_sender();
         runtime
             .spawn(async move {
-                let owner = context.owner;
                 let reply = context.reply.clone();
-                let result = match tokio::spawn(storage_task(context)).await {
-                    Ok(result) => result,
-                    Err(error) => Err(StorageTaskError {
-                        owner: Some(owner),
-                        reply: Some(reply),
-                        error: StorageError::new(K::WorkerFailed, error),
-                    }),
-                };
-                events.send_event(StorageResult(result));
+                if let Err(error) = tokio::spawn(storage_task(context)).await {
+                    deliver(&reply, Err(StorageError::new(K::WorkerFailed, error)));
+                }
             })
             .ok()
     }));
@@ -86,23 +76,6 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
                 "storage task submission failed",
             )),
         );
-    }
-}
-pub(crate) fn handle_storage_result(
-    world: &mut World,
-    result: Result<StorageOutput, StorageTaskError>,
-) {
-    match result {
-        Ok(output) => {
-            let _owner_present = world.is_alive(output.owner);
-            deliver(&output.reply, Ok(output.value.clone()));
-        }
-        Err(error) => {
-            let _owner_present = error.owner.is_some_and(|owner| world.is_alive(owner));
-            if let Some(reply) = &error.reply {
-                deliver(reply, Err(error.error.clone()));
-            }
-        }
     }
 }
 struct WorkerGuard {
@@ -142,9 +115,8 @@ impl Drop for WorkerGuard {
         }
     }
 }
-async fn storage_task(context: StorageContext) -> Result<StorageOutput, StorageTaskError> {
+async fn storage_task(context: StorageContext) {
     let StorageContext {
-        owner,
         storage,
         operation,
         cancel,
@@ -154,7 +126,7 @@ async fn storage_task(context: StorageContext) -> Result<StorageOutput, StorageT
     let (sender, receiver) = mpsc::sync_channel(1);
     let mut guard = WorkerGuard {
         completion: receiver,
-        reply: reply.clone(),
+        reply,
         active: true,
         worker: None,
     };
@@ -188,23 +160,8 @@ async fn storage_task(context: StorageContext) -> Result<StorageOutput, StorageT
         ))
     });
     guard.active = false;
-    if let Err(error) = joined {
-        return Err(StorageTaskError {
-            owner: Some(owner),
-            reply: Some(reply),
-            error: StorageError::new(K::CommitUnknown, error),
-        });
-    }
-    match result {
-        Ok(value) => Ok(StorageOutput {
-            owner,
-            reply,
-            value,
-        }),
-        Err(error) => Err(StorageTaskError {
-            owner: Some(owner),
-            reply: Some(reply),
-            error,
-        }),
-    }
+    let result = joined
+        .map_err(|error| StorageError::new(K::CommitUnknown, error))
+        .and(result);
+    deliver(&guard.reply, result);
 }

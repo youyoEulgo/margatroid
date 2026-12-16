@@ -339,28 +339,16 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
         .expect("ActiveInference remains present")
         .current = Some(handle.clone());
     let launch = InferenceLaunchGuard {
-        fallback: InferenceLaunchFallback {
-            slot: Arc::new(Mutex::new(Some(context))),
-            handle: handle.clone(),
-        },
+        slot: Arc::new(Mutex::new(Some(context))),
+        handle: handle.clone(),
         armed: true,
     };
-    let fallback = launch.fallback.clone();
     let rejected_cleanup = cleanup.clone();
     if let Err(failure) = world
         .get_resource::<AsyncRuntimeHandle>()
         .expect("inference async runtime missing")
         .spawn(async move {
-            let result = std::panic::AssertUnwindSafe(launch_inference(launch))
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| {
-                    Err(InferenceLaunchError {
-                        fallback: Some(fallback),
-                        error: error(Kind::TaskPanicked, "inference launch panicked"),
-                    })
-                });
-            events.send_event(InferenceLaunchResult(result));
+            launch_inference(launch).await;
             // Keep the runtime's tracked task alive through the supervisor join.
             notify_cleanup(handle, events, cleanup).await;
         })
@@ -382,13 +370,14 @@ async fn notify_cleanup(
     events.send_event(cleanup);
 }
 
-#[derive(Clone)]
-pub(crate) struct InferenceLaunchFallback {
+struct InferenceLaunchGuard {
     slot: Arc<Mutex<Option<InferenceContext>>>,
     handle: InferenceHandle,
+    armed: bool,
 }
-impl InferenceLaunchFallback {
-    pub(crate) fn fail(&self, failure: InferenceError) {
+impl InferenceLaunchGuard {
+    fn fail(&mut self, failure: InferenceError) {
+        self.armed = false;
         self.handle.fail_launch(failure.clone());
         if let Some(mut context) = self
             .slot
@@ -400,25 +389,26 @@ impl InferenceLaunchFallback {
         }
     }
 }
-struct InferenceLaunchGuard {
-    fallback: InferenceLaunchFallback,
-    armed: bool,
-}
 impl Drop for InferenceLaunchGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.fallback.fail(error(
+            self.fail(error(
                 Kind::TaskPanicked,
                 "inference launch failed before supervisor handoff",
             ));
         }
     }
 }
-#[allow(clippy::result_large_err)] // The owned fallback preserves the original reply on failed handoff.
-async fn launch_inference(
-    mut launch: InferenceLaunchGuard,
-) -> Result<InferenceLaunchOutput, InferenceLaunchError> {
-    let slot = launch.fallback.slot.clone();
+async fn launch_inference(mut launch: InferenceLaunchGuard) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach_supervisor(&launch))) {
+        Ok(Ok(())) => launch.armed = false,
+        Ok(Err(failure)) => launch.fail(failure),
+        Err(_) => launch.fail(error(Kind::TaskPanicked, "inference launch panicked")),
+    }
+}
+
+fn attach_supervisor(launch: &InferenceLaunchGuard) -> Result<(), InferenceError> {
+    let slot = launch.slot.clone();
     // Do not let the supervisor claim its context until the registered handle
     // owns the real task, including on a failed attach.
     let (start, started) = tokio::sync::oneshot::channel();
@@ -434,17 +424,9 @@ async fn launch_inference(
             supervise_inference(context).await;
         }
     });
-    launch
-        .fallback
-        .handle
-        .attach_task(task)
-        .map_err(|error| InferenceLaunchError {
-            error,
-            fallback: Some(launch.fallback.clone()),
-        })?;
+    launch.handle.attach_task(task)?;
     let _ = start.send(());
-    launch.armed = false;
-    Ok(InferenceLaunchOutput)
+    Ok(())
 }
 
 fn prepare_domain(

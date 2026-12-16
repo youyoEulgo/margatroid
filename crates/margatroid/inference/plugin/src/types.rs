@@ -4864,15 +4864,3 @@ mod opaque_assistant_tests {
         }
     }
 }
-
-#[derive(Clone)]
-pub(crate) struct InferenceLaunchOutput;
-#[derive(Clone)]
-pub(crate) struct InferenceLaunchError {
-    pub fallback: Option<crate::handler::InferenceLaunchFallback>,
-    pub error: InferenceError,
-}
-/// Private result delivery owned by the inference launch boundary.
-#[derive(Clone)]
-pub(crate) struct InferenceLaunchResult(pub Result<InferenceLaunchOutput, InferenceLaunchError>);
-impl Event for InferenceLaunchResult {}

@@ -206,13 +206,3 @@ pub(crate) struct WorkerBridge {
 pub(crate) struct NoExternalSchema;
 
 pub(crate) type SharedBridge = Arc<WorkerBridge>;
-
-#[derive(Clone)]
-pub(crate) struct ToolLaunchOutput;
-#[derive(Clone)]
-pub(crate) struct ToolLaunchError {
-    pub fallback: Option<crate::handler::ToolLaunchFallback>,
-    pub error: ToolError,
-}
-pub(crate) struct ToolLaunchResult(pub Result<ToolLaunchOutput, ToolLaunchError>);
-impl core_plugin::Event for ToolLaunchResult {}

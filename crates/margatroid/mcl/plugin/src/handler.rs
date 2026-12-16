@@ -44,7 +44,10 @@ pub(crate) fn respond(request: &MclCommand, result: Result<MclValue, MclError>) 
     }
 }
 
-fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> {
+fn validate_source(
+    world: &World,
+    request: &MclCommand,
+) -> Result<Option<CancellationToken>, MclError> {
     let agent = world
         .get_component::<Agent>(request.target)
         .ok_or_else(|| error(MclErrorKind::TargetMissing, "MCL target Agent is missing"))?;
@@ -76,7 +79,7 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
                     "external MCL source is closed",
                 ));
             }
-            return Ok(());
+            return Ok(Some(cancel.clone()));
         }
     };
     if !world.is_alive(source) {
@@ -105,7 +108,7 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
             if handle.cancel_token().is_cancelled() || handle.is_cleanup_complete() {
                 return Err(error(MclErrorKind::SourceInvalid, "source task closed"));
             }
-            return Ok(());
+            return Ok(Some(handle.cancel_token()));
         }
         let vm = world
             .get_component::<DriverLuaVm>(source)
@@ -116,8 +119,9 @@ fn validate_source(world: &World, request: &MclCommand) -> Result<(), MclError> 
                 "Driver source instance is stale",
             ));
         }
+        return Ok(Some(vm.cancel.clone()));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) fn handle_command(world: &mut World, mut request: MclCommand) {
@@ -159,8 +163,16 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
         let Some(queue) = world.get_component_mut::<MclQueue>(target) else {
             return;
         };
-        if queue.locked.load(Ordering::Acquire) {
+        if queue.commands.is_empty() {
             return;
+        }
+        // Register the waiter under the same lock used to release the active command.
+        if queue.locked.load(Ordering::Acquire) {
+            let _active = lock(&queue.active);
+            if queue.locked.load(Ordering::Acquire) {
+                queue.waiting.store(true, Ordering::Relaxed);
+                return;
+            }
         }
         let Some(request) = queue.commands.pop_front() else {
             return;
@@ -179,15 +191,18 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             queue.drain.completed(None);
             continue;
         }
-        if let Err(failed) = validate_source(world, &request) {
-            respond(&request, Err(failed));
-            world
-                .get_component::<MclQueue>(target)
-                .unwrap()
-                .drain
-                .completed(None);
-            continue;
-        }
+        let source_cancel = match validate_source(world, &request) {
+            Ok(token) => token,
+            Err(failed) => {
+                respond(&request, Err(failed));
+                world
+                    .get_component::<MclQueue>(target)
+                    .unwrap()
+                    .drain
+                    .completed(None);
+                continue;
+            }
+        };
         let operation = match parse_instruction(&request.instruction) {
             Ok(operation) => operation,
             Err(failed) => {
@@ -215,6 +230,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             request: request.clone(),
             active: queue.active.clone(),
             locked: queue.locked.clone(),
+            waiting: queue.waiting.clone(),
             owns_lock,
             drain: queue.drain.clone(),
             world: world.event_sender(),
@@ -224,7 +240,22 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
         let instance = world
             .get_component::<agent_core::Agent>(target)
             .map(|agent| agent.instance().to_owned());
+        let storage = match &operation {
+            MclOperation::Effect { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "history_append" | "block_snapshot" | "block_snapshots" | "block_restore"
+                ) =>
+            {
+                world
+                    .get_component::<storage_core::AgentStorage>(target)
+                    .cloned()
+            }
+            _ => None,
+        };
         let context = CommandContext {
+            storage,
+            source_cancel,
             request,
             operation,
             cancel,
@@ -255,9 +286,7 @@ pub(crate) fn handle_queue(world: &mut World, target: Entity) {
             // already replied, removed the active entry and released any lock.
             continue;
         }
-        if owns_lock {
-            return;
-        }
+        // Recheck the queue even after a locking submission: it may already be done.
     }
 }
 
@@ -653,14 +682,24 @@ async fn effect_reply<T>(receiver: oneshot::Receiver<Result<T, MclError>>) -> Re
         .map_err(|_| error(MclErrorKind::CleanupFailed, "MCL effect reply was lost"))?
 }
 
-async fn agent_storage(context: &CommandContext) -> Result<storage_core::AgentStorage, MclError> {
-    let (reply, receiver) = Reply::channel();
-    context.events.send_event(GetAgentStorage {
-        request: context.request.clone(),
-        cancel: context.cancel.clone(),
-        reply,
-    });
-    effect_reply(receiver).await
+fn agent_storage(context: &CommandContext) -> Result<storage_core::AgentStorage, MclError> {
+    if context.cancel.is_cancelled() || context.request.cancel.is_cancelled() {
+        return Err(error(
+            MclErrorKind::Cancelled,
+            "MCL command cancelled before storage action",
+        ));
+    }
+    if context
+        .source_cancel
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err(error(MclErrorKind::SourceInvalid, "MCL source is closed"));
+    }
+    context
+        .storage
+        .clone()
+        .ok_or_else(|| error(MclErrorKind::StorageFailed, "Agent storage is missing"))
 }
 
 #[derive(Clone)]
@@ -730,28 +769,6 @@ impl SetModel {
             world.insert_component(request.target, config);
         }
         Ok(MclValue::Unit)
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct GetAgentStorage {
-    request: MclCommand,
-    cancel: CancellationToken,
-
-    reply: Reply<Result<storage_core::AgentStorage, MclError>>,
-}
-impl core_plugin::Event for GetAgentStorage {}
-
-impl GetAgentStorage {
-    fn apply(self, world: &mut World) -> Result<storage_core::AgentStorage, MclError> {
-        let Self {
-            request, cancel, ..
-        } = self;
-        check_action(world, &request, &cancel)?;
-        world
-            .get_component::<storage_core::AgentStorage>(request.target)
-            .cloned()
-            .ok_or_else(|| error(MclErrorKind::StorageFailed, "Agent storage is missing"))
     }
 }
 
@@ -1057,15 +1074,6 @@ pub(super) fn mcl_effect_system(world: &mut World) {
         let _ = reply.send(event.apply(world));
     }
     for event in world
-        .event_reader::<GetAgentStorage>()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>()
-    {
-        let reply = event.reply.clone();
-        let _ = reply.send(event.apply(world));
-    }
-    for event in world
         .event_reader::<SelectSandbox>()
         .into_iter()
         .cloned()
@@ -1349,7 +1357,7 @@ async fn execute_effect(
         }
         "history_append" => {
             let messages = effect_messages(context, arguments.next().unwrap()).await?;
-            let storage = agent_storage(context).await?;
+            let storage = agent_storage(context)?;
             let turn = context.turn.clone();
             let cancel = context.cancel.clone();
             let recorded = tokio::task::spawn_blocking(move || {
@@ -1462,7 +1470,7 @@ async fn execute_block_effect(
     } else {
         None
     };
-    let storage = agent_storage(context).await?;
+    let storage = agent_storage(context)?;
     let instance = context.instance.clone();
     let name = name.to_owned();
     let cancel = context.cancel.clone();

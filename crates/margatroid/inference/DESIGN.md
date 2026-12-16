@@ -76,7 +76,7 @@ InferencePlugin：单次推理执行插件
                 检查运行设施，拒绝重复安装；
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
                 安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
-                system(inference_system).on::<InferenceLaunchResult>().on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
+                system(inference_system).on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
                 推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
 
@@ -129,14 +129,14 @@ InferenceRequest：推理请求，公开事件
 ```text
 -- crate公开
 inference_system(world: &mut World)
-    处理事件：InferenceLaunchResult、InferenceSessionCommit、InferenceCleanupFinished、InferenceRequest
-    接收异步结果：InferenceLaunchResult、InferenceCleanupFinished
+    处理事件：InferenceSessionCommit、InferenceCleanupFinished、InferenceRequest
+    接收异步结果：InferenceCleanupFinished
     提交任务：handle_inference直接spawn启动和等待监督任务的future
     产出事件：启动拒收时发送InferenceCleanupFinished
     oneshot回复：Result<InferenceResponse, InferenceError>
     行为：
         所在schedule严格晚于中止System所在schedule；
-        启动失败时调用已有fallback.fail；InferenceSessionCommit -> handle_session_commit；
+        InferenceSessionCommit -> handle_session_commit；
         InferenceCleanupFinished -> wake_current，核对来源存活、Entity、非Closing的Agent实例、请求id、来源Arc和句柄完成状态后才唤醒Agent，不自动finish_turn；
         InferenceRequest -> handle_inference。
 ```
@@ -173,17 +173,20 @@ handle_inference(world: &mut World, request: InferenceRequest)
         无文件服务的显式内存测试仍在受理时prepare_domain/build_request并交付已有http_request；后续工具调用始终按当前Tools查找并校验参数。
         从World唯一Clients克隆共享槽位；使用本次InferenceHandle持有的source_alive租约，固定完整Agent Entity/Agent.instance、显式可选turn及generation身份；每次发送重新筛选当前webui接收者，不固定起始发送器快照；
         同步登记尚未启动的共享InferenceHandle，防止异步提交窗口受理重叠请求；
-        取得RuntimeEventSender，直接由AsyncRuntimeHandle::spawn提交持有launch guard的future；FutureExt::catch_unwind将launch_inference的panic映射为TaskPanicked并保留fallback，发送私有InferenceLaunchResult，再await notify_cleanup。
+        取得RuntimeEventSender，直接由AsyncRuntimeHandle::spawn提交持有launch guard的future；依次await launch_inference和notify_cleanup。
         spawn拒收时future释放guard，完成原reply与待启动句柄；记录错误并发送InferenceCleanupFinished。
         ClientFrame::Text只携带已编码分片，不导入Axum消息、DTO插件或服务器框架发送器。
 ```
 
 ```text
 -- 私有
-launch_inference(mut launch: InferenceLaunchGuard) -> Future<Output = Result<InferenceLaunchOutput, InferenceLaunchError>>
+launch_inference(mut launch: InferenceLaunchGuard) -> Future<Output = ()>
     行为：
-        在监督future内启动supervise_inference，将真实JoinHandle写入已登记共享句柄；通过oneshot启动门阻止任务在attach_task前认领context，成功交接后解除launch guard。
-        返回仅表示启动交接，不能解除ActiveInference并发限制。启动失败记录错误、完成原reply及启动失败通知，不保留一个永远未启动的句柄。
+        std::panic::catch_unwind包裹attach_supervisor(&launch)；成功解除guard，交接错误直接调用launch.fail，panic映射为TaskPanicked后调用launch.fail。
+
+attach_supervisor(launch: &InferenceLaunchGuard) -> Result<(), InferenceError>
+    行为：
+        tokio::spawn监督任务，通过oneshot启动门阻止任务在attach_task前认领context并调用supervise_inference。attach_task失败直接返回错误，启动门关闭使任务退出；成功写入真实JoinHandle后放行。
 
 supervise_inference(context: InferenceContext) -> Future<Output = ()>
     行为：
@@ -325,11 +328,7 @@ StreamDelivery：前端出口，私有类型
     clients: Clients
     diagnostic_storage: Option<AgentStorage>--受理时从同一Agent捕获的既有存储，供HTTP worker报告，不进入Client载荷
     source_alive: Arc<AtomicBool>--本次InferenceHandle持有的来源租约，不来自Agent字段；Agent关闭或实际来源替换时显式退休；普通取消与回合中止保留租约，允许同generation终态full
-InferenceLaunchOutput：已将监督任务交给共享句柄的启动事实
-InferenceLaunchError：error: InferenceError及fallback: Option<InferenceLaunchFallback>，Clone
-InferenceLaunchResult(Result<InferenceLaunchOutput, InferenceLaunchError>)：私有Event，Clone，由inference_system读取
-InferenceLaunchFallback：slot: Arc<Mutex<Option<InferenceContext>>>、handle: InferenceHandle；fail标记启动失败，认领context后finish_inference
-InferenceLaunchGuard：fallback: InferenceLaunchFallback、armed: bool；Drop在armed时通过fallback.fail收口启动失败
+InferenceLaunchGuard：slot: Arc<Mutex<Option<InferenceContext>>>、handle: InferenceHandle、armed: bool；fail解除guard，调用handle.fail_launch标记待启动句柄失败，若能认领context则调用finish_inference完成原reply；Drop在armed时以TaskPanicked调用fail
 InferenceCleanupFinished：agent: Entity、request_id: String、source: Arc<AtomicBool>、instance: String；私有Event，Clone
 InferenceSessionCommit：agent: Entity、instance: String、request_id: String、source: Arc<AtomicBool>、cancel: CancellationToken、value: String、reply: Reply<Result<(), InferenceError>>；私有Event，Clone
 

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState};
-use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
+use app_runtime_plugin::RuntimeEventSender;
 use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, Event, World};
 use futures_util::{FutureExt, StreamExt};
@@ -36,8 +36,7 @@ use workspace_core::Workspace;
 use crate::ToolPlugin;
 use crate::types::{
     HostFrame, HostWire, NoExternalSchema, RunnerFrame, RunnerRequest, RunnerWire, SharedBridge,
-    ToolContext, ToolExecutionContext, ToolLaunchError, ToolLaunchOutput, ToolLaunchResult,
-    WorkerBridge,
+    ToolContext, ToolExecutionContext, WorkerBridge,
 };
 
 fn error(kind: Kind, message: impl Into<String>) -> ToolError {
@@ -306,34 +305,15 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         runner_path: config.runner_path,
         limits: config.limits,
         configuration: None,
-        handle: handle.clone(),
+        handle,
         tasks,
         input,
     };
-    let launch = ToolLaunchGuard {
-        fallback: ToolLaunchFallback {
-            slot: Arc::new(Mutex::new(Some(context))),
-            handle,
-        },
-        armed: true,
-    };
+    let launch = ToolLaunchGuard::new(context);
     let Some(runtime) = world.get_resource::<AsyncRuntimeHandle>() else {
         return; // The armed guard reports SubmitFailed and releases the registered task.
     };
-    let sender = world.event_sender();
-    let fallback = launch.fallback.clone();
-    if let Err(failure) = runtime.spawn(async move {
-        let result = std::panic::AssertUnwindSafe(launch_tool(launch))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| {
-                Err(ToolLaunchError {
-                    fallback: Some(fallback),
-                    error: error(Kind::SubmitFailed, "tool launch panicked"),
-                })
-            });
-        sender.send_event(ToolLaunchResult(result));
-    }) {
+    if let Err(failure) = runtime.spawn(launch_tool(launch)) {
         // Rejection drops the future and its armed launch guard.
         tracing::error!(?failure, "tool launch submission failed");
     }
@@ -389,13 +369,22 @@ impl CleanupToolTask {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct ToolLaunchFallback {
+struct ToolLaunchGuard {
     slot: Arc<Mutex<Option<ToolExecutionContext>>>,
     handle: ToolTaskHandle,
+    armed: bool,
 }
-impl ToolLaunchFallback {
-    pub(crate) fn fail(&self, failure: ToolError) {
+impl ToolLaunchGuard {
+    fn new(context: ToolExecutionContext) -> Self {
+        Self {
+            handle: context.handle.clone(),
+            slot: Arc::new(Mutex::new(Some(context))),
+            armed: true,
+        }
+    }
+
+    fn fail(&mut self, failure: ToolError) {
+        self.armed = false;
         if let Some(mut context) = self
             .slot
             .lock()
@@ -414,22 +403,27 @@ impl ToolLaunchFallback {
         }
     }
 }
-struct ToolLaunchGuard {
-    fallback: ToolLaunchFallback,
-    armed: bool,
-}
 impl Drop for ToolLaunchGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.fallback.fail(error(
+            self.fail(error(
                 Kind::SubmitFailed,
                 "tool launch failed before supervisor handoff",
             ));
         }
     }
 }
-async fn launch_tool(mut launch: ToolLaunchGuard) -> Result<ToolLaunchOutput, ToolLaunchError> {
-    let slot = launch.fallback.slot.clone();
+async fn launch_tool(mut launch: ToolLaunchGuard) {
+    // Keep the guard outside the unwind boundary so Drop cannot race error handling.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handoff_tool(&launch))) {
+        Ok(Ok(())) => launch.armed = false,
+        Ok(Err(failure)) => launch.fail(failure),
+        Err(_) => launch.fail(error(Kind::SubmitFailed, "tool launch panicked")),
+    }
+}
+
+fn handoff_tool(launch: &ToolLaunchGuard) -> Result<(), ToolError> {
+    let slot = launch.slot.clone();
     // Do not let the supervisor claim its context until the registered handle
     // owns the real task, including on a failed attach.
     let (start, started) = tokio::sync::oneshot::channel();
@@ -445,17 +439,10 @@ async fn launch_tool(mut launch: ToolLaunchGuard) -> Result<ToolLaunchOutput, To
             supervise_tool(context).await;
         }
     });
-    launch
-        .fallback
-        .handle
-        .attach_task(task)
-        .map_err(|error| ToolLaunchError {
-            error,
-            fallback: Some(launch.fallback.clone()),
-        })?;
-    let _ = start.send(());
-    launch.armed = false;
-    Ok(ToolLaunchOutput)
+    launch.handle.attach_task(task)?;
+    start
+        .send(())
+        .map_err(|_| error(Kind::SubmitFailed, "tool supervisor dropped before start"))
 }
 
 fn complete_reply(
@@ -3393,17 +3380,39 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         let (_app, _sender, context) = injection_fixture();
         let tasks = context.tasks.clone();
         let handle = context.handle.clone();
-        let launch = super::ToolLaunchGuard {
-            fallback: super::ToolLaunchFallback {
-                slot: Arc::new(Mutex::new(Some(context))),
-                handle: handle.clone(),
-            },
-            armed: true,
-        };
-        drop(super::launch_tool(launch));
+        drop(launch_tool(ToolLaunchGuard::new(context)));
         assert!(handle.has_returned());
         assert!(handle.is_cleanup_complete());
         assert!(tasks.list().is_empty());
+    }
+
+    #[test]
+    fn launch_panic_compensates_once_without_a_world_update() {
+        let (_app, _sender, context) = injection_fixture();
+        let tasks = context.tasks.clone();
+        let handle = context.handle.clone();
+        // Poll outside Tokio so spawning the supervisor panics.
+        launch_tool(ToolLaunchGuard::new(context))
+            .now_or_never()
+            .unwrap();
+        assert!(handle.has_returned());
+        assert!(handle.is_cleanup_complete());
+        assert!(tasks.list().is_empty());
+        assert!(!handle.cancel_token().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn attach_failure_compensates_once_without_a_world_update() {
+        let (_app, _sender, context) = injection_fixture();
+        let tasks = context.tasks.clone();
+        let handle = context.handle.clone();
+        handle.attach_task(tokio::spawn(async {})).unwrap();
+        handle.wait_execution_ended().await.unwrap();
+        launch_tool(ToolLaunchGuard::new(context)).await;
+        assert!(handle.has_returned());
+        assert!(handle.is_cleanup_complete());
+        assert!(tasks.list().is_empty());
+        assert!(!handle.cancel_token().is_cancelled());
     }
 
     #[test]
