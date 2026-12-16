@@ -36,9 +36,14 @@ fn wait(
     app: &mut App,
     rx: &mut oneshot::Receiver<Result<StorageValue, StorageError>>,
 ) -> Result<StorageValue, StorageError> {
+    app.tick();
+    wait_without_tick(rx)
+}
+fn wait_without_tick(
+    rx: &mut oneshot::Receiver<Result<StorageValue, StorageError>>,
+) -> Result<StorageValue, StorageError> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        app.tick();
         match rx.try_recv() {
             Ok(result) => return result,
             Err(oneshot::error::TryRecvError::Closed) => panic!("reply lost"),
@@ -89,6 +94,26 @@ fn oneshot_worker_persists_and_cancel_after_commit_keeps_success() {
     );
 }
 #[test]
+fn accepted_read_replies_without_another_tick_or_live_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
+    let mut app = app();
+    let owner = app.world_mut().spawn();
+    app.world_mut().insert_component(owner, storage);
+    let mut rx = request(
+        &app,
+        owner,
+        StorageOperation::ReadHistoryEntries,
+        CancellationToken::new(),
+    );
+    app.tick();
+    app.world_mut().despawn(owner);
+    assert_eq!(
+        wait_without_tick(&mut rx).unwrap(),
+        StorageValue::HistoryEntries(vec![])
+    );
+}
+#[test]
 fn generation_mismatch_and_cancelled_request_never_execute() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
@@ -116,7 +141,7 @@ fn generation_mismatch_and_cancelled_request_never_execute() {
     );
 }
 #[test]
-fn actual_write_errors_return_through_original_oneshot() {
+fn actual_write_errors_return_through_original_oneshot_without_another_tick() {
     let dir = tempfile::tempdir().unwrap();
     let storage =
         open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "scalar=1").unwrap();
@@ -140,7 +165,7 @@ fn actual_write_errors_return_through_original_oneshot() {
 #[cfg(unix)]
 #[test]
 fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt};
+    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, os::unix::fs::OpenOptionsExt};
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
     let cfg = dir.path().join("cfg");
@@ -148,6 +173,14 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     std::fs::remove_file(&cfg).unwrap();
     let name = CString::new(cfg.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    // Open both ends before dispatch so neither side blocks in open().
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&cfg)
+        .unwrap();
+    let mut writer = std::fs::OpenOptions::new().write(true).open(&cfg).unwrap();
+    drop(reader);
     let mut app = app();
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, storage);
@@ -161,7 +194,13 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
         CancellationToken::new(),
     );
     app.tick();
-    let mut writer = std::fs::OpenOptions::new().write(true).open(&cfg).unwrap();
+    // Only the worker can receive this TOML whitespace; keep EOF pending.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while let Err(error) = writer.write_all(b"\n") {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(Instant::now() < deadline, "worker did not open FIFO");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(matches!(
         rx.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)

@@ -13,9 +13,9 @@ System分别列出请求事件、结果事件、任务提交及oneshot回复，�
 # lib         core/src/lib.rs；core/src/blocks.rs；core/src/blocks/publication.rs；core/src/messages.rs；core/src/pages.rs；core/src/logs.rs；core/src/types.rs；plugin/src/lib.rs；core/src/close_tests.rs  数据库、快照发布、消息、分页、日志与插件安装；close_tests仅在cfg(test)下编译
 # components  core/src/components.rs  AgentStorage
 # events      core/src/events.rs  存储请求
-# system      plugin/src/system.rs  请求和异步结果路由
+# system      plugin/src/system.rs  请求路由
 # handler     plugin/src/handler.rs  句柄取得、worker提交与回复
-# types       plugin/src/types.rs  异步上下文和输出
+# types       plugin/src/types.rs  异步上下文和回复守卫
 # types pub   core/src/types.rs；core/src/blocks.rs；core/src/messages.rs  Block、设置、历史、Agent日志及推理会话状态类型
 # error       core/src/error.rs  StorageError
 ```
@@ -281,7 +281,7 @@ StoragePlugin：存储执行插件
     schedule: String
     impl Plugin for StoragePlugin
         build(self, app: &mut App)
-            行为：检查异步设施，拒绝重复安装；注册system(storage_system).on::<StorageRequest>().on::<StorageResult>()。
+            行为：检查异步设施，拒绝重复安装；注册system(storage_system).on::<StorageRequest>()。
 ```
 
 # components
@@ -329,11 +329,11 @@ crate公开：
 ```text
 storage_system(world: &mut World)
     处理事件：StorageRequest
-    接收结果事件：StorageResult(Result<StorageOutput, StorageTaskError>)
+    接收结果事件：None
     提交任务：handle_storage_request直接调用AsyncRuntimeHandle::spawn
-    产出事件：监督Future发送StorageResult
+    产出事件：None
     oneshot回复：Result<StorageValue, StorageError>
-    行为：分别收集请求和结果；先逐条handle_storage_result(world, result.0)，再逐条handle_storage_request(world, request)。
+    行为：克隆并收集请求，逐条调用handle_storage_request(world, request)。
 ```
 
 # handler
@@ -345,19 +345,16 @@ crate公开：
 handle_storage_request(world: &mut World, request: StorageRequest)
     行为：
         认领reply，按完整owner克隆AgentStorage；缺组件回复OwnerMissing，已取消回复Cancelled。
-        构造StorageContext；保留Arc<PendingReply>至提交结束，在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
+        构造StorageContext；保留Arc<PendingReply>至提交结束，在catch_unwind内从World取得AsyncRuntimeHandle，直接spawn监督Future。
         句柄缺失、拒绝提交或提交panic时先deliver WorkerFailed，避免PendingReply先回复Cancelled。
-        Future等待tokio::spawn(storage_task(context))，将JoinError映射为保留owner和reply的WorkerFailed，发送StorageResult。
-
-handle_storage_result(world: &mut World, result: Result<StorageOutput, StorageTaskError>)
-    行为：检查原owner是否存在，向原reply交付storage_task已确认的真实执行结果；不把已提交写入改报为取消，不自动重试。worker真实join由storage_task承担。
+        监督Future克隆reply并等待tokio::spawn(storage_task(context))，仅遇JoinError时尝试deliver WorkerFailed。
 ```
 
 私有：
 ```text
-storage_task(context: StorageContext) -> Future<Output = Result<StorageOutput, StorageTaskError>>
+storage_task(context: StorageContext) -> Future<Output = ()>
     行为：WorkerGuard接管回复，停用PendingReply；spawn_blocking复检取消后调用execute_storage，经同步通道返回结果。
-        等待真实join并读取结果；worker panic、join失败或结果丢失映射CommitUnknown。停用WorkerGuard并返回StorageOutput或StorageTaskError。
+        等待真实join并读取结果；worker panic、join失败或结果丢失映射CommitUnknown。停用WorkerGuard，直接deliver到原oneshot，不以事后取消覆盖提交结果。
 WorkerGuard::drop(&mut self)
     行为：仍active时等待已有worker退出，从通道取得结果并deliver；结果丢失回复CommitUnknown。
 deliver(reply: &Reply, result: Result<StorageValue, StorageError>)
@@ -370,11 +367,9 @@ deliver(reply: &Reply, result: Result<StorageValue, StorageError>)
 
 私有：
 ```text
-StorageContext：执行上下文--owner、AgentStorage、StorageOperation、cancel、reply、pending: Arc<PendingReply>
+Reply：Arc<Mutex<Option<oneshot::Sender<Result<StorageValue, StorageError>>>>>
+StorageContext：执行上下文--AgentStorage、StorageOperation、cancel、reply、pending: Arc<PendingReply>
 PendingReply：reply、active: AtomicBool；最后释放时若仍active且sender未取走，回复Cancelled
-StorageOutput：owner、reply、StorageValue；Drop时若sender未取走，回复成功值
-StorageTaskError：Option<Entity>、Option<Reply>、StorageError；Drop时若sender未取走，回复错误
-StorageResult(Result<StorageOutput, StorageTaskError>)：Clone，plugin私有普通Event，由storage_system读取
 ```
 
 # types pub
@@ -567,7 +562,7 @@ Agent Entity
     └── settings_lock
 
 监督Future
-├── RuntimeEventSender
+├── 共享reply（内部任务JoinError时使用）
 └── storage_task的JoinHandle
     └── storage_task
         ├── StorageContext及共享reply

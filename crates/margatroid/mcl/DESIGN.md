@@ -59,7 +59,7 @@ MclPlugin：MCL执行插件
             行为：
                 检查运行设施，schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule，安装mcl_command_system，不提供Lua宿主函数。
                 system(mcl_command_system).on::<MclCommand>().on::<QueueUnlocked>()
-                只读取MclCommand；私有单元事件QueueUnlocked仅在持锁命令解锁后触发队列检查。
+                读取两类输入，仅检查新请求或解锁通知指向的队列。
                 在相同schedule安装system(mcl_effect_system)，对下列每种私有效果事件分别.on::<事件类型>()。
 ```
 
@@ -72,6 +72,7 @@ MclPlugin：MCL执行插件
 MclQueue：目标Entity的命令队列，公开组件
     commands: VecDeque<MclCommand>
     locked: Arc<AtomicBool>--跨线程指令锁；Acquire读取，Release解锁
+    waiting: Arc<AtomicBool>--初始false，active锁内登记和消费队列唤醒需求
     active: Arc<Mutex<BTreeMap<String,MclReply>>>--实际在途id及原回复身份，不是返回队列
     accepting: bool
     drain: MclDrain
@@ -97,11 +98,10 @@ MclCommand：命令请求，公开事件
     impl Event for MclCommand
 
 -- 私有，定义于mcl_plugin
-QueueUnlocked：无字段
+QueueUnlocked(Entity)：因执行锁等待的目标实体
 效果事件共有字段：request: MclCommand、cancel: CancellationToken、reply: Reply<Result<返回类型,MclError>>
     CheckImportAlias(alias: String) -> ()
     SetModel(parameters: InferenceParameters) -> MclValue
-    GetAgentStorage() -> AgentStorage
     SelectSandbox(alias: Option<String>) -> MclValue
     StartTurn() -> MclValue
     SignalAgent(ready: bool) -> MclValue
@@ -118,13 +118,12 @@ QueueUnlocked：无字段
 ```text
 -- crate公开
 mcl_command_system(world: &mut World)
-    处理事件：MclCommand
+    处理事件：MclCommand、QueueUnlocked
     提交Future：execute_command(CommandContext) -> Future<Output = ()>
     产出事件：None
     oneshot回复：Result<MclValue, MclError>
     行为：
-        MclCommand -> handle_command；
-        MclQueue -> handle_queue。
+        按输入顺序调用handle_command；将请求目标和QueueUnlocked.0合入BTreeSet，逐个调用handle_queue。
 
 mcl_effect_system(world: &mut World)
     处理事件：按上述效果事件顺序逐类读取当前帧全部请求。
@@ -146,17 +145,18 @@ handle_command(world: &mut World, request: MclCommand)
 
 handle_queue(world: &mut World, target: Entity)
     行为：
-        目标locked为true时跳过；否则循环pop_front，取消/无效来源/语法错误直接原oneshot回复并drain.completed，继续下一条；
+        空队列返回；locked为true时取得active锁并复查，仍锁定则置waiting为true并返回；否则pop_front，取消/无效来源/语法错误直接原oneshot回复并drain.completed，继续下一条；
         工具调用、推理及等待推理收口的finish_turn不持队列锁，其他操作先store(true)再提交Future；
         分派时登记active[id]=原reply、取得目标Session/turn/Prompt快照及CommandCompletion，构造owned CommandContext；
-        调用既有AsyncRuntimeHandle::spawn提交owned执行Future；不锁操作发出后继续分派下一条，锁操作发出后停止处理该队列；真实完成解锁时RuntimeEventSender发送QueueUnlocked触发后续事件帧继续处理队列；
+        仅历史追加和Block快照、列表及恢复克隆目标AgentStorage；调用AsyncRuntimeHandle::spawn提交owned执行Future，提交后回到循环检查剩余命令及执行锁；
         spawn返回Err时未启动的Future已释放，CommandCompletion::drop完成错误回复及解锁，继续分派下一条；
         不处理MCL返回事件，不在队列保留已分派命令，不实现隔离或多指令事务。
 ```
 
 ```text
 -- 私有
-validate_source(world: &World, request: &MclCommand) -> Result<(), MclError>
+validate_source(world: &World, request: &MclCommand) -> Result<Option<CancellationToken>, MclError>
+    返回：外部连接、任务或VM的取消令牌；无实例的实体来源返回None。
     行为：目标要求真实Agent及Starting/Running状态。Entity变体验证实体存活、Address与显式address一致，并校验instance对应ToolTasks或DriverLuaVm；External变体验证身份非空、最多512字节、字符合法且连接cancel保持活动。来源在入队及实际分派时各验证一次。
 
 execute_command(context: CommandContext) -> Future<Output = ()>
@@ -164,7 +164,7 @@ execute_command(context: CommandContext) -> Future<Output = ()>
         执行execute_operation并等待真实收口，取消时通知执行能力后继续等待，不以丢弃Future结束操作；
         执行完成后独立追加一次MCL审计，记录来源、实例、指令、参数及真实执行结果；
         审计失败返回说明执行可能已提交的错误，不能伪称执行未发生；
-        结果交context.completion.finish：移除active，持锁者解锁，直接消费原oneshot回复，然后完成drain计数，并唤醒执行器；不发MCL完成事件；
+        结果交context.completion.finish处理活动登记、解锁、回复、drain计数和按需唤醒；不发MCL完成事件；
         不跨await借用World，不重复解析或审计。
 
 execute_import(context: CommandContext, kind: ImportKind, locator: String, alias: String)
@@ -206,13 +206,16 @@ execute_effect(context: &CommandContext, name: &str, arguments: Vec<EffectParame
 finish_turn(context: &CommandContext) -> Future<Output = Result<MclValue, MclError>>
     行为：仅经通用check_action复检来源、MCL状态门及取消；只克隆与待结束turn明确关联的InferenceHandle并在World外等待wait_finished真实退出；自由推理句柄不属于该回合收尾范围。随后调用Agent core的agent_finish_turn，由Agent领域验证Running/turn关联并清turn；成功只移除已等待的同request_id、同turn且真实结束的句柄，不能移除并发出现的另一请求；MCL不重复实现回合受理规则。
         不因正常后台收口返回要求Lua重试的错误，不等待已Return后台工具；实际清理失败才返回CleanupFailed。
+agent_storage(context: &CommandContext) -> Result<AgentStorage, MclError>
+    行为：队列子令牌或请求已取消时返回Cancelled，来源令牌已取消时返回SourceInvalid；克隆分派时保存的句柄，缺失返回StorageFailed。
+
 block_effect_argument(context: &CommandContext, parameter: &EffectParameter) -> Result<&serde_json::Value, MclError>
     行为：取得Manual指定的原始JSON参数，缺失或非Manual返回ArgumentMismatch，不作为消息数组解释。
 
 execute_block_effect(context: &CommandContext, name: &str, parameters: Vec<EffectParameter>) -> Future<Output = Result<MclValue, MclError>>
     行为：
         按既有标识符规则校验Block名，恢复参数校验为SQLite范围内正整数；不接收物理路径
-        与history_append共用agent_storage发送GetAgentStorage，复检后克隆目标AgentStorage，不跨await借用World
+        与history_append共用agent_storage读取出队时取得的句柄，不跨await借用World
         owned句柄及目标Agent.instance命名空间交给blocking worker，提交前复检取消，执行对应存储能力并await真实join
         将存储结果转换为Unit或BlockSnapshots，错误沿storage_error转换，worker失败为CleanupFailed
         不在本函数写审计或发送原请求reply，不自动重试
@@ -261,19 +264,22 @@ execute_tools(context: &CommandContext, messages: Vec<Value>, turn: Option<Strin
 ```text
 -- 私有
 CommandContext：执行材料--原MclCommand、MclOperation、owned存储与执行能力、路径和取消能力
+    storage: Option<AgentStorage>--按操作在出队时取得
+    source_cancel: Option<CancellationToken>--实际执行来源的取消令牌
     events: RuntimeEventSender--发送领域请求和私有效果事件
     completion: CommandCompletion--执行Future持有的收尾guard
 CommandCompletion：执行收尾guard
     request: MclCommand
     active: Arc<Mutex<BTreeMap<String,MclReply>>>
     locked: Arc<AtomicBool>
+    waiting: Arc<AtomicBool>
     owns_lock: bool
     drain: MclDrain
     world: RuntimeEventSender
     started: bool--初始false，execute_command首次执行时设为true
     settled: bool
     finish(&mut self,result:Result<MclValue,MclError>)
-        行为：至多一次；记录CleanupFailed/CommitUnknown供drain，移除active，持锁者Release解锁，通过原reply回复后drain.completed；持锁者再发送QueueUnlocked触发处理排队请求。
+        行为：至多一次；记录CleanupFailed/CommitUnknown供drain；在active锁内移除请求，持锁者Release解锁并用swap(false)取走waiting；锁外通过原reply回复后drain.completed，仅取到true时发送QueueUnlocked(request.target)。
     Drop
         行为：没有确认结果则以CleanupFailed收尾，不留下锁或丢失原reply。
 check_action(world,request,cancel)

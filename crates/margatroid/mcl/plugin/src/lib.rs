@@ -97,7 +97,6 @@ impl Plugin for MclPlugin {
             core_plugin::system(handler::mcl_effect_system)
                 .on::<handler::CheckImportAlias>()
                 .on::<handler::SetModel>()
-                .on::<handler::GetAgentStorage>()
                 .on::<handler::SelectSandbox>()
                 .on::<handler::StartTurn>()
                 .on::<handler::SignalAgent>()
@@ -177,6 +176,7 @@ mod tests {
         assert!(queue.commands.is_empty());
         assert!(queue.active.lock().unwrap().is_empty());
         assert!(!queue.locked.load(Ordering::Acquire));
+        assert_eq!(app.world().event_snapshot().normal_event_count, 0);
         let failure = tokio::time::timeout(Duration::from_secs(1), queue.drain.wait())
             .await
             .unwrap()
@@ -185,14 +185,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unlock_targets_only_the_waiting_queue() {
+        let (mut app, owner) = fixture();
+        let unrelated = app.world_mut().spawn();
+        app.world_mut().insert_component(owner, MclQueue::default());
+        let queue = app.world().get_component::<MclQueue>(owner).unwrap();
+        queue.locked.store(true, Ordering::Release);
+        let mut rx = enqueue(&app, owner, "invalid");
+        app.tick();
+        let queue = app.world().get_component::<MclQueue>(owner).unwrap();
+        assert!(queue.waiting.swap(false, Ordering::Relaxed));
+        queue.locked.store(false, Ordering::Release);
+        app.world().emit_event(types::QueueUnlocked(unrelated));
+        app.tick();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        app.world().emit_event(types::QueueUnlocked(owner));
+        app.tick();
+        assert!(matches!(
+            rx.try_recv().unwrap().unwrap(),
+            MclValue::Error(_)
+        ));
+    }
+
+    #[tokio::test]
     async fn unlock_resumes_queued_effect_without_new_input() {
         let (mut app, owner) = fixture();
         let ready = enqueue(&app, owner, "EFFECT ready");
         let start = enqueue(&app, owner, "EFFECT start_turn");
         let mut audits = 0;
+        let mut wakes = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), async {
             while audits < 2 {
                 app.tick();
+                for wake in app.world().event_reader::<types::QueueUnlocked>() {
+                    wakes.push(wake.0);
+                }
                 for request in app.world().event_reader::<StorageRequest>() {
                     assert!(matches!(
                         request.operation,
@@ -212,6 +242,7 @@ mod tests {
             }
             assert!(matches!(ready.await.unwrap().unwrap(), MclValue::Unit));
             assert!(matches!(start.await.unwrap().unwrap(), MclValue::Turn(_)));
+            assert_eq!(wakes, [owner]);
             app.world()
                 .get_component::<MclQueue>(owner)
                 .unwrap()
@@ -219,6 +250,15 @@ mod tests {
                 .wait()
                 .await
                 .unwrap();
+            let runtime = app
+                .world_mut()
+                .get_resource_mut::<AsyncRuntimeHandle>()
+                .unwrap();
+            runtime.begin_drain();
+            while !runtime.try_join().unwrap() {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(app.world().event_snapshot().normal_event_count, 0);
         })
         .await
         .unwrap();

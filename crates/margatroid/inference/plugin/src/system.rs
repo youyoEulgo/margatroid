@@ -1,16 +1,9 @@
 use core_plugin::World;
 use inference_core::{ActiveInference, InferenceRequest};
 
-use crate::types::{InferenceCleanupFinished, InferenceLaunchResult, InferenceSessionCommit};
+use crate::types::{InferenceCleanupFinished, InferenceSessionCommit};
 
 pub(crate) fn inference_system(world: &mut World) {
-    for result in world.event_reader::<InferenceLaunchResult>() {
-        if let Err(failure) = &result.0 {
-            if let Some(fallback) = &failure.fallback {
-                fallback.fail(failure.error.clone());
-            }
-        }
-    }
     let commits = world
         .event_reader::<InferenceSessionCommit>()
         .into_iter()

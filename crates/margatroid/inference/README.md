@@ -114,4 +114,4 @@ Agent 的 `session_identity()` 是独立于运行实例、通过存储恢复的�
 
 领域文本投影沿用Margatroid的流式累计规则：Responses摘要及思考片段按到达顺序进入同一reasoning字符串，原生回放通过分段区间还原各自的summary与content数组。pi-ai在展示文本中使用的摘要空行分隔属于其文本投影规则；本实现的原生请求分段由消息扩展保持。Chat按reasoning_content、reasoning、reasoning_text顺序采用首个非空字符串，详情中的重复明文复用已有区间，独有明文在完成时进入同一reasoning。
 
-推理直接通过 `AsyncRuntimeHandle::spawn` 启动。启动结果、会话提交和真实任务 join 后的清理通知通过 `RuntimeEventSender` 投递插件私有事件，装配代码见 [plugin README](plugin/README.md)。
+推理直接通过 `AsyncRuntimeHandle::spawn` 启动，启动失败由启动端直接补偿，不等待 World 更新。会话提交和真实任务 join 后的清理通知仍通过 `RuntimeEventSender` 投递插件私有事件，装配代码见 [plugin README](plugin/README.md)。

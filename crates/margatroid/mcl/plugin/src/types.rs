@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) struct QueueUnlocked;
+pub(crate) struct QueueUnlocked(pub core_plugin::Entity);
 impl core_plugin::Event for QueueUnlocked {}
 
 pub(crate) struct CommandContext {
@@ -18,6 +18,8 @@ pub(crate) struct CommandContext {
     pub turn: Option<String>,
     pub prompts: BTreeMap<String, PathBuf>,
     pub imports: MclImportConfig,
+    pub storage: Option<storage_core::AgentStorage>,
+    pub source_cancel: Option<CancellationToken>,
     pub completion: CommandCompletion,
 }
 
@@ -31,6 +33,7 @@ pub(crate) struct CommandCompletion {
     pub request: MclCommand,
     pub active: std::sync::Arc<Mutex<BTreeMap<String, mcl_core::MclReply>>>,
     pub locked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub owns_lock: bool,
     pub drain: mcl_core::MclDrain,
     pub world: RuntimeEventSender,
@@ -53,15 +56,21 @@ impl CommandCompletion {
                 )
             })
             .cloned();
-        self.active.lock().unwrap().remove(&self.request.id);
-        if self.owns_lock {
-            self.locked
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
+        let wake = {
+            use std::sync::atomic::Ordering;
+            let mut active = lock(&self.active);
+            active.remove(&self.request.id);
+            if self.owns_lock {
+                self.locked.store(false, Ordering::Release);
+                self.waiting.swap(false, Ordering::Relaxed)
+            } else {
+                false
+            }
+        };
         super::handler::respond(&self.request, result);
         self.drain.completed(cleanup);
-        if self.owns_lock {
-            self.world.send_event(QueueUnlocked);
+        if wake {
+            self.world.send_event(QueueUnlocked(self.request.target));
         }
     }
 }

@@ -98,9 +98,7 @@ impl Plugin for ToolPlugin {
         app.world_mut().insert_resource(self);
         app.add_system(
             &schedule,
-            core_plugin::system(system::tool_execute_system)
-                .on::<types::ToolLaunchResult>()
-                .on::<tool_core::ToolExecuteRequest>(),
+            core_plugin::system(system::tool_execute_system).on::<tool_core::ToolExecuteRequest>(),
         );
     }
 }
