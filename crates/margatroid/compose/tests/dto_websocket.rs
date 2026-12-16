@@ -1,4 +1,4 @@
-use address::Address;
+use address::{Address, WorldAddressExt};
 use agent_core::{Agent, WorldAgentExt};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
@@ -127,8 +127,8 @@ impl Harness {
         app.world_mut()
             .insert_resource(dto_plugin::TaskSyncInstaller(bindings.tasks));
         let workspace = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(workspace, Address::new("/demo").unwrap());
+        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             workspace_core::Workspace::new(root.path().into(), database),
@@ -145,8 +145,8 @@ impl Harness {
                 root.path().into(),
             ),
         );
-        app.world_mut()
-            .insert_component(agent, Address::new("/demo/coder").unwrap());
+        let address = app.world_mut().register_address(agent, "/demo/coder").unwrap();
+        app.world_mut().insert_component(agent, address);
         app.world_mut().insert_component(
             agent,
             open_storage(
@@ -2370,9 +2370,8 @@ fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
     std::fs::write(h.root.path().join("same.png"), b"first-workspace").unwrap();
     std::fs::write(second.path().join("same.png"), b"second-workspace").unwrap();
     let entity = h.app.world_mut().spawn();
-    h.app
-        .world_mut()
-        .insert_component(entity, Address::new("/other").unwrap());
+    let address = h.app.world_mut().register_address(entity, "/other").unwrap();
+    h.app.world_mut().insert_component(entity, address);
     let managed = second.path().join("managed");
     for kind in ["normal", "temporary", "archived"] {
         std::fs::create_dir_all(managed.join("agents").join(kind)).unwrap();

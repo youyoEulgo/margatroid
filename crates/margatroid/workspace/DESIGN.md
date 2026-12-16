@@ -217,8 +217,8 @@ archive_agent_system(world: &mut World)
 crate公开：
 ```text
 handle_start_workspace(world: &mut World, event: StartWorkspace)
-    行为：用event.address构造并校验Address，检查地址；已占用时先按下述复用/拒绝规则完成，不再建立实体。
-        地址空闲时建立实体，直接挂载Address组件。
+    行为：校验数据库元数据及管理目录，通过entity_by_address查询地址；已占用时先按下述复用/拒绝规则完成，不再建立实体。
+        地址空闲时建立实体，调用register_address注册并挂载返回的Address，注册失败销毁新实体并返回DuplicateNode。
         校验event.alias与已连接数据库metadata一致；用event.project_root、event.database构造Workspace，state初始化为Running并挂载；组件不另存alias。
         将tool_core公开的ToolTasks::new()挂载到同一实体。
         组件全部就绪后调用WorkspaceUpdateContext::notify(Installed)，由注入探针发布初始Workspace视图并绑定任务集合及数据库提交通知；event.reply为Some时通过原Sender返回Entity。

@@ -22,6 +22,8 @@ AgentPlugin 在调度帧中校验这些条件并创建实体，安装 MCL 队列
 工具任务、推理状态和存储，再把 handle 绑定到创建任务。发布实体前从已打开存储恢复稳定会话身份和扩展；运行实例身份每次重新生成。扩展更新经统一World入口先提交存储，成功后才改变内存并发布，失败保持原值。
 调用方获得 handle 后，通过 ready 流程进入 Running，随后使用 MCL 开始回合。
 
+创建实体时通过 `WorldAddressExt::register_address` 同步注册地址，挂载返回的 `Address`。实体销毁时组件自动注销地址。
+
 关闭可以从 `AgentHandle::close()` 发起，也可提交按地址定位的 `StopAgent`。
 前者关闭该 Agent；后者找到其创建任务并等待任务 finish，连同绑定的 Agent 一起收口。
 关闭过程等待子任务、推理、来源观察、MCL 和存储清理，成功后移除实体。

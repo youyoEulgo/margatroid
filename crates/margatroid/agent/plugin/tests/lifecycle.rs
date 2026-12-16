@@ -1,4 +1,4 @@
-use address::Address;
+use address::{Address, WorldAddressExt};
 use agent_core::*;
 use agent_plugin::AgentPlugin;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
@@ -51,8 +51,8 @@ impl Fixture {
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(AgentPlugin::new(sync));
         let workspace = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(workspace, Address::new("/demo").unwrap());
+        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut()
             .insert_component(workspace, Workspace::new(root.path().into(), database));
         let tasks = ToolTasks::new();
@@ -407,9 +407,11 @@ fn start_rejects_foreign_workspace_parent() {
         foreign,
         Agent::new(foreign, foreign, "other".into(), f.root.path().into()),
     );
-    f.app
+    let address = f.app
         .world_mut()
-        .insert_component(foreign, Address::new("/foreign/parent").unwrap());
+        .register_address(foreign, "/foreign/parent")
+        .unwrap();
+    f.app.world_mut().insert_component(foreign, address);
     let (req, mut rx) = f.request();
     let mut req = req;
     req.parent = foreign;

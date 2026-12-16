@@ -38,7 +38,7 @@ Agent 目录内的存储由 [Storage](../storage/README.md) 负责。
 ## 一次创建与启动
 
 1. `CreateWorkspace` 准备管理目录和登记库，随后产生 `StartWorkspace`。
-2. 装配流程挂载 Address、Workspace 和 ToolTasks，再回复 Workspace Entity。
+2. 装配流程同步注册地址，挂载返回的 Address、Workspace 和 ToolTasks，再回复 Workspace Entity。实体销毁时 Address 析构并注销地址。
 3. `StartWorkspaceAgent::New` 将 Driver 工具路径和 JSON 参数交给工具执行流程。
 4. Driver 创建注入流程持有数据库操作凭证，准备 Agent 文件并提交登记，再完成实体启动。
 5. `Existing` 使用已登记 Driver 入口和调用参数，按当前 node_name、alias 整理启动参数。

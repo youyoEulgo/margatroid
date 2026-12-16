@@ -9,6 +9,7 @@ mod storage_fixture;
 #[path = "support/shell_client.rs"]
 mod shell_client;
 
+use address::WorldAddressExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -90,10 +91,11 @@ impl Fixture {
             );
         storage_fixture::config_system(&mut app);
         let workspace = app.world_mut().spawn();
-        app.world_mut().insert_component(
-            workspace,
-            address::Address::new("/workspace-test-unit-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/workspace-test-unit-dev")
+            .unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             test_support::workspace(

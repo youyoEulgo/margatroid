@@ -1,3 +1,4 @@
+use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
 use core_plugin::{App, Entity, World};
@@ -57,8 +58,8 @@ impl Fixture {
             )
             .add_plugin(LuaRuntimePlugin::new().with_config(config).unwrap());
         let owner = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(owner, address::Address::new("/test/runtime").unwrap());
+        let address = app.world_mut().register_address(owner, "/test/runtime").unwrap();
+        app.world_mut().insert_component(owner, address);
         let directory = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
             &directory.path().join("agent.sqlite"),

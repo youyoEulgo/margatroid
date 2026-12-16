@@ -6,6 +6,7 @@ mod test_support;
 #[path = "support/storage.rs"]
 mod storage_fixture;
 
+use address::WorldAddressExt;
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
@@ -36,10 +37,11 @@ impl Fixture {
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
         let workspace = app.world_mut().spawn();
-        app.world_mut().insert_component(
-            workspace,
-            address::Address::new("/workspace-test-unit-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/workspace-test-unit-dev")
+            .unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             test_support::workspace(
@@ -60,11 +62,12 @@ impl Fixture {
                 crate::test_agent_context(),
             ),
         );
+        let address = app
+            .world_mut()
+            .register_address(agent, "/demo/diagnostic-agent")
+            .unwrap();
+        app.world_mut().insert_component(agent, address);
         storage_fixture::mount(app.world_mut(), agent, root.path());
-        app.world_mut().insert_component(
-            agent,
-            address::Address::new("/demo/diagnostic-agent").unwrap(),
-        );
         app.world_mut().insert_component(agent, Tools::new());
         let (sender, mut receiver) = oneshot::channel();
         app.world().emit_event(InitToolTasks {

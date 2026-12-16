@@ -26,7 +26,7 @@ TypeName：中文名称，可见性类型--用途
 
 ```text
 crate address：core
-    下层依赖：mecs::core_plugin中的Component、Entity、World
+    下层依赖：mecs::core_plugin中的Component、Entity、Resource、World
     通用依赖：标准库
     禁止依赖：其他业务core、任意业务plugin
     调用方向：plugin → address → mecs
@@ -39,13 +39,21 @@ crate address：core
 
 公开：
 ```text
-WorldAddressExt：实体节点地址查询扩展，公开trait
+WorldAddressExt：实体节点地址注册与查询扩展，公开trait，实现在World上
+    register_address(&mut self, entity: Entity, address: &str) -> Result<Address, AddressError>
+        行为：调用Address::validate，再用is_alive检查完整实体，失效返回EntityMissing；调用address_index().register(entity, address)，不自动挂载。
+    address_index(&mut self) -> Arc<AddressIndex>
+        行为：已存在AddressRegistry时克隆其Arc；否则用AddressIndex::new创建Arc，将其克隆包装为唯一AddressRegistry插入World，返回原Arc。
     entity_by_address(&self, address: &str) -> Result<Entity, AddressError>
-        行为：通过Address::new校验完整节点路径，扫描Address组件并精确匹配；零个匹配返回EntityMissing，一个返回完整Entity，多个返回DuplicateAddress。
+        行为：有AddressRegistry时调用其索引的resolve；没有时调用Address::validate，合法路径返回EntityMissing，不安装资源。
     address_exists(&self, address: &str) -> Result<bool, AddressError>
-        行为：通过Address::new校验完整节点路径，扫描Address组件；存在精确匹配返回true，否则false。
-    impl WorldAddressExt for World
-        行为：直接查询Address组件，不使用注册表或地址缓存；不接受文件资源地址，不按名称、路径前缀或父节点隐式查找。
+        行为：调用entity_by_address，成功返回true，EntityMissing返回false，其余错误原样返回。
+```
+
+私有：
+```text
+AddressRegistry：World节点注册表，私有元组结构，impl Resource
+    0: Arc<AddressIndex>--本World共享的索引
 ```
 
 # components
@@ -54,18 +62,41 @@ WorldAddressExt：实体节点地址查询扩展，公开trait
 
 公开：
 ```text
-Address：实体节点地址，公开组件
-    value: String--私有，完整绝对节点路径，如/workspace/agent/subagent
-    new(value: &str) -> Result<Self, AddressError>
+Address：实体节点注册的唯一持有者，公开组件，无公开构造，不实现Clone
+    value: Arc<str>--私有，完整绝对节点路径，与两张表共享字符串
+    entity: Entity--私有，注册时的完整实体
+    index: Weak<AddressIndex>--私有，指向注册时的索引
+    validate(value: &str) -> Result<&str, AddressError>
         行为：只接受以/开头的节点路径；/表示根节点，其余路径由一个或多个非空节点段组成。
             拒绝相对路径、空段、尾部/、节点段.或..、反斜杠、冒号及控制字符；非法输入返回InvalidNodePath。
-            校验后原样保存，按大小写精确区分；不补齐前导/，不折叠路径，不解析文件系统或符号链接。
+            校验后返回输入切片，按大小写精确区分；不补齐前导/，不折叠路径，不解析文件系统或符号链接。
             节点路径不带kind/scope/tag，不调用ParsedAddress::parse；type:scope/name:tag文件资源地址不得挂载为实体Address。
-            只构造地址值，不创建实体或父节点，不建立父子所有权，不根据节点路径派生磁盘目录。
+            不构造组件，不注册，不创建实体或父节点，不根据节点路径派生磁盘目录。
     as_str(&self) -> &str
         行为：返回完整节点路径。
-    impl Component for Address
-    impl Clone + Debug + PartialEq + Eq for Address
+    entity(&self) -> Entity
+        行为：返回注册实体，保留代际。
+    impl Component + Debug for Address
+    impl Drop for Address
+        drop(&mut self)
+            行为：升级index失败则返回。取得entries写锁，仅当路径对应本实体且本实体对应本路径时同时删除两项。
+
+AddressIndex：公开只读查询索引
+    entries: RwLock<Entries>--私有，两张表共用一把锁；读写锁中毒时均取回内部守卫
+    resolve(&self, address: &str) -> Result<Entity, AddressError>
+        行为：调用Address::validate，读锁内按完整路径精确查by_address，复制Entity或返回EntityMissing，不访问World。
+    new() -> Self--仅父模块可见
+        行为：初始化受读写锁保护的空Entries。
+    register(self: &Arc<Self>, entity: Entity, address: &str) -> Result<Address, AddressError>--仅父模块可见
+        行为：在同一写锁内检查by_address和by_entity，任一键已存在即返回DuplicateAddress，不修改表。
+            将已校验路径转为Arc<str>，克隆到正反两表，返回持有路径、实体和Arc::downgrade(self)的Address。
+```
+
+私有：
+```text
+Entries：双向映射，私有结构，impl Default
+    by_address: HashMap<Arc<str>, Entity>
+    by_entity: HashMap<Entity, Arc<str>>
 ```
 
 # handler
@@ -136,8 +167,8 @@ AddressError：地址错误，公开枚举
     InvalidFormat
     InvalidPart
     InvalidNodePath
-    EntityMissing
-    DuplicateAddress
+    EntityMissing--注册实体不存活或路径未注册
+    DuplicateAddress--路径或实体已注册
     PathOutsideRoot
     FileMissing
     NotFile
@@ -155,9 +186,16 @@ AddressError：地址错误，公开枚举
     └── mecs::core_plugin
 
 World
+├── AddressRegistry
+│   └── Arc<AddressIndex>（与查询方共享）
+│       └── RwLock<Entries>
+│           ├── by_address：路径 → 完整Entity
+│           └── by_entity：完整Entity → 路径
 └── Entity
-    ├── Address
-    │   └── 完整绝对节点路径
+    ├── Address（挂载前或取出后由调用方持有）
+    │   ├── Arc<str>
+    │   ├── Entity
+    │   └── Weak<AddressIndex>
     └── 领域组件
 
 调用方

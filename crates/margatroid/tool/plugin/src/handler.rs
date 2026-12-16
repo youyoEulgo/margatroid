@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use address::WorldAddressExt;
 use agent_core::{Agent, AgentState};
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
@@ -828,19 +829,11 @@ fn resolve_agent(
 ) -> Result<core_plugin::Entity, ToolError> {
     let source_workspace = workspace_of(world, source)?;
     let target = if let Some(address) = address {
-        let parsed = address::Address::new(address)
+        let address = address::Address::validate(address)
             .map_err(|failure| error(Kind::InvalidRequest, failure.to_string()))?;
-        let address = parsed.as_str();
         world
-            .query_with::<address::Address>()
-            .result()
-            .into_iter()
-            .find(|entity| {
-                world
-                    .get_component::<address::Address>(*entity)
-                    .is_some_and(|value| value.as_str() == address)
-            })
-            .ok_or_else(|| error(Kind::AgentMissing, "target Agent address is missing"))?
+            .entity_by_address(address)
+            .map_err(|_| error(Kind::AgentMissing, "target Agent address is missing"))?
     } else {
         source
     };
@@ -879,14 +872,11 @@ pub(crate) fn resolve_task_entity(
     address: Option<&str>,
 ) -> Result<core_plugin::Entity, ToolError> {
     let target = if let Some(address) = address {
-        let parsed = address::Address::new(address)
+        let address = address::Address::validate(address)
             .map_err(|e| error(Kind::InvalidRequest, e.to_string()))?;
         world
-            .query_with::<address::Address>()
-            .result()
-            .into_iter()
-            .find(|entity| world.get_component::<address::Address>(*entity) == Some(&parsed))
-            .ok_or_else(|| error(Kind::TaskMissing, "task target entity missing"))?
+            .entity_by_address(address)
+            .map_err(|_| error(Kind::TaskMissing, "task target entity missing"))?
     } else {
         source
     };
@@ -2939,20 +2929,15 @@ fn test_agent_context() -> agent_core::AgentUpdateContext {
 }
 
 fn task_reference(lua: &Lua, value: LuaValue) -> mlua::Result<TaskReference> {
-    let mut target = match value {
+    let target = match value {
         LuaValue::String(id) => TaskReference {
             agent: None,
             task_id: id.to_str()?.to_owned(),
         },
         value => lua.from_value(value)?,
     };
-    if let Some(agent) = target.agent.take() {
-        target.agent = Some(
-            address::Address::new(&agent)
-                .map_err(mlua::Error::external)?
-                .as_str()
-                .to_owned(),
-        );
+    if let Some(agent) = target.agent.as_deref() {
+        address::Address::validate(agent).map_err(mlua::Error::external)?;
     }
     Ok(target)
 }
@@ -3130,10 +3115,11 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         app.add_plugin(RuntimePlugin::default());
         super::install_host_requests(&mut app);
         let workspace = app.world_mut().spawn();
-        app.world_mut().insert_component(
-            workspace,
-            address::Address::new("/workspace-test-unit-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/workspace-test-unit-dev")
+            .unwrap();
+        app.world_mut().insert_component(workspace, address);
         let agent = app.world_mut().spawn();
         app.world_mut().insert_component(
             agent,
@@ -3145,10 +3131,11 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
                 test_agent_context(),
             ),
         );
-        app.world_mut().insert_component(
-            agent,
-            address::Address::new("/agents/test/source-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(agent, "/agents/test/source-dev")
+            .unwrap();
+        app.world_mut().insert_component(agent, address);
         let tasks = test_tasks();
         let (reply, _) = oneshot::channel();
         let (handle, input) = ToolTaskHandle::new(
@@ -3448,14 +3435,16 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         let root = tempfile::tempdir().unwrap();
         let workspace = app.world_mut().spawn();
         let agent = app.world_mut().spawn();
-        app.world_mut().insert_component(
-            agent,
-            address::Address::new("/agents/test/source-dev").unwrap(),
-        );
-        app.world_mut().insert_component(
-            workspace,
-            address::Address::new("/workspace-test-unit-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(agent, "/agents/test/source-dev")
+            .unwrap();
+        app.world_mut().insert_component(agent, address);
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/workspace-test-unit-dev")
+            .unwrap();
+        app.world_mut().insert_component(workspace, address);
         let storage = storage_core::open_storage(
             &root.path().join("agent.sqlite"),
             &root.path().join("agent.toml"),

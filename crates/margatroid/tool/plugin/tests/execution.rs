@@ -1,4 +1,5 @@
 #![cfg(target_os = "linux")]
+use address::WorldAddressExt;
 use agent_core::WorldAgentExt;
 
 #[path = "support/lifecycle.rs"]
@@ -87,10 +88,11 @@ impl Fixture {
                     .with_limits(limits),
             );
         let workspace = app.world_mut().spawn();
-        app.world_mut().insert_component(
-            workspace,
-            address::Address::new("/workspace-test-unit-dev").unwrap(),
-        );
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/workspace-test-unit-dev")
+            .unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             test_support::workspace(
@@ -1829,11 +1831,13 @@ fn sibling_agent(
     workspace: core_plugin::Entity,
 ) -> core_plugin::Entity {
     let agent = f.app.world_mut().spawn();
+    let address = f
+        .app
+        .world_mut()
+        .register_address(agent, &format!("/agents/{name}"))
+        .unwrap();
+    f.app.world_mut().insert_component(agent, address);
     storage_fixture::mount(f.app.world_mut(), agent, f.root.path());
-    f.app.world_mut().insert_component(
-        agent,
-        address::Address::new(&format!("/agents/{name}")).unwrap(),
-    );
     f.app.world_mut().insert_component(
         agent,
         test_support::agent(
@@ -1844,13 +1848,6 @@ fn sibling_agent(
             crate::test_agent_context(),
         ),
     );
-    let _address = f
-        .app
-        .world()
-        .get_component::<address::Address>(agent)
-        .unwrap()
-        .as_str()
-        .to_owned();
     f.app.world_mut().insert_component(agent, ToolTasks::new());
     f.app.world_mut().insert_component(agent, Tools::new());
     agent
@@ -2131,9 +2128,10 @@ end
 fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state() {
     use inference_core::{AgentInferenceConfig, InferenceParameters, ModelRoute, ModelRoutes};
     let mut f = Fixture::new();
-    f.app
-        .world_mut()
-        .insert_component(f.agent, address::Address::new("/agents/source").unwrap());
+    let world = f.app.world_mut();
+    world.remove_component::<address::Address>(f.agent);
+    let address = world.register_address(f.agent, "/agents/source").unwrap();
+    world.insert_component(f.agent, address);
     let workspace = f
         .app
         .world()
@@ -2142,10 +2140,14 @@ fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state()
         .workspace();
     let sibling = sibling_agent(&mut f, "same-workspace", workspace);
     let foreign_workspace = f.app.world_mut().spawn();
-    f.app.world_mut().insert_component(
-        foreign_workspace,
-        address::Address::new("/foreign").unwrap(),
-    );
+    let address = f
+        .app
+        .world_mut()
+        .register_address(foreign_workspace, "/foreign")
+        .unwrap();
+    f.app
+        .world_mut()
+        .insert_component(foreign_workspace, address);
     let foreign = sibling_agent(&mut f, "foreign", foreign_workspace);
     let _ = (sibling, foreign);
     let route = |model: &str, window| ModelRoute {

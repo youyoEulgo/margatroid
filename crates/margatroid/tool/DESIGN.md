@@ -518,14 +518,16 @@ inject_tools(context: &ToolExecutionContext, registration: RegisterToolsRequest)
 cleanup_owner(context: &ToolExecutionContext) -> Future<Output = Result<(), ToolError>>
     行为：handle.cancel关闭注册作用域并请求执行取消；在同一World队列提交屏障并等待，不扫描Tools。
 resolve_agent(world: &World, source: Entity, address: Option<&str>) -> Result<Entity, ToolError>
-    行为：规范化公开Address，定位完整当前Entity，核对其Agent和source同Workspace且非Closing；无address使用source。
+    行为：先取得source的Workspace；有address时用Address::validate校验，再用world.entity_by_address定位当前Entity，无address使用source；核对目标为同Workspace且非Closing的Agent。
+resolve_task_entity(world: &World, source: Entity, address: Option<&str>) -> Result<Entity, ToolError>
+    行为：有address时用Address::validate校验并用world.entity_by_address定位，无address使用source；要求目标有ToolTasks，目标不同于source时核对同Workspace。
 ensure_invocation(world: &World, agent: Entity, task_id: &str, expected: &ToolTaskHandle) -> Result<(), ToolError>
     行为：核对任务表实际句柄same_task且未取消/未清理，防止旧worker借同名新任务执行操作。
 task_target(world: &World, source: Entity, target: &TaskReference) -> Result<ToolTaskHandle, ToolError>
 workspace_agents(context: &ToolExecutionContext) -> Future<Output = Result<Value, ToolError>>
     行为：通过HostRequest::Agents请求获取当前成员，不创建独立监控。
 task_reference(lua: &Lua, value: LuaValue) -> mlua::Result<TaskReference>
-    行为：字符串为当前Agent任务id；对象严格读取TaskReference并规范化公开Agent地址。
+    行为：字符串为当前Agent任务id；对象严格读取TaskReference，有Agent地址时仅用Address::validate校验。
 
 margatroid.task:append_output(value: LuaValue) -> Future<Output = ()>
     行为：
@@ -689,7 +691,7 @@ LuaServices安装（plugin/src/services.rs）
         PublishOutput{identity, output: TaskOutput} -> Value--Return成功另调用acknowledge_execution
         ListTasks{identity} -> Value--序列化list_returned()
         TaskInput{identity} -> Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>
-        ResolveTask{identity, target: TaskReference, finishing} -> ToolTaskHandle--结束自身则取消任务与执行并返回错误
+        ResolveTask{identity, target: TaskReference, finishing} -> ToolTaskHandle--指定Agent时用Address::validate校验后调用world.entity_by_address，否则使用source；核对同Workspace，结束自身则取消任务与执行并返回错误
         LogTargets{identity} -> Vec<(AgentStorage, Value)>
         AgentInfo{identity, target} | AgentDataDir{identity, target} -> Value
         StopAgent{identity, target} -> ()
@@ -697,7 +699,7 @@ LuaServices安装（plugin/src/services.rs）
         ExecuteMcl{identity, target, text, parameters, tx} -> ()--tx交给MclCommand
         FailedHandoff{pending} -> Option<TaskChildClose>
         BeginCreation{checked, complete} -> Invocation
-        PrepareCreation{checked, node, alias, path, original} -> PreparedCreation
+        PrepareCreation{checked, node, alias, path, original} -> PreparedCreation--world.entity_by_address命中完整节点地址时拒绝创建
         StartAgent{checked, task, task_id, address, project_root, ui_path, storage, tx} -> ()--tx交给StartAgent
         BindAgent{entity, execution, expected_task, parent, task_id, driver_bound} -> Value
         TakeCreations{execution} -> Vec<watch::Receiver<bool>>

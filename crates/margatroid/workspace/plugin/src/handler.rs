@@ -51,12 +51,12 @@ fn validate_node_name(name: &str) -> Result<(), WorkspaceError> {
             "invalid ordinary node_name",
         ));
     }
-    Address::new(&format!("/{name}"))
+    Address::validate(&format!("/{name}"))
         .map(|_| ())
         .map_err(|e| error(WorkspaceErrorKind::InvalidRequest, e))
 }
 fn workspace_directory(root: &Path, address: &str) -> Result<PathBuf, WorkspaceError> {
-    Address::new(address).map_err(|e| error(WorkspaceErrorKind::InvalidRequest, e))?;
+    Address::validate(address).map_err(|e| error(WorkspaceErrorKind::InvalidRequest, e))?;
     let name = address
         .strip_prefix('/')
         .filter(|x| !x.is_empty() && !x.contains('/'))
@@ -162,8 +162,6 @@ pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
                 "database outside managed Workspace directory",
             ));
         }
-        let address =
-            Address::new(&r.address).map_err(|e| error(WorkspaceErrorKind::InvalidRequest, e))?;
         match w.entity_by_address(&r.address) {
             Ok(entity) => {
                 let existing = w
@@ -187,6 +185,10 @@ pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
             Err(e) => return Err(error(WorkspaceErrorKind::DuplicateNode, e)),
         }
         let entity = w.spawn();
+        let address = w.register_address(entity, &r.address).map_err(|e| {
+            w.despawn(entity);
+            error(WorkspaceErrorKind::DuplicateNode, e)
+        })?;
         w.insert_component(entity, address);
         w.insert_component(
             entity,

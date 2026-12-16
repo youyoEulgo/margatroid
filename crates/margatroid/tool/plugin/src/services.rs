@@ -1,5 +1,6 @@
 //! Host services shared by automatic Lua tasks and tool worker requests.
 
+use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use core_plugin::{App, World};
 use futures_util::FutureExt;
@@ -409,13 +410,10 @@ fn handle_resolve_task(
 ) -> Result<ToolTaskHandle, LuaRuntimeError> {
     validate_execution(world, &identity)?;
     let entity = if let Some(address) = target.agent {
-        let address = address::Address::new(&address).map_err(failure)?;
+        let address = address::Address::validate(&address).map_err(failure)?;
         world
-            .query_with::<address::Address>()
-            .result()
-            .into_iter()
-            .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
-            .ok_or_else(|| failure("task Agent missing"))?
+            .entity_by_address(address)
+            .map_err(|_| failure("task Agent missing"))?
     } else {
         identity.source
     };
@@ -458,19 +456,14 @@ fn handle_agent_data_dir(
     target: String,
 ) -> Result<Value, LuaRuntimeError> {
     validate_execution(world, &identity)?;
-    let address = address::Address::new(&target).map_err(failure)?;
+    let address = address::Address::validate(&target).map_err(failure)?;
     let entity = world
-        .query_with::<agent_core::Agent>()
-        .result()
-        .into_iter()
-        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
-        .ok_or_else(|| failure("Agent data directory target missing"))?;
-    if world
+        .entity_by_address(address)
+        .map_err(|_| failure("Agent data directory target missing"))?;
+    let agent = world
         .get_component::<agent_core::Agent>(entity)
-        .unwrap()
-        .workspace()
-        != identity.workspace
-    {
+        .ok_or_else(|| failure("Agent data directory target missing"))?;
+    if agent.workspace() != identity.workspace {
         return Err(failure("Agent data directory target outside Workspace"));
     }
     let storage = world
@@ -485,19 +478,13 @@ fn handle_stop_agent(
     target: String,
 ) -> Result<(), LuaRuntimeError> {
     validate_execution(world, &identity)?;
-    let parsed = address::Address::new(&target).map_err(failure)?;
-    let entity = world
-        .query_with::<agent_core::Agent>()
-        .result()
-        .into_iter()
-        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&parsed))
+    let address = address::Address::validate(&target).map_err(failure)?;
+    let agent = world
+        .entity_by_address(address)
+        .ok()
+        .and_then(|entity| world.get_component::<agent_core::Agent>(entity))
         .ok_or_else(|| failure("stop Agent missing"))?;
-    if world
-        .get_component::<agent_core::Agent>(entity)
-        .unwrap()
-        .workspace()
-        != identity.workspace
-    {
+    if agent.workspace() != identity.workspace {
         return Err(failure("stop target outside Workspace"));
     }
     let (tx, rx) = oneshot::channel::<Result<(), agent_core::AgentError>>();
@@ -525,13 +512,10 @@ fn handle_wait_slot(
     target: String,
 ) -> Result<Arc<Mutex<agent_core::AgentWakeSlot>>, LuaRuntimeError> {
     validate_execution(world, &identity)?;
-    let address = address::Address::new(&target).map_err(failure)?;
+    let address = address::Address::validate(&target).map_err(failure)?;
     let entity = world
-        .query_with::<address::Address>()
-        .result()
-        .into_iter()
-        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&address))
-        .ok_or_else(|| failure("wait Agent missing"))?;
+        .entity_by_address(address)
+        .map_err(|_| failure("wait Agent missing"))?;
     if world
         .get_component::<agent_core::Agent>(entity)
         .is_none_or(|agent| agent.workspace() != identity.workspace)
@@ -554,13 +538,10 @@ fn handle_execute_mcl(
     tx: oneshot::Sender<Result<mcl_core::MclValue, mcl_core::MclError>>,
 ) -> Result<(), LuaRuntimeError> {
     validate_execution(world, &identity)?;
-    let target = address::Address::new(&target).map_err(failure)?;
+    let target = address::Address::validate(&target).map_err(failure)?;
     let entity = world
-        .query_with::<address::Address>()
-        .result()
-        .into_iter()
-        .find(|entity| world.get_component::<address::Address>(*entity) == Some(&target))
-        .ok_or_else(|| failure("MCL target missing"))?;
+        .entity_by_address(target)
+        .map_err(|_| failure("MCL target missing"))?;
     let agent = world
         .get_component::<agent_core::Agent>(entity)
         .ok_or_else(|| failure("MCL target is not Agent"))?;
@@ -697,16 +678,7 @@ fn handle_prepare_creation(
         checked.address.trim_end_matches('/'),
         record.runtime_name
     );
-    if world
-        .query_with::<address::Address>()
-        .result()
-        .into_iter()
-        .any(|e| {
-            world
-                .get_component::<address::Address>(e)
-                .is_some_and(|a| a.as_str() == address)
-        })
-    {
+    if world.entity_by_address(&address).is_ok() {
         return Err(failure("Agent node already running or closing"));
     }
     Ok(PreparedCreation {
@@ -1017,7 +989,6 @@ fn agent_info(
     identity: &LuaExecutionIdentity,
     target: &str,
 ) -> Result<Value, LuaRuntimeError> {
-    use address::WorldAddressExt;
     let entity = world.entity_by_address(target).map_err(failure)?;
     let agent = world
         .get_component::<agent_core::Agent>(entity)

@@ -304,6 +304,7 @@ async fn run_settings_watch(context: SettingsContext) {
 
 #[cfg(test)]
 mod tests {
+    use address::WorldAddressExt;
     use super::*;
     use futures_util::FutureExt;
     #[test]
@@ -453,8 +454,11 @@ mod tests {
             entity,
             Agent::new(entity, entity, "task".into(), root.path().into()),
         );
-        app.world_mut()
-            .insert_component(entity, address::Address::new("/workspace/agent").unwrap());
+        let address = app
+            .world_mut()
+            .register_address(entity, "/workspace/agent")
+            .unwrap();
+        app.world_mut().insert_component(entity, address);
         app.world_mut().insert_component(entity, storage.clone());
         assert!(records::refresh_record_watch(app.world_mut(), entity).is_empty());
         assert!(

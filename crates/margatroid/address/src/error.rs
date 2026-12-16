@@ -25,8 +25,8 @@ impl fmt::Display for AddressError {
                 "invalid entity address: expected absolute node path"
             ),
             Self::InvalidPart => write!(formatter, "invalid address part or unsupported file type"),
-            Self::EntityMissing => write!(formatter, "no entity has this address"),
-            Self::DuplicateAddress => write!(formatter, "multiple entities have this address"),
+            Self::EntityMissing => write!(formatter, "entity or address registration not found"),
+            Self::DuplicateAddress => write!(formatter, "address or entity already registered"),
             Self::PathOutsideRoot { root, path } => write!(
                 formatter,
                 "path {} is outside root {}",

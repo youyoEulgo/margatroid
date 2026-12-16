@@ -78,8 +78,9 @@ mod linux {
                 .add_plugin(ToolPlugin::new().with_runner_path(std::env::current_exe().unwrap()));
             super::storage_fixture::config_system(&mut app);
             let workspace = app.world_mut().spawn();
-            app.world_mut()
-                .insert_component(workspace, address::Address::new("/mcp").unwrap());
+            use address::WorldAddressExt as _;
+            let address = app.world_mut().register_address(workspace, "/mcp").unwrap();
+            app.world_mut().insert_component(workspace, address);
             app.world_mut().insert_component(
                 workspace,
                 workspace_core::Workspace::new(root.path().to_owned(), {
@@ -108,8 +109,8 @@ mod linux {
                     root.path().to_owned(),
                 ),
             );
-            app.world_mut()
-                .insert_component(agent, address::Address::new("/mcp/agent").unwrap());
+            let address = app.world_mut().register_address(agent, "/mcp/agent").unwrap();
+            app.world_mut().insert_component(agent, address);
             app.world_mut().agent_ready(agent).unwrap();
             app.world_mut()
                 .agent_set_turn(agent, Some("integration-turn".into()))

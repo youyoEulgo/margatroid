@@ -1,5 +1,6 @@
 mod common;
 
+use address::WorldAddressExt;
 use agent_core::{Agent, AgentState, WorldAgentExt};
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
@@ -146,14 +147,17 @@ impl Fixture {
             .add_plugin(StoragePlugin::new())
             .add_plugin(MclPlugin::new().with_import_config(roots));
         let workspace = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(workspace, address::Address::new("/unit").unwrap());
+        let address = app.world_mut().register_address(workspace, "/unit").unwrap();
+        app.world_mut().insert_component(workspace, address);
         let owner = app.world_mut().spawn();
         let client = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(owner, address::Address::new("/unit/test").unwrap());
-        app.world_mut()
-            .insert_component(client, address::Address::new("/clients/frontend").unwrap());
+        let address = app.world_mut().register_address(owner, "/unit/test").unwrap();
+        app.world_mut().insert_component(owner, address);
+        let address = app
+            .world_mut()
+            .register_address(client, "/clients/frontend")
+            .unwrap();
+        app.world_mut().insert_component(client, address);
         let storage = open_storage(
             &root.path().join("agent.sqlite"),
             &root.path().join("settings.toml"),
