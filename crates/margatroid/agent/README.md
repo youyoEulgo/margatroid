@@ -26,7 +26,7 @@ AgentPlugin 在调度帧中校验这些条件并创建实体，安装 MCL 队列
 
 关闭可以从 `AgentHandle::close()` 发起，也可提交绑定完整代际 `Entity` 的 `StopAgent`。地址被复用后，旧请求不会停止新 Agent。
 前者关闭该 Agent；后者找到其创建任务并等待任务 finish，连同绑定的 Agent 一起收口。
-关闭过程等待子任务、推理、来源观察、MCL 和存储清理，成功后移除实体。
+关闭过程等待子任务、推理、来源观察、MCL 和存储清理。最终移除时先取出 `TaskChildBinding`，实体销毁及移除通知成功后才确认关闭，凭证析构时自动解除父任务的登记。直接 `despawn` 不会确认清理；后续关闭会报告 `CleanupFailed`，不能用它替代 `AgentHandle::close()`。
 完整创建夹具与两种关闭路径见 [生命周期测试](plugin/tests/lifecycle.rs)。
 
 ## 开发入口

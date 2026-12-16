@@ -136,6 +136,34 @@ struct ToolTaskData {
 
 pub type TaskChildCloseFuture = Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>;
 pub type TaskChildClose = Arc<dyn Fn() -> TaskChildCloseFuture + Send + Sync>;
+
+/// Attach to the child until its asynchronous cleanup has been confirmed.
+#[must_use]
+#[derive(Debug)]
+pub struct TaskChildBinding {
+    parent: std::sync::Weak<ToolTaskShared>,
+    entity: core_plugin::Entity,
+    closed: bool,
+}
+impl core_plugin::Component for TaskChildBinding {}
+
+impl TaskChildBinding {
+    /// Call only after child cleanup and removal have both succeeded.
+    pub fn confirm_closed(mut self) {
+        self.closed = true;
+    }
+}
+
+impl Drop for TaskChildBinding {
+    fn drop(&mut self) {
+        // Losing a component is not proof that its workers stopped.
+        if self.closed && let Some(parent) = self.parent.upgrade() {
+            let close = lock(&parent.children).children.remove(&self.entity);
+            drop(close);
+        }
+    }
+}
+
 pub type TaskFinish = Arc<dyn Fn(ToolTaskHandle) -> TaskChildCloseFuture + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct TaskChildren {
@@ -499,7 +527,7 @@ impl ToolTaskHandle {
         &self,
         entity: core_plugin::Entity,
         close: TaskChildClose,
-    ) -> Result<(), ToolError> {
+    ) -> Result<TaskChildBinding, ToolError> {
         let mut state = lock(&self.inner.children);
         if state.completed || !state.accepting || self.inner.cancel.is_cancelled() {
             return Err(ToolError::new(
@@ -507,8 +535,15 @@ impl ToolTaskHandle {
                 "task no longer accepts children",
             ));
         }
-        state.children.entry(entity).or_insert(close);
-        Ok(())
+        if state.children.contains_key(&entity) {
+            return Err(ToolError::new(ToolErrorKind::InvalidRequest, "child already bound"));
+        }
+        state.children.insert(entity, close);
+        Ok(TaskChildBinding {
+            parent: Arc::downgrade(&self.inner),
+            entity,
+            closed: false,
+        })
     }
     /// Clone an already registered child's opaque close capability for failed
     /// creation handoff compensation. This does not reopen child admission.

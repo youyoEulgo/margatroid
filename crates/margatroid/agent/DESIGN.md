@@ -166,7 +166,7 @@ start_agent_system(world: &mut World)
         调用storage_core::read_session_state(&event.persistence)，失败以StartFailed回复且不创建或发布实体。
         同步建立实体，调用register_address，失败则销毁新实体并回复StateRejected。使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载返回的Address及已恢复的Agent。
         同步挂载MclQueue::default()、Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
-        在plugin构造AgentHandle；将其关闭回调和完成等待通过tool_core::ToolTaskHandle::bind_child登记到实际创建任务，再回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
+        在plugin构造AgentHandle；通过tool_core::ToolTaskHandle::bind_child登记关闭回调，将返回的TaskChildBinding挂载到新实体，再发布和回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。
         首次安装的完整Entity没有旧来源，Installed和首次SourcesInstalled回调必须返回空等待；来源替换仅由既有实体的独立异步受理流程完成，不把等待塞进本System。
         bind_child拒绝或组件安装后失败时，调用retain_and_rollback保留补偿能力；受理后等待close实际完成再回复Err，提交拒绝则报告清理失败。
@@ -193,8 +193,9 @@ stop_agent_system(world: &mut World)
 ```text
 -- crate公开
 handle_agent_close(world: &mut World, event: AgentCloseEvent)
-    行为：Begin调用prepare_close；已不存在或准备失败直接finish_close；否则runtime.spawn独立监督，catch_unwind将panic转CleanupFailed，提交拒绝同样通过finish_close发布失败。
-        CloseSources读取AgentUpdateContext并notify(SourcesClosing)，reply.send返回等待集合或错误；Remove核对存活后调用agent_core::remove_agent，reply.send(())。
+    行为：Begin调用prepare_close；准备失败直接finish_close发布错误；否则runtime.spawn独立监督，catch_unwind将panic转CleanupFailed，提交拒绝同样通过finish_close发布失败。
+        CloseSources读取AgentUpdateContext并notify(SourcesClosing)，reply.send返回等待集合或错误。
+        Remove缺少Agent时回复CleanupFailed；否则取出可选TaskChildBinding，调用agent_core::remove_agent，返回后对持有的绑定调用confirm_closed并回复Ok(())。
 handle_stop_agent(world: &mut World, request: StopAgent)
     行为：认领回复，执行stop_agent_system所述查找与任务提交。
 handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
@@ -212,8 +213,8 @@ request_close(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseCont
         返回Future只等待watch，取消或丢弃等待不取消已排队关闭监督；Failed后显式close可重试。
 finish_close(control: &CloseControl, result: Result<(), AgentError>)
     行为：同步更新status与watch为Closed或Failed。
-prepare_close(world: &mut World, entity: Entity) -> Result<Option<CloseContext>, AgentError>
-    行为：校验完整Entity，已不存在则Ok(None)；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
+prepare_close(world: &mut World, entity: Entity) -> Result<CloseContext, AgentError>
+    行为：校验完整Entity，实体或Agent组件已不存在则返回CleanupFailed；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
         tasks.close_admission后同步取消全部任务，推理retire_source并cancel；返回CloseContext { drain, tasks, inference, storage }。
 close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>, context: CloseContext) -> Future<Output = Result<(), AgentError>>
     行为：World外依次等drain、推理，再join_all所有自身任务finish，汇总清理错误。
@@ -233,7 +234,7 @@ close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseContro
 AgentCloseEvent：Clone + Event
     Begin { entity: Entity, control: Arc<CloseControl> }
     CloseSources { entity: Entity, reply: Reply<Result<Vec<AgentObservationWait>, AgentError>> }
-    Remove { entity: Entity, reply: Reply<()> }
+    Remove { entity: Entity, reply: Reply<Result<(), AgentError>> }
 AgentInstalled：plugin内部Resource
     sync: AgentUpdateContext
 CloseControl
@@ -355,6 +356,7 @@ World
     ├── MclQueue（mcl_core）
     ├── Tools（tool_resource_core）
     ├── ToolTasks（tool_core）
+    ├── TaskChildBinding（tool_core）→ 创建任务的弱引用
     ├── ActiveInference（inference_core）
     └── AgentStorage（storage_core）
 

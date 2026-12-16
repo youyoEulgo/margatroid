@@ -204,7 +204,7 @@ fn bind_fake_agent(
         Agent::new(workspace, parent, id.into(), "/project".into()),
     );
     let sender = app.world().event_sender();
-    task.bind_child(
+    let binding = task.bind_child(
         entity,
         Arc::new(move || {
             let sender = sender.clone();
@@ -217,6 +217,7 @@ fn bind_fake_agent(
         }),
     )
     .unwrap();
+    app.world_mut().insert_component(entity, binding);
     entity
 }
 #[test]

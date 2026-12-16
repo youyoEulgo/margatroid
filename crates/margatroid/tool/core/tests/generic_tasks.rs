@@ -79,7 +79,11 @@ async fn child_and_compensation_failures_remain_retryable_and_block_completion()
             }
         })
     });
-    handle.bind_child(entity, close).unwrap();
+    let binding = handle.bind_child(entity, close.clone()).unwrap();
+    assert!(handle.bind_child(entity, close).is_err());
+    world.insert_component(entity, binding);
+    assert!(world.despawn(entity));
+    assert!(handle.child_close(entity).is_some());
     assert!(!tasks.complete_cleanup("one", &handle, None));
     assert!(handle.finish_children().await.is_err());
     assert!(

@@ -892,8 +892,19 @@ TaskChildCloseFuture = Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send
 TaskFinish = Arc<dyn Fn(ToolTaskHandle) -> TaskChildCloseFuture + Send + Sync>
     行为：core把本次实际句柄传给plugin回调；回调立即请求独立清理监督并返回结果等待，不把调用者Future作为清理执行载体。
 TaskChildClose = Arc<dyn Fn() -> TaskChildCloseFuture + Send + Sync>
-ToolTaskHandle::bind_child(&self, entity: Entity, close: TaskChildClose) -> Result<(), ToolError>
-    行为：在任务短锁核对仍接受子绑定，按完整Entity登记通用关闭回调；不引用agent_core类型。已取消/关闭时拒绝，调用方关闭刚创建实例并等待。
+TaskChildBinding：公开组件，定义于core/src/types.rs，不可克隆
+    parent: Weak<ToolTaskShared>--创建任务的弱引用
+    entity: Entity--包含代际的子实体
+    closed: bool--初始为false
+    confirm_closed(mut self)
+        行为：消费凭证，将closed设为true。
+    impl Drop for TaskChildBinding
+        drop(&mut self)
+            行为：仅closed且parent升级成功时，在children短锁内按entity移除回调，锁外释放回调；不执行异步关闭。
+ToolTaskHandle::bind_child(&self, entity: Entity, close: TaskChildClose) -> Result<TaskChildBinding, ToolError>
+    行为：在任务短锁核对仍接受子绑定，取消或关闭时返回Closed；完整Entity已登记则返回InvalidRequest，否则登记关闭回调并返回绑定凭证。
+ToolTaskHandle::child_close(&self, entity: Entity) -> Option<TaskChildClose>
+    行为：按完整Entity克隆已有关闭回调，供创建交接失败时补偿使用。
 ToolTaskHandle::retain_child_for_cleanup(&self, entity: Entity, close: TaskChildClose) -> Result<(), ToolError>
     行为：同children锁登记创建失败的补偿关闭能力；允许任务已取消或普通绑定已关闭，但必须尚未CompleteCleanup。
         只由已登记的在途创建监督使用；任务须先等该创建交接结束，因此正常调用链不可能在本登记之前移除任务。登记不返回可用Agent，不重新打开子创建受理。

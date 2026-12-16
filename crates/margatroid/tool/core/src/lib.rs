@@ -7,7 +7,7 @@ pub use components::ToolTasks;
 pub use error::{ToolError, ToolErrorKind};
 pub use events::{ToolExecuteReply, ToolExecuteRequest};
 pub use types::{
-    TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry, TaskReadResult,
+    TaskChildBinding, TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry, TaskReadResult,
     ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits, ToolImage, ToolTaskHandle,
     ToolTaskSnapshot,
 };

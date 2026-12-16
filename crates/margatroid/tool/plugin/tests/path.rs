@@ -204,7 +204,7 @@ fn agent_fixture(world: &mut World) {
             })
         });
         let child = handle.clone();
-        creator
+        let binding = creator
             .bind_child(
                 entity,
                 Arc::new(move || {
@@ -217,6 +217,7 @@ fn agent_fixture(world: &mut World) {
                 }),
             )
             .unwrap();
+        world.insert_component(entity, binding);
         let _ = reply.send(Ok(handle));
     }
 }
