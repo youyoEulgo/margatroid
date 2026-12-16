@@ -7,7 +7,7 @@
 
 - `Agent` 保存 Workspace、父实体、创建任务、实例标识、独立的稳定缓存身份、项目目录、状态、turn与会话扩展字符串。
 - `WorldAgentExt` 在 World 中执行 ready、turn、会话扩展与关闭状态转换，并发布实际变化。
-- `StartAgent<P>` 为具体持久化值保留泛型入口；`StopAgent` 按地址请求关闭。
+- `StartAgent<P>` 为具体持久化值保留泛型入口；`StopAgent` 按完整代际 `Entity` 请求关闭。
 - `AgentHandle` 将实体引用、ready 通知和异步关闭函数交给创建任务。
 - `AgentUpdateContext` 管理来源安装/关闭通知与公共信息更新，`scoped` 产生实例作用域。
 

@@ -137,7 +137,7 @@ StartAgent<P>：Driver注入方法发出的Agent实体创建事件
     impl<P: Send + Sync + 'static> Event for StartAgent<P>
 
 StopAgent：关闭目标Agent所属启动任务的事件
-    address: String--目标Agent的完整节点地址
+    entity: Entity--目标Agent的完整代际实体
     reply: Arc<Mutex<Option<oneshot::Sender<Result<(), AgentError>>>>>
     impl Event for StopAgent
 ```
@@ -179,8 +179,8 @@ stop_agent_system(world: &mut World)
     接收异步结果：None
     提交任务：AsyncRuntimeHandle::spawn(Future<Output = ()>)
     产出事件：None
-    行为：接收StopAgent，按完整节点查找Agent；不存在返回AgentMissing，地址重复返回错误。
-        从Agent读取parent、task_id，并核对该parent的实际Address与目标父节点一致；从parent.ToolTasks按task_id取得唯一ToolTaskHandle，不按工具路径、别名或参数猜测。
+    行为：接收StopAgent，按完整代际entity直接读取Agent及自身Address；实体失效或任一组件缺失返回AgentMissing，不按地址重新定位。
+        从Agent读取parent、task_id，核对parent的实际Address与自身Address的父路径一致；从parent.ToolTasks按task_id取得唯一ToolTaskHandle。父地址缺失、不匹配或任务查找失败返回StopFailed。
         handle_stop_agent用Reply::new包装原回复，克隆交给异步任务等待finish()；提交拒绝由保留端回复CleanupFailed。子Agent清理调用AgentHandle.close，不再发送StopAgent。
         任务及生命周期绑定的Agent全部实际关闭后回复Ok(())；失败回复AgentError。目标及任务均在World同步阶段按完整Entity核对，Future不借用World。
 
@@ -368,7 +368,7 @@ StartAgent<P>
 └── reply: Arc<Mutex<Option<oneshot::Sender<Result<AgentHandle, AgentError>>>>>
 
 StopAgent
-├── address: String
+├── entity: Entity
 └── reply: Arc<Mutex<Option<oneshot::Sender<Result<(), AgentError>>>>>
 
 调用方

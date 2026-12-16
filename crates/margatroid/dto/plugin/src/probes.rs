@@ -1,12 +1,15 @@
 use crate::projection;
 use agent_core::{AgentUpdateContext, AgentUpdateKind};
+use agent_driver_core::{DriverUiBundle, DriverUiState, DriverUiWatch};
 use client_core::{ClientFrame, ClientPrepareError, ClientSelector, Clients, SyncContext, SyncKey};
 use core_plugin::{Entity, World};
 use margatroid_protocol::*;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
+use storage_core::AgentStorage;
+use tool_core::{TaskSnapshotSource, ToolTasks};
 
 type View<T> = Arc<Mutex<(u64, T)>>;
 pub(crate) fn state_source<T: Clone + Send + 'static>(
@@ -52,6 +55,13 @@ pub(crate) fn update<T: PartialEq + Send + 'static>(
 struct TurnView {
     view: View<AgentTurnStateDto>,
     sync: SyncContext<AgentTurnStateDto>,
+    sources: AgentSources,
+}
+#[derive(Default)]
+struct AgentSources {
+    tasks: Option<TaskSnapshotSource>,
+    storage: Option<AgentStorage>,
+    ui: Option<DriverUiWatch>,
 }
 struct AgentViews {
     clients: Clients,
@@ -59,7 +69,76 @@ struct AgentViews {
     view: View<Vec<AgentStateDto>>,
     sync: SyncContext<Vec<AgentStateDto>>,
     turns: Mutex<BTreeMap<Entity, TurnView>>,
-    addresses: Mutex<BTreeMap<Entity, String>>,
+}
+impl AgentViews {
+    fn install_sources(&self, world: &World, owner: Entity) {
+        let sources = AgentSources {
+            tasks: world
+                .get_component::<ToolTasks>(owner)
+                .map(ToolTasks::snapshot_source),
+            storage: world.get_component::<AgentStorage>(owner).cloned(),
+            ui: world
+                .get_resource::<crate::types::SyncObservations>()
+                .and_then(|state| state.ui.get(&owner))
+                .map(|slot| slot.watch.clone()),
+        };
+        if let Some(turn) = self.turns.lock().unwrap().get_mut(&owner) {
+            turn.sources = sources;
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct AgentQueries(Arc<Mutex<Weak<AgentViews>>>);
+impl AgentQueries {
+    fn views(&self) -> Option<Arc<AgentViews>> {
+        self.0.lock().unwrap().upgrade()
+    }
+    pub(crate) fn agents(&self) -> Vec<AgentStateDto> {
+        self.views()
+            .map(|state| state.view.lock().unwrap().1.clone())
+            .unwrap_or_default()
+    }
+    pub(crate) fn contains(&self, entity: Entity) -> bool {
+        self.views()
+            .is_some_and(|state| state.turns.lock().unwrap().contains_key(&entity))
+    }
+    pub(crate) fn turn(&self, entity: Entity) -> Option<AgentTurnStateDto> {
+        let state = self.views()?;
+        let turns = state.turns.lock().unwrap();
+        Some(turns.get(&entity)?.view.lock().unwrap().1.clone())
+    }
+    pub(crate) fn tasks(&self, entity: Entity) -> Option<AgentTaskStateDto> {
+        let (address, snapshot) = {
+            let state = self.views()?;
+            let turns = state.turns.lock().unwrap();
+            let turn = turns.get(&entity)?;
+            let address = turn.view.lock().unwrap().1.address.clone();
+            (address, turn.sources.tasks.clone()?)
+        };
+        let (_, tasks) = snapshot()?;
+        Some(projection::tasks(address, tasks))
+    }
+    pub(crate) fn storage(&self, entity: Entity) -> Option<AgentStorage> {
+        let state = self.views()?;
+        let turns = state.turns.lock().unwrap();
+        turns.get(&entity)?.sources.storage.clone()
+    }
+    pub(crate) fn ui(
+        &self,
+        entity: Entity,
+    ) -> Result<Option<Arc<DriverUiBundle>>, ProtocolErrorDto> {
+        let missing = || ProtocolErrorDto::new("AgentMissing", "Agent is not active");
+        let state = self.views().ok_or_else(missing)?;
+        let turns = state.turns.lock().unwrap();
+        let turn = turns.get(&entity).ok_or_else(missing)?;
+        crate::ui::agent_ui(
+            turn.sources
+                .ui
+                .as_ref()
+                .map_or(DriverUiState::Initializing, DriverUiWatch::state),
+        )
+    }
 }
 impl Drop for AgentViews {
     fn drop(&mut self) {
@@ -94,21 +173,21 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
         view,
         sync,
         turns: Mutex::default(),
-        addresses: Mutex::default(),
     });
     let public = state.clone();
     AgentUpdateContext::new(
         move |world, owner, kind| {
-            if let Some(address) = crate::projection::address(world, owner) {
-                state.addresses.lock().unwrap().insert(owner, address);
-            } else {
-                state.addresses.lock().unwrap().remove(&owner);
+            if let Some(dto) = world.get_resource::<crate::types::DtoState>() {
+                *dto.agents.0.lock().unwrap() = Arc::downgrade(&state);
             }
             update(&state.view, &state.sync, projection::agents(world));
             {
                 let mut turns = state.turns.lock().unwrap();
                 if let Some(turn) = projection::turn(world, owner) {
-                    if let Some(current) = turns.get(&owner) {
+                    if let Some(current) = turns.get_mut(&owner) {
+                        if matches!(kind, AgentUpdateKind::SourcesClosing) {
+                            current.sources = AgentSources::default();
+                        }
                         update(&current.view, &current.sync, turn);
                     } else {
                         let key = SyncKey {
@@ -128,7 +207,14 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                                 })
                             },
                         );
-                        turns.insert(owner, TurnView { view, sync });
+                        turns.insert(
+                            owner,
+                            TurnView {
+                                view,
+                                sync,
+                                sources: AgentSources::default(),
+                            },
+                        );
                     }
                 } else if let Some(old) = turns.remove(&owner) {
                     old.sync.close();
@@ -137,7 +223,8 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
             match kind {
                 AgentUpdateKind::Changed => vec![],
                 AgentUpdateKind::Installed => {
-                    if let Some(tasks) = world.get_component::<tool_core::ToolTasks>(owner)
+                    state.install_sources(world, owner);
+                    if let Some(tasks) = world.get_component::<ToolTasks>(owner)
                         && let Some(address) = crate::projection::address(world, owner)
                         && let Some(binding) = world.get_resource::<crate::TaskSyncInstaller>()
                     {
@@ -158,6 +245,7 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                 }
                 AgentUpdateKind::SourcesInstalled { ui_path } => {
                     let mut waits = crate::ui::refresh_ui_watch(world, owner, ui_path);
+                    state.install_sources(world, owner);
                     waits.extend(crate::records::refresh_record_watch(world, owner));
                     waits.extend(crate::settings::refresh_settings_watch(world, owner));
                     waits
@@ -171,9 +259,12 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
             }
         },
         move |owner, value| {
-            let Some(address) = public.addresses.lock().unwrap().get(&owner).cloned() else {
+            let turns = public.turns.lock().unwrap();
+            let Some(turn) = turns.get(&owner) else {
                 return;
             };
+            let address = turn.view.lock().unwrap().1.address.clone();
+            drop(turns);
             let mut view = public.view.lock().unwrap();
             let Some(row) = view.1.iter_mut().find(|row| row.address == address) else {
                 return;

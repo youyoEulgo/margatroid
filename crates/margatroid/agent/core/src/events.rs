@@ -22,7 +22,7 @@ impl<P: Send + Sync + 'static> Event for StartAgent<P> {}
 pub type AgentStopReply = Arc<Mutex<Option<oneshot::Sender<Result<(), AgentError>>>>>;
 #[derive(Clone, Debug)]
 pub struct StopAgent {
-    pub address: String,
+    pub entity: Entity,
     pub reply: AgentStopReply,
 }
 impl Event for StopAgent {}

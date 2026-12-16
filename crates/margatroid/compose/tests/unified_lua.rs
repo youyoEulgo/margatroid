@@ -198,16 +198,9 @@ impl Harness {
             .unwrap()
     }
     pub fn stop(&mut self, agent: Entity) {
-        let address = self
-            .app
-            .world()
-            .get_component::<Address>(agent)
-            .unwrap()
-            .as_str()
-            .to_owned();
         let (tx, mut rx) = oneshot::channel();
         self.app.world().send_event(StopAgent {
-            address,
+            entity: agent,
             reply: Arc::new(Mutex::new(Some(tx))),
         });
         drive(&mut self.app, &mut rx).unwrap();

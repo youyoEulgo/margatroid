@@ -208,13 +208,47 @@ fn stop_finds_parent_task_and_waits_for_bound_agent() {
     let handle = f.until(&mut rx).unwrap();
     let (tx, mut rx) = oneshot::channel();
     f.app.world().send_event(StopAgent {
-        address: "/demo/coder".into(),
+        entity: handle.entity(),
         reply: Arc::new(Mutex::new(Some(tx))),
     });
     f.until(&mut rx).unwrap();
     assert!(!f.app.world().is_alive(handle.entity()));
     assert!(f.task.is_cleanup_complete());
     assert!(!f.storage.is_open());
+}
+
+#[test]
+fn stale_stop_does_not_stop_agent_reusing_address_and_slot() {
+    let mut f = Fixture::new(quiet());
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let first = f.until(&mut rx).unwrap();
+    let old = first.entity();
+    f.close(first).unwrap();
+
+    let storage_root = f.root.path().join("workspace/agents/normal/coder");
+    f.storage = open_storage(
+        &storage_root.join("state.sqlite"),
+        &storage_root.join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    let (req, mut rx) = f.request();
+    f.app.world().send_event(req);
+    let current = f.until(&mut rx).unwrap();
+    assert_eq!(old.index(), current.entity().index());
+    assert_ne!(old.generation(), current.entity().generation());
+
+    let (tx, mut rx) = oneshot::channel();
+    f.app.world().send_event(StopAgent {
+        entity: old,
+        reply: Arc::new(Mutex::new(Some(tx))),
+    });
+    assert_eq!(f.until(&mut rx).unwrap_err().kind, AgentErrorKind::AgentMissing);
+    assert!(f.app.world().is_alive(current.entity()));
+    assert!(!f.task.cancel_token().is_cancelled());
+    assert!(f.storage.is_open());
+    f.close(current).unwrap();
 }
 
 #[test]

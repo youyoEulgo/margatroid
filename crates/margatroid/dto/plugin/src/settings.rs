@@ -304,8 +304,8 @@ async fn run_settings_watch(context: SettingsContext) {
 
 #[cfg(test)]
 mod tests {
-    use address::WorldAddressExt;
     use super::*;
+    use address::WorldAddressExt;
     use futures_util::FutureExt;
     #[test]
     fn filter_ignores_unrelated_files_and_access_but_observes_replacement() {
@@ -372,7 +372,13 @@ mod tests {
             .unwrap()
             .lifetime();
         let world = app.world().event_sender();
+        let addresses = address::WorldAddressExt::address_index(app.world_mut());
         app.world_mut().insert_resource(DtoState {
+            addresses,
+            agents: Default::default(),
+            workspaces: crate::workspace_sync_binding(client_core::Clients::default()),
+            roots: None,
+            models: None,
             events: world,
             ingress: config_core::IngressPolicy::Localhost,
             clients: client_core::Clients::default(),
@@ -441,7 +447,13 @@ mod tests {
             .unwrap()
             .lifetime();
         let sender = app.world().event_sender();
+        let addresses = address::WorldAddressExt::address_index(app.world_mut());
         app.world_mut().insert_resource(DtoState {
+            addresses,
+            agents: Default::default(),
+            workspaces: crate::workspace_sync_binding(client_core::Clients::default()),
+            roots: None,
+            models: None,
             events: sender,
             ingress: config_core::IngressPolicy::Localhost,
             clients: client_core::Clients::default(),

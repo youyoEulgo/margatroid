@@ -14,6 +14,7 @@ mod system;
 mod types;
 mod ui;
 
+use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimeHandle;
 use axum_plugin::{AppAxumExt, AxumHandle};
@@ -60,7 +61,19 @@ impl Plugin for DtoPlugin {
         }
         let agent_context = probes::get_or_create_agent_context(app.world_mut());
         probes::install_resource_bindings(app.world_mut(), agent_context);
-        let state = DtoState {
+        let mut state = DtoState {
+            addresses: app.world_mut().address_index(),
+            agents: probes::AgentQueries::default(),
+            workspaces: app
+                .world()
+                .get_resource::<WorkspaceSyncBinding>()
+                .unwrap()
+                .clone(),
+            roots: app
+                .world()
+                .get_resource::<address::ResourceRoots>()
+                .cloned(),
+            models: None,
             events: app.world().event_sender(),
             ingress: app
                 .world()
@@ -80,6 +93,10 @@ impl Plugin for DtoPlugin {
         probes::initialize_agent_sources(app.world_mut());
         workspaces::install_workspace_monitor(app.world_mut());
         probes::install_model_config_monitor(app.world_mut());
+        state.models = app
+            .world()
+            .get_resource::<probes::ModelConfigView>()
+            .cloned();
         app.add_axum_routes(
             axum::Router::new()
                 .route("/ws", axum::routing::get(handler::ws_handler))
@@ -100,10 +117,6 @@ impl Plugin for DtoPlugin {
         .add_system(
             RuntimePlugin::PRE_UPDATE,
             core_plugin::system(system::abort_control_system).on::<AbortTurnControl>(),
-        )
-        .add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(system::dto_route_system).on::<DtoRequest>(),
         );
     }
 }

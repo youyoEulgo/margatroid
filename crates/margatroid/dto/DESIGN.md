@@ -34,7 +34,7 @@ DtoPlugin：无字段，Default
                 PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
                 PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
                 PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
-                UPDATE: system(dto_route_system).on::<DtoRequest>()
+                DtoState从WorldAddressExt::address_index取得共享索引，安装前捕获ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
 sync_bindings(clients: Clients) -> DtoSyncBindings
     行为：一次构造AgentUpdateContext及WorkspaceSyncBinding，资源工厂均从同一个AgentUpdateContext派生；任务绑定复用同一Clients但持独立集合来源表，不维护另一份聚合状态结构。
 task_sync_binding(clients: Clients) -> TaskObserverBinder
@@ -68,13 +68,6 @@ workspace_root_system(world: &mut World)
 model_routes_system(world: &mut World)
     处理事件：ModelRoutesLoaded
     行为：逐条收集当前AgentInferenceConfig，若有ModelRoutes资源，调用replace(routes.entries().clone(), &configs)；处理后回复()。
-dto_route_system(world: &mut World)
-    处理事件：DtoRequest
-    提交任务：rename_alias、resources、model_config、records直接调用AsyncRuntimeHandle::spawn；提交拒绝分别回复DatabaseFailed、ResourceReadFailed、Closed、WorkerFailed。
-    产出事件：RegisterClient、CreateWorkspace、DeleteWorkspace、StartWorkspaceAgent、StopAgent、ArchiveAgent、MclCommand
-    回复：各请求原oneshot
-    行为：逐条受理普通请求，业务更新由所属领域统一入口直接同步，不在此轮询投影。
-
 abort_control_system(world: &mut World)
     处理事件：AbortTurnControl
     产出事件：None
@@ -113,8 +106,8 @@ ws_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketA
     行为：评估入口策略和退出状态，通过state.clients.allocate取得真实连接、唯一ClientReceiver及取消能力；升级任务持有AxumWorkGuard。
         WebSocket消息与帧大小均设置usize::MAX，不叠加Axum/Tungstenite默认字节上限；JSON字段语义仍由protocol校验。
 
-handle_dto_request(world: &mut World, request: DtoRequest)
-    行为：一次取出DtoPayload，按枚举变体分派。resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余转换为领域请求或查询；原reply继续沿领域执行链回复；agent.start/stop/archive按新事件分派，不接受restart旧接口。
+dispatch_payload(state: &DtoState, payload: DtoPayload)
+    行为：Server在当前连接内按枚举分派，不向World发送DTO包装。resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余转换为领域请求或查询；原reply继续沿领域执行链回复；agent.start/stop/archive按新事件分派，不接受restart旧接口。
 
 handle_abort_control(world: &mut World, event: AbortTurnControl)
     行为：认领原请求，校验真实Client、Agent及turn，调用WorldAgentExt的统一turn入口及相关领域取消能力；原oneshot回复。
@@ -122,12 +115,10 @@ handle_abort_control(world: &mut World, event: AbortTurnControl)
 projection::address(world: &World, entity: Entity) -> Option<String>
 projection::workspace(world: &World, entity: Entity) -> Option<(WorkspaceInfoDto, u64)>
     行为：一次borrow数据库提交快照，投影metadata.alias与agents并返回同一revision；地址、project_root和运行state由同一实体组件读取，不执行SQL。
-projection::workspaces(world: &World) -> Vec<WorkspaceInfoDto>
-    行为：遍历Workspace，调用workspace投影并按地址排序，不从独立Workspace.alias字段读取或回写。
 projection::agents(world: &World) -> Vec<AgentStateDto>
     行为：读取当前Agent组件的workspace/state/turn及已挂载的Tools、ToolTasks、推理公共信息；状态来自Starting/Running/Closing，不从目录类别或任务returned推断运行状态。turn独立发布，creator取Agent.parent地址和task_id，运行会话取Agent.instance，不依赖旧任务绑定组件；error仅从parent任务的公开错误投影，Agent自身不新增fault字段。
 projection::turn(world: &World, entity: Entity) -> Option<AgentTurnStateDto>
-projection::tasks(world: &World, entity: Entity) -> Option<AgentTaskStateDto>
+projection::tasks(address: String, tasks: Vec<ToolTaskSnapshot>) -> AgentTaskStateDto
     行为：仅服务req的非破坏性只读查询，从所属领域共享状态取得完整快照；不创建观察、不推进脚本cursor、不触发sync或IO调查。
 
 state_source<T>(clients: Clients, targets: Arc<[ClientSelector]>, key: SyncKey, view: &View<T>, encode: impl Fn(T) -> Result<Arc<ClientFrame>, ClientPrepareError> + Send + Sync + 'static) -> SyncContext<T>
@@ -176,21 +167,21 @@ ModelConfigView::refresh_locked(&self) -> Future<Output=Result<String,ProtocolEr
     行为：operations锁统一串行监控/查询/修改；调用inference的read/load能力取得原文与最近校验路由，通过RuntimeEventSender发送ModelRoutesLoaded，等待Reply确认后更新来源；停止或回复丢失返回Closed。无效来源发送空路由，不回退旧模型。
         原文读取成功即可供编辑，不要求当前文本语义有效；读取失败发布content=None及error。视图实际变化经update直接提交SyncContext，初始None/None表示尚未读取。
         replace先await inference的完整校验和原子写入能力，成功后refresh_locked，再完成请求；校验/写入失败返回原错误，不伪造成功。
-rename_alias(world: &World, ticket: Arc<Ticket>, workspace: String, rename: Rename, reply: PreparedReply<(), WorkspaceError>)
+rename_alias(state: &DtoState, ticket: Arc<Ticket>, workspace: String, rename: Rename, reply: PreparedReply<(), WorkspaceError>)
     行为：workspace.rename认领Prepared<WorkspaceRenameDto, (), WorkspaceError>；agent.rename认领Prepared<AgentRenameDto, (), WorkspaceError>，校验真实Client和完整Workspace实体。
-        Workspace必须Running；克隆database、owned参数及AxumWorkGuard，提交AsyncRuntimeHandle::spawn，再在spawn_blocking调用rename_workspace_alias或rename_agent_alias。
+        Workspace必须Running；克隆database、owned参数及AxumWorkGuard，由Server提交tokio::spawn，再在spawn_blocking调用rename_workspace_alias或rename_agent_alias。
         Agent只按所属Workspace数据库中的agent_id定位，不查运行Agent实体；normal、temporary、archived及未运行登记都可修改。
         通过原reply回复数据库确认结果，不发送新业务事件、完成事件或增加System；客户端断开不取消已受理事务，worker及guard真实完成后释放。
         成功只返回()；失败映射InvalidRequest、WorkspaceMissing、AgentRecordMissing、StateRejected或实际数据库错误。sync不代替原result，先后按实际调度到达。
         Agent别名为必填nullable参数，None清空；不修改node、目录、Driver参数或任务状态；相同值不重复发布同步。
 
-resources(world: &World, request: Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>)
+resources(state: &DtoState, request: Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>)
     行为：认领Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>，校验真实已注册Client，克隆address::ResourceRoots及AxumWorkGuard。
-        以AsyncRuntimeHandle::spawn提交owned单元Future，再用spawn_blocking调用address::query_resources；将owned条目转为协议字段，显式提供nullable tool_path。
+        以tokio::spawn提交持guard的Future，再用spawn_blocking调用address::query_resources；将owned条目转为协议字段，显式提供nullable tool_path。
         目录读取、worker或UTF-8路径转换失败通过原reply返回ResourceReadFailed并省略resources；成功返回完整列表，没有匹配为[]。
-        World只克隆值，不进行扫描；任务不借用World，网络回复不需要另一次World帧。
-model_config<T, R, F>(world: &World, request: Prepared<T, R>, operation: impl FnOnce(ModelConfigView, T) -> F)
-    行为：校验真实注册Client，克隆ModelConfigView并取得AxumWorkGuard；直接提交owned单元Future执行read/replace，原oneshot回复。
+        Server从state.roots克隆装配时的根路径，缺失返回ResourceQueryUnavailable；任务不借用World，网络回复不需要另一次World帧。
+model_config<T, R, F>(state: &DtoState, request: Prepared<T, R>, operation: impl FnOnce(ModelConfigView, T) -> F)
+    行为：校验真实注册Client，克隆ModelConfigView并取得AxumWorkGuard；用tokio::spawn执行read/replace，原oneshot回复。
 install_workspace_monitor(world: &mut World)
     行为：DTO首次安装时，对已有Workspace调用Installed并发布当前rows；后续依赖领域探针，不按帧扫描。
 Workspace Installed回调中的spawn异步任务
@@ -218,10 +209,10 @@ serve_connection(state: DtoState, connection: ConnectionId, socket: WebSocket, p
         入队Full/Closed按ClientSender规则取消慢连接；编码/预算错误明确诊断并关闭受影响连接，不静默重试。
         退出先clients.remove，关闭队列、清空pending和请求等待，等待本连接真实准备worker结束，再发送一次ClientDisconnected并释放guard。
 
-prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessage) -> Future<Output = Result<(Option<DtoRequest>, Option<AbortTurnControl>, ReplyFuture), Value>>
+prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessage) -> Result<ReplyFuture, Value>
     行为：
         从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。
-        普通请求包装DtoRequest，中止包装AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
+        普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
         网络MCL来源构造MclSource::External，identity取client:<connection_id>:<name>，长度最多512字节；取消能力取本连接ClientSender.cancel_token，并同时传入MclCommand.cancel。Lua宿主使用实际实体来源，与网络连接身份分开表达。
         一次性回复沿原oneshot交付。
@@ -230,16 +221,16 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         客户端断开取消本连接token及网络等待，MCL来源受此token约束；已经受理的其他业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
 
-request<T, R, E>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoRequest, ReplyFuture)
+request<T, R, E>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoPayload, ReplyFuture)
     行为：原接收端与纯投影组成ReplyFuture，原发送端交给具体领域。
-dispatch<T: IntoEvent>(world: &World, request: T)
+dispatch<T: IntoEvent>(state: &DtoState, request: T)
     行为：into_event成功后发送领域请求事件；这是业务请求受理，不承担sync中转。
-query<T, R>(world: &World, r: Prepared<T, R>, read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>)
+query<T, R>(state: &DtoState, r: Prepared<T, R>, read: impl FnOnce(&DtoState, &T) -> Result<R, ProtocolErrorDto>)
     行为：校验真实Client及目标后只读并完成原reply。agent.usage.req读取活跃AgentStorage的token_usage内存快照，成功投影revision及usage，失败不返回统计，响应保留address及原请求id。
-records<T>(world: &World, r: RecordRequest<T>, read: fn(&AgentStorage, RecordRange) -> Result<RecordPage<T>, StorageError>)
-    行为：克隆实际AgentStorage及分页范围，直接提交持AxumWorkGuard的单元Future；await spawn_blocking调用对应分页core函数，join失败映射StorageErrorKind::WorkerFailed，通过原reply返回，不建立监控。
+records<T>(state: &DtoState, r: RecordRequest<T>, read: fn(&AgentStorage, RecordRange) -> Result<RecordPage<T>, StorageError>)
+    行为：克隆实际AgentStorage及分页范围，用tokio::spawn提交持AxumWorkGuard的单元Future；await spawn_blocking调用对应分页core函数，join失败映射StorageErrorKind::WorkerFailed，通过原reply返回，不建立监控。
 
-query_agent_ui(world: &World, request: Prepared<AgentTargetDto, Option<Arc<DriverUiBundle>>>)
+agent_ui(state: DriverUiState) -> Result<Option<Arc<DriverUiBundle>>, ProtocolErrorDto>
     行为：按实际Agent实体读取SourcesInstalled绑定的UI来源已有观察状态；未就绪返回AgentUiNotReady，不依赖旧AgentResources组件，不创建监控。
 
 project_agent_ui(value: Option<Arc<DriverUiBundle>>) -> Result<Option<AgentUiBundleDto>, ProtocolErrorDto>
@@ -248,11 +239,12 @@ check_ui_budget(address: &str, ui: &Option<AgentUiBundleDto>) -> Result<(), Prot
     行为：同时检查完整sync及最大合法id的res信封，超出映射DriverUiTooLarge。
 build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery
     行为：投影完整稳定UI集合或错误并编码一次，内容key去重；内部单调版本负责时序，摘要revision不作时间排序。
-client(world: &World, connection: ConnectionId) -> Result<Arc<ClientIdentity>, ProtocolErrorDto>
-    行为：从World唯一Clients槽位取得registered身份与发送器，发送器有效且取消token存活时返回Arc身份；连接待注册、关闭或已取消时返回Unregistered。
-target(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto>
-agent(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto>
-    行为：target与agent按Address定位实际Workspace或Agent实体；连接身份由Clients共享槽位校验。
+client(state: &DtoState, connection: ConnectionId) -> Result<Arc<ClientIdentity>, ProtocolErrorDto>
+    行为：从state.clients共享槽位取得registered身份与发送器，发送器有效且取消token存活时返回Arc身份；连接待注册、关闭或已取消时返回Unregistered。
+target(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto>
+agent(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto>
+workspace_target(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto>
+    行为：target用state.addresses.resolve解析完整Entity；agent与workspace_target分别核对AgentQueries及WorkspaceSyncBinding中的实体归属，StopAgent携带解析时的entity，不再按地址重查。
 deliver<R, E>(reply: &PreparedReply<R, E>, result: Result<R, E>)
 reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErrorDto)
     行为：只认领原oneshot发送端一次。
@@ -291,6 +283,12 @@ DtoSyncBindings
 WorkspaceSyncBinding：Resource + Clone
     updates: workspace_core::WorkspaceUpdateContext
     views: Arc<WorkspaceViews>
+    workspaces(&self) -> Vec<WorkspaceInfoDto>
+        行为：克隆rows后释放锁，按各数据库watch补入较新提交的别名和记录，按地址排序。
+    contains(&self, entity: Entity) -> bool
+        行为：按完整Entity查找rows。
+    running_database(&self, entity: Entity) -> Result<WorkspaceDatabase, WorkspaceError>
+        行为：缺失返回WorkspaceMissing，closing或非running返回StateRejected，否则克隆数据库句柄。
 
 ```
 
@@ -309,6 +307,11 @@ ModelConfigSource
     Drop：关闭sync来源
 ModelConfigView(Arc<ModelConfigSource>)--Resource、Clone
 DtoState
+    addresses: Arc<AddressIndex>
+    agents: AgentQueries
+    workspaces: WorkspaceSyncBinding
+    roots: Option<ResourceRoots>
+    models: Option<ModelConfigView>
     events: RuntimeEventSender--文件请求、业务请求和连接生命周期
     ingress: IngressPolicy
     clients: Clients
@@ -328,14 +331,12 @@ WorkspaceRootRequest { workspace: String, reply: Reply<Result<PathBuf, StatusCod
 ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
 RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
 DtoPayload：枚举，与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；历史、MCL和日志分页使用RecordRequest。
-DtoRequest(Arc<Mutex<Option<DtoPayload>>>)
-    impl Event + Clone
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
     impl Event + Clone
 IntoEvent
     type Event: core_plugin::Event
-    into_event(self, world: &World) -> Result<Self::Event, ()>
+    into_event(self, state: &DtoState) -> Result<Self::Event, ()>
 RegisterClientDto(Prepared<RegisterConnectionDto, RegisteredClient, ClientError>)
 CreateWorkspaceDto(Prepared<WorkspaceCreateDto, Entity, WorkspaceError>)
 DeleteWorkspaceDto(Prepared<WorkspaceTargetDto, (), WorkspaceError>)
@@ -412,16 +413,38 @@ AgentViews
     view: View<Vec<AgentStateDto>>
     sync: SyncContext<Vec<AgentStateDto>>
     turns: Mutex<BTreeMap<Entity, TurnView>>
-    addresses: Mutex<BTreeMap<Entity, String>>
+    install_sources(&self, world: &World, owner: Entity)
+        行为：在Installed和SourcesInstalled时取得任务快照源、存储和UI观察句柄写入TurnView；SourcesClosing清空能力，Removed时移除TurnView。
+AgentQueries(Arc<Mutex<Weak<AgentViews>>>)：Clone + Default，AgentUpdateContext的World回调绑定同一AgentViews
+    views(&self) -> Option<Arc<AgentViews>>
+        行为：升级共享弱引用。
+    agents(&self) -> Vec<AgentStateDto>
+        行为：克隆当前同步列表，无视图时返回空列表。
+    contains(&self, entity: Entity) -> bool
+        行为：检查turns是否包含完整实体标识。
+    turn(&self, entity: Entity) -> Option<AgentTurnStateDto>
+        行为：克隆该实体的当前回合投影。
+    tasks(&self, entity: Entity) -> Option<AgentTaskStateDto>
+        行为：取地址和快照源，释放turns锁后读取任务并调用projection::tasks。
+    storage(&self, entity: Entity) -> Option<AgentStorage>
+        行为：取得该实体的存储句柄克隆。
+    ui(&self, entity: Entity) -> Result<Option<Arc<DriverUiBundle>>, ProtocolErrorDto>
+        行为：实体不存在返回AgentMissing，未绑定时按Initializing处理，调用agent_ui转换观察状态。
+AgentSources
+    tasks: Option<TaskSnapshotSource>
+    storage: Option<AgentStorage>
+    ui: Option<DriverUiWatch>
 TurnView
     view: View<AgentTurnStateDto>
     sync: SyncContext<AgentTurnStateDto>
+    sources: AgentSources
 WorkspaceViews
     rows: Mutex<BTreeMap<Entity, WorkspaceView>>
     view: View<Vec<WorkspaceInfoDto>>
     sync: SyncContext<Vec<WorkspaceInfoDto>>
     sources: Mutex<BTreeMap<Entity, WorkspaceWatch>>
 WorkspaceView
+    closing: bool--Closing时标记，Installed时解除
     database: workspace_core::WorkspaceDatabase
     revision: u64
     row: WorkspaceInfoDto
@@ -461,8 +484,8 @@ compose
 World DTO
 ├── workspace_root_system：实际工作目录
 ├── model_routes_system：模型路由投影
-├── dto_route_system：业务请求
 └── abort_control_system：中止控制
 
-已删除：dto_sync_system、WebSocketMessageSend、ConnState副本、每帧同步调查、sync中转通道。
+Server → DtoState → 共享地址索引、Clients、AgentQueries、WorkspaceSyncBinding及资源根和模型配置访问能力
+└── dispatch_payload → 直接发送领域事件或读取已绑定来源 → 原ReplyFuture
 ```

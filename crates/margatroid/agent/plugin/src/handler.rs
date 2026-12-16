@@ -291,16 +291,16 @@ pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
         return;
     };
     let task = (|| {
-        let entity = world
-            .entity_by_address(&request.address)
-            .map_err(|e| error(AgentErrorKind::AgentMissing, e))?;
         let agent = world
-            .get_component::<Agent>(entity)
+            .get_component::<Agent>(request.entity)
             .ok_or_else(|| error(AgentErrorKind::AgentMissing, "target is not an Agent"))?;
+        let address = world
+            .get_component::<Address>(request.entity)
+            .ok_or_else(|| error(AgentErrorKind::AgentMissing, "Agent address missing"))?;
         let parent = world
             .get_component::<Address>(agent.parent())
             .ok_or_else(|| error(AgentErrorKind::StopFailed, "actual parent missing"))?;
-        if request.address.rsplit_once('/').map(|v| v.0) != Some(parent.as_str()) {
+        if address.as_str().rsplit_once('/').map(|v| v.0) != Some(parent.as_str()) {
             return Err(error(
                 AgentErrorKind::StopFailed,
                 "Agent parent address mismatch",

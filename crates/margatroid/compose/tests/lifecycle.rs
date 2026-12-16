@@ -207,7 +207,7 @@ async fn mount(
 async fn stop(app: &mut App, address: &str) {
     let (tx, mut rx) = oneshot::channel();
     app.world().emit_event(StopAgent {
-        address: address.into(),
+        entity: app.world().entity_by_address(address).unwrap(),
         reply: Arc::new(Mutex::new(Some(tx))),
     });
     drive(app, &mut rx).await.unwrap();

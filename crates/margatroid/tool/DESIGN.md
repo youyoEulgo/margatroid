@@ -708,7 +708,7 @@ LuaServices安装（plugin/src/services.rs）
     request!(sender, Variant { fields })
         行为：构造oneshot，将reply与参数包装为ServiceRequest，用sender.send_event投递ServiceEvent；等待服务回复，通道关闭转为LuaRuntimeError。
     handle_stop_agent(world: &World, identity: LuaExecutionIdentity, target: String) -> Result<(), LuaRuntimeError>
-        行为：校验来源与同Workspace目标，先通过AsyncRuntimeHandle.spawn独立等待原停止回复，提交成功才发送StopAgent并返回Ok(())。停止失败或回复丢失写tracing::error，调用任务取消不取消等待。
+        行为：校验来源，校验target地址并解析一次得到完整代际entity，确认该实体的Agent属于同一Workspace。先通过AsyncRuntimeHandle.spawn独立等待原停止回复，提交成功才发送agent_core::StopAgent{entity, reply}并返回Ok(())。停止失败或回复丢失写tracing::error，调用任务取消不取消等待。
     CreateArguments：Deserialize，deny_unknown_fields
         node_name: Option<String>
         alias: Option<String>

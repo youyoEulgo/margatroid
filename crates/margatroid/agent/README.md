@@ -24,7 +24,7 @@ AgentPlugin 在调度帧中校验这些条件并创建实体，安装 MCL 队列
 
 创建实体时通过 `WorldAddressExt::register_address` 同步注册地址，挂载返回的 `Address`。实体销毁时组件自动注销地址。
 
-关闭可以从 `AgentHandle::close()` 发起，也可提交按地址定位的 `StopAgent`。
+关闭可以从 `AgentHandle::close()` 发起，也可提交绑定完整代际 `Entity` 的 `StopAgent`。地址被复用后，旧请求不会停止新 Agent。
 前者关闭该 Agent；后者找到其创建任务并等待任务 finish，连同绑定的 Agent 一起收口。
 关闭过程等待子任务、推理、来源观察、MCL 和存储清理，成功后移除实体。
 完整创建夹具与两种关闭路径见 [生命周期测试](plugin/tests/lifecycle.rs)。
