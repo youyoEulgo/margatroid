@@ -82,4 +82,5 @@ fn main() {
 | 查找实体、查询、事件和调度接口 | [core_plugin](core_plugin/README.md) |
 | 选择事件驱动或固定帧率 | [app_runtime_plugin](app_runtime_plugin/README.md) |
 | 提交 Future，处理错误并等待执行器退出 | [async_runtime_plugin](async_runtime_plugin/README.md) |
-| 收集日志或接收操作系统信号 | [log_plugin](log_plugin/README.md) · [signal_plugin](signal_plugin/README.md) |
+
+MECS 通过 `tracing` 发出诊断，由宿主配置输出和过滤。进程信号也由宿主处理。使用事件驱动循环时，宿主设置停止标志后调用 `RuntimeHandle::wake()`，让 `run_until` 重新检查停止条件。

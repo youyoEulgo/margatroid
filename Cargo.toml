@@ -5,9 +5,7 @@ members = [
     "apps/shell-client",
     "crates/mecs/core_plugin",
     "crates/mecs/app_runtime_plugin",
-    "crates/mecs/signal_plugin",
     "crates/mecs/async_runtime_plugin",
-    "crates/mecs/log_plugin",
     "crates/margatroid/address",
     "crates/margatroid/axum_plugin",
     "crates/margatroid/agent_driver/core",
@@ -52,7 +50,6 @@ tokio-tungstenite = "0.29"
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing-appender = "0.2"
 axum = { version = "0.8", features = ["ws"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 futures-util = "0.3"
