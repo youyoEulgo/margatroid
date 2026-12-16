@@ -18,7 +18,7 @@ use std::{
 };
 use storage_core::{AgentLogLevel, AgentLogSource, AgentStorage, StoredAgentLog};
 use tokio::sync::oneshot;
-use tool_core::{InitToolTasks, ToolError, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
+use tool_core::{ToolError, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
 use tool_plugin::ToolPlugin;
 use tool_resource_core::{read_tool, ToolEntry, Tools};
 use workspace_core::WorkspaceState;
@@ -69,13 +69,7 @@ impl Fixture {
         app.world_mut().insert_component(agent, address);
         storage_fixture::mount(app.world_mut(), agent, root.path());
         app.world_mut().insert_component(agent, Tools::new());
-        let (sender, mut receiver) = oneshot::channel();
-        app.world().emit_event(InitToolTasks {
-            agent,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        app.tick();
-        receiver.try_recv().unwrap().unwrap();
+        app.world_mut().insert_component(agent, ToolTasks::new());
         Self { app, agent, root }
     }
 

@@ -87,11 +87,6 @@ impl Plugin for InferencePlugin {
             .insert_resource(HttpRuntime { world, client });
         app.add_system(
             &self.schedule,
-            core_plugin::system(system::init_inference_system)
-                .on::<inference_core::InitInference>(),
-        );
-        app.add_system(
-            &self.schedule,
             core_plugin::system(system::inference_system)
                 .on::<types::InferenceLaunchResult>()
                 .on::<types::InferenceSessionCommit>()

@@ -4,7 +4,7 @@
 
 ## 核心对象
 
-`InitInference` 触发初始化。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceSessionCommit`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
+Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` 通过 `.on()` 分别声明 `InferenceLaunchResult`、`InferenceSessionCommit`、`InferenceCleanupFinished` 和 `InferenceRequest`。任一输入即可触发，同帧有多类输入时只运行一次，按上述顺序处理。
 
 | 对象 | 职责 |
 | --- | --- |

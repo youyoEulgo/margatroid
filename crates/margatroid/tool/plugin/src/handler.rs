@@ -27,7 +27,7 @@ use tokio::io::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tool_core::{
-    InitToolTasks, ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
+    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
     ToolTaskHandle, ToolTasks, parse_tool_result,
 };
 use tool_resource_core::{RegisterToolsRequest, RegistrationId, TaskReference, ToolEntry, Tools};
@@ -44,26 +44,6 @@ fn error(kind: Kind, message: impl Into<String>) -> ToolError {
     ToolError::new(kind, message)
 }
 
-pub(crate) fn handle_init_tool_tasks(world: &mut World, request: InitToolTasks) {
-    let Some(reply) = request
-        .reply
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-    else {
-        return;
-    };
-    let result = if !world.is_alive(request.agent) {
-        Err(error(Kind::AgentMissing, "entity missing"))
-    } else {
-        if !world.contains_component::<ToolTasks>(request.agent) {
-            world.insert_component(request.agent, ToolTasks::new());
-        }
-        observe_tasks(world, request.agent);
-        Ok(())
-    };
-    let _ = reply.send(result);
-}
 fn observe_tasks(world: &World, owner: core_plugin::Entity) {
     if let (Some(observer), Some(address), Some(tasks)) = (
         world

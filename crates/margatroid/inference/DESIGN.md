@@ -16,7 +16,7 @@ method(args) -> xxx
 ```text
 # lib         core/src/lib.rs；plugin/src/lib.rs  模型配置Resource；Plugin安装
 # components  core/src/components.rs  ActiveInference
-# events      core/src/events.rs  InitInference、InferenceRequest
+# events      core/src/events.rs  InferenceRequest
 # system      plugin/src/system.rs  请求路由
 # handler     plugin/src/handler.rs；plugin/src/types.rs  受理、build_request请求构造及流监督
 # types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/google.rs；plugin/src/bedrock.rs；plugin/src/responses_providers.rs；plugin/src/mistral.rs；plugin/src/pi.rs  适配器、协议请求、流接收与累积类型
@@ -75,8 +75,7 @@ InferencePlugin：单次推理执行插件
             行为：
                 检查运行设施，拒绝重复安装；
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
-                安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载init_inference_system和inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
-                system(init_inference_system).on::<InitInference>()
+                安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
                 system(inference_system).on::<InferenceLaunchResult>().on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
                 推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
@@ -111,11 +110,6 @@ ActiveInference：该Agent的当前推理句柄，公开组件
 
 ```text
 -- 公开
-InitInference：推理句柄组件初始化请求，公开事件
-    agent: Entity
-    reply: Arc<Mutex<Option<oneshot::Sender<Result<(), InferenceError>>>>>
-    impl Event for InitInference
-
 InferenceRequest：推理请求，公开事件
     id: String
     agent: Entity
@@ -134,15 +128,6 @@ InferenceRequest：推理请求，公开事件
 
 ```text
 -- crate公开
-init_inference_system(world: &mut World)
-    处理事件：InitInference
-    接收异步结果：None
-    提交任务：None
-    产出事件：None
-    oneshot回复：Result<(), InferenceError>
-    行为：
-        InitInference -> handle_init_inference。
-
 inference_system(world: &mut World)
     处理事件：InferenceLaunchResult、InferenceSessionCommit、InferenceCleanupFinished、InferenceRequest
     接收异步结果：InferenceLaunchResult、InferenceCleanupFinished
@@ -171,12 +156,6 @@ load_model_routes(path: &Path) -> Result<ModelRoutes,InferenceError>
 model_config_file(path: PathBuf) -> ModelConfigFile
     行为：构造read/load/replace异步能力，read和load每次spawn_blocking真实读来源文件。
         replace按同来源async Mutex串行化，锁随真实blocking worker持有；先预算和完整parse校验，再同目录NamedTempFile写入、继承原权限、sync_all、persist原路径并同步父目录；不生成备份，不在校验失败时改文件。
-handle_init_inference(world: &mut World, request: InitInference)
-    行为：
-        认领reply，检查agent实体；
-        不存在ActiveInference则挂载current=None的组件，已存在不覆盖；
-        组件可查询后回复Ok(())，失败回复InferenceError。
-
 validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), InferenceError>
     行为：None与对象值合法，其他JSON值返回InvalidParameters；对象内部字段由Driver定义。
 

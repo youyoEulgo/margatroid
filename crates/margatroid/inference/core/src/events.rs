@@ -5,12 +5,6 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 pub type InferenceReply<T> = Arc<Mutex<Option<oneshot::Sender<Result<T, InferenceError>>>>>;
 #[derive(Clone)]
-pub struct InitInference {
-    pub agent: Entity,
-    pub reply: InferenceReply<()>,
-}
-impl Event for InitInference {}
-#[derive(Clone)]
 pub struct InferenceRequest {
     pub id: String,
     pub agent: Entity,

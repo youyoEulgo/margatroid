@@ -16,7 +16,7 @@ method(args) -> xxx
 ```text
 # lib         core/src/lib.rs；plugin/src/lib.rs；plugin/src/bin/tool_runner.rs  校验入口、插件安装与独立runner进程入口
 # components  core/src/components.rs；core/src/execution.rs  ToolTasks与LuaExecutionTask
-# events      core/src/events.rs  InitToolTasks、ToolExecuteRequest
+# events      core/src/events.rs  ToolExecuteRequest
 # system      plugin/src/system.rs；plugin/src/handler.rs；plugin/src/services.rs  工具请求、宿主请求及服务事件路由
 # handler     plugin/src/handler.rs；plugin/src/handler/diagnostics.rs；plugin/src/services.rs；core/src/sync.rs  执行监督、诊断、宿主服务和任务更新
 # types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/services.rs；core/src/execution.rs；core/src/types.rs  执行上下文、runner协议与服务绑定
@@ -54,7 +54,6 @@ ToolPlugin：工具执行插件
                 require 执行设施可用、预算有效、未安装
                 require schedule in [RuntimePlugin::UPDATE, RuntimePlugin::POST_UPDATE]
                 services::install(app)
-                install system(init_tool_tasks_system).on::<InitToolTasks>()
                 install system(tool_execute_system).on::<ToolLaunchResult>().on::<ToolExecuteRequest>()
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
@@ -132,11 +131,6 @@ ToolTasks：通用工具任务句柄集合，tool_core公开组件
 
 公开：
 ```text
-InitToolTasks：工具任务组件初始化请求，公开事件
-    agent: Entity
-    reply: Arc<Mutex<Option<oneshot::Sender<Result<(), ToolError>>>>>
-    impl Event for InitToolTasks
-
 ToolExecuteRequest：单次工具请求，公开事件枚举
     Registered
         id: String
@@ -160,15 +154,6 @@ ToolExecuteRequest：单次工具请求，公开事件枚举
 
 crate公开：
 ```text
-init_tool_tasks_system(world: &mut World)
-    处理事件：InitToolTasks
-    接收闭包结果：None
-    提交闭包：None
-    产出事件：None
-    oneshot回复：Result<(), ToolError>
-    行为：
-        InitToolTasks -> handle_init_tool_tasks。
-
 tool_execute_system(world: &mut World)
     处理事件：ToolExecuteRequest、ToolLaunchResult
     接收闭包结果：None
@@ -208,13 +193,6 @@ service_system(world: &mut World)（plugin/src/services.rs）
 
 crate公开：
 ```text
-handle_init_tool_tasks(world: &mut World, request: InitToolTasks)
-    行为：
-        认领reply，检查agent实体；
-        不存在ToolTasks则用ToolTasks::new()构造并挂载，已存在不覆盖；
-        对象地址与网络同步由本plugin的TaskObserverBinder绑定，不交给ToolTasks::new处理；
-        组件可查询后回复Ok(())，失败回复ToolError。
-
 handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
     行为：
         按变体分派，认领该变体的原reply。

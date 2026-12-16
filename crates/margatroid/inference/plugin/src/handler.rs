@@ -14,7 +14,7 @@ use futures_util::{FutureExt, StreamExt};
 use inference_core::{
     ActiveInference, DomainRequest, InferenceError, InferenceErrorKind as Kind, InferenceHandle,
     InferenceRequest, InferenceResponse, InferenceStopReason, InferenceToolDefinition,
-    InitInference, ModelRoute, ModelRoutes,
+    ModelRoute, ModelRoutes,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -132,26 +132,6 @@ fn parse_context_window(value: Option<&str>) -> Result<u64, InferenceError> {
         .and_then(|value| value.checked_mul(multiplier))
         .filter(|&value| value > 0 && value <= i64::MAX as u64)
         .ok_or_else(|| error(Kind::InvalidModelRoute, "invalid context_window"))
-}
-
-pub(crate) fn handle_init_inference(world: &mut World, request: InitInference) {
-    let Some(reply) = request
-        .reply
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take()
-    else {
-        return;
-    };
-    let result = if !world.contains_component::<Agent>(request.agent) {
-        Err(error(Kind::AgentMissing, "Agent entity missing"))
-    } else {
-        if !world.contains_component::<ActiveInference>(request.agent) {
-            world.insert_component(request.agent, ActiveInference::default());
-        }
-        Ok(())
-    };
-    let _ = reply.send(result);
 }
 
 fn validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), InferenceError> {

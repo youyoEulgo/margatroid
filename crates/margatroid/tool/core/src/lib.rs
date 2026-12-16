@@ -5,7 +5,7 @@ pub mod types;
 
 pub use components::ToolTasks;
 pub use error::{ToolError, ToolErrorKind};
-pub use events::{InitToolTasks, InitToolTasksReply, ToolExecuteReply, ToolExecuteRequest};
+pub use events::{ToolExecuteReply, ToolExecuteRequest};
 pub use types::{
     TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry, TaskReadResult,
     ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits, ToolImage, ToolTaskHandle,

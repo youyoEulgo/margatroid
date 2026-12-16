@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tool_core::{
-    InitToolTasks, ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecutionLimits,
+    ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecutionLimits,
     ToolTaskHandle, parse_tool_result,
 };
 
@@ -174,27 +174,10 @@ fn execution_limits_have_lua_memory_and_buffer_budgets_and_round_trip() {
 }
 
 #[tokio::test]
-async fn events_share_single_claimable_oneshot_with_turn_identity() {
+async fn execution_request_shares_single_claimable_oneshot_with_turn_identity() {
     fn event<T: core_plugin::Event>() {}
-    event::<InitToolTasks>();
     event::<ToolExecuteRequest>();
     let agent = core_plugin::World::new().spawn();
-    let (sender, receiver) = oneshot::channel();
-    let init = InitToolTasks {
-        agent,
-        reply: Arc::new(Mutex::new(Some(sender))),
-    };
-    let clone = init.clone();
-    clone
-        .reply
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .send(Ok(()))
-        .unwrap();
-    assert!(init.reply.lock().unwrap().is_none());
-    receiver.await.unwrap().unwrap();
     let (sender, receiver) = oneshot::channel();
     let request = ToolExecuteRequest::Registered {
         id: "task".into(),
