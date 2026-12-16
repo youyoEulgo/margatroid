@@ -1,8 +1,5 @@
-use crate::{projection, types::*};
-use address::WorldAddressExt;
-use agent_core::{Agent, WorldAgentExt};
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimeHandle;
+use crate::types::*;
+use agent_core::WorldAgentExt;
 use client_core::{ClientDisconnected, ClientFrame, ClientIdentity, ConnectionId};
 use core_plugin::{Entity, World};
 use futures_util::{
@@ -21,7 +18,6 @@ use std::{
 use storage_core::{AgentStorage, RecordRange};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use workspace_core::Workspace;
 
 struct ReplyOutput {
     value: Value,
@@ -125,13 +121,11 @@ pub(crate) fn deliver<R, E>(reply: &PreparedReply<R, E>, result: Result<R, E>) {
 fn reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErrorDto) {
     deliver(&request.reply, Err(E::boundary(failure)));
 }
-pub(crate) fn client(
-    world: &World,
+fn client(
+    state: &DtoState,
     connection: ConnectionId,
 ) -> Result<Arc<ClientIdentity>, ProtocolErrorDto> {
-    let clients = world
-        .get_resource::<Clients>()
-        .ok_or_else(|| error("Unregistered", "register this connection first"))?;
+    let clients = &state.clients;
     let sender = clients
         .get(connection)
         .filter(|sender| !sender.is_closed())
@@ -145,18 +139,19 @@ pub(crate) fn client(
     Ok(identity)
 }
 
-fn target(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto> {
-    let entity = world
-        .entity_by_address(address)
-        .map_err(|_| error("TargetMissing", "address is not active"))?;
-    Ok(entity)
+fn target(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto> {
+    state
+        .addresses
+        .resolve(address)
+        .map_err(|_| error("TargetMissing", "address is not active"))
 }
-pub(crate) fn agent(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto> {
-    let entity = target(world, address)?;
-    if world.get_component::<Agent>(entity).is_none() {
-        return Err(error("AgentMissing", "Agent is not active"));
-    }
-    Ok(entity)
+fn agent(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto> {
+    let entity = target(state, address)?;
+    state
+        .agents
+        .contains(entity)
+        .then_some(entity)
+        .ok_or_else(|| error("AgentMissing", "Agent is not active"))
 }
 fn request_id(ticket: &Ticket) -> String {
     format!("dto:{}:{}", ticket.connection.get(), ticket.id)
@@ -180,7 +175,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
     response: &str,
     project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static,
     original: Value,
-) -> (DtoRequest, ReplyFuture) {
+) -> (DtoPayload, ReplyFuture) {
     let address = original["message"]["address"].as_str().map(str::to_owned);
     let (sender, receiver) = oneshot::channel::<Result<R, E>>();
     let payload = Prepared {
@@ -188,7 +183,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
         input,
         reply: Arc::new(Mutex::new(Some(sender))),
     };
-    let dto = DtoRequest(Arc::new(Mutex::new(Some(wrap(payload)))));
+    let dto = wrap(payload);
     let response = response.to_owned();
     let future = async move {
         let result = match receiver.await {
@@ -275,25 +270,22 @@ pub(crate) fn log_record(v: storage_core::StoredAgentLog) -> Value {
     row["sequence"] = json!(v.sequence);
     row
 }
-pub(crate) fn handle_dto_request(world: &mut World, request: DtoRequest) {
+fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
     use DtoPayload::*;
-    let Some(payload) = request.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return;
-    };
     match payload {
-        ConnectionRegister(r) => dispatch(world, RegisterClientDto(r)),
-        ResourceReq(r) => resources(world, r),
-        WorkspaceCreate(r) => dispatch(world, CreateWorkspaceDto(r)),
-        WorkspaceDelete(r) => dispatch(world, DeleteWorkspaceDto(r)),
+        ConnectionRegister(r) => dispatch(state, RegisterClientDto(r)),
+        ResourceReq(r) => resources(state, r),
+        WorkspaceCreate(r) => dispatch(state, CreateWorkspaceDto(r)),
+        WorkspaceDelete(r) => dispatch(state, DeleteWorkspaceDto(r)),
         WorkspaceRename(r) => rename_alias(
-            world,
+            state,
             r.ticket,
             r.input.address,
             Rename::Workspace(r.input.alias),
             r.reply,
         ),
         AgentRename(r) => rename_alias(
-            world,
+            state,
             r.ticket,
             r.input.workspace,
             Rename::Agent {
@@ -302,44 +294,52 @@ pub(crate) fn handle_dto_request(world: &mut World, request: DtoRequest) {
             },
             r.reply,
         ),
-        AgentStart(r) => dispatch(world, AgentStartDto(r)),
-        AgentStop(r) => dispatch(world, AgentStopDto(r)),
-        AgentArchive(r) => dispatch(world, AgentArchiveDto(r)),
-        MclExecute(r) => dispatch(world, MclCommandDto(r)),
-        AgentUiReq(r) => crate::ui::query_agent_ui(world, r),
-        WorkspaceReq(r) => query(world, r, |w, _, _| Ok(projection::workspaces(w))),
-        AgentReq(r) => query(world, r, |w, _, _| Ok(projection::agents(w))),
-        AgentUsageReq(r) => query(world, r, |w, _, v| {
-            w.get_component::<AgentStorage>(agent(w, &v.address)?)
+        AgentStart(r) => dispatch(state, AgentStartDto(r)),
+        AgentStop(r) => dispatch(state, AgentStopDto(r)),
+        AgentArchive(r) => dispatch(state, AgentArchiveDto(r)),
+        MclExecute(r) => dispatch(state, MclCommandDto(r)),
+        AgentUiReq(r) => query(state, r, |s, v| {
+            let entity =
+                agent(s, &v.address).map_err(|_| error("AgentMissing", "Agent is not active"))?;
+            s.agents.ui(entity)
+        }),
+        WorkspaceReq(r) => query(state, r, |s, _| Ok(s.workspaces.workspaces())),
+        AgentReq(r) => query(state, r, |s, _| Ok(s.agents.agents())),
+        AgentUsageReq(r) => query(state, r, |s, v| {
+            s.agents
+                .storage(agent(s, &v.address)?)
+                .as_ref()
                 .map(storage_core::token_usage)
                 .ok_or_else(|| error("StorageMissing", "Agent storage is missing"))
         }),
-        AgentTurnReq(r) => query(world, r, |w, _, v| {
-            projection::turn(w, agent(w, &v.address)?)
+        AgentTurnReq(r) => query(state, r, |s, v| {
+            s.agents
+                .turn(agent(s, &v.address)?)
                 .ok_or_else(|| error("AgentMissing", "Agent runtime is missing"))
         }),
-        AgentTaskReq(r) => query(world, r, |w, _, v| {
-            projection::tasks(w, agent(w, &v.address)?)
+        AgentTaskReq(r) => query(state, r, |s, v| {
+            s.agents
+                .tasks(agent(s, &v.address)?)
                 .ok_or_else(|| error("AgentMissing", "Agent tasks are missing"))
         }),
         ModelConfigReq(r) => {
-            model_config(world, r, |source, ()| async move { source.read().await })
+            model_config(state, r, |source, ()| async move { source.read().await })
         }
-        ModelConfigUpdate(r) => model_config(world, r, |source, input| async move {
+        ModelConfigUpdate(r) => model_config(state, r, |source, input| async move {
             source.replace(input.content).await
         }),
-        AgentHistoryReq(r) => records(world, r, storage_core::read_message_page),
-        AgentMclReq(r) => records(world, r, storage_core::read_mcl_page),
-        AgentLogReq(r) => records(world, r, storage_core::read_agent_log_page),
+        AgentHistoryReq(r) => records(state, r, storage_core::read_message_page),
+        AgentMclReq(r) => records(state, r, storage_core::read_mcl_page),
+        AgentLogReq(r) => records(state, r, storage_core::read_agent_log_page),
     }
 }
 trait IntoEvent: Sized {
     type Event: core_plugin::Event;
-    fn into_event(self, world: &World) -> Result<Self::Event, ()>;
+    fn into_event(self, state: &DtoState) -> Result<Self::Event, ()>;
 }
-fn dispatch<T: IntoEvent>(world: &World, request: T) {
-    if let Ok(event) = request.into_event(world) {
-        world.send_event(event);
+fn dispatch<T: IntoEvent>(state: &DtoState, request: T) {
+    if let Ok(event) = request.into_event(state) {
+        state.events.send_event(event);
     }
 }
 macro_rules! converter {
@@ -347,9 +347,9 @@ macro_rules! converter {
         struct $name(Prepared<$input, $out, $err>);
         impl IntoEvent for $name {
             type Event = $event;
-            fn into_event(self, world: &World) -> Result<Self::Event, ()> {
+            fn into_event(self, state: &DtoState) -> Result<Self::Event, ()> {
                 let request = self.0;
-                let result: Result<Self::Event, ProtocolErrorDto> = ($body)(world, &request);
+                let result: Result<Self::Event, ProtocolErrorDto> = ($body)(state, &request);
                 match result {
                     Ok(v) => Ok(v),
                     Err(e) => {
@@ -367,15 +367,15 @@ converter!(
     client_core::RegisteredClient,
     client_core::ClientError,
     client_core::RegisterClient,
-    |world: &World,
+    |state: &DtoState,
      r: &Prepared<
         RegisterConnectionDto,
         client_core::RegisteredClient,
         client_core::ClientError,
     >| {
-        world
-            .get_resource::<Clients>()
-            .and_then(|c| c.get(r.ticket.connection))
+        state
+            .clients
+            .get(r.ticket.connection)
             .ok_or_else(|| error("ConnectionMissing", "connection closed"))?;
         Ok(client_core::RegisterClient {
             id: request_id(&r.ticket),
@@ -386,9 +386,9 @@ converter!(
         })
     }
 );
-fn workspace_target(world: &World, address: &str) -> Result<Entity, ProtocolErrorDto> {
-    let e = target(world, address)?;
-    if world.get_component::<Workspace>(e).is_none() {
+fn workspace_target(state: &DtoState, address: &str) -> Result<Entity, ProtocolErrorDto> {
+    let e = target(state, address)?;
+    if !state.workspaces.contains(e) {
         return Err(error("WorkspaceMissing", "target is not a Workspace"));
     }
     Ok(e)
@@ -399,8 +399,8 @@ converter!(
     Entity,
     workspace_core::WorkspaceError,
     workspace_core::CreateWorkspace,
-    |world: &World, r: &Prepared<WorkspaceCreateDto, Entity, workspace_core::WorkspaceError>| {
-        client(world, r.ticket.connection)?;
+    |state: &DtoState, r: &Prepared<WorkspaceCreateDto, Entity, workspace_core::WorkspaceError>| {
+        client(state, r.ticket.connection)?;
         Ok(workspace_core::CreateWorkspace {
             address: r.input.address.clone(),
             alias: r.input.alias.clone(),
@@ -415,20 +415,20 @@ converter!(
     (),
     workspace_core::WorkspaceError,
     workspace_core::DeleteWorkspace,
-    |world: &World, r: &Prepared<WorkspaceTargetDto, (), workspace_core::WorkspaceError>| {
-        client(world, r.ticket.connection)?;
+    |state: &DtoState, r: &Prepared<WorkspaceTargetDto, (), workspace_core::WorkspaceError>| {
+        client(state, r.ticket.connection)?;
         Ok(workspace_core::DeleteWorkspace {
-            workspace: workspace_target(world, &r.input.address)?,
+            workspace: workspace_target(state, &r.input.address)?,
             reply: r.reply.clone(),
         })
     }
 );
 converter!(AgentStartDto,AgentStartInputDto,tool_core::ToolExecuteResponse,tool_core::ToolError,workspace_core::StartWorkspaceAgent<tool_core::ToolExecuteResponse,tool_core::ToolError>,
-|world:&World,r:&Prepared<AgentStartInputDto,tool_core::ToolExecuteResponse,tool_core::ToolError>|{
- client(world,r.ticket.connection)?;
+|state:&DtoState,r:&Prepared<AgentStartInputDto,tool_core::ToolExecuteResponse,tool_core::ToolError>|{
+ client(state,r.ticket.connection)?;
  Ok(match &r.input {
-  AgentStartInputDto::Existing{workspace,node_name}=>workspace_core::StartWorkspaceAgent::Existing{workspace:workspace_target(world,workspace)?,node_name:node_name.clone(),reply:r.reply.clone()},
-  AgentStartInputDto::New{workspace,tool_path,arguments}=>workspace_core::StartWorkspaceAgent::New{workspace:workspace_target(world,workspace)?,tool_path:tool_path.clone().into(),arguments:arguments.clone(),reply:r.reply.clone()},
+  AgentStartInputDto::Existing{workspace,node_name}=>workspace_core::StartWorkspaceAgent::Existing{workspace:workspace_target(state,workspace)?,node_name:node_name.clone(),reply:r.reply.clone()},
+  AgentStartInputDto::New{workspace,tool_path,arguments}=>workspace_core::StartWorkspaceAgent::New{workspace:workspace_target(state,workspace)?,tool_path:tool_path.clone().into(),arguments:arguments.clone(),reply:r.reply.clone()},
  })
 });
 converter!(
@@ -437,11 +437,11 @@ converter!(
     (),
     agent_core::AgentError,
     agent_core::StopAgent,
-    |world: &World, r: &Prepared<AgentTargetDto, (), agent_core::AgentError>| {
-        client(world, r.ticket.connection)?;
-        agent(world, &r.input.address)?;
+    |state: &DtoState, r: &Prepared<AgentTargetDto, (), agent_core::AgentError>| {
+        client(state, r.ticket.connection)?;
+        let entity = agent(state, &r.input.address)?;
         Ok(agent_core::StopAgent {
-            address: r.input.address.clone(),
+            entity,
             reply: r.reply.clone(),
         })
     }
@@ -452,10 +452,10 @@ converter!(
     (),
     workspace_core::WorkspaceError,
     workspace_core::ArchiveAgent,
-    |world: &World, r: &Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>| {
-        client(world, r.ticket.connection)?;
+    |state: &DtoState, r: &Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>| {
+        client(state, r.ticket.connection)?;
         Ok(workspace_core::ArchiveAgent {
-            workspace: workspace_target(world, &r.input.workspace)?,
+            workspace: workspace_target(state, &r.input.workspace)?,
             node_name: r.input.node_name.clone(),
             reply: r.reply.clone(),
         })
@@ -467,12 +467,12 @@ converter!(
     mcl_core::MclValue,
     mcl_core::MclError,
     mcl_core::MclCommand,
-    |world: &World, r: &Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>| {
-        let source = client(world, r.ticket.connection)?;
-        let target = agent(world, &r.input.address)?;
-        let cancel = world
-            .get_resource::<Clients>()
-            .and_then(|clients| clients.get(r.ticket.connection))
+    |state: &DtoState, r: &Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>| {
+        let source = client(state, r.ticket.connection)?;
+        let target = agent(state, &r.input.address)?;
+        let cancel = state
+            .clients
+            .get(r.ticket.connection)
             .filter(|sender| !sender.is_closed())
             .ok_or_else(|| error("Unregistered", "connection closed"))?
             .cancel_token();
@@ -500,11 +500,11 @@ converter!(
     }
 );
 fn query<T: Send + 'static, R: Send + 'static>(
-    world: &World,
+    state: &DtoState,
     r: Prepared<T, R>,
-    read: impl FnOnce(&World, Arc<ClientIdentity>, &T) -> Result<R, ProtocolErrorDto>,
+    read: impl FnOnce(&DtoState, &T) -> Result<R, ProtocolErrorDto>,
 ) {
-    let result = client(world, r.ticket.connection).and_then(|e| read(world, e, &r.input));
+    let result = client(state, r.ticket.connection).and_then(|_| read(state, &r.input));
     deliver(&r.reply, result);
 }
 enum Rename {
@@ -512,33 +512,21 @@ enum Rename {
     Agent { id: String, alias: Option<String> },
 }
 fn rename_alias(
-    world: &World,
+    state: &DtoState,
     ticket: Arc<Ticket>,
     workspace: String,
     rename: Rename,
     reply: PreparedReply<(), workspace_core::WorkspaceError>,
 ) {
     let database = (|| {
-        client(world, ticket.connection).map_err(workspace_core::WorkspaceError::boundary)?;
-        let entity = world.entity_by_address(&workspace).map_err(|_| {
+        client(state, ticket.connection).map_err(workspace_core::WorkspaceError::boundary)?;
+        let entity = state.addresses.resolve(&workspace).map_err(|_| {
             workspace_core::WorkspaceError::new(
                 workspace_core::WorkspaceErrorKind::WorkspaceMissing,
                 "Workspace is not loaded",
             )
         })?;
-        let workspace = world.get_component::<Workspace>(entity).ok_or_else(|| {
-            workspace_core::WorkspaceError::new(
-                workspace_core::WorkspaceErrorKind::WorkspaceMissing,
-                "target is not a Workspace",
-            )
-        })?;
-        if workspace.state != workspace_core::WorkspaceState::Running {
-            return Err(workspace_core::WorkspaceError::new(
-                workspace_core::WorkspaceErrorKind::StateRejected,
-                "Workspace is not running",
-            ));
-        }
-        Ok(workspace.database.clone())
+        state.workspaces.running_database(entity)
     })();
     let database = match database {
         Ok(database) => database,
@@ -547,42 +535,29 @@ fn rename_alias(
             return;
         }
     };
-    let guard = world.get_resource::<DtoState>().unwrap().lifetime.track();
-    let rejected = reply.clone();
-    if let Err(e) = world
-        .get_resource::<AsyncRuntimeHandle>()
-        .unwrap()
-        .spawn(async move {
-            let _guard = guard;
-            let result = tokio::task::spawn_blocking(move || match rename {
-                Rename::Workspace(alias) => database.rename_workspace_alias(alias),
-                Rename::Agent { id, alias } => database.rename_agent_alias(&id, alias),
-            })
-            .await
-            .unwrap_or_else(|_| {
-                Err(workspace_core::WorkspaceError::new(
-                    workspace_core::WorkspaceErrorKind::DatabaseFailed,
-                    "alias update worker failed",
-                ))
-            });
-            deliver(&reply, result);
+    let guard = state.lifetime.track();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let result = tokio::task::spawn_blocking(move || match rename {
+            Rename::Workspace(alias) => database.rename_workspace_alias(alias),
+            Rename::Agent { id, alias } => database.rename_agent_alias(&id, alias),
         })
-    {
-        deliver(
-            &rejected,
+        .await
+        .unwrap_or_else(|_| {
             Err(workspace_core::WorkspaceError::new(
                 workspace_core::WorkspaceErrorKind::DatabaseFailed,
-                e.to_string(),
-            )),
-        );
-    }
+                "alias update worker failed",
+            ))
+        });
+        deliver(&reply, result);
+    });
 }
-fn resources(world: &World, request: Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>) {
-    if let Err(failure) = client(world, request.ticket.connection) {
+fn resources(state: &DtoState, request: Prepared<ResourceQueryDto, Vec<ResourceInfoDto>>) {
+    if let Err(failure) = client(state, request.ticket.connection) {
         reject(request, failure);
         return;
     }
-    let Some(roots) = world.get_resource::<address::ResourceRoots>().cloned() else {
+    let Some(roots) = state.roots.clone() else {
         reject(
             request,
             error(
@@ -592,78 +567,65 @@ fn resources(world: &World, request: Prepared<ResourceQueryDto, Vec<ResourceInfo
         );
         return;
     };
-    let guard = world.get_resource::<DtoState>().unwrap().lifetime.track();
-    let rejected = request.reply.clone();
-    if let Err(e) = world
-        .get_resource::<AsyncRuntimeHandle>()
-        .unwrap()
-        .spawn(async move {
-            let _guard = guard;
-            let input = request.input;
-            let result = tokio::task::spawn_blocking(move || {
-                let query = address::ResourceQuery {
-                    resource_type: input.resource_type,
-                    scope: input.scope,
-                    name: input.name,
-                };
-                let files = address::query_resources(&roots, &query).map_err(|_| {
-                    error("ResourceReadFailed", "unable to read resource directories")
-                })?;
-                files
-                    .into_iter()
-                    .map(|file| {
-                        let path = file
-                            .path
-                            .to_str()
-                            .ok_or_else(|| {
-                                error("ResourceReadFailed", "resource path is not UTF-8")
-                            })?
-                            .to_owned();
-                        let tool_path = file
-                            .tool_path
-                            .map(|path| {
-                                path.to_str().map(str::to_owned).ok_or_else(|| {
-                                    error("ResourceReadFailed", "resource tool path is not UTF-8")
-                                })
+    let guard = state.lifetime.track();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let input = request.input;
+        let result = tokio::task::spawn_blocking(move || {
+            let query = address::ResourceQuery {
+                resource_type: input.resource_type,
+                scope: input.scope,
+                name: input.name,
+            };
+            let files = address::query_resources(&roots, &query)
+                .map_err(|_| error("ResourceReadFailed", "unable to read resource directories"))?;
+            files
+                .into_iter()
+                .map(|file| {
+                    let path = file
+                        .path
+                        .to_str()
+                        .ok_or_else(|| error("ResourceReadFailed", "resource path is not UTF-8"))?
+                        .to_owned();
+                    let tool_path = file
+                        .tool_path
+                        .map(|path| {
+                            path.to_str().map(str::to_owned).ok_or_else(|| {
+                                error("ResourceReadFailed", "resource tool path is not UTF-8")
                             })
-                            .transpose()?;
-                        Ok(ResourceInfoDto {
-                            address: file.address.to_string(),
-                            resource_type: file.address.kind,
-                            scope: file.address.scope,
-                            name: file.address.name,
-                            tag: file.address.tag,
-                            path,
-                            tool_path,
                         })
+                        .transpose()?;
+                    Ok(ResourceInfoDto {
+                        address: file.address.to_string(),
+                        resource_type: file.address.kind,
+                        scope: file.address.scope,
+                        name: file.address.name,
+                        tag: file.address.tag,
+                        path,
+                        tool_path,
                     })
-                    .collect::<Result<Vec<_>, ProtocolErrorDto>>()
-            })
-            .await
-            .unwrap_or_else(|_| Err(error("ResourceReadFailed", "resource query worker failed")));
-            deliver(&request.reply, result);
+                })
+                .collect::<Result<Vec<_>, ProtocolErrorDto>>()
         })
-    {
-        deliver(&rejected, Err(error("ResourceReadFailed", &e.to_string())));
-    }
+        .await
+        .unwrap_or_else(|_| Err(error("ResourceReadFailed", "resource query worker failed")));
+        deliver(&request.reply, result);
+    });
 }
 fn model_config<
     T: Send + 'static,
     R: Send + 'static,
     F: Future<Output = Result<R, ProtocolErrorDto>> + Send + 'static,
 >(
-    world: &World,
+    state: &DtoState,
     request: Prepared<T, R>,
     operation: impl FnOnce(crate::probes::ModelConfigView, T) -> F + Send + 'static,
 ) {
-    if let Err(e) = client(world, request.ticket.connection) {
+    if let Err(e) = client(state, request.ticket.connection) {
         reject(request, e);
         return;
     }
-    let Some(source) = world
-        .get_resource::<crate::probes::ModelConfigView>()
-        .cloned()
-    else {
+    let Some(source) = state.models.clone() else {
         reject(
             request,
             error(
@@ -673,33 +635,26 @@ fn model_config<
         );
         return;
     };
-    let guard = world.get_resource::<DtoState>().unwrap().lifetime.track();
-    let rejected = request.reply.clone();
-    if let Err(e) = world
-        .get_resource::<AsyncRuntimeHandle>()
-        .unwrap()
-        .spawn(async move {
-            let _guard = guard;
-            deliver(&request.reply, operation(source, request.input).await);
-        })
-    {
-        deliver(&rejected, Err(error("Closed", &e.to_string())));
-    }
+    let guard = state.lifetime.track();
+    tokio::spawn(async move {
+        let _guard = guard;
+        deliver(&request.reply, operation(source, request.input).await);
+    });
 }
 fn records<T: Send + 'static>(
-    world: &World,
+    state: &DtoState,
     r: RecordRequest<T>,
     read: fn(
         &AgentStorage,
         RecordRange,
     ) -> Result<storage_core::RecordPage<T>, storage_core::StorageError>,
 ) {
-    let prepared = client(world, r.ticket.connection)
-        .and_then(|_| agent(world, &r.input.address))
+    let prepared = client(state, r.ticket.connection)
+        .and_then(|_| agent(state, &r.input.address))
         .and_then(|e| {
-            world
-                .get_component::<AgentStorage>(e)
-                .cloned()
+            state
+                .agents
+                .storage(e)
                 .ok_or_else(|| error("StorageMissing", "Agent storage is missing"))
         });
     let storage = match prepared {
@@ -714,32 +669,19 @@ fn records<T: Send + 'static>(
         after_sequence: r.input.after_sequence,
         limit: r.input.limit.unwrap_or(50),
     };
-    let guard = world.get_resource::<DtoState>().unwrap().lifetime.track();
-    let rejected = r.reply.clone();
-    if let Err(e) = world
-        .get_resource::<AsyncRuntimeHandle>()
-        .unwrap()
-        .spawn(async move {
-            let _guard = guard;
-            let result = tokio::task::spawn_blocking(move || read(&storage, range))
-                .await
-                .unwrap_or_else(|e| {
-                    Err(storage_core::StorageError::new(
-                        storage_core::StorageErrorKind::WorkerFailed,
-                        e.to_string(),
-                    ))
-                });
-            deliver(&r.reply, result);
-        })
-    {
-        deliver(
-            &rejected,
-            Err(storage_core::StorageError::new(
-                storage_core::StorageErrorKind::WorkerFailed,
-                e.to_string(),
-            )),
-        );
-    }
+    let guard = state.lifetime.track();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let result = tokio::task::spawn_blocking(move || read(&storage, range))
+            .await
+            .unwrap_or_else(|e| {
+                Err(storage_core::StorageError::new(
+                    storage_core::StorageErrorKind::WorkerFailed,
+                    e.to_string(),
+                ))
+            });
+        deliver(&r.reply, result);
+    });
 }
 pub(crate) fn handle_abort_control(world: &mut World, event: AbortTurnControl) {
     let Some(r) = event
@@ -751,8 +693,9 @@ pub(crate) fn handle_abort_control(world: &mut World, event: AbortTurnControl) {
         return;
     };
     let result = (|| {
-        client(world, r.ticket.connection)?;
-        let entity = agent(world, &r.input.address)?;
+        let state = world.get_resource::<DtoState>().expect("DTO state missing");
+        client(state, r.ticket.connection)?;
+        let entity = agent(state, &r.input.address)?;
         world
             .agent_abort_turn(entity, &r.input.turn)
             .map_err(|e| error(&format!("{:?}", e.kind), &e.message))?;
@@ -778,11 +721,11 @@ fn page_fields<T>(
 ) -> Value {
     json!({"address":address,"records":page.records.into_iter().map(convert).collect::<Vec<_>>(),"next_before_sequence":page.next_before_sequence,"next_after_sequence":page.next_after_sequence})
 }
-async fn prepare_request(
+fn prepare_request(
     state: &DtoState,
     connection: ConnectionId,
     message: ClientMessage,
-) -> Result<(Option<DtoRequest>, Option<AbortTurnControl>, ReplyFuture), Value> {
+) -> Result<ReplyFuture, Value> {
     let original = serde_json::to_value(&message).unwrap();
     let route = original["type"].as_str().unwrap().to_owned();
     let id = message.id().to_owned();
@@ -812,7 +755,8 @@ async fn prepare_request(
                 $project,
                 original.clone(),
             );
-            Ok((Some(event), None, waiter))
+            dispatch_payload(state, event);
+            Ok(waiter)
         }};
     }
     match message {
@@ -984,13 +928,10 @@ async fn prepare_request(
                 }
             }
             .boxed();
-            Ok((
-                None,
-                Some(AbortTurnControl {
-                    request: Arc::new(Mutex::new(Some(req))),
-                }),
-                future,
-            ))
+            state.events.send_event(AbortTurnControl {
+                request: Arc::new(Mutex::new(Some(req))),
+            });
+            Ok(future)
         }
         ClientMessage::AgentHistoryReq { message, .. } => {
             let address = message.address.clone();
@@ -1416,19 +1357,10 @@ async fn serve_connection(
                     Some(Ok(Message::Text(text)))=>if pending.len() >= 128 {Some(Message::Close(Some(CloseFrame{code:1008,reason:"too many pending requests".into()})))} else {match parse_client_message(&text) {
                         Ok(message)=>{
                             let original=serde_json::to_value(&message).unwrap();
-                            let state=state.clone();
-                            pending.push(async move {
-                                match prepare_request(&state,connection,message).await {
-                                    Ok((request,abort,future))=>{
-                                        drop(original);
-                                        let events=&state.events;
-                                        if let Some(v)=request{events.send_event(v);}
-                                        if let Some(v)=abort{events.send_event(v);}
-                                        future.await
-                                    },
-                                    Err(value)=>ReplyOutput{value,request:original},
-                                }
-                            }.boxed());
+                            match prepare_request(&state,connection,message) {
+                                Ok(waiter) => pending.push(waiter),
+                                Err(value) => pending.push(async move { ReplyOutput {value,request:original} }.boxed()),
+                            }
                             None
                         },
                         Err(error)=>{

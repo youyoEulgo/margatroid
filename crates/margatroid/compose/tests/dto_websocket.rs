@@ -127,7 +127,10 @@ impl Harness {
         app.world_mut()
             .insert_resource(dto_plugin::TaskSyncInstaller(bindings.tasks));
         let workspace = app.world_mut().spawn();
-        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/demo")
+            .unwrap();
         app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
@@ -145,7 +148,10 @@ impl Harness {
                 root.path().into(),
             ),
         );
-        let address = app.world_mut().register_address(agent, "/demo/coder").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(agent, "/demo/coder")
+            .unwrap();
         app.world_mut().insert_component(agent, address);
         app.world_mut().insert_component(
             agent,
@@ -218,6 +224,8 @@ impl Harness {
                 .root;
             app.add_plugin(workspace_plugin::WorkspacePlugin { root });
         }
+        app.world_mut()
+            .insert_resource(address::ResourceRoots::new(root.path()));
         app.add_plugin(DtoPlugin::new());
         notify_sources(app.world_mut(), agent, None);
         app.add_plugin(ui_plugin::UiPlugin::new());
@@ -304,7 +312,7 @@ impl Harness {
     }
 
     // The native transport replies to Ping only after consuming the preceding
-    // request. No World tick runs here: the DTO ingress is queued for UPDATE.
+    // request. No World tick runs here: domain events are already queued.
     fn ingress_barrier(&self, socket: &mut Socket) {
         self.runtime.block_on(async {
             socket
@@ -2370,7 +2378,11 @@ fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
     std::fs::write(h.root.path().join("same.png"), b"first-workspace").unwrap();
     std::fs::write(second.path().join("same.png"), b"second-workspace").unwrap();
     let entity = h.app.world_mut().spawn();
-    let address = h.app.world_mut().register_address(entity, "/other").unwrap();
+    let address = h
+        .app
+        .world_mut()
+        .register_address(entity, "/other")
+        .unwrap();
     h.app.world_mut().insert_component(entity, address);
     let managed = second.path().join("managed");
     for kind in ["normal", "temporary", "archived"] {
@@ -2517,6 +2529,41 @@ fn complete_driver(
         .unwrap();
 }
 #[test]
+fn server_queries_share_live_sources_without_advancing_world() {
+    let mut h = Harness::new();
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "read-only");
+    let frames = h.app.schedule_snapshot().total_frames;
+    for (kind, message) in [
+        ("workspace.req", json!({})),
+        ("agent.req", json!({})),
+        ("agent.turn.req", h.target()),
+        ("agent.task.req", h.target()),
+        ("agent.usage.req", h.target()),
+        ("agent.history.req", h.target()),
+    ] {
+        h.request(&mut socket, kind, kind, message);
+        let reply = h.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(Ok(message)) = socket.next().await {
+                    if let Message::Text(text) = message {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value["id"] == kind {
+                            return value;
+                        }
+                    }
+                }
+                panic!("connection closed before {kind} reply");
+            })
+            .await
+            .unwrap()
+        });
+        assert_eq!(reply["success"], true, "{kind}: {reply}");
+    }
+    assert_eq!(h.app.schedule_snapshot().total_frames, frames);
+}
+
+#[test]
 fn startup_variants_preserve_driver_arguments_and_original_reply_without_world_frames() {
     let mut h = Harness::new();
     let mut socket = h.connect();
@@ -2529,7 +2576,9 @@ fn startup_variants_preserve_driver_arguments_and_original_reply_without_world_f
         "new",
         json!({"mode":"new","workspace":"/demo","tool_path":path,"arguments":arguments}),
     );
-    h.wait(|h| h.agent_starts.lock().unwrap().len() == 1);
+    h.ingress_barrier(&mut socket);
+    h.app.tick();
+    assert_eq!(h.agent_starts.lock().unwrap().len(), 1);
     let request = h.agent_starts.lock().unwrap()[0].clone();
     match &request {
         StartWorkspaceAgent::New {
@@ -3001,9 +3050,6 @@ fn stop_resolves_created_agents_parent_task_id_and_waits_for_real_cleanup() {
 }
 
 fn resource_query_fixture(h: &mut Harness) {
-    h.app
-        .world_mut()
-        .insert_resource(address::ResourceRoots::new(h.root.path()));
     for (folder, entry) in [
         ("tools/team/coder/dev", "main.lua"),
         ("tools/team/coder/v2", "main.lua"),
@@ -3112,9 +3158,6 @@ fn resource_scan_replies_on_original_oneshot_without_extra_world_frames() {
         "scan-no-frame",
         json!({"type":"prompt","scope":"team"}),
     );
-    h.ingress_barrier(&mut socket);
-    h.app.tick();
-    h.app.tick();
     let value = h.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -3149,13 +3192,9 @@ fn resource_query_requires_registration_and_read_failure_is_not_an_empty_success
     assert_eq!(rejected["error"]["code"], "Unregistered");
     assert!(rejected.get("resources").is_none());
     h.register(&mut socket, "webui", "resources-error");
-    let bad = h.root.path().join("bad-resource-root");
-    std::fs::write(&bad, "not a directory").unwrap();
-    h.app
-        .world_mut()
-        .get_resource_mut::<address::ResourceRoots>()
-        .unwrap()
-        .tool = bad;
+    let tools = h.root.path().join("tools");
+    std::fs::rename(&tools, h.root.path().join("original-tools")).unwrap();
+    std::fs::write(&tools, "not a directory").unwrap();
     h.request(
         &mut socket,
         "resource.req",
@@ -3244,8 +3283,6 @@ fn workspace_alias_commits_before_reply_and_syncs_without_additional_world_frame
         "rename-workspace",
         json!({"address":"/demo","alias":"Display project"}),
     );
-    h.ingress_barrier(&mut socket);
-    h.app.tick();
     receive_alias_frames_without_world_ticks(
         &h,
         &mut socket,
@@ -3420,6 +3457,17 @@ fn alias_requests_reject_missing_records_invalid_aliases_old_agent_addresses_and
         .get_component_mut::<workspace_core::Workspace>(h.workspace)
         .unwrap()
         .set_state(WorkspaceState::Deleting);
+    let updates = h
+        .app
+        .world()
+        .get_resource::<workspace_core::WorkspaceUpdateContext>()
+        .unwrap()
+        .clone();
+    updates.notify(
+        h.app.world_mut(),
+        h.workspace,
+        workspace_core::WorkspaceUpdateKind::Changed,
+    );
     h.request(
         &mut socket,
         "workspace.rename",

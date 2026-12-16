@@ -47,17 +47,6 @@ pub(crate) fn workspace(world: &World, entity: Entity) -> Option<(WorkspaceInfoD
     ))
 }
 
-pub(crate) fn workspaces(world: &World) -> Vec<WorkspaceInfoDto> {
-    let mut rows: Vec<_> = world
-        .query_with::<Workspace>()
-        .result()
-        .into_iter()
-        .filter_map(|entity| workspace(world, entity).map(|(row, _)| row))
-        .collect();
-    rows.sort_by(|a, b| a.address.cmp(&b.address));
-    rows
-}
-
 pub(crate) fn agents(world: &World) -> Vec<AgentStateDto> {
     let mut rows = world
         .query_with::<Agent>()
@@ -140,12 +129,10 @@ pub(crate) fn turn(world: &World, entity: Entity) -> Option<AgentTurnStateDto> {
     })
 }
 
-pub(crate) fn tasks(world: &World, entity: Entity) -> Option<AgentTaskStateDto> {
-    Some(AgentTaskStateDto {
-        address: address(world, entity)?,
-        tasks: world
-            .get_component::<ToolTasks>(entity)?
-            .snapshot()
+pub(crate) fn tasks(address: String, tasks: Vec<tool_core::ToolTaskSnapshot>) -> AgentTaskStateDto {
+    AgentTaskStateDto {
+        address,
+        tasks: tasks
             .into_iter()
             .map(|task| AgentTaskDto {
                 task_id: task.task_id,
@@ -158,5 +145,5 @@ pub(crate) fn tasks(world: &World, entity: Entity) -> Option<AgentTaskStateDto> 
                 }),
             })
             .collect(),
-    })
+    }
 }

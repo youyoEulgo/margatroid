@@ -4,7 +4,7 @@
 
 ## 接入应用
 
-`PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统，`DtoRequest` 在 `UPDATE` 触发路由。各系统通过 `.on::<事件类型>()` 声明输入。普通请求按 `DtoPayload` 枚举携带对应输入与回复，不携带可执行代码。
+`PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统。普通 WebSocket 请求在连接处理函数里转换，`DtoPayload` 只在 Server 内部使用，不进入 ECS 队列。
 
 完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、Axum服务、配置及客户端集合，再安装领域插件和 `DtoPlugin::new()`。
 
@@ -24,7 +24,9 @@ let workspace_updates = bindings.workspace;
 
 ## 入口与职责
 
-`DtoPlugin` 安装 `/ws` 和Workspace文件路由，将普通请求接入UPDATE调度，将回合中止控制接入PRE_UPDATE调度。WebSocket处理函数负责连接读写，路由System负责请求受理，异步执行等待领域的原回复。
+`DtoPlugin` 安装 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把地址解析为包含代际的实体，再把注册、创建、删除、启动、停止、归档和 MCL 请求直接发给领域。网络协议仍然使用地址，旧请求不会因为地址复用而重新定位到新 Agent。
+
+列表、回合、任务、用量、历史和 UI 查询使用生命周期探针绑定的视图和读取句柄，不借用 World。自定义装配须在安装 DTO 前配置 `ResourceRoots` 和模型文件；覆盖 World 中的资源不会替换已经捕获的句柄。工作区改名、资源扫描、记录分页及模型文件操作持有 `AxumWorkGuard`，连接断开不会提前结束已受理的工作。模型路由投影及中止操作仍需推进 World。
 
 | 接口 | 用途 |
 | --- | --- |

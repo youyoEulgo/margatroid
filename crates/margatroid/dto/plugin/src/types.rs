@@ -8,6 +8,11 @@ use tokio::sync::oneshot;
 
 #[derive(Clone)]
 pub(crate) struct DtoState {
+    pub addresses: Arc<address::AddressIndex>,
+    pub agents: crate::probes::AgentQueries,
+    pub workspaces: crate::WorkspaceSyncBinding,
+    pub roots: Option<address::ResourceRoots>,
+    pub models: Option<crate::probes::ModelConfigView>,
     pub events: app_runtime_plugin::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
     pub clients: Clients,
@@ -62,9 +67,6 @@ pub(crate) enum DtoPayload {
 }
 pub(crate) type RecordRequest<T> =
     Prepared<AgentRecordsQueryDto, storage_core::RecordPage<T>, storage_core::StorageError>;
-#[derive(Clone)]
-pub(crate) struct DtoRequest(pub Arc<Mutex<Option<DtoPayload>>>);
-impl Event for DtoRequest {}
 #[derive(Clone)]
 pub(crate) struct AbortTurnControl {
     pub request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>,

@@ -479,10 +479,11 @@ fn handle_stop_agent(
 ) -> Result<(), LuaRuntimeError> {
     validate_execution(world, &identity)?;
     let address = address::Address::validate(&target).map_err(failure)?;
-    let agent = world
+    let entity = world
         .entity_by_address(address)
-        .ok()
-        .and_then(|entity| world.get_component::<agent_core::Agent>(entity))
+        .map_err(|_| failure("stop Agent missing"))?;
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
         .ok_or_else(|| failure("stop Agent missing"))?;
     if agent.workspace() != identity.workspace {
         return Err(failure("stop target outside Workspace"));
@@ -500,7 +501,7 @@ fn handle_stop_agent(
         })
         .map_err(failure)?;
     world.send_event(agent_core::StopAgent {
-        address: target,
+        entity,
         reply: Arc::new(Mutex::new(Some(tx))),
     });
     Ok(())

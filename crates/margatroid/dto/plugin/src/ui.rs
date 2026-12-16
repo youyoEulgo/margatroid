@@ -1,4 +1,4 @@
-use crate::{handler, projection, types::*};
+use crate::{projection, types::*};
 use agent_core::Agent;
 use agent_driver_core::{
     DriverUiBundle, DriverUiError, DriverUiState, open_driver_ui_watch, run_driver_ui_monitor,
@@ -69,14 +69,10 @@ pub(crate) fn check_ui_budget(
 }
 fn build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery {
     let initializing = matches!(state, DriverUiState::Initializing);
-    let result = match state {
-        DriverUiState::Ready(value) => project_agent_ui(value).and_then(|ui| {
-            check_ui_budget(address, &ui)?;
-            Ok(ui)
-        }),
-        DriverUiState::Initializing => Err(ui_error(DriverUiError::Initializing)),
-        DriverUiState::Failed(error) => Err(ui_error(error)),
-    };
+    let result = agent_ui(state).and_then(project_agent_ui).and_then(|ui| {
+        check_ui_budget(address, &ui)?;
+        Ok(ui)
+    });
     let (key, ui, error) = match result {
         Ok(Some(ui)) => (UiDeliveryKey::Ready(ui.revision.clone()), Some(ui), None),
         Ok(None) => (UiDeliveryKey::Missing, None, None),
@@ -119,25 +115,14 @@ fn build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery {
         frame: Arc::from(frame),
     }
 }
-pub(crate) fn query_agent_ui(
-    world: &World,
-    request: Prepared<AgentTargetDto, Option<Arc<DriverUiBundle>>>,
-) {
-    let result = (|| {
-        handler::client(world, request.ticket.connection)?;
-        let entity = handler::agent(world, &request.input.address)
-            .map_err(|_| ProtocolErrorDto::new("AgentMissing", "Agent is not active"))?;
-        let slot = world
-            .get_resource::<SyncObservations>()
-            .and_then(|state| state.ui.get(&entity))
-            .ok_or_else(|| ui_error(DriverUiError::Initializing))?;
-        match slot.watch.state() {
-            DriverUiState::Initializing => Err(ui_error(DriverUiError::Initializing)),
-            DriverUiState::Failed(error) => Err(ui_error(error)),
-            DriverUiState::Ready(value) => Ok(value),
-        }
-    })();
-    handler::deliver(&request.reply, result);
+pub(crate) fn agent_ui(
+    state: DriverUiState,
+) -> Result<Option<Arc<DriverUiBundle>>, ProtocolErrorDto> {
+    match state {
+        DriverUiState::Initializing => Err(ui_error(DriverUiError::Initializing)),
+        DriverUiState::Failed(error) => Err(ui_error(error)),
+        DriverUiState::Ready(value) => Ok(value),
+    }
 }
 pub(crate) fn refresh_ui_watch(
     world: &mut World,

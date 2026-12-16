@@ -16,8 +16,10 @@ struct WorkspaceViews {
     sync: SyncContext<Vec<WorkspaceInfoDto>>,
     sources: Mutex<BTreeMap<Entity, WorkspaceWatch>>,
 }
+#[derive(Clone)]
 struct WorkspaceView {
     database: workspace_core::WorkspaceDatabase,
+    closing: bool,
     revision: u64,
     row: WorkspaceInfoDto,
 }
@@ -35,11 +37,9 @@ impl WorkspaceView {
         } else {
             revision
         };
-        *self = Self {
-            database,
-            row,
-            revision,
-        };
+        self.database = database;
+        self.row = row;
+        self.revision = revision;
     }
     fn apply_snapshot(
         &mut self,
@@ -87,6 +87,64 @@ pub struct WorkspaceSyncBinding {
     views: Arc<WorkspaceViews>,
 }
 impl core_plugin::Resource for WorkspaceSyncBinding {}
+impl WorkspaceSyncBinding {
+    pub(crate) fn workspaces(&self) -> Vec<WorkspaceInfoDto> {
+        // A commit can precede its monitor task. Read the watch outside the rows lock.
+        let rows: Vec<_> = self
+            .views
+            .rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let mut values = Vec::with_capacity(rows.len());
+        for mut view in rows {
+            let changes = view.database.subscribe_changes();
+            let latest = changes
+                .borrow()
+                .as_ref()
+                .filter(|snapshot| snapshot.revision > view.revision)
+                .cloned();
+            if let Some(snapshot) = latest {
+                let database = view.database.clone();
+                view.apply_snapshot(&database, snapshot);
+            }
+            values.push(view.row);
+        }
+        values.sort_by(|a, b| a.address.cmp(&b.address));
+        values
+    }
+
+    pub(crate) fn contains(&self, entity: Entity) -> bool {
+        self.views
+            .rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&entity)
+    }
+
+    pub(crate) fn running_database(
+        &self,
+        entity: Entity,
+    ) -> Result<workspace_core::WorkspaceDatabase, workspace_core::WorkspaceError> {
+        use workspace_core::{WorkspaceError, WorkspaceErrorKind};
+        let rows = self.views.rows.lock().unwrap_or_else(|e| e.into_inner());
+        let view = rows.get(&entity).ok_or_else(|| {
+            WorkspaceError::new(
+                WorkspaceErrorKind::WorkspaceMissing,
+                "target is not a Workspace",
+            )
+        })?;
+        if view.closing || view.row.status != "running" {
+            return Err(WorkspaceError::new(
+                WorkspaceErrorKind::StateRejected,
+                "Workspace is not running",
+            ));
+        }
+        Ok(view.database.clone())
+    }
+}
 pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
     let view = Arc::new(Mutex::new((0, Vec::<WorkspaceInfoDto>::new())));
     let sync = state_source(
@@ -111,6 +169,15 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
     });
     let source = views.clone();
     let updates = WorkspaceUpdateContext::new(move |world, owner, kind| {
+        if kind == WorkspaceUpdateKind::Closing
+            && let Some(view) = source
+                .rows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&owner)
+        {
+            view.closing = true;
+        }
         if matches!(
             kind,
             WorkspaceUpdateKind::Closing | WorkspaceUpdateKind::Removed
@@ -139,11 +206,15 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
             let mut rows = source.rows.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(current) = rows.get_mut(&owner) {
                 current.project(database, row, revision);
+                if kind == WorkspaceUpdateKind::Installed {
+                    current.closing = false;
+                }
             } else {
                 rows.insert(
                     owner,
                     WorkspaceView {
                         database,
+                        closing: kind == WorkspaceUpdateKind::Closing,
                         revision,
                         row,
                     },
@@ -250,6 +321,7 @@ mod tests {
         };
         let mut view = WorkspaceView {
             database: database.clone(),
+            closing: false,
             revision: initial.revision,
             row: row.clone(),
         };
