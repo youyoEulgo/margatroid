@@ -2,9 +2,10 @@ use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::AxumPlugin;
-use config_core::LogLevel as ConfigLogLevel;
+use config_core::LogLevel;
 use core_plugin::App;
-use log_plugin::{LogLevel, LogPlugin};
+use std::sync::Mutex;
+use tracing_subscriber::EnvFilter;
 
 pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, ComposeError> {
     let data_root = std::fs::canonicalize(&options.data_root)
@@ -41,6 +42,38 @@ pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, 
         workspace,
     })
 }
+
+fn install_tracing(level: LogLevel, filter: Option<&str>) -> Result<(), String> {
+    static INSTALLED: Mutex<Option<(LogLevel, Option<String>)>> = Mutex::new(None);
+    let mut installed = INSTALLED
+        .lock()
+        .expect("tracing installation lock poisoned");
+    if let Some((previous_level, previous_filter)) = installed.as_ref() {
+        if *previous_level == level && previous_filter.as_deref() == filter {
+            return Ok(());
+        }
+        return Err("conflicting process tracing configuration".into());
+    }
+    let directive = filter.unwrap_or(match level {
+        LogLevel::Off => "off",
+        LogLevel::Error => "error",
+        LogLevel::Warn => "warn",
+        LogLevel::Info => "info",
+        LogLevel::Debug => "debug",
+        LogLevel::Trace => "trace",
+    });
+    let env_filter =
+        EnvFilter::try_new(directive).map_err(|e| format!("invalid log.filter: {e}"))?;
+    tracing_subscriber::fmt()
+        .compact()
+        .with_writer(std::io::stderr)
+        .with_env_filter(env_filter)
+        .try_init()
+        .map_err(|e| format!("cannot install tracing subscriber: {e}"))?;
+    *installed = Some((level, filter.map(str::to_owned)));
+    Ok(())
+}
+
 pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError> {
     let ApplicationParts {
         options,
@@ -49,6 +82,8 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         inference,
         workspace,
     } = parts;
+    install_tracing(config.config().log_level(), config.config().log_filter())
+        .map_err(|e| ComposeError::new("config", options.data_root.join("config.toml"), e))?;
     app.world_mut()
         .insert_resource(address::ResourceRoots::new(&options.data_root));
     let clients = client_core::Clients::default();
@@ -64,26 +99,13 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         .insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
     app.world_mut().insert_resource(clients);
     let bind = config.config().server_bind();
-    let level = match config.config().log_level() {
-        ConfigLogLevel::Off => LogLevel::Off,
-        ConfigLogLevel::Error => LogLevel::Error,
-        ConfigLogLevel::Warn => LogLevel::Warn,
-        ConfigLogLevel::Info => LogLevel::Info,
-        ConfigLogLevel::Debug => LogLevel::Debug,
-        ConfigLogLevel::Trace => LogLevel::Trace,
-    };
-    let mut log = LogPlugin::default().with_stream(256).with_level(level);
-    if let Some(filter) = config.config().log_filter() {
-        log = log.with_filter(filter);
-    }
     let imports = mcl_plugin::MclImportConfig {
         prompt_root: options.data_root.join("prompts"),
         tool_root: options.data_root.join("tools"),
         sandbox_root: options.data_root.join("sandboxes"),
     };
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(log);
+        .add_plugin(AsyncRuntimePlugin);
     app.add_plugin(AxumPlugin::bind(bind))
         .add_plugin(config)
         .add_plugin(client_plugin::ClientPlugin::new())
@@ -266,6 +288,20 @@ fn resolve_tool_limits(
             reason: error.to_string(),
         })?;
     Ok(limits)
+}
+
+#[cfg(test)]
+#[test]
+fn tracing_reuses_only_matching_configuration_and_honors_filter() {
+    assert!(install_tracing(LogLevel::Info, Some("compose=invalid_level")).is_err());
+    for _ in 0..2 {
+        install_tracing(LogLevel::Off, Some("off,compose=debug")).unwrap();
+    }
+    assert!(tracing::enabled!(target: "compose", tracing::Level::DEBUG));
+    assert!(!tracing::enabled!(target: "compose", tracing::Level::TRACE));
+    assert!(!tracing::enabled!(target: "other", tracing::Level::ERROR));
+    assert!(install_tracing(LogLevel::Info, Some("off,compose=debug")).is_err());
+    assert!(install_tracing(LogLevel::Off, None).is_err());
 }
 
 #[cfg(test)]

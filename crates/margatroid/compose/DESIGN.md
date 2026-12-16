@@ -17,7 +17,7 @@ Margatroid领域使用原生Axum装配及具名领域事件。网络服务属于
 
 ```text
 # lib     src/lib.rs      应用装配入口
-# handler src/handler.rs  插件构造、持久诊断与安装
+# handler src/handler.rs  插件构造、进程诊断初始化、安装与退出
 # types   src/types.rs    应用路径及装配参数
 # error   src/error.rs    装配错误
 ```
@@ -47,14 +47,21 @@ prepare(options: &ApplicationOptions) -> Result<ApplicationParts, ComposeError>
 resolve_tool_limits(config: &FileToolConfig) -> Result<ToolExecutionLimits, ConfigError>
     行为：将lua_vm_memory_limit和task_output_buffer_window直接映射到lua_vm_memory_bytes和cache_bytes；缺省值只取工具领域默认2GiB及128MiB，两项拒绝显式零值并报告tools字段路径；lua_vm_memory_bytes只限制工具Lua VM分配器，cache_bytes独立约束任务输出窗口，不限制Rust或外部进程，不限制返回结果容量。
 
+install_tracing(level: LogLevel, filter: Option<&str>) -> Result<(), String>
+    行为：锁定函数内静态INSTALLED: Mutex<Option<(LogLevel, Option<String>)>>，锁中毒时panic。
+        已安装时比较level与filter，两者均相同则返回Ok(())，否则返回配置冲突错误。
+        首次安装用filter，缺省时用level对应的小写指令；EnvFilter::try_new解析失败则返回错误。
+        调用tracing_subscriber::fmt配置compact、stderr和EnvFilter，try_init失败返回错误，仅成功后保存配置。
+
 install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
-    行为：先安装mecs Runtime、AsyncRuntime和日志设施，再安装Margatroid axum_plugin及各业务插件。
-        install先按options.data_root构造address::ResourceRoots并作为Resource插入World；不扫描目录或启动监控。
-        install先创建唯一Clients，只调用一次dto_plugin::sync_bindings(clients.clone())，取得共享AgentUpdateContext衍生的通用绑定包；WorkspaceSyncBinding与任务来源分别持有自己的视图。
+    行为：以配置的log_level和log_filter调用install_tracing，失败映射为config领域及数据根下config.toml路径。
+        按options.data_root构造address::ResourceRoots并作为Resource插入World；不扫描目录或启动监控。
+        创建唯一Clients，只调用一次dto_plugin::sync_bindings(clients.clone())，取得共享AgentUpdateContext衍生的通用绑定包；WorkspaceSyncBinding与任务来源分别持有自己的视图。
         将唯一Clients、WorkspaceUpdateContext、AgentUpdateContext以及推理和沙箱core定义的ObserverFactory作为Resource插入同一World；网络探针和集合绑定状态由DTO plugin持有，其他plugin只取得core通用入口或装配方注入的回调，不依赖DTO或资源plugin的类型。
         ClientPlugin和DtoPlugin复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
         Tools::new()与ToolTasks::new()保持无参独立构造；绑定包内部生命周期回调在实际Installed时绑定工具/任务，ToolPlugin同时接收tasks通用回调用于非Agent对象，按集合身份幂等去重。
         领域plugin只调用自身或其他领域core入口，不依赖DTO plugin；DTO函数返回的绑定由compose组装，wire编码函数通过owned回调注入。
+        依次安装RuntimePlugin、AsyncRuntimePlugin、AxumPlugin、配置、Client、ToolResource、PromptResource、SandboxResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。
         将已校验Lua预算通过ToolPlugin::with_limits注入工具插件，runner路径通过with_runner_path传入，绑定包tasks回调通过with_task_observer传入。
         不注册统一通用HTTP/WebSocket事件路由；bind参数交AxumPlugin，ingress由config_core拥有并由DTO handler直接校验。
         Client共享槽位同时拥有连接身份及sender，World与Axum持有同一Arc；取消ConnState副本和长期固定sender快照，发送源每次直接筛选当前Client。
@@ -122,9 +129,10 @@ ComposeError：装配错误--保留失败领域、文件路径及原错误，不
 
 ```text
 Daemon
+├── 进程全局tracing subscriber--Compose初始化，输出至stderr
 └── build_app
     ├── ApplicationOptions
-    ├── mecs Runtime / AsyncRuntime / Log
+    ├── mecs Runtime / AsyncRuntime
     ├── Margatroid AxumPlugin
     │   └── Router集合、AxumHandle及共享退出跟踪
     └── 各领域Plugin
