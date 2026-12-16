@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use address::Address;
+use address::WorldAddressExt;
 use agent_core::AgentState;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
@@ -216,10 +216,8 @@ impl Fixture {
             app.world_mut().insert_resource(clients);
         }
         let workspace = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(workspace, address::Address::new("/demo").unwrap());
-        app.world_mut()
-            .insert_component(workspace, Address::new("/demo").unwrap());
+        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             workspace_core::Workspace::new(root.path().to_owned(), test_database(root.path())),
@@ -239,8 +237,8 @@ impl Fixture {
         app.world_mut()
             .agent_set_turn(agent, Some("turn".into()))
             .unwrap();
-        app.world_mut()
-            .insert_component(agent, Address::new("/demo/agent").unwrap());
+        let address = app.world_mut().register_address(agent, "/demo/agent").unwrap();
+        app.world_mut().insert_component(agent, address);
         install_vm(app.world_mut(), agent, "driver-fixture");
         let (sender, mut reply) = oneshot::channel();
         app.world().emit_event(InitInference {
@@ -734,10 +732,12 @@ fn invalid_turn_and_stale_entity_never_find_a_replacement_by_address() {
     let replacement = fixture.app.world_mut().spawn();
     assert_eq!(original.index(), replacement.index());
     assert_ne!(original.generation(), replacement.generation());
-    fixture
+    let address = fixture
         .app
         .world_mut()
-        .insert_component(replacement, Address::new("/demo/agent").unwrap());
+        .register_address(replacement, "/demo/agent")
+        .unwrap();
+    fixture.app.world_mut().insert_component(replacement, address);
     assert_eq!(
         fixture.run(request, reply).unwrap_err().kind,
         Kind::AgentMissing

@@ -77,7 +77,7 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
             .get_component::<Address>(request.parent)
             .ok_or_else(|| error(AgentErrorKind::InvalidRequest, "parent Address missing"))?;
         let address =
-            Address::new(&request.address).map_err(|e| error(AgentErrorKind::InvalidRequest, e))?;
+            Address::validate(&request.address).map_err(|e| error(AgentErrorKind::InvalidRequest, e))?;
         let (parent, leaf) = request.address.rsplit_once('/').ok_or_else(|| {
             error(
                 AgentErrorKind::InvalidRequest,
@@ -91,7 +91,7 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
             ));
         }
         if world
-            .address_exists(address.as_str())
+            .address_exists(address)
             .map_err(|e| error(AgentErrorKind::InvalidRequest, e))?
         {
             return Err(error(
@@ -141,6 +141,14 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         }
     };
     let entity = world.spawn();
+    let address = match world.register_address(entity, address) {
+        Ok(address) => address,
+        Err(e) => {
+            world.despawn(entity);
+            let _ = reply.send(Err(error(AgentErrorKind::StateRejected, e)));
+            return;
+        }
+    };
     let agent = Agent::new(
         request.workspace,
         request.parent,

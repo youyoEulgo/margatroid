@@ -3,39 +3,58 @@ mod error;
 mod handler;
 pub mod types;
 
-use core_plugin::{Entity, World};
+use std::sync::Arc;
 
-pub use components::Address;
+use core_plugin::{Entity, Resource, World};
+
+pub use components::{Address, AddressIndex};
 pub use error::AddressError;
 pub use handler::{query_resources, resolve_file};
 pub use types::{ParsedAddress, ResourceFile, ResourceQuery, ResourceRoots};
 
+struct AddressRegistry(Arc<AddressIndex>);
+impl Resource for AddressRegistry {}
+
 pub trait WorldAddressExt {
+    fn register_address(&mut self, entity: Entity, address: &str) -> Result<Address, AddressError>;
+    fn address_index(&mut self) -> Arc<AddressIndex>;
     fn entity_by_address(&self, address: &str) -> Result<Entity, AddressError>;
     fn address_exists(&self, address: &str) -> Result<bool, AddressError>;
 }
 
 impl WorldAddressExt for World {
-    fn entity_by_address(&self, address: &str) -> Result<Entity, AddressError> {
-        let address = Address::new(address)?;
-        let mut matches = self
-            .query_with::<Address>()
-            .result()
-            .into_iter()
-            .filter(|entity| self.get_component::<Address>(*entity) == Some(&address));
-        let entity = matches.next().ok_or(AddressError::EntityMissing)?;
-        if matches.next().is_some() {
-            return Err(AddressError::DuplicateAddress);
+    fn register_address(&mut self, entity: Entity, address: &str) -> Result<Address, AddressError> {
+        let address = Address::validate(address)?;
+        if !self.is_alive(entity) {
+            return Err(AddressError::EntityMissing);
         }
-        Ok(entity)
+        self.address_index().register(entity, address)
+    }
+
+    fn address_index(&mut self) -> Arc<AddressIndex> {
+        if let Some(registry) = self.get_resource::<AddressRegistry>() {
+            return registry.0.clone();
+        }
+        let index = Arc::new(AddressIndex::new());
+        self.insert_resource(AddressRegistry(index.clone()));
+        index
+    }
+
+    fn entity_by_address(&self, address: &str) -> Result<Entity, AddressError> {
+        match self.get_resource::<AddressRegistry>() {
+            Some(registry) => registry.0.resolve(address),
+            None => {
+                Address::validate(address)?;
+                Err(AddressError::EntityMissing)
+            }
+        }
     }
 
     fn address_exists(&self, address: &str) -> Result<bool, AddressError> {
-        let address = Address::new(address)?;
-        Ok(self
-            .query_with::<Address>()
-            .result()
-            .into_iter()
-            .any(|entity| self.get_component::<Address>(entity) == Some(&address)))
+        match self.entity_by_address(address) {
+            Ok(_) => Ok(true),
+            Err(AddressError::EntityMissing) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }

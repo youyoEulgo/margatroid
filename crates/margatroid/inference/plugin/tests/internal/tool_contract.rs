@@ -1,4 +1,5 @@
 use super::*;
+use address::WorldAddressExt;
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, Entity};
@@ -29,8 +30,8 @@ fn fixture(url: String, format: &str) -> (App, Entity) {
     app.world_mut()
         .agent_set_turn(agent, Some("turn".into()))
         .unwrap();
-    app.world_mut()
-        .insert_component(agent, Address::new("/test/agent").unwrap());
+    let address = app.world_mut().register_address(agent, "/test/agent").unwrap();
+    app.world_mut().insert_component(agent, address);
     app.world_mut().insert_component(
         agent,
         DriverLuaVm {

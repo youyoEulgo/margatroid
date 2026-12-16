@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 #[path = "internal/mailbox.rs"]
 mod mailbox_tests;
+use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, Entity, World};
@@ -122,8 +123,8 @@ fn mount_workspace(app: &mut App, root: &Path) -> Entity {
     )
     .unwrap();
     let entity = app.world_mut().spawn();
-    app.world_mut()
-        .insert_component(entity, address::Address::new("/demo").unwrap());
+    let address = app.world_mut().register_address(entity, "/demo").unwrap();
+    app.world_mut().insert_component(entity, address);
     app.world_mut().insert_component(
         entity,
         workspace_core::Workspace::new(root.into(), database),
@@ -175,7 +176,8 @@ fn agent_fixture(world: &mut World) {
         );
         let ready = agent.ready_receiver();
         world.insert_component(entity, agent);
-        world.insert_component(entity, address::Address::new(&request.address).unwrap());
+        let address = world.register_address(entity, &request.address).unwrap();
+        world.insert_component(entity, address);
         world.insert_component(entity, request.persistence.clone());
         let sender = Arc::new(world.event_sender());
         let storage = request.persistence;

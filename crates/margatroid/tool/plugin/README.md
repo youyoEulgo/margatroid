@@ -63,6 +63,8 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 动态注册要求显式script_path。描述支持description字符串或description_path文件，schema支持input_schema值或schema_path文件，每对来源选择一项。异步worker读取并校验材料，World阶段复核执行身份、目标及lifetime，再原子发布整批值快照。
 自动任务和工具 worker 转发的共享服务调用都携带 `LuaExecutionIdentity`。需要访问 World 时，`request!` 将具名 `ServiceRequest` 和对应类型的 oneshot 回复端封装为 `ServiceEvent`。`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。`with_schedule` 不改变服务系统的调度。
 
+工具宿主用 `Address::validate` 校验地址格式，用 `world.entity_by_address` 定位实体，再核对组件和 Workspace。测试夹具先调用 `world.register_address(entity, path)`，再把返回的 `Address` 挂到同一实体；更换地址前先移除旧组件。
+
 服务回复与业务完成可能是两个步骤。`mcl_execute` 提交命令后在系统外等待原命令回复。`agent_stop` 先用 `AsyncRuntimeHandle::spawn` 安排独立等待，再发送 `StopAgent`；Lua 得到的是提交确认。调用任务被取消不影响等待，停止失败或回复丢失由 tracing 记录。
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。

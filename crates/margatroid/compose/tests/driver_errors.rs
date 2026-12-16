@@ -1,3 +1,4 @@
+use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, World};
@@ -62,8 +63,11 @@ impl Fixture {
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(LuaRuntimePlugin::new());
         let owner = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(owner, address::Address::new("/unit/driver-errors").unwrap());
+        let address = app
+            .world_mut()
+            .register_address(owner, "/unit/driver-errors")
+            .unwrap();
+        app.world_mut().insert_component(owner, address);
         let storage = storage_core::open_storage(
             &root.path().join("agent.sqlite"),
             &root.path().join("settings.toml"),
@@ -72,8 +76,8 @@ impl Fixture {
         .unwrap();
         app.world_mut().insert_component(owner, storage);
         let workspace = app.world_mut().spawn();
-        app.world_mut()
-            .insert_component(workspace, address::Address::new("/unit").unwrap());
+        let address = app.world_mut().register_address(workspace, "/unit").unwrap();
+        app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
             workspace_core::Workspace::new(root.path().to_owned(), {

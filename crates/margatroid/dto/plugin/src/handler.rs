@@ -1075,10 +1075,7 @@ pub(crate) async fn workspace_file_handler(
             }
         }
         let axum::extract::Path((workspace, path)) = path.map_err(|_| Status::BAD_REQUEST)?;
-        let address = address::Address::new(&workspace).map_err(|_| Status::BAD_REQUEST)?;
-        if address.as_str() != workspace {
-            return Err(Status::BAD_REQUEST);
-        }
+        address::Address::validate(&workspace).map_err(|_| Status::BAD_REQUEST)?;
         validate_workspace_file_path(&path)?;
         let (reply, rx) = async_runtime_plugin::Reply::channel();
         state

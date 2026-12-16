@@ -1,4 +1,4 @@
-use address::{Address, WorldAddressExt};
+use address::WorldAddressExt;
 use agent_core::Agent;
 use app_runtime_plugin::RuntimePlugin;
 use app_runtime_plugin::WorldEventExt;
@@ -197,8 +197,8 @@ fn bind_fake_agent(
     node: &str,
 ) -> Entity {
     let entity = app.world_mut().spawn();
-    app.world_mut()
-        .insert_component(entity, Address::new(node).unwrap());
+    let address = app.world_mut().register_address(entity, node).unwrap();
+    app.world_mut().insert_component(entity, address);
     app.world_mut().insert_component(
         entity,
         Agent::new(workspace, parent, id.into(), "/project".into()),
@@ -460,8 +460,8 @@ fn existing_child_start_uses_recorded_parent_entity() {
     let mut app = app(root.path());
     let workspace = loaded(&mut app, "/demo");
     let parent = app.world_mut().spawn();
-    app.world_mut()
-        .insert_component(parent, Address::new("/demo/parent").unwrap());
+    let address = app.world_mut().register_address(parent, "/demo/parent").unwrap();
+    app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
         Agent::new(
@@ -502,8 +502,8 @@ fn archive_waits_actual_parent_task_then_moves_files_and_updates_registry() {
         .database
         .clone();
     let parent = app.world_mut().spawn();
-    app.world_mut()
-        .insert_component(parent, Address::new("/demo/parent").unwrap());
+    let address = app.world_mut().register_address(parent, "/demo/parent").unwrap();
+    app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
         Agent::new(
@@ -833,8 +833,8 @@ fn archive_rejects_agent_whose_parent_disagrees_with_registry() {
         .database
         .clone();
     let parent = app.world_mut().spawn();
-    app.world_mut()
-        .insert_component(parent, Address::new("/demo/other").unwrap());
+    let address = app.world_mut().register_address(parent, "/demo/other").unwrap();
+    app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
         Agent::new(

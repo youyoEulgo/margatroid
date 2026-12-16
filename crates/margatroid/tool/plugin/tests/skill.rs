@@ -6,6 +6,7 @@ mod storage_fixture;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use address::WorldAddressExt;
     use agent_core::AgentState;
     use app_runtime_plugin::RuntimePlugin;
     use async_runtime_plugin::AsyncRuntimePlugin;
@@ -80,10 +81,11 @@ mod linux {
                 .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
             super::storage_fixture::config_system(&mut app);
             let workspace = app.world_mut().spawn();
-            app.world_mut().insert_component(
-                workspace,
-                address::Address::new("/workspace-test-unit-dev").unwrap(),
-            );
+            let address = app
+                .world_mut()
+                .register_address(workspace, "/workspace-test-unit-dev")
+                .unwrap();
+            app.world_mut().insert_component(workspace, address);
             app.world_mut().insert_component(
                 workspace,
                 crate::test_support::workspace(

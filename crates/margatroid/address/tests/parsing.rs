@@ -13,8 +13,8 @@ fn missing_tag_is_rejected_and_explicit_tag_is_preserved() {
         "execution",
     ] {
         assert!(ParsedAddress::parse(&format!("{kind}:margatroid/name")).is_err());
-        assert!(Address::new(&format!("{kind}:margatroid/name")).is_err());
-        assert!(Address::new(&format!("{kind}:margatroid/name:")).is_err());
+        assert!(Address::validate(&format!("{kind}:margatroid/name")).is_err());
+        assert!(Address::validate(&format!("{kind}:margatroid/name:")).is_err());
     }
     for tag in ["dev", "v1.2", "stable"] {
         let value = format!("tool:margatroid/search:{tag}");
@@ -22,7 +22,7 @@ fn missing_tag_is_rejected_and_explicit_tag_is_preserved() {
         assert_eq!(parsed.tag, tag);
         assert_eq!(parsed.to_string(), value);
         assert!(matches!(
-            Address::new(&value),
+            Address::validate(&value),
             Err(AddressError::InvalidNodePath)
         ));
     }
@@ -33,7 +33,7 @@ fn field_content_is_preserved_without_extra_tag_restrictions() {
     let value = "custom_kind-2:作用域/Some name:标签 beta";
     assert_eq!(ParsedAddress::parse(value).unwrap().to_string(), value);
     assert!(matches!(
-        Address::new(value),
+        Address::validate(value),
         Err(AddressError::InvalidNodePath)
     ));
 }
@@ -82,7 +82,7 @@ fn invalid_parts_and_path_traversal_are_rejected_in_every_field() {
             format!("tool:scope/name:{invalid}"),
         ] {
             assert!(ParsedAddress::parse(&value).is_err(), "{value:?}");
-            assert!(Address::new(&value).is_err(), "{value:?}");
+            assert!(Address::validate(&value).is_err(), "{value:?}");
         }
     }
 }
@@ -96,11 +96,11 @@ fn entity_nodes_preserve_absolute_case_sensitive_paths() {
         "/工作区/Some name",
         "/a/%2F",
     ] {
-        assert_eq!(Address::new(value).unwrap().as_str(), value);
+        assert!(std::ptr::eq(Address::validate(value).unwrap(), value));
     }
     assert_ne!(
-        Address::new("/Agent").unwrap(),
-        Address::new("/agent").unwrap()
+        Address::validate("/Agent").unwrap(),
+        Address::validate("/agent").unwrap()
     );
     for value in [
         "",
@@ -121,7 +121,7 @@ fn entity_nodes_preserve_absolute_case_sensitive_paths() {
         "tool:scope/name:dev",
     ] {
         assert!(
-            matches!(Address::new(value), Err(AddressError::InvalidNodePath)),
+            matches!(Address::validate(value), Err(AddressError::InvalidNodePath)),
             "{value:?}"
         );
     }

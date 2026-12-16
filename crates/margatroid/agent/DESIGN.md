@@ -164,7 +164,7 @@ start_agent_system(world: &mut World)
         核对parent的ToolTasks中task_id存在、未取消且仍允许绑定子Agent；在本System回复前绑定，事件不可伪造跨Workspace任务归属。
         校验address的父节点对应完整parent，并检查地址未占用；检查event.persistence是已打开的存储，不在本System打开数据库。
         调用storage_core::read_session_state(&event.persistence)，失败以StartFailed回复且不创建或发布实体。
-        同步建立实体，使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载Address及已恢复的Agent。
+        同步建立实体，调用register_address，失败则销毁新实体并回复StateRejected。使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载返回的Address及已恢复的Agent。
         同步挂载MclQueue::default()、Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
         在plugin构造AgentHandle；将其关闭回调和完成等待通过tool_core::ToolTaskHandle::bind_child登记到实际创建任务，再回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。

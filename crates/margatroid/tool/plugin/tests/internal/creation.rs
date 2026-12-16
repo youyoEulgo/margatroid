@@ -127,8 +127,11 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
         child,
         agent_core::Agent::new(parent, parent, "creator".into(), directory.path().into()),
     );
-    app.world_mut()
-        .insert_component(child, address::Address::new("/demo/coder").unwrap());
+    let address = app
+        .world_mut()
+        .register_address(child, "/demo/coder")
+        .unwrap();
+    app.world_mut().insert_component(child, address);
     app.world_mut().insert_component(child, storage.clone());
     task.retain_child_for_cleanup(
         child,
