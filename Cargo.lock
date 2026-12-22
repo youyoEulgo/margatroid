@@ -1403,6 +1403,7 @@ dependencies = [
  "futures-util",
  "inference_core",
  "lua_runtime_core",
+ "margatroid_message",
  "mcl_core",
  "prompt_resource_core",
  "sandbox_resource_core",

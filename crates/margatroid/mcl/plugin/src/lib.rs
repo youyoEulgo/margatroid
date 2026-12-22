@@ -1,4 +1,6 @@
+mod evaluate;
 mod handler;
+pub use evaluate::evaluate;
 mod system;
 mod types;
 

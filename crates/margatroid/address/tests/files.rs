@@ -53,6 +53,7 @@ fn all_four_global_layouts_resolve_to_real_absolute_entries() {
         ("driver", "agent-drivers", "main.lua"),
         ("tool", "tools", "main.lua"),
         ("prompt", "prompts", "prompt.toml"),
+        ("message", "messages", "message.toml"),
         ("sandbox", "sandboxes", "main.sh"),
     ] {
         let expected = fixture.file(&format!(

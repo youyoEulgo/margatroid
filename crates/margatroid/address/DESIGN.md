@@ -108,7 +108,7 @@ Entries：双向映射，私有结构，impl Default
 resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     行为：
         解析type:scope/name:tag，必须显式提供非空tag，不补齐默认值。
-        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，sandbox入口为main.sh；类型对应根目录由调用方提供。
+        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，message入口为message.toml，sandbox入口为main.sh；类型对应根目录由调用方提供。
         规范化root与候选路径，要求候选仍位于root内且为真实普通文件。
         返回规范绝对路径；格式错误、越界、不存在或非文件时返回错误。
 
@@ -130,9 +130,10 @@ ResourceRoots：文件资源根配置，Resource + Clone
     driver: PathBuf
     tool: PathBuf
     prompt: PathBuf
+    message: PathBuf
     sandbox: PathBuf
     new(data_root: impl AsRef<Path>) -> Self
-        行为：只拼接agent-drivers/tools/prompts/sandboxes目录，不执行IO；由compose显式注入，不从HOME猜测。
+        行为：只拼接agent-drivers/tools/prompts/messages/sandboxes目录，不执行IO；由compose显式注入，不从HOME猜测。
     root(&self, kind: &str) -> Result<&Path, AddressError>
         行为：返回四类根之一，未知类型返回InvalidPart。
 ResourceQuery：资源筛选，Clone + Default

@@ -10,6 +10,7 @@ pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
         "driver" => "main.lua",
         "tool" => "main.lua",
         "prompt" => "prompt.toml",
+        "message" => "message.toml",
         "sandbox" => "main.sh",
         _ => return Err(AddressError::InvalidPart),
     };

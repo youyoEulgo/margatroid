@@ -23,8 +23,8 @@ method(args) -> xxx
 # components  core/src/components.rs  MclQueue
 # events      core/src/events.rs；plugin/src/types.rs  MclCommand与内部队列通知
 # system      plugin/src/system.rs；plugin/src/handler.rs  指令调度与效果请求路由
-# handler     plugin/src/handler.rs  参数求值及领域调用
-# types       plugin/src/types.rs；plugin/src/handler.rs  执行上下文、异步载荷与效果请求
+# handler     plugin/src/handler.rs；plugin/src/evaluate.rs  参数求值、消息来源解析及领域调用
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/evaluate.rs  执行上下文、异步载荷、效果请求及求值预算
 # types pub   core/src/types.rs；core/src/expression.rs；core/src/effect.rs  指令、语法树、选择器、结果值、独立表达式与行为管道
 # error       core/src/error.rs  MclError
 ```
@@ -146,6 +146,14 @@ mcl_effect_system(world: &mut World)
 # handler
 
 ## 函数
+
+```text
+-- plugin/src/evaluate.rs，plugin/src/lib.rs公开导出
+evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, read_block: impl FnMut(&str) -> Result<Message, MclError> + Send + 'static) -> Future<Output = Result<Message, MclError>>
+    行为：spawn_blocking中逐个处理expression.references()去重结果；每次读取前和求值前校验取消。
+        Block调用已授权read_block；资源通过resolve_file定位roots.message下入口，调用read_message_resource；寻址及读取错误分别转SourceInvalid、InvalidMessage。
+        去重输入累计不得超过65536条及64MiB JSON编码预算，超出返回InvalidRange。使用本次BTreeMap调用expression.eval，等待worker返回，join错误映射CleanupFailed。
+```
 
 ```text
 -- 目标契约，非现行接口：宿主执行语义。Result在本块中指向Lua交付的执行结果。
@@ -291,6 +299,13 @@ execute_tools(context: &CommandContext, messages: Vec<Value>, turn: Option<Strin
 # types
 
 ## 类型
+
+```text
+Budget(usize)：plugin/src/evaluate.rs私有剩余输入字节计数
+    impl std::io::Write
+        write(&mut self, buf: &[u8]) -> std::io::Result<usize>--按长度检查扣减，超限失败，不保存编码内容
+        flush(&mut self) -> std::io::Result<()>--返回Ok(())
+```
 
 ```text
 -- 私有

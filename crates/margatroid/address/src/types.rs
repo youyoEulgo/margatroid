@@ -67,6 +67,7 @@ pub struct ResourceRoots {
     pub driver: PathBuf,
     pub tool: PathBuf,
     pub prompt: PathBuf,
+    pub message: PathBuf,
     pub sandbox: PathBuf,
 }
 impl ResourceRoots {
@@ -76,6 +77,7 @@ impl ResourceRoots {
             driver: root.join("agent-drivers"),
             tool: root.join("tools"),
             prompt: root.join("prompts"),
+            message: root.join("messages"),
             sandbox: root.join("sandboxes"),
         }
     }
@@ -84,6 +86,7 @@ impl ResourceRoots {
             "driver" => Ok(&self.driver),
             "tool" => Ok(&self.tool),
             "prompt" => Ok(&self.prompt),
+            "message" => Ok(&self.message),
             "sandbox" => Ok(&self.sandbox),
             _ => Err(AddressError::InvalidPart),
         }
