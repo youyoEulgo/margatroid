@@ -376,6 +376,16 @@ PendingReply：reply、active: AtomicBool；最后释放时若仍active且sender
 
 ## 类型
 
+```text
+-- 新版MCL目标契约，非现行存储结构；本块以外的选择器与Schema对应现行实现
+Block：一个Block只对应一条有序消息序列，不定义列或字段集合
+    定位：宿主确定目标Agent及Block名称，临时数据另受实际执行实例隔离；选择范围直接作用于该序列。
+    读取：返回已固定的消息数据，释放读取资源后才交付；已返回内容不随覆盖、恢复或关闭改变。
+    写入：只由宿主显式提交；组合表达式和消息资源不是可写位置。
+    快照：以单个持久Block为单位，不隐含多个Block的联合快照或事务。
+    持久化：TEMP Block及其快照仅驻内存；不得为求值、缓存或恢复将TEMP数据写入磁盘。
+```
+
 公开：
 ```text
 DatabaseState：私有，定义于core/src/types.rs

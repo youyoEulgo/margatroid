@@ -1,5 +1,49 @@
 # MCL 接口参考
 
+> **版本边界**：本页下方的命令目录对应当前运行版本。以下设计示例描述新版 Margatroid Control Language，不可直接替换当前 Driver 的 `mcl:execute` 调用。参见 [MCL 目标契约](DESIGN.md)、[Lua 宿主](../lua_runtime/DESIGN.md)、[Block](../storage/DESIGN.md) 和[消息资源](../prompt_resource/DESIGN.md)。
+
+## 新版设计：先取得消息，再执行行为
+
+`Message` 是唯一的表达式值，表示有序消息序列。`Expression` 描述如何取得它，`Effect` 描述如何使用它，`Result` 包装一次成功或失败。后三者不是额外的 MCL 值类型。
+
+```lua
+local mcl = margatroid.mcl
+local ctx = mcl:expression("sys + conversation")
+local infer = mcl:effect("inference", { turn = turn, tag = tag })
+local tools = mcl:effect("toolcall", { turn = turn })
+local pipe = infer >> tools
+
+local message, err = ctx:eval():unwrap()
+if err then
+    return nil, err
+end
+
+local output, run_err = message:run(pipe):unwrap()
+if run_err then
+    return nil, run_err
+end
+return output, nil
+```
+
+`ctx` 可以跨回合复用。每次 `eval()` 重新读取来源；同一个 `message` 则固定了当次内容。再次调用 `message:run(infer)` 使用原快照，但会发起新的推理。`infer >> tools` 只把推理输出交给工具，最终返回工具输出；如果还要保存模型回复，应分两次执行，在中间显式保存它。后一步失败不会撤销已经发生的操作，不能据此自动重试整条链。
+
+| 对象 | 允许的操作 | 边界 |
+| --- | --- | --- |
+| `Expression` | 同类 `+`、索引、切片、`eval()` | 不与 `Message` 相加，不提供 `run()` |
+| `Effect` | 同类 `>>` | 只组合行为；`eval` 不是行为名 |
+| `Message` | 同类 `+`、索引、切片、`run(effect)`、`len()`、`empty()`、`to_table()` | 只接受一个显式 Effect；无默认行为，不隐式转表 |
+| `Result` | `unwrap()` | 成功得到 `message, nil`，失败得到 `nil, err` |
+
+不要把 `ctx:eval():unwrap():run(pipe)` 写成一行。Lua 会丢弃中间解包的第二个返回值；求值失败时，后续对 `nil` 的调用会掩盖原错误。空消息则是成功值，可以调用 `message:empty()`，不是 `nil`。
+
+**目标边界**：宿主按真实来源和完整代际绑定目标 Agent，不允许跨目标拼接表达式。索引从零开始，负数从尾部计数，越界失败。切片左闭右开，开放端点取序列边界，越界截断，反向范围为空。资源引用使用 `@` 加完整消息资源地址。Block 写入只接收已求值消息。
+
+`toolcall` 只接受单条 Assistant 消息；没有调用时成功返回空序列。调用结果按输入顺序排列，工具报告的失败属于消息，基础设施失败属于执行错误。结构化错误保留阶段、步骤、类别、说明、可重试性及必要详情。`retryable` 只描述失败步骤。现行协议的 Inject 和 Error 记录不属于新版模型输入，不将其隐式降级为普通消息。
+
+Agent 负责操作队列与关闭排空，宿主负责受理和操作审计。Web 消息入口不应假定 Driver 的内部 Block 名称。资源、调用配置及工具包装器由宿主管理，不扩展 MCL 值域。新数据契约不触发原数据库的自动转换。
+
+## 现行命令接口
+
 MCL为Agent提供消息操作、资源导入、设置、推理和工具调用。Driver、工具宿主与WebSocket入口提交同一条指令文本及JSON参数，由目标Agent的MCL队列执行。本页集中列出完整命令目录、参数与结果。
 
 ## 调用约定

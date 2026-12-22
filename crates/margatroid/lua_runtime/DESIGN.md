@@ -423,6 +423,39 @@ HttpContext::request(&self, options: HttpRequestOptions) -> Future<Result<HttpRe
 HttpContext::close_and_wait(&self) -> Future<Output = ()>
     行为：关闭受理并cancel本次上下文，等active计数归零。调用Future被wait_any淘汰时由Drop释放请求流，不留下后台HTTP；整体执行退出先完成此收口再发退出确认。
 
+```
+
+```text
+-- 目标契约，非现行接口：margatroid.mcl替换当前文本命令入口，四种对象均为宿主userdata
+margatroid.mcl:expression(text: String) -> Expression
+    行为：只构造消息表达式。引用和组合均为Expression，不将字符串自动当作已求值消息。
+margatroid.mcl:effect(name: String, options?: Table) -> Effect
+    行为：仅构造inference或toolcall；前者选项为turn、tag，后者为turn；选项不持有可变Lua表引用。
+Expression
+    同类相加、索引、slice(start, end) -> Expression
+    eval() -> Result--等待宿主完成本次求值；不能run或直接访问消息内容
+Effect
+    右移组合(Effect) -> Effect--按书写顺序连接行为，不执行；无run方法
+Message
+    同类相加、索引、slice(start, end) -> Message
+    run(effect: Effect) -> Result--只接受一个行为，等待宿主执行；无eval方法
+    len() -> Integer--实际条数
+    empty() -> Boolean--条数是否为零
+    has_tool_calls()、has_reasoning()、has_data() -> Boolean--只检查已有消息
+    stop_reason()、usage()--只接受单条Assistant，其他形状报告调用错误
+    to_table() -> Table--显式转换为有序Lua消息数组，修改数组不改变原Message
+Result
+    unwrap() -> (Message, nil) | (nil, Error)--唯一公开方法，无run、隐式解包或自动传播
+调用边界
+    构造、组合和方法调用严格检查接收者、实参数量与类型；不忽略多余参数，不隐式混合Message与Expression。
+    构造语法错误和接口误用报告Lua错误；eval和run受理及执行失败经Result交付。
+    仅eval、run可发起外部计算。Rust侧结果、管道中间值及传入下一次run的消息均不经Lua Table往返。
+    目标上下文分别保存真实执行来源和目标Entity；不可用地址再次解析替代原代际，不允许跨目标组合Expression。
+    宿主message:from_table显式校验并构造Message；Block写入仅接收Message，不隐式求值、不自动转换Table。
+```
+
+```text
+-- 现行接口
 margatroid.mcl:execute(target: String, instruction: String, arguments: Option<Vec<Value>>) -> Future<Value>
     行为：公共服务固定真实source身份，以明确目标提交原MclCommand，原oneshot/审计/取消保留；nil参数等价省略，目标仅Starting/Running可用。
         成功始终返回结果对象，Unit返回空JSON对象{}，在Lua中保留object标记；MCL执行失败返回Error对象，可由Lua检查后继续。

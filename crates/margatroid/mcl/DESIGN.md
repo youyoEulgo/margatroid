@@ -14,6 +14,11 @@ method(args) -> xxx
 # 板块定义
 
 ```text
+-- Margatroid Control Language：下列文件映射及未标记的伪代码均对应现行实现。
+-- 标有“目标契约”的代码块定义新版行为约束，不是现行Rust声明，也不是新旧接口并存的约定。
+```
+
+```text
 # lib         core/src/lib.rs；plugin/src/lib.rs  解析入口与队列扩展；Plugin安装
 # components  core/src/components.rs  MclQueue
 # events      core/src/events.rs；plugin/src/types.rs  MclCommand与内部队列通知
@@ -27,6 +32,16 @@ method(args) -> xxx
 # lib
 
 ## 函数
+
+```text
+-- 目标契约，非现行接口：表达式构造与执行边界
+构造表达式(text) -> Expression
+    行为：解析完整文本并检查组合结构；只构造不可变表达式，不解析实际资源、不访问World、不受理任务。
+    引用与组合返回同一类Expression；构造成功不保证引用的Block或资源此时存在。
+构造行为(name, options?) -> Effect
+    行为：校验行为名和选项，固定本次选项值；不捕获输入消息、运行任务或上次结果。
+    行为由宿主执行；表达式内部不得出现行为节点。
+```
 
 ```text
 -- 公开，定义于mcl_core
@@ -134,6 +149,25 @@ mcl_effect_system(world: &mut World)
 # handler
 
 ## 函数
+
+```text
+-- 目标契约，非现行接口：宿主执行语义。Result在本块中指向Lua交付的执行结果。
+Expression::eval(&self) -> Future<Output = Result>
+    行为：每次独立受理，核对实际来源、目标及生命周期；由宿主根据引用取得本次输入。
+        Block按单一有序序列读取；消息资源仅由宿主按地址解析。相同引用在一次求值内使用同一份输入。
+        在给定输入上按表达式顺序选择、切片、拼接，不修改来源；成功返回Ok(固定的Message)。
+        读取、解析、取消或求值失败返回Err，不以空序列代替错误，不交付部分结果。
+        再次eval重新取得输入；后续来源变化不改写先前已取得的Message。
+Message::run(&self, effect: Effect) -> Future<Output = Result>
+    行为：只接受一个显式Effect。以当前Message为首步输入，核对执行身份、取消与受理状态。
+        inference将输入交给推理领域；toolcall由工具宿主从输入消息解析调用并交给工具领域。
+        每步仅将本步成功产生的Message交给下一步，不隐式追加输入、写入Block或累积中间消息。
+        任一步失败立即停止后续分派，保留失败阶段和步骤位置，不回滚已发生的副作用，不自动重试。
+        成功返回最后一步的Ok(Message)。复用Effect不复用执行结果，每次run独立受理。
+    约束：不凭Message或Effect持有权推断调用权限；执行不重新解析该消息原先的Block引用。
+        由宿主保障同目标操作顺序、请求查重、取消、审计与关闭排空；长时推理和工具等待不得占用数据操作串行锁。
+        组合不是事务；丢弃Lua等待者不等于后台任务已退出。
+```
 
 ```text
 -- crate公开
@@ -291,6 +325,28 @@ check_action(world,request,cancel)
 ## 类型
 
 ```text
+-- 目标契约，非现行接口：语义类型，不指定跨crate的Rust依赖
+Message：MCL唯一值类型，固定的有序AgentMessage序列；不扩展其他值类型
+    空序列、单条和多条消息分别为长度0、1、n的同一类型；宿主标量、执行错误、工具和包装器不属于值域。
+    组合(Message, Message) -> Message--按顺序拼接已求值数据
+    索引或切片(Message) -> Message--只操作当前内存值，不访问任何来源
+    选择规则：索引从零开始，负数以末尾为基准，越界失败；切片左闭右开，开放端点取对应边界，截断后起点不小于终点则为空。
+Expression：不可变、可复用的消息描述，不是另一种值类型
+    引用--Block名称或消息资源地址；不持有可写组件或数据库连接
+    组合(Expression, Expression) -> Expression--顺序组合，不求值
+    索引或切片(Expression) -> Expression--记录选择，不读取来源
+    禁止与Message混合组合；无Literal(Message)隐式提升，无run方法。
+Effect：宿主提供的不可变行为描述，不是MCL值
+    单步：inference或toolcall；没有eval行为、默认行为或空行为链。
+    工具步骤：只接受单条Assistant；没有调用返回空序列，多个结果按调用顺序排列。工具业务失败产生失败消息，执行设施或清理失败返回错误。
+    组合(Effect, Effect) -> Effect--先左后右，嵌套组合保持原顺序，不并发、不执行。
+Result：宿主执行结果，不是MCL值
+    Ok(Message) | Err(执行错误)
+    unwrap(&self) -> (Option<Message>, Option<执行错误>)
+        行为：成功返回消息和nil，失败返回nil和原错误；只解包，不执行下一步，不转换消息内容。
+```
+
+```text
 
 -- 公开
 MclSource：命令来源，公开枚举
@@ -383,6 +439,20 @@ MclErrorKind：错误类别，公开枚举
 ```
 
 # 持有关系
+
+```text
+-- 目标契约，非现行接口
+Lua执行实例
+├── Expression → 不可变引用及组合结构
+├── Effect → 有序步骤及各步固定选项
+├── Result → 成功的Message或失败信息
+└── Message → Rust侧不可变消息序列，不借用World或Lua Table
+
+宿主受理的一次计算
+├── 真实来源、目标实例、取消与完成责任
+├── eval → 本次读取环境 → 消息快照
+└── run → 已求值输入 → 顺序调用领域能力 → 最终结果
+```
 
 ```text
 Agent Entity
