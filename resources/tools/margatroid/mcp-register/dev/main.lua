@@ -103,32 +103,31 @@ local function call_remote(arguments, context)
 end
 
 
-local function command(context, text, arguments)
-    local response = margatroid.mcl:execute(context.agent_info.address, text, arguments)
-    if response.Error then error(response.Error.message, 0) end
-    return response
-end
-
-local function custom_initialization(context)
-    local config = command(context, "CONFIG GET").Config
-    local initialization = config.initialization or {}
-    local custom = initialization.custom or {}
-    if type(custom) ~= "table" then error("initialization.custom must be an array", 0) end
+local function custom_initialization()
+    local config, err = margatroid.config:get()
+    if not config then error(err.message or tostring(err), 0) end
+    local custom = config.initialization and config.initialization.custom
+    if type(custom) ~= "table" or object(custom) then error("initialization.custom must be an array", 0) end
     return custom
 end
 
 local function make_replay(register_alias, arguments)
-    return {command = "EFFECT tool_call ?", arguments = {{
-        {id = "startup-" .. register_alias, tool_name = register_alias,
-         arguments = margatroid.data:encode("json", arguments)}
-    }}}
+    return {tool = register_alias, arguments = margatroid.data:encode("json", arguments)}
+end
+
+-- A restart may re-encode the same arguments with different JSON key order.
+local function same_replay(item, replay)
+    if item.tool ~= replay.tool then return false end
+    if item.arguments == replay.arguments then return true end
+    return json_equal(margatroid.data:decode("json", item.arguments),
+        margatroid.data:decode("json", replay.arguments))
 end
 
 local function locate_replay(custom, binding)
     local found
     for index, item in ipairs(custom) do
-        if json_equal(item, binding.replay)
-            or (binding.previous_replay ~= nil and json_equal(item, binding.previous_replay)) then
+        if same_replay(item, binding.replay)
+            or (binding.previous_replay ~= nil and same_replay(item, binding.previous_replay)) then
             if found then error("multiple matching MCP startup registrations", 0) end
             found = index
         end
@@ -138,18 +137,19 @@ local function locate_replay(custom, binding)
 end
 
 -- Only the saved registration entry is replaced; unrelated order and entries stay intact.
-local function persist_registration(context, replay, replacing)
-    local custom = custom_initialization(context)
+local function persist_registration(replay, replacing)
+    local custom = custom_initialization()
     if replacing then
         local index = locate_replay(custom, replacing)
         custom[index] = replay
     else
         for _, item in ipairs(custom) do
-            if json_equal(item, replay) then return end
+            if same_replay(item, replay) then return end
         end
         custom[#custom + 1] = replay
     end
-    command(context, "CONFIG SET ? ?", {"initialization.custom", custom})
+    local saved, err = margatroid.config:set("initialization.custom", custom)
+    if not saved then error(err.message or tostring(err), 0) end
 end
 
 local function prepare_registration(arguments, context, state)
@@ -179,7 +179,7 @@ local function prepare_registration(arguments, context, state)
             or not object(binding.replay) then
             error("invalid MCP update binding", 0)
         end
-        local custom = custom_initialization(context)
+        local custom = custom_initialization()
         local index = locate_replay(custom, binding)
         state.replacing = {replay = custom[index]}
         state.register_alias = binding.register_alias
@@ -331,7 +331,7 @@ local function register_server(arguments, context, state)
         -- The host validates and commits the entire batch, including the updater.
         margatroid.tools:register({tools=definitions})
         registered = true
-        local saved, save_error = pcall(persist_registration, context, state.replay, state.replacing)
+        local saved, save_error = pcall(persist_registration, state.replay, state.replacing)
         if saved then
             -- Keep the serving task alive after returning; aliases depend on it.
             margatroid.task:return_result('{"task_id":' .. margatroid.data:encode("json", context.task_id) .. ',"aliases":'

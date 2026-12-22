@@ -200,7 +200,8 @@ impl Fixture {
                 )
                 .unwrap(),
             );
-            app.add_plugin(dto_plugin::DtoPlugin::new());
+            app.add_plugin(mcl_plugin::MclPlugin::new())
+                .add_plugin(dto_plugin::DtoPlugin::new());
         }
         let (frames_sender, frames) = client_core::ClientSender::channel(256);
         if !dto {
@@ -216,7 +217,10 @@ impl Fixture {
             app.world_mut().insert_resource(clients);
         }
         let workspace = app.world_mut().spawn();
-        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/demo")
+            .unwrap();
         app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
@@ -237,10 +241,14 @@ impl Fixture {
         app.world_mut()
             .agent_set_turn(agent, Some("turn".into()))
             .unwrap();
-        let address = app.world_mut().register_address(agent, "/demo/agent").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(agent, "/demo/agent")
+            .unwrap();
         app.world_mut().insert_component(agent, address);
         install_vm(app.world_mut(), agent, "driver-fixture");
-        app.world_mut().insert_component(agent, ActiveInference::default());
+        app.world_mut()
+            .insert_component(agent, ActiveInference::default());
         Self {
             app,
             agent,
@@ -811,7 +819,10 @@ fn invalid_turn_and_stale_entity_never_find_a_replacement_by_address() {
         .world_mut()
         .register_address(replacement, "/demo/agent")
         .unwrap();
-    fixture.app.world_mut().insert_component(replacement, address);
+    fixture
+        .app
+        .world_mut()
+        .insert_component(replacement, address);
     assert_eq!(
         fixture.run(request, reply).unwrap_err().kind,
         Kind::AgentMissing

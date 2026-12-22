@@ -108,15 +108,15 @@ Entries：双向映射，私有结构，impl Default
 resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     行为：
         解析type:scope/name:tag，必须显式提供非空tag，不补齐默认值。
-        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，prompt入口为prompt.toml，message入口为message.toml，sandbox入口为main.sh；类型对应根目录由调用方提供。
+        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，message入口为message.toml，wrapper入口为main.sh；类型对应根目录由调用方提供。
         规范化root与候选路径，要求候选仍位于root内且为真实普通文件。
         返回规范绝对路径；格式错误、越界、不存在或非文件时返回错误。
 
 query_resources(roots: &ResourceRoots, query: &ResourceQuery) -> Result<Vec<ResourceFile>, AddressError>
     行为：同步只读文件枚举，异步调用方在blocking worker执行；不读取程序、配置正文或创建任何目录。
-        校验可选type只允许driver/tool/prompt/sandbox，scope与name遵循文件资源段规则；各条件精确匹配并取交集，省略条件不限，返回所有tag。
+        校验可选type只允许driver/tool/message/wrapper，scope与name遵循文件资源段规则；各条件精确匹配并取交集，省略条件不限，返回所有tag。
         仅扫描匹配的scope/name目录，跳过不完整入口、非法名称及越界链接；类型根不存在返回空列表，实际目录读取失败返回错误。
-        入口path沿resolve_file规则，driver与tool的tool_path均为Some(path)，prompt与sandbox的tool_path为None。
+        入口path沿resolve_file规则，driver与tool的tool_path均为Some(path)，message与wrapper的tool_path为None。
         结果按type/scope/name/tag稳定升序；每次查询读取当前文件系统，不保存索引、不建立监控、不发同步事件。
 ```
 
@@ -129,11 +129,10 @@ query_resources(roots: &ResourceRoots, query: &ResourceQuery) -> Result<Vec<Reso
 ResourceRoots：文件资源根配置，Resource + Clone
     driver: PathBuf
     tool: PathBuf
-    prompt: PathBuf
     message: PathBuf
-    sandbox: PathBuf
+    wrapper: PathBuf
     new(data_root: impl AsRef<Path>) -> Self
-        行为：只拼接agent-drivers/tools/prompts/messages/sandboxes目录，不执行IO；由compose显式注入，不从HOME猜测。
+        行为：只拼接agent-drivers/tools/messages/wrappers目录，不执行IO；由compose显式注入，不从HOME猜测。
     root(&self, kind: &str) -> Result<&Path, AddressError>
         行为：返回四类根之一，未知类型返回InvalidPart。
 ResourceQuery：资源筛选，Clone + Default

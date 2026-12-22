@@ -30,7 +30,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(margatroid.context.null == margatroid.data.null)
         assert(margatroid.context.arguments.null == margatroid.data.null)
         assert(margatroid.context.arguments.nested.value==42)
-        for _,field in ipairs({'context','files','data','text','process','mcl','agent','workspace','tools','task'}) do
+        for _,field in ipairs({'context','files','data','text','process','mcl','message','block','history','config','turn','inference','agent','workspace','tools','task'}) do
             assert(not pcall(function() margatroid[field]={} end))
         end
         assert(not pcall(function() margatroid() end))
@@ -45,7 +45,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
             local ok, value = pcall(function() return margatroid[old] end)
             assert(not ok or value == nil, old)
         end
-        for _, name in ipairs({'files','data','text','process','mcl','agent','workspace','tools','task'}) do
+        for _, name in ipairs({'files','data','text','process','mcl','message','block','history','config','turn','inference','agent','workspace','tools','task'}) do
             assert(type(margatroid[name]) == 'userdata')
             assert(margatroid[name] == margatroid[name])
             assert(not pcall(function() margatroid[name].extra = true end))
@@ -78,9 +78,8 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
         host::data::install(&lua, &callbacks, std::path::PathBuf::new()).unwrap();
         callbacks
             .set(
-                "mcl_execute",
-                lua.create_async_function(|_, (): ()| async { Ok("driver") })
-                    .unwrap(),
+                "mcl_expression",
+                lua.create_function(|_, block: String| Ok(block)).unwrap(),
             )
             .unwrap();
         callbacks
@@ -110,9 +109,8 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
             .unwrap();
         callbacks
             .set(
-                "mcl_execute",
-                lua.create_async_function(|_, (): ()| async { Ok("tampered") })
-                    .unwrap(),
+                "mcl_expression",
+                lua.create_function(|_, _: String| Ok("tampered")).unwrap(),
             )
             .unwrap();
         lua.load(
@@ -122,7 +120,7 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
             assert(margatroid.data:encode('json', margatroid.context.arguments.object)=='{}')
             assert(margatroid.data:encode('json', margatroid.context.arguments.array)=='[]')
             margatroid:log('info','hello')
-            assert(margatroid.mcl:execute()=='driver')
+            assert(margatroid.mcl:expression('driver')=='driver')
             assert(margatroid.task:read_output()=='tool')
         "#,
         )
@@ -151,10 +149,37 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
         ("text", &["search"]),
         ("process", &["start"]),
         ("http", &["request"]),
-        ("mcl", &["execute"]),
-        ("agent", &["create", "stop", "data_dir", "info"]),
+        ("mcl", &["expression", "effect"]),
+        ("message", &["from_table"]),
+        (
+            "block",
+            &[
+                "create",
+                "append",
+                "set",
+                "insert",
+                "remove",
+                "move",
+                "clear",
+                "take",
+                "snapshot",
+                "snapshots",
+                "restore",
+            ],
+        ),
+        ("history", &["append", "record"]),
+        ("config", &["get", "set", "delete"]),
+        ("inference", &["set_model"]),
+        ("turn", &["start", "finish"]),
+        (
+            "agent",
+            &["create", "stop", "data_dir", "info", "ready", "wake"],
+        ),
         ("workspace", &["agents"]),
-        ("tools", &["register"]),
+        (
+            "tools",
+            &["register", "import", "import_wrapper", "set_wrapper"],
+        ),
         (
             "task",
             &[
@@ -169,13 +194,13 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
             ],
         ),
     ];
-    assert_eq!(groups.len(), 10);
+    assert_eq!(groups.len(), 16);
     assert_eq!(
         groups
             .iter()
             .map(|(_, methods)| methods.len())
             .sum::<usize>(),
-        27
+        53
     );
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, object) = host(kind);

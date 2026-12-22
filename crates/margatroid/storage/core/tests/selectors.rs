@@ -257,3 +257,111 @@ fn persistent_and_current_temp_selectors_share_one_snapshot_during_concurrent_st
 fn message(value: serde_json::Value) -> serde_json::Value {
     json!({"type":"user","content":value.to_string()})
 }
+
+#[test]
+fn move_preserves_order_and_snapshots_for_all_lifecycle_pairs() {
+    use serde_json::Value;
+    for (from, to) in [
+        (None, None),
+        (None, Some("vm")),
+        (Some("vm"), None),
+        (Some("vm"), Some("vm")),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let s = open_storage(&d.path().join("db"), &d.path().join("cfg"), "").unwrap();
+        create(&s, "src", from);
+        create(&s, "dst", to);
+        set(&s, selector("dst", to), 0);
+        set(&s, selector("src", from), 1);
+        snapshot_block(&s, "src", from).unwrap();
+        assert!(move_block_messages::<Value>(&s, "src", "src", "vm").is_err());
+        assert!(move_block_messages::<Value>(&s, "src", "missing", "vm").is_err());
+        move_block_messages::<Value>(&s, "src", "dst", "vm").unwrap();
+        assert_eq!(take_block_message::<Value>(&s, "src", from).unwrap(), None);
+        for n in [0, 1] {
+            assert_eq!(
+                take_block_message::<Value>(&s, "dst", to).unwrap(),
+                Some(message(json!(n)))
+            );
+        }
+        assert_eq!(take_block_message::<Value>(&s, "dst", to).unwrap(), None);
+        restore_block(&s, "src", from, 1).unwrap();
+        assert_eq!(
+            take_block_message::<Value>(&s, "src", from).unwrap(),
+            Some(message(json!(1)))
+        );
+        for (name, instance) in [("src", from), ("dst", to)] {
+            if instance.is_some() {
+                assert!(!d.path().join("db.blocks").join(name).exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_destination_commit_rolls_back_both_timelines() {
+    use serde_json::Value;
+    let d = tempfile::tempdir().unwrap();
+    let s = open_storage(&d.path().join("db"), &d.path().join("cfg"), "").unwrap();
+    for (name, n) in [("src", 1), ("dst", 2)] {
+        create(&s, name, None);
+        set(&s, selector(name, None), n);
+    }
+    // Hold a shared lock: BEGIN IMMEDIATE and writes succeed but COMMIT must fail.
+    let reader =
+        rusqlite::Connection::open(d.path().join("db.blocks/dst/timeline.sqlite")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM messages;")
+        .unwrap();
+    assert_eq!(
+        move_block_messages::<Value>(&s, "src", "dst", "vm")
+            .unwrap_err()
+            .kind,
+        StorageErrorKind::WriteFailed
+    );
+    drop(reader);
+    for (name, n) in [("src", 1), ("dst", 2)] {
+        assert_eq!(
+            take_block_message::<Value>(&s, name, None).unwrap(),
+            Some(message(json!(n)))
+        );
+        assert_eq!(take_block_message::<Value>(&s, name, None).unwrap(), None);
+    }
+}
+
+#[test]
+fn concurrent_moves_appends_and_takes_deliver_each_message_once() {
+    use serde_json::Value;
+    let d = tempfile::tempdir().unwrap();
+    let s = open_storage(&d.path().join("db"), &d.path().join("cfg"), "").unwrap();
+    create(&s, "src", Some("vm"));
+    create(&s, "dst", None);
+    let transfer = || move_block_messages::<Value>(&s, "src", "dst", "vm").unwrap();
+    let take = || take_block_message::<Value>(&s, "dst", None).unwrap();
+    let mut received = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for n in 0..32 {
+                let mut target = selector("src", Some("vm"));
+                target.selection = MessageSelection::Index(-1);
+                set(&s, target, n);
+            }
+        });
+        scope.spawn(|| {
+            for _ in 0..16 {
+                transfer();
+            }
+        });
+        let consumer = || (0..16).filter_map(|_| take()).collect::<Vec<_>>();
+        let other = scope.spawn(consumer);
+        let mut items = consumer();
+        items.extend(other.join().unwrap());
+        items
+    });
+    transfer();
+    received.extend(std::iter::from_fn(take));
+    received.sort_by_key(|v| v["content"].as_str().unwrap().parse::<i64>().unwrap());
+    assert_eq!(
+        received,
+        (0..32).map(|n| message(json!(n))).collect::<Vec<_>>()
+    );
+}

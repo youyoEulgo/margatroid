@@ -1,17 +1,4 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptRole {
-    System,
-    User,
-    Assistant,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptInput {
-    pub role: PromptRole,
-    pub content: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptReadLimits {
     pub manifest_bytes: usize,
     pub content_bytes: usize,

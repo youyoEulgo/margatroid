@@ -62,6 +62,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## 按任务查接口
 
 - Block 创建、读取和替换：向 `execute_storage` 传入 `StorageOperation::CreateBlock { name, instance }` 创建 Block。读取和替换使用 `MessageSelector { block, instance, selection }`，`MessageSelection::All`、`Index` 和 `Range` 直接作用于该 Block 的唯一消息序列，见 [选择器测试](tests/selectors.rs)。
+- 原子取首条：`take_block_message::<T>(&storage, name, Some(instance))` 返回 `Option<T>`。空序列返回 `None`，首条不能解码为 `T` 时保留原序列。`T` 需实现 `DeserializeOwned`，解码在锁内执行，不应再次访问存储。
+- 整段移动：`move_block_messages::<T>(&storage, from, to, instance)` 要求不同名且两端已存在，校验两端消息均能解码为 `T`，把源消息按原顺序追加到目标并清空源。保留消息自身的 sequence，不重建历史。四种生命周期组合、并发操作和提交失败回滚见 [选择器测试](tests/selectors.rs)。
 - 快照与回档：`snapshot_block`、`read_block_snapshots`、`restore_block`，见 [快照测试](tests/snapshots.rs)。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 消息追加：`append_message_history` 返回带真实 sequence 的消息，见 [消息实现](src/messages.rs)。

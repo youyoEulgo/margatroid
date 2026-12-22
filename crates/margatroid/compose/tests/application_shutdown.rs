@@ -3,7 +3,6 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{MclCommand, MclInstruction, MclValue};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -211,36 +210,6 @@ async fn stop(app: &mut App, address: &str) {
         reply: Arc::new(Mutex::new(Some(tx))),
     });
     drive(app, &mut rx).await.unwrap();
-}
-async fn command(
-    app: &mut App,
-    source: Entity,
-    target: Entity,
-    text: &str,
-    arguments: Vec<Value>,
-) -> MclValue {
-    let (tx, mut rx) = oneshot::channel();
-    app.world().emit_event(MclCommand {
-        id: format!("command:{text}"),
-        source: mcl_core::MclSource::Entity {
-            entity: source,
-            address: app
-                .world()
-                .get_component::<Address>(source)
-                .unwrap()
-                .as_str()
-                .into(),
-            instance: None,
-        },
-        target,
-        instruction: MclInstruction {
-            text: text.into(),
-            arguments,
-        },
-        cancel: CancellationToken::new(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    drive(app, &mut rx).await.unwrap()
 }
 async fn shutdown(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(10), compose::shutdown_app(app))

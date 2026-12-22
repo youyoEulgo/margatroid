@@ -127,8 +127,7 @@ fn original_websocket_reads_registered_workspaces_and_no_agents_after_real_task_
 function configure()return {timeout_ms=0}end
 function execute(args,context)
  local agent=margatroid.agent:create({node_name=args.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
- local ready=margatroid.mcl:execute(agent.address,'EFFECT ready')
- if ready.Error then error(ready.Error.message)end
+ assert(margatroid.agent:ready())
  margatroid.task:return_result(agent.address)
  margatroid.task:receive()
 end

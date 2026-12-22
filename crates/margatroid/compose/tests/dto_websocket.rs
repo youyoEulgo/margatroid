@@ -9,9 +9,7 @@ use config_core::{LogLevel, MargatroidConfig};
 use core_plugin::{App, Entity, World};
 use dto_plugin::DtoPlugin;
 use futures_util::{SinkExt, StreamExt};
-use inference_core::{
-    ActiveInference, InferenceHandle, InferenceRequest, InferenceResponse, InferenceStopReason,
-};
+use inference_core::{ActiveInference, InferenceHandle, InferenceRequest};
 use mcl_plugin::MclPlugin;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -385,13 +383,9 @@ impl Harness {
     fn request(&self, socket: &mut Socket, kind: &str, id: &str, message: Value) {
         self.send(socket, json!({"type": kind, "id": id, "message": message}));
     }
-    fn command(&self, socket: &mut Socket, id: &str, command: &str, arguments: Value) {
-        self.request(
-            socket,
-            "mcl.execute",
-            id,
-            json!({"address": "/demo/coder", "command": command, "arguments": arguments}),
-        );
+    fn operation(&self, socket: &mut Socket, kind: &str, id: &str, mut fields: Value) {
+        fields["address"] = json!("/demo/coder");
+        self.request(socket, kind, id, fields);
     }
     fn target(&self) -> Value {
         json!({"address": "/demo/coder"})
@@ -428,7 +422,7 @@ impl Harness {
 }
 
 #[test]
-fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
+fn websocket_registration_operation_reply_and_audit_use_original_network_identity() {
     let mut harness = Harness::new();
     let node_count = harness.app.world().query_with::<Address>().result().len();
     let mut socket = harness.connect();
@@ -450,12 +444,18 @@ fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
         .unwrap()
         .registered(connection)
         .unwrap();
-    harness.command(&mut socket, "network-id", "CONFIG GET", json!([]));
-    let reply = harness.next(&mut socket, |value| value["type"] == "mcl.execute.result");
+    harness.request(
+        &mut socket,
+        "agent.config.get",
+        "network-id",
+        harness.target(),
+    );
+    let reply = harness.next(&mut socket, |value| {
+        value["type"] == "agent.config.get.result"
+    });
     assert_eq!(reply["id"], "network-id");
     assert_eq!(reply["success"], true);
-    assert_eq!(reply["data"]["kind"], "config");
-    assert_eq!(reply["data"]["value"]["enabled"], true);
+    assert_eq!(reply["data"], json!({"enabled":true}));
     assert!(reply.get("source").is_none() && reply.get("target").is_none());
     assert!(Arc::ptr_eq(
         &identity,
@@ -472,8 +472,10 @@ fn websocket_registration_mcl_reply_and_audit_use_original_network_identity() {
     assert_eq!(audit["type"], "agent.mcl.res");
     assert_eq!(audit["success"], true);
     assert!(audit["records"].as_array().unwrap().iter().any(|entry| {
-        entry["payload"]["id"].as_str().unwrap().starts_with("dto:")
-            && entry["payload"]["id"] != "network-id"
+        entry["payload"]["id"] == format!("dto:{}:network-id", connection.get())
+            && entry["payload"]["operation"] == "config.get"
+            && entry["payload"]["succeeded"] == true
+            && entry["payload"].get("source_instance").is_none()
             && entry["source"] == format!("client:{}:browser", connection.get())
             && entry.get("key").is_none()
     }));
@@ -819,44 +821,165 @@ fn history_larger_than_the_former_wire_limit_returns_complete_records() {
 }
 
 #[test]
-fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() {
+fn operations_use_registered_target_and_return_unwrapped_values() {
+    let mut h = Harness::new();
+    let mut socket = h.connect();
+    h.request(&mut socket, "agent.wake", "early", h.target());
+    let rejected = h.next(&mut socket, |v| v["id"] == "early");
+    assert_eq!(rejected["error"]["code"], "Unregistered");
+    assert!(rejected.get("data").is_none());
+    h.register(&mut socket, "webui", "operation-client");
+    h.request(
+        &mut socket,
+        "agent.wake",
+        "workspace",
+        json!({"address":"/demo"}),
+    );
+    assert_eq!(
+        h.next(&mut socket, |v| v["id"] == "workspace")["error"]["code"],
+        "AgentMissing"
+    );
+    let mut call = |kind: &str, fields: Value| {
+        h.operation(&mut socket, kind, kind, fields);
+        let result = h.next(&mut socket, |v| v["id"] == kind);
+        assert_eq!(result["type"], format!("{kind}.result"));
+        assert_eq!(result["success"], true, "{result}");
+        assert!(result.get("error").is_none());
+        result["data"].clone()
+    };
+    assert_eq!(
+        call("agent.config.set", json!({"path":"number","value":123})),
+        true
+    );
+    assert_eq!(call("agent.config.get", json!({}))["number"], 123);
+    assert_eq!(call("agent.config.delete", json!({"path":"number"})), true);
+    assert_eq!(call("agent.config.get", json!({})), json!({"enabled":true}));
+    assert_eq!(
+        call(
+            "agent.block.create",
+            json!({"block":"pending","temporary":true})
+        ),
+        true
+    );
+    let messages =
+        json!([{"type":"user","content":"first","data":[],"tag":{"a":1},"extension":{"key":true}}]);
+    assert_eq!(
+        call("agent.message.send", json!({"messages":messages})),
+        true
+    );
+    assert_eq!(
+        call("agent.block.snapshot", json!({"block":"pending"})),
+        true
+    );
+    let snapshots = call("agent.block.snapshots", json!({"block":"pending"}));
+    let id = snapshots["snapshots"][0]["snapshot_id"].as_u64().unwrap();
+    assert_eq!(
+        call(
+            "agent.block.append",
+            json!({"block":"pending","messages":messages})
+        ),
+        true
+    );
+    assert_eq!(
+        call("agent.evaluate", json!({"expression":"pending"}))
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call("agent.block.restore", json!({"block":"pending","id":id})),
+        true
+    );
+    assert_eq!(
+        call("agent.evaluate", json!({"expression":"pending"})),
+        messages
+    );
+    assert_eq!(call("agent.wake", json!({})), true);
+    assert!(h.inference.lock().unwrap().is_empty());
+}
+
+#[test]
+fn disconnected_import_cancels_but_shutdown_waits_for_actual_gateway_reply() {
+    use tool_resource_core::{ImportTool, ToolResourceError, ToolResourceErrorKind};
+    let mut h = Harness::new();
+    resource_query_fixture(&mut h);
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "import-client");
+    h.operation(
+        &mut socket,
+        "agent.tool.import",
+        "import",
+        json!({"alias":"lookup","locator":"tool:team/coder:dev"}),
+    );
+    h.wait(|h| !h.app.world().event_reader::<ImportTool>().is_empty());
+    let import = h
+        .app
+        .world()
+        .event_reader::<ImportTool>()
+        .into_iter()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(import.owner, h.agent);
+    assert_eq!(import.alias, "lookup");
+    assert!(import.path.ends_with("tools/team/coder/dev/main.lua"));
+    let reply = import.reply.lock().unwrap().take().unwrap();
+    drop(socket);
+    h.wait(|_| import.cancel.is_cancelled());
+    let server = h.app.world().get_resource::<AxumHandle>().unwrap().clone();
+    server.request_shutdown();
+    assert!(!server.is_stopped());
+    assert!(!reply.is_closed());
+    reply
+        .send(Err(ToolResourceError::new(
+            ToolResourceErrorKind::Cancelled,
+            "cancelled",
+        )))
+        .unwrap();
+    h.wait(|_| server.is_stopped());
+    server.result().unwrap().unwrap();
+}
+
+#[test]
+fn full_session_block_larger_than_32_mib_can_be_set_and_evaluated() {
     let mut harness = Harness::new();
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "large-session-editor");
-    harness.command(
+    harness.operation(
         &mut socket,
+        "agent.block.create",
         "create-large-session",
-        "CREATE BLOCK conversation",
-        json!([]),
+        json!({"block":"conversation"}),
     );
     let created = harness.next(&mut socket, |value| value["id"] == "create-large-session");
     assert_eq!(created["success"], true);
 
     let content = "session contents ".repeat((33usize * 1024 * 1024).div_ceil(17));
     assert!(content.len() > 32 * 1024 * 1024);
-    harness.command(
+    harness.operation(
         &mut socket,
+        "agent.block.set",
         "inject-large-session",
-        "INJECT ? TO conversation",
-        json!([[{"type":"user","content":content}]]),
+        json!({"block":"conversation","messages":[{"type":"user","content":content}]}),
     );
     let injected = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
         value["id"] == "inject-large-session"
     });
     assert_eq!(injected["success"], true);
 
-    harness.command(
+    harness.operation(
         &mut socket,
+        "agent.evaluate",
         "get-large-session",
-        "GET conversation",
-        json!([]),
+        json!({"expression":"conversation"}),
     );
     let result = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
         value["id"] == "get-large-session"
     });
     assert_eq!(result["success"], true);
-    assert_eq!(result["data"]["kind"], "messages");
-    let messages = result["data"]["value"].as_array().unwrap();
+    assert_eq!(result["type"], "agent.evaluate.result");
+    let messages = result["data"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
     let restored = messages[0]["content"].as_str().unwrap();
     assert_eq!(restored.len(), content.len());
@@ -887,57 +1010,99 @@ fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() 
 }
 
 #[test]
-fn original_mcl_reply_keeps_request_identity_and_invalid_input_never_echoes_secrets() {
+fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_secrets() {
     let mut harness = Harness::new();
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "browser");
-    harness
-        .app
-        .world_mut()
-        .agent_start_turn(harness.agent)
-        .unwrap();
-    harness.app.world_mut().insert_component(
-        harness.agent,
-        inference_core::AgentInferenceConfig::new(
-            inference_core::InferenceParameters {
-                model: "test".into(),
-                temperature: None,
-                max_output_tokens: None,
-                top_p: None,
-                stop: vec![],
-            },
-            crate::test_probe(),
-        ),
-    );
-    harness.command(
+    harness.request(&mut socket, "agent.turn.start", "start", harness.target());
+    let started = harness.next(&mut socket, |v| v["id"] == "start");
+    let expected_turn = started["data"].as_str().unwrap();
+    harness.operation(
         &mut socket,
+        "agent.tool.call",
         "pending",
-        "EFFECT inference ?",
-        json!([[{"type": "user", "content": "question"}]]),
+        json!({"messages":[{"type":"assistant","tool_calls":[{"id":"one","tool_name":"lookup","arguments":"{}"}]}],"turn":expected_turn}),
     );
-    harness.wait(|harness| !harness.inference.lock().unwrap().is_empty());
-    let request = harness.inference.lock().unwrap()[0].clone();
-    request
-        .reply
+    harness.wait(|h| {
+        !h.app
+            .world()
+            .event_reader::<tool_core::ToolExecuteRequest>()
+            .is_empty()
+    });
+    let requests = harness
+        .app
+        .world()
+        .event_reader::<tool_core::ToolExecuteRequest>();
+    assert_eq!(requests.len(), 1);
+    let tool_core::ToolExecuteRequest::Registered {
+        agent,
+        turn,
+        alias,
+        call_id,
+        reply,
+        ..
+    } = requests.into_iter().next().unwrap().clone()
+    else {
+        panic!()
+    };
+    assert_eq!(agent, harness.agent);
+    assert_eq!(turn.as_deref(), Some(expected_turn));
+    assert_eq!(alias, "lookup");
+    assert_eq!(call_id, "one");
+    harness.request(&mut socket, "agent.config.get", "pending", harness.target());
+    let duplicate = harness.next(&mut socket, |v| v["id"] == "pending");
+    assert_eq!(duplicate["error"]["code"], "DuplicateRequest");
+    reply
         .lock()
         .unwrap()
         .take()
         .unwrap()
-        .send(Ok(InferenceResponse {
-            extension: None,
-            session_extension: None,
-            reasoning: None,
-            content: Some("old-private-result".into()),
-            tool_calls: vec![],
-            usage: None,
-            stop_reason: InferenceStopReason::Completed,
+        .send(Ok(tool_core::ToolExecuteResponse {
+            alias,
+            call_id,
+            content: "old-private-result".into(),
+            images: vec![],
+            failed: false,
         }))
         .unwrap();
     let response = harness.next(&mut socket, |value| value["id"] == "pending");
-    assert_eq!(response["type"], "mcl.execute.result");
+    assert_eq!(response["type"], "agent.tool.call.result");
     assert_eq!(response["success"], true);
+    assert_eq!(response["data"][0]["content"], "old-private-result");
+    assert_eq!(response["data"][0]["tool_call_id"], "one");
+    assert!(harness.inference.lock().unwrap().is_empty());
+    harness.request(
+        &mut socket,
+        "agent.history.req",
+        "no-implicit-history",
+        harness.target(),
+    );
+    assert_eq!(
+        harness.next(&mut socket, |v| v["id"] == "no-implicit-history")["records"],
+        json!([])
+    );
+    harness.operation(
+        &mut socket,
+        "agent.turn.finish",
+        "finish",
+        json!({"turn":expected_turn}),
+    );
+    assert_eq!(
+        harness.next(&mut socket, |v| v["id"] == "finish")["data"],
+        true
+    );
     assert!(response.get("instance").is_none());
     let secret = "PRIVATE-RAW-REQUEST";
+    harness.operation(
+        &mut socket,
+        "agent.evaluate",
+        "bad-expression",
+        json!({"expression":format!("!{secret}")}),
+    );
+    let bad = harness.next(&mut socket, |v| v["id"] == "bad-expression");
+    assert_eq!(bad["type"], "agent.evaluate.result");
+    assert_eq!(bad["success"], false);
+    assert!(!bad.to_string().contains(secret));
     harness.request(
         &mut socket,
         "agent.history.req",
@@ -1074,6 +1239,27 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     assert!(waits.is_empty());
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "resource-panel");
+    harness.operation(
+        &mut socket,
+        "agent.model.set",
+        "set-model",
+        json!({"parameters":{"model":"display-route","temperature":0.5}}),
+    );
+    let model = harness.next(&mut socket, |v| v["id"] == "set-model");
+    assert_eq!(
+        model,
+        json!({"type":"agent.model.set.result","id":"set-model","success":true,"data":true})
+    );
+    assert_eq!(
+        harness
+            .app
+            .world()
+            .get_component::<inference_core::AgentInferenceConfig>(harness.agent)
+            .unwrap()
+            .parameters
+            .temperature,
+        Some(0.5)
+    );
     harness.request(&mut socket, "agent.req", "resources", json!({}));
     let state = harness.next(&mut socket, |value| value["id"] == "resources");
     assert_eq!(state["type"], "agent.res");
@@ -1313,7 +1499,12 @@ fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() 
     assert_eq!(sync["records"].as_array().unwrap().len(), 1);
     assert_eq!(sync["records"][0]["sequence"], written.sequence);
     assert_eq!(sync["records"][0]["message"], "new log");
-    harness.command(&mut socket, "audit-new", "CONFIG GET", json!([]));
+    harness.request(
+        &mut socket,
+        "agent.config.get",
+        "audit-new",
+        harness.target(),
+    );
     let mut frames = vec![];
     let deadline = Instant::now() + Duration::from_secs(5);
     while !frames.iter().any(|v: &Value| v["id"] == "audit-new")
@@ -1329,7 +1520,7 @@ fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() 
         .collect::<Vec<_>>();
     assert_eq!(records.len(), 1);
     let audit_sequence = records[0]["sequence"].as_u64().unwrap();
-    assert_eq!(records[0]["content"], "CONFIG GET");
+    assert_eq!(records[0]["content"], "config.get");
     let mut audit_range = harness.target();
     audit_range["after_sequence"] = json!(audit_sequence - 1);
     audit_range["before_sequence"] = json!(audit_sequence + 1);
@@ -1834,9 +2025,6 @@ fn task_output_return_and_cleanup_reach_websocket_without_any_world_update_frame
     harness.wait(|_| server.is_stopped());
 }
 
-fn test_probe<T: Send + 'static>() -> Arc<dyn Fn(T) + Send + Sync> {
-    Arc::new(|_| {})
-}
 fn fake_finish(h: &Harness) -> tool_core::TaskFinish {
     let tasks = h
         .app
@@ -3054,8 +3242,8 @@ fn resource_query_fixture(h: &mut Harness) {
         ("tools/team/coders/dev", "main.lua"),
         ("tools/other/coder/dev", "main.lua"),
         ("agent-drivers/team/driver/dev", "main.lua"),
-        ("prompts/team/context/dev", "prompt.toml"),
-        ("sandboxes/team/safe/dev", "main.sh"),
+        ("messages/team/context/dev", "message.toml"),
+        ("wrappers/team/safe/dev", "main.sh"),
     ] {
         let directory = h.root.path().join(folder);
         std::fs::create_dir_all(&directory).unwrap();
@@ -3154,7 +3342,7 @@ fn resource_scan_replies_on_original_oneshot_without_extra_world_frames() {
         &mut socket,
         "resource.req",
         "scan-no-frame",
-        json!({"type":"prompt","scope":"team"}),
+        json!({"type":"message","scope":"team"}),
     );
     let value = h.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -3171,7 +3359,7 @@ fn resource_scan_replies_on_original_oneshot_without_extra_world_frames() {
         .unwrap()
     });
     assert_eq!(value["success"], true);
-    assert_eq!(value["resources"][0]["address"], "prompt:team/context:dev");
+    assert_eq!(value["resources"][0]["address"], "message:team/context:dev");
     assert!(value["resources"][0]["tool_path"].is_null());
 }
 #[test]

@@ -26,11 +26,11 @@ local function run(arguments, context)
     if type(address) ~= "string" or address == "" then
         return { ok = false, content = "web_fetch requires a calling Agent." }
     end
-    local configured, result = pcall(function() return margatroid.mcl:execute(address, "CONFIG GET") end)
-    if not configured or type(result) ~= "table" or type(result.Config) ~= "table" then
+    local config, err = margatroid.config:get()
+    if err or type(config) ~= "table" then
         return { ok = false, content = "Cannot read the calling Agent configuration." }
     end
-    local web = result.Config.web
+    local web = config.web
     local settings = type(web) == "table" and web.deepseek
     local key = type(settings) == "table" and settings.api_key
     if type(key) ~= "string" or key == "" or not nonblank(key) or key:find("[%c]") then

@@ -31,7 +31,6 @@ members = [
     "crates/margatroid/tool_resource/core",
     "crates/margatroid/tool_resource/plugin",
     "crates/margatroid/prompt_resource/core",
-    "crates/margatroid/prompt_resource/plugin",
     "crates/margatroid/sandbox_resource/core",
     "crates/margatroid/sandbox_resource/plugin",
     "crates/margatroid/protocol",

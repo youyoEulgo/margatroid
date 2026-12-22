@@ -18,9 +18,7 @@ mod linux {
         time::{Duration, Instant},
     };
     use tokio::sync::oneshot;
-    use tool_core::{
-        ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks,
-    };
+    use tool_core::{ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
     use tool_plugin::ToolPlugin;
     use tool_resource_core::{read_tool, ToolEntry, Tools};
     use workspace_core::WorkspaceState;
@@ -79,7 +77,6 @@ mod linux {
             app.add_plugin(RuntimePlugin::default())
                 .add_plugin(AsyncRuntimePlugin)
                 .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
-            super::storage_fixture::config_system(&mut app);
             let workspace = app.world_mut().spawn();
             let address = app
                 .world_mut()
@@ -97,6 +94,7 @@ mod linux {
             );
             let agent = app.world_mut().spawn();
             super::storage_fixture::mount(app.world_mut(), agent, root.path());
+            super::storage_fixture::config_gateway(app.world_mut(), agent);
             app.world_mut().insert_component(
                 agent,
                 crate::test_support::agent(
@@ -412,6 +410,24 @@ mod linux {
         );
         let registered: Value = serde_json::from_str(&registration).unwrap();
         assert_eq!(registered["alias"], ALIAS);
+        let storage = f
+            .app
+            .world()
+            .get_component::<storage_core::AgentStorage>(f.agent)
+            .unwrap();
+        let storage_core::StorageValue::Config(config) =
+            storage_core::execute_storage(storage, storage_core::StorageOperation::ReadConfig)
+                .unwrap()
+        else {
+            panic!("expected config")
+        };
+        assert_eq!(
+            serde_json::to_value(&config["initialization"]["custom"]).unwrap(),
+            json!([{
+                "tool": "skill_register",
+                "arguments": json!({"path": registered["skill_md"]}).to_string()
+            }])
+        );
         assert_eq!(
             registered["skill_md"],
             json!(skill.join("SKILL.md").canonicalize().unwrap())

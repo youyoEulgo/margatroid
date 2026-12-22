@@ -1,4 +1,4 @@
-use crate::{evaluate_storage, handler, types::QueueUnlocked};
+use crate::{control, evaluate_storage, handler};
 use agent_core::{Agent, AgentError, AgentErrorKind, OperationMode, OperationPermit};
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
@@ -6,6 +6,7 @@ use core_plugin::{App, Entity, World};
 use futures_util::{FutureExt, future::BoxFuture};
 use margatroid_message::Message;
 use mcl_core::{EffectStep, MclSource, MessageAction, MessageCall, MessageFailure, MessageGateway};
+use mcl_core::{HostAction, HostCall, HostOutput};
 use std::{
     collections::{BTreeSet, VecDeque},
     panic::AssertUnwindSafe,
@@ -15,21 +16,95 @@ use storage_core::{AgentStorage, HistoryRecord, StorageOperation};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-type Outcome = Result<Message, MessageFailure>;
-type Work = BoxFuture<'static, Outcome>;
-pub(crate) struct Incoming(Mutex<Option<MessageCall>>);
+pub(crate) type Outcome = Result<HostOutput, MessageFailure>;
+pub(crate) type Work = BoxFuture<'static, Outcome>;
+pub(crate) struct QueueUnlocked(pub Entity);
+impl core_plugin::Event for QueueUnlocked {}
+enum Action {
+    Message(MessageAction),
+    Host(HostAction),
+}
+enum Reply {
+    Message(oneshot::Sender<Result<Message, MessageFailure>>),
+    Host(oneshot::Sender<Outcome>),
+}
+impl Reply {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Message(r) => r.is_closed(),
+            Self::Host(r) => r.is_closed(),
+        }
+    }
+    fn send(self, result: Outcome) {
+        match self {
+            Self::Message(r) => {
+                let _ = r.send(result.and_then(|v| match v {
+                    HostOutput::Message(msg) => Ok(msg),
+                    _ => Err(MessageFailure::new("InvalidMessage", "not a message")),
+                }));
+            }
+            Self::Host(r) => {
+                let _ = r.send(result);
+            }
+        }
+    }
+}
+struct Call {
+    id: String,
+    source: MclSource,
+    target: Entity,
+    cancel: CancellationToken,
+    action: Action,
+    reply: Reply,
+}
+pub(crate) struct Incoming(Mutex<Option<Call>>);
 impl core_plugin::Event for Incoming {}
-
 pub(crate) fn install(app: &mut App) {
     let events = app.world().event_sender();
-    app.world_mut()
-        .insert_resource(MessageGateway::new(move |call| {
-            events.send_event(Incoming(Mutex::new(Some(call))));
-        }));
+    let host = events.clone();
+    app.world_mut().insert_resource(
+        MessageGateway::new(
+            move |MessageCall {
+                      id,
+                      source,
+                      target,
+                      cancel,
+                      action,
+                      reply,
+                  }| {
+                events.send_event(Incoming(Mutex::new(Some(Call {
+                    id,
+                    source,
+                    target,
+                    cancel,
+                    action: Action::Message(action),
+                    reply: Reply::Message(reply),
+                }))))
+            },
+        )
+        .with_host(
+            move |HostCall {
+                      id,
+                      source,
+                      target,
+                      cancel,
+                      action,
+                      reply,
+                  }| {
+                host.send_event(Incoming(Mutex::new(Some(Call {
+                    id,
+                    source,
+                    target,
+                    cancel,
+                    action: Action::Host(action),
+                    reply: Reply::Host(reply),
+                }))))
+            },
+        ),
+    );
 }
-
 struct Pending {
-    call: MessageCall,
+    call: Call,
     permit: OperationPermit,
     _identity: Arc<()>,
 }
@@ -37,7 +112,7 @@ struct Pending {
 struct Waiting(VecDeque<Pending>);
 impl core_plugin::Component for Waiting {}
 
-fn validate(world: &World, call: &MessageCall) -> Result<CancellationToken, MessageFailure> {
+fn validate(world: &World, call: &Call) -> Result<CancellationToken, MessageFailure> {
     if call.cancel.is_cancelled() || call.reply.is_closed() {
         return Err(MessageFailure::new("Cancelled", "caller stopped"));
     }
@@ -86,7 +161,7 @@ pub(crate) fn accept(world: &mut World, targets: &mut BTreeSet<Entity>) {
         let permit = match admitted {
             Ok(v) => v,
             Err(e) => {
-                let _ = call.reply.send(Err(e));
+                call.reply.send(Err(e));
                 continue;
             }
         };
@@ -106,13 +181,13 @@ pub(crate) fn accept(world: &mut World, targets: &mut BTreeSet<Entity>) {
     }
 }
 
-fn settle(reply: oneshot::Sender<Outcome>, permit: OperationPermit, outcome: Outcome) {
+fn settle(reply: Reply, permit: OperationPermit, outcome: Outcome) {
     let cleanup = outcome
         .as_ref()
         .err()
         .filter(|e| matches!(e.kind.as_str(), "CleanupFailed" | "CommitUnknown"))
         .map(|e| AgentError::new(AgentErrorKind::CleanupFailed, e.message.clone()));
-    let _ = reply.send(outcome);
+    reply.send(outcome);
     permit.finish(cleanup);
 }
 
@@ -127,8 +202,9 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             return;
         };
         let mode = match front.call.action {
-            MessageAction::Evaluate(_) => OperationMode::Serial,
-            MessageAction::Execute(..) => OperationMode::Concurrent,
+            Action::Message(MessageAction::Execute(..))
+            | Action::Host(HostAction::FinishTurn(_)) => OperationMode::Concurrent,
+            _ => OperationMode::Serial,
         };
         let wake = events.clone();
         if !front
@@ -168,8 +244,9 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
         let agent = world.get_component::<Agent>(target).unwrap();
         let instance = agent.instance().to_owned();
         let (name, turn) = match &call.action {
-            MessageAction::Evaluate(_) => ("eval", agent.turn().clone()),
-            MessageAction::Execute(step, _) => (
+            Action::Message(MessageAction::Evaluate(_)) => ("eval", agent.turn().clone()),
+            Action::Host(action) => (control::name(action), agent.turn().clone()),
+            Action::Message(MessageAction::Execute(step, _)) => (
                 step.name(),
                 match step.as_ref() {
                     EffectStep::ToolCall { turn } | EffectStep::Inference { turn, .. } => {
@@ -178,7 +255,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                 },
             ),
         };
-        let MessageCall {
+        let Call {
             id,
             source,
             action,
@@ -186,11 +263,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             cancel: caller,
             ..
         } = call;
-        let (tx, rx) = oneshot::channel::<(
-            Result<Work, MessageFailure>,
-            oneshot::Sender<Outcome>,
-            OperationPermit,
-        )>();
+        let (tx, rx) = oneshot::channel::<(Result<Work, MessageFailure>, Reply, OperationPermit)>();
         let storage_for_audit = storage.clone();
         let audit_id = id.clone();
         let token = cancel.clone();
@@ -232,7 +305,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                 content: name.into(),
                 payload: serde_json::json!({
                     "id":audit_id,"text":name,"operation":name,"source_instance":source.instance(),
-                    "succeeded":outcome.is_ok(),"count":outcome.as_ref().ok().map(Message::len),
+                    "succeeded":outcome.is_ok(),"count":outcome.as_ref().ok().and_then(|out|if let HostOutput::Message(m)=out{Some(m.len())}else{None}),
                     "error":outcome.as_ref().err().map(|e|&e.kind)
                 }),
                 created_at_ms: None,
@@ -264,7 +337,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             continue;
         }
         let work: Result<Work, MessageFailure> = match action {
-            MessageAction::Evaluate(expr) => world
+            Action::Message(MessageAction::Evaluate(expr)) => world
                 .get_resource::<address::ResourceRoots>()
                 .cloned()
                 .ok_or_else(|| MessageFailure::new("SourceInvalid", "message roots missing"))
@@ -272,12 +345,17 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                     async move {
                         evaluate_storage(expr, roots, Default::default(), cancel, storage, instance)
                             .await
+                            .map(HostOutput::Message)
                             .map_err(|e| MessageFailure::new(format!("{:?}", e.kind), e.message))
                     }
                     .boxed()
                 }),
-            MessageAction::Execute(step, input) => {
+            Action::Host(action) => {
+                control::prepare(world, target, storage, instance, cancel, action)
+            }
+            Action::Message(MessageAction::Execute(step, input)) => {
                 handler::prepare_message_effect(world, &id, target, cancel, step, input)
+                    .map(|job| async move { job.await.map(HostOutput::Message) }.boxed())
             }
         };
         if let Err((_, reply, permit)) = tx.send((work, reply, permit)) {

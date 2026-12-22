@@ -2,7 +2,7 @@ mod publication;
 
 use super::*;
 use rusqlite::{backup::Backup, OpenFlags};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -603,17 +603,200 @@ fn selected(
     Ok(values[a..b].to_vec())
 }
 fn message_values(connection: &Connection) -> Result<Vec<Value>, StorageError> {
-    let rows = connection
+    read_rows(connection, "main")
+}
+
+fn read_rows(connection: &Connection, schema: &'static str) -> Result<Vec<Value>, StorageError> {
+    let mut statement = connection
         .prepare(&format!(
-            "SELECT {} FROM messages ORDER BY position",
+            "SELECT position,{} FROM {schema}.messages ORDER BY position",
             messages::COLUMNS
         ))
-        .map_err(read_err)?
-        .query_map([], |r| messages::from_row(r, 0))
-        .map_err(read_err)?
-        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(read_err)?;
-    rows.into_iter().map(|r| messages::join(r, true)).collect()
+    let mut rows = statement.query([]).map_err(read_err)?;
+    let mut values = Vec::new();
+    while let Some(row) = rows.next().map_err(read_err)? {
+        if row.get::<_, usize>(0).map_err(schema_err)? != values.len() {
+            return Err(schema_err("noncontiguous Block positions"));
+        }
+        values.push(messages::join(
+            messages::from_row(row, 1).map_err(read_err)?,
+            true,
+        )?);
+    }
+    Ok(values)
+}
+
+fn append_rows(db: &Connection, offset: usize, values: &[Value]) -> Result<(), StorageError> {
+    let mut statement = db.prepare(
+        "INSERT INTO main.messages(position,sequence,role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)"
+    ).map_err(write_err)?;
+    for (i, value) in values.iter().enumerate() {
+        let row = messages::split(value)?;
+        if statement
+            .execute(params![
+                offset + i,
+                row.sequence,
+                row.role,
+                row.content,
+                row.data,
+                row.tool_call,
+                row.payload
+            ])
+            .map_err(write_err)?
+            != 1
+        {
+            return Err(write_err("Block insert did not write one message"));
+        }
+    }
+    Ok(())
+}
+
+fn writable(path: &Path) -> Result<Connection, StorageError> {
+    validate_file(path)?;
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(write_err)
+}
+
+fn edit_messages<T>(
+    db: &Connection,
+    root: &Path,
+    retired: &AtomicBool,
+    memory: &mut MemoryBlocks,
+    name: &str,
+    instance: Option<&str>,
+    edit: impl FnOnce(&mut Vec<Value>, bool) -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    if let Some(block) = memory_block_mut(memory, name, instance)? {
+        // Edits must finish all fallible checks before mutating a TEMP vector.
+        return edit(&mut block.messages, true);
+    }
+    let path = block_path(root, &resolve(db, name, instance)?)?;
+    let connection =
+        Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(write_err)?;
+    transaction(&connection, retired, || {
+        let mut values = message_values(&connection)?;
+        let before = values.len();
+        let result = edit(&mut values, false)?;
+        if connection
+            .execute("DELETE FROM messages", [])
+            .map_err(write_err)?
+            != before
+        {
+            return Err(write_err("incomplete Block deletion"));
+        }
+        append_rows(&connection, 0, &values)?;
+        Ok(result)
+    })
+}
+
+fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, StorageError> {
+    T::deserialize(value).map_err(|e| err(K::InvalidRecord, e))
+}
+
+/// Decode before consuming: an incompatible head stays in the queue.
+pub fn take_block_message<T: DeserializeOwned>(
+    storage: &AgentStorage,
+    name: &str,
+    instance: Option<&str>,
+) -> Result<Option<T>, StorageError> {
+    locked(storage, |db, root, retired, memory| {
+        edit_messages(db, root, retired, memory, name, instance, |values, _| {
+            let Some(first) = values.first() else {
+                return Ok(None);
+            };
+            let item = decode(first)?;
+            values.remove(0);
+            Ok(Some(item))
+        })
+    })
+}
+
+/// Append the source in order and empty it under the same admission lock.
+/// Both sequences must decode as T; snapshots and history are untouched.
+pub fn move_block_messages<T: DeserializeOwned>(
+    storage: &AgentStorage,
+    from: &str,
+    to: &str,
+    instance: &str,
+) -> Result<(), StorageError> {
+    locked(storage, |db, root, retired, memory| {
+        if from == to {
+            return Err(err(K::InvalidRequest, "cannot move a Block to itself"));
+        }
+        let source = (instance.to_owned(), from.to_owned());
+        let destination = (instance.to_owned(), to.to_owned());
+        let disk_path = |name| block_path(root, &resolve(db, name, Some(instance))?);
+        let check = |values: &[Value]| -> Result<(), StorageError> {
+            for value in values {
+                decode::<T>(value)?;
+            }
+            Ok(())
+        };
+        let src_len = memory_block_mut(memory, from, Some(instance))?.map(|b| b.messages.len());
+        if let Some(target) = memory_block_mut(memory, to, Some(instance))? {
+            check(&target.messages)?;
+            // No allocation or validation may fail after consuming the source.
+            let mut moved = if let Some(len) = src_len {
+                target.messages.try_reserve(len).map_err(write_err)?;
+                let src = memory
+                    .get_mut(&source)
+                    .expect("source held under TEMP lock");
+                check(&src.messages)?;
+                std::mem::take(&mut src.messages)
+            } else {
+                let src = writable(&disk_path(from)?)?;
+                transaction(&src, retired, || {
+                    let values = message_values(&src)?;
+                    check(&values)?;
+                    target
+                        .messages
+                        .try_reserve(values.len())
+                        .map_err(write_err)?;
+                    src.execute("DELETE FROM messages", []).map_err(write_err)?;
+                    Ok(values)
+                })?
+            };
+            memory
+                .get_mut(&destination)
+                .expect("destination held under TEMP lock")
+                .messages
+                .append(&mut moved);
+            return Ok(());
+        }
+
+        let dst = writable(&disk_path(to)?)?;
+        if src_len.is_none() {
+            let path = disk_path(from)?;
+            validate_file(&path)?;
+            let file = path
+                .to_str()
+                .ok_or_else(|| err(K::InvalidRequest, "non-UTF8 Block path"))?;
+            dst.execute("ATTACH DATABASE ?1 AS origin", [file])
+                .map_err(write_err)?;
+        }
+        transaction(&dst, retired, || {
+            let current = message_values(&dst)?;
+            check(&current)?;
+            let rows;
+            let values = if let Some(src) = memory.get(&source) {
+                &src.messages
+            } else {
+                rows = read_rows(&dst, "origin")?;
+                &rows
+            };
+            check(values)?;
+            append_rows(&dst, current.len(), values)?;
+            if src_len.is_none() {
+                dst.execute("DELETE FROM origin.messages", [])
+                    .map_err(write_err)?;
+            }
+            Ok(())
+        })?;
+        if let Some(src) = memory.get_mut(&source) {
+            src.messages.clear();
+        }
+        Ok(())
+    })
 }
 
 fn source_values(
@@ -669,48 +852,24 @@ pub(crate) fn execute(
         }
         StorageOperation::ReplaceMessages { sources, target } => {
             let replacement = source_values(db, root, memory, sources)?;
-            if let Some(block) =
-                memory_block_mut(memory, &target.block, target.instance.as_deref())?
-            {
-                let values = &mut block.messages;
-                let (a, b) = range(target.selection, values.len(), true)?;
-                values.splice(a..b, replacement);
-                return Ok(StorageValue::Unit);
-            }
-            let m = resolve(db, &target.block, target.instance.as_deref())?;
-            let connection = Connection::open_with_flags(
-                block_path(root, &m)?,
-                OpenFlags::SQLITE_OPEN_READ_WRITE,
-            )
-            .map_err(write_err)?;
-            transaction(&connection, retired, || {
-                let mut values = message_values(&connection)?;
-                let (a, b) = range(target.selection, values.len(), true)?;
-                values.splice(a..b, replacement);
-                connection
-                    .execute("DELETE FROM messages", [])
-                    .map_err(write_err)?;
-                let mut statement = connection
-                    .prepare(
-                        "INSERT INTO messages(position,sequence,role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)"
-                    )
-                    .map_err(write_err)?;
-                for (i, value) in values.iter().enumerate() {
-                    let row = messages::split(value)?;
-                    statement
-                        .execute(params![
-                            i as i64,
-                            row.sequence,
-                            row.role,
-                            row.content,
-                            row.data,
-                            row.tool_call,
-                            row.payload
-                        ])
-                        .map_err(write_err)?;
-                }
-                Ok(())
-            })?;
+            edit_messages(
+                db,
+                root,
+                retired,
+                memory,
+                &target.block,
+                target.instance.as_deref(),
+                |values, temporary| {
+                    let (a, b) = range(target.selection, values.len(), true)?;
+                    if temporary {
+                        for value in &replacement {
+                            messages::split(value)?;
+                        }
+                    }
+                    values.splice(a..b, replacement);
+                    Ok(())
+                },
+            )?;
         }
         StorageOperation::DropTemporaryBlocks { instance } => {
             namespace(Some(&instance))?;

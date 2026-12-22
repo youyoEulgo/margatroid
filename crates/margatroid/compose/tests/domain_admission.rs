@@ -3,7 +3,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{MclCommand, MclInstruction, MclValue};
+use mcl_core::{EffectStep, HostAction, MclSource, MessageAction, MessageGateway};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -156,7 +156,7 @@ async fn mount(
     workspace: Entity,
     node: &str,
     task_id: &str,
-) -> (AgentHandle, WorkspaceAgent) {
+) -> (AgentHandle, WorkspaceAgent, MclSource) {
     let database = app
         .world()
         .get_component::<Workspace>(workspace)
@@ -183,7 +183,17 @@ async fn mount(
     )
     .unwrap();
     let record = database.commit_agent(&operation, candidate).unwrap();
-    create_task(app, workspace, task_id);
+    let task = create_task(app, workspace, task_id);
+    let source = MclSource::Entity {
+        entity: workspace,
+        address: app
+            .world()
+            .get_component::<Address>(workspace)
+            .unwrap()
+            .as_str()
+            .into(),
+        instance: Some(task.execution_id().to_owned()),
+    };
     let (tx, mut rx) = oneshot::channel();
     app.world().emit_event(StartAgent {
         workspace,
@@ -202,7 +212,7 @@ async fn mount(
     });
     let handle = drive(app, &mut rx).await.unwrap();
     drop(operation);
-    (handle, record)
+    (handle, record, source)
 }
 async fn stop(app: &mut App, address: &str) {
     let (tx, mut rx) = oneshot::channel();
@@ -212,35 +222,16 @@ async fn stop(app: &mut App, address: &str) {
     });
     drive(app, &mut rx).await.unwrap();
 }
-async fn command(
-    app: &mut App,
-    source: Entity,
-    target: Entity,
-    text: &str,
-    arguments: Vec<Value>,
-) -> MclValue {
-    let (tx, mut rx) = oneshot::channel();
-    app.world().emit_event(MclCommand {
-        id: format!("command:{text}"),
-        source: mcl_core::MclSource::Entity {
-            entity: source,
-            address: app
-                .world()
-                .get_component::<Address>(source)
-                .unwrap()
-                .as_str()
-                .into(),
-            instance: None,
-        },
-        target,
-        instruction: MclInstruction {
-            text: text.into(),
-            arguments,
-        },
-        cancel: CancellationToken::new(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    drive(app, &mut rx).await.unwrap()
+async fn drive_gateway<T>(app: &mut App, request: impl Future<Output = T>) -> T {
+    tokio::pin!(request);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(1)) => app.tick(),
+        }
+        assert!(Instant::now() < deadline, "gateway reply timed out");
+    }
 }
 async fn shutdown(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(10), compose::shutdown_app(app))
@@ -252,54 +243,59 @@ async fn shutdown(app: &mut App) {
 #[tokio::test]
 async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
     let (_root, mut app, workspace) = fixture().await;
-    let (handle, _) = mount(&mut app, workspace, "coder", "driver").await;
+    let (handle, _, source) = mount(&mut app, workspace, "coder", "driver").await;
     let entity = handle.entity();
-    assert!(matches!(
-        command(
-            &mut app,
-            workspace,
+    let gateway = app
+        .world()
+        .get_resource::<MessageGateway>()
+        .unwrap()
+        .clone();
+    let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
+    let execute = |step, input| {
+        gateway.call(
+            source.clone(),
             entity,
-            "EFFECT model_set ?",
-            vec![json!({"model":"offline"})]
+            CancellationToken::new(),
+            MessageAction::Execute(Arc::new(step), serde_json::from_value(input).unwrap()),
         )
-        .await,
-        MclValue::Unit
-    ));
+    };
+    drive_gateway(
+        &mut app,
+        host(HostAction::SetModel(json!({"model":"offline"}))),
+    )
+    .await
+    .unwrap();
     for ready in [false, true] {
         if ready {
-            assert_eq!(
-                command(&mut app, workspace, entity, "EFFECT ready", vec![]).await,
-                MclValue::Unit
-            );
+            drive_gateway(&mut app, host(HostAction::Ready))
+                .await
+                .unwrap();
         }
-        let result = command(
-            &mut app,
-            workspace,
-            entity,
-            "EFFECT inference ? ?",
-            vec![
-                json!([{"type":"user","content":"stale"}]),
-                json!("stale-turn"),
-            ],
-        )
-        .await;
-        assert!(
-            matches!(result,MclValue::Inference{message,stop_reason}if stop_reason=="completed"&&message["content"].is_null()&&message["tool_calls"]==json!([]))
+        let turn = Some("stale-turn".to_owned());
+        let inference = execute(
+            EffectStep::Inference {
+                turn: turn.clone(),
+                tag: None,
+            },
+            json!([{"type":"user","content":"stale"}]),
         );
-        let tools = command(
-            &mut app,
-            workspace,
-            entity,
-            "EFFECT tool_call ? ?",
-            vec![
-                json!([{"id":"stale-call","tool_name":"unregistered","arguments":"{}"}]),
-                json!("stale-turn"),
-            ],
-        )
-        .await;
-        assert!(
-            matches!(tools,MclValue::Array(mcl_core::MessageArray::Message(rows))if rows.len()==1&&rows[0]["failed"]==true&&rows[0]["content"]=="Tool call aborted.")
+        let result = drive_gateway(&mut app, inference).await.unwrap();
+        assert_eq!(result.len(), 1);
+        let rows = serde_json::to_value(result).unwrap();
+        assert_eq!(rows[0]["stop_reason"], "completed");
+        assert!(rows[0]["content"].is_null());
+        assert_eq!(rows[0]["tool_calls"], json!([]));
+        let tools = execute(
+            EffectStep::ToolCall { turn },
+            json!([{"type":"assistant","tool_calls":[
+                {"id":"stale-call","tool_name":"unregistered","arguments":"{}"}
+            ]}]),
         );
+        let result = drive_gateway(&mut app, tools).await.unwrap();
+        assert_eq!(result.len(), 1);
+        let rows = serde_json::to_value(result).unwrap();
+        assert_eq!(rows[0]["failed"], true);
+        assert_eq!(rows[0]["content"], "Tool call aborted.");
         assert!(
             app.world()
                 .get_component::<ToolTasks>(entity)
@@ -322,17 +318,16 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
                 .is_none()
         );
     }
-    let failure = command(
-        &mut app,
-        workspace,
-        entity,
-        "EFFECT inference ?",
-        vec![json!([{"type":"user","content":"provider unreachable"}])],
-    )
-    .await;
-    assert!(
-        matches!(failure,MclValue::Inference{message,stop_reason}if stop_reason=="error"&&message["type"]=="error")
+    let inference = execute(
+        EffectStep::Inference {
+            turn: None,
+            tag: None,
+        },
+        json!([{"type":"user","content":"provider unreachable"}]),
     );
+    let failure = drive_gateway(&mut app, inference).await.unwrap_err();
+    assert_eq!(failure.kind, "RequestFailed");
+    assert!(failure.retryable);
     assert_eq!(
         app.world().get_component::<Agent>(entity).unwrap().state(),
         AgentState::Running

@@ -77,7 +77,7 @@ read_message_page(storage: &AgentStorage, query: RecordRange) -> Result<RecordPa
     行为：在管理连接同一读事务中仅查询agent_messages，按规范列重建完整消息及真实sequence，返回范围内记录及双游标，不合并MCL或日志。
 
 read_mcl_page(storage: &AgentStorage, query: RecordRange) -> Result<RecordPage<StoredHistoryRecord>, StorageError>
-    行为：同一只读快照仅查询mcl_records，保留真实source、turn、原指令及审计payload，不读取消息正文表替代审计。
+    行为：同一只读快照仅查询mcl_records，保留真实source、turn、操作名及审计payload，不读取消息正文表替代审计。
 
 read_agent_log_page(storage: &AgentStorage, query: RecordRange) -> Result<RecordPage<StoredAgentLog>, StorageError>
     行为：同一只读快照仅查询agent_logs，保留级别、来源、阶段、上下文及原始诊断，使用该表独立sequence，不消费日志。
@@ -95,6 +95,15 @@ subscribe_record_changes(storage: &AgentStorage) -> RecordChanges
     行为：取得共享管理库record_changes的独立watch接收端，当前值为已提交的三个真实高水位；只登记进程内观察者，不修改业务数据或发ECS事件。
         同一共享数据库句柄的所有成功写入经publish_record_changes统一推进；失败、回滚、相同配置写入、分页读取和工具输出游标读取不制造新增记录通知。
         plugin在实际存储来源挂载后先取得接收端和当前高水位，再建立监控，通知可合并但读取位置以数据库真实sequence为准。
+
+take_block_message<T: DeserializeOwned>(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<Option<T>, StorageError>
+    行为：locked内调用edit_messages；空序列返回None，否则先decode首项为T，再删除位置0，成功返回Some(item)。解码失败不消费消息。
+
+move_block_messages<T: DeserializeOwned>(storage: &AgentStorage, from: &str, to: &str, instance: &str) -> Result<(), StorageError>
+    行为：locked覆盖双端解析、校验、修改及提交；拒绝同名，限定非空实例，两端各自优先本实例TEMP再查持久timeline。逐项decode为T作校验，实际移动使用原Value，不修改历史、快照及上游。
+        目标TEMP先校验已有消息；源TEMP按源长度为目标try_reserve，校验源后以mem::take取出源向量；源持久以writable打开，在transaction内读取、校验并为目标try_reserve后清空源表。取出或事务成功后才向目标append整段消息。
+        目标持久以writable打开；源持久则先validate_file，再将其UTF-8路径绑定至ATTACH DATABASE参数，别名origin。目标transaction内读取并校验现有消息，读取本实例源向量或read_rows(origin)并校验，append_rows从目标原长度开始写入；持久源同事务删除origin.messages，TEMP源仅在事务成功后清空向量。
+        目标写入失败不消费源；事务失败按finish_transaction处理，提交不明退役。锁内串行不代表跨文件或跨内存与磁盘的崩溃原子性。
 
 snapshot_block(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<(), StorageError>
     行为：
@@ -190,13 +199,23 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     selected(db, root, memory, selector) -> Result<Vec<Value>, StorageError>
         行为：命中TEMP直接使用实例内消息向量，否则解析持久timeline并以只读连接调用message_values；按range计算读范围并复制切片
     message_values(connection: &Connection) -> Result<Vec<Value>, StorageError>
-        行为：按position升序读取messages表的messages::COLUMNS，经messages::from_row和messages::join(row, true)重建消息
+        行为：调用read_rows(connection, "main")
+    read_rows(connection, schema) -> Result<Vec<Value>, StorageError>
+        行为：按position升序读取main或origin的messages表中position和messages::COLUMNS，要求位置从0连续，经messages::from_row(row, 1)和messages::join(row, true)重建消息
+    append_rows(db, offset, values) -> Result<(), StorageError>
+        行为：逐项messages::split，按offset+i写入main.messages，每次必须插入一行
+    writable(path) -> Result<Connection, StorageError>
+        行为：validate_file后仅以读写方式打开现有文件
+    decode<T: DeserializeOwned>(value: &Value) -> Result<T, StorageError>
+        行为：调用T::deserialize，失败返回InvalidRecord
+    edit_messages<T>(db, root, retired, memory, name, instance, edit) -> Result<T, StorageError>
+        行为：命中TEMP直接edit(&mut messages, true)，编辑须先完成所有可失败校验；否则解析并读写打开已有timeline，在transaction内调用message_values、edit(&mut values, false)，删除原表全部行并核对行数，append_rows从0写回，返回编辑结果
     source_values(db, root, memory, sources) -> Result<Vec<Value>, StorageError>
         行为：按来源顺序拼接结果，Stored调用selected，Literal直接取消息向量
     execute(db, root, retired, memory, op) -> Result<StorageValue, StorageError>
         行为：CreateBlock拒绝同名持久与TEMP混用；Some校验实例并按(instance,name)对内存条目调用or_default，None调用create(db, root, retired, name, None)
             ReadMessages将选择器转为Stored，与ReadMessageSources一样调用source_values并返回Messages
-            ReplaceMessages先用source_values读取全部来源；TEMP按写范围直接splice；持久目标在单事务中调用message_values、计算写范围并splice，再清空messages表，逐条调用messages::split并从position=0连续写回
+            ReplaceMessages先用source_values读取全部来源；调用edit_messages计算写范围，TEMP在splice前对全部替换消息调用messages::split校验，持久目标在事务内splice并由append_rows分列校验
             DropTemporaryBlocks校验实例并仅保留其他实例的内存条目
     finish_restore(db, root, retired, current)
         行为：依据已登记Intent，归档不存在才rename；始终以目标快照重建受控.restore文件，再发布工作文件并最终提交映射
@@ -250,7 +269,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         main.agent_session：id INTEGER PRIMARY KEY CHECK(id=1)、identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0)、extension TEXT CHECK(extension IS NULL OR typeof(extension)='text')
             创建时插入唯一id=1行，identity为SQLite randomblob(32)的64字符小写十六进制值，独立于provider会话扩展；只更新extension，不参与Block快照和回档
         main.agent_messages：sequence、turn、role、content、data、tool_call、payload、created_at_ms--消息按统一映射拆列，payload仅剩余字段
-        main.mcl_records：sequence、source、turn、content、payload、created_at_ms--纯指令记录
+        main.mcl_records：sequence、source、turn、content、payload、created_at_ms--操作审计
         main.agent_logs：sequence、created_at_ms、level、source、stage、message、details_json、context_json、origin、raw_error、traceback
         main.block_snapshots：record_id、block_name、instance、kind、snapshot_id、file_name、upstream_id、restore_intent
             管理库instance约束为空，仅保存持久Block；snapshot_id、文件编号和upstream引用以block_name为作用域，各Block独立分配互不影响；record_id仅内部行标识
@@ -279,7 +298,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         空目录创建新布局；旧main.blocks布局、缺失文件、schema或映射不一致明确报错，不迁移、不备份、不兼容
         初始化核对timeline、snapshot及其上游，先完成明确restore_intent，才允许一般读写；不猜测生成丢失快照
         初始化先publication::recover：按完整归属marker核验已提交/未提交文件，未发布.pending只删除自身；不碰无marker无映射的文件
-        不承诺多个Block文件的统一SQL事务，Block内容和管理库中的历史/日志仍是独立提交
+        仅move_block_messages双持久端使用ATTACH事务，不承诺跨文件崩溃原子性；Block内容和管理库中的历史/日志仍是独立提交
 
 ```
 

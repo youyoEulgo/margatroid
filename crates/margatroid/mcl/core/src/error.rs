@@ -8,23 +8,15 @@ pub struct MclError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MclErrorKind {
     ParseFailed,
-    ArgumentMismatch,
     SourceInvalid,
     TargetMissing,
     Closed,
-    AliasConflict,
-    AliasMissing,
-    ImportDenied,
     InvalidMessage,
     InvalidRange,
-    ConfigPathInvalid,
-    ConfigTypeMismatch,
     StorageFailed,
-    CommitUnknown,
     CleanupFailed,
     EffectFailed,
     Cancelled,
-    ReplyClosed,
 }
 impl MclError {
     pub fn new(kind: MclErrorKind, message: impl Into<String>) -> Self {

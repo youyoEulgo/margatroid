@@ -6,7 +6,6 @@ use core_plugin::World;
 use futures_util::FutureExt;
 use lua_runtime_core::host::{self, HostDefinition, HostKind, Margatroid};
 use lua_runtime_core::*;
-use mcl_core::MclValue;
 use mlua::{Lua, Value as MlValue};
 use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
@@ -848,19 +847,6 @@ fn validate_environment(environment: &LuaEnvironment) -> Result<(), LuaRuntimeEr
     Ok(())
 }
 
-fn mcl_error_value(
-    request_id: &str,
-    error: impl std::fmt::Display,
-) -> Result<LuaValue, LuaRuntimeError> {
-    let value = MclValue::Error(serde_json::json!({
-        "type": "error", "message": error.to_string(), "request_id": request_id,
-    }));
-    LuaValue::from_json(
-        serde_json::to_value(value)
-            .map_err(|error| failure(LuaRuntimeErrorKind::ExecutionFailed, error.to_string()))?,
-    )
-}
-
 async fn execute_lua(
     context: &RunContext,
     mut environment: LuaEnvironment,
@@ -1006,33 +992,55 @@ async fn execute_lua(
         crate::message::install(&lua, &callbacks, Arc::new(host)).map_err(lua_error)?;
     }
     if let Some(services) = context.services.clone() {
-        for (callback, method) in [
-            ("mcl_execute", "mcl_execute"),
-            ("agent_create", "agent_create"),
-            ("agent_stop", "agent_stop"),
-            ("agent_info", "agent_info"),
-            ("agent_data_dir", "agent_data_dir"),
-            ("wait", "wait"),
-            ("workspace_agents", "workspace_agents"),
-            ("tools_register", "tools_register"),
-            ("task_return_result", "task_return_result"),
-            ("task_append_output", "task_append_output"),
-            ("task_replace_output", "task_replace_output"),
-            ("task_read_output", "task_read_output"),
-            ("task_send", "task_send"),
-            ("task_finish", "task_finish"),
-            ("task_receive", "task_receive"),
-            ("task_list", "task_list"),
+        for method in [
+            "agent_create",
+            "agent_stop",
+            "agent_info",
+            "agent_data_dir",
+            "wait",
+            "workspace_agents",
+            "tools_register",
+            "task_return_result",
+            "task_append_output",
+            "task_replace_output",
+            "task_read_output",
+            "task_send",
+            "task_finish",
+            "task_receive",
+            "task_list",
         ] {
             let services = services.clone();
             let identity = logger.identity.clone();
-            let method = method.to_owned();
-            callbacks.set(callback,lua.create_async_function(move|lua,args:mlua::MultiValue|{let services=services.clone();let identity=identity.clone();let method=method.clone();async move{
-                let values=args.into_iter().map(|value|host::data::from_lua(&lua,value)).collect::<mlua::Result<Vec<_>>>()?;
-                if method=="task_list" && !values.is_empty(){return Err(mlua::Error::external(failure(LuaRuntimeErrorKind::InvalidRequest,"task.list takes no arguments")));}
-                let arguments=if method=="mcl_execute"{serde_json::json!({"target":values.first(),"instruction":values.get(1),"arguments":values.get(2).filter(|value|!value.is_null()).cloned().unwrap_or_else(||serde_json::json!([]))})}else if method=="task_send"{serde_json::json!({"target":values.first(),"value":values.get(1)})}else{values.first().cloned().unwrap_or(serde_json::Value::Null)};
-                let value=services.call(identity,method,arguments).await.map_err(mlua::Error::external)?;host::data::to_lua(&lua,value)
-            }}).map_err(lua_error)?).map_err(lua_error)?;
+            let callback = lua
+                .create_async_function(move |lua, args: mlua::MultiValue| {
+                    let services = services.clone();
+                    let identity = identity.clone();
+                    async move {
+                        let values = args
+                            .into_iter()
+                            .map(|value| host::data::from_lua(&lua, value))
+                            .collect::<mlua::Result<Vec<_>>>()?;
+                        let arguments = match method {
+                            "task_list" if !values.is_empty() => {
+                                return Err(mlua::Error::external(failure(
+                                    LuaRuntimeErrorKind::InvalidRequest,
+                                    "task.list takes no arguments",
+                                )));
+                            }
+                            "task_send" => {
+                                serde_json::json!({"target":values.first(),"value":values.get(1)})
+                            }
+                            _ => values.into_iter().next().unwrap_or(serde_json::Value::Null),
+                        };
+                        let value = services
+                            .call(identity, method.to_owned(), arguments)
+                            .await
+                            .map_err(mlua::Error::external)?;
+                        host::data::to_lua(&lua, value)
+                    }
+                })
+                .map_err(lua_error)?;
+            callbacks.set(method, callback).map_err(lua_error)?;
         }
     }
     host::data::install(&lua, &callbacks, root.clone()).map_err(lua_error)?;
@@ -1130,7 +1138,7 @@ fn binding_value(
 ) -> Result<MlValue, LuaRuntimeError> {
     match binding {
         LuaBinding::Value(value) => to_ml_value(lua, value),
-        LuaBinding::Function(function) => host_function_value(lua, function, cancel, false),
+        LuaBinding::Function(function) => host_function_value(lua, function, cancel),
     }
 }
 
@@ -1138,7 +1146,6 @@ fn host_function_value(
     lua: &Lua,
     function: Arc<dyn LuaHostFunction>,
     cancel: &CancellationToken,
-    error_values: bool,
 ) -> Result<MlValue, LuaRuntimeError> {
     let cancel = cancel.clone();
     let callback = lua.create_async_function(move |lua, arguments: mlua::MultiValue| {
@@ -1155,13 +1162,7 @@ fn host_function_value(
                 },
                 Err(error) => Err(error),
             };
-            let value = match result {
-                Ok(value) => value,
-                Err(error) if error_values && error.kind != LuaRuntimeErrorKind::Cancelled => {
-                    mcl_error_value(&next_id("lua-mcl"), error).map_err(mlua::Error::external)?
-                }
-                Err(error) => return Err(mlua::Error::external(error)),
-            };
+            let value = result.map_err(mlua::Error::external)?;
             to_ml_value(&lua, value).map_err(mlua::Error::external)
         }
     }).map_err(lua_error)?;

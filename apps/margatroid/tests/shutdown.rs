@@ -143,7 +143,7 @@ fn fixture(home: &Path, address: std::net::SocketAddr) -> PathBuf {
     write(
         &root,
         "agent-drivers/margatroid/shutdown/dev/setting.toml",
-        "",
+        "[blocks]\nconversation='persistent'\npending='temporary'\n",
     );
     write(
         &root,
@@ -152,12 +152,8 @@ fn fixture(home: &Path, address: std::net::SocketAddr) -> PathBuf {
 function configure()return {timeout_ms=0}end
 function execute(arguments,context)
 local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
-local function command(text)
-    local result = margatroid.mcl:execute(agent.address, text)
-    assert(type(result)~='table' or not result.Error, 'shutdown fixture MCL failed')
-end
-command('IMPORT TOOL tool:margatroid/shutdown:dev AS shutdown')
-command('EFFECT ready')
+assert(margatroid.tools:import('tool:margatroid/shutdown:dev', 'shutdown'))
+assert(margatroid.agent:ready())
 margatroid.task:return_result({address=agent.address})
 while true do margatroid:wait(agent.address) end
 end
@@ -259,25 +255,6 @@ async fn request(socket: &mut Socket, kind: &str, id: &str, message: Value) -> V
     .expect("daemon request timed out")
 }
 
-async fn mcl(
-    socket: &mut Socket,
-    agent: &Value,
-    id: &str,
-    command: &str,
-    arguments: Value,
-) -> Value {
-    let reply = request(
-        socket,
-        "mcl.execute",
-        id,
-        json!({"address":agent["address"],"command":command,"arguments":arguments}),
-    )
-    .await;
-    assert_eq!(reply["type"], "mcl.execute.result", "{reply}");
-    assert_eq!(reply["success"], true, "{reply}");
-    reply["data"].clone()
-}
-
 async fn shutdown_case(name: &str, repeat: bool) {
     let home = tempfile::tempdir().unwrap();
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -350,18 +327,28 @@ async fn shutdown_case(name: &str, repeat: bool) {
     assert_eq!(states["success"], true, "{states}");
     assert_eq!(states["agents"].as_array().unwrap().len(), 1, "{states}");
     let agent = &states["agents"][0];
-    mcl(&mut socket, agent, "turn", "EFFECT start_turn", json!([])).await;
-    let calls: Vec<_> = ["terminal", "process"].into_iter().map(|kind| json!({"id":kind,"tool_name":"shutdown","arguments":json!({"kind":kind}).to_string()})).collect();
-    let returned = mcl(
+    let started = request(
         &mut socket,
-        agent,
-        "tools",
-        "EFFECT tool_call ?",
-        json!([calls]),
+        "agent.turn.start",
+        "turn",
+        json!({"address":agent["address"]}),
     )
     .await;
-    assert_eq!(returned["kind"], "messages", "{returned}");
-    let results = returned["value"]
+    assert_eq!(started["type"], "agent.turn.start.result", "{started}");
+    assert_eq!(started["success"], true, "{started}");
+    let turn = started["data"].as_str().unwrap();
+    let calls: Vec<_> = ["terminal", "process"].into_iter().map(|kind| json!({"id":kind,"tool_name":"shutdown","arguments":json!({"kind":kind}).to_string()})).collect();
+    let returned = request(
+        &mut socket,
+        "agent.tool.call",
+        "tools",
+        json!({"address":agent["address"],"turn":turn,
+            "messages":[{"type":"assistant","tool_calls":calls}]}),
+    )
+    .await;
+    assert_eq!(returned["type"], "agent.tool.call.result", "{returned}");
+    assert_eq!(returned["success"], true, "{returned}");
+    let results = returned["data"]
         .as_array()
         .unwrap_or_else(|| panic!("tool results: {returned}"));
     assert_eq!(results.len(), 2, "{returned}");

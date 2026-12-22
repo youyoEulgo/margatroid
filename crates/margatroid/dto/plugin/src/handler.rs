@@ -7,6 +7,7 @@ use futures_util::{
     stream::{FuturesUnordered, StreamExt},
 };
 use margatroid_protocol::*;
+use mcl_core::{EffectStep, Expression, HostAction, HostOutput, MessageAction, MessageFailure};
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -89,7 +90,6 @@ domain_error!(
     workspace_core::WorkspaceError,
     workspace_core::WorkspaceErrorKind::InvalidRequest
 );
-domain_error!(mcl_core::MclError, mcl_core::MclErrorKind::SourceInvalid);
 domain_error!(
     tool_core::ToolError,
     tool_core::ToolErrorKind::InvalidRequest
@@ -215,32 +215,16 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
 fn minimal<T>(_: T) -> Result<Value, ProtocolErrorDto> {
     Ok(json!({}))
 }
-fn mcl_result(value: mcl_core::MclValue) -> Result<Value, ProtocolErrorDto> {
-    use mcl_core::{MclValue, MessageArray};
-    let (kind, value) = match value {
-        MclValue::Unit => return minimal(()),
-        MclValue::Turn(value) => return Ok(json!({"data":{"kind":"turn","value":value}})),
-        MclValue::Error(v) => {
-            let mut failure = error(
-                "MclFailed",
-                v["message"].as_str().unwrap_or("MCL execution failed"),
-            );
-            failure.details = Some(v);
-            return Err(failure);
-        }
-        MclValue::Array(MessageArray::Message(v)) => ("messages", json!(v)),
-        MclValue::Config(v) => ("config", json!(v)),
-        MclValue::BlockSnapshots(v) => ("block_snapshots", v),
-        MclValue::Import { kind, alias } => ("import", json!({"kind":kind,"alias":alias})),
-        MclValue::Inference {
-            message,
-            stop_reason,
-        } => (
-            "inference",
-            json!({"message":message,"stop_reason":stop_reason}),
-        ),
-    };
-    Ok(json!({"data":{"kind":kind,"value":value}}))
+fn operation_error(failure: MessageFailure) -> ProtocolErrorDto {
+    let mut report = error(&failure.kind, &failure.message);
+    report.details = Some(json!(failure));
+    report
+}
+fn operation_result(output: HostOutput) -> Result<Value, ProtocolErrorDto> {
+    Ok(match output {
+        HostOutput::Message(messages) => json!({"data":messages}),
+        HostOutput::Value(value) => json!({"data":value}),
+    })
 }
 fn clean_internal(value: &mut Value) {
     if let Value::Object(fields) = value {
@@ -297,7 +281,7 @@ fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
         AgentStart(r) => dispatch(state, AgentStartDto(r)),
         AgentStop(r) => dispatch(state, AgentStopDto(r)),
         AgentArchive(r) => dispatch(state, AgentArchiveDto(r)),
-        MclExecute(r) => dispatch(state, MclCommandDto(r)),
+        AgentOperation(r) => agent_operation(state, r),
         AgentUiReq(r) => query(state, r, |s, v| {
             let entity =
                 agent(s, &v.address).map_err(|_| error("AgentMissing", "Agent is not active"))?;
@@ -461,15 +445,10 @@ converter!(
         })
     }
 );
-converter!(
-    MclCommandDto,
-    MclExecuteDto,
-    mcl_core::MclValue,
-    mcl_core::MclError,
-    mcl_core::MclCommand,
-    |state: &DtoState, r: &Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>| {
+fn agent_operation(state: &DtoState, r: AgentOperation) {
+    let binding = (|| {
         let source = client(state, r.ticket.connection)?;
-        let target = agent(state, &r.input.address)?;
+        let target = agent(state, &r.input.0)?;
         let cancel = state
             .clients
             .get(r.ticket.connection)
@@ -483,22 +462,35 @@ converter!(
                 "Client identity exceeds audit limit",
             ));
         }
-        Ok(mcl_core::MclCommand {
-            id: request_id(&r.ticket),
-            source: mcl_core::MclSource::External {
-                identity: audit_identity,
-                cancel: cancel.clone(),
-            },
-            target,
-            instruction: mcl_core::MclInstruction {
-                text: r.input.command.clone(),
-                arguments: r.input.arguments.clone(),
-            },
-            cancel,
-            reply: r.reply.clone(),
-        })
-    }
-);
+        let source = mcl_core::MclSource::External {
+            identity: audit_identity,
+            cancel: cancel.clone(),
+        };
+        Ok((source, target, cancel))
+    })();
+    let (source, target, cancel) = match binding {
+        Ok(binding) => binding,
+        Err(failure) => return reject(r, failure),
+    };
+    let gateway = state.gateway.clone();
+    let guard = state.lifetime.track();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let id = request_id(&r.ticket);
+        let result = match r.input.1 {
+            GatewayAction::Host(action) => {
+                gateway
+                    .host_with_id(id, source, target, cancel, action)
+                    .await
+            }
+            GatewayAction::Message(action) => gateway
+                .call_with_id(id, source, target, cancel, action)
+                .await
+                .map(HostOutput::Message),
+        };
+        deliver(&r.reply, result.map_err(operation_error));
+    });
+}
 fn query<T: Send + 'static, R: Send + 'static>(
     state: &DtoState,
     r: Prepared<T, R>,
@@ -725,8 +717,8 @@ fn prepare_request(
     state: &DtoState,
     connection: ConnectionId,
     message: ClientMessage,
+    original: Value,
 ) -> Result<ReplyFuture, Value> {
-    let original = serde_json::to_value(&message).unwrap();
     let route = original["type"].as_str().unwrap().to_owned();
     let id = message.id().to_owned();
     let response = if route.ends_with(".req") {
@@ -753,12 +745,33 @@ fn prepare_request(
                 $input,
                 &response,
                 $project,
-                original.clone(),
+                original,
             );
             dispatch_payload(state, event);
             Ok(waiter)
         }};
     }
+    macro_rules! operation {
+        ($input:ident, $action:expr) => {
+            build!(
+                AgentOperation,
+                ($input.address, $action),
+                HostOutput,
+                ProtocolErrorDto,
+                operation_result
+            )
+        };
+    }
+    let invalid = || {
+        frame(
+            &response,
+            &id,
+            Err(error("InvalidRequest", "invalid message operation")),
+        )
+    };
+    let messages =
+        |items: Vec<AgentMessageDto>| serde_json::from_value(json!(items)).map_err(|_| invalid());
+    use GatewayAction::{Host, Message};
     match message {
         ClientMessage::ConnectionRegister { message, .. } => build!(
             ConnectionRegister,
@@ -870,15 +883,84 @@ fn prepare_request(
                 minimal
             )
         }
-        ClientMessage::MclExecute { message, .. } => {
-            build!(
-                MclExecute,
-                message,
-                mcl_core::MclValue,
-                mcl_core::MclError,
-                mcl_result
-            )
+        ClientMessage::AgentMessageSend { message: m, .. } => {
+            operation!(m, Host(HostAction::Send(messages(m.messages)?)))
         }
+        ClientMessage::AgentEvaluate { message: m, .. } => {
+            let expression = Expression::parse(&m.expression).map_err(|_| invalid())?;
+            operation!(m, Message(MessageAction::Evaluate(expression)))
+        }
+        ClientMessage::AgentConfigGet { message: m, .. } => {
+            operation!(m, Host(HostAction::ConfigGet))
+        }
+        ClientMessage::AgentConfigSet { message: m, .. } => operation!(
+            m,
+            Host(HostAction::ConfigSet {
+                path: m.path,
+                value: m.value
+            })
+        ),
+        ClientMessage::AgentConfigDelete { message: m, .. } => {
+            operation!(m, Host(HostAction::ConfigDelete { path: m.path }))
+        }
+        ClientMessage::AgentModelSet { message: m, .. } => {
+            operation!(m, Host(HostAction::SetModel(Value::Object(m.parameters))))
+        }
+        ClientMessage::AgentBlockCreate { message: m, .. } => operation!(
+            m,
+            Host(HostAction::Create {
+                block: m.block,
+                temporary: m.temporary
+            })
+        ),
+        ClientMessage::AgentBlockSet { message: m, .. } => operation!(
+            m,
+            Host(HostAction::Set {
+                block: m.block,
+                messages: messages(m.messages)?
+            })
+        ),
+        ClientMessage::AgentBlockAppend { message: m, .. } => operation!(
+            m,
+            Host(HostAction::Append {
+                block: m.block,
+                messages: messages(m.messages)?
+            })
+        ),
+        ClientMessage::AgentBlockSnapshot { message: m, .. } => {
+            operation!(m, Host(HostAction::Snapshot { block: m.block }))
+        }
+        ClientMessage::AgentBlockSnapshots { message: m, .. } => {
+            operation!(m, Host(HostAction::Snapshots { block: m.block }))
+        }
+        ClientMessage::AgentBlockRestore { message: m, .. } => operation!(
+            m,
+            Host(HostAction::Restore {
+                block: m.block,
+                id: m.id
+            })
+        ),
+        ClientMessage::AgentTurnStart { message: m, .. } => {
+            operation!(m, Host(HostAction::StartTurn))
+        }
+        ClientMessage::AgentTurnFinish { message: m, .. } => {
+            operation!(m, Host(HostAction::FinishTurn(m.turn)))
+        }
+        ClientMessage::AgentWake { message: m, .. } => operation!(m, Host(HostAction::Wake)),
+        ClientMessage::AgentToolImport { message: m, .. } => operation!(
+            m,
+            Host(HostAction::ImportTool {
+                alias: m.alias,
+                address: m.locator
+            })
+        ),
+        ClientMessage::AgentToolCall { message: m, .. } => operation!(
+            m,
+            Message(MessageAction::Execute(
+                Arc::new(EffectStep::ToolCall { turn: m.turn }),
+                messages(m.messages)?
+            ))
+        ),
         ClientMessage::AgentUsageReq { message, .. } => {
             build!(
                 AgentUsageReq,
@@ -1297,8 +1379,9 @@ fn invalid_reply(text: &str) -> Option<Value> {
             | "agent.history.req"
             | "agent.log.req"
             | "agent.mcl.req"
-            | "mcl.execute"
-    ) {
+    ) && serde_json::from_value::<AgentOperationResultKind>(json!(format!("{kind}.result")))
+        .is_err()
+    {
         return None;
     }
     let response = if kind.ends_with(".req") {
@@ -1356,8 +1439,10 @@ async fn serve_connection(
                 match incoming {
                     Some(Ok(Message::Text(text)))=>if pending.len() >= 128 {Some(Message::Close(Some(CloseFrame{code:1008,reason:"too many pending requests".into()})))} else {match parse_client_message(&text) {
                         Ok(message)=>{
-                            let original=serde_json::to_value(&message).unwrap();
-                            match prepare_request(&state,connection,message) {
+                            // Keep only routing metadata while a potentially large Block is in flight.
+                            let mut original=serde_json::to_value(&message).unwrap();
+                            original["message"]=json!({"address":original["message"]["address"]});
+                            match prepare_request(&state,connection,message,original.clone()) {
                                 Ok(waiter) => pending.push(waiter),
                                 Err(value) => pending.push(async move { ReplyOutput {value,request:original} }.boxed()),
                             }
@@ -1420,10 +1505,12 @@ mod tests {
         assert_eq!(value["sequence"], 7);
     }
     #[test]
-    fn mcl_error_summary_keeps_the_complete_original_report_in_details() {
+    fn operation_error_summary_keeps_the_complete_original_report_in_details() {
         let message = format!("{} END-OF-COMPLETE-REPORT", "完整错误".repeat(300));
-        let original = serde_json::json!({"type":"error","message":message,"request_id":"mcl-original-request"});
-        let error = mcl_result(mcl_core::MclValue::Error(original.clone())).unwrap_err();
+        let mut failure = MessageFailure::new("Failed", message);
+        failure.details = Some(json!({"request_id":"original-request"}));
+        let original = json!(failure);
+        let error = operation_error(failure);
         assert!(error.message.len() <= 512);
         assert_eq!(error.details, Some(original));
         assert!(format!("{error:?}").contains("END-OF-COMPLETE-REPORT"));

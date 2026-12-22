@@ -374,6 +374,7 @@ mod tests {
         let world = app.world().event_sender();
         let addresses = address::WorldAddressExt::address_index(app.world_mut());
         app.world_mut().insert_resource(DtoState {
+            gateway: mcl_core::MessageGateway::new(|_| unreachable!()),
             addresses,
             agents: Default::default(),
             workspaces: crate::workspace_sync_binding(client_core::Clients::default()),
@@ -449,6 +450,7 @@ mod tests {
         let sender = app.world().event_sender();
         let addresses = address::WorldAddressExt::address_index(app.world_mut());
         app.world_mut().insert_resource(DtoState {
+            gateway: mcl_core::MessageGateway::new(|_| unreachable!()),
             addresses,
             agents: Default::default(),
             workspaces: crate::workspace_sync_binding(client_core::Clients::default()),

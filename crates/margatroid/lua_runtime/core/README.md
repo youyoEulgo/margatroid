@@ -53,7 +53,7 @@ let (lua, host) = create_environment(
 | `text:search` | [正则文本查询](src/host/text.rs) |
 | `process:start`、进程读写与等待 | [进程 registry](src/host/process.rs)、[进程测试](tests/internal/process.rs) |
 | `http:request` | [HTTP 实现](src/host/http.rs)、[本地服务测试](tests/http.rs) |
-| `mcl/agent/workspace/tools/task` | [共享命名空间](src/host.rs)，业务接入见 [Tool services](../../tool/plugin/src/services.rs) |
+| `mcl/message/block/history/config/inference/turn/agent/workspace/tools/task` | [共享命名空间](src/host.rs) 统一操作参数解析和返回值约定；业务接入见 [消息桥](../../tool/plugin/src/message.rs) 与 [Tool services](../../tool/plugin/src/services.rs) |
 
 HTTP 返回 `status/headers/body`，正文使用原始字节；状态码交给脚本解释，请求受执行取消与本地限额约束。
 `wait_any` 并发等待具名操作，返回首个完成项及其结果，并释放其余等待 Future。

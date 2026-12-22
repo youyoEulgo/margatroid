@@ -21,7 +21,6 @@ inference_plugin = { path = "../inference/plugin" }
 tool_plugin = { path = "../tool/plugin" }
 tool_core = { path = "../tool/core" }
 tool_resource_plugin = { path = "../tool_resource/plugin" }
-prompt_resource_plugin = { path = "../prompt_resource/plugin" }
 sandbox_resource_plugin = { path = "../sandbox_resource/plugin" }
 storage_plugin = { path = "../storage/plugin" }
 lua_runtime_plugin = { path = "../lua_runtime/plugin" }

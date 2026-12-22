@@ -21,26 +21,24 @@ function execute(args,context)
  assert(context.temp_dir==nil and context.data_dir==nil)
  assert(not pcall(function()margatroid.agent:create({owner='forged',node_name='invalid'})end))
  local agent=margatroid.agent:create({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=args.config_path or context.resource_dir..'/setting.toml',ui_path=args.ui_path or context.resource_dir..'/ui'})
- local function command(text,values)
-  local result=margatroid.mcl:execute(agent.address,text,values)
-  if result.Error then error(result.Error.message)end
-  return result
+ local function user(content)
+  return margatroid.message:from_table({{type='user',content=content}})
  end
  assert(type(margatroid.agent:data_dir(agent.address))=='string')
  assert(not pcall(function()margatroid.agent:data_dir()end))
- local empty=command('CREATE BLOCK saved')
- assert(margatroid.data:encode('json',empty)=='{}')
- local bad=margatroid.mcl:execute(agent.address,'INVALID_MCL_INSTRUCTION')
- assert(type(bad.Error.message)=='string')
- command('CREATE TEMP BLOCK transient')
- local previous=command('GET transient').Array.Message
+ local created,err=margatroid.block:create('saved',{temporary=false})
+ assert(created==true and not err)
+ local bad,failure=margatroid.block:create('invalid',{temporary='yes'})
+ assert(not bad and type(failure.message)=='string')
+ assert(margatroid.block:create('transient',{temporary=true}))
+ local previous=assert(margatroid.mcl:expression('transient'):eval():unwrap()):to_table()
  assert(#previous==0,'temporary messages reused across actual Agent instances')
- command('INJECT ? TO transient',{{{type='user',content='temporary'}}})
- command('EFFECT ready')
- if args.append then command('INJECT ? TO saved',{{{type='user',content=args.append}}}) end
+ assert(margatroid.block:append('transient',user('temporary')))
+ assert(margatroid.agent:ready())
+ if args.append then assert(margatroid.block:append('saved',user(args.append))) end
  if args.model then
-  local result=command('EFFECT model_set ?',{{model='offline'}})
-  assert(margatroid.data:encode('json',result)=='{}')
+  local result,err=margatroid.inference:set_model({model='offline'})
+  assert(result==true and not err)
   local model=margatroid.agent:info(agent.address).model
   assert(model.id=='offline' and model.context_window_tokens==128000)
  end
@@ -206,16 +204,22 @@ impl Harness {
         drive(&mut self.app, &mut rx).unwrap();
     }
     pub fn finish(&mut self, task: ToolTaskHandle) {
+        self.run(async move { task.finish().await }).unwrap();
+    }
+    pub fn run<T: Send + 'static>(
+        &mut self,
+        request: impl Future<Output = T> + Send + 'static,
+    ) -> T {
         let (tx, mut rx) = oneshot::channel();
         self.app
             .world()
             .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
-                let _ = tx.send(task.finish().await);
+                let _ = tx.send(request.await);
             })
             .unwrap();
-        drive(&mut self.app, &mut rx).unwrap();
+        drive(&mut self.app, &mut rx)
     }
     pub fn config(&self, agent: Entity) -> toml::Table {
         let storage = self
@@ -243,8 +247,8 @@ fn nested_creators_own_actual_task_identity_and_close_descendants(runner: PathBu
     let path = h.driver(
         "shared",
         &DRIVER.replace(
-            "command('EFFECT ready')",
-            "command('EFFECT ready')\n margatroid:log('warn',agent.address,{attempt=2,total=5})",
+            "assert(margatroid.agent:ready())",
+            "assert(margatroid.agent:ready())\n margatroid:log('warn',agent.address,{attempt=2,total=5})",
         ),
     );
     let parent = h.start(
@@ -322,7 +326,9 @@ function execute(args,context)
  local addresses={}
  for _,name in ipairs({'alpha','beta'})do
   local a=margatroid.agent:create({node_name=name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
-  local ready=margatroid.mcl:execute(a.address,'EFFECT ready');assert(not ready.Error)
+  local ready,err=margatroid.agent:ready()
+  if name=='alpha' then assert(ready and not err)
+  else assert(not ready and err.kind=='Unavailable') end
   addresses[#addresses+1]=a.address
  end
  margatroid:log('error','shared diagnostic')
@@ -336,7 +342,42 @@ end
     assert_eq!(addresses.len(), 2);
     let alpha = h.app.world().entity_by_address(&addresses[0]).unwrap();
     let beta = h.app.world().entity_by_address(&addresses[1]).unwrap();
+    // The shared Lua task cannot select between two bindings. Address beta explicitly.
+    assert_eq!(
+        h.app.world().get_component::<Agent>(beta).unwrap().state(),
+        agent_core::AgentState::Starting
+    );
+    let gateway = h
+        .app
+        .world()
+        .get_resource::<mcl_core::MessageGateway>()
+        .unwrap()
+        .clone();
+    let source = mcl_core::MclSource::Entity {
+        entity: h.workspace,
+        address: "/demo".into(),
+        instance: Some(h.task(beta).execution_id().to_owned()),
+    };
+    h.run(async move {
+        gateway
+            .host(
+                source,
+                beta,
+                Default::default(),
+                mcl_core::HostAction::Ready,
+            )
+            .await
+    })
+    .unwrap();
     for entity in [alpha, beta] {
+        assert_eq!(
+            h.app
+                .world()
+                .get_component::<Agent>(entity)
+                .unwrap()
+                .state(),
+            agent_core::AgentState::Running
+        );
         let storage = h.app.world().get_component::<AgentStorage>(entity).unwrap();
         let logs = storage_core::read_agent_logs(storage, None, 100).unwrap();
         assert_eq!(

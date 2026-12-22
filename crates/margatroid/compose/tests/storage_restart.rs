@@ -3,7 +3,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{MclCommand, MclInstruction, MclValue};
+use mcl_core::{Expression, HostAction, MclSource, MessageAction, MessageGateway};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -156,7 +156,7 @@ async fn mount(
     workspace: Entity,
     node: &str,
     task_id: &str,
-) -> (AgentHandle, WorkspaceAgent) {
+) -> (AgentHandle, WorkspaceAgent, MclSource) {
     let database = app
         .world()
         .get_component::<Workspace>(workspace)
@@ -183,7 +183,17 @@ async fn mount(
     )
     .unwrap();
     let record = database.commit_agent(&operation, candidate).unwrap();
-    create_task(app, workspace, task_id);
+    let task = create_task(app, workspace, task_id);
+    let source = MclSource::Entity {
+        entity: workspace,
+        address: app
+            .world()
+            .get_component::<Address>(workspace)
+            .unwrap()
+            .as_str()
+            .into(),
+        instance: Some(task.execution_id().to_owned()),
+    };
     let (tx, mut rx) = oneshot::channel();
     app.world().emit_event(StartAgent {
         workspace,
@@ -202,7 +212,7 @@ async fn mount(
     });
     let handle = drive(app, &mut rx).await.unwrap();
     drop(operation);
-    (handle, record)
+    (handle, record, source)
 }
 async fn stop(app: &mut App, address: &str) {
     let (tx, mut rx) = oneshot::channel();
@@ -212,35 +222,16 @@ async fn stop(app: &mut App, address: &str) {
     });
     drive(app, &mut rx).await.unwrap();
 }
-async fn command(
-    app: &mut App,
-    source: Entity,
-    target: Entity,
-    text: &str,
-    arguments: Vec<Value>,
-) -> MclValue {
-    let (tx, mut rx) = oneshot::channel();
-    app.world().emit_event(MclCommand {
-        id: format!("command:{text}"),
-        source: mcl_core::MclSource::Entity {
-            entity: source,
-            address: app
-                .world()
-                .get_component::<Address>(source)
-                .unwrap()
-                .as_str()
-                .into(),
-            instance: None,
-        },
-        target,
-        instruction: MclInstruction {
-            text: text.into(),
-            arguments,
-        },
-        cancel: CancellationToken::new(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    drive(app, &mut rx).await.unwrap()
+async fn drive_gateway<T>(app: &mut App, request: impl Future<Output = T>) -> T {
+    tokio::pin!(request);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(1)) => app.tick(),
+        }
+        assert!(Instant::now() < deadline, "gateway reply timed out");
+    }
 }
 async fn shutdown(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(10), compose::shutdown_app(app))
@@ -252,7 +243,7 @@ async fn shutdown(app: &mut App) {
 #[tokio::test]
 async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_history_but_not_temp() {
     let (root, mut app, workspace) = fixture().await;
-    let (first, record) = mount(&mut app, workspace, "coder", "driver-one").await;
+    let (first, record, source) = mount(&mut app, workspace, "coder", "driver-one").await;
     let entity = first.entity();
     let old_instance = app
         .world()
@@ -260,53 +251,49 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         .unwrap()
         .instance()
         .to_owned();
-    let session_identity = app.world().get_component::<Agent>(entity).unwrap().session_identity().to_owned();
-    let extension = serde_json::to_string(&json!({"source":{"provider":"test"},"value":"opaque-provider-state"})).unwrap();
-    app.world_mut().agent_set_session_extension(entity, &old_instance, Some(extension.clone())).unwrap();
-    command(
-        &mut app,
-        workspace,
-        entity,
-        "CREATE BLOCK saved",
-        vec![],
+    let session_identity = app
+        .world()
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .session_identity()
+        .to_owned();
+    let extension = serde_json::to_string(
+        &json!({"source":{"provider":"test"},"value":"opaque-provider-state"}),
     )
-    .await;
-    let message = json!({"type":"user","content":"persistent content","extension":{"opaque":"message-state"}});
-    assert_eq!(
-        command(
-            &mut app,
-            workspace,
-            entity,
-            "INJECT ? TO saved",
-            vec![json!([message.clone()])]
-        )
-        .await,
-        MclValue::Unit
-    );
-    command(
-        &mut app,
-        workspace,
-        entity,
-        "EFFECT history_append ?",
-        vec![json!([message.clone()])],
-    )
-    .await;
-    command(
-        &mut app,
-        workspace,
-        entity,
-        "CREATE TEMP BLOCK scratch",
-        vec![],
-    )
-    .await;
-    command(
-        &mut app,
-        workspace,
-        entity,
-        "INJECT ? TO scratch",
-        vec![json!([{"type":"user","content":"temporary"}])],
-    )
-    .await;
+    .unwrap();
+    app.world_mut()
+        .agent_set_session_extension(entity, &old_instance, Some(extension.clone()))
+        .unwrap();
+    let gateway = app
+        .world()
+        .get_resource::<MessageGateway>()
+        .unwrap()
+        .clone();
+    let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
+    let message = json!({"type":"user","content":"persistent content","extension":{"opaque":"message-state"},"data":[]});
+    let saved = serde_json::from_value(json!([message])).unwrap();
+    for action in [
+        HostAction::Create {
+            block: "saved".into(),
+            temporary: false,
+        },
+        HostAction::Append {
+            block: "saved".into(),
+            messages: saved,
+        },
+        HostAction::HistoryAppend(serde_json::from_value(json!([message])).unwrap()),
+        HostAction::Create {
+            block: "scratch".into(),
+            temporary: true,
+        },
+        HostAction::Append {
+            block: "scratch".into(),
+            messages: serde_json::from_value(json!([{"type":"user","content":"temporary"}]))
+                .unwrap(),
+        },
+    ] {
+        drive_gateway(&mut app, host(action)).await.unwrap();
+    }
     let old_storage = app
         .world()
         .get_component::<AgentStorage>(entity)
@@ -321,7 +308,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         )
         .is_err()
     );
-    let (second, reused) = mount(&mut app, workspace, "coder", "driver-two").await;
+    let (second, reused, source) = mount(&mut app, workspace, "coder", "driver-two").await;
     assert_eq!(record.id, reused.id);
     assert_ne!(entity, second.entity());
     assert_ne!(
@@ -336,30 +323,26 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
     assert_eq!(restored_agent.session_extension(), Some(extension.as_str()));
     let storage_session = storage_core::read_session_state(app.world().get_component::<AgentStorage>(second.entity()).unwrap()).unwrap();
     assert_eq!(storage_session.identity, session_identity);
-    assert_eq!(storage_session.extension.as_deref(), Some(extension.as_str()));
-    assert!(app.world_mut().agent_set_session_extension(second.entity(), &old_instance, Some("stale".into())).is_err());
     assert_eq!(
-        command(
-            &mut app,
-            workspace,
-            second.entity(),
-            "GET saved",
-            vec![]
-        )
-        .await,
-        MclValue::Array(mcl_core::MessageArray::Message(vec![message]))
+        storage_session.extension.as_deref(),
+        Some(extension.as_str())
     );
-    assert!(matches!(
-        command(
-            &mut app,
-            workspace,
+    assert!(
+        app.world_mut()
+            .agent_set_session_extension(second.entity(), &old_instance, Some("stale".into()))
+            .is_err()
+    );
+    let evaluate = |block: &str| {
+        gateway.call(
+            source.clone(),
             second.entity(),
-            "GET scratch",
-            vec![]
+            CancellationToken::new(),
+            MessageAction::Evaluate(Expression::parse(block).unwrap()),
         )
-        .await,
-        MclValue::Error(_)
-    ));
+    };
+    let restored = drive_gateway(&mut app, evaluate("saved")).await.unwrap();
+    assert_eq!(serde_json::to_value(restored).unwrap(), json!([message]));
+    assert!(drive_gateway(&mut app, evaluate("scratch")).await.is_err());
     let new_storage = app
         .world()
         .get_component::<AgentStorage>(second.entity())

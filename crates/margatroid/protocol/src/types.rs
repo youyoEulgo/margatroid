@@ -85,8 +85,76 @@ pub enum ClientMessage {
         id: String,
         message: AgentRecordsQueryDto,
     },
-    #[serde(rename = "mcl.execute")]
-    MclExecute { id: String, message: MclExecuteDto },
+    #[serde(rename = "agent.message.send")]
+    AgentMessageSend {
+        id: String,
+        message: AgentMessagesDto,
+    },
+    #[serde(rename = "agent.evaluate")]
+    AgentEvaluate {
+        id: String,
+        message: AgentEvaluateDto,
+    },
+    #[serde(rename = "agent.config.get")]
+    AgentConfigGet { id: String, message: AgentTargetDto },
+    #[serde(rename = "agent.config.set")]
+    AgentConfigSet {
+        id: String,
+        message: AgentConfigSetDto,
+    },
+    #[serde(rename = "agent.config.delete")]
+    AgentConfigDelete {
+        id: String,
+        message: AgentConfigDeleteDto,
+    },
+    #[serde(rename = "agent.model.set")]
+    AgentModelSet {
+        id: String,
+        message: AgentModelSetDto,
+    },
+    #[serde(rename = "agent.block.create")]
+    AgentBlockCreate {
+        id: String,
+        message: AgentBlockCreateDto,
+    },
+    #[serde(rename = "agent.block.set")]
+    AgentBlockSet {
+        id: String,
+        message: AgentBlockMessagesDto,
+    },
+    #[serde(rename = "agent.block.append")]
+    AgentBlockAppend {
+        id: String,
+        message: AgentBlockMessagesDto,
+    },
+    #[serde(rename = "agent.block.snapshot")]
+    AgentBlockSnapshot { id: String, message: AgentBlockDto },
+    #[serde(rename = "agent.block.snapshots")]
+    AgentBlockSnapshots { id: String, message: AgentBlockDto },
+    #[serde(rename = "agent.block.restore")]
+    AgentBlockRestore {
+        id: String,
+        message: AgentBlockRestoreDto,
+    },
+    #[serde(rename = "agent.turn.start")]
+    AgentTurnStart { id: String, message: AgentTargetDto },
+    #[serde(rename = "agent.turn.finish")]
+    AgentTurnFinish {
+        id: String,
+        message: AgentTurnAbortDto,
+    },
+    #[serde(rename = "agent.wake")]
+    AgentWake { id: String, message: AgentTargetDto },
+    #[serde(rename = "agent.tool.import")]
+    AgentToolImport {
+        id: String,
+        message: AgentToolImportDto,
+    },
+    #[serde(rename = "agent.tool.call")]
+    AgentToolCall {
+        id: String,
+        message: AgentToolCallDto,
+    },
 }
 impl ClientMessage {
     pub fn id(&self) -> &str {
@@ -109,11 +177,29 @@ impl ClientMessage {
             Self::AgentHistoryReq { id, .. } => id,
             Self::AgentLogReq { id, .. } => id,
             Self::AgentMclReq { id, .. } => id,
-            Self::MclExecute { id, .. } => id,
+            Self::AgentMessageSend { id, .. }
+            | Self::AgentEvaluate { id, .. }
+            | Self::AgentConfigGet { id, .. }
+            | Self::AgentConfigSet { id, .. }
+            | Self::AgentConfigDelete { id, .. }
+            | Self::AgentModelSet { id, .. }
+            | Self::AgentBlockCreate { id, .. }
+            | Self::AgentBlockSet { id, .. }
+            | Self::AgentBlockAppend { id, .. }
+            | Self::AgentBlockSnapshot { id, .. }
+            | Self::AgentBlockSnapshots { id, .. }
+            | Self::AgentBlockRestore { id, .. }
+            | Self::AgentTurnStart { id, .. }
+            | Self::AgentTurnFinish { id, .. }
+            | Self::AgentWake { id, .. }
+            | Self::AgentToolImport { id, .. }
+            | Self::AgentToolCall { id, .. } => id,
         }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
+// Keep the existing inline AgentMessageFullSync payload in the public API.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMessage {
     ConnectionRegisterResult {
         id: String,
@@ -309,15 +395,12 @@ pub enum ServerMessage {
         message: AgentMessageDto,
         error: Option<ProtocolErrorDto>,
     },
-    MclExecuteResult {
-        id: String,
-        success: bool,
-        data: Option<MclExecuteDataDto>,
-        error: Option<ProtocolErrorDto>,
-    },
+    AgentOperationResult(AgentOperationResultDto),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
+// Match ServerMessage without allocating a second representation of full messages.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ServerWire {
     #[serde(rename = "connection.register.result")]
     ConnectionRegisterResult {
@@ -581,15 +664,8 @@ pub(crate) enum ServerWire {
         message: AgentMessageDto,
         error: Option<ProtocolErrorDto>,
     },
-    #[serde(rename = "mcl.execute.result")]
-    MclExecuteResult {
-        id: String,
-        success: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        data: Option<MclExecuteDataDto>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<ProtocolErrorDto>,
-    },
+    #[serde(untagged)]
+    AgentOperationResult(AgentOperationResultDto),
 }
 impl From<ServerMessage> for ServerWire {
     fn from(value: ServerMessage) -> Self {
@@ -852,17 +928,7 @@ impl From<ServerMessage> for ServerWire {
                 message,
                 error,
             },
-            ServerMessage::MclExecuteResult {
-                id,
-                success,
-                data,
-                error,
-            } => Self::MclExecuteResult {
-                id,
-                success,
-                data,
-                error,
-            },
+            ServerMessage::AgentOperationResult(v) => Self::AgentOperationResult(v),
         }
     }
 }
@@ -1125,17 +1191,7 @@ impl From<ServerWire> for ServerMessage {
                 message,
                 error,
             },
-            ServerWire::MclExecuteResult {
-                id,
-                success,
-                data,
-                error,
-            } => Self::MclExecuteResult {
-                id,
-                success,
-                data,
-                error,
-            },
+            ServerWire::AgentOperationResult(v) => Self::AgentOperationResult(v),
         }
     }
 }
@@ -1211,7 +1267,7 @@ impl ServerMessage {
             Self::AgentMclSync { .. } => None,
             Self::AgentMessageChunkSync { .. } => None,
             Self::AgentMessageFullSync { .. } => None,
-            Self::MclExecuteResult { id, .. } => Some(id),
+            Self::AgentOperationResult(v) => Some(&v.id),
         }
     }
 }
@@ -1262,12 +1318,81 @@ pub struct AgentRecordsQueryDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MclExecuteDto {
+pub struct AgentMessagesDto {
     pub address: AddressDto,
-
-    pub command: String,
+    pub messages: Vec<AgentMessageDto>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEvaluateDto {
+    pub address: AddressDto,
+    pub expression: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfigSetDto {
+    pub address: AddressDto,
+    pub path: String,
+    pub value: Value,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfigDeleteDto {
+    pub address: AddressDto,
+    pub path: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentModelSetDto {
+    pub address: AddressDto,
+    pub parameters: serde_json::Map<String, Value>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBlockCreateDto {
+    pub address: AddressDto,
+    pub block: String,
     #[serde(default)]
-    pub arguments: Vec<Value>,
+    pub temporary: bool,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBlockMessagesDto {
+    pub address: AddressDto,
+    pub block: String,
+    pub messages: Vec<AgentMessageDto>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBlockDto {
+    pub address: AddressDto,
+    pub block: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBlockRestoreDto {
+    pub address: AddressDto,
+    pub block: String,
+    pub id: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentToolImportDto {
+    pub address: AddressDto,
+    pub alias: String,
+    pub locator: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentToolCallDto {
+    pub address: AddressDto,
+    pub messages: Vec<AgentMessageDto>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_string"
+    )]
+    pub turn: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1419,18 +1544,6 @@ pub struct AgentMclRecordDto {
     pub turn: Option<String>,
     pub content: String,
     pub payload: Value,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MclImportResultDto {
-    pub kind: String,
-    pub alias: String,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MclInferenceResultDto {
-    pub message: AgentMessageDto,
-    pub stop_reason: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1634,16 +1747,54 @@ impl AgentMessageDto {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-// Keep the typed wire value inline; message metadata increases its largest variant.
-#[allow(clippy::large_enum_variant)]
-pub enum MclExecuteDataDto {
-    Turn { value: String },
-    Messages { value: Vec<AgentMessageDto> },
-    Config { value: Value },
-    Import { value: MclImportResultDto },
-    Inference { value: MclInferenceResultDto },
-    BlockSnapshots { value: Value },
+#[serde(deny_unknown_fields)]
+pub struct AgentOperationResultDto {
+    #[serde(rename = "type")]
+    pub kind: AgentOperationResultKind,
+    pub id: String,
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ProtocolErrorDto>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentOperationResultKind {
+    #[serde(rename = "agent.message.send.result")]
+    MessageSend,
+    #[serde(rename = "agent.evaluate.result")]
+    Evaluate,
+    #[serde(rename = "agent.config.get.result")]
+    ConfigGet,
+    #[serde(rename = "agent.config.set.result")]
+    ConfigSet,
+    #[serde(rename = "agent.config.delete.result")]
+    ConfigDelete,
+    #[serde(rename = "agent.model.set.result")]
+    ModelSet,
+    #[serde(rename = "agent.block.create.result")]
+    BlockCreate,
+    #[serde(rename = "agent.block.set.result")]
+    BlockSet,
+    #[serde(rename = "agent.block.append.result")]
+    BlockAppend,
+    #[serde(rename = "agent.block.snapshot.result")]
+    BlockSnapshot,
+    #[serde(rename = "agent.block.snapshots.result")]
+    BlockSnapshots,
+    #[serde(rename = "agent.block.restore.result")]
+    BlockRestore,
+    #[serde(rename = "agent.turn.start.result")]
+    TurnStart,
+    #[serde(rename = "agent.turn.finish.result")]
+    TurnFinish,
+    #[serde(rename = "agent.wake.result")]
+    Wake,
+    #[serde(rename = "agent.tool.import.result")]
+    ToolImport,
+    #[serde(rename = "agent.tool.call.result")]
+    ToolCall,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

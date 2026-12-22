@@ -10,7 +10,7 @@
 
 服务入口优先读取绝对路径 `MARGATROID_HOME`，省略时使用用户主目录下的 `.margatroid`，并将当前可执行文件路径交给 `ApplicationOptions.runner_path`。
 启动创建线程前，把解析后的 `MARGATROID_HOME` 传给后续子进程，PATH沿用启动环境。
-启动时补齐 `bin`、`workspaces`、`agent-drivers`、`prompts`、`sandboxes` 和 `tools` 目录；
+启动时补齐 `bin`、`workspaces`、`agent-drivers`、`messages`、`wrappers` 和 `tools` 目录；
 缺失的config.toml初始化为 `[server]` 下 `bind = "127.0.0.1:3939"`，缺失的models.toml初始化为 `models = []`。已有文件继续按原内容读取，配置由Compose装配的领域校验。相对根目录、默认用户主目录缺失、配置读取失败或装配失败时返回错误。
 [config.example.toml](config.example.toml) 展示监听地址、来源和日志等级配置。
 

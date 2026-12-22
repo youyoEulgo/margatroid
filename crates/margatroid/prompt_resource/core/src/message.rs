@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use margatroid_message::{AgentMessage, Message};
 use serde_json::Value;
 
-use crate::{io_error, Kind, PromptReadLimits, PromptResourceError as Error};
+use crate::{PromptReadLimits, PromptResourceError as Error, PromptResourceErrorKind as Kind};
 
 /// Read an ordered message resource without registering it or assigning history sequences.
 pub fn read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<Message, Error> {
@@ -113,6 +113,15 @@ fn json_compatible(value: &toml::Value) -> bool {
     }
 }
 
+fn io_error(path: &Path, error: std::io::Error) -> Error {
+    let kind = if error.kind() == std::io::ErrorKind::NotFound {
+        Kind::FileMissing
+    } else {
+        Kind::ReadFailed
+    };
+    Error::new(kind, error.to_string()).with_path(path)
+}
+
 fn invalid_path(path: &Path) -> Error {
     Error::new(
         Kind::InvalidPath,
@@ -201,7 +210,14 @@ fn open_relative(
                 return Err(invalid_path(path));
             }
         }
-        let canonical = crate::canonical_file(&candidate)?;
+        let canonical = candidate.canonicalize().map_err(|e| io_error(path, e))?;
+        if !canonical
+            .metadata()
+            .map_err(|e| io_error(path, e))?
+            .is_file()
+        {
+            return Err(invalid_path(path));
+        }
         if !canonical.starts_with(root.canonicalize().map_err(|e| io_error(root, e))?) {
             return Err(invalid_path(path));
         }

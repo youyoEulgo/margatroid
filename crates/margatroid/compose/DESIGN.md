@@ -61,7 +61,7 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         ClientPlugin和DtoPlugin复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
         Tools::new()与ToolTasks::new()保持无参独立构造；绑定包内部生命周期回调在实际Installed时绑定工具/任务，ToolPlugin同时接收tasks通用回调用于非Agent对象，按集合身份幂等去重。
         领域plugin只调用自身或其他领域core入口，不依赖DTO plugin；DTO函数返回的绑定由compose组装，wire编码函数通过owned回调注入。
-        依次安装RuntimePlugin、AsyncRuntimePlugin、AxumPlugin、配置、Client、ToolResource、PromptResource、SandboxResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。
+        依次安装RuntimePlugin、AsyncRuntimePlugin、AxumPlugin、配置、Client、ToolResource、SandboxResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。消息资源由求值器按地址直接读取。
         将已校验Lua预算通过ToolPlugin::with_limits注入工具插件，runner路径通过with_runner_path传入，绑定包tasks回调通过with_task_observer传入。
         不注册统一通用HTTP/WebSocket事件路由；bind参数交AxumPlugin，ingress由config_core拥有并由DTO handler直接校验。
         Client共享槽位同时拥有连接身份及sender，World与Axum持有同一Arc；取消ConnState副本和长期固定sender快照，发送源每次直接筛选当前Client。

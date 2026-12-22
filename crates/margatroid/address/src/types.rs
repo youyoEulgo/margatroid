@@ -66,9 +66,8 @@ impl fmt::Display for ParsedAddress {
 pub struct ResourceRoots {
     pub driver: PathBuf,
     pub tool: PathBuf,
-    pub prompt: PathBuf,
     pub message: PathBuf,
-    pub sandbox: PathBuf,
+    pub wrapper: PathBuf,
 }
 impl ResourceRoots {
     pub fn new(data_root: impl AsRef<Path>) -> Self {
@@ -76,18 +75,16 @@ impl ResourceRoots {
         Self {
             driver: root.join("agent-drivers"),
             tool: root.join("tools"),
-            prompt: root.join("prompts"),
             message: root.join("messages"),
-            sandbox: root.join("sandboxes"),
+            wrapper: root.join("wrappers"),
         }
     }
     pub fn root(&self, kind: &str) -> Result<&Path, AddressError> {
         match kind {
             "driver" => Ok(&self.driver),
             "tool" => Ok(&self.tool),
-            "prompt" => Ok(&self.prompt),
             "message" => Ok(&self.message),
-            "sandbox" => Ok(&self.sandbox),
+            "wrapper" => Ok(&self.wrapper),
             _ => Err(AddressError::InvalidPart),
         }
     }
@@ -105,7 +102,7 @@ impl ResourceQuery {
         if self
             .resource_type
             .as_deref()
-            .is_some_and(|kind| !matches!(kind, "driver" | "tool" | "prompt" | "sandbox"))
+            .is_some_and(|kind| !matches!(kind, "driver" | "tool" | "message" | "wrapper"))
         {
             return Err(AddressError::InvalidPart);
         }

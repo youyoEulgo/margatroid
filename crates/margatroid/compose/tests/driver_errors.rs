@@ -4,7 +4,9 @@ use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
-use mcl_core::{MclCommand, MclValue, MessageArray};
+use mcl_core::{
+    EffectStep, HostAction, HostOutput, MessageAction, MessageFailure, MessageGateway, Reference,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::{
@@ -23,13 +25,11 @@ struct Commands {
     history: Vec<Value>,
     calls: Vec<String>,
     fail: Option<String>,
-    recovery_fail: Option<String>,
-    recovery_after_failure: Option<String>,
     working: bool,
     finished: usize,
     malformed_config: bool,
     initialization: Option<Value>,
-    inference_error: bool,
+    tool_failure: Option<String>,
     conversation: Vec<Value>,
     snapshots: Vec<Vec<Value>>,
     inference_responses: VecDeque<Value>,
@@ -44,8 +44,206 @@ fn inference_phases(state: &Commands) -> Vec<Option<String>> {
     state.inference_labels.clone()
 }
 
-// Run the shipped drivers in a real Workspace Lua VM. The command responder is
-// deliberately controlled so every boundary can fail independently of storage.
+// The typed Message codec emits these default empty arrays even for text-only rows.
+fn rows(value: Value) -> Vec<Value> {
+    let Value::Array(mut rows) = value else {
+        panic!("expected Message")
+    };
+    for row in &mut rows {
+        for key in ["data", "tool_calls"] {
+            if row[key] == json!([]) {
+                row.as_object_mut().unwrap().remove(key);
+            }
+        }
+    }
+    rows
+}
+
+impl Commands {
+    fn visit(&mut self, name: &str) -> Result<(), MessageFailure> {
+        self.calls.push(name.into());
+        if self.fail.as_deref() == Some(name) {
+            self.fail = None;
+            return Err(MessageFailure::new(
+                "CommitUnknown",
+                format!("injected {name}"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn host(&mut self, action: HostAction) -> Result<HostOutput, MessageFailure> {
+        use HostAction::*;
+        let ok = HostOutput::Value(json!(true));
+        match action {
+            ConfigGet => {
+                self.visit("config.get")?;
+                if std::mem::take(&mut self.malformed_config) {
+                    return Ok(ok);
+                }
+                let mut config: Value = toml::from_str(include_str!(
+                    "../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml"
+                ))
+                .unwrap();
+                config["compaction"]["keep_messages"] = json!(2);
+                if let Some(initialization) = &self.initialization {
+                    config["initialization"] = initialization.clone();
+                }
+                return Ok(HostOutput::Value(config));
+            }
+            ConfigSet { path, .. } => self.visit(&format!("config.set {path}"))?,
+            SetModel(_) => self.visit("inference.set_model")?,
+            Create { block, temporary } => {
+                assert_eq!(temporary, block == "pending");
+                self.visit(&format!("block.create {block}"))?;
+            }
+            ImportTool { alias, address } => {
+                assert!(address.starts_with("tool:"));
+                self.visit(&format!("tools.import {alias}"))?;
+            }
+            ImportWrapper { alias, address } => {
+                assert!(address.starts_with("wrapper:"));
+                self.visit(&format!("tools.import_wrapper {alias}"))?;
+            }
+            SetWrapper(alias) => {
+                assert_eq!(alias.as_deref(), Some("workspace_write"));
+                self.visit("tools.set_wrapper")?;
+            }
+            Snapshot { block } => {
+                assert_eq!(block, "conversation");
+                self.visit("block.snapshot")?;
+                self.snapshots.push(self.conversation.clone());
+            }
+            Set { block, messages } => {
+                assert_eq!(block, "conversation");
+                self.visit("block.set")?;
+                self.conversation = rows(json!(messages));
+            }
+            Append { block, messages } => {
+                assert_eq!(block, "conversation");
+                self.visit("block.append")?;
+                for row in rows(json!(messages)) {
+                    let sequence = row["sequence"].as_u64().unwrap() as usize;
+                    assert_eq!(self.history[sequence - 1], row);
+                    self.conversation.push(row);
+                }
+            }
+            Take { block } => {
+                assert_eq!(block, "pending");
+                self.visit("block.take")?;
+                let taken = self.pending.pop_front().into_iter().collect();
+                return Ok(HostOutput::Message(
+                    serde_json::from_value(Value::Array(taken)).unwrap(),
+                ));
+            }
+            HistoryAppend(messages) => {
+                self.visit("history.append")?;
+                let mut recorded = rows(json!(messages));
+                for row in &mut recorded {
+                    row["sequence"] = json!(self.history.len() + 1);
+                    self.history.push(row.clone());
+                }
+                return Ok(HostOutput::Message(
+                    serde_json::from_value(Value::Array(recorded)).unwrap(),
+                ));
+            }
+            Record(mut record) => {
+                self.visit("history.record")?;
+                assert!(matches!(record["type"].as_str(), Some("tag" | "error")));
+                record["sequence"] = json!(self.history.len() + 1);
+                self.history.push(record);
+            }
+            StartTurn => {
+                self.visit("turn.start")?;
+                assert!(!self.working);
+                self.working = true;
+                return Ok(HostOutput::Value(json!("driver-error-turn")));
+            }
+            FinishTurn(turn) => {
+                self.visit("turn.finish")?;
+                assert!(self.working);
+                assert_eq!(turn, "driver-error-turn");
+                self.working = false;
+                self.finished += 1;
+            }
+            Ready => self.visit("agent.ready")?,
+            other => panic!("unexpected host action {other:?}"),
+        }
+        Ok(ok)
+    }
+
+    fn effect(&mut self, step: &EffectStep, input: Vec<Value>) -> Result<Value, MessageFailure> {
+        match step {
+            EffectStep::ToolCall { turn } => {
+                assert_eq!(turn.is_some(), self.working);
+                assert_eq!(input.len(), 1);
+                let mut results = Vec::new();
+                for call in input[0]["tool_calls"].as_array().unwrap() {
+                    let name = call["tool_name"].as_str().unwrap();
+                    self.visit(&format!("toolcall {name}"))?;
+                    if let Some(config) = &self.initialization {
+                        let item = config["custom"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|item| item["tool"] == name)
+                            .unwrap();
+                        assert_eq!(call["arguments"], item["arguments"]);
+                    }
+                    let failure = self.tool_failure.take();
+                    results.push(json!({"type":"tool_call","tool_call_id":call["id"],"tool_name":name,"failed":failure.is_some(),"content":failure.as_deref().unwrap_or("tool reply")}));
+                }
+                Ok(Value::Array(results))
+            }
+            EffectStep::Inference { turn, tag } => {
+                self.visit("inference")?;
+                let tag = json!(tag);
+                assert!(tag["token"].is_string());
+                let marker = self
+                    .history
+                    .iter()
+                    .rev()
+                    .find(|row| row["type"] == "tag" && row["tag"]["token"] == tag["token"])
+                    .unwrap();
+                let label = ["retry", "compact", "inference"]
+                    .into_iter()
+                    .find(|key| marker["tag"].get(*key).is_some())
+                    .unwrap();
+                assert_eq!(input[0]["content"], "soul");
+                if label == "compact" {
+                    assert!(turn.is_none());
+                    assert_eq!(input.last().unwrap()["content"], "compact");
+                    self.compact_prefixes
+                        .push(input[1..input.len() - 1].to_vec());
+                } else {
+                    assert_eq!(&input[1..], self.conversation);
+                    assert_eq!(turn.as_deref(), Some("driver-error-turn"));
+                }
+                self.inference_turns.push(json!(turn));
+                self.inference_labels.push(Some(label.into()));
+                self.inference_times.push(Instant::now());
+                self.inference_tags.push(Some(tag.clone()));
+                let mut message = self
+                    .inference_responses
+                    .pop_front()
+                    .unwrap_or_else(|| completed_summary("done"));
+                if message["type"] == "error" {
+                    return Err(MessageFailure {
+                        request_id: message["request_id"].as_str().map(str::to_owned),
+                        kind: message["code"].as_str().unwrap().into(),
+                        message: message["message"].as_str().unwrap().into(),
+                        retryable: message["details"]["retryable"] == true,
+                        details: message.get("details").filter(|v| !v.is_null()).cloned(),
+                    });
+                }
+                message["tag"] = tag;
+                Ok(json!([message]))
+            }
+        }
+    }
+}
+
+// Run the shipped driver in the real Workspace Lua VM with controlled gateway replies.
 struct Fixture {
     app: App,
     _root: tempfile::TempDir,
@@ -76,7 +274,10 @@ impl Fixture {
         .unwrap();
         app.world_mut().insert_component(owner, storage);
         let workspace = app.world_mut().spawn();
-        let address = app.world_mut().register_address(workspace, "/unit").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/unit")
+            .unwrap();
         app.world_mut().insert_component(workspace, address);
         app.world_mut().insert_component(
             workspace,
@@ -98,15 +299,16 @@ impl Fixture {
         let output = Arc::new(Mutex::new(Vec::new()));
         let forwarded = output.clone();
         let events = app.world().event_sender();
-        struct WakeQuery(async_runtime_plugin::Reply<Arc<Mutex<DriverWakeSlot>>>);
+        struct WakeQuery(async_runtime_plugin::Reply<Option<Arc<Mutex<DriverWakeSlot>>>>);
         impl core_plugin::Event for WakeQuery {}
         app.add_system(
             RuntimePlugin::UPDATE,
             core_plugin::system(move |w: &mut World| {
                 for query in w.event_reader::<WakeQuery>() {
-                    let _ = query
-                        .0
-                        .send(w.get_component::<DriverLuaVm>(owner).unwrap().wake.clone());
+                    let _ = query.0.send(
+                        w.get_component::<DriverLuaVm>(owner)
+                            .map(|vm| vm.wake.clone()),
+                    );
                 }
             })
             .on::<WakeQuery>(),
@@ -117,120 +319,87 @@ impl Fixture {
                 "agent_create"=>Ok(json!({"address":"/unit/driver-errors"})),
                 "task_append_output"=>{forwarded.lock().unwrap().push(args);Ok(Value::Null)},
                 "agent_info"=>Ok(json!({"address":"/unit/driver-errors","inference":{"model":"fixture"},"model":{"context_window_tokens":4096}})),
-                "wait"=>{let(tx,rx)=async_runtime_plugin::Reply::channel();events.send_event(WakeQuery(tx));let slot=rx.await.unwrap();tokio::select!{_=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}},
+                "wait"=>{
+                    let(tx,rx)=async_runtime_plugin::Reply::channel();
+                    events.send_event(WakeQuery(tx));
+                    let slot=rx.await.unwrap().ok_or_else(||LuaRuntimeError::new(LuaRuntimeErrorKind::Closed,"driver stopped"))?;
+                    tokio::select!{
+                        _=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),
+                        result=DriverWakeSlot::wait(slot)=>{result?;Ok(Value::Null)}
+                    }
+                },
                 "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
-                "mcl_execute"=>{let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text:args["instruction"].as_str().unwrap().into(),arguments:serde_json::from_value(args["arguments"].clone()).unwrap()},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});Ok(match rx.await.unwrap().unwrap(){MclValue::Unit=>json!({}),value=>serde_json::to_value(value).unwrap()})},
-                _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"unknown service")),
+                _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,format!("unknown service {method}"))),
             }
         })}));
         let commands = Arc::new(Mutex::new(Commands::default()));
         let state = commands.clone();
+        let gateway = MessageGateway::new(move |call| {
+            let mut state = state.lock().unwrap();
+            let result = match call.action {
+                MessageAction::Evaluate(expr) => {
+                    let mut bindings = BTreeMap::new();
+                    for reference in expr.references() {
+                        let (name, rows) = match &reference {
+                            Reference::Block(name) if name == "conversation" => {
+                                ("eval conversation", json!(state.conversation))
+                            }
+                            Reference::Resource(name)
+                                if name == "message:margatroid/assistant-soul:dev" =>
+                            {
+                                ("eval soul", json!([{"type":"system","content":"soul"}]))
+                            }
+                            Reference::Resource(name)
+                                if name == "message:margatroid/compact:dev" =>
+                            {
+                                ("eval compact", json!([{"type":"user","content":"compact"}]))
+                            }
+                            _ => panic!("unexpected reference {reference:?}"),
+                        };
+                        if let Err(err) = state.visit(name) {
+                            let _ = call.reply.send(Err(err));
+                            return;
+                        }
+                        bindings.insert(reference, serde_json::from_value(rows).unwrap());
+                    }
+                    Ok(expr.eval(&bindings).unwrap())
+                }
+                MessageAction::Execute(step, input) => state
+                    .effect(&step, rows(json!(input)))
+                    .map(|output| serde_json::from_value(output).unwrap()),
+            };
+            let _ = call.reply.send(result);
+        });
+        struct Ready(DriverLuaVmInstance);
+        impl core_plugin::Event for Ready {}
         app.add_system(
             RuntimePlugin::UPDATE,
             core_plugin::system(move |world: &mut World| {
-                let requests: Vec<_> = world.event_reader::<MclCommand>().into_iter().cloned().collect();
-                for request in requests {
-                    let text = request.instruction.text.as_str();
-                    let mut state = state.lock().unwrap();
-                    state.calls.push(text.to_owned());
-                    if text.starts_with("EFFECT inference ") {
-                        state.inference_turns.push(request.instruction.arguments[0].clone());
-                        assert_eq!(request.instruction.arguments.len(), 2);
-                        assert!(request.instruction.arguments[1].is_object());
-                        assert!(request.instruction.arguments[1]["token"].is_string());
-                        if text.contains("compact_context") {
-                            assert_eq!(text, "EFFECT inference (instructions, compact_context, compact_prompt) ? ?");
-                            assert_eq!(request.instruction.arguments[0], Value::Null);
-                        } else {
-                            assert_eq!(text, "EFFECT inference (instructions, conversation) ? ?");
-                        }
-                        let label = state.history.iter().rev().find(|item| item["type"] == "tag" && item["tag"]["token"] == request.instruction.arguments[1]["token"]).map(|item| {
-                            if item["tag"].get("retry").is_some() { "retry".to_owned() }
-                            else if item["tag"].get("compact").is_some() { "compact".to_owned() }
-                            else { "inference".to_owned() }
-                        });
-                        state.inference_labels.push(label);
-                        state.inference_times.push(Instant::now());
-                        state.inference_tags.push(Some(request.instruction.arguments[1].clone()));
-                    }
-                    let failed = state.fail.as_deref() == Some(text) || state.recovery_fail.as_deref() == Some(text);
-                    let result = if failed {
-                        if state.fail.as_deref() == Some(text) {
-                            state.fail = None;
-                            state.recovery_fail = state.recovery_after_failure.take();
-                        }
-                        if state.recovery_fail.as_deref() == Some(text) { state.recovery_fail = None; }
-                        MclValue::Error(json!({"type":"error", "message":format!("injected {text}"), "request_id":request.id}))
-                    } else if text == "CONFIG GET" {
-                        if state.malformed_config {
-                            state.malformed_config = false;
-                            MclValue::Unit
-                        } else {
-                            let mut config:toml::Table=toml::from_str("sandbox='read_only'\n[compaction]\nthreshold=0.8\nkeep_messages=2\n").unwrap();
-                            let initialization=state.initialization.clone().unwrap_or_else(||toml::from_str::<Value>(include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml")).unwrap()["initialization"].clone());
-                            config.insert("initialization".into(),toml::Value::try_from(initialization).unwrap());
-                            MclValue::Config(config)
-                        }
-                    } else if text=="EFFECT model_set ?"{MclValue::Unit
-                    } else if text == "GET conversation" {
-                        MclValue::Array(MessageArray::Message(state.conversation.clone()))
-                    } else if text == "EFFECT block_snapshot ?" {
-                        assert_eq!(request.instruction.arguments, vec![json!("conversation")]);
-                        let saved = state.conversation.clone();
-                        state.snapshots.push(saved);
-                        MclValue::Unit
-                    } else if text == "INJECT ? TO compact_context" {
-                        state.compact_prefixes.push(request.instruction.arguments[0].as_array().unwrap().clone());
-                        MclValue::Unit
-                    } else if text == "INJECT ? TO conversation" {
-                        state.conversation = request.instruction.arguments[0].as_array().unwrap().clone();
-                        MclValue::Unit
-                    } else if text == "GET pending[0]" {
-                        MclValue::Array(MessageArray::Message(state.pending.front().cloned().into_iter().collect()))
-                    } else if text == "INJECT [] TO pending[0,1]" {
-                        state.pending.pop_front();
-                        MclValue::Unit
-                    } else if text == "INJECT ? TO pending[-1]" {
-                        state.pending.extend(request.instruction.arguments[0].as_array().unwrap().iter().cloned());
-                        MclValue::Unit
-                    } else if text == "EFFECT history_append ?" {
-                        let mut recorded = Vec::new();
-                        for mut message in request.instruction.arguments[0].as_array().unwrap().iter().cloned() {
-                            if message.get("sequence").is_none() {
-                                message["sequence"] = json!(state.history.len() + 1);
-                                state.history.push(message.clone());
-                            }
-                            recorded.push(message);
-                        }
-                        MclValue::Array(MessageArray::Message(recorded))
-                    } else if text.starts_with("EFFECT inference ") && std::mem::take(&mut state.inference_error) {
-                        MclValue::Inference{message:json!({"type":"error","message":"provider connection refused","request_id":request.id,"tag":request.instruction.arguments[1]}),stop_reason:"error".into()}
-                    } else if text.starts_with("EFFECT inference ") {
-                        let mut message=state.inference_responses.pop_front().unwrap_or_else(||json!({"type":"assistant", "content":"done", "stop_reason":"completed"}));
-                        message["tag"] = request.instruction.arguments[1].clone();
-                        let stop_reason=if message["type"]=="error"{"error"}else{"completed"}.into();
-                        MclValue::Inference {message,stop_reason}
-                    } else if text == "EFFECT start_turn" {
-                        state.working = true;
-                        MclValue::Turn("driver-error-turn".into())
-                    } else if text == "EFFECT finish_turn" {
-                        state.working = false;
-                        state.finished += 1;
-                        MclValue::Unit
-                    } else {
-                        MclValue::Unit
-                    };
-                    drop(state);
-                    if text == "EFFECT ready" && !failed {
-                        world.driver_ready(&DriverLuaVmInstance {owner:match &request.source {mcl_core::MclSource::Entity{entity,..}=>*entity,_=>panic!("expected entity source")}, start_id:request.source.instance().unwrap().to_owned()}).unwrap();
-                    }
-                    if let Some(reply) = request.reply.lock().unwrap().take() {
-                        let _ = reply.send(Ok(result));
-                    }
+                let instances: Vec<_> = world
+                    .event_reader::<Ready>()
+                    .into_iter()
+                    .map(|e| e.0.clone())
+                    .collect();
+                for instance in instances {
+                    world.driver_ready(&instance).unwrap();
                 }
             })
-            .on::<MclCommand>(),
+            .on::<Ready>(),
         );
+        let events = app.world().event_sender();
+        let state = commands.clone();
+        app.world_mut()
+            .insert_resource(gateway.with_host(move |call| {
+                let ready = matches!(call.action, HostAction::Ready);
+                let result = state.lock().unwrap().host(call.action);
+                if ready && result.is_ok() {
+                    events.send_event(Ready(DriverLuaVmInstance {
+                        owner,
+                        start_id: call.source.instance().unwrap().to_owned(),
+                    }));
+                }
+                let _ = call.reply.send(result);
+            }));
         let exits = Arc::new(Mutex::new(Vec::new()));
         let records = exits.clone();
         app.add_system(
@@ -345,15 +514,17 @@ impl Fixture {
 async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
     for source in [ASSISTANT] {
         for stage in [
-            "GET pending[0]",
-            "INJECT [] TO pending[0,1]",
-            "EFFECT history_append ?",
-            "INJECT ? TO conversation[-1]",
-            "EFFECT start_turn",
-            "CONFIG GET",
-            "EFFECT inference (instructions, conversation) ? ?",
-            "INJECT ? TO pending[-1]",
-            "EFFECT finish_turn",
+            "block.take",
+            "history.append",
+            "block.append",
+            "turn.start",
+            "history.record",
+            "config.get",
+            "eval soul",
+            "eval conversation",
+            "inference",
+            "toolcall read_file",
+            "turn.finish",
         ] {
             let mut fixture = Fixture::new();
             let instance = fixture.start(source).await.unwrap();
@@ -361,8 +532,8 @@ async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
             {
                 let mut state = fixture.commands.lock().unwrap();
                 state.fail = Some(stage.into());
-                if stage == "CONFIG GET" {
-                    state.inference_responses.push_back(json!({"type":"assistant","content":"done","stop_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}));
+                if stage == "toolcall read_file" {
+                    state.inference_responses.push_back(tool_request());
                 }
             }
             fixture.wake(&instance);
@@ -477,9 +648,9 @@ async fn lua_programming_errors_are_logged_by_host_and_exit_without_script_recov
 async fn initialization_mcl_error_exits_through_host_without_ready() {
     for source in [ASSISTANT] {
         let mut fixture = Fixture::new();
-        fixture.commands.lock().unwrap().fail = Some("CONFIG GET".into());
+        fixture.commands.lock().unwrap().fail = Some("config.get".into());
         let failure = fixture.start(source).await.unwrap_err();
-        assert!(failure.to_string().contains("injected CONFIG GET"));
+        assert!(failure.to_string().contains("injected config.get"));
         assert!(
             !fixture
                 .commands
@@ -487,7 +658,7 @@ async fn initialization_mcl_error_exits_through_host_without_ready() {
                 .unwrap()
                 .calls
                 .iter()
-                .any(|call| call == "EFFECT ready")
+                .any(|call| call == "agent.ready")
         );
         let logs = storage_core::read_agent_logs(
             fixture
@@ -506,7 +677,7 @@ async fn initialization_mcl_error_exits_through_host_without_ready() {
                 .raw_error
                 .as_deref()
                 .unwrap()
-                .contains("injected CONFIG GET")
+                .contains("injected config.get")
         );
         fixture.close(None).await;
     }
@@ -527,27 +698,29 @@ async fn compaction_snapshots_before_replacement_and_preserves_context_on_snapsh
                 let mut state = fixture.commands.lock().unwrap();
                 state.conversation = original.clone();
                 if fail_snapshot {
-                    state.fail = Some("EFFECT block_snapshot ?".into());
+                    state.fail = Some("block.snapshot".into());
                 }
             }
             let prefix = source.split("\n    initialize()\n").next().unwrap();
             let program = format!(
                 r#"{prefix}
-local before = #command("GET conversation").Array.Message
-assert(maybe_compact({{}}) == false)
-local needed = maybe_compact({{usage = {{input_tokens = {tokens}, output_tokens = 0}}}})
+local before = evaluate(conversation):len()
+local function assistant(usage)
+    return margatroid.message:from_table({{{{type="assistant", content="answer", usage=usage}}}})
+end
+assert(maybe_compact(assistant()) == false)
+local needed = maybe_compact(assistant({{input_tokens = {tokens}, output_tokens = 0}}))
 assert(type(needed) == "boolean")
 assert(needed == ({tokens} >= 4096 * 0.8))
-assert(#command("GET conversation").Array.Message == before)
+assert(evaluate(conversation):len() == before)
 if needed then
-    local result = compact()
-    assert(result.type == "assistant" and result.content == "done")
-    assert(#command("GET conversation").Array.Message == before)
-    process_compaction(result)
+    local result, err, tag, split = compact()
+    assert(result:kind() == "assistant" and result:content() == "done")
+    assert(evaluate(conversation):len() == before)
+    assert(process_compaction(result, err, tag, split))
 end
-local marker = {{type = "user", content = "probe-ok"}}
-command("EFFECT history_append ?", {{{{marker}}}})
-command("EFFECT ready")
+checked(margatroid.history:append(margatroid.message:from_table({{{{type="user",content="probe-ok"}}}})))
+checked(margatroid.agent:ready())
 margatroid:wait(agent.address)
 end
 "#
@@ -558,23 +731,13 @@ end
                     started
                         .unwrap_err()
                         .to_string()
-                        .contains("injected EFFECT block_snapshot")
+                        .contains("injected block.snapshot")
                 );
                 {
                     let state = fixture.commands.lock().unwrap();
                     assert_eq!(state.conversation, original);
-                    assert!(
-                        !state
-                            .calls
-                            .iter()
-                            .any(|c| c == "INJECT @soul TO instructions")
-                    );
-                    assert!(
-                        !state
-                            .calls
-                            .iter()
-                            .any(|call| call == "INJECT ? TO conversation")
-                    );
+                    assert!(state.snapshots.is_empty());
+                    assert!(!state.calls.iter().any(|call| call == "block.set"));
                 }
                 fixture.close(None).await;
                 continue;
@@ -591,12 +754,7 @@ end
                 if tokens == 0 || fail_snapshot {
                     assert_eq!(state.conversation, original);
                     assert!(state.snapshots.is_empty());
-                    assert!(
-                        !state
-                            .calls
-                            .iter()
-                            .any(|c| c == "INJECT ? TO conversation")
-                    );
+                    assert!(!state.calls.iter().any(|c| c == "block.set"));
                 } else {
                     assert!(
                         state
@@ -616,30 +774,18 @@ end
                     let snap = state
                         .calls
                         .iter()
-                        .position(|c| c == "EFFECT block_snapshot ?")
+                        .position(|c| c == "block.snapshot")
                         .unwrap();
-                    let replace = state
-                        .calls
-                        .iter()
-                        .position(|c| c == "INJECT ? TO conversation")
-                        .unwrap();
+                    let replace = state.calls.iter().position(|c| c == "block.set").unwrap();
                     let refresh_compact = state
                         .calls
                         .iter()
-                        .position(|c| c == "INJECT @compact TO compact_prompt")
+                        .position(|c| c == "eval compact")
                         .unwrap();
-                    let inference = state
-                        .calls
-                        .iter()
-                        .position(|c| c.starts_with("EFFECT inference "))
-                        .unwrap();
-                    let refresh_soul = state
-                        .calls
-                        .iter()
-                        .position(|c| c == "INJECT @soul TO instructions")
-                        .unwrap();
+                    let inference = state.calls.iter().position(|c| c == "inference").unwrap();
+                    let refresh_soul = state.calls.iter().position(|c| c == "eval soul").unwrap();
                     assert!(refresh_compact < inference);
-                    assert!(snap < replace && replace < refresh_soul);
+                    assert!(refresh_soul < inference && inference < snap && snap < replace);
                 }
             }
             fixture.close(Some(instance)).await;
@@ -647,16 +793,8 @@ end
     }
 }
 
-fn compaction_functions(source: &str) -> String {
-    let prefix = source.split("\n    initialize()\n").next().unwrap();
-    let handlers = source
-        .split("    local function finish_turn()")
-        .nth(1)
-        .unwrap()
-        .split("    local function inject_context(message)")
-        .next()
-        .unwrap();
-    format!("{prefix}\n    local function finish_turn(){handlers}")
+fn compaction_functions(source: &str) -> &str {
+    source.split_once("\n    initialize()\n").unwrap().0
 }
 
 #[tokio::test]
@@ -673,17 +811,17 @@ async fn compact_returns_error_or_compact_without_history_or_context_updates_unt
         {
             let mut state = fixture.commands.lock().unwrap();
             state.conversation = original.clone();
-            state.inference_error = true;
+            state.inference_responses.push_back(json!({"type":"error","code":"RequestFailed","message":"provider connection refused"}));
         }
         let prefix = compaction_functions(source);
         let program = format!(
             r#"{prefix}
-local failed=compact()
-assert(failed.type=="error" and failed.message=="provider connection refused")
-assert(#command("GET conversation").Array.Message==4)
-process_compaction(failed)
-assert(#command("GET conversation").Array.Message==4)
-command("EFFECT ready")
+local result, failed, tag=compact()
+assert(not result and failed.message=="provider connection refused")
+assert(evaluate(conversation):len()==4)
+assert(not process_compaction(result, failed, tag))
+assert(evaluate(conversation):len()==4)
+checked(margatroid.agent:ready())
 margatroid:wait(agent.address)
 end
 "#
@@ -701,29 +839,15 @@ end
                 json!({"token":state.history[0]["tag"]["token"],"failed":{}})
             );
             assert_eq!(state.history[1]["message"], "provider connection refused");
-            assert!(
-                !state
-                    .calls
-                    .iter()
-                    .any(|c| c == "INJECT @soul TO instructions")
-            );
+            assert_eq!(state.calls.iter().filter(|c| *c == "eval soul").count(), 1);
             let refresh = state
                 .calls
                 .iter()
-                .position(|c| c == "INJECT @compact TO compact_prompt")
+                .position(|c| c == "eval compact")
                 .unwrap();
-            let inference = state
-                .calls
-                .iter()
-                .position(|c| c.starts_with("EFFECT inference "))
-                .unwrap();
+            let inference = state.calls.iter().position(|c| c == "inference").unwrap();
             assert!(refresh < inference);
-            assert!(
-                !state
-                    .calls
-                    .iter()
-                    .any(|call| call == "INJECT ? TO conversation")
-            );
+            assert!(!state.calls.iter().any(|call| call == "block.set"));
         }
         fixture.close(Some(instance)).await;
     }
@@ -736,10 +860,10 @@ async fn manual_compaction_without_earlier_context_returns_and_records_error_wit
         let prefix = compaction_functions(source);
         let program = format!(
             r#"{prefix}
-local result=compact()
-assert(result.type=="error" and result.message=="No earlier context to compact")
-process_compaction(result)
-command("EFFECT ready")
+local result, err, tag=compact()
+assert(not result and err.message=="No earlier context to compact")
+assert(not process_compaction(result, err, tag))
+checked(margatroid.agent:ready())
 margatroid:wait(agent.address)
 end
 "#
@@ -756,70 +880,63 @@ end
             );
             assert!(state.conversation.is_empty());
             assert!(state.snapshots.is_empty());
-            assert!(
-                !state
-                    .calls
-                    .iter()
-                    .any(|call| call.starts_with("EFFECT inference"))
-            );
+            assert!(!state.calls.iter().any(|call| call == "inference"));
         }
         fixture.close(Some(instance)).await;
     }
 }
 
 #[tokio::test]
-async fn configured_initialization_runs_defaults_before_custom_and_stops_on_custom_error() {
-    for source in [ASSISTANT] {
-        for fail_custom in [false, true] {
-            let mut fixture = Fixture::new();
-            {
-                let mut state = fixture.commands.lock().unwrap();
-                state.initialization = Some(
-                    json!({"default":[{"command":"CREATE TEMP BLOCK defaults","arguments":[]},{"command":"INJECT [] TO defaults","arguments":[]}],"custom":[{"command":"CREATE TEMP BLOCK custom","arguments":[]},{"command":"INJECT [] TO custom","arguments":[]}]}),
-                );
-                if fail_custom {
-                    state.fail = Some("CREATE TEMP BLOCK custom".into());
-                }
+async fn configured_initialization_imports_before_custom_and_stops_on_custom_error() {
+    for failure in [
+        None,
+        Some("injected toolcall skill_register"),
+        Some("tool reported failure"),
+    ] {
+        let mut fixture = Fixture::new();
+        {
+            let mut state = fixture.commands.lock().unwrap();
+            state.initialization = Some(json!({"custom":[
+                {"tool":"skill_register","arguments":r#"{"path":"example"}"#},
+                {"tool":"mcp_register","arguments":"{}"}
+            ]}));
+            if failure == Some("tool reported failure") {
+                state.tool_failure = failure.map(String::from);
+            } else if failure.is_some() {
+                state.fail = Some("toolcall skill_register".into());
             }
-            let started = fixture.start(source).await;
-            if fail_custom {
-                assert!(
-                    started
-                        .as_ref()
-                        .unwrap_err()
-                        .to_string()
-                        .contains("injected CREATE TEMP BLOCK custom")
-                );
-            } else {
-                assert!(started.is_ok());
-            }
-            {
-                let state = fixture.commands.lock().unwrap();
-                let find = |text: &str| state.calls.iter().position(|command| command == text);
-                assert!(
-                    find("CREATE TEMP BLOCK defaults").unwrap()
-                        < find("INJECT [] TO defaults").unwrap()
-                );
-                assert!(
-                    find("INJECT [] TO defaults").unwrap()
-                        < find("CREATE TEMP BLOCK custom").unwrap()
-                );
-                if fail_custom {
-                    assert!(find("INJECT [] TO custom").is_none());
-                    assert!(find("EFFECT ready").is_none());
-                } else {
-                    assert!(
-                        find("CREATE TEMP BLOCK custom").unwrap()
-                            < find("INJECT [] TO custom").unwrap()
-                    );
-                    assert!(
-                        find("INJECT [] TO custom").unwrap()
-                            < find("EFFECT ready").unwrap()
-                    );
-                }
-            }
-            fixture.close(started.ok()).await;
         }
+        let started = fixture.start(ASSISTANT).await;
+        if let Some(error) = failure {
+            assert!(started.as_ref().unwrap_err().to_string().contains(error));
+        } else {
+            assert!(started.is_ok());
+        }
+        {
+            let state = fixture.commands.lock().unwrap();
+            let find = |text: &str| state.calls.iter().position(|command| command == text);
+            let first = find("toolcall skill_register").unwrap();
+            let wrapper = find("tools.set_wrapper").unwrap();
+            for op in [
+                "block.create conversation",
+                "block.create pending",
+                "tools.import skill_register",
+                "tools.import mcp_register",
+                "tools.import_wrapper workspace_write",
+            ] {
+                assert!(find(op).unwrap() < wrapper);
+            }
+            assert!(wrapper < first);
+            if failure.is_some() {
+                assert!(find("toolcall mcp_register").is_none());
+                assert!(find("agent.ready").is_none());
+            } else {
+                let second = find("toolcall mcp_register").unwrap();
+                assert!(first < second && second < find("agent.ready").unwrap());
+            }
+            assert!(state.history.is_empty() && state.conversation.is_empty());
+        }
+        fixture.close(started.ok()).await;
     }
 }
 
@@ -828,6 +945,59 @@ fn oversized_error() -> Value {
 }
 fn completed_summary(content: &str) -> Value {
     json!({"type":"assistant","content":content,"stop_reason":"completed"})
+}
+
+fn tool_request() -> Value {
+    json!({"type":"assistant","stop_reason":"tool_calls","tool_calls":[
+        {"id":"a","tool_name":"read_file","arguments":"{}"},
+        {"id":"b","tool_name":"list_dir","arguments":"{}"}
+    ]})
+}
+
+#[tokio::test]
+async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_pending_user() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    fixture.settle().await;
+    {
+        let mut state = fixture.commands.lock().unwrap();
+        state
+            .pending
+            .push_back(json!({"type":"user","content":"first"}));
+        state.tool_failure = Some("file not found".into());
+        state.inference_responses = VecDeque::from([
+            tool_request(),
+            completed_summary("first answer"),
+            completed_summary("second answer"),
+        ]);
+    }
+    fixture.wake(&instance);
+    let commands = fixture.commands.clone();
+    fixture
+        .drive(|| (commands.lock().unwrap().finished == 2).then_some(()))
+        .await;
+    {
+        let state = commands.lock().unwrap();
+        assert_eq!(state.inference_turns.len(), 3);
+        assert!(state.pending.is_empty());
+        let rows = &state.conversation;
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[0]["content"], "first");
+        assert_eq!(rows[1]["tool_calls"], tool_request()["tool_calls"]);
+        assert_eq!(rows[2]["tool_call_id"], "a");
+        assert_eq!(rows[2]["failed"], true);
+        assert_eq!(rows[2]["content"], "file not found");
+        assert_eq!(rows[3]["tool_call_id"], "b");
+        assert_eq!(rows[3]["failed"], false);
+        assert_eq!(rows[4]["content"], "first answer");
+        assert_eq!(rows[5]["content"], "next message");
+        assert_eq!(rows[6]["content"], "second answer");
+    }
+    fixture.close(Some(instance)).await;
+}
+
+fn current_user() -> Value {
+    json!({"type":"user","content":"next message","sequence":1})
 }
 
 #[tokio::test]
@@ -841,11 +1011,11 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
         json!({"type":"user","content":"second question"}),
         json!({"type":"assistant","content":"second answer"}),
         json!({"type":"user","content":"latest question"}),
-        json!({"type":"assistant","content":"latest answer"}),
+        current_user(),
     ];
     {
         let mut state = fixture.commands.lock().unwrap();
-        state.conversation = original.clone();
+        state.conversation = original[..5].to_vec();
         state.inference_responses = VecDeque::from([
             oversized_error(),
             completed_summary("checkpoint"),
@@ -883,7 +1053,8 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
             state.conversation[0],
             json!({"type":"user","content":"Conversation checkpoint:\ncheckpoint"})
         );
-        assert_eq!(&state.conversation[1..], &original[4..]);
+        assert_eq!(&state.conversation[1..3], &original[4..]);
+        assert_eq!(state.conversation[3]["content"], "resumed");
         assert_eq!(
             state
                 .history
@@ -910,19 +1081,17 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
         let snapshot = state
             .calls
             .iter()
-            .position(|call| call == "EFFECT block_snapshot ?")
+            .position(|call| call == "block.snapshot")
             .unwrap();
         let replace = state
             .calls
             .iter()
-            .position(|call| call == "INJECT ? TO conversation")
+            .position(|call| call == "block.set")
             .unwrap();
         let retry = state
             .calls
             .iter()
-            .rposition(|call| {
-                call == "EFFECT inference (instructions, conversation) ? ?"
-            })
+            .rposition(|call| call == "inference")
             .unwrap();
         assert!(snapshot < replace && replace < retry);
     }
@@ -965,16 +1134,15 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             json!({"type":"user","content":"earlier question"}),
             json!({"type":"assistant","content":"earlier answer"}),
             json!({"type":"user","content":"recent question"}),
-            json!({"type":"assistant","content":"recent answer"}),
+            current_user(),
         ];
         {
             let mut state = fixture.commands.lock().unwrap();
-            state.conversation = original.clone();
-            state.pending.push_back(oversized_error());
+            state.conversation = original[..3].to_vec();
+            state.inference_responses.push_back(oversized_error());
             state.inference_responses.push_back(summary.clone());
-            state.working = true;
         }
-        fixture.app.world().driver_wake(&instance).unwrap();
+        fixture.wake(&instance);
         let commands = fixture.commands.clone();
         fixture
             .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -984,12 +1152,15 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             assert_eq!(state.conversation, original);
             assert!(state.snapshots.is_empty());
             assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
-            assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
+            assert_eq!(
+                inference_phases(&state),
+                vec![Some("inference".into()), Some("compact".into())]
+            );
             let failures = failed_markers(&state);
             assert_eq!(failures.len(), 2);
             assert_eq!(
                 failures[0]["tag"]["token"],
-                state.inference_tags[0].as_ref().unwrap()["token"]
+                state.inference_tags[1].as_ref().unwrap()["token"]
             );
             assert_ne!(failures[0]["tag"]["token"], failures[1]["tag"]["token"]);
             assert!(state.inference_responses.is_empty());
@@ -1012,7 +1183,7 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
         fixture.settle().await;
         assert_eq!(
             inference_phases(&fixture.commands.lock().unwrap()),
-            vec![Some("compact".into())]
+            vec![Some("inference".into()), Some("compact".into())]
         );
         let logs = storage_core::read_agent_logs(
             fixture
@@ -1044,18 +1215,16 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
 }
 
 #[tokio::test]
-async fn oversized_body_without_earlier_context_finishes_without_inference_or_replacement() {
+async fn oversized_body_without_earlier_context_finishes_without_summary_or_replacement() {
     let mut fixture = Fixture::new();
     let instance = fixture.start(ASSISTANT).await.unwrap();
     fixture.settle().await;
-    let original = vec![json!({"type":"user","content":"only current request"})];
+    let original = vec![current_user()];
     {
         let mut state = fixture.commands.lock().unwrap();
-        state.conversation = original.clone();
-        state.pending.push_back(oversized_error());
-        state.working = true;
+        state.inference_responses.push_back(oversized_error());
     }
-    fixture.app.world().driver_wake(&instance).unwrap();
+    fixture.wake(&instance);
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1065,16 +1234,16 @@ async fn oversized_body_without_earlier_context_finishes_without_inference_or_re
         assert_eq!(state.conversation, original);
         assert!(state.snapshots.is_empty());
         assert!(state.compact_prefixes.is_empty());
-        assert!(state.inference_tags.is_empty());
+        assert_eq!(inference_phases(&state), vec![Some("inference".into())]);
         assert!(!state.working);
-        assert_eq!(state.history.len(), 5);
-        assert_eq!(state.history[2]["message"], "No earlier context to compact");
+        assert_eq!(state.history.len(), 7);
+        assert_eq!(state.history[4]["message"], "No earlier context to compact");
         assert_eq!(failed_markers(&state).len(), 2);
         assert_eq!(
-            state.history[3]["tag"]["token"],
-            state.history[1]["tag"]["token"]
+            state.history[5]["tag"]["token"],
+            state.history[3]["tag"]["token"]
         );
-        assert!(state.history[4]["tag"]["failed"].is_object());
+        assert!(state.history[6]["tag"]["failed"].is_object());
     }
     fixture.close(Some(instance)).await;
 }
@@ -1088,17 +1257,16 @@ async fn other_errors_finish_without_compaction() {
         let original = vec![
             json!({"type":"user","content":"earlier"}),
             json!({"type":"assistant","content":"answer"}),
-            json!({"type":"user","content":"recent"}),
+            current_user(),
         ];
         {
             let mut state = fixture.commands.lock().unwrap();
-            state.conversation = original.clone();
+            state.conversation = original[..2].to_vec();
             state
-                .pending
+                .inference_responses
                 .push_back(json!({"type":"error","code":code,"message":"upstream error"}));
-            state.working = true;
         }
-        fixture.app.world().driver_wake(&instance).unwrap();
+        fixture.wake(&instance);
         let commands = fixture.commands.clone();
         fixture
             .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1107,11 +1275,11 @@ async fn other_errors_finish_without_compaction() {
             let state = fixture.commands.lock().unwrap();
             assert_eq!(state.conversation, original);
             assert!(state.compact_prefixes.is_empty());
-            assert!(state.inference_tags.is_empty());
+            assert_eq!(inference_phases(&state), vec![Some("inference".into())]);
             assert!(state.snapshots.is_empty());
             assert!(!state.working);
-            assert_eq!(state.history.len(), 2);
-            assert_eq!(state.history[0]["code"], code);
+            assert_eq!(state.history.len(), 4);
+            assert_eq!(state.history[2]["code"], code);
             assert_eq!(failed_markers(&state).len(), 1);
         }
         fixture.close(Some(instance)).await;
@@ -1127,18 +1295,19 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
         json!({"type":"user","content":"tiny"}),
         json!({"type":"assistant","content":"short"}),
         json!({"type":"user","content":"latest question"}),
-        json!({"type":"assistant","content":"latest answer"}),
+        current_user(),
     ];
     let summary = "a usable summary ".repeat(100);
     {
         let mut state = fixture.commands.lock().unwrap();
-        state.conversation = original.clone();
-        state.pending.push_back(oversized_error());
-        state.inference_responses =
-            VecDeque::from([completed_summary(&summary), completed_summary("resumed")]);
-        state.working = true;
+        state.conversation = original[..3].to_vec();
+        state.inference_responses = VecDeque::from([
+            oversized_error(),
+            completed_summary(&summary),
+            completed_summary("resumed"),
+        ]);
     }
-    fixture.app.world().driver_wake(&instance).unwrap();
+    fixture.wake(&instance);
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1149,13 +1318,18 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
         assert_eq!(state.snapshots, vec![original.clone()]);
         assert_eq!(
             inference_phases(&state),
-            vec![Some("compact".into()), Some("retry".into())]
+            vec![
+                Some("inference".into()),
+                Some("compact".into()),
+                Some("retry".into())
+            ]
         );
         assert_eq!(
             state.conversation[0]["content"],
             format!("Conversation checkpoint:\n{summary}")
         );
-        assert_eq!(&state.conversation[1..], &original[2..]);
+        assert_eq!(&state.conversation[1..3], &original[2..]);
+        assert_eq!(state.conversation[3]["content"], "resumed");
     }
     fixture.close(Some(instance)).await;
 }
@@ -1163,9 +1337,12 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
 #[tokio::test]
 async fn child_reports_only_current_assistant_branch_and_not_injected_history() {
     let mut fixture = Fixture::new();
-    fixture.commands.lock().unwrap().pending.push_back(
-        json!({"type":"inject","messages":[{"type":"assistant","content":"historical assistant"}]}),
-    );
+    {
+        let mut state = fixture.commands.lock().unwrap();
+        let injected = json!({"type":"assistant","content":"historical assistant","sequence":1});
+        state.history.push(injected.clone());
+        state.conversation.push(injected);
+    }
     let instance = fixture
         .start_arguments(
             ASSISTANT,
@@ -1258,38 +1435,42 @@ fn retry_markers(state: &Commands) -> Vec<&Value> {
 #[tokio::test]
 async fn transient_failures_wait_five_seconds_and_queue_success_with_the_original_tag() {
     let mut fixture = Fixture::new();
-    let instance = fixture.start(ASSISTANT).await.unwrap();
+    let source = ASSISTANT.replace(
+        "local message = infer()",
+        "local message = infer({token='persistent-retry-group',custom={opaque={1,true}}})",
+    );
+    let instance = fixture.start(&source).await.unwrap();
     fixture.settle().await;
     let original_tag = json!({"token":"persistent-retry-group","custom":{"opaque":[1,true]}});
     {
         let mut state = fixture.commands.lock().unwrap();
-        let mut failure = retry_error("Timeout", Value::Null, "original");
-        failure["tag"] = original_tag.clone();
-        state.pending.push_back(failure);
-        state.working = true;
         state.inference_responses = VecDeque::from([
+            retry_error("Timeout", Value::Null, "original"),
             retry_error("RequestFailed", Value::Null, "retry-one"),
             completed_summary("resumed after retry"),
         ]);
     }
-    let started = Instant::now();
-    fixture.app.world().driver_wake(&instance).unwrap();
+    fixture.wake(&instance);
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
         .await;
     {
         let state = fixture.commands.lock().unwrap();
-        assert_eq!(
-            state.inference_tags,
-            vec![Some(original_tag.clone()), Some(original_tag.clone())]
-        );
-        assert_eq!(state.inference_turns, vec![Value::Null, Value::Null]);
+        assert_eq!(state.inference_tags, vec![Some(original_tag.clone()); 3]);
+        assert_eq!(state.inference_turns, vec![json!("driver-error-turn"); 3]);
         assert_eq!(
             inference_phases(&state),
-            vec![Some("retry".into()), Some("retry".into())]
+            vec![
+                Some("inference".into()),
+                Some("retry".into()),
+                Some("retry".into())
+            ]
         );
-        assert!(state.inference_times[0].duration_since(started) >= Duration::from_secs(5));
+        assert!(
+            state.inference_times[2].duration_since(state.inference_times[1])
+                >= Duration::from_secs(5)
+        );
         assert!(
             state.inference_times[1].duration_since(state.inference_times[0])
                 >= Duration::from_secs(5)
@@ -1428,7 +1609,11 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
 async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
     let mut cases = Vec::new();
     for status in [408, 425, 429, 500, 502, 503, 504] {
-        cases.push(("ResponseStatus", json!({"http_status":status,"retryable":true}), true));
+        cases.push((
+            "ResponseStatus",
+            json!({"http_status":status,"retryable":true}),
+            true,
+        ));
     }
     for code in [
         "server_is_overloaded",
@@ -1439,15 +1624,19 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
         "upstream_error",
         "stream_read_error",
     ] {
-        cases.push(("ProviderError", json!({"provider_code":code,"retryable":true}), true));
+        cases.push((
+            "ProviderError",
+            json!({"provider_code":code,"retryable":true}),
+            true,
+        ));
     }
-    cases.push((
-        "ProviderError",
-        json!({"retryable":true}),
-        true,
-    ));
+    cases.push(("ProviderError", json!({"retryable":true}), true));
     for status in [400, 401, 402, 403, 404, 413, 501] {
-        cases.push(("ResponseStatus", json!({"http_status":status,"retryable":false}), false));
+        cases.push((
+            "ResponseStatus",
+            json!({"http_status":status,"retryable":false}),
+            false,
+        ));
     }
     cases.extend([
         (
@@ -1457,7 +1646,11 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
         ),
         ("ResponseInvalid", Value::Null, false),
         ("ResponseInvalid", json!({"retryable":true}), false),
-        ("ProviderError", json!({"provider_code":"upstream_error","retryable":false}), false),
+        (
+            "ProviderError",
+            json!({"provider_code":"upstream_error","retryable":false}),
+            false,
+        ),
         ("ProviderError", json!({"retryable":"true"}), false),
         ("ProviderError", Value::Null, false),
         ("InvalidParameters", Value::Null, false),
@@ -1469,14 +1662,9 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
             fixture.settle().await;
             {
                 let mut state = fixture.commands.lock().unwrap();
-                state.pending.push_back({
-                    let mut failure = retry_error(code, details.clone(), "classified-error");
-                    failure["tag"] = json!({"token":"classified-group"});
-                    failure
-                });
-                state.working = true;
+                state.inference_responses.push_back(retry_error(code, details.clone(), "classified-error"));
             }
-            fixture.app.world().driver_wake(&instance).unwrap();
+            fixture.wake(&instance);
             let commands = fixture.commands.clone();
             fixture
                 .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1485,7 +1673,7 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
                 let state = fixture.commands.lock().unwrap();
                 assert_eq!(
                     state.inference_tags.len(),
-                    usize::from(expected_retry),
+                    1 + usize::from(expected_retry),
                     "{code}: {details}"
                 );
                 assert_eq!(
@@ -1506,7 +1694,7 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
                 if !expected_retry {
                     assert_eq!(
                         failures[0]["tag"],
-                        json!({"token":"classified-group","failed":{}})
+                        json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}})
                     );
                     assert_eq!(state.history.last().unwrap(), failures[0]);
                 }

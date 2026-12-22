@@ -16,7 +16,38 @@
 
 服务端通过对应的响应类型交付查询结果，通过 `*.sync` 消息交付状态变化。响应携带请求ID；同步消息按地址、记录序号或生成ID关联来源。
 
-通常先发送 `connection.register`，以webui标签和可选名称建立连接身份；成功client返回name和client_type。连接记录由Clients Resource管理，Workspace与Agent承担节点寻址。随后查询Workspace和Agent，再发送MCL或生命周期操作。执行与实体查找由 [DTO层](../dto/README.md)完成。
+先发送 `connection.register`，以webui标签和可选名称建立连接身份；成功client返回name和client_type。连接记录由Clients Resource管理。查询Workspace和Agent后，使用绝对节点地址提交操作。[DTO层](../dto/README.md)负责查找目标并调用领域入口。
+
+以下操作的 `message` 都必须包含 `address`。表中只列其余字段，`?` 表示可省略。响应 `type` 为请求名追加 `.result`，携带原 `id`；成功时 `success: true` 和裸 `data`，失败时 `success: false` 和 `error`，不带 `data`。不再提供通用命令入口或 `kind/value` 结果包装。
+
+| 请求 type | 其他字段 | 成功 data |
+| --- | --- | --- |
+| `agent.message.send` | `messages` | `true` |
+| `agent.evaluate` | `expression` 字符串 | 标准消息数组 |
+| `agent.config.get` | 无 | 完整配置对象 |
+| `agent.config.set` | `path`、`value` | `true` |
+| `agent.config.delete` | `path` | `true` |
+| `agent.model.set` | `parameters` 对象 | `true` |
+| `agent.block.create` | `block`、`temporary?`（默认 false） | `true` |
+| `agent.block.set`、`agent.block.append` | `block`、`messages` | `true` |
+| `agent.block.snapshot` | `block` | `true` |
+| `agent.block.snapshots` | `block` | 含 `timeline` 和 `snapshots` 的对象 |
+| `agent.block.restore` | `block`、`id`（快照编号，非信封请求 ID） | `true` |
+| `agent.turn.start` | 无 | 回合字符串 |
+| `agent.turn.finish` | `turn` | `true` |
+| `agent.wake` | 无 | `true` |
+| `agent.tool.import` | `alias`、`locator`（`tool:scope/name:tag`） | `true` |
+| `agent.tool.call` | `messages`、`turn?` | 工具结果消息数组 |
+
+操作的 `messages` 使用标准消息数组（system、user、assistant、tool_call），不得指定 `sequence`。发送用户输入只接受非空 user 序列。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、追加历史或开始回合。例如：
+
+```json
+{"type":"agent.tool.call","id":"run-1","message":{"address":"/demo/assistant","messages":[{"type":"assistant","tool_calls":[{"id":"call-1","tool_name":"lookup","arguments":"{}"}]}]}}
+```
+
+```json
+{"type":"agent.tool.call.result","id":"run-1","success":true,"data":[{"type":"tool_call","tool_call_id":"call-1","tool_name":"lookup","content":"done","data":[],"failed":false}]}
+```
 
 ## 在Rust中解析请求
 
@@ -38,7 +69,7 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 
 | 类型 | 用途 |
 | --- | --- |
-| `ClientMessage` | 连接注册、配置、资源、Workspace、Agent和MCL请求 |
+| `ClientMessage` | 连接注册、配置、资源、Workspace、Agent查询与操作 |
 | `ServerMessage` | 请求响应与主动同步 |
 | `AgentMessageDto` | system、user、assistant、tool_call、inject、error和tag消息 |
 | `WorkspaceInfoDto` | Workspace状态及持久Agent登记 |
@@ -47,11 +78,11 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 | `AgentUiBundleDto` | 带revision和文件内容的Driver UI资源集合 |
 | `ProtocolError` / `ProtocolErrorDto` | Rust错误与网络错误载荷 |
 
-工具投影 `AgentToolDto` 包含alias、description、input_schema、script_path及任务归属字段；script_path为实际Lua脚本的绝对路径。完整变体和字段集中在 [types.rs](src/types.rs)。节点地址使用 `/demo/assistant` 这类绝对路径，文件资源地址使用 `tool:margatroid/task-list:dev` 这类完整标识。
+工具投影 `AgentToolDto` 包含alias、description、input_schema、script_path及任务归属字段；script_path为实际Lua脚本的绝对路径。完整变体和字段集中在 [types.rs](src/types.rs)。节点地址使用 `/demo/assistant` 这类绝对路径，文件资源地址使用 `tool:margatroid/task-list:dev` 这类完整标识。`resource.req` 的类型为 driver、tool、message 或 wrapper。
 
 每类AgentMessage可提供extension对象，用于保留消息扩展语义；省略表示缺省，字段存在时要求JSON对象。客户端提交的参数（包括扩展）受结构预算约束；服务端保存与传递完整记录，不对内部组合的上下文或分页记录套用客户端参数的累计节点/深度预算。extension与Driver展示标签tag独立，具体厂商回放属于对应适配层的后续实现。
 
-assistant的stop_reason仅表达completed、tool_calls、length和content_filter四种标准结束原因。Driver定义的压缩、重试等过程状态保存在tag对象，tag内部字段保持不透明。MCL推理结果包装层的stop_reason="error"专用于错误结果交付。
+assistant的stop_reason仅表达completed、tool_calls、length和content_filter四种标准结束原因。Driver定义的压缩、重试等过程状态保存在tag对象，tag内部字段保持不透明。
 
 ## 流式生成与历史记录
 
@@ -61,7 +92,7 @@ assistant的stop_reason仅表达completed、tool_calls、length和content_filter
 
 `turn` 表示显式回合关联，`tag` 为Driver自定义对象；各类AgentMessage可携带它，纯tag类型要求该对象。inject复用四种基础消息并保持标签。推理、压缩与重试通过资源定义的token及标签内容关联，同一generation沿用同一tag。
 
-持久消息使用实际 `history_sequence`，并与消息的 `sequence` 对应。生成full的history_sequence为null；持久消息full的generation与顶层执行tag为null，消息自身tag保留历史内容。历史、MCL及日志分页使用排他序号边界，结果按序号升序交付。
+持久消息使用实际 `history_sequence`，并与消息的 `sequence` 对应。生成full的history_sequence为null；持久消息full的generation与顶层执行tag为null，消息自身tag保留历史内容。历史、操作审计及日志分页使用排他序号边界，结果按序号升序交付。`agent.mcl.req`、`agent.mcl.res` 和 `agent.mcl.sync` 暂沿原记录名称，表示操作审计查询、分页响应与增量通知，不能提交执行指令。
 
 完整内部压缩上下文可能超过客户端参数的100000节点预算；记录同步和查询仍须完整返回，不能因此阻塞后续用户消息或工具完成记录。`tests/envelope.rs`覆盖单条大型审计、50条累计超预算的审计页及客户端入站预算仍有效；`cargo test -p margatroid_protocol`运行协议回归。
 

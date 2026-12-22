@@ -25,13 +25,13 @@ parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError>
     行为：反序列化JSON，校验type、请求id、message对象、字段形状；不设置网络信封字节上限；拒绝未知type及已删除旧字段，不负责领域受理。
 
 encode_server_message(message: &ServerMessage) -> Result<String, ProtocolError>
-    行为：按具体variant序列化顶层字段；校验成功/失败互斥、必需结果；不限制序列化后信封字节数；sync不生成请求id。MCL返回Turn时data.kind=turn且value为非空字符串；不新增消息type。推理chunk的turn必有且可空，None自由调用为null，full保留同一可选关联。
+    行为：按具体variant序列化顶层字段；校验成功/失败互斥、必需结果；不限制序列化后信封字节数；sync不生成请求id。Agent操作按AgentOperationResultKind编码，data直接承载结果。推理chunk的turn必有且可空，None自由调用为null，full保留同一可选关联。
 
 valid_request_id(id: &str) -> bool
     行为：检查非空白、无控制字符及512字节上限。
 
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
-    行为：检查33种服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
+    行为：检查服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
         agent.usage.res及agent.usage.sync要求合法address。失败响应要求error，禁止出现revision和usage；成功响应和同步要求完整usage及revision。revision为0时五项计数必须全零，否则为不超过i64::MAX的真实正序号，协议层只校验范围。
         服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条审计聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
@@ -81,7 +81,23 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentHistoryReq { id: String, message: AgentRecordsQueryDto }
     AgentLogReq { id: String, message: AgentRecordsQueryDto }
     AgentMclReq { id: String, message: AgentRecordsQueryDto }
-    MclExecute { id: String, message: MclExecuteDto }
+    AgentMessageSend { id: String, message: AgentMessagesDto }
+    AgentEvaluate { id: String, message: AgentEvaluateDto }
+    AgentConfigGet { id: String, message: AgentTargetDto }
+    AgentConfigSet { id: String, message: AgentConfigSetDto }
+    AgentConfigDelete { id: String, message: AgentConfigDeleteDto }
+    AgentModelSet { id: String, message: AgentModelSetDto }
+    AgentBlockCreate { id: String, message: AgentBlockCreateDto }
+    AgentBlockSet { id: String, message: AgentBlockMessagesDto }
+    AgentBlockAppend { id: String, message: AgentBlockMessagesDto }
+    AgentBlockSnapshot { id: String, message: AgentBlockDto }
+    AgentBlockSnapshots { id: String, message: AgentBlockDto }
+    AgentBlockRestore { id: String, message: AgentBlockRestoreDto }
+    AgentTurnStart { id: String, message: AgentTargetDto }
+    AgentTurnFinish { id: String, message: AgentTurnAbortDto }
+    AgentWake { id: String, message: AgentTargetDto }
+    AgentToolImport { id: String, message: AgentToolImportDto }
+    AgentToolCall { id: String, message: AgentToolCallDto }
 
 ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，不包message
     ConnectionRegisterResult { id: String, success: bool, client: Option<ClientInfoDto>, error: Option<ProtocolErrorDto> }
@@ -116,7 +132,7 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     AgentMclSync { address: AddressDto, records: Vec<AgentMclRecordDto> }
     AgentMessageChunkSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: String, sequence: u64, content: String, reasoning: String }
     AgentMessageFullSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: Option<String>, history_sequence: Option<u64>, message: AgentMessageDto, error: Option<ProtocolErrorDto> }
-    MclExecuteResult { id: String, success: bool, data: Option<MclExecuteDataDto>, error: Option<ProtocolErrorDto> }
+    AgentOperationResult(AgentOperationResultDto)
 
     id(&self) -> Option<&str>
         行为：result/res返回原请求id，全部sync返回None。
@@ -127,7 +143,7 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     行为：
         agent.start的成功是Driver工具调用成功返回，不代表任务结束或Agent已ready；stop须等待实际任务清理，archive须等待目录及数据库完成。
         command result始终回复原id；状态类成功仅success=true，失败success=false及error，不重复状态或目标
-        连接注册成功必须提供client；MCL成功的非Unit值提供data，Unit省略data；失败省略成功载荷
+        连接注册成功必须提供client；AgentOperationResult成功必须提供data，无值时为true；失败省略成功载荷
         res成功提供对应集合或state，合法空集合仍返回；失败不提供集合/state/分页游标，不能用空数组冒充失败
         query成功的分页游标必须出现，无下一页时为null；失败时字段省略，Option字段序列化受success分支约束
         sync不带请求id；完整状态与新增记录使用不同variant，不保留BackendStateDto、state.*、log.sync或旧别名
@@ -145,7 +161,7 @@ ClientInfoDto
     name: String
     client_type: String--当前webui标签
 ResourceQueryDto
-    resource_type: Option<String>--wire名type，仅driver/tool/prompt/sandbox
+    resource_type: Option<String>--wire名type，仅driver/tool/message/wrapper
     scope: Option<String>
     name: Option<String>
     行为：省略不限，提供时精确匹配并以AND组合；显式null、空串、非法资源段及scoope等未知字段拒绝，不读取脚本配置，不创建sync。
@@ -193,11 +209,22 @@ AgentRecordsQueryDto
     行为：
         双边界要求after_sequence < before_sequence，sequence不解释为offset或条数
         无下界时读取上界前最近limit条；有下界时读取区间内最早limit条；响应始终sequence升序
-        三种记录共享查询形状但各自访问所属记录域，日志序号不能用作消息或MCL游标
-MclExecuteDto
-    address: AddressDto
-    command: String
-    arguments: Vec<serde_json::Value>
+        三种记录共享查询形状但各自访问所属记录域，日志序号不能用作消息或操作审计游标
+AgentMessagesDto { address: AddressDto, messages: Vec<AgentMessageDto> }
+    行为：客户端操作validate_messages要求标准消息且禁止提供sequence；发送只接受非空User序列，工具调用仅接受单条Assistant。
+AgentEvaluateDto { address: AddressDto, expression: String }
+AgentConfigSetDto { address: AddressDto, path: String, value: serde_json::Value }
+AgentConfigDeleteDto { address: AddressDto, path: String }
+AgentModelSetDto { address: AddressDto, parameters: serde_json::Map<String, Value> }
+AgentBlockCreateDto { address: AddressDto, block: String, temporary: bool }--省略temporary取false
+AgentBlockMessagesDto { address: AddressDto, block: String, messages: Vec<AgentMessageDto> }
+AgentBlockDto { address: AddressDto, block: String }
+AgentBlockRestoreDto { address: AddressDto, block: String, id: u64 }
+AgentToolImportDto { address: AddressDto, alias: String, locator: String }
+AgentToolCallDto { address: AddressDto, messages: Vec<AgentMessageDto>, turn: Option<String> }
+    行为：parse_client_message检查各操作的绝对节点地址。expression非空白、不含NUL且最多16KiB；path非空白、无控制字符且最多4096字节。
+        validate_identifier检查block和alias首字节为ASCII字母或下划线，其后只允许ASCII字母、数字、下划线和连字符；locator按tool:scope/name:tag拆分并校验资源段。
+        finish必有turn，tool.call可省略但不能为null；turn用valid_request_id检查。仅接受各自字段。
 ```
 
 ```text
@@ -294,7 +321,7 @@ inject_messages(deserializer: D) -> Result<Vec<AgentMessageDto>,D::Error>
 validate_agent_message_metadata(value: &Value) -> Result<(),ProtocolError>
     行为：校验tag及extension对象、纯Tag字段与inject基础消息范围，Assistant的stop_reason要求四种标准值；完整tag与extension载荷保持各自不透明语义。
 validate_value(value: &Value, depth: usize, nodes: &mut usize, inspect_images: bool) -> Result<(),ProtocolError>
-    行为：累计结构深度及节点预算。MCL每项参数始终校验结构；数组参数且首关键字为非CONFIG时核对消息与媒体形状。独立对象参数作为业务值，仅进行结构预算；消息tag与extension对象内部同样只作结构校验。
+    行为：validate_messages先按standard_messages限定操作消息数组为system/user/assistant/tool_call，再按原始JSON检查消息元数据、序号、媒体与累计结构预算（深度64、节点100000）。配置value、模型parameters、消息tag与extension内容只作结构预算检查。
 
 UserImageDto
     media_type: String
@@ -340,7 +367,7 @@ AgentMclRecordDto
     turn: Option<String>
     content: String
     payload: serde_json::Value
-    行为：投影MCL审计业务字段，移除source_instance及其他内部VM标识。
+    行为：agent.mcl.req/res/sync沿用记录名称表示操作审计；承载DTO层过滤内部VM标识后的记录，不是命令入口。
 AgentMessageChunkSync累计文本约束
     content、reasoning必须同时存在且为字符串；未收到对应内容时为""，不省略、不使用null。
     chunk及full顶层tag是必填nullable对象，None序列化为null，Some保持Driver自定义对象。
@@ -349,19 +376,17 @@ AgentMessageChunkSync累计文本约束
     每条表示同一generation截至sequence的完整已接受文本，至少一侧非空；未知delta字段严格拒绝，不提供旧格式别名。
     sequence用于丢弃同generation迟到或重复快照，跳号不需要补拼前缀；不冒充持久消息sequence。
     chunk不承载工具参数增量、usage或stop_reason，完整生成结果仍由原AgentMessageFullSync交付。
-MclExecuteDataDto：按kind标记的公开枚举，各variant用value承载业务值
-    Turn { value: String }
-    Messages { value: Vec<AgentMessageDto> }
-    Config { value: serde_json::Value }
-    Import { value: MclImportResultDto }
-    Inference { value: MclInferenceResultDto }
-    BlockSnapshots { value: serde_json::Value }
-MclImportResultDto
-    kind: String
-    alias: String
-MclInferenceResultDto
-    message: AgentMessageDto
-    stop_reason: String
+AgentOperationResultDto
+    kind: AgentOperationResultKind--wire名type，ServerWire最后一个variant直接使用该结构，不另加标签
+    id: String
+    success: bool
+    data: Option<serde_json::Value>
+    error: Option<ProtocolErrorDto>
+AgentOperationResultKind：对应请求名追加.result
+    MessageSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ModelSet
+    BlockCreate / BlockSet / BlockAppend / BlockSnapshot / BlockSnapshots / BlockRestore
+    TurnStart / TurnFinish / Wake / ToolImport / ToolCall
+    行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求标准消息数组并校验AgentMessageDto与内部消息字段；ConfigGet要求对象，BlockSnapshots要求timeline对象和snapshots数组；其余要求布尔true。配置与错误详情不按消息解释。
 ```
 
 # error

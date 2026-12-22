@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use address::{resolve_file, AddressError};
+use address::{resolve_file, AddressError, ResourceRoots};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -49,17 +49,18 @@ impl Drop for Fixture {
 #[test]
 fn all_four_global_layouts_resolve_to_real_absolute_entries() {
     let fixture = Fixture::new();
+    let roots = ResourceRoots::new(fixture.root().join(".margatroid"));
     for (kind, directory, entry) in [
         ("driver", "agent-drivers", "main.lua"),
         ("tool", "tools", "main.lua"),
-        ("prompt", "prompts", "prompt.toml"),
         ("message", "messages", "message.toml"),
-        ("sandbox", "sandboxes", "main.sh"),
+        ("wrapper", "wrappers", "main.sh"),
     ] {
         let expected = fixture.file(&format!(
             ".margatroid/{directory}/margatroid/sample/dev/{entry}"
         ));
         let root = fixture.root().join(".margatroid").join(directory);
+        assert_eq!(roots.root(kind).unwrap(), root);
         let resolved = resolve_file(&root, &format!("{kind}:margatroid/sample:dev")).unwrap();
         assert!(resolved.is_absolute());
         assert_eq!(resolved, expected.canonicalize().unwrap());
@@ -76,6 +77,31 @@ fn all_four_global_layouts_resolve_to_real_absolute_entries() {
         )
         .unwrap(),
         version.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn legacy_resources_are_neither_resolved_nor_enumerated() {
+    let fixture = Fixture::new();
+    let roots = ResourceRoots::new(fixture.root());
+    for (kind, directory, entry) in [
+        ("prompt", "prompts", "prompt.toml"),
+        ("sandbox", "sandboxes", "main.sh"),
+    ] {
+        fixture.file(&format!("{directory}/a/sample/dev/{entry}"));
+        assert!(roots.root(kind).is_err());
+        assert!(matches!(
+            resolve_file(
+                &fixture.root().join(directory),
+                &format!("{kind}:a/sample:dev")
+            ),
+            Err(AddressError::InvalidPart)
+        ));
+    }
+    assert!(
+        address::query_resources(&roots, &address::ResourceQuery::default())
+            .unwrap()
+            .is_empty()
     );
 }
 

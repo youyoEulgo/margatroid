@@ -48,12 +48,15 @@ fn start_and_wait(command: &mut Command, root: &Path) {
         "bin",
         "workspaces",
         "agent-drivers",
-        "prompts",
-        "sandboxes",
+        "messages",
+        "wrappers",
         "tools",
     ] {
         assert!(root.join(directory).is_dir());
         assert_eq!(std::fs::read_dir(root.join(directory)).unwrap().count(), 0);
+    }
+    for directory in ["prompts", "sandboxes"] {
+        assert!(!root.join(directory).exists());
     }
     #[cfg(unix)]
     {

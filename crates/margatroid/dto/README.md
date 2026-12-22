@@ -14,15 +14,17 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 }
 ```
 
-注册完成后，客户端可查询Workspace、Agent、任务和记录，或提交生命周期与MCL操作。DTO解析请求并定位目标，把执行交给相应领域，再通过原请求ID交付响应。各操作的JSON结构由 [protocol](../protocol/README.md) 定义。
+注册完成后，客户端可查询Workspace、Agent、任务和记录，或提交具名操作。DTO解析请求并定位目标，把执行交给相应领域，再通过原请求ID交付响应。各操作的JSON结构由 [protocol](../protocol/README.md) 定义。
 
 | 需求 | 网络入口 | 执行来源 |
 | --- | --- | --- |
 | 查询运行节点 | `workspace.req`、`agent.req` | Workspace与Agent状态 |
 | 启动或停止Agent | `agent.start`、`agent.stop` | Driver工具与创建任务 |
-| 执行MCL | `mcl.execute` | Agent的MCL队列 |
+| 消息、表达式、配置、模型、Block、回合、唤醒和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.wake`、`agent.tool.*` | `mcl_core::MessageGateway` |
 | 浏览历史、日志和审计 | `agent.history.req`、`agent.log.req`、`agent.mcl.req` | Agent存储 |
 | 查找资源 | `resource.req` | 当前资源目录 |
+
+网关操作回复 `<请求名>.result`，成功 `data` 为裸结果，无返回值用 `true`，消息用数组，回合用字符串。`agent.tool.call` 只执行显式工具调用，不代为推理、写历史或管理回合。`agent.mcl.req` 暂沿原记录名查询已提交的操作审计，不是执行入口。
 
 ## 接收状态变化
 
@@ -34,10 +36,10 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 回合 | Agent地址和turn |
 | 任务 | Agent地址、task_id及保留输出窗口 |
 | 推理分片与终态 | generation、sequence和tag |
-| 持久消息、MCL、日志 | 实际提交序号 |
+| 持久消息、操作审计、日志 | 实际提交序号 |
 | Driver UI与模型配置 | 实际文件来源及读取结果 |
 
-WebSocket 连接在 Server 内完成身份检查、地址解析和 DTO 转换，使用 `RuntimeEventSender` 直接投递具名领域事件。主动查询与同步复用生命周期探针和已提交数据来源。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。状态来源的关闭会撤销对应读取与投递能力，并等待监控任务完成。记录流沿提交序号递增，推理文本沿同一 generation 累积。
+WebSocket 连接在 Server 内完成身份检查、地址解析和 DTO 转换。网关操作绑定目标实体后直接调用 `MessageGateway`，其他领域事件使用 `RuntimeEventSender` 投递。主动查询与同步复用生命周期探针和已提交数据来源。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。状态来源的关闭会撤销对应读取与投递能力，并等待监控任务完成。记录流沿提交序号递增，推理文本沿同一 generation 累积。
 
 ## 文件读取
 

@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 
 #[derive(Clone)]
 pub(crate) struct DtoState {
+    pub gateway: mcl_core::MessageGateway,
     pub addresses: Arc<address::AddressIndex>,
     pub agents: crate::probes::AgentQueries,
     pub workspaces: crate::WorkspaceSyncBinding,
@@ -40,6 +41,11 @@ pub(crate) struct Prepared<T, R, E = ProtocolErrorDto> {
     pub input: T,
     pub reply: PreparedReply<R, E>,
 }
+pub(crate) enum GatewayAction {
+    Host(mcl_core::HostAction),
+    Message(mcl_core::MessageAction),
+}
+pub(crate) type AgentOperation = Prepared<(String, GatewayAction), mcl_core::HostOutput>;
 pub(crate) enum DtoPayload {
     ConnectionRegister(
         Prepared<RegisterConnectionDto, client_core::RegisteredClient, client_core::ClientError>,
@@ -52,7 +58,7 @@ pub(crate) enum DtoPayload {
     AgentStart(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_core::ToolError>),
     AgentStop(Prepared<AgentTargetDto, (), agent_core::AgentError>),
     AgentArchive(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>),
-    MclExecute(Prepared<MclExecuteDto, mcl_core::MclValue, mcl_core::MclError>),
+    AgentOperation(AgentOperation),
     AgentUiReq(Prepared<AgentTargetDto, Option<Arc<agent_driver_core::DriverUiBundle>>>),
     WorkspaceReq(Prepared<(), Vec<WorkspaceInfoDto>>),
     AgentReq(Prepared<(), Vec<AgentStateDto>>),

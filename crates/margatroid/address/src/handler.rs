@@ -9,9 +9,8 @@ pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     let entry = match address.kind.as_str() {
         "driver" => "main.lua",
         "tool" => "main.lua",
-        "prompt" => "prompt.toml",
         "message" => "message.toml",
-        "sandbox" => "main.sh",
+        "wrapper" => "main.sh",
         _ => return Err(AddressError::InvalidPart),
     };
     let root = canonicalize(root)?;
@@ -46,7 +45,7 @@ pub fn query_resources(
 ) -> Result<Vec<crate::ResourceFile>, AddressError> {
     query.validate()?;
     let mut result = Vec::new();
-    for kind in ["driver", "tool", "prompt", "sandbox"] {
+    for kind in ["driver", "tool", "message", "wrapper"] {
         if query
             .resource_type
             .as_deref()

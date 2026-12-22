@@ -176,28 +176,22 @@ local function inventory(root)
 end
 
 
--- Persist replay instructions through the existing CONFIG contract. GET/SET is
--- intentionally a whole-array replacement, not a multi-command transaction.
+-- Replace the whole startup array only when adding a new registration.
 local function persist_registration(context, replay_arguments)
-    local function command(text, arguments)
-        local response = margatroid.mcl:execute(context.agent_info.address, text, arguments)
-        if response.Error then error(response.Error.message, 0) end
-        return response
+    local config, err = margatroid.config:get()
+    if not config then error(err.message or tostring(err), 0) end
+    local custom = config.initialization and config.initialization.custom
+    if type(custom) ~= "table" or margatroid.data:encode("json", custom):sub(1, 1) ~= "[" then
+        error("initialization.custom must be an array", 0)
     end
-    local config = command("CONFIG GET").Config
-    local initialization = config.initialization or {}
-    local custom = initialization.custom or {}
-    if type(custom) ~= "table" then error("initialization.custom must be an array", 0) end
-    local replay = {command = "EFFECT tool_call ?", arguments = {{
-        {id = "startup-" .. context.alias, tool_name = context.alias,
-         arguments = margatroid.data:encode("json", replay_arguments)}
-    }}}
-    local encoded = margatroid.data:encode("json", replay)
+    local replay = {tool = context.alias, arguments = margatroid.data:encode("json", replay_arguments)}
     for _, item in ipairs(custom) do
-        if margatroid.data:encode("json", item) == encoded then return end
+        if item.tool == replay.tool
+            and margatroid.data:decode("json", item.arguments).path == replay_arguments.path then return end
     end
     custom[#custom + 1] = replay
-    command("CONFIG SET ? ?", {"initialization.custom", custom})
+    local saved, save_error = margatroid.config:set("initialization.custom", custom)
+    if not saved then error(save_error.message or tostring(save_error), 0) end
 end
 
 local function register_skill(arguments, context)

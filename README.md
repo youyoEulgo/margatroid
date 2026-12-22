@@ -26,8 +26,8 @@ $MARGATROID_HOME/
 ├── models.toml
 ├── workspaces/
 ├── agent-drivers/
-├── prompts/
-├── sandboxes/
+├── messages/
+├── wrappers/
 └── tools/
 ```
 
@@ -83,19 +83,19 @@ read-only资源允许读取应用bin与tools资源树，应用模型配置及Wor
 ```text
 driver:margatroid/assistant:dev
 tool:margatroid/task-list:dev
-prompt:margatroid/assistant-soul:dev
-sandbox:margatroid/workspace-write:dev
+message:margatroid/assistant-soul:dev
+wrapper:margatroid/workspace-write:dev
 ```
 
-文件型工具通过MCL导入，例如：
+`message` 资源以 `message.toml` 为入口，`wrapper` 资源以 `main.sh` 为入口。文件型工具由宿主导入，例如：
 
-```text
-IMPORT TOOL tool:margatroid/task-list:dev AS task_list
+```lua
+local ok, err = margatroid.tools:import("tool:margatroid/task-list:dev", "task_list")
 ```
 
 静态工具以 `main.lua` 为入口，同目录的 `description.md` 提供描述，`input.schema.json` 提供参数Schema。导入时加载描述与Schema快照，执行时读取实际脚本。动态注册显式指定 `script_path`，描述可选字符串或 `description_path` 文件，Schema可选 `input_schema` 值或 `schema_path` 文件；每组来源选择一项，注册完成后保存值快照。Driver使用同一份 `main.lua` 作为程序入口。
 
-Assistant默认初始化保存在资源的 `setting.toml`，每条指令为 `{command, arguments}`，先执行default再执行custom。公共Lua宿主、注册能力及工具生命周期见 [工具说明](crates/margatroid/tool/README.md) 和 [Lua运行时说明](crates/margatroid/lua_runtime/README.md)。
+Assistant默认初始化保存在资源的 `setting.toml`，按表声明 Block、消息、工具和包装器。`initialization.custom` 按顺序调用已导入工具，每项为 `{tool, arguments}`，参数是 JSON 字符串。公共Lua宿主、注册能力及工具生命周期见 [工具说明](crates/margatroid/tool/README.md) 和 [Lua运行时说明](crates/margatroid/lua_runtime/README.md)。
 
 ## 许可证
 

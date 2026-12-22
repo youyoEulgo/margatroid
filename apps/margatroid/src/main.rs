@@ -49,8 +49,8 @@ fn initialize_home(root: &std::path::Path) -> std::io::Result<()> {
         "bin",
         "workspaces",
         "agent-drivers",
-        "prompts",
-        "sandboxes",
+        "messages",
+        "wrappers",
         "tools",
     ] {
         std::fs::create_dir_all(root.join(directory))?;
@@ -226,8 +226,8 @@ mod tests {
             "bin",
             "workspaces",
             "agent-drivers",
-            "prompts",
-            "sandboxes",
+            "messages",
+            "wrappers",
             "tools",
         ] {
             assert!(root.join(directory).is_dir());

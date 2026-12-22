@@ -31,8 +31,37 @@ margatroid                         - margatroid
   http                             - margatroid.http
     request                        * margatroid.http:request
   mcl                              - margatroid.mcl
-    execute                        * margatroid.mcl:execute
+    expression                     * margatroid.mcl:expression
+    effect                         * margatroid.mcl:effect
+  message                          - margatroid.message
+    from_table                     * margatroid.message:from_table
+  block                            - margatroid.block
+    create                         * margatroid.block:create
+    append                         * margatroid.block:append
+    set                            * margatroid.block:set
+    snapshot                       * margatroid.block:snapshot
+    snapshots                      * margatroid.block:snapshots
+    restore                        * margatroid.block:restore
+    take                           * margatroid.block:take
+    insert                         * margatroid.block:insert
+    clear                          * margatroid.block:clear
+    move                           * margatroid.block:move
+    remove                         * margatroid.block:remove
+  history                          - margatroid.history
+    append                         * margatroid.history:append
+    record                         * margatroid.history:record
+  config                           - margatroid.config
+    get                            * margatroid.config:get
+    set                            * margatroid.config:set
+    delete                         * margatroid.config:delete
+  inference                        - margatroid.inference
+    set_model                      * margatroid.inference:set_model
+  turn                             - margatroid.turn
+    start                          * margatroid.turn:start
+    finish                         * margatroid.turn:finish
   agent                            - margatroid.agent
+    ready                          * margatroid.agent:ready
+    wake                           * margatroid.agent:wake
     info                           * margatroid.agent:info
     create                         * margatroid.agent:create
     stop                           * margatroid.agent:stop
@@ -40,6 +69,9 @@ margatroid                         - margatroid
   workspace                        - margatroid.workspace
     agents                         * margatroid.workspace:agents
   tools                            - margatroid.tools
+    import                         * margatroid.tools:import
+    import_wrapper                 * margatroid.tools:import_wrapper
+    set_wrapper                    * margatroid.tools:set_wrapper
     register                       * margatroid.tools:register
   task                             - margatroid.task
     return_result                  * margatroid.task:return_result
@@ -666,34 +698,35 @@ local response = margatroid.http:request({
 })
 ```
 
-## margatroid.mcl:execute
+## 消息与宿主操作
 
-执行一条MCL指令，等待原始命令回复。
+`margatroid.message:from_table(rows)` 从消息数组构造不可变 Message，不接受显式 `sequence`。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
 
-Lua -> host
+单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`；`msg:content()` 和 `msg:tag()` 返回正文和标签，字段不存在时返回 `nil`。多条消息请先索引，首条为 `msg[0]`。
 
-调用：
+以下操作直接返回 `value, nil`（无值成功为 `true, nil`）或 `nil, err`，不需要 `unwrap()`。`err` 包含 `stage="host"`、`kind`、`message`、`retryable` 和可选 `details`。目标由当前执行身份确定，不能通过参数改选 Agent。
 
 ```lua
-local result = margatroid.mcl:execute(address, instruction, arguments)
+local msg, err = margatroid.block:take("inbox")
+if err then error(err.message) end
+if not msg:empty() then
+    local saved, failure = margatroid.history:append(msg)
+    if failure then error(failure.message) end
+    local ok, reason = margatroid.block:append("context", saved)
+    if not ok then error(reason.message) end
+end
 ```
 
-参数：
-
-- `address` : string · required <br>
-  目标Agent绝对节点地址。
-
-- `instruction` : string · required <br>
-  一条MCL指令。
-
-- `arguments` : array<Value> · optional <br>
-  问号对应的参数数组，默认空数组。
-
-返回：
-
-object，结果变体见 [MclResult](#mclresult)。
-
-调用核对实际来源与目标Workspace。推理领域错误可作为Inference.message.type="error"交付，stop_reason为error；MCL业务错误通过Error值返回。宿主传输、取消及目标解析错误进入Lua错误路径。
+| 对象 | 调用形式与约束 |
+| --- | --- |
+| `margatroid.block` | `:create(name, {temporary = bool})`、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 Message，索引为整数。 |
+| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 Message；`:snapshot(name)`、`:snapshots(name)`、`:restore(name, id)` 创建、列出、恢复快照。 |
+| `margatroid.history` | `:append(msg)` 返回带实际 `sequence` 的 Message；`:record(table)` 只接受 `type` 为 `tag` 或 `error` 的记录。 |
+| `margatroid.config` | `:get()`、`:set(path, value)`、`:delete(path)`，路径为字符串。 |
+| `margatroid.inference` | `:set_model(table)`，参数为对象。 |
+| `margatroid.turn` | `:start()`、`:finish(turn)`，结束时传回合字符串。 |
+| `margatroid.agent` | `:ready()`、`:wake()`。 |
+| `margatroid.tools` | `:import(address, alias)`、`:import_wrapper(address, alias)`、`:set_wrapper(alias)`；传 `nil` 清除选择。 |
 
 ## margatroid.agent:info
 
@@ -1179,33 +1212,6 @@ HTTP响应。
 - `body` : bytes · required <br>
   完整响应正文。
 
-## MclResult
-
-MCL返回对象采用以下结果变体。
-
-- `Turn` : string · optional <br>
-  回合结果。
-
-- `Config` : object · optional <br>
-  配置或模型公共信息。
-
-- `Array` : object · optional <br>
-  消息数组结果，含 `Message: array<object>`。
-
-- `Inference` : object · optional <br>
-  含 `message: object` 与 `stop_reason: string`。
-
-- `Import` : object · optional <br>
-  含 `kind: string` 与 `alias: string`。
-
-- `BlockSnapshots` : object · optional <br>
-  块快照结果，其结构随MCL操作定义。
-
-- `Error` : object · optional <br>
-  含 `type="error"`、`message: string` 和 `request_id: string`。
-
-Unit结果为空对象 `{}`；其余变体提供对应的一项。具体消息与快照字段见 [MCL结果定义](../mcl/core/src/types.rs)。
-
 ## AgentInfo
 
 目标Agent的一次运行快照。
@@ -1268,7 +1274,7 @@ Agent实际生效的通用推理参数。
 - `stop` : array<string> · required <br>
   停止字符串集合，默认空数组。
 
-`EFFECT model_set ?` 更新这份运行配置并返回Unit；持久设置由CONFIG指令管理。
+`margatroid.inference:set_model(parameters)` 更新运行配置；持久设置由 `margatroid.config` 管理。推理失败的 `err.request_id` 标识宿主请求，`err.details` 保留上游详情。
 
 ## ActiveModelInfo
 

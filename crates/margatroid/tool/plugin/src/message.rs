@@ -1,17 +1,20 @@
 //! Private to one runner exchange. Neither task references nor routing identities are wire inputs.
-use super::{Caller, HostRequest, error, host_request};
+use super::{error, host_request, Caller, HostRequest};
 use crate::types::{HostFrame, RunnerFrame, SharedBridge, ToolExecutionContext};
 use app_runtime_plugin::RuntimeEventSender;
 use core_plugin::Entity;
-use lua_runtime_core::host::data;
+use lua_runtime_core::host::{
+    args, bounds, data, host_value, install_operations, integer, message_failure, HostOperation,
+};
 use margatroid_message::{AgentMessage, Message};
 use mcl_core::{Effect, Expression, MessageAction, MessageFailure};
+use mcl_core::{HostAction, HostOutput};
 use mlua::{
     AnyUserData, Error, Lua, MetaMethod, MultiValue, Result as LuaResult, Table, UserData,
     UserDataMethods, Value as LuaValue,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -41,6 +44,14 @@ enum Op {
     Slice(Id, Option<i64>, Option<i64>),
     Eval(Vec<Token>),
     Run(Id, Vec<Step>),
+    Host(HostOperation, Option<Id>),
+}
+
+#[derive(Serialize, Deserialize)]
+enum HostReply {
+    Message(Id),
+    Value(Value),
+    Failure(Value),
 }
 
 // Postfix composition keeps the wire flat. Parse leaves and enforce core complexity
@@ -93,34 +104,47 @@ fn from_table(value: &Value) -> Result<Message, ToolError> {
 }
 
 #[derive(Default)]
-struct Handles(HashMap<Id, Message>);
+struct Handles {
+    live: HashMap<Id, Message>,
+    pending: HashMap<Id, usize>,
+}
 
 impl Handles {
     fn release(&mut self, ids: Vec<Id>) {
         for id in ids {
-            self.0.remove(&id);
+            self.live.remove(&id);
         }
     }
     fn get(&self, id: Id) -> Result<Message, ToolError> {
-        self.0
+        self.live
             .get(&id)
             .cloned()
             .ok_or_else(|| invalid("unknown message handle"))
     }
 
-    fn insert(&mut self, msg: Message) -> Result<Id, ToolError> {
-        if self.0.len() >= MAX_HANDLES
-            || msg.len() > MAX_ITEMS
-            || self.0.values().map(Message::len).sum::<usize>() + msg.len() > 16 * MAX_ITEMS
+    // Reserve before a destructive take or a committed history append. The
+    // pending id is neither readable nor releasable by a concurrent request.
+    fn allocate(&self, count: usize) -> Result<Id, ToolError> {
+        if self.live.len() + self.pending.len() >= MAX_HANDLES
+            || count > MAX_ITEMS
+            || self.live.values().map(Message::len).sum::<usize>()
+                + self.pending.values().sum::<usize>()
+                + count
+                > 16 * MAX_ITEMS
         {
             return Err(invalid("message handle budget exceeded"));
         }
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(invalid)?;
-        if self.0.contains_key(&id) {
+        if self.live.contains_key(&id) || self.pending.contains_key(&id) {
             return Err(invalid("message handle collision"));
         }
-        self.0.insert(id, msg);
+        Ok(id)
+    }
+
+    fn insert(&mut self, msg: Message) -> Result<Id, ToolError> {
+        let id = self.allocate(msg.len())?;
+        self.live.insert(id, msg);
         Ok(id)
     }
 }
@@ -160,7 +184,7 @@ impl Session {
         HostFrame::Response { request_id, result }
     }
 
-    async fn call(&self, action: MessageAction) -> Result<Message, MessageFailure> {
+    async fn route(&self) -> Result<crate::services::MessageRoute, MessageFailure> {
         let (gateway, source, target, session) = host_request(&self.world, |reply| {
             HostRequest::Message(
                 Caller(self.owner, self.task.clone(), self.handle.clone()),
@@ -169,16 +193,65 @@ impl Session {
         })
         .await
         .map_err(|e| MessageFailure::new("Unavailable", e.to_string()))?;
-        let key = (target, session);
+        let key = (target, session.clone());
         if self.target.get_or_init(|| key.clone()) != &key {
             return Err(MessageFailure::new(
                 "Unavailable",
                 "message target changed during execution",
             ));
         }
+        Ok((gateway, source, target, session))
+    }
+
+    async fn call(&self, action: MessageAction) -> Result<Message, MessageFailure> {
+        let (gateway, source, target, _) = self.route().await?;
         gateway
             .call(source, target, self.cancel.clone(), action)
             .await
+    }
+
+    async fn host(&self, op: HostOperation, id: Option<Id>) -> Result<HostReply, MessageFailure> {
+        let message = id
+            .map(|id| self.get(id))
+            .transpose()
+            .map_err(|e| MessageFailure::new("InvalidArguments", e.to_string()))?;
+        let action = lua_runtime_core::decode_host_action!(op, message, HostAction)
+            .ok_or_else(|| MessageFailure::new("InvalidArguments", "invalid host operation"))?;
+        let (gateway, source, target, _) = self.route().await?;
+        let count = match &action {
+            HostAction::Take { .. } => Some(1),
+            HostAction::HistoryAppend(msg) => Some(msg.len()),
+            _ => None,
+        };
+        let unavailable = |e: ToolError| MessageFailure::new("Unavailable", e.to_string());
+        let reserved = if let Some(n) = count {
+            let mut handles = self.handles.lock().unwrap();
+            let id = handles.allocate(n).map_err(unavailable)?;
+            handles.pending.insert(id, n);
+            Some((id, n))
+        } else {
+            None
+        };
+        let result = gateway
+            .host(source, target, self.cancel.clone(), action)
+            .await;
+        let mut handles = self.handles.lock().unwrap();
+        if let Some((id, _)) = reserved {
+            handles.pending.remove(&id);
+        }
+        match result? {
+            HostOutput::Message(msg) => {
+                let id = match reserved {
+                    Some((id, limit)) if msg.len() <= limit => {
+                        handles.live.insert(id, msg);
+                        id
+                    }
+                    _ => handles.insert(msg).map_err(unavailable)?,
+                };
+                Ok(HostReply::Message(id))
+            }
+            HostOutput::Value(value) => Ok(HostReply::Value(value)),
+        }
     }
 
     fn get(&self, id: Id) -> Result<Message, ToolError> {
@@ -192,11 +265,20 @@ impl Session {
         {
             let mut handles = self.handles.lock().unwrap();
             handles.release(request.release);
-            if handles.0.len() >= MAX_HANDLES && !matches!(request.op, Op::Inspect(..)) {
+            if handles.live.len() + handles.pending.len() >= MAX_HANDLES
+                && !matches!(request.op, Op::Inspect(..) | Op::Host(..))
+            {
                 return Err(invalid("message handle budget exceeded"));
             }
         }
         let msg = match request.op {
+            Op::Host(op, id) => {
+                let reply = self
+                    .host(op, id)
+                    .await
+                    .unwrap_or_else(|e| HostReply::Failure(failure("host", None, e)));
+                return serde_json::to_value(reply).map_err(invalid);
+            }
             Op::FromTable(value) => from_table(&value)?,
             Op::Inspect(id, method) => return inspect(self.get(id)?, &method),
             Op::Index(id, i) => self
@@ -246,15 +328,15 @@ impl Session {
 }
 
 fn failure(stage: &str, step: Option<usize>, e: MessageFailure) -> Value {
-    let mut value =
-        json!({"stage":stage,"kind":e.kind,"message":e.message,"retryable":e.retryable});
-    if let Some(step) = step {
-        value["step"] = step.into();
-    }
-    if let Some(details) = e.details {
-        value["details"] = details;
-    }
-    value
+    message_failure(
+        stage,
+        step,
+        &e.kind,
+        &e.message,
+        e.retryable,
+        e.details,
+        e.request_id,
+    )
 }
 
 fn inspect(msg: Message, method: &str) -> Result<Value, ToolError> {
@@ -265,6 +347,12 @@ fn inspect(msg: Message, method: &str) -> Result<Value, ToolError> {
         "has_reasoning" => json!(msg.has_reasoning()),
         "has_tool_calls" => json!(msg.has_tool_calls()),
         "to_table" => serde_json::to_value(msg).map_err(invalid)?,
+        "kind" | "content" | "tag" => {
+            let [one] = msg.items() else {
+                return Err(invalid("expected one message"));
+            };
+            lua_runtime_core::message_property!(one.as_ref(), method, AgentMessage)
+        }
         "stop_reason" | "usage" => {
             let [one] = msg.items() else {
                 return Err(invalid("expected one assistant message"));
@@ -382,30 +470,6 @@ impl Remote {
     }
 }
 
-fn args<const N: usize>(values: MultiValue) -> LuaResult<[LuaValue; N]> {
-    values
-        .into_vec()
-        .try_into()
-        .map_err(|_| Error::runtime(format!("expected {N} arguments")))
-}
-fn integer(value: LuaValue) -> LuaResult<i64> {
-    match value {
-        LuaValue::Integer(n) => Ok(n),
-        _ => Err(Error::runtime("expected integer index")),
-    }
-}
-fn bounds(values: MultiValue) -> LuaResult<(Option<i64>, Option<i64>)> {
-    let [a, b] = args(values)?;
-    let bound = |v| {
-        if matches!(v, LuaValue::Nil) {
-            Ok(None)
-        } else {
-            integer(v).map(Some)
-        }
-    };
-    Ok((bound(a)?, bound(b)?))
-}
-
 struct Outcome(Result<Remote, Value>);
 impl UserData for Outcome {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -515,6 +579,9 @@ impl UserData for Remote {
             "has_data",
             "has_reasoning",
             "has_tool_calls",
+            "kind",
+            "content",
+            "tag",
             "stop_reason",
             "usage",
             "to_table",
@@ -543,6 +610,47 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
         allocations: Default::default(),
         released: Mutex::default(),
     });
+    let target = client.clone();
+    install_operations(lua, callbacks, move |lua, op, input| {
+        let client = target.clone();
+        async move {
+            let remote = input
+                .map(|object| object.borrow::<Remote>().map(|msg| msg.clone()))
+                .transpose()?;
+            if remote
+                .as_ref()
+                .is_some_and(|msg| !Arc::ptr_eq(&client, &msg.0.client))
+            {
+                return Err(Error::runtime("different message targets"));
+            }
+            let request = async {
+                let id = match &remote {
+                    Some(msg) => Some(msg.id().await?),
+                    None => None,
+                };
+                client.request(Op::Host(op, id)).await
+            };
+            let result = match request.await {
+                Ok(v) => v,
+                Err(e) => {
+                    return Ok(Err(failure(
+                        "host",
+                        None,
+                        MessageFailure::new("Unavailable", e.to_string()),
+                    )));
+                }
+            };
+            Ok(
+                match serde_json::from_value(result).map_err(Error::external)? {
+                    HostReply::Message(id) => Ok(LuaValue::UserData(
+                        lua.create_userdata(Remote::new(client, State::Handle(id)))?,
+                    )),
+                    HostReply::Value(value) => Ok(host_value(&lua, value)?),
+                    HostReply::Failure(e) => Err(e),
+                },
+            )
+        }
+    })?;
     let target = client.clone();
     callbacks.set(
         "mcl_expression",
@@ -620,11 +728,9 @@ mod tests {
         assert_ne!(id, new_id);
         assert!(first.get(id).is_err());
         assert!(from_table(&json!([{"type":"user","content":"x","sequence":null}])).is_err());
-        assert!(
-            serde_json::from_value::<Request>(
-                json!({"release":[],"op":{"Eval":[]},"task_id":"another"})
-            )
-            .is_err()
-        );
+        assert!(serde_json::from_value::<Request>(
+            json!({"release":[],"op":{"Eval":[]},"task_id":"another"})
+        )
+        .is_err());
     }
 }

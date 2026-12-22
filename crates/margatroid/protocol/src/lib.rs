@@ -4,10 +4,10 @@ pub use error::{ProtocolError, ProtocolErrorDto};
 pub use types::*;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub const MAX_ID_BYTES: usize = 512;
-pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
 fn invalid(message: &str) -> ProtocolError {
     ProtocolError::new("InvalidRequest", message)
@@ -22,7 +22,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
     if !raw.get("message").is_some_and(Value::is_object) {
         return Err(invalid("message must be an explicit object"));
     }
-    let message: ClientMessage = serde_json::from_value(raw)
+    let message = ClientMessage::deserialize(&raw)
         .map_err(|_| invalid("invalid protocol message shape or unknown field"))?;
     if !valid_request_id(message.id()) {
         return Err(invalid(
@@ -126,11 +126,15 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
             validate_address(&message.workspace, "workspace")?;
             validate_node_name(&message.node_name)?;
         }
-        ClientMessage::AgentTurnReq { message, .. }
+        ClientMessage::AgentTurnStart { message, .. }
+        | ClientMessage::AgentConfigGet { message, .. }
+        | ClientMessage::AgentWake { message, .. }
+        | ClientMessage::AgentTurnReq { message, .. }
         | ClientMessage::AgentTaskReq { message, .. }
         | ClientMessage::AgentUsageReq { message, .. }
         | ClientMessage::AgentUiReq { message, .. } => validate_target(&message.address)?,
-        ClientMessage::AgentTurnAbort { message, .. } => {
+        ClientMessage::AgentTurnFinish { message, .. }
+        | ClientMessage::AgentTurnAbort { message, .. } => {
             validate_target(&message.address)?;
             if !valid_request_id(&message.turn) {
                 return Err(invalid("invalid turn"));
@@ -153,24 +157,90 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
                 return Err(invalid("model configuration exceeds budget"));
             }
         }
-        ClientMessage::MclExecute { message, .. } => {
+        ClientMessage::AgentEvaluate { message, .. } => {
             validate_target(&message.address)?;
-            if message.command.trim().is_empty()
-                || message.command.len() > MAX_COMMAND_BYTES
-                || message.command.contains('\0')
-                || message.arguments.len() > 128
+            if message.expression.trim().is_empty()
+                || message.expression.len() > 16 * 1024
+                || message.expression.contains('\0')
             {
-                return Err(invalid("invalid command text or argument count"));
+                return Err(invalid("invalid expression"));
             }
-            let mut nodes = 0;
-            for value in &message.arguments {
-                validate_value(
-                    value,
-                    0,
-                    &mut nodes,
-                    value.is_array() && message.command.split_whitespace().next() != Some("CONFIG"),
-                )?;
+        }
+        ClientMessage::AgentConfigSet { message, .. } => {
+            validate_target(&message.address)?;
+            validate_path(&message.path)?;
+            validate_value(&message.value, 0, &mut 0, false)?;
+        }
+        ClientMessage::AgentConfigDelete { message, .. } => {
+            validate_target(&message.address)?;
+            validate_path(&message.path)?;
+        }
+        ClientMessage::AgentModelSet { message, .. } => {
+            validate_target(&message.address)?;
+            validate_value(&raw["message"]["parameters"], 0, &mut 0, false)?;
+        }
+        ClientMessage::AgentToolImport { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.alias)?;
+            let (scope, rest) = message
+                .locator
+                .strip_prefix("tool:")
+                .and_then(|s| s.split_once('/'))
+                .ok_or_else(|| invalid("invalid tool locator"))?;
+            let (name, tag) = rest
+                .split_once(':')
+                .ok_or_else(|| invalid("invalid tool locator"))?;
+            for part in [scope, name, tag] {
+                validate_resource_part(part)?;
             }
+        }
+        ClientMessage::AgentBlockCreate { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.block)?;
+        }
+        ClientMessage::AgentBlockSnapshot { message, .. }
+        | ClientMessage::AgentBlockSnapshots { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.block)?;
+        }
+        ClientMessage::AgentBlockRestore { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.block)?;
+        }
+        ClientMessage::AgentBlockSet { message, .. }
+        | ClientMessage::AgentBlockAppend { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.block)?;
+            validate_messages(&raw["message"]["messages"])?;
+        }
+        ClientMessage::AgentMessageSend { message, .. } => {
+            validate_target(&message.address)?;
+            validate_messages(&raw["message"]["messages"])?;
+            if message.messages.is_empty()
+                || !message
+                    .messages
+                    .iter()
+                    .all(|item| matches!(item, AgentMessageDto::User { .. }))
+            {
+                return Err(invalid("expected nonempty user messages"));
+            }
+        }
+        ClientMessage::AgentToolCall { message, .. } => {
+            validate_target(&message.address)?;
+            if !matches!(
+                message.messages.as_slice(),
+                [AgentMessageDto::Assistant { .. }]
+            ) {
+                return Err(invalid("expected one assistant message"));
+            }
+            if message
+                .turn
+                .as_ref()
+                .is_some_and(|turn| !valid_request_id(turn))
+            {
+                return Err(invalid("invalid turn"));
+            }
+            validate_messages(&raw["message"]["messages"])?;
         }
     }
     Ok(message)
@@ -183,7 +253,7 @@ pub fn encode_server_message(message: &ServerMessage) -> Result<String, Protocol
 }
 
 fn resource_type(value: &str) -> bool {
-    matches!(value, "driver" | "tool" | "prompt" | "sandbox")
+    matches!(value, "driver" | "tool" | "message" | "wrapper")
 }
 fn validate_resource_part(value: &str) -> Result<(), ProtocolError> {
     if value.is_empty()
@@ -259,6 +329,42 @@ fn validate_absolute_path(value: &str) -> Result<(), ProtocolError> {
         return Err(invalid("filesystem path must be absolute"));
     }
     Ok(())
+}
+
+fn validate_identifier(name: &str) -> Result<(), ProtocolError> {
+    let mut bytes = name.bytes();
+    if !bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(invalid("invalid identifier"));
+    }
+    Ok(())
+}
+
+fn standard_messages(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.iter().all(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("system" | "user" | "assistant" | "tool_call")
+            )
+        })
+    })
+}
+
+fn validate_messages(value: &Value) -> Result<(), ProtocolError> {
+    if !standard_messages(value) {
+        return Err(invalid("expected standard messages"));
+    }
+    if value
+        .as_array()
+        .is_some_and(|items| items.iter().any(|row| row.get("sequence").is_some()))
+    {
+        return Err(invalid("history sequence is assigned by storage"));
+    }
+    validate_value(value, 0, &mut 0, true)
 }
 
 fn validate_value(
@@ -382,7 +488,9 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             | "agent.message.chunk.sync"
             | "agent.message.full.sync"
     );
+    let operation = serde_json::from_value::<AgentOperationResultKind>(value["type"].clone()).ok();
     let known = sync
+        || operation.is_some()
         || matches!(
             kind,
             "model.config.res"
@@ -407,7 +515,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 | "agent.history.res"
                 | "agent.log.res"
                 | "agent.mcl.res"
-                | "mcl.execute.result"
         );
     if !known {
         return Err(invalid("unknown response type"));
@@ -547,7 +654,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 ("driver", Some(tool), _) => {
                     validate_resource_path(tool)?;
                 }
-                ("driver" | "prompt" | "sandbox", None, true) => {}
+                ("driver" | "message" | "wrapper", None, true) => {}
                 _ => return Err(invalid("invalid resource tool_path")),
             }
         }
@@ -792,14 +899,24 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             ));
         }
     }
-    if kind == "mcl.execute.result"
+    if let Some(operation) = operation
         && value["success"] == true
-        && value["data"]["kind"] == "turn"
-        && !value["data"]["value"]
-            .as_str()
-            .is_some_and(valid_request_id)
     {
-        return Err(invalid("invalid returned turn"));
+        use AgentOperationResultKind::*;
+        let data = &value["data"];
+        let valid = match operation {
+            TurnStart => data.as_str().is_some_and(valid_request_id),
+            Evaluate | ToolCall => {
+                validate_internal_message_fields(data)?;
+                standard_messages(data) && Vec::<AgentMessageDto>::deserialize(data).is_ok()
+            }
+            ConfigGet => data.is_object(),
+            BlockSnapshots => data["timeline"].is_object() && data["snapshots"].is_array(),
+            _ => data == true,
+        };
+        if !valid {
+            return Err(invalid("invalid operation result"));
+        }
     }
     if kind == "agent.message.chunk.sync" {
         if !value
@@ -892,7 +1009,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     // Server records can contain complete internally assembled Block contexts.
     // The client argument budget must not reject persisted data or whole pages
     // and stall the record monitor behind an otherwise valid audit entry.
-    if !kind.starts_with("agent.log.") {
+    if !kind.starts_with("agent.log.") && operation.is_none() {
         validate_internal_message_fields(value)?;
     }
     Ok(())

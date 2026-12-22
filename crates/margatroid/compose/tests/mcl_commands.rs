@@ -8,9 +8,11 @@ use core_plugin::{App, Entity, World};
 use inference_core::*;
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
-use mcl_core::*;
-use mcl_plugin::{MclImportConfig, MclPlugin};
-use prompt_resource_core::{ImportPrompt, Prompts};
+use mcl_core::{
+    Effect, EffectStep, Expression, HostAction as Host, HostOutput, MclSource, MessageAction,
+    MessageFailure, MessageGateway,
+};
+use mcl_plugin::MclPlugin;
 use sandbox_resource_core::{ImportSandbox, Sandboxes, SelectedSandbox};
 use serde_json::{Value, json};
 use std::fs;
@@ -26,27 +28,6 @@ use tool_core::{
 };
 use tool_resource_core::{ImportTool, Tools};
 
-trait ErrorValueExt {
-    fn error_kind(self) -> MclErrorKind;
-}
-
-impl ErrorValueExt for Result<MclValue, MclError> {
-    fn error_kind(self) -> MclErrorKind {
-        let MclValue::Error(message) = self.expect("MCL failures must return values") else {
-            panic!("expected an Error value")
-        };
-        assert_eq!(message["type"], "error");
-        assert!(message["request_id"].is_string());
-        let kind = message["message"]
-            .as_str()
-            .unwrap()
-            .split_once(':')
-            .unwrap()
-            .0;
-        serde_json::from_value(json!(kind)).unwrap()
-    }
-}
-
 #[derive(Clone)]
 struct RecordedToolRequest {
     id: String,
@@ -58,39 +39,6 @@ struct RecordedToolRequest {
     reply: tool_core::ToolExecuteReply,
 }
 
-trait FixtureAgentState {
-    fn fixture_state(
-        &mut self,
-        entity: Entity,
-        state: AgentState,
-        turn: Option<String>,
-    ) -> Result<(), agent_core::AgentError>;
-}
-impl FixtureAgentState for World {
-    fn fixture_state(
-        &mut self,
-        entity: Entity,
-        state: AgentState,
-        turn: Option<String>,
-    ) -> Result<(), agent_core::AgentError> {
-        if state == AgentState::Starting {
-            let old = self.get_component::<Agent>(entity).unwrap();
-            let new = Agent::new(
-                old.workspace(),
-                old.parent(),
-                old.task_id().to_owned(),
-                old.project_root().to_owned(),
-            );
-            self.insert_component(entity, new);
-            return Ok(());
-        }
-        if state == AgentState::Closing {
-            return self.agent_begin_close(entity);
-        }
-        self.agent_ready(entity)?;
-        self.agent_set_turn(entity, turn)
-    }
-}
 fn test_finish() -> tool_core::TaskFinish {
     Arc::new(|handle| {
         Box::pin(async move {
@@ -99,65 +47,51 @@ fn test_finish() -> tool_core::TaskFinish {
         })
     })
 }
-fn workspace_database(root: &std::path::Path) -> workspace_core::WorkspaceDatabase {
-    for name in ["normal", "temporary", "archived"] {
-        fs::create_dir_all(root.join("agents").join(name)).unwrap();
-    }
-    workspace_core::WorkspaceDatabase::create(
-        root.join("workspace.sqlite"),
-        workspace_core::WorkspaceMetadata {
-            address: "/unit".into(),
-            alias: "test".into(),
-            project_root: root.to_owned(),
-        },
-    )
-    .unwrap()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolMode {
+    WrongCall,
+    WrongAlias,
+    LoseReply,
+    CleanupFailure,
+    Pending,
 }
 
 struct Fixture {
     app: App,
     owner: Entity,
-    client: Entity,
     root: tempfile::TempDir,
-    next: usize,
     inference: Arc<Mutex<Vec<InferenceRequest>>>,
     auto_inference: Arc<AtomicBool>,
     inference_submissions: Arc<Mutex<Vec<InferenceRequest>>>,
     tool_submissions: Arc<Mutex<Vec<RecordedToolRequest>>>,
     tools: Arc<Mutex<Vec<RecordedToolRequest>>>,
     tool_error: Arc<Mutex<Option<tool_core::ToolError>>>,
-    tool_modes: Arc<Mutex<std::collections::BTreeMap<String, u8>>>,
+    tool_modes: Arc<Mutex<std::collections::BTreeMap<String, ToolMode>>>,
     imports: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let roots = MclImportConfig {
-            prompt_root: root.path().join("prompts"),
-            tool_root: root.path().join("tools"),
-            sandbox_root: root.path().join("sandboxes"),
-        };
-        for path in [&roots.prompt_root, &roots.tool_root, &roots.sandbox_root] {
-            fs::create_dir_all(path).unwrap();
-        }
         let mut app = App::new();
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(StoragePlugin::new())
-            .add_plugin(MclPlugin::new().with_import_config(roots));
+            .add_plugin(MclPlugin::new());
+        app.world_mut()
+            .insert_resource(address::ResourceRoots::new(root.path()));
         let workspace = app.world_mut().spawn();
-        let address = app.world_mut().register_address(workspace, "/unit").unwrap();
-        app.world_mut().insert_component(workspace, address);
-        let owner = app.world_mut().spawn();
-        let client = app.world_mut().spawn();
-        let address = app.world_mut().register_address(owner, "/unit/test").unwrap();
-        app.world_mut().insert_component(owner, address);
         let address = app
             .world_mut()
-            .register_address(client, "/clients/frontend")
+            .register_address(workspace, "/unit")
             .unwrap();
-        app.world_mut().insert_component(client, address);
+        app.world_mut().insert_component(workspace, address);
+        let owner = app.world_mut().spawn();
+        let address = app
+            .world_mut()
+            .register_address(owner, "/unit/test")
+            .unwrap();
+        app.world_mut().insert_component(owner, address);
         let storage = open_storage(
             &root.path().join("agent.sqlite"),
             &root.path().join("settings.toml"),
@@ -190,7 +124,7 @@ impl Fixture {
         );
         app.world_mut()
             .insert_component(owner, ActiveInference::default());
-        app.world_mut().insert_component(owner, test_tasks());
+        app.world_mut().insert_component(owner, ToolTasks::new());
         let inference = Arc::new(Mutex::new(Vec::new()));
         let recorded = inference.clone();
         let inference_submissions = Arc::new(Mutex::new(Vec::new()));
@@ -236,7 +170,9 @@ impl Fixture {
         let tools = Arc::new(Mutex::new(Vec::new()));
         let tool_error = Arc::new(Mutex::new(None::<tool_core::ToolError>));
         let configured_error = tool_error.clone();
-        let tool_modes = Arc::new(Mutex::new(std::collections::BTreeMap::<String, u8>::new()));
+        let tool_modes = Arc::new(Mutex::new(
+            std::collections::BTreeMap::<String, ToolMode>::new(),
+        ));
         let configured_modes = tool_modes.clone();
         let recorded = tools.clone();
         let tool_submissions = Arc::new(Mutex::new(Vec::new()));
@@ -308,96 +244,68 @@ impl Fixture {
                         continue;
                     }
                     recorded.lock().unwrap().push(request.clone());
-                    if let Some(mode) = configured_modes
+                    let mode = configured_modes
                         .lock()
                         .unwrap()
                         .get(&request.call_id)
-                        .copied()
-                    {
-                        let sender = request.reply.lock().unwrap().take().unwrap();
-                        match mode {
-                            1 | 2 => {
-                                let _ = sender.send(Ok(ToolExecuteResponse {
-                                    call_id: if mode == 1 {
-                                        "wrong-call".into()
-                                    } else {
-                                        request.call_id.clone()
-                                    },
-                                    alias: if mode == 2 {
-                                        "wrong-alias".into()
-                                    } else {
-                                        request.alias.clone()
-                                    },
-                                    content: "untrusted response".into(),
-                                    images: vec![],
-                                    failed: false,
-                                }));
-                            }
-                            3 => drop(sender),
-                            4 => {
-                                let _ = sender.send(Err(tool_core::ToolError::new(
-                                    tool_core::ToolErrorKind::CleanupFailed,
-                                    "cleanup not proven",
-                                )));
-                            }
-                            5 => {
-                                let (handle, _input) = ToolTaskHandle::new(
-                                    &ToolExecutionLimits::default(),
-                                    request.call_id.clone(),
-                                    request.alias.clone(),
-                                    sender,
-                                    world
-                                        .get_component::<ToolTasks>(request.agent)
-                                        .unwrap()
-                                        .update_context(),
-                                    request.turn.clone(),
-                                    test_finish(),
-                                )
-                                .unwrap();
-                                world
-                                    .get_component::<ToolTasks>(request.agent)
-                                    .unwrap()
-                                    .register(request.id.clone(), handle)
-                                    .unwrap();
-                            }
-                            _ => unreachable!(),
+                        .copied();
+                    let sender = request.reply.lock().unwrap().take().unwrap();
+                    match mode {
+                        Some(ToolMode::WrongCall | ToolMode::WrongAlias) => {
+                            let _ = sender.send(Ok(ToolExecuteResponse {
+                                call_id: if mode == Some(ToolMode::WrongCall) {
+                                    "wrong-call".into()
+                                } else {
+                                    request.call_id
+                                },
+                                alias: if mode == Some(ToolMode::WrongAlias) {
+                                    "wrong-alias".into()
+                                } else {
+                                    request.alias
+                                },
+                                content: "untrusted response".into(),
+                                images: vec![],
+                                failed: false,
+                            }));
+                            continue;
                         }
-                        continue;
+                        Some(ToolMode::LoseReply) => continue,
+                        Some(ToolMode::CleanupFailure) => {
+                            let _ = sender.send(Err(tool_core::ToolError::new(
+                                tool_core::ToolErrorKind::CleanupFailed,
+                                "cleanup not proven",
+                            )));
+                            continue;
+                        }
+                        Some(ToolMode::Pending) | None => {}
                     }
                     if let Some(error) = configured_error.lock().unwrap().clone() {
-                        if let Some(sender) = request.reply.lock().unwrap().take() {
-                            let _ = sender.send(Err(error));
-                        }
+                        let _ = sender.send(Err(error));
                         continue;
                     }
-                    let sender = request.reply.lock().unwrap().take().unwrap();
+                    let tasks = world.get_component::<ToolTasks>(request.agent).unwrap();
                     let (handle, _input) = ToolTaskHandle::new(
                         &ToolExecutionLimits::default(),
                         request.call_id.clone(),
                         request.alias.clone(),
                         sender,
-                        world
-                            .get_component::<ToolTasks>(request.agent)
-                            .unwrap()
-                            .update_context(),
+                        tasks.update_context(),
                         request.turn.clone(),
                         test_finish(),
                     )
                     .unwrap();
-                    handle
-                        .return_result(Ok(ToolExecuteResponse {
-                            call_id: request.call_id,
-                            alias: request.alias,
-                            content: request.arguments.to_string(),
-                            images: vec![],
-                            failed: false,
-                        }))
-                        .unwrap();
-                    world
-                        .get_component::<ToolTasks>(request.agent)
-                        .unwrap()
-                        .register(request.id.clone(), handle)
-                        .unwrap();
+                    if mode != Some(ToolMode::Pending) {
+                        handle
+                            .return_result(Ok(ToolExecuteResponse {
+                                call_id: request.call_id,
+                                alias: request.alias,
+                                content: request.arguments.to_string(),
+                                images: vec![],
+                                failed: false,
+                            }))
+                            .unwrap();
+                    }
+                    tasks.register(request.id, handle).unwrap();
                 }
             })
             .on::<ToolExecuteRequest>(),
@@ -407,27 +315,6 @@ impl Fixture {
         app.add_system(
             RuntimePlugin::UPDATE,
             core_plugin::system(move |world: &mut World| {
-                for request in world
-                    .event_reader::<ImportPrompt>()
-                    .into_iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                {
-                    recorded
-                        .lock()
-                        .unwrap()
-                        .push(format!("prompt:{}", request.alias));
-                    if !world.contains_component::<Prompts>(request.owner) {
-                        world.insert_component(request.owner, Prompts::new());
-                    }
-                    world
-                        .get_component_mut::<Prompts>(request.owner)
-                        .unwrap()
-                        .insert(request.alias, request.path);
-                    if let Some(sender) = request.reply.lock().unwrap().take() {
-                        let _ = sender.send(Ok(()));
-                    }
-                }
                 for request in world
                     .event_reader::<ImportTool>()
                     .into_iter()
@@ -459,7 +346,7 @@ impl Fixture {
                     recorded
                         .lock()
                         .unwrap()
-                        .push(format!("sandbox:{}", request.alias));
+                        .push(format!("wrapper:{}", request.alias));
                     if !world.contains_component::<Sandboxes>(request.owner) {
                         world.insert_component(request.owner, Sandboxes::new(Arc::new(|_| {})));
                         if world
@@ -481,16 +368,13 @@ impl Fixture {
                     }
                 }
             })
-            .on::<ImportPrompt>()
             .on::<ImportTool>()
             .on::<ImportSandbox>(),
         );
         Self {
             app,
             owner,
-            client,
             root,
-            next: 0,
             inference,
             auto_inference,
             inference_submissions,
@@ -502,83 +386,119 @@ impl Fixture {
         }
     }
 
-    fn enqueue(
-        &mut self,
-        text: &str,
-        arguments: Vec<Value>,
-    ) -> oneshot::Receiver<Result<MclValue, MclError>> {
-        self.next += 1;
-        self.enqueue_as(
-            format!("command-{}", self.next),
-            self.client,
-            None,
-            self.owner,
-            text,
-            arguments,
-        )
+    fn gateway(&self) -> MessageGateway {
+        self.app
+            .world()
+            .get_resource::<MessageGateway>()
+            .unwrap()
+            .clone()
     }
 
-    fn enqueue_as(
-        &self,
-        id: String,
-        source: Entity,
-        source_instance: Option<String>,
-        target: Entity,
-        text: &str,
-        arguments: Vec<Value>,
-    ) -> oneshot::Receiver<Result<MclValue, MclError>> {
-        let arguments = if text.starts_with("EFFECT tool_call ?") {
-            arguments
-                .into_iter()
-                .map(|value| {
-                    // Fixtures construct assistant results; the caller explicitly unwraps calls before dispatch.
-                    if let Some(messages) = value.as_array()
-                        && let [message] = messages.as_slice()
-                        && message["type"] == "assistant"
-                    {
-                        return message
-                            .get("tool_calls")
-                            .cloned()
-                            .unwrap_or_else(|| json!([]));
-                    }
-                    value
-                })
-                .collect()
-        } else {
-            arguments
+    fn agent(&self) -> &Agent {
+        self.app.world().get_component::<Agent>(self.owner).unwrap()
+    }
+
+    fn storage(&self) -> &AgentStorage {
+        self.app
+            .world()
+            .get_component::<AgentStorage>(self.owner)
+            .unwrap()
+    }
+
+    fn audits(&self) -> Vec<storage_core::HistoryRecord> {
+        let StorageValue::HistoryEntries(entries) =
+            execute_storage(self.storage(), StorageOperation::ReadMclRecords).unwrap()
+        else {
+            panic!("mcl records")
         };
-        let (sender, receiver) = oneshot::channel();
-        self.app.world().send_event(MclCommand {
+        entries.into_iter().map(|entry| entry.record).collect()
+    }
+
+    // A gateway reply can arrive just before the supervisor releases its permit.
+    async fn drain(&self) -> Result<(), agent_core::AgentError> {
+        tokio::time::timeout(Duration::from_secs(5), self.agent().operations().drain())
+            .await
+            .expect("Agent queue did not drain")
+    }
+
+    async fn host(&mut self, action: Host) -> Result<HostOutput, MessageFailure> {
+        let gateway = self.gateway();
+        drive(
+            &mut self.app,
+            gateway.host(external(), self.owner, Default::default(), action),
+        )
+        .await
+    }
+
+    async fn value(&mut self, action: Host) -> Value {
+        value(self.host(action).await.unwrap())
+    }
+
+    async fn start(&mut self) -> String {
+        let id = self
+            .value(Host::StartTurn)
+            .await
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(self.agent().turn().as_ref(), Some(&id));
+        id
+    }
+
+    async fn call(&mut self, action: MessageAction) -> Result<Vec<Value>, MessageFailure> {
+        let gateway = self.gateway();
+        let result = drive(
+            &mut self.app,
+            gateway.call(external(), self.owner, Default::default(), action),
+        )
+        .await?;
+        Ok(result.items().iter().map(|m| json!(m)).collect())
+    }
+
+    async fn read(&mut self, text: &str) -> Vec<Value> {
+        self.call(eval(text)).await.unwrap()
+    }
+
+    async fn create(&mut self, block: &str, temporary: bool) {
+        self.value(Host::Create {
+            block: block.into(),
+            temporary,
+        })
+        .await;
+    }
+
+    async fn set(&mut self, block: &str, items: Value) {
+        self.value(Host::Set {
+            block: block.into(),
+            messages: serde_json::from_value(items).unwrap(),
+        })
+        .await;
+    }
+
+    async fn snapshots(&mut self, block: &str) -> Value {
+        self.value(Host::Snapshots {
+            block: block.into(),
+        })
+        .await
+    }
+
+    async fn snapshot(&mut self, block: &str) {
+        self.value(Host::Snapshot {
+            block: block.into(),
+        })
+        .await;
+    }
+
+    async fn restore(&mut self, block: &str, id: u64) {
+        self.value(Host::Restore {
+            block: block.into(),
             id,
-            source: mcl_core::MclSource::Entity {
-                entity: source,
-                address: self
-                    .app
-                    .world()
-                    .get_component::<address::Address>(source)
-                    .unwrap()
-                    .as_str()
-                    .to_owned(),
-                instance: source_instance,
-            },
-            target,
-            instruction: MclInstruction {
-                text: text.into(),
-                arguments,
-            },
-            cancel: CancellationToken::new(),
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        receiver
+        })
+        .await;
     }
 
-    async fn command(&mut self, text: &str, arguments: Vec<Value>) -> Result<MclValue, MclError> {
-        let mut receiver = self.enqueue(text, arguments);
-        drive(&mut self.app, &mut receiver).await
-    }
-
-    fn vm(&mut self, id: &str) -> oneshot::Receiver<Result<(), LuaRuntimeError>> {
-        let old = self.app.world().get_component::<Agent>(self.owner).unwrap();
+    fn restart_agent(&mut self) {
+        let old = self.agent();
         let component = Agent::new(
             old.workspace(),
             old.parent(),
@@ -586,6 +506,10 @@ impl Fixture {
             old.project_root().to_owned(),
         );
         self.app.world_mut().insert_component(self.owner, component);
+    }
+
+    fn vm(&mut self, id: &str) -> oneshot::Receiver<Result<(), LuaRuntimeError>> {
+        self.restart_agent();
         self.app.world_mut().agent_ready(self.owner).unwrap();
         let wake = DriverWakeSlot::shared();
         let (sender, ready) = oneshot::channel();
@@ -626,35 +550,63 @@ impl Fixture {
     }
 
     fn history(&self) -> Vec<storage_core::HistoryRecord> {
-        match execute_storage(
-            self.app
-                .world()
-                .get_component::<AgentStorage>(self.owner)
-                .unwrap(),
-            StorageOperation::ReadHistory,
-        )
-        .unwrap()
-        {
+        match execute_storage(self.storage(), StorageOperation::ReadHistory).unwrap() {
             StorageValue::History(records) => records,
             _ => panic!("history"),
         }
     }
 }
 
-async fn drive<T>(app: &mut App, receiver: &mut oneshot::Receiver<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        app.tick();
-        match receiver.try_recv() {
-            Ok(value) => return value,
-            Err(oneshot::error::TryRecvError::Closed) => panic!("request reply was lost"),
-            Err(oneshot::error::TryRecvError::Empty) => (),
-        }
-        assert!(Instant::now() < deadline, "request did not settle");
-        tokio::task::yield_now().await;
+fn external() -> MclSource {
+    MclSource::External {
+        identity: "/clients/frontend".into(),
+        cancel: CancellationToken::new(),
     }
 }
+fn value(output: HostOutput) -> Value {
+    let HostOutput::Value(value) = output else {
+        panic!("expected host value")
+    };
+    value
+}
+fn eval(text: &str) -> MessageAction {
+    MessageAction::Evaluate(Expression::parse(text).unwrap())
+}
+fn infer(input: Value, turn: Option<String>) -> MessageAction {
+    MessageAction::Execute(
+        Arc::new(EffectStep::Inference { turn, tag: None }),
+        serde_json::from_value(input).unwrap(),
+    )
+}
+fn tools(input: Value, turn: Option<String>) -> MessageAction {
+    MessageAction::Execute(
+        Arc::new(EffectStep::ToolCall { turn }),
+        serde_json::from_value(input).unwrap(),
+    )
+}
+fn config(path: &str, value: Value) -> Host {
+    Host::ConfigSet {
+        path: path.into(),
+        value,
+    }
+}
+fn user(text: &str) -> Value {
+    json!({"type":"user","content":text,"data":[]})
+}
 
+// Poll the actual gateway future alongside the ECS, without spawning a second reply channel.
+async fn drive<T>(app: &mut App, future: impl Future<Output = T>) -> T {
+    tokio::pin!(future);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut future => return result,
+            _ = tokio::task::yield_now() => app.tick(),
+        }
+        assert!(Instant::now() < deadline, "request did not settle");
+    }
+}
 async fn tick_until(app: &mut App, condition: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {
@@ -676,456 +628,436 @@ fn response() -> InferenceResponse {
     }
 }
 
-fn messages(value: MclValue) -> Vec<Value> {
-    match value {
-        MclValue::Array(MessageArray::Message(messages)) => messages,
-        _ => panic!("message array"),
-    }
-}
-
-fn user(text: &str) -> Value {
-    json!({"type": "user", "content": text})
+fn attached_inference(
+    handle: InferenceHandle,
+    task: tokio::task::JoinHandle<()>,
+) -> InferenceHandle {
+    handle.attach_task(task).unwrap();
+    handle
 }
 
 #[tokio::test]
 async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
-    let mut fixture = Fixture::new();
-    fixture
-        .app
-        .world_mut()
-        .insert_resource(address::ResourceRoots::new(fixture.root.path()));
-    fixture.command("CREATE BLOCK typed", vec![]).await.unwrap();
-    fixture
-        .command("INJECT ? TO typed", vec![json!([user("private input")])])
-        .await
+    let mut f = Fixture::new();
+    f.create("typed", false).await;
+    f.set("typed", json!([user("private input")])).await;
+    let gateway = f.gateway();
+    let target = f.owner;
+    let input = drive(
+        &mut f.app,
+        gateway.call(external(), target, Default::default(), eval("typed")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(input.len(), 1);
+    let pipeline = Effect::new("inference", Default::default())
+        .unwrap()
+        .then(&Effect::new("toolcall", Default::default()).unwrap())
         .unwrap();
-    let gateway = fixture
-        .app
-        .world()
-        .get_resource::<MessageGateway>()
-        .unwrap()
-        .clone();
-    let owner = fixture.owner;
-    let call = |action| {
-        let gateway = gateway.clone();
-        tokio::spawn(async move {
-            gateway
-                .call(
-                    MclSource::External {
-                        identity: "fixture".into(),
-                        cancel: Default::default(),
-                    },
-                    owner,
-                    Default::default(),
-                    action,
-                )
-                .await
-        })
-    };
-    let read = call(MessageAction::Evaluate(Expression::parse("typed").unwrap()));
-    tick_until(&mut fixture.app, || read.is_finished()).await;
-    let message = read.await.unwrap().unwrap();
-    assert_eq!(message.len(), 1);
-    let infer = call(MessageAction::Execute(
-        Arc::new(EffectStep::Inference {
-            turn: None,
-            tag: None,
+    let result = drive(
+        &mut f.app,
+        pipeline.run(input, |step, msg| {
+            gateway.call(
+                external(),
+                target,
+                Default::default(),
+                MessageAction::Execute(step, msg),
+            )
         }),
-        message,
-    ));
-    tick_until(&mut fixture.app, || infer.is_finished()).await;
-    let response = infer.await.unwrap().unwrap();
-    assert_eq!(
-        serde_json::to_value(&response).unwrap()[0]["content"],
-        "response"
-    );
-    let tools = call(MessageAction::Execute(
-        Arc::new(EffectStep::ToolCall { turn: None }),
-        response,
-    ));
-    tick_until(&mut fixture.app, || tools.is_finished()).await;
-    assert!(tools.await.unwrap().unwrap().empty());
-    let history = fixture.history();
-    let audits: Vec<_> = history
-        .iter()
-        .filter(|r| r.payload.get("operation").is_some())
-        .collect();
+    )
+    .await
+    .unwrap();
+    assert!(result.empty());
+    assert_eq!(f.inference.lock().unwrap().len(), 1);
+    let audits = f.audits();
     assert_eq!(
         audits
             .iter()
-            .map(|r| r.content.as_str())
+            .map(|a| a.payload["operation"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["eval", "inference", "toolcall"]
+        ["block.create", "block.set", "eval", "inference", "toolcall"]
     );
-    assert!(
-        audits
-            .iter()
-            .all(|r| !r.payload.to_string().contains("private input"))
-    );
-    let queue = fixture
-        .app
-        .world()
-        .get_component::<Agent>(owner)
-        .unwrap()
-        .operations();
+    for audit in audits {
+        assert_eq!(audit.source.as_deref(), Some("/clients/frontend"));
+        assert_eq!(audit.content, audit.payload["operation"]);
+        assert_eq!(audit.payload["succeeded"], true);
+        for field in ["arguments", "instruction", "messages"] {
+            assert!(audit.payload.get(field).is_none());
+        }
+        assert!(!audit.payload.to_string().contains("private input"));
+    }
+    let queue = f.agent().operations().clone();
+    f.drain().await.unwrap();
     assert_eq!((queue.pending(), queue.active()), (0, 0));
-    let queue = queue.clone();
-    fixture
-        .app
+    f.app
         .world_mut()
         .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
-    let rejected = call(MessageAction::Evaluate(Expression::parse("typed").unwrap()));
-    tick_until(&mut fixture.app, || rejected.is_finished()).await;
-    assert_eq!(rejected.await.unwrap().unwrap_err().kind, "Closed");
+    assert_eq!(f.call(eval("typed")).await.unwrap_err().kind, "Closed");
     queue.drain().await.unwrap();
 }
 
 #[tokio::test]
-async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional() {
-    let mut fixture = Fixture::new();
-    fixture
-        .command("CREATE BLOCK conversation", vec![])
-        .await
-        .unwrap();
-    fixture
-        .command(
-            "INJECT ? TO conversation",
-            vec![json!([user("first"), user("second")])],
-        )
-        .await
-        .unwrap();
-    fixture
-        .command("CREATE BLOCK conversation", vec![])
-        .await
-        .unwrap();
-    assert_eq!(
-        messages(
-            fixture
-                .command("GET conversation[-1]", vec![])
-                .await
-                .unwrap()
+async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_atomic() {
+    let mut f = Fixture::new();
+    let block = String::from("session");
+    f.create(&block, false).await;
+    f.set(&block, json!([user("a"), user("c")])).await;
+    f.create(&block, false).await;
+    f.value(Host::Insert {
+        block: block.clone(),
+        index: 1,
+        messages: serde_json::from_value(json!([user("b")])).unwrap(),
+    })
+    .await;
+    let gateway = f.gateway();
+    let copied = drive(
+        &mut f.app,
+        gateway.call(
+            external(),
+            f.owner,
+            Default::default(),
+            eval("session[-1] + session[:2]"),
         ),
-        [user("second")]
-    );
-    fixture
-        .command(
-            "INJECT conversation[0] TO conversation[-1]",
-            vec![],
-        )
-        .await
-        .unwrap();
+    )
+    .await
+    .unwrap();
+    f.value(Host::Append {
+        block: block.clone(),
+        messages: copied,
+    })
+    .await;
     assert_eq!(
-        messages(
-            fixture
-                .command("GET conversation", vec![])
-                .await
-                .unwrap()
-        ),
-        [user("first"), user("second"), user("first")]
-    );
-    assert_eq!(
-        fixture
-            .command(
-                "INJECT conversation[0] TO conversation[99]",
-                vec![]
-            )
-            .await
-            .error_kind(),
-        MclErrorKind::InvalidRange
-    );
-    assert_eq!(
-        messages(
-            fixture
-                .command("GET conversation", vec![])
-                .await
-                .unwrap()
-        )
-        .len(),
-        3
-    );
-    fixture
-        .command("INJECT [] TO conversation[0,2]", vec![])
-        .await
-        .unwrap();
-    assert_eq!(
-        messages(
-            fixture
-                .command("GET conversation", vec![])
-                .await
-                .unwrap()
-        ),
-        [user("first")]
-    );
-    assert!(fixture.history().iter().all(|record| record.kind == "mcl"));
-}
-
-#[tokio::test]
-async fn temporary_blocks_are_vm_scoped_and_permanent_blocks_are_fallbacks() {
-    let mut fixture = Fixture::new();
-    let _ready = fixture.vm("first");
-    fixture
-        .command("CREATE TEMP BLOCK pending", vec![])
-        .await
-        .unwrap();
-    fixture
-        .command("CREATE BLOCK conversation", vec![])
-        .await
-        .unwrap();
-    fixture
-        .command(
-            "INJECT ? TO pending",
-            vec![json!([user("temporary")])],
-        )
-        .await
-        .unwrap();
-    fixture
-        .command(
-            "INJECT ? TO conversation",
-            vec![json!([user("persistent")])],
-        )
-        .await
-        .unwrap();
-    let _ready = fixture.vm("second");
-    assert_eq!(
-        fixture
-            .command("GET pending", vec![])
-            .await
-            .error_kind(),
-        MclErrorKind::StorageFailed
-    );
-    fixture
-        .command("CREATE TEMP BLOCK pending", vec![])
-        .await
-        .unwrap();
-    assert!(messages(fixture.command("GET pending", vec![]).await.unwrap()).is_empty());
-    assert_eq!(
-        messages(
-            fixture
-                .command("GET conversation", vec![])
-                .await
-                .unwrap()
-        ),
-        [user("persistent")]
-    );
-}
-
-#[tokio::test]
-async fn config_preserves_typed_values_and_failed_writes_leave_previous_file() {
-    let mut fixture = Fixture::new();
-    for (path, value) in [
-        ("visible_tools", json!(["bash", "read_file"])),
-        ("limits.tokens", json!(2048)),
-        ("limits.enabled", json!(true)),
-        ("limits.ratio", json!(0.5)),
-    ] {
-        fixture
-            .command("CONFIG SET ? ?", vec![json!(path), value])
-            .await
-            .unwrap();
-    }
-    fixture
-        .command(
-            "CONFIG SET ? ?",
-            vec![json!("literal_date"), json!("1979-05-27")],
-        )
-        .await
-        .unwrap();
-    let datetime = toml::Value::Datetime("1979-05-27T07:32:00Z".parse().unwrap());
-    fixture
-        .command(
-            "CONFIG SET ? ?",
-            vec![
-                json!("typed_datetime"),
-                serde_json::to_value(&datetime).unwrap(),
-            ],
-        )
-        .await
-        .unwrap();
-    let MclValue::Config(config) = fixture.command("CONFIG GET", vec![]).await.unwrap() else {
-        panic!("config");
-    };
-    assert_eq!(config["typed_datetime"], datetime);
-    assert_eq!(config["limits"]["tokens"].as_integer(), Some(2048));
-    assert_eq!(config["literal_date"].as_str(), Some("1979-05-27"));
-    assert_eq!(
-        fixture
-            .command(
-                "CONFIG SET ? ?",
-                vec![json!("limits.tokens.child"), json!(1)]
-            )
-            .await
-            .error_kind(),
-        MclErrorKind::ConfigTypeMismatch
-    );
-    assert_eq!(
-        fixture
-            .command("CONFIG SET ? ?", vec![json!("null"), Value::Null])
-            .await
-            .error_kind(),
-        MclErrorKind::ConfigTypeMismatch
-    );
-    fixture
-        .command("CONFIG DELETE ?", vec![json!("limits.tokens")])
-        .await
-        .unwrap();
-    fixture
-        .command("CONFIG DELETE ?", vec![json!("missing.key")])
-        .await
-        .unwrap();
-    let MclValue::Config(config) = fixture.command("CONFIG GET", vec![]).await.unwrap() else {
-        panic!("config");
-    };
-    assert!(config["limits"].as_table().unwrap().get("tokens").is_none());
-    assert_eq!(config["limits"]["enabled"].as_bool(), Some(true));
-}
-
-#[tokio::test]
-async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_reread_prompts() {
-    let mut fixture = Fixture::new();
-    let prompt = fixture.root.path().join("prompts/margatroid/soul/dev");
-    fs::create_dir_all(&prompt).unwrap();
-    fs::write(prompt.join("prompt.toml"), "role = 'system'\n").unwrap();
-    fs::write(prompt.join("content.md"), "original prompt").unwrap();
-    let tool = fixture.root.path().join("tools/margatroid/bash/dev");
-    fs::create_dir_all(&tool).unwrap();
-    fs::write(tool.join("description.md"), "test tool").unwrap();
-    fs::write(tool.join("input.schema.json"), "{}").unwrap();
-    fs::write(tool.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
-    let sandbox = fixture.root.path().join("sandboxes/margatroid/policy/dev");
-    fs::create_dir_all(&sandbox).unwrap();
-    fs::write(sandbox.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
-    fixture
-        .command("IMPORT MESSAGE prompt:margatroid/soul:dev AS soul", vec![])
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture
-            .command("IMPORT TOOL tool:margatroid/bash:dev AS soul", vec![])
-            .await
-            .error_kind(),
-        MclErrorKind::AliasConflict
-    );
-    assert_eq!(
-        fixture
-            .command("IMPORT TOOL prompt:margatroid/soul:dev AS other", vec![])
-            .await
-            .error_kind(),
-        MclErrorKind::ImportDenied
-    );
-    assert_eq!(
-        fixture
-            .command(
-                "IMPORT TOOL tool:margatroid/undeclared:dev AS other",
-                vec![]
-            )
-            .await
-            .error_kind(),
-        MclErrorKind::ImportDenied
-    );
-    fixture
-        .command("IMPORT TOOL tool:margatroid/bash:dev AS bash", vec![])
-        .await
-        .unwrap();
-    fixture
-        .command(
-            "IMPORT SANDBOX sandbox:margatroid/policy:dev AS safe",
-            vec![],
-        )
-        .await
-        .unwrap();
-    fixture
-        .command("EFFECT sandbox_use ?", vec![json!(["safe"])])
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<SelectedSandbox>(fixture.owner)
-            .unwrap()
-            .alias
-            .as_deref(),
-        Some("safe")
-    );
-    fixture
-        .command("EFFECT sandbox_use ?", vec![json!([])])
-        .await
-        .unwrap();
-    assert!(
-        fixture
-            .app
-            .world()
-            .get_component::<SelectedSandbox>(fixture.owner)
-            .unwrap()
-            .alias
-            .is_none()
-    );
-    fixture
-        .command("CREATE BLOCK conversation", vec![])
-        .await
-        .unwrap();
-    fixture
-        .command(
-            "INJECT ? TO conversation",
-            vec![json!([user("stored")])],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        messages(
-            fixture
-                .command(
-                    "GET conversation, @soul, conversation",
-                    vec![]
-                )
-                .await
-                .unwrap()
-        ),
+        f.read("session").await,
         [
-            user("stored"),
-            json!({"type": "system", "content": "original prompt"}),
-            user("stored")
+            user("a"),
+            user("b"),
+            user("c"),
+            user("c"),
+            user("a"),
+            user("b")
         ]
     );
-    fs::write(prompt.join("content.md"), "updated prompt").unwrap();
-    assert_eq!(
-        messages(fixture.command("GET @soul", vec![]).await.unwrap())[0]["content"],
-        "updated prompt"
+    f.value(Host::Remove {
+        block: block.clone(),
+        start: 3,
+        end: 6,
+    })
+    .await;
+    assert!(
+        f.host(Host::Move {
+            from: block.clone(),
+            to: block.clone()
+        })
+        .await
+        .is_err()
     );
-    assert_eq!(fixture.imports.lock().unwrap().len(), 3);
+    assert!(
+        f.host(Host::Move {
+            from: block.clone(),
+            to: "missing".into()
+        })
+        .await
+        .is_err()
+    );
+    let out_of_bounds = Host::Insert {
+        block: block.clone(),
+        index: 99,
+        messages: serde_json::from_value(json!([user("unexpected")])).unwrap(),
+    };
+    assert!(f.host(out_of_bounds).await.is_err());
+    assert_eq!(
+        f.call(eval("session[3]")).await.unwrap_err().kind,
+        "InvalidRange"
+    );
+    assert_eq!(f.read("session").await, [user("a"), user("b"), user("c")]);
+    f.create("pending", true).await;
+    f.set("pending", json!([user("first")])).await;
+    f.value(Host::Move {
+        from: block,
+        to: "pending".into(),
+    })
+    .await;
+    assert!(f.read("session").await.is_empty());
+    let HostOutput::Message(first) = f
+        .host(Host::Take {
+            block: "pending".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("take")
+    };
+    assert_eq!(json!(first), json!([user("first")]));
+    assert_eq!(f.read("pending").await, [user("a"), user("b"), user("c")]);
+    f.value(Host::Clear {
+        block: "pending".into(),
+    })
+    .await;
+    assert!(f.read("pending").await.is_empty());
+    assert!(f.history().iter().all(|r| r.kind == "mcl"));
 }
 
 #[tokio::test]
-async fn mcl_rejects_unsupported_stop_reason_before_inference_projection() {
+async fn temporary_blocks_and_snapshots_are_scoped_to_the_live_agent_instance() {
+    let mut f = Fixture::new();
+    f.create("session", false).await;
+    f.set("session", json!([user("disk")])).await;
+    f.snapshot("session").await;
+    let permanent = f.snapshots("session").await;
+    for id in ["first", "second", "first"] {
+        let previous = f.agent().instance().to_owned();
+        let _ready = f.vm(id);
+        assert_ne!(f.agent().instance(), previous);
+        assert_eq!(f.read("session").await, [user("disk")]);
+        assert_eq!(f.snapshots("session").await, permanent);
+        assert_eq!(
+            f.host(Host::Create {
+                block: "session".into(),
+                temporary: true
+            })
+            .await
+            .unwrap_err()
+            .kind,
+            "LifecycleMismatch"
+        );
+        assert_eq!(
+            f.call(eval("scratch")).await.unwrap_err().kind,
+            "StorageFailed"
+        );
+        assert!(
+            f.host(Host::Snapshots {
+                block: "scratch".into()
+            })
+            .await
+            .is_err()
+        );
+        f.create("scratch", true).await;
+        assert!(f.read("scratch").await.is_empty());
+        assert_eq!(f.snapshots("scratch").await["snapshots"], json!([]));
+        f.set("scratch", json!([user(id)])).await;
+        assert!(
+            f.host(Host::Restore {
+                block: "scratch".into(),
+                id: 1
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(f.read("scratch").await, [user(id)]);
+        f.snapshot("scratch").await;
+        let temporary = f.snapshots("scratch").await;
+        assert!(temporary["timeline"]["file_name"].is_null());
+        assert!(temporary["snapshots"][0]["file_name"].is_null());
+        assert_eq!(temporary["snapshots"][0]["snapshot_id"], 1);
+        f.set("scratch", json!([])).await;
+        f.restore("scratch", 1).await;
+        assert_eq!(f.read("scratch").await, [user(id)]);
+        assert_eq!(
+            f.snapshots("scratch").await["snapshots"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
+async fn snapshot_write(f: &mut Fixture, block: &str, content: &str) {
+    f.set(block, json!([user(content)])).await;
+}
+async fn snapshot_assert_message(f: &mut Fixture, block: &str, content: &str) {
+    assert_eq!(f.read(block).await, [user(content)]);
+}
+
+#[tokio::test]
+async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     let mut fixture = Fixture::new();
-    let input = json!([{"type":"assistant","content":"bad","stop_reason":"cancelled"}]);
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    assert!(matches!(
-        fixture.command("EFFECT inference ?", vec![input]).await,
-        Err(_) | Ok(MclValue::Error(_))
-    ));
+    fixture.create("session", false).await;
+    fixture.create("summary", false).await;
+    let initial = fixture.snapshots("session").await;
+    assert_eq!(initial["snapshots"], json!([]));
+    assert!(initial["timeline"]["upstream_id"].is_null());
+    let timeline_file = initial["timeline"]["file_name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(initial["timeline"].get("fields_json").is_none());
+
+    for (index, label) in [(1, "original"), (2, "second")] {
+        snapshot_write(&mut fixture, "session", &format!("{label} conversation")).await;
+        snapshot_write(&mut fixture, "summary", &format!("{label} summary")).await;
+        fixture.snapshot("session").await;
+        let map = fixture.snapshots("session").await;
+        assert_eq!(map["timeline"]["file_name"], timeline_file);
+        assert_eq!(map["timeline"]["upstream_id"], index);
+        assert_eq!(map["snapshots"].as_array().unwrap().len(), index as usize);
+        assert_eq!(map["snapshots"][index as usize - 1]["snapshot_id"], index);
+    }
+    snapshot_write(&mut fixture, "session", "departing conversation").await;
+    snapshot_write(&mut fixture, "summary", "departing summary").await;
+    fixture.restore("session", 1).await;
+    snapshot_assert_message(&mut fixture, "session", "original conversation").await;
+    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
+    let restored = fixture.snapshots("session").await;
+    assert_eq!(restored["timeline"]["file_name"], timeline_file);
+    assert_eq!(restored["timeline"]["upstream_id"], 1);
+    let snapshots = restored["snapshots"].as_array().unwrap();
+    assert_eq!(snapshots.len(), 3);
+    assert!(snapshots[0]["upstream_id"].is_null());
+    assert_eq!(snapshots[1]["upstream_id"], 1);
+    assert_eq!(snapshots[2]["snapshot_id"], 3);
+    assert_eq!(snapshots[2]["upstream_id"], 2);
+    assert!(
+        snapshots
+            .iter()
+            .all(|item| item.get("fields_json").is_none())
+    );
+    let files = snapshots
+        .iter()
+        .map(|item| item["file_name"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(files.len(), 3);
+    assert!(!files.contains(timeline_file.as_str()));
+
+    fixture.snapshot("session").await;
+    let branched = fixture.snapshots("session").await;
+    assert_eq!(branched["snapshots"][3]["snapshot_id"], 4);
+    assert_eq!(branched["snapshots"][3]["upstream_id"], 1);
+    assert_eq!(branched["timeline"]["upstream_id"], 4);
+    assert_eq!(
+        &branched["snapshots"].as_array().unwrap()[..3],
+        snapshots.as_slice()
+    );
+
+    // Restoring the departure snapshot proves it saved the live sequence, not the target.
+    fixture.restore("session", 3).await;
+    snapshot_assert_message(&mut fixture, "session", "departing conversation").await;
+    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
+    assert_eq!(
+        fixture.snapshots("session").await["timeline"]["file_name"],
+        timeline_file
+    );
+}
+
+#[tokio::test]
+async fn block_snapshot_identifiers_and_restore_targets_are_block_local() {
+    let mut fixture = Fixture::new();
+    for block in ["session", "notes"] {
+        fixture.create(block, false).await;
+        snapshot_write(&mut fixture, block, block).await;
+        fixture.snapshot(block).await;
+    }
+    fixture.snapshot("session").await;
+    let session = fixture.snapshots("session").await;
+    let notes = fixture.snapshots("notes").await;
+    assert_eq!(session["timeline"]["upstream_id"], 2);
+    assert_eq!(notes["timeline"]["upstream_id"], 1);
+    assert_eq!(notes["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(notes["snapshots"][0]["snapshot_id"], 1);
+    assert_ne!(
+        session["snapshots"][0]["file_name"],
+        notes["snapshots"][0]["file_name"]
+    );
+
+    for block in ["missing", "../session", "session.invalid"] {
+        assert!(
+            fixture
+                .host(Host::Snapshot {
+                    block: block.into()
+                })
+                .await
+                .is_err()
+        );
+    }
+    // ID 2 exists for session, but must not resolve while restoring notes.
+    for id in [0, 2, u64::MAX] {
+        assert!(
+            fixture
+                .host(Host::Restore {
+                    block: "notes".into(),
+                    id
+                })
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(fixture.snapshots("notes").await, notes);
+    assert_eq!(fixture.snapshots("session").await, session);
+    snapshot_assert_message(&mut fixture, "notes", "notes").await;
+    snapshot_assert_message(&mut fixture, "session", "session").await;
+}
+
+#[tokio::test]
+async fn history_sequence_survives_restore_and_edits_do_not_rewrite_history() {
+    let mut f = Fixture::new();
+    f.create("session", false).await;
+    let HostOutput::Message(recorded) = f
+        .host(Host::HistoryAppend(
+            serde_json::from_value(json!([user("original"), user("two")])).unwrap(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("recorded messages")
+    };
+    let first = json!(recorded);
+    let seq = first[0]["sequence"].as_u64().unwrap();
+    assert!(first[1]["sequence"].as_u64().unwrap() > seq);
+    f.value(Host::Set {
+        block: "session".into(),
+        messages: recorded,
+    })
+    .await;
+    f.snapshot("session").await;
+    let mut edited = first.clone();
+    edited[0]["content"] = json!("changed");
+    f.set("session", edited.clone()).await;
+    assert_eq!(json!(f.read("session").await), edited);
+    f.restore("session", 1).await;
+    let restored = f.read("session").await;
+    assert_eq!(json!(restored), first);
+    let history = f.history();
+    let rows: Vec<_> = history.iter().filter(|r| r.kind == "message").collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].content, "original");
+    assert_eq!(rows[0].payload["sequence"], seq);
+    assert!(rows[0].source.is_none());
+    assert_eq!(rows[1].content, "two");
+    let HostOutput::Message(again) = f
+        .host(Host::HistoryAppend(
+            serde_json::from_value(json!(restored)).unwrap(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("recorded messages")
+    };
+    assert_ne!(json!(again)[0]["sequence"], seq);
+    assert_eq!(
+        f.history().iter().filter(|r| r.kind == "message").count(),
+        4
+    );
 }
 
 #[tokio::test]
 async fn inference_converts_supported_message_shapes_and_preserves_history() {
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let input = json!([user("question"), {"type": "assistant", "content": null, "tool_calls": [{"id": "call", "tool_name": "bash", "arguments": "{\"x\":1}"}]}, {"type": "tool_call", "tool_call_id": "call", "tool_name": "bash", "content": "done", "failed": false}, {"type": "assistant", "content": "completed fragment"}]);
+    let turn = fixture.start().await;
+    let input = json!([
+        user("question"),
+        {"type": "assistant", "tool_calls": [{"id": "call", "tool_name": "bash", "arguments": "{\"x\":1}"}]},
+        {"type": "tool_call", "tool_call_id": "call", "tool_name": "bash", "content": "done", "failed": false},
+        {"type": "assistant", "content": "completed fragment"}
+    ]);
     let result = fixture
-        .command("EFFECT inference ?", vec![input])
+        .call(infer(input, Some(turn.clone())))
         .await
         .unwrap();
-    let MclValue::Inference {
-        message,
-        stop_reason,
-    } = result
-    else {
-        panic!("inference");
-    };
-    assert_eq!(stop_reason, "completed");
+    let message = &result[0];
+    assert_eq!(message["stop_reason"], "completed");
     assert_eq!(message["content"], "response");
     let records = fixture.inference.lock().unwrap().clone();
     assert_eq!(
@@ -1149,7 +1081,7 @@ async fn inference_converts_supported_message_shapes_and_preserves_history() {
         matches!(&records[0].messages[2], InferenceMessage::Tool { call_id, .. } if call_id == "call")
     );
     drop(records);
-    fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
+    fixture.value(Host::FinishTurn(turn)).await;
     assert_eq!(
         fixture
             .app
@@ -1204,18 +1136,21 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
         .app
         .add_plugin(inference_plugin::InferencePlugin::open(&config).unwrap());
     let _ready = fixture.vm("http-driver");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let MclValue::Inference {
-        message,
-        stop_reason,
-    } = fixture
-        .command("EFFECT inference ?", vec![json!([user("call the tool")])])
-        .await
-        .unwrap()
-    else {
-        panic!("inference must accept a structurally valid unknown tool")
-    };
-    assert_eq!(stop_reason, "tool_calls");
+    let turn = fixture.start().await;
+    let gateway = fixture.gateway();
+    let reply = drive(
+        &mut fixture.app,
+        gateway.call(
+            external(),
+            fixture.owner,
+            Default::default(),
+            infer(json!([user("call the tool")]), Some(turn.clone())),
+        ),
+    )
+    .await
+    .unwrap();
+    let message = &json!(reply)[0];
+    assert_eq!(message["stop_reason"], "tool_calls");
     assert_eq!(message["type"], "assistant");
     assert_eq!(message["tool_calls"][0]["id"], "unknown-call");
     assert_eq!(message["tool_calls"][0]["tool_name"], "unadvertised_tool");
@@ -1224,12 +1159,13 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
             .unwrap(),
         json!({"value":"kept"})
     );
-    let results = messages(
-        fixture
-            .command("EFFECT tool_call ?", vec![json!([message])])
-            .await
-            .unwrap(),
-    );
+    let results = fixture
+        .call(MessageAction::Execute(
+            Arc::new(EffectStep::ToolCall { turn: Some(turn) }),
+            reply,
+        ))
+        .await
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["tool_call_id"], "unknown-call");
     assert_eq!(results[0]["tool_name"], "unadvertised_tool");
@@ -1240,53 +1176,175 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
 }
 
 #[tokio::test]
-async fn no_turn_is_dispatched_as_free_call_without_implicit_binding() {
+async fn tags_and_extensions_roundtrip_history_but_only_extensions_reach_projection() {
     let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    let result = fixture
-        .command("EFFECT inference ?", vec![json!([user("question")])])
+    fixture.auto_inference.store(false, Ordering::Release);
+    let opaque = json!({"nested":{"data":[1,null]},"marker":"opaque"});
+    let input = json!([
+        {"type":"system","content":"system","tag":{"display":1},"extension":opaque},
+        {"type":"user","content":"question","tag":{"display":2},"extension":opaque},
+        {"type":"assistant","content":"answer","tool_calls":[{"id":"extension-call","tool_name":"visible","arguments":"{}"}],"tag":{"token":"summary","compact":{}},"extension":opaque},
+        {"type":"tool_call","tool_call_id":"extension-call","tool_name":"visible","content":"result","failed":false,"tag":{"display":4},"extension":opaque}
+    ]);
+    let HostOutput::Message(stored) = fixture
+        .host(Host::HistoryAppend(serde_json::from_value(input).unwrap()))
+        .await
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    for m in json!(stored).as_array().unwrap() {
+        assert_eq!(m["extension"], opaque);
+        assert!(m["sequence"].is_u64());
+        assert!(m["tag"].is_object());
+    }
+    let tag = json!({"token":"extension-group"});
+    let gateway = fixture.gateway();
+    let mut pending = std::pin::pin!(gateway.call(
+        external(),
+        fixture.owner,
+        Default::default(),
+        MessageAction::Execute(
+            Arc::new(EffectStep::Inference {
+                turn: None,
+                tag: tag.as_object().cloned()
+            }),
+            stored
+        )
+    ));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let recorded = fixture.inference.clone();
+    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
+    let request = fixture.inference.lock().unwrap().last().unwrap().clone();
+    assert_eq!(request.messages.len(), 4);
+    let projected = serde_json::to_value(&request.messages).unwrap();
+    for item in projected.as_array().unwrap() {
+        assert_eq!(item["extension"], opaque);
+        assert!(item.get("tag").is_none());
+        assert!(item.get("sequence").is_none());
+    }
+    assert!(
+        matches!(&request.messages[3],InferenceMessage::Tool{call_id,..}if call_id=="extension-call")
+    );
+    assert_eq!(request.tag, Some(tag.clone()));
+    assert_eq!(projected[2]["content"], "answer");
+    let output_extension = json!({"marker":"reply"});
+    let mut reply = response();
+    reply.extension = Some(output_extension.as_object().unwrap().clone());
+    reply.session_extension = Some("session-only-state".into());
+    request
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(reply))
+        .unwrap();
+    let result = drive(&mut fixture.app, &mut pending).await.unwrap();
+    let message = &json!(result)[0];
+    assert_eq!(message["extension"], output_extension);
+    assert_eq!(message["tag"], tag);
+    assert!(message.get("session_extension").is_none());
+
+    let HostOutput::Message(saved) = fixture.host(Host::HistoryAppend(result)).await.unwrap()
+    else {
+        panic!("history")
+    };
+    assert_eq!(json!(saved)[0]["extension"], output_extension);
+    let history = fixture.history();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|r| r.kind == "message" && r.payload["extension"] == opaque)
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn invalid_messages_fail_at_typed_input_boundary() {
+    for bad in [
+        json!({"type":"assistant","stop_reason":"cancelled"}),
+        json!({"type":"unknown"}),
+        json!({"type":"assistant","tool_calls":[{"tool_name":"bash","arguments":"{}"}]}),
+        json!({"type":"assistant","tool_calls":[{"id":"missing","tool_name":"bash"}]}),
+        json!({"type":"inject","messages":[]}),
+        json!({"type":"tag","tag":{}}),
+        json!({"type":"error","message":"failure"}),
+    ]
+    .into_iter()
+    .chain(
+        [Value::Null, json!(1), json!([]), json!("bad")]
+            .map(|bad| json!({"type":"user","content":"bad","extension":bad})),
+    ) {
+        assert!(
+            serde_json::from_value(json!([bad]))
+                .map(Host::HistoryAppend)
+                .is_err(),
+            "{bad}"
+        );
+    }
+}
+
+fn assistant(ids: &[&str]) -> Value {
+    let calls = ids
+        .iter()
+        .map(|id| json!({"id":id,"tool_name":"bash","arguments":"{}"}))
+        .collect::<Vec<_>>();
+    json!([{"type":"assistant","tool_calls":calls}])
+}
+
+#[tokio::test]
+async fn start_turn_is_idempotent_and_free_calls_never_inherit_it() {
+    let mut f = Fixture::new();
+    f.add_tool("bash");
+    for active in [false, true] {
+        if active {
+            let first = f.start().await;
+            assert_eq!(f.start().await, first);
+        }
+        let reply = f.call(infer(json!([user("free")]), None)).await.unwrap();
+        assert_eq!(reply[0]["stop_reason"], "completed");
+        let result = f
+            .call(tools(assistant(&["free-tool"]), None))
+            .await
+            .unwrap();
+        assert_eq!(result[0]["failed"], false);
+        assert_eq!(result[0]["tool_call_id"], "free-tool");
+    }
+    let audits = f
+        .audits()
+        .into_iter()
+        .filter(|a| matches!(a.content.as_str(), "inference" | "toolcall"))
+        .collect::<Vec<_>>();
+    assert_eq!(audits.len(), 4);
+    assert!(audits.iter().all(|a| a.turn.is_none()));
+    assert_eq!(f.inference_submissions.lock().unwrap().len(), 2);
+    assert_eq!(f.tool_submissions.lock().unwrap().len(), 2);
+    assert!(f.tools.lock().unwrap().iter().all(|r| r.turn.is_none()));
+    assert!(f.inference.lock().unwrap().iter().all(|r| r.turn.is_none()));
+    let turn = f.agent().turn().clone();
+    f.call(infer(json!([user("bound")]), turn.clone()))
         .await
         .unwrap();
-    assert!(
-        matches!(result, MclValue::Inference { stop_reason, .. } if stop_reason == "completed")
-    );
-    assert_eq!(fixture.inference_submissions.lock().unwrap().len(), 1);
-    let calls = json!([{"type": "assistant", "content": null, "tool_calls": [{"id": "call", "tool_name": "bash", "arguments": "{}"}]}]);
-    let result = messages(
-        fixture
-            .command("EFFECT tool_call ?", vec![calls])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(result[0]["failed"], false);
-    assert_eq!(result[0]["tool_call_id"], "call");
-    assert_eq!(fixture.inference.lock().unwrap().len(), 1);
-    assert!(fixture.inference.lock().unwrap()[0].turn.is_none());
-    assert_eq!(fixture.tools.lock().unwrap().len(), 1);
-    assert!(fixture.tools.lock().unwrap()[0].turn.is_none());
-    assert_eq!(fixture.tool_submissions.lock().unwrap().len(), 1);
+    assert_eq!(f.inference.lock().unwrap().last().unwrap().turn, turn);
+    assert_eq!(f.audits().last().unwrap().turn, turn);
 }
 
 #[tokio::test]
 async fn tool_results_preserve_order_and_return_without_waiting_for_tool_vm_end() {
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let expected_turn = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap()
-        .turn()
-        .clone()
+    let expected_turn = fixture.start().await;
+    let calls = json!([{"type": "assistant", "tool_calls": [
+        {"id": "first", "tool_name": "bash", "arguments": "{\"n\":1}"},
+        {"id": "hidden", "tool_name": "private", "arguments": "{}"},
+        {"id": "last", "tool_name": "bash", "arguments": "{\"n\":2}"}
+    ]}]);
+    let results = fixture
+        .call(tools(calls, Some(expected_turn.clone())))
+        .await
         .unwrap();
-    let calls = json!([{"type": "assistant", "content": null, "tool_calls": [{"id": "first", "tool_name": "bash", "arguments": "{\"n\":1}"}, {"id": "hidden", "tool_name": "private", "arguments": "{}"}, {"id": "last", "tool_name": "bash", "arguments": "{\"n\":2}"}]}]);
-    let results = messages(
-        fixture
-            .command("EFFECT tool_call ? ?", vec![calls, json!(expected_turn)])
-            .await
-            .unwrap(),
-    );
     assert_eq!(
         results
             .iter()
@@ -1316,7 +1374,7 @@ async fn tool_results_preserve_order_and_return_without_waiting_for_tool_vm_end(
             .iter()
             .all(|(_, task)| !task.is_cleanup_complete())
     );
-    fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
+    fixture.value(Host::FinishTurn(expected_turn)).await;
     assert!(
         fixture
             .app
@@ -1334,27 +1392,29 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
     // This exercises MCL event transport and real task reply gates; tool execution is a fixture.
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
-    let MclValue::Turn(turn) = fixture.command("EFFECT start_turn", vec![]).await.unwrap() else {
-        panic!("turn result");
-    };
+    let turn = fixture.start().await;
     fixture
         .tool_modes
         .lock()
         .unwrap()
-        .insert("pending".into(), 5);
-    let mut receiver = fixture.enqueue(
-        "EFFECT tool_call ? ?",
-        vec![
+        .insert("pending".into(), ToolMode::Pending);
+    let gateway = fixture.gateway();
+    let mut pending_reply = std::pin::pin!(gateway.call(
+        external(),
+        fixture.owner,
+        Default::default(),
+        tools(
             json!([{"type":"assistant","tool_calls":[
                 {"id":"pending","tool_name":"bash","arguments":"{}"},
                 {"id":"background","tool_name":"bash","arguments":"{\"background\":true}"}
             ]}]),
-            json!(turn),
-        ],
-    );
+            Some(turn.clone())
+        )
+    ));
+    assert!(futures_util::poll!(&mut pending_reply).is_pending());
     let recorded = fixture.tools.clone();
     tick_until(&mut fixture.app, || recorded.lock().unwrap().len() == 2).await;
-    assert!(receiver.try_recv().is_err());
+    assert!(futures_util::poll!(&mut pending_reply).is_pending());
     let requests = recorded.lock().unwrap().clone();
     let tasks = fixture
         .app
@@ -1366,21 +1426,15 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
     let background = tasks.get(&requests[1].id).unwrap();
     assert!(!pending.has_returned());
     assert!(background.has_returned());
-    let turn = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap()
-        .turn()
-        .clone()
-        .unwrap();
     fixture
         .app
         .world_mut()
         .agent_abort_turn(fixture.owner, &turn)
         .unwrap();
     assert_eq!(tasks.abort_unreturned(&turn), 1);
-    let results = messages(drive(&mut fixture.app, &mut receiver).await.unwrap());
+    let reply = drive(&mut fixture.app, pending_reply).await.unwrap();
+    let results = json!(reply);
+    let results = results.as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["tool_call_id"], "pending");
     assert_eq!(results[0]["content"], "Tool call aborted.");
@@ -1389,7 +1443,7 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
     assert_eq!(results[1]["failed"], false);
     assert!(pending.cancel_token().is_cancelled());
     assert!(!background.cancel_token().is_cancelled());
-    fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
+    fixture.value(Host::FinishTurn(turn)).await;
     assert_eq!(
         fixture
             .app
@@ -1401,551 +1455,525 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
     );
     assert!(!pending.is_cleanup_complete());
     assert!(tasks.get(&requests[1].id).is_ok());
-    assert!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap().operations().active() == 0
-    );
+    fixture.drain().await.unwrap();
+    assert_eq!(fixture.agent().operations().active(), 0);
 }
 
 #[tokio::test]
-async fn inference_does_not_block_same_agent_config_or_other_agents() {
-    let mut fixture = Fixture::new();
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    fixture.auto_inference.store(false, Ordering::Release);
-    let mut first = fixture.enqueue("EFFECT inference ?", vec![json!([user("question")])]);
-    let mut queued = fixture.enqueue("CONFIG SET ? ?", vec![json!("ordered"), json!(true)]);
-    let recorded = fixture.inference.clone();
-    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
-    let workspace = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap()
-        .workspace();
-    let other = fixture.app.world_mut().spawn();
-    fixture.app.world_mut().insert_component(
-        other,
-        Agent::new(
-            workspace,
-            workspace,
-            "other-task".into(),
-            fixture.root.path().to_owned(),
-        ),
-    );
-    let shared_storage = fixture
-        .app
-        .world()
-        .get_component::<AgentStorage>(fixture.owner)
-        .unwrap()
-        .clone();
-    fixture
-        .app
-        .world_mut()
-        .insert_component(other, shared_storage);
-    let mut other_reply = fixture.enqueue_as(
-        "other-read".into(),
-        fixture.client,
-        None,
-        other,
-        "CONFIG GET",
-        vec![],
-    );
-    assert!(matches!(
-        drive(&mut fixture.app, &mut other_reply).await.unwrap(),
-        MclValue::Config(_)
-    ));
-    drive(&mut fixture.app, &mut queued).await.unwrap();
-    assert!(first.try_recv().is_err());
-    let request = fixture.inference.lock().unwrap()[0].clone();
-    request
-        .reply
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .send(Ok(response()))
-        .unwrap();
-    drive(&mut fixture.app, &mut first).await.unwrap();
-}
-
-#[tokio::test]
-async fn closing_queue_cancels_domain_and_waits_for_reply_before_drain() {
-    let mut fixture = Fixture::new();
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    fixture.auto_inference.store(false, Ordering::Release);
-    let mut first = fixture.enqueue("EFFECT inference ?", vec![json!([user("question")])]);
-    let recorded = fixture.inference.clone();
-    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
-    let queue = fixture.app.world().get_component::<Agent>(fixture.owner).unwrap().operations().clone();
-    queue.close();
-    let mut queued = fixture.enqueue("CONFIG SET ? ?", vec![json!("must_not_exist"), json!(true)]);
-
-    let request = fixture.inference.lock().unwrap()[0].clone();
-    assert!(request.cancel.is_cancelled());
-    let mut waiting = Box::pin(queue.drain());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(5), &mut waiting)
-            .await
-            .is_err()
-    );
-    request
-        .reply
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .send(Ok(InferenceResponse::empty_completed()))
-        .unwrap();
-    drive(&mut fixture.app, &mut first).await.unwrap();
+async fn malformed_identifiable_arguments_fail_locally_but_ambiguous_batches_never_dispatch() {
+    let mut f = Fixture::new();
+    f.add_tool("bash");
+    let mut batch = assistant(&["first", "bad-json", "last"]);
+    batch[0]["tool_calls"][1]["arguments"] = json!("{");
     assert_eq!(
-        drive(&mut fixture.app, &mut queued).await.error_kind(),
-        MclErrorKind::Closed
+        f.call(infer(batch.clone(), None)).await.unwrap_err().kind,
+        "InvalidMessage"
     );
-    waiting.await.unwrap();
-    let storage = fixture
-        .app
-        .world()
-        .get_component::<AgentStorage>(fixture.owner)
-        .unwrap();
-    let StorageValue::Config(config) =
-        execute_storage(storage, StorageOperation::ReadConfig).unwrap()
-    else {
-        panic!("config");
-    };
-    assert!(!config.contains_key("must_not_exist"));
-    assert_eq!(
-        fixture.command("CONFIG GET", vec![]).await.error_kind(),
-        MclErrorKind::Closed
-    );
-}
-
-#[tokio::test]
-async fn ready_targets_agent_and_wake_consumes_the_agent_wait_slot_without_a_vm() {
-    let mut fixture = Fixture::new();
-    fixture
-        .app
-        .world_mut()
-        .fixture_state(fixture.owner, AgentState::Starting, None)
-        .unwrap();
-    fixture.command("EFFECT ready", vec![]).await.unwrap();
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .state(),
-        AgentState::Running
-    );
-    assert!(
-        fixture
-            .app
-            .world()
-            .get_component::<DriverLuaVm>(fixture.owner)
-            .is_none()
-    );
-    fixture.command("EFFECT wake", vec![]).await.unwrap();
-    let slot = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap()
-        .wake_slot();
-    agent_core::AgentWakeSlot::wait(slot).await.unwrap();
-}
-#[tokio::test]
-async fn finish_turn_waits_for_real_inference_cleanup_and_keeps_abort_control() {
-    let mut fixture = Fixture::new();
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let turn = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap()
-        .turn()
-        .clone()
-        .unwrap();
-    let (release, waiting) = oneshot::channel();
-    let cancel = CancellationToken::new();
-    fixture
-        .app
-        .world_mut()
-        .get_component_mut::<ActiveInference>(fixture.owner)
-        .unwrap()
-        .current = Some(attached_inference(
-        InferenceHandle {
-            request_id: "active".into(),
-            turn: Some(turn.clone()),
-            cancel: cancel.clone(),
-            stop_stream: Arc::new(|| {}),
-            task: Arc::new(InferenceTaskState::default()),
-            source_alive: Arc::new(AtomicBool::new(true)),
-        },
-        tokio::spawn(async move {
-            waiting.await.unwrap();
-        }),
-    ));
-    let mut reply = fixture.enqueue("EFFECT finish_turn", vec![]);
-    for _ in 0..10 {
-        fixture.app.tick();
-        tokio::task::yield_now().await;
+    assert!(f.inference_submissions.lock().unwrap().is_empty());
+    let results = f.call(tools(batch, None)).await.unwrap();
+    assert_eq!(results.len(), 3);
+    for (i, id) in ["first", "bad-json", "last"].iter().enumerate() {
+        assert_eq!(results[i]["tool_call_id"], *id);
+        assert_eq!(results[i]["tool_name"], "bash");
+        assert_eq!(results[i]["failed"], i == 1);
     }
-    assert!(
-        reply.try_recv().is_err(),
-        "finish_turn returned before real cleanup"
-    );
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .state(),
-        AgentState::Running
-    );
-    fixture
-        .app
-        .world()
-        .get_component::<ActiveInference>(fixture.owner)
-        .unwrap()
-        .current
-        .as_ref()
-        .unwrap()
-        .cancel();
-    assert!(cancel.is_cancelled());
-    fixture
-        .app
-        .world_mut()
-        .agent_abort_turn(fixture.owner, &turn)
-        .unwrap();
-    release.send(()).unwrap();
-    tokio::task::yield_now().await;
-    assert_eq!(
-        drive(&mut fixture.app, &mut reply).await.unwrap(),
-        MclValue::Unit
-    );
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .state(),
-        AgentState::Running
-    );
-    assert!(
-        fixture
-            .app
-            .world()
-            .get_component::<ActiveInference>(fixture.owner)
-            .unwrap()
-            .current
-            .is_none()
-    );
+    for input in [
+        assistant(&["duplicate", "duplicate"]),
+        assistant(&["valid", ""]),
+        json!([]),
+        json!([user("x")]),
+        json!([{"type":"assistant"},{"type":"assistant"}]),
+    ] {
+        assert_eq!(
+            f.call(tools(input, None)).await.unwrap_err().kind,
+            "InvalidMessage"
+        );
+    }
+    assert_eq!(f.tool_submissions.lock().unwrap().len(), 2);
+    assert!(f.history().iter().all(|r| r.kind != "message"));
+    assert_eq!(f.audits().last().unwrap().payload["succeeded"], false);
 }
 
 #[tokio::test]
-async fn history_append_records_messages_once_and_keeps_command_audits_separate() {
-    let mut fixture = Fixture::new();
-    fixture
-        .command(
-            "EFFECT history_append ?",
-            vec![json!([user("one"), user("two")])],
+async fn tool_failures_distinguish_failed_messages_from_dispatch_and_cleanup_errors() {
+    use tool_core::ToolErrorKind::*;
+    for kind in [
+        InvalidRequest,
+        AgentMissing,
+        TaskMissing,
+        DuplicateTask,
+        AliasMissing,
+        InvalidArguments,
+        InvalidDefinition,
+        ReadFailed,
+        Closed,
+        SubmitFailed,
+        SandboxUnavailable,
+        RunnerStartFailed,
+        RunnerProtocolFailed,
+        ExecutionFailed,
+        OutputTooLarge,
+        Timeout,
+        Cancelled,
+        TaskPanicked,
+        CleanupFailed,
+        AlreadyReturned,
+        MissingReturn,
+        InputClosed,
+        InputFull,
+        LogFailed,
+    ] {
+        let mut fixture = Fixture::new();
+        let _ready = fixture.vm("same-vm");
+        fixture.add_tool("bash_exec");
+        let turn = fixture.start().await;
+        *fixture.tool_error.lock().unwrap() = Some(tool_core::ToolError::new(
+            kind,
+            "shell failed after cleanup",
+        ));
+        let calls = json!([{"type":"assistant","tool_calls":[{"id":"sleep-call","tool_name":"bash_exec","arguments":"{\"cmd\":\"sleep 11\"}"}]}]);
+
+        let reply = fixture.call(tools(calls, Some(turn.clone()))).await;
+        match kind {
+            AliasMissing | InvalidArguments | InvalidDefinition | ExecutionFailed
+            | OutputTooLarge | Timeout | MissingReturn | AlreadyReturned => {
+                let result = reply.unwrap();
+                assert_eq!(result.len(), 1);
+                assert_eq!(result[0]["tool_call_id"], "sleep-call");
+                assert_eq!(result[0]["tool_name"], "bash_exec");
+                assert_eq!(result[0]["failed"], true);
+                assert!(
+                    result[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("shell failed")
+                );
+            }
+            _ => assert_eq!(reply.unwrap_err().kind, format!("{kind:?}")),
+        }
+        assert_eq!(fixture.agent().turn().as_ref(), Some(&turn));
+        assert_eq!(fixture.agent().state(), AgentState::Running);
+        assert_eq!(fixture.drain().await.is_err(), kind == CleanupFailed);
+    }
+}
+
+#[tokio::test]
+async fn tool_batch_waits_for_all_replies_and_prioritizes_cleanup_failures() {
+    for (mode, expected) in [
+        (ToolMode::WrongCall, "EffectFailed"),
+        (ToolMode::WrongAlias, "EffectFailed"),
+        (ToolMode::LoseReply, "CleanupFailed"),
+        (ToolMode::CleanupFailure, "CleanupFailed"),
+    ] {
+        let mut f = Fixture::new();
+        f.add_tool("bash");
+        let turn = f.start().await;
+        {
+            let mut modes = f.tool_modes.lock().unwrap();
+            modes.insert("other".into(), mode);
+            modes.insert("pending".into(), ToolMode::Pending);
+            if expected == "CleanupFailed" {
+                // A preceding association error must not mask a later cleanup failure.
+                modes.insert("first".into(), ToolMode::WrongCall);
+            }
+        }
+        let gateway = f.gateway();
+        let mut job = std::pin::pin!(gateway.call(
+            external(),
+            f.owner,
+            Default::default(),
+            tools(
+                assistant(&["first", "other", "pending", "last"]),
+                Some(turn.clone())
+            )
+        ));
+        assert!(futures_util::poll!(&mut job).is_pending());
+        let calls = f.tools.clone();
+        tick_until(&mut f.app, || calls.lock().unwrap().len() == 4).await;
+        assert!(futures_util::poll!(&mut job).is_pending());
+        let tasks = f.app.world().get_component::<ToolTasks>(f.owner).unwrap();
+        assert!(
+            tasks
+                .get(&calls.lock().unwrap()[3].id)
+                .unwrap()
+                .has_returned()
+        );
+        assert_eq!(tasks.abort_unreturned(&turn), 1);
+        assert_eq!(drive(&mut f.app, job).await.unwrap_err().kind, expected);
+        assert_eq!(f.agent().turn().as_ref(), Some(&turn));
+        assert_eq!(f.drain().await.is_err(), expected == "CleanupFailed");
+    }
+}
+
+#[tokio::test]
+async fn reused_call_id_creates_distinct_background_tasks() {
+    let mut f = Fixture::new();
+    f.add_tool("bash");
+    let gateway = f.gateway();
+    for _ in 0..2 {
+        drive(
+            &mut f.app,
+            gateway.call_with_id(
+                "reused".into(),
+                external(),
+                f.owner,
+                Default::default(),
+                tools(assistant(&["same"]), None),
+            ),
         )
         .await
         .unwrap();
-    let records = fixture.history();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|record| record.kind == "message")
-            .count(),
-        2
-    );
-    assert_eq!(
-        records.iter().filter(|record| record.kind == "mcl").count(),
-        1
-    );
-    let payloads = records
-        .iter()
-        .filter(|record| record.kind == "message")
-        .map(|record| record.payload.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        payloads
-            .iter()
-            .map(|v| v["content"].clone())
-            .collect::<Vec<_>>(),
-        [json!("one"), json!("two")]
-    );
-    assert!(payloads.iter().all(|v| v["sequence"].as_u64().is_some()));
-    assert_eq!(
-        fixture
-            .command(
-                "EFFECT history_append ?",
-                vec![json!([{"type": "unknown"}])]
-            )
-            .await
-            .error_kind(),
-        MclErrorKind::InvalidMessage
-    );
-    assert_eq!(
-        fixture
-            .history()
-            .iter()
-            .filter(|record| record.kind == "message")
-            .count(),
-        2
-    );
-}
-
-#[tokio::test]
-async fn rejects_duplicate_inflight_ids_and_allows_same_id_after_completion() {
-    let mut fixture = Fixture::new();
-    let mut first = fixture.enqueue_as(
-        "same".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "CONFIG GET",
-        vec![],
-    );
-    let mut duplicate = fixture.enqueue_as(
-        "same".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "CONFIG GET",
-        vec![],
-    );
-    assert_eq!(
-        drive(&mut fixture.app, &mut duplicate).await.error_kind(),
-        MclErrorKind::ParseFailed
-    );
-    drive(&mut fixture.app, &mut first).await.unwrap();
-    let mut next = fixture.enqueue_as(
-        "same".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "CONFIG SET ? ?",
-        vec![json!("repeat"), json!(true)],
-    );
-    drive(&mut fixture.app, &mut next).await.unwrap();
-}
-
-#[tokio::test]
-async fn reusing_a_completed_request_id_creates_distinct_background_task_addresses() {
-    let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    for _ in 0..2 {
-        let calls = json!([{"type":"assistant","tool_calls":[{"id":"call","tool_name":"bash","arguments":"{}"}]}]);
-        let mut receiver = fixture.enqueue_as(
-            "reused".into(),
-            fixture.client,
-            None,
-            fixture.owner,
-            "EFFECT tool_call ?",
-            vec![calls],
-        );
-        drive(&mut fixture.app, &mut receiver).await.unwrap();
+        f.drain().await.unwrap();
     }
-    let tasks = fixture
+    let tasks = f
         .app
         .world()
-        .get_component::<ToolTasks>(fixture.owner)
+        .get_component::<ToolTasks>(f.owner)
         .unwrap()
         .list();
     assert_eq!(tasks.len(), 2);
     assert_ne!(tasks[0].0, tasks[1].0);
+    let task = &tasks[0].1;
+    let source = MclSource::Entity {
+        entity: f.owner,
+        address: "/unit/test".into(),
+        instance: Some(task.execution_id().into()),
+    };
+    let read = || gateway.call(source.clone(), f.owner, Default::default(), eval("[]"));
+    assert!(drive(&mut f.app, read()).await.unwrap().empty());
+    let audits = f.audits();
+    assert_eq!(
+        audits.last().unwrap().payload["source_instance"],
+        task.execution_id()
+    );
+    task.cancel();
+    assert_eq!(
+        drive(&mut f.app, read()).await.unwrap_err().kind,
+        "SourceInvalid"
+    );
+    assert_eq!(f.audits().len(), audits.len());
 }
 
 #[tokio::test]
-async fn inference_error_is_a_value_and_finish_turn_waits_for_cleanup() {
-    for kind in [
-        InferenceErrorKind::RequestFailed,
-        InferenceErrorKind::ResponseStatus,
-        InferenceErrorKind::Timeout,
-        InferenceErrorKind::CleanupFailed,
-    ] {
-        let mut fixture = Fixture::new();
-        fixture.auto_inference.store(false, Ordering::Release);
-        let MclValue::Turn(turn) = fixture.command("EFFECT start_turn", vec![]).await.unwrap()
-        else {
-            panic!("turn result");
-        };
-        let mut reply = fixture.enqueue(
-            "EFFECT inference ? ?",
-            vec![json!([user("hello")]), json!(turn)],
-        );
-        let requests = fixture.inference.clone();
-        tick_until(&mut fixture.app, || !requests.lock().unwrap().is_empty()).await;
-        let request = requests.lock().unwrap()[0].clone();
-        let (release, waiting) = oneshot::channel();
-        let cancel = CancellationToken::new();
-        fixture
-            .app
-            .world_mut()
-            .get_component_mut::<ActiveInference>(fixture.owner)
-            .unwrap()
-            .current = Some(attached_inference(
-            InferenceHandle {
-                request_id: request.id.clone(),
-                turn: request.turn.clone(),
-                cancel: cancel.clone(),
-                stop_stream: Arc::new(|| {}),
-                task: Arc::new(InferenceTaskState::default()),
-                source_alive: Arc::new(AtomicBool::new(true)),
+async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation() {
+    let mut f = Fixture::new();
+    let dir = f.root.path().join("messages/scope/name/dev");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("message.toml"),
+        "[[messages]]\ntype='system'\ncontent={file='content.md'}\n",
+    )
+    .unwrap();
+    let file = dir.join("content.md");
+    fs::write(&file, "original").unwrap();
+    f.create("session", false).await;
+    f.set("session", json!([user("stored")])).await;
+    let action = "session + @message:scope/name:dev + session";
+    let first = f.read(action).await;
+    fs::write(&file, "updated").unwrap();
+    assert_eq!(
+        first,
+        [
+            user("stored"),
+            json!({"type":"system","content":"original"}),
+            user("stored")
+        ]
+    );
+    assert_eq!(f.read(action).await[1]["content"], "updated");
+    fs::remove_file(file).unwrap();
+    assert_eq!(
+        f.call(eval(action)).await.unwrap_err().kind,
+        "InvalidMessage"
+    );
+    assert!(Expression::parse("@name").is_err());
+    assert!(f.imports.lock().unwrap().is_empty());
+    assert!(
+        f.audits()
+            .iter()
+            .all(|r| !r.payload.to_string().contains("scope/name"))
+    );
+}
+
+#[tokio::test]
+async fn wrapper_selection_initializes_missing_components_and_still_requires_real_aliases() {
+    let mut fixture = Fixture::new();
+    let selections = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let captured = selections.clone();
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(
+            move |_| {
+                let captured = captured.clone();
+                (
+                    Arc::new(|_| {}),
+                    Arc::new(move |alias| captured.lock().unwrap().push(alias)),
+                )
             },
-            tokio::spawn(async move {
-                waiting.await.unwrap();
-            }),
         ));
-        request
-            .reply
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap()
-            .send(Err(InferenceError::new(kind, "safe failure")))
-            .unwrap();
-        let MclValue::Inference {
-            message,
-            stop_reason,
-        } = drive(&mut fixture.app, &mut reply).await.unwrap()
-        else {
-            panic!("inference value")
-        };
-        assert_eq!(stop_reason, "error");
-        assert_eq!(
-            message,
-            json!({"type": "error", "code":format!("{kind:?}"), "message": format!("{kind:?}: safe failure"), "request_id": request.id})
-        );
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .state(),
-            AgentState::Running
-        );
-        let mut finish = fixture.enqueue("EFFECT finish_turn", vec![]);
-        for _ in 0..10 {
-            fixture.app.tick();
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            finish.try_recv().is_err(),
-            "finish_turn completed before cleanup"
-        );
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .state(),
-            AgentState::Running
-        );
-        let active = fixture
+    assert!(
+        !fixture
             .app
             .world()
-            .get_component::<ActiveInference>(fixture.owner)
-            .unwrap()
-            .current
-            .as_ref()
-            .unwrap();
-        assert!(!active.is_finished());
-        active.cancel();
-        assert!(cancel.is_cancelled());
-        release.send(()).unwrap();
-        tokio::task::yield_now().await;
-        assert_eq!(
-            drive(&mut fixture.app, &mut finish).await.unwrap(),
-            MclValue::Unit
-        );
-        let agent = fixture
+            .contains_component::<Sandboxes>(fixture.owner)
+    );
+    assert!(
+        !fixture
             .app
             .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap();
-        assert_eq!(agent.state(), AgentState::Running);
-        assert!(agent.turn().is_none());
-        assert!(
+            .contains_component::<SelectedSandbox>(fixture.owner)
+    );
+
+    fixture.value(Host::SetWrapper(None)).await;
+    assert_eq!(
+        fixture
+            .host(Host::SetWrapper(Some("missing".into())))
+            .await
+            .unwrap_err()
+            .kind,
+        "AliasMissing"
+    );
+    let dir = fixture.root.path().join("wrappers/scope/policy/dev");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    let tool = fixture.root.path().join("tools/scope/bash/dev");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(tool.join("description.md"), "fixture tool").unwrap();
+    fs::write(tool.join("input.schema.json"), "{}").unwrap();
+    fs::write(tool.join("main.lua"), "function execute() end").unwrap();
+    for address in ["wrapper:scope/policy:dev", "tool:scope/missing:dev"] {
+        assert_eq!(
             fixture
-                .app
-                .world()
-                .get_component::<ActiveInference>(fixture.owner)
-                .unwrap()
-                .current
-                .is_none()
+                .host(Host::ImportTool {
+                    address: address.into(),
+                    alias: "bash".into()
+                })
+                .await
+                .unwrap_err()
+                .kind,
+            "ImportDenied"
         );
     }
-}
-
-#[tokio::test]
-async fn inference_error_does_not_finish_a_replacement_turn() {
-    let mut fixture = Fixture::new();
-    fixture.auto_inference.store(false, Ordering::Release);
-    let MclValue::Turn(turn) = fixture.command("EFFECT start_turn", vec![]).await.unwrap() else {
-        panic!("turn result");
-    };
-    let mut reply = fixture.enqueue(
-        "EFFECT inference ? ?",
-        vec![json!([user("hello")]), json!(turn)],
-    );
-    let requests = fixture.inference.clone();
-    tick_until(&mut fixture.app, || !requests.lock().unwrap().is_empty()).await;
-    let request = requests.lock().unwrap()[0].clone();
     fixture
-        .app
-        .world_mut()
-        .agent_abort_turn(fixture.owner, request.turn.as_deref().unwrap())
-        .unwrap();
-    fixture
-        .app
-        .world_mut()
-        .fixture_state(
-            fixture.owner,
-            AgentState::Running,
-            Some("replacement".into()),
-        )
-        .unwrap();
-    request
-        .reply
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .send(Err(InferenceError::new(
-            InferenceErrorKind::Timeout,
-            "safe failure",
-        )))
-        .unwrap();
-    let MclValue::Inference { message, .. } = drive(&mut fixture.app, &mut reply).await.unwrap()
-    else {
-        panic!("inference value")
+        .value(Host::ImportTool {
+            address: "tool:scope/bash:dev".into(),
+            alias: "bash".into(),
+        })
+        .await;
+    let wrapper = |alias: &str| Host::ImportWrapper {
+        address: "wrapper:scope/policy:dev".into(),
+        alias: alias.into(),
     };
     assert_eq!(
-        message,
-        json!({"type":"error", "code":"Timeout", "message":"Timeout: safe failure", "request_id":request.id})
+        fixture.host(wrapper("bash")).await.unwrap_err().kind,
+        "AliasConflict"
     );
-    let agent = fixture
-        .app
-        .world()
-        .get_component::<Agent>(fixture.owner)
-        .unwrap();
-    assert_eq!(agent.state(), AgentState::Running);
-    assert_eq!(agent.turn().as_deref(), Some("replacement"));
+    fixture.value(wrapper("safe")).await;
+    assert_eq!(
+        *fixture.imports.lock().unwrap(),
+        ["tool:bash", "wrapper:safe"]
+    );
+    fixture.value(Host::SetWrapper(Some("safe".into()))).await;
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get_component::<SelectedSandbox>(fixture.owner)
+            .unwrap()
+            .alias
+            .as_deref(),
+        Some("safe")
+    );
+    fixture.value(Host::SetWrapper(None)).await;
+    assert_eq!(*selections.lock().unwrap(), [Some("safe".into()), None]);
 }
 
 #[tokio::test]
-async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_settings() {
+async fn config_preserves_typed_values_and_failed_writes_leave_previous_file() {
+    let mut f = Fixture::new();
+    let date = toml::Value::Datetime("1979-05-27T07:32:00Z".parse().unwrap());
+    for (path, v) in [
+        ("tools", json!(["bash", "read_file"])),
+        ("limits.tokens", json!(2048)),
+        ("limits.enabled", json!(true)),
+        ("limits.ratio", json!(0.5)),
+        ("literal_date", json!("1979-05-27")),
+        ("typed_datetime", json!(date)),
+    ] {
+        f.value(config(path, v)).await;
+    }
+    let before = f.value(Host::ConfigGet).await;
+    assert_eq!(before["tools"], json!(["bash", "read_file"]));
+    assert_eq!(
+        before["limits"],
+        json!({"tokens":2048,"enabled":true,"ratio":0.5})
+    );
+    assert_eq!(before["typed_datetime"], json!(date));
+    assert_eq!(before["literal_date"], "1979-05-27");
+    let path = f.root.path().join("settings.toml");
+    let bytes = fs::read(&path).unwrap();
+    for action in [
+        config("limits.tokens.child", json!(1)),
+        config("invalid", Value::Null),
+    ] {
+        assert_eq!(f.host(action).await.unwrap_err().kind, "ConfigTypeMismatch");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(f.value(Host::ConfigGet).await, before);
+    }
+    for path in ["limits.tokens", "missing.key"] {
+        f.value(Host::ConfigDelete { path: path.into() }).await;
+    }
+    let after = f.value(Host::ConfigGet).await;
+    assert!(after["limits"].get("tokens").is_none());
+    assert_eq!(after["limits"]["enabled"], true);
+}
+
+#[tokio::test]
+async fn queued_config_reads_see_actual_prior_commits_and_ids_are_reserved_until_completion() {
+    let mut f = Fixture::new();
+    let g = f.gateway();
+    let submit = |id: &str, action| {
+        g.host_with_id(
+            id.to_owned(),
+            external(),
+            f.owner,
+            Default::default(),
+            action,
+        )
+    };
+    let (first, duplicate, read1, second, read2) = drive(&mut f.app, async {
+        tokio::join!(biased;
+            submit("one", config("ordered", json!(1))),
+            submit("one", config("ordered", json!(42))),
+            submit("read1", Host::ConfigGet),
+            submit("two", config("ordered", json!(2))),
+            submit("read2", Host::ConfigGet),
+        )
+    })
+    .await;
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(duplicate.unwrap_err().kind, "InvalidRequest");
+    assert_eq!(value(read1.unwrap())["ordered"], 1);
+    assert_eq!(value(read2.unwrap())["ordered"], 2);
+    f.drain().await.unwrap();
+    assert!(!f.agent().operations().is_serial());
+    drive(&mut f.app, submit("one", Host::ConfigGet))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.audits()
+            .iter()
+            .filter(|r| r.payload["id"] == "one")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn source_validation_precedes_writes_and_audits_use_real_driver_identity() {
+    let mut f = Fixture::new();
+    let _ready = f.vm("live-vm");
+    let g = f.gateway();
+    let driver = |address: &str, id: &str| MclSource::Entity {
+        entity: f.owner,
+        address: address.into(),
+        instance: Some(id.into()),
+    };
+    for source in [
+        driver("/unit/other", "live-vm"),
+        driver("/unit/test", "expired"),
+        MclSource::External {
+            identity: " ".into(),
+            cancel: Default::default(),
+        },
+    ] {
+        let error = drive(
+            &mut f.app,
+            g.host(
+                source,
+                f.owner,
+                Default::default(),
+                config("unexpected", json!(true)),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, "SourceInvalid");
+    }
+    assert!(f.history().is_empty());
+    let reply = drive(
+        &mut f.app,
+        g.host_with_id(
+            "driver-read".into(),
+            driver("/unit/test", "live-vm"),
+            f.owner,
+            Default::default(),
+            Host::ConfigGet,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(value(reply).get("unexpected").is_none());
+    let audits = f.audits();
+    assert_eq!(audits.len(), 1);
+    let r = &audits[0];
+    assert_eq!(r.source.as_deref(), Some("/unit/test"));
+    assert_eq!(r.payload["id"], "driver-read");
+    assert_eq!(r.payload["operation"], "config.get");
+    assert_eq!(r.payload["source_instance"], "live-vm");
+}
+
+#[tokio::test]
+async fn audit_failure_after_execution_reports_commit_unknown_and_fails_drain() {
+    let mut f = Fixture::new();
+    storage_core::close_storage(f.storage()).unwrap();
+    let failure = f.host(Host::StartTurn).await.unwrap_err();
+    assert_eq!(failure.kind, "CommitUnknown");
+    assert!(failure.message.contains("audit"));
+    assert!(f.agent().turn().is_some());
+    assert_eq!(
+        f.drain().await.unwrap_err().kind,
+        agent_core::AgentErrorKind::CleanupFailed
+    );
+}
+
+#[tokio::test]
+async fn ready_wake_and_send_use_the_agent_wait_slot_without_a_vm() {
+    let mut f = Fixture::new();
+    f.restart_agent();
+    f.value(Host::Ready).await;
+    assert_eq!(f.agent().state(), AgentState::Running);
+    assert!(!f.app.world().contains_component::<DriverLuaVm>(f.owner));
+    f.value(Host::Wake).await;
+    let slot = f.agent().wake_slot();
+    drive(&mut f.app, agent_core::AgentWakeSlot::wait(slot))
+        .await
+        .unwrap();
+    f.create("pending", true).await;
+    for invalid in [
+        json!([]),
+        json!([{"type":"assistant"}]),
+        json!([{"type":"user","content":"forged","sequence":1}]),
+    ] {
+        assert!(
+            f.host(Host::Send(serde_json::from_value(invalid).unwrap()))
+                .await
+                .is_err()
+        );
+    }
+    let mut wait = std::pin::pin!(agent_core::AgentWakeSlot::wait(f.agent().wake_slot()));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    f.value(Host::Send(
+        serde_json::from_value(json!([user("hello")])).unwrap(),
+    ))
+    .await;
+    drive(&mut f.app, wait).await.unwrap();
+    assert_eq!(f.read("pending").await, [user("hello")]);
+}
+
+#[tokio::test]
+async fn model_set_updates_runtime_and_publishes_without_changing_settings() {
     let mut fixture = Fixture::new();
     let published = Arc::new(Mutex::new(Vec::<Option<PublicModelInfo>>::new()));
     let observed = published.clone();
@@ -1978,21 +2006,13 @@ async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_s
             "selected".into(),
             route,
         )])));
-    let before = fixture.command("CONFIG GET", vec![]).await.unwrap();
+    let before = fixture.value(Host::ConfigGet).await;
     for temperature in [0.25, 0.75] {
-        assert_eq!(
-            fixture
-                .command(
-                    "EFFECT model_set ?",
-                    vec![json!({
-                        "model":"selected", "temperature":temperature, "top_p":0.9,
-                        "max_output_tokens":256, "stop":["END"]
-                    })]
-                )
-                .await
-                .unwrap(),
-            MclValue::Unit
-        );
+        let model = json!({
+            "model":"selected", "temperature":temperature, "top_p":0.9,
+            "max_output_tokens":256, "stop":["END"]
+        });
+        assert_eq!(fixture.value(Host::SetModel(model)).await, true);
         let config = fixture
             .app
             .world()
@@ -2003,7 +2023,7 @@ async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_s
         assert_eq!(config.parameters.top_p, Some(0.9));
         assert_eq!(config.parameters.max_output_tokens, Some(256));
         assert_eq!(config.parameters.stop, vec!["END"]);
-        assert_eq!(fixture.command("CONFIG GET", vec![]).await.unwrap(), before);
+        assert_eq!(fixture.value(Host::ConfigGet).await, before);
     }
     {
         let values = published.lock().unwrap();
@@ -2017,10 +2037,11 @@ async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_s
     }
     assert_eq!(
         fixture
-            .command("EFFECT model_set ?", vec![json!({"model":"missing"})])
+            .host(Host::SetModel(json!({"model":"missing"})))
             .await
-            .error_kind(),
-        MclErrorKind::EffectFailed
+            .unwrap_err()
+            .kind,
+        "StateRejected"
     );
     assert_eq!(
         fixture
@@ -2036,1371 +2057,243 @@ async fn model_set_returns_unit_updates_runtime_and_publishes_without_changing_s
 }
 
 #[tokio::test]
-async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_cleanup_finishes() {
-    for (role, source) in [(
-        "assistant",
-        include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/main.lua"),
-    )] {
-        for kind in [
-            InferenceErrorKind::RequestFailed,
-            InferenceErrorKind::ResponseStatus,
-            InferenceErrorKind::Timeout,
-            InferenceErrorKind::CleanupFailed,
-        ] {
-            let mut fixture = Fixture::new();
-            fixture
-                .app
-                .world_mut()
-                .remove_component::<AgentInferenceConfig>(fixture.owner);
-            fixture
-                .app
-                .world_mut()
-                .insert_resource(inference_core::ModelObserverFactory::new(|_| {
-                    Arc::new(|_| {})
-                }));
-            fixture.auto_inference.store(false, Ordering::Release);
-            fixture.app.add_plugin(LuaRuntimePlugin::new());
-            let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let signal = exited.clone();
-            fixture.app.add_system(
-                RuntimePlugin::UPDATE,
-                core_plugin::system(move |world: &mut core_plugin::World| {
-                    if world
-                        .event_reader::<lua_runtime_core::DriverLuaVmExited>()
-                        .into_iter()
-                        .next()
-                        .is_some()
-                    {
-                        signal.store(true, Ordering::Release);
-                    }
-                })
-                .on::<lua_runtime_core::DriverLuaVmExited>(),
-            );
+async fn concurrent_inference_reserves_id_but_does_not_block_config_or_other_agents() {
+    let mut fixture = Fixture::new();
+    fixture.auto_inference.store(false, Ordering::Release);
+    let g = fixture.gateway();
+    let mut job = std::pin::pin!(g.call_with_id(
+        "active".into(),
+        external(),
+        fixture.owner,
+        Default::default(),
+        infer(json!([user("hello")]), None)
+    ));
+    assert!(futures_util::poll!(&mut job).is_pending());
+    let recorded = fixture.inference.clone();
+    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
+    let workspace = fixture
+        .app
+        .world()
+        .get_component::<Agent>(fixture.owner)
+        .unwrap()
+        .workspace();
+    let other = fixture.app.world_mut().spawn();
+    fixture.app.world_mut().insert_component(
+        other,
+        Agent::new(
+            workspace,
+            workspace,
+            "other-task".into(),
+            fixture.root.path().to_owned(),
+        ),
+    );
+    let shared_storage = fixture
+        .app
+        .world()
+        .get_component::<AgentStorage>(fixture.owner)
+        .unwrap()
+        .clone();
+    fixture
+        .app
+        .world_mut()
+        .insert_component(other, shared_storage);
 
-            tool_plugin::install_lua_services(&mut fixture.app);
-            let services = fixture
-                .app
-                .world()
-                .get_resource::<LuaServices>()
-                .unwrap()
-                .clone();
-            fixture.app.world_mut().insert_resource(LuaServices::new(
-                move |identity, method, arguments| {
-                    let services = services.clone();
-                    Box::pin(async move {
-                        match method.as_str() {
-                            "agent_create" => Ok(json!({"address":"/unit/test"})),
-                            "task_return_result" | "tools_register" => Ok(json!({})),
-                            "task_receive" => {
-                                std::future::pending::<Result<Value, LuaRuntimeError>>().await
-                            }
-                            _ => services.call(identity, method, arguments).await,
-                        }
-                    })
-                },
-            ));
-            fixture
-                .app
-                .world_mut()
-                .insert_resource(inference_core::ModelRoutes::new(
-                    std::collections::BTreeMap::from([(
-                        "test/model".into(),
-                        ModelRoute {
-                            model: "test".into(),
-                            provider: "test".into(),
-                            api_type: "chat_completions".into(),
-                            base_url: "http://unused".into(),
-                            api_key: String::new(),
-                            provider_config: None,
-                            context_window_tokens: 4096,
-                            thinking: None,
-                            reasoning_effort: None,
-                        },
-                    )]),
-                ));
-            fixture
-                .command("CONFIG SET ? ?", vec![json!("inference"), json!({})])
+    let submit = |target| {
+        g.host_with_id(
+            "active".into(),
+            external(),
+            target,
+            Default::default(),
+            Host::ConfigGet,
+        )
+    };
+    drive(&mut fixture.app, submit(other)).await.unwrap();
+    assert_eq!(
+        drive(&mut fixture.app, submit(fixture.owner))
+            .await
+            .unwrap_err()
+            .kind,
+        "InvalidRequest"
+    );
+    fixture.value(config("ordered", json!(true))).await;
+    assert!(futures_util::poll!(&mut job).is_pending());
+    let req = recorded.lock().unwrap()[0].clone();
+    req.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    drive(&mut fixture.app, job).await.unwrap();
+    fixture.drain().await.unwrap();
+    assert_eq!(
+        value(
+            drive(&mut fixture.app, submit(fixture.owner))
                 .await
-                .unwrap();
-            let workspace = fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
                 .unwrap()
-                .workspace();
-            fixture.app.world_mut().insert_component(
-                workspace,
-                workspace_core::Workspace::new(
-                    fixture.root.path().to_owned(),
-                    workspace_database(fixture.root.path()),
-                ),
-            );
-            // Run the bundled initialization list; fake only resource imports and inference.
-            let initial: Value = toml::from_str(include_str!(
-                "../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml"
-            ))
-            .unwrap();
-            fixture
-                .command(
-                    "CONFIG SET ? ?",
-                    vec![json!("initialization"), initial["initialization"].clone()],
-                )
-                .await
-                .unwrap();
-            for instruction in initial["initialization"]["default"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|entry| entry["command"].as_str())
-                .filter(|line| line.starts_with("IMPORT "))
-            {
-                let address = instruction.split_whitespace().nth(2).unwrap();
-                let (kind, rest) = address.split_once(':').unwrap();
-                let (name, version) = rest.rsplit_once(':').unwrap();
-                let root = match kind {
-                    "prompt" => "prompts",
-                    "tool" => "tools",
-                    "sandbox" => "sandboxes",
-                    _ => unreachable!(),
-                };
-                let directory = fixture.root.path().join(root).join(name).join(version);
-                fs::create_dir_all(&directory).unwrap();
-                match kind {
-                    "prompt" => {
-                        fs::write(directory.join("prompt.toml"), "role='system'\n").unwrap();
-                        fs::write(directory.join("content.md"), "test instructions").unwrap();
-                    }
-                    "tool" => {
-                        fs::write(directory.join("description.md"), "test tool").unwrap();
-                        fs::write(directory.join("input.schema.json"), "{}").unwrap();
-                        fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result('test') end").unwrap();
-                    }
-                    "sandbox" => {
-                        fs::write(directory.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap()
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            for key in ["sandbox"] {
-                fixture
-                    .command("CONFIG SET ? ?", vec![json!(key), json!([])])
-                    .await
-                    .unwrap();
-            }
-            fixture
-                .app
-                .world_mut()
-                .fixture_state(fixture.owner, AgentState::Starting, None)
-                .unwrap();
-            let environment = LuaEnvironment {
-                globals: std::collections::BTreeMap::from([("execution_context".into(),LuaBinding::Value(LuaValue::from_json(json!({
-                    "workspace":{"address":"/unit"},"arguments":{"node_name":"test","alias":"Bundled fixture","path":"."}
-                })).unwrap()))]),modules:Default::default(),
-            };
-            let (sender, mut started) = oneshot::channel();
-            fixture.app.world().send_event(StartDriverLuaVm {
-                owner: fixture.owner,
-                workspace,
-                program: LuaProgram {
-                    source: source.to_owned(),
-                    origin: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../../resources/agent-drivers/margatroid")
-                        .join(role)
-                        .join("dev/main.lua"),
-                },
-                environment,
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            let instance = drive(&mut fixture.app, &mut started).await.unwrap();
-            // Model selection belongs to the caller after the main Driver is ready.
-            assert!(
-                fixture
-                    .app
-                    .world()
-                    .get_component::<AgentInferenceConfig>(fixture.owner)
-                    .is_none()
-            );
-            assert!(matches!(
-                fixture
-                    .command("EFFECT model_set ?", vec![json!({"model":"test/model"})])
-                    .await
-                    .unwrap(),
-                MclValue::Unit
-            ));
-            fixture
-                .app
-                .world_mut()
-                .fixture_state(fixture.owner, AgentState::Running, None)
-                .unwrap();
-            let waiting = fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .wake_slot();
-            tick_until(&mut fixture.app, || waiting.lock().unwrap().is_waiting()).await;
-            let index = 0;
-            fixture
-                .command(
-                    "INJECT ? TO pending[-1]",
-                    vec![json!([user(&format!("message-{index}"))])],
-                )
-                .await
-                .unwrap();
-            fixture.command("EFFECT wake", vec![]).await.unwrap();
-            let recorded = fixture.inference.clone();
-            tick_until(&mut fixture.app, || recorded.lock().unwrap().len() > index).await;
-            let request = recorded.lock().unwrap()[index].clone();
-            assert!(request.tag.as_ref().unwrap()["token"].is_string());
-            // The reply can precede task exit: finish_turn must retain this handle
-            // and Working state until the inference supervisor really exits.
-            let (release, waiting) = oneshot::channel();
-            let cancel = CancellationToken::new();
-            fixture
-                .app
-                .world_mut()
-                .get_component_mut::<ActiveInference>(fixture.owner)
-                .unwrap()
-                .current = Some(attached_inference(
-                InferenceHandle {
-                    request_id: request.id.clone(),
-                    turn: request.turn.clone(),
-                    cancel: cancel.clone(),
-                    stop_stream: Arc::new(|| {}),
-                    task: Arc::new(InferenceTaskState::default()),
-                    source_alive: Arc::new(AtomicBool::new(true)),
-                },
-                tokio::spawn(async move {
-                    waiting.await.unwrap();
-                }),
-            ));
-            request
-                .reply
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap()
-                .send(Err(InferenceError::new(kind, "safe inference failure")))
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                fixture.app.tick();
-                if fixture
-                    .history()
-                    .iter()
-                    .any(|record| record.kind == "message" && record.payload["type"] == "error")
-                {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "Driver did not record inference error"
-                );
-                tokio::task::yield_now().await;
-            }
-            assert!(!exited.load(Ordering::Acquire));
-            assert_eq!(
-                fixture
-                    .app
-                    .world()
-                    .get_component::<Agent>(fixture.owner)
-                    .unwrap()
-                    .state(),
-                AgentState::Running
-            );
-            let logs = storage_core::read_agent_logs(
-                fixture
-                    .app
-                    .world()
-                    .get_component::<AgentStorage>(fixture.owner)
-                    .unwrap(),
-                None,
-                100,
-            )
-            .unwrap();
-            assert!(logs.is_empty());
-            let active = fixture
-                .app
-                .world()
-                .get_component::<ActiveInference>(fixture.owner)
-                .unwrap()
-                .current
-                .as_ref()
-                .unwrap()
-                .clone();
-            assert!(!active.is_finished());
-            assert!(!cancel.is_cancelled());
-            release.send(()).unwrap();
-            active.wait_finished().await.unwrap();
-            fixture.auto_inference.store(true, Ordering::Release);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .turn()
-                .is_some()
-            {
-                fixture.app.tick();
-                assert!(Instant::now() < deadline);
-                tokio::task::yield_now().await;
-            }
-            assert!(!exited.load(Ordering::Acquire));
-            let (sender, mut stopped) = oneshot::channel();
-            fixture.app.world().send_event(StopDriverLuaVm {
-                instance,
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            drive(&mut fixture.app, &mut stopped).await.unwrap();
-        }
-    }
+        )["ordered"],
+        true
+    );
 }
 
 #[tokio::test]
-async fn callers_must_supply_their_own_address_before_any_mcl_side_effect() {
-    let mut fixture = Fixture::new();
-    for (index, source_address) in ["", "/unit/test", "entity:2:0"].into_iter().enumerate() {
-        let (sender, mut receiver) = oneshot::channel();
-        fixture.app.world().send_event(MclCommand {
-            id: format!("bad-source-{index}"),
-            source: mcl_core::MclSource::Entity {
-                entity: fixture.client,
-                address: source_address.into(),
-                instance: None,
-            },
-            target: fixture.owner,
-            instruction: MclInstruction {
-                text: "CONFIG SET ? ?".into(),
-                arguments: vec![json!("unexpected"), json!(true)],
-            },
-            cancel: CancellationToken::new(),
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        assert_eq!(
-            drive(&mut fixture.app, &mut receiver).await.error_kind(),
-            MclErrorKind::SourceInvalid
-        );
-    }
-    assert!(fixture.history().is_empty());
-    let MclValue::Config(config) = fixture.command("CONFIG GET", vec![]).await.unwrap() else {
+async fn closing_queue_cancels_domain_but_waits_for_real_reply_before_drain() {
+    let mut f = Fixture::new();
+    f.auto_inference.store(false, Ordering::Release);
+    let g = f.gateway();
+    let mut job = std::pin::pin!(g.call(
+        external(),
+        f.owner,
+        Default::default(),
+        infer(json!([user("hello")]), None)
+    ));
+    assert!(futures_util::poll!(&mut job).is_pending());
+    let recorded = f.inference.clone();
+    tick_until(&mut f.app, || !recorded.lock().unwrap().is_empty()).await;
+    let req = recorded.lock().unwrap()[0].clone();
+    let queue = f.agent().operations().clone();
+    queue.close();
+    assert!(req.cancel.is_cancelled());
+    assert_eq!(
+        f.host(config("unexpected", json!(true)))
+            .await
+            .unwrap_err()
+            .kind,
+        "StateRejected"
+    );
+    let mut drain = std::pin::pin!(queue.drain());
+    assert!(futures_util::poll!(&mut drain).is_pending());
+    req.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(InferenceResponse::empty_completed()))
+        .unwrap();
+    drive(&mut f.app, job).await.unwrap();
+    drive(&mut f.app, drain).await.unwrap();
+    let StorageValue::Config(config) =
+        execute_storage(f.storage(), StorageOperation::ReadConfig).unwrap()
+    else {
         panic!("config")
     };
     assert!(!config.contains_key("unexpected"));
 }
 
-#[tokio::test]
-async fn one_executor_records_mcl_caller_addresses_and_message_types_with_content_and_payload() {
-    let mut fixture = Fixture::new();
-    for (source, address, text) in [
-        (fixture.client, "/clients/frontend", "from client"),
-        (fixture.owner, "/unit/test", "from driver"),
-    ] {
-        let payload = json!({"type":"user", "content":text});
-        let mut reply = fixture.enqueue_as(
-            format!("append-{text}"),
-            source,
-            None,
-            fixture.owner,
-            "EFFECT history_append ?",
-            vec![json!([payload.clone()])],
-        );
-        drive(&mut fixture.app, &mut reply).await.unwrap();
-        let history = fixture.history();
-        let record = history
-            .iter()
-            .find(|row| row.kind == "message" && row.content == text)
-            .unwrap();
-        assert!(record.source.is_none());
-        let mut expected = payload.clone();
-        expected["sequence"] = record.payload["sequence"].clone();
-        assert!(expected["sequence"].as_u64().is_some());
-        assert_eq!(record.payload, expected);
-        let audit = history
-            .iter()
-            .find(|row| row.kind == "mcl" && row.payload["id"] == format!("append-{text}"))
-            .unwrap();
-        assert_eq!(audit.source.as_deref(), Some(address));
-        assert_eq!(audit.content, "EFFECT history_append ?");
-        assert_eq!(audit.payload["text"], audit.content);
-    }
-}
-
-#[tokio::test]
-async fn all_tool_errors_return_failed_results_and_leave_turn_completion_to_driver() {
-    for kind in [
-        tool_core::ToolErrorKind::InvalidRequest,
-        tool_core::ToolErrorKind::AgentMissing,
-        tool_core::ToolErrorKind::TaskMissing,
-        tool_core::ToolErrorKind::DuplicateTask,
-        tool_core::ToolErrorKind::AliasMissing,
-        tool_core::ToolErrorKind::InvalidArguments,
-        tool_core::ToolErrorKind::InvalidDefinition,
-        tool_core::ToolErrorKind::ReadFailed,
-        tool_core::ToolErrorKind::Closed,
-        tool_core::ToolErrorKind::SubmitFailed,
-        tool_core::ToolErrorKind::SandboxUnavailable,
-        tool_core::ToolErrorKind::RunnerStartFailed,
-        tool_core::ToolErrorKind::RunnerProtocolFailed,
-        tool_core::ToolErrorKind::ExecutionFailed,
-        tool_core::ToolErrorKind::OutputTooLarge,
-        tool_core::ToolErrorKind::Timeout,
-        tool_core::ToolErrorKind::Cancelled,
-        tool_core::ToolErrorKind::TaskPanicked,
-        tool_core::ToolErrorKind::CleanupFailed,
-        tool_core::ToolErrorKind::AlreadyReturned,
-        tool_core::ToolErrorKind::MissingReturn,
-        tool_core::ToolErrorKind::InputClosed,
-        tool_core::ToolErrorKind::InputFull,
-    ] {
-        let mut fixture = Fixture::new();
-        let _ready = fixture.vm("same-vm");
-        fixture.add_tool("bash_exec");
-        fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-        *fixture.tool_error.lock().unwrap() = Some(tool_core::ToolError::new(
-            kind,
-            "shell failed after cleanup",
-        ));
-        let calls = json!([{"type":"assistant","tool_calls":[{"id":"sleep-call","tool_name":"bash_exec","arguments":"{\"cmd\":\"sleep 11\"}"}]}]);
-        let MclValue::Array(MessageArray::Message(results)) = fixture
-            .command("EFFECT tool_call ?", vec![calls])
-            .await
-            .unwrap()
-        else {
-            panic!("tool result")
-        };
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0]["failed"], true);
-        assert_eq!(results[0]["tool_call_id"], "sleep-call");
-        assert!(
-            results[0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("shell failed after cleanup")
-        );
-        fixture
-            .command("EFFECT history_append ?", vec![json!(results)])
-            .await
-            .unwrap();
-        fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .state(),
-            AgentState::Running
-        );
-        fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-        assert!(matches!(
-            fixture.command("CONFIG GET", vec![]).await.unwrap(),
-            MclValue::Config(_)
-        ));
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<DriverLuaVm>(fixture.owner)
-                .unwrap()
-                .instance
-                .start_id,
-            "same-vm"
-        );
-        assert!(
-            !fixture
-                .app
-                .world()
-                .get_component::<DriverLuaVm>(fixture.owner)
-                .unwrap()
-                .cancel
-                .is_cancelled()
-        );
-    }
-}
-
-#[tokio::test]
-async fn tool_cleanup_failures_return_failed_messages_and_preserve_the_turn() {
-    for kind in [
-        tool_core::ToolErrorKind::CleanupFailed,
-        tool_core::ToolErrorKind::TaskPanicked,
-    ] {
-        let mut fixture = Fixture::new();
-        let _ready = fixture.vm("same-vm");
-        fixture.add_tool("bash_exec");
-        fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-        *fixture.tool_error.lock().unwrap() =
-            Some(tool_core::ToolError::new(kind, "cleanup not proven"));
-        let calls = json!([{"type":"assistant","tool_calls":[{"id":"call","tool_name":"bash_exec","arguments":"{}"}]}]);
-        let results = messages(
-            fixture
-                .command("EFFECT tool_call ?", vec![calls])
-                .await
-                .unwrap(),
-        );
-        assert_eq!(results[0]["type"], "tool_call");
-        assert_eq!(results[0]["tool_call_id"], "call");
-        assert_eq!(results[0]["tool_name"], "bash_exec");
-        assert_eq!(results[0]["failed"], true);
-        assert!(
-            results[0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("cleanup not proven")
-        );
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .state(),
-            AgentState::Running
-        );
-        assert!(
-            fixture
-                .history()
-                .iter()
-                .all(|record| record.kind != "message")
-        );
-        fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
-        fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-        assert!(matches!(
-            fixture.command("CONFIG GET", vec![]).await.unwrap(),
-            MclValue::Config(_)
-        ));
-    }
-}
-
-#[tokio::test]
-async fn mixed_tool_batch_keeps_all_calls_after_backend_and_association_failures() {
-    let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    *fixture.tool_modes.lock().unwrap() = std::collections::BTreeMap::from([
-        ("wrong-id".into(), 1),
-        ("wrong-alias".into(), 2),
-        ("closed".into(), 3),
-        ("cleanup".into(), 4),
-    ]);
-    let ids = [
-        "first",
-        "wrong-id",
-        "wrong-alias",
-        "closed",
-        "cleanup",
-        "last",
-    ];
-    let calls = ids
-        .iter()
-        .map(|id| json!({"id":id,"tool_name":"bash","arguments":"{}"}))
-        .collect::<Vec<_>>();
-    let results = messages(
-        fixture
-            .command(
-                "EFFECT tool_call ?",
-                vec![json!([{"type":"assistant","tool_calls":calls}])],
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(results.len(), ids.len());
-    for (index, (message, id)) in results.iter().zip(ids).enumerate() {
-        assert_eq!(message["type"], "tool_call");
-        assert_eq!(message["tool_call_id"], id);
-        assert_eq!(message["tool_name"], "bash");
-        assert_eq!(message["failed"], index != 0 && index != 5);
-    }
-    assert!(
-        results[1]["content"]
-            .as_str()
-            .unwrap()
-            .contains("association")
-    );
-    assert!(
-        results[2]["content"]
-            .as_str()
-            .unwrap()
-            .contains("association")
-    );
-    assert!(
-        results[3]["content"]
-            .as_str()
-            .unwrap()
-            .contains("reply was lost")
-    );
-    assert!(
-        results[4]["content"]
-            .as_str()
-            .unwrap()
-            .contains("cleanup not proven")
-    );
-    assert_eq!(fixture.tools.lock().unwrap().len(), ids.len());
-    assert!(
-        fixture
-            .history()
-            .iter()
-            .all(|record| record.kind != "message")
-    );
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .state(),
-        AgentState::Running
-    );
-    fixture.command("EFFECT finish_turn", vec![]).await.unwrap();
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    assert!(matches!(
-        fixture.command("CONFIG GET", vec![]).await.unwrap(),
-        MclValue::Config(_)
-    ));
-}
-
-#[tokio::test]
-async fn parse_and_effect_preconditions_return_errors_without_fabricated_tool_ids() {
-    let mut fixture = Fixture::new();
-    for (text, arguments, kind) in [
-        ("NOT AN INSTRUCTION", vec![], MclErrorKind::ParseFailed),
-        (
-            "EFFECT tool_call ?",
-            vec![
-                json!([{"type":"assistant","tool_calls":[{"tool_name":"bash","arguments":"{}"}]}]),
-            ],
-            MclErrorKind::InvalidMessage,
-        ),
-        (
-            "EFFECT tool_call (@missing)",
-            vec![],
-            MclErrorKind::AliasMissing,
-        ),
-        (
-            "EFFECT tool_call ?",
-            vec![json!("not a message array")],
-            MclErrorKind::InvalidMessage,
-        ),
-    ] {
-        assert_eq!(fixture.command(text, arguments).await.error_kind(), kind);
-    }
-    assert!(fixture.tools.lock().unwrap().is_empty());
-    assert!(
-        fixture
-            .history()
-            .iter()
-            .all(|record| record.kind != "message")
-    );
-    let history = fixture.history();
-    assert!(
-        history
-            .iter()
-            .filter(|record| record.kind == "mcl")
-            .all(|record| record.payload["succeeded"] == false)
-    );
-    assert!(matches!(
-        fixture.command("CONFIG GET", vec![]).await.unwrap(),
-        MclValue::Config(_)
-    ));
-}
-
-#[tokio::test]
-async fn audit_persistence_failure_returns_error_and_discloses_executed_side_effects() {
-    let mut fixture = Fixture::new();
-    let storage = fixture
-        .app
-        .world_mut()
-        .remove_component::<AgentStorage>(fixture.owner)
-        .unwrap();
-    let MclValue::Error(message) = fixture.command("EFFECT start_turn", vec![]).await.unwrap()
-    else {
-        panic!("audit failure must return Error")
-    };
-    assert_eq!(message["type"], "error");
-    let detail = message["message"].as_str().unwrap();
-    assert!(detail.contains("audit persistence failed after execution"));
-    assert!(detail.contains("side effects may already have occurred"));
-    assert!(detail.contains("execution outcome: succeeded"));
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .state(),
-        AgentState::Running
-    );
-    fixture
-        .app
-        .world_mut()
-        .insert_component(fixture.owner, storage);
-    assert_eq!(
-        fixture.command("EFFECT finish_turn", vec![]).await.unwrap(),
-        MclValue::Unit
-    );
-    assert!(
-        fixture
-            .history()
-            .iter()
-            .all(|record| record.kind != "message")
-    );
-}
-
-#[tokio::test]
-async fn malformed_identifiable_tool_arguments_fail_locally_and_other_calls_run() {
-    let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let input = json!([{"type":"assistant","tool_calls":[
-        {"id":"first","tool_name":"bash","arguments":"{}"},
-        {"id":"bad-json","tool_name":"bash","arguments":"{"},
-        {"id":"missing-args","tool_name":"bash"},
-        {"id":"last","tool_name":"bash","arguments":"{}"}
-    ]}]);
-    let results = messages(
-        fixture
-            .command("EFFECT tool_call ?", vec![input])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(results.len(), 4);
-    for (index, id) in ["first", "bad-json", "missing-args", "last"]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(results[index]["tool_call_id"], id);
-        assert_eq!(results[index]["tool_name"], "bash");
-        assert_eq!(results[index]["failed"], index == 1 || index == 2);
-    }
-    assert_eq!(fixture.tools.lock().unwrap().len(), 2);
-    assert!(
-        fixture
-            .history()
-            .iter()
-            .all(|record| record.kind != "message")
-    );
-    let invalid_batch = json!([{"type":"assistant","tool_calls":[
-        {"id":"duplicate","tool_name":"bash","arguments":"{}"},
-        {"id":"duplicate","tool_name":"bash","arguments":"{}"}
-    ]}]);
-    assert_eq!(
-        fixture
-            .command("EFFECT tool_call ?", vec![invalid_batch])
-            .await
-            .error_kind(),
-        MclErrorKind::InvalidMessage
-    );
-    assert_eq!(
-        fixture.tools.lock().unwrap().len(),
-        2,
-        "identity rejection must precede dispatch"
-    );
-}
-
-fn attached_inference(
-    handle: InferenceHandle,
-    task: tokio::task::JoinHandle<()>,
-) -> InferenceHandle {
-    handle.attach_task(task).unwrap();
-    handle
-}
-
-async fn snapshot_command_unit(fixture: &mut Fixture, text: &str, arguments: Vec<Value>) {
-    assert!(
-        matches!(
-            fixture.command(text, arguments).await.unwrap(),
-            MclValue::Unit
-        ),
-        "{text} must confirm a completed operation"
-    );
-}
-
-async fn snapshot_map(fixture: &mut Fixture, block: &str) -> Value {
-    let MclValue::BlockSnapshots(value) = fixture
-        .command("EFFECT block_snapshots ?", vec![json!(block)])
-        .await
-        .unwrap()
-    else {
-        panic!("snapshot query must return BlockSnapshots")
-    };
-    value
-}
-
-async fn snapshot_write(fixture: &mut Fixture, target: &str, contents: &str) {
-    snapshot_command_unit(
-        fixture,
-        &format!("INJECT ? TO {target}"),
-        vec![json!([user(contents)])],
-    )
-    .await;
-}
-
-async fn snapshot_assert_message(fixture: &mut Fixture, target: &str, contents: &str) {
-    assert_eq!(
-        messages(
-            fixture
-                .command(&format!("GET {target}"), vec![])
-                .await
-                .unwrap()
-        ),
-        [user(contents)]
-    );
-}
-
-#[tokio::test]
-async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
-    let mut fixture = Fixture::new();
-    snapshot_command_unit(
-        &mut fixture,
-        "CREATE BLOCK session",
-        vec![],
-    )
-    .await;
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK summary", vec![]).await;
-    let initial = snapshot_map(&mut fixture, "session").await;
-    assert_eq!(initial["snapshots"], json!([]));
-    assert!(initial["timeline"]["upstream_id"].is_null());
-    let timeline_file = initial["timeline"]["file_name"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(initial["timeline"].get("fields_json").is_none());
-
-    for (index, label) in [(1, "original"), (2, "second")] {
-        snapshot_write(
-            &mut fixture,
-            "session",
-            &format!("{label} conversation"),
-        )
-        .await;
-        snapshot_write(&mut fixture, "summary", &format!("{label} summary")).await;
-        snapshot_command_unit(
-            &mut fixture,
-            "EFFECT block_snapshot ?",
-            vec![json!("session")],
-        )
-        .await;
-        let map = snapshot_map(&mut fixture, "session").await;
-        assert_eq!(map["timeline"]["file_name"], timeline_file);
-        assert_eq!(map["timeline"]["upstream_id"], index);
-        assert_eq!(map["snapshots"].as_array().unwrap().len(), index as usize);
-        assert_eq!(map["snapshots"][index as usize - 1]["snapshot_id"], index);
-    }
-    snapshot_write(
-        &mut fixture,
-        "session",
-        "departing conversation",
-    )
-    .await;
-    snapshot_write(&mut fixture, "summary", "departing summary").await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_restore ? ?",
-        vec![json!("session"), json!(1)],
-    )
-    .await;
-    snapshot_assert_message(
-        &mut fixture,
-        "session",
-        "original conversation",
-    )
-    .await;
-    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
-    let restored = snapshot_map(&mut fixture, "session").await;
-    assert_eq!(restored["timeline"]["file_name"], timeline_file);
-    assert_eq!(restored["timeline"]["upstream_id"], 1);
-    let snapshots = restored["snapshots"].as_array().unwrap();
-    assert_eq!(snapshots.len(), 3);
-    assert!(snapshots[0]["upstream_id"].is_null());
-    assert_eq!(snapshots[1]["upstream_id"], 1);
-    assert_eq!(snapshots[2]["snapshot_id"], 3);
-    assert_eq!(snapshots[2]["upstream_id"], 2);
-    assert!(
-        snapshots
-            .iter()
-            .all(|item| item.get("fields_json").is_none())
-    );
-    let files = snapshots
-        .iter()
-        .map(|item| item["file_name"].as_str().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(files.len(), 3);
-    assert!(!files.contains(timeline_file.as_str()));
-
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("session")],
-    )
-    .await;
-    let branched = snapshot_map(&mut fixture, "session").await;
-    assert_eq!(branched["snapshots"][3]["snapshot_id"], 4);
-    assert_eq!(branched["snapshots"][3]["upstream_id"], 1);
-    assert_eq!(branched["timeline"]["upstream_id"], 4);
-    assert_eq!(
-        &branched["snapshots"].as_array().unwrap()[..3],
-        snapshots.as_slice()
-    );
-
-    // Restoring the departure snapshot proves it saved the live sequence, not the target.
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_restore ? ?",
-        vec![json!("session"), json!(3)],
-    )
-    .await;
-    snapshot_assert_message(
-        &mut fixture,
-        "session",
-        "departing conversation",
-    )
-    .await;
-    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
-    assert_eq!(
-        snapshot_map(&mut fixture, "session").await["timeline"]["file_name"],
-        timeline_file
-    );
-}
-
-#[tokio::test]
-async fn block_snapshot_identifiers_and_restore_targets_are_block_local() {
-    let mut fixture = Fixture::new();
-    for block in ["session", "notes"] {
-        snapshot_command_unit(
-            &mut fixture,
-            &format!("CREATE BLOCK {block}"),
-            vec![],
-        )
-        .await;
-        snapshot_write(&mut fixture, block, block).await;
-        snapshot_command_unit(&mut fixture, "EFFECT block_snapshot ?", vec![json!(block)]).await;
-    }
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("session")],
-    )
-    .await;
-    let session = snapshot_map(&mut fixture, "session").await;
-    let notes = snapshot_map(&mut fixture, "notes").await;
-    assert_eq!(session["timeline"]["upstream_id"], 2);
-    assert_eq!(notes["timeline"]["upstream_id"], 1);
-    assert_eq!(notes["snapshots"].as_array().unwrap().len(), 1);
-    assert_eq!(notes["snapshots"][0]["snapshot_id"], 1);
-    assert_ne!(
-        session["snapshots"][0]["file_name"],
-        notes["snapshots"][0]["file_name"]
-    );
-
-    // ID 2 exists for session, but must not resolve while restoring notes.
-    assert!(matches!(
-        fixture
-            .command("EFFECT block_restore ? ?", vec![json!("notes"), json!(2)])
-            .await
-            .unwrap(),
-        MclValue::Error(_)
-    ));
-    assert_eq!(snapshot_map(&mut fixture, "notes").await, notes);
-    assert_eq!(snapshot_map(&mut fixture, "session").await, session);
-    snapshot_assert_message(&mut fixture, "notes", "notes").await;
-    snapshot_assert_message(&mut fixture, "session", "session").await;
-}
-
-#[tokio::test]
-async fn block_snapshot_invalid_arguments_leave_content_and_snapshot_maps_unchanged() {
-    let mut fixture = Fixture::new();
-    snapshot_command_unit(
-        &mut fixture,
-        "CREATE BLOCK session",
-        vec![],
-    )
-    .await;
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK summary", vec![]).await;
-    snapshot_write(&mut fixture, "session", "keep conversation").await;
-    snapshot_write(&mut fixture, "summary", "keep summary").await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("session")],
-    )
-    .await;
-    let before = snapshot_map(&mut fixture, "session").await;
-    for (text, arguments) in [
-        ("EFFECT block_snapshot ?", vec![json!(7)]),
-        (
-            "EFFECT block_snapshot ?",
-            vec![json!("session.conversation")],
-        ),
-        ("EFFECT block_snapshot ?", vec![json!("../session")]),
-        ("EFFECT block_snapshot ?", vec![json!("missing")]),
-        ("EFFECT block_snapshots ?", vec![json!(false)]),
-        ("EFFECT block_restore ? ?", vec![json!("session"), json!(0)]),
-        (
-            "EFFECT block_restore ? ?",
-            vec![json!("session"), json!(-1)],
-        ),
-        (
-            "EFFECT block_restore ? ?",
-            vec![json!("session"), json!(1.5)],
-        ),
-        (
-            "EFFECT block_restore ? ?",
-            vec![json!("session"), json!("1")],
-        ),
-        (
-            "EFFECT block_restore ? ?",
-            vec![json!("session"), json!(999)],
-        ),
-        ("EFFECT block_restore ?", vec![json!("session")]),
-        (
-            "EFFECT block_snapshot ? ?",
-            vec![json!("session"), json!(1)],
-        ),
-    ] {
-        assert!(
-            matches!(
-                fixture.command(text, arguments.clone()).await.unwrap(),
-                MclValue::Error(_)
-            ),
-            "{text} {arguments:?}"
-        );
-        assert_eq!(
-            snapshot_map(&mut fixture, "session").await,
-            before,
-            "failed operation changed snapshot ancestry: {text} {arguments:?}"
-        );
-        snapshot_assert_message(&mut fixture, "session", "keep conversation").await;
-        snapshot_assert_message(&mut fixture, "summary", "keep summary").await;
-    }
-}
-
-#[tokio::test]
-async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_fallback() {
-    let mut fixture = Fixture::new();
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK session", vec![]).await;
-    snapshot_write(&mut fixture, "session", "permanent").await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("session")],
-    )
-    .await;
-    let permanent = snapshot_map(&mut fixture, "session").await;
-
-    let _ready_first = fixture.vm("snapshot-vm-first");
-    snapshot_command_unit(
-        &mut fixture,
-        "CREATE TEMP BLOCK entry",
-        vec![],
-    )
-    .await;
-    snapshot_write(&mut fixture, "entry", "first VM snapshot").await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("entry")],
-    )
-    .await;
-    let first = snapshot_map(&mut fixture, "entry").await;
-    assert_eq!(first["snapshots"][0]["snapshot_id"], 1);
-    assert_ne!(
-        first["timeline"]["file_name"],
-        permanent["timeline"]["file_name"]
-    );
-    snapshot_write(&mut fixture, "entry", "first VM departure").await;
-
-    let _ready_second = fixture.vm("snapshot-vm-second");
-    assert_eq!(snapshot_map(&mut fixture, "session").await, permanent);
-    snapshot_assert_message(&mut fixture, "session", "permanent").await;
-    assert!(matches!(
-        fixture
-            .command("EFFECT block_snapshots ?", vec![json!("entry")])
-            .await
-            .unwrap(),
-        MclValue::Error(_)
-    ));
-    snapshot_command_unit(
-        &mut fixture,
-        "CREATE TEMP BLOCK entry",
-        vec![],
-    )
-    .await;
-    snapshot_write(&mut fixture, "entry", "second VM snapshot").await;
-    // The first VM's ID 1 must not resolve in the new TEMP Block.
-    assert!(matches!(
-        fixture
-            .command("EFFECT block_restore ? ?", vec![json!("entry"), json!(1)])
-            .await
-            .unwrap(),
-        MclValue::Error(_)
-    ));
-    snapshot_assert_message(&mut fixture, "entry", "second VM snapshot").await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("entry")],
-    )
-    .await;
-    let second = snapshot_map(&mut fixture, "entry").await;
-    assert_eq!(second["snapshots"][0]["snapshot_id"], 1);
-    assert!(first["timeline"]["file_name"].is_null());
-    assert!(second["timeline"]["file_name"].is_null());
-    assert!(second["snapshots"][0]["file_name"].is_null());
-
-    let _ready_first_again = fixture.vm("snapshot-vm-first");
-    assert!(matches!(
-        fixture
-            .command("EFFECT block_snapshots ?", vec![json!("entry")])
-            .await
-            .unwrap(),
-        MclValue::Error(_)
-    ));
-    assert_eq!(snapshot_map(&mut fixture, "session").await, permanent);
-    let _ready_second_again = fixture.vm("snapshot-vm-second");
-    assert!(matches!(
-        fixture
-            .command("EFFECT block_snapshots ?", vec![json!("entry")])
-            .await
-            .unwrap(),
-        MclValue::Error(_)
-    ));
-}
-
-#[tokio::test]
-async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
-    let mut fixture = Fixture::new();
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK session", vec![]).await;
-    let recorded = messages(
-        fixture
-            .command("EFFECT history_append ?", vec![json!([user("original")])])
-            .await
-            .unwrap(),
-    );
-    let sequence = recorded[0]["sequence"].as_u64().unwrap();
-    snapshot_command_unit(
-        &mut fixture,
-        "INJECT ? TO session",
-        vec![json!(recorded)],
-    )
-    .await;
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_snapshot ?",
-        vec![json!("session")],
-    )
-    .await;
-    let edited = json!({"type":"user","content":"changed","sequence":sequence});
-    snapshot_command_unit(
-        &mut fixture,
-        "INJECT ? TO session",
-        vec![json!([edited.clone()])],
-    )
-    .await;
-    assert_eq!(
-        messages(
-            fixture
-                .command("GET session", vec![])
-                .await
-                .unwrap()
-        ),
-        vec![edited]
-    );
-    assert_eq!(
-        fixture
-            .history()
-            .into_iter()
-            .find(|record| record.kind == "message")
-            .unwrap()
-            .payload["content"],
-        "original"
-    );
-    snapshot_command_unit(
-        &mut fixture,
-        "EFFECT block_restore ? ?",
-        vec![json!("session"), json!(1)],
-    )
-    .await;
-    let restored = messages(
-        fixture
-            .command("GET session", vec![])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(restored[0]["sequence"], sequence);
-    assert_eq!(restored[0]["content"], "original");
-    let again = messages(
-        fixture
-            .command("EFFECT history_append ?", vec![json!(restored)])
-            .await
-            .unwrap(),
-    );
-    assert_ne!(again[0]["sequence"], sequence);
-    assert_eq!(
-        fixture
-            .history()
-            .iter()
-            .filter(|v| v.kind == "message")
-            .count(),
-        2
-    );
-    let mut forged = again[0].clone();
-    forged["content"] = json!("forged");
-    assert!(matches!(
-        fixture
-            .command(
-                "INJECT ? TO session",
-                vec![json!([forged.clone()])]
-            )
-            .await
-            .unwrap(),
-        MclValue::Unit
-    ));
-    let current = messages(
-        fixture
-            .command("GET session", vec![])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(current, vec![forged]);
-}
-
-fn test_tasks() -> tool_core::ToolTasks {
-    tool_core::ToolTasks::new()
-}
-
-#[tokio::test]
-async fn tool_call_projects_calls_from_a_message_and_rejects_the_old_assistant_envelope() {
-    let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    fixture
-        .command("CREATE BLOCK projection", vec![])
-        .await
-        .unwrap();
-    let assistant = json!({"type":"assistant","tool_calls":[{"id":"projected","tool_name":"bash","arguments":"{}"}]});
-    fixture
-        .command(
-            "INJECT ? TO projection",
-            vec![json!([assistant.clone()])],
-        )
-        .await
-        .unwrap();
-    let result = messages(
-        fixture
-            .command(
-                "EFFECT tool_call (projection[-1].tool_calls)",
-                vec![],
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["tool_call_id"], "projected");
-    let (tx, mut rx) = oneshot::channel();
-    fixture.app.world().emit_event(MclCommand {
-        id: "old-envelope".into(),
-        source: mcl_core::MclSource::Entity {
-            entity: fixture.client,
-            address: fixture
-                .app
-                .world()
-                .get_component::<address::Address>(fixture.client)
-                .unwrap()
-                .as_str()
-                .into(),
-            instance: None,
+fn attach_worker(
+    f: &mut Fixture,
+    request: &InferenceRequest,
+) -> (InferenceHandle, oneshot::Sender<()>) {
+    let (release, waiting) = oneshot::channel();
+    let handle = attached_inference(
+        InferenceHandle {
+            request_id: request.id.clone(),
+            turn: request.turn.clone(),
+            cancel: Default::default(),
+            stop_stream: Arc::new(|| {}),
+            task: Arc::new(InferenceTaskState::default()),
+            source_alive: Arc::new(AtomicBool::new(true)),
         },
-        target: fixture.owner,
-        instruction: MclInstruction {
-            text: "EFFECT tool_call ?".into(),
-            arguments: vec![json!([assistant])],
-        },
-        cancel: CancellationToken::new(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    assert!(matches!(
-        drive(&mut fixture.app, &mut rx).await.unwrap(),
-        MclValue::Error(_)
-    ));
-    assert_eq!(
-        fixture.tools.lock().unwrap().len(),
-        1,
-        "old envelope dispatched another call"
+        tokio::spawn(async move {
+            waiting.await.unwrap();
+        }),
     );
+    f.app
+        .world_mut()
+        .get_component_mut::<ActiveInference>(f.owner)
+        .unwrap()
+        .current = Some(handle.clone());
+    (handle, release)
 }
 
 #[tokio::test]
-async fn start_turn_returns_current_id_and_free_calls_do_not_inherit_it() {
-    let mut fixture = Fixture::new();
-    fixture.add_tool("bash");
-    let first = fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    let second = fixture.command("EFFECT start_turn", vec![]).await.unwrap();
-    assert_eq!(first, second);
-    let MclValue::Turn(turn) = first else {
-        panic!("start_turn must return an id");
-    };
-    fixture
-        .command("EFFECT inference ?", vec![json!([user("free")])])
-        .await
-        .unwrap();
-    let calls = json!([{"id":"free-tool","tool_name":"bash","arguments":"{}"}]);
-    fixture
-        .command("EFFECT tool_call ?", vec![calls])
-        .await
-        .unwrap();
-    assert!(
-        fixture
-            .inference
+async fn inference_failure_does_not_finish_the_turn_and_finish_waits_for_cleanup() {
+    use InferenceErrorKind::*;
+    for kind in [
+        RequestFailed,
+        ResponseStatus,
+        ProviderError,
+        Timeout,
+        CleanupFailed,
+    ] {
+        let mut f = Fixture::new();
+        f.auto_inference.store(false, Ordering::Release);
+        let turn = f.start().await;
+        let g = f.gateway();
+        let mut job = std::pin::pin!(g.call(
+            external(),
+            f.owner,
+            Default::default(),
+            infer(json!([user("question")]), Some(turn.clone()))
+        ));
+        assert!(futures_util::poll!(&mut job).is_pending());
+        let recorded = f.inference.clone();
+        tick_until(&mut f.app, || !recorded.lock().unwrap().is_empty()).await;
+        let request = recorded.lock().unwrap()[0].clone();
+        let (worker, release) = attach_worker(&mut f, &request);
+        let mut failure = InferenceError::new(kind, "safe failure");
+        failure.details = Some(json!({"retryable":kind==ProviderError}));
+        request
+            .reply
             .lock()
             .unwrap()
-            .last()
+            .take()
             .unwrap()
-            .turn
-            .is_none()
-    );
-    assert!(fixture.tools.lock().unwrap().last().unwrap().turn.is_none());
-    let StorageValue::History(records) = execute_storage(
-        fixture
-            .app
-            .world()
-            .get_component::<AgentStorage>(fixture.owner)
-            .unwrap(),
-        StorageOperation::ReadHistory,
-    )
-    .unwrap() else {
-        panic!("audit");
-    };
-    for record in records.iter().filter(|record| {
-        matches!(
-            record.content.as_str(),
-            "EFFECT inference ?" | "EFFECT tool_call ?"
-        )
-    }) {
-        assert!(record.turn.is_none());
+            .send(Err(failure.clone()))
+            .unwrap();
+        let error = drive(&mut f.app, job).await.unwrap_err();
+        assert_eq!(error.kind, format!("{kind:?}"));
+        assert_eq!(error.request_id.as_ref(), Some(&request.id));
+        assert_eq!(error.message, "safe failure");
+        assert_eq!(error.details, failure.details);
+        assert_eq!(
+            error.retryable,
+            matches!(kind, RequestFailed | Timeout | ProviderError)
+        );
+        assert_eq!(f.agent().turn().as_ref(), Some(&turn));
+        assert_eq!(f.drain().await.is_err(), kind == CleanupFailed);
+        let mut finish = std::pin::pin!(g.host(
+            external(),
+            f.owner,
+            Default::default(),
+            Host::FinishTurn(turn.clone())
+        ));
+        assert!(futures_util::poll!(&mut finish).is_pending());
+        let queue = f.agent().operations().clone();
+        tick_until(&mut f.app, || queue.active() == 1).await;
+        assert!(!queue.is_serial());
+        f.value(Host::ConfigGet).await;
+        assert!(futures_util::poll!(&mut finish).is_pending());
+        assert!(!worker.is_finished());
+        assert_eq!(f.agent().state(), AgentState::Running);
+        worker.cancel();
+        assert!(worker.cancel.is_cancelled());
+        if kind == Timeout {
+            f.app.world_mut().agent_abort_turn(f.owner, &turn).unwrap();
+            f.app
+                .world_mut()
+                .agent_set_turn(f.owner, Some("replacement".into()))
+                .unwrap();
+        }
+        release.send(()).unwrap();
+        let result = drive(&mut f.app, finish).await;
+        if kind == Timeout {
+            assert_eq!(result.unwrap_err().kind, "StateRejected");
+            assert_eq!(f.agent().turn().as_deref(), Some("replacement"));
+        } else {
+            result.unwrap();
+            assert!(f.agent().turn().is_none());
+        }
+        assert!(worker.is_finished());
+        assert_eq!(f.drain().await.is_err(), kind == CleanupFailed);
     }
-    fixture
-        .command(
-            "EFFECT inference ? ?",
-            vec![json!([user("bound")]), json!(turn)],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture
-            .inference
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .turn
-            .as_deref(),
-        Some(turn.as_str())
-    );
 }
+
 #[tokio::test]
 async fn finishing_a_turn_does_not_wait_for_or_remove_unbound_inference() {
     let mut fixture = Fixture::new();
-    fixture.command("EFFECT start_turn", vec![]).await.unwrap();
+    let turn = fixture.start().await;
     let (tx, rx) = oneshot::channel();
     let cancel = CancellationToken::new();
     let handle = attached_inference(
@@ -3422,10 +2315,7 @@ async fn finishing_a_turn_does_not_wait_for_or_remove_unbound_inference() {
         .get_component_mut::<ActiveInference>(fixture.owner)
         .unwrap()
         .current = Some(handle.clone());
-    assert_eq!(
-        fixture.command("EFFECT finish_turn", vec![]).await.unwrap(),
-        MclValue::Unit
-    );
+    fixture.value(Host::FinishTurn(turn)).await;
     assert!(!cancel.is_cancelled());
     assert!(!handle.is_finished());
     assert_eq!(
@@ -3444,340 +2334,386 @@ async fn finishing_a_turn_does_not_wait_for_or_remove_unbound_inference() {
     handle.wait_finished().await.unwrap();
 }
 
-#[tokio::test]
-async fn tagged_summaries_are_assistants_at_the_inference_boundary() {
-    let mut fixture = Fixture::new();
-    let original = json!({"type":"assistant","tag":{"token":"summary-token","compact":{}},"reasoning":"summary reasoning","content":"compressed","tool_calls":[],"request_id":"summary-generation"});
-    fixture
-        .command("EFFECT history_append ?", vec![json!([original.clone()])])
-        .await
-        .unwrap();
-    fixture
-        .command("EFFECT inference ?", vec![json!([original])])
-        .await
-        .unwrap();
-    let requests = fixture.inference.lock().unwrap();
-    assert!(
-        matches!(&requests.last().unwrap().messages[0],InferenceMessage::Assistant{content:Some(text),..}if text=="compressed")
-    );
+fn workspace_database(root: &std::path::Path) -> workspace_core::WorkspaceDatabase {
+    for name in ["normal", "temporary", "archived"] {
+        fs::create_dir_all(root.join("agents").join(name)).unwrap();
+    }
+    workspace_core::WorkspaceDatabase::create(
+        root.join("workspace.sqlite"),
+        workspace_core::WorkspaceMetadata {
+            address: "/unit".into(),
+            alias: "test".into(),
+            project_root: root.to_owned(),
+        },
+    )
+    .unwrap()
 }
 
 #[tokio::test]
-async fn queued_config_updates_and_reads_wait_for_actual_prior_commit() {
-    let mut fixture = Fixture::new();
-    let mut first = fixture.enqueue("CONFIG SET ? ?", vec![json!("ordered_value"), json!(1)]);
-    let mut observed_first = fixture.enqueue("CONFIG GET", vec![]);
-    let mut second = fixture.enqueue("CONFIG SET ? ?", vec![json!("ordered_value"), json!(2)]);
-    let mut observed_second = fixture.enqueue("CONFIG GET", vec![]);
-    let last = drive(&mut fixture.app, &mut observed_second).await.unwrap();
-    assert!(
-        matches!(last,MclValue::Config(config)if config["ordered_value"].as_integer()==Some(2))
-    );
-    assert!(
-        matches!(observed_first.try_recv().unwrap().unwrap(),MclValue::Config(config)if config["ordered_value"].as_integer()==Some(1))
-    );
-    first.try_recv().unwrap().unwrap();
-    second.try_recv().unwrap().unwrap();
-    assert!(
-        !fixture
+async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_cleanup() {
+    let source =
+        include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
+    for kind in [
+        InferenceErrorKind::ResponseStatus,
+        InferenceErrorKind::CleanupFailed,
+        InferenceErrorKind::RequestFailed,
+        InferenceErrorKind::Timeout,
+    ] {
+        let mut fixture = Fixture::new();
+        fixture
+            .app
+            .world_mut()
+            .remove_component::<AgentInferenceConfig>(fixture.owner);
+        fixture
+            .app
+            .world_mut()
+            .insert_resource(inference_core::ModelObserverFactory::new(|_| {
+                Arc::new(|_| {})
+            }));
+        fixture.auto_inference.store(false, Ordering::Release);
+        fixture.app.add_plugin(LuaRuntimePlugin::new());
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = exited.clone();
+        fixture.app.add_system(
+            RuntimePlugin::UPDATE,
+            core_plugin::system(move |world: &mut core_plugin::World| {
+                if world
+                    .event_reader::<lua_runtime_core::DriverLuaVmExited>()
+                    .into_iter()
+                    .next()
+                    .is_some()
+                {
+                    signal.store(true, Ordering::Release);
+                }
+            })
+            .on::<lua_runtime_core::DriverLuaVmExited>(),
+        );
+
+        tool_plugin::install_lua_services(&mut fixture.app);
+        let services = fixture
+            .app
+            .world()
+            .get_resource::<LuaServices>()
+            .unwrap()
+            .clone();
+        fixture.app.world_mut().insert_resource(LuaServices::new(
+            move |identity, method, arguments| {
+                let services = services.clone();
+                Box::pin(async move {
+                    match method.as_str() {
+                        "agent_create" => Ok(json!({"address":"/unit/test"})),
+                        "task_return_result" | "tools_register" => Ok(json!({})),
+                        "task_receive" => {
+                            std::future::pending::<Result<Value, LuaRuntimeError>>().await
+                        }
+                        _ => services.call(identity, method, arguments).await,
+                    }
+                })
+            },
+        ));
+        fixture
+            .app
+            .world_mut()
+            .insert_resource(inference_core::ModelRoutes::new(
+                std::collections::BTreeMap::from([(
+                    "test/model".into(),
+                    ModelRoute {
+                        model: "test".into(),
+                        provider: "test".into(),
+                        api_type: "chat_completions".into(),
+                        base_url: "http://unused".into(),
+                        api_key: String::new(),
+                        provider_config: None,
+                        context_window_tokens: 4096,
+                        thinking: None,
+                        reasoning_effort: None,
+                    },
+                )]),
+            ));
+        let workspace = fixture
             .app
             .world()
             .get_component::<Agent>(fixture.owner)
-            .unwrap().operations().is_serial()
-    );
-}
-
-#[tokio::test]
-async fn active_nonlocking_request_id_remains_reserved_until_direct_reply() {
-    let mut fixture = Fixture::new();
-    fixture.auto_inference.store(false, Ordering::Release);
-    let mut first = fixture.enqueue_as(
-        "active-id".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "EFFECT inference ?",
-        vec![json!([user("question")])],
-    );
-    let recorded = fixture.inference.clone();
-    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
-    let mut duplicate = fixture.enqueue_as(
-        "active-id".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "CONFIG GET",
-        vec![],
-    );
-    assert_eq!(
-        drive(&mut fixture.app, &mut duplicate).await.error_kind(),
-        MclErrorKind::ParseFailed
-    );
-    fixture.inference.lock().unwrap()[0]
-        .reply
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .send(Ok(response()))
+            .unwrap()
+            .workspace();
+        fixture.app.world_mut().insert_component(
+            workspace,
+            workspace_core::Workspace::new(
+                fixture.root.path().to_owned(),
+                workspace_database(fixture.root.path()),
+            ),
+        );
+        // Run the bundled initialization list; fake only resource imports and inference.
+        let initial: Value = toml::from_str(include_str!(
+            "../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml"
+        ))
         .unwrap();
-    drive(&mut fixture.app, &mut first).await.unwrap();
-    let mut reused = fixture.enqueue_as(
-        "active-id".into(),
-        fixture.client,
-        None,
-        fixture.owner,
-        "CONFIG GET",
-        vec![],
-    );
-    assert!(matches!(
-        drive(&mut fixture.app, &mut reused).await.unwrap(),
-        MclValue::Config(_)
-    ));
-}
-
-#[tokio::test]
-async fn sandbox_use_initializes_missing_components_and_still_requires_real_aliases() {
-    let mut fixture = Fixture::new();
-    let selections = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
-    let captured = selections.clone();
-    fixture
-        .app
-        .world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(
-            move |_| {
-                let captured = captured.clone();
-                (
-                    Arc::new(|_| {}),
-                    Arc::new(move |alias| captured.lock().unwrap().push(alias)),
-                )
+        for (key, v) in initial.as_object().unwrap() {
+            fixture.value(config(key, v.clone())).await;
+        }
+        let resources =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources");
+        fixture
+            .app
+            .world_mut()
+            .insert_resource(address::ResourceRoots::new(resources));
+        fixture.restart_agent();
+        let context = LuaValue::from_json(json!({
+            "workspace": {"address":"/unit"},
+            "arguments": {"node_name":"test", "alias":"Bundled fixture", "path":"."}
+        }))
+        .unwrap();
+        let environment = LuaEnvironment {
+            globals: std::collections::BTreeMap::from([(
+                "execution_context".into(),
+                LuaBinding::Value(context),
+            )]),
+            modules: Default::default(),
+        };
+        let (sender, mut started) = oneshot::channel();
+        fixture.app.world().send_event(StartDriverLuaVm {
+            owner: fixture.owner,
+            workspace,
+            program: LuaProgram {
+                source: source.to_owned(),
+                origin: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../resources/agent-drivers/margatroid")
+                    .join("assistant")
+                    .join("dev/main.lua"),
             },
-        ));
-    assert!(
-        !fixture
-            .app
-            .world()
-            .contains_component::<Sandboxes>(fixture.owner)
-    );
-    assert!(
-        !fixture
-            .app
-            .world()
-            .contains_component::<SelectedSandbox>(fixture.owner)
-    );
-    assert!(matches!(
-        fixture
-            .command("EFFECT sandbox_use ?", vec![json!([])])
+            environment,
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        let instance = drive(&mut fixture.app, &mut started)
             .await
-            .unwrap(),
-        MclValue::Unit
-    ));
-    assert!(
+            .unwrap()
+            .unwrap();
+        // Model selection belongs to the caller after the main Driver is ready.
+        assert!(
+            fixture
+                .app
+                .world()
+                .get_component::<AgentInferenceConfig>(fixture.owner)
+                .is_none()
+        );
+        assert_eq!(fixture.agent().state(), AgentState::Running);
         fixture
+            .value(Host::SetModel(json!({"model":"test/model"})))
+            .await;
+        let waiting = fixture
             .app
             .world()
-            .get_component::<Sandboxes>(fixture.owner)
+            .get_component::<Agent>(fixture.owner)
             .unwrap()
+            .wake_slot();
+        tick_until(&mut fixture.app, || waiting.lock().unwrap().is_waiting()).await;
+        fixture
+            .value(Host::Send(
+                serde_json::from_value(json!([user("hello")])).unwrap(),
+            ))
+            .await;
+        let recorded = fixture.inference.clone();
+        tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
+        let request = recorded.lock().unwrap()[0].clone();
+        assert!(request.tag.as_ref().unwrap()["token"].is_string());
+        let (active, release) = attach_worker(&mut fixture, &request);
+        request
+            .reply
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send(Err(InferenceError::new(kind, "safe inference failure")))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        if kind == InferenceErrorKind::CleanupFailed {
+            // Fatal failures must not trigger further history writes or a retry. The
+            // runtime joins an exited Driver itself before removing the VM component.
+            while fixture
+                .app
+                .world()
+                .contains_component::<DriverLuaVm>(fixture.owner)
+            {
+                fixture.app.tick();
+                assert!(Instant::now() < deadline, "Driver cleanup did not settle");
+                tokio::task::yield_now().await;
+            }
+            assert!(exited.load(Ordering::Acquire));
+            assert_eq!(recorded.lock().unwrap().len(), 1);
+            let audits = fixture.audits();
+            let last = audits.last().unwrap();
+            assert_eq!(last.payload["operation"], "inference");
+            assert_eq!(last.payload["id"], request.id);
+            assert_eq!(last.payload["error"], "CleanupFailed");
+            assert!(
+                !fixture
+                    .history()
+                    .iter()
+                    .any(|r| r.payload["type"] == "error")
+            );
+            let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
+            assert!(logs.iter().any(|log| log.record.stage == "execute"
+                && log.record.message.contains("safe inference failure")));
+            release.send(()).unwrap();
+            active.wait_finished().await.unwrap();
+            assert!(fixture.drain().await.is_err());
+            continue;
+        }
+        loop {
+            fixture.app.tick();
+            if fixture
+                .history()
+                .iter()
+                .any(|record| record.kind == "message" && record.payload["type"] == "error")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Driver did not record inference error"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert!(!exited.load(Ordering::Acquire));
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .get_component::<Agent>(fixture.owner)
+                .unwrap()
+                .state(),
+            AgentState::Running
+        );
+        assert_eq!(fixture.agent().turn(), &request.turn);
+        let history = fixture.history();
+        let error = history
             .iter()
-            .next()
-            .is_none()
-    );
-    assert_eq!(
-        fixture
+            .find(|r| r.kind == "message" && r.payload["type"] == "error")
+            .unwrap();
+        assert_eq!(error.payload["code"], format!("{kind:?}"));
+        assert_eq!(error.payload["request_id"], request.id);
+        assert_eq!(
+            error.payload["tag"]["token"],
+            request.tag.as_ref().unwrap()["token"]
+        );
+        assert_eq!(error.payload["message"], "safe inference failure");
+        assert!(!active.cancel.is_cancelled());
+        assert!(!active.is_finished());
+        release.send(()).unwrap();
+        active.wait_finished().await.unwrap();
+        fixture.auto_inference.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fixture
             .app
             .world()
-            .get_component::<SelectedSandbox>(fixture.owner)
+            .get_component::<Agent>(fixture.owner)
             .unwrap()
-            .alias,
-        None
-    );
-    assert_eq!(
-        fixture
-            .command("EFFECT sandbox_use ?", vec![json!(["missing"])])
+            .turn()
+            .is_some()
+        {
+            fixture.app.tick();
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let retry = matches!(
+            kind,
+            InferenceErrorKind::RequestFailed | InferenceErrorKind::Timeout
+        );
+        assert_eq!(recorded.lock().unwrap().len(), if retry { 2 } else { 1 });
+        let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
+        assert!(
+            logs.iter()
+                .any(|log| log.record.message == "safe inference failure"
+                    && log.record.stage == "script")
+        );
+        assert!(!exited.load(Ordering::Acquire));
+        let (sender, mut stopped) = oneshot::channel();
+        fixture.app.world().send_event(StopDriverLuaVm {
+            instance,
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        drive(&mut fixture.app, &mut stopped)
             .await
-            .error_kind(),
-        MclErrorKind::AliasMissing
-    );
-    let path = fixture.root.path().join("existing-sandbox.sh");
-    std::fs::write(&path, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-    fixture
-        .app
-        .world_mut()
-        .get_component_mut::<Sandboxes>(fixture.owner)
-        .unwrap()
-        .insert("actual".into(), path);
-    fixture
-        .command("EFFECT sandbox_use ?", vec![json!(["actual"])])
-        .await
-        .unwrap();
-    fixture
-        .command("EFFECT sandbox_use ?", vec![json!([])])
-        .await
-        .unwrap();
-    assert_eq!(
-        *selections.lock().unwrap(),
-        vec![Some("actual".into()), None]
-    );
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]
-async fn inference_unwraps_tagged_injections_and_excludes_pure_tags_and_errors() {
-    let mut fixture = Fixture::new();
-    let input = json!([
-        {"type":"tag","tag":{"token":"group","inference":{}}},
-        {"type":"system","content":"system","tag":{"private":"system-tag"}},
-        {"type":"inject","tag":{"container":"metadata"},"messages":[
-            {"type":"user","content":"question","tag":{"private":"user-tag"}},
-            {"type":"assistant","content":"answer","tool_calls":[],"tag":{"private":"assistant-tag"}}
-        ]},
-        {"type":"error","message":"old failure","tag":{"token":"old"}}
-    ]);
-    let correlation = json!({"token":"group","custom":{"step":1}});
-    fixture
-        .command("EFFECT history_append ?", vec![input.clone()])
-        .await
-        .unwrap();
-    let result = fixture
-        .command(
-            "EFFECT inference ? ? ?",
-            vec![input, Value::Null, correlation.clone()],
-        )
-        .await
-        .unwrap();
-    assert!(
-        matches!(result,MclValue::Inference{message,..}if message["type"]=="assistant" && message["tag"]==correlation)
-    );
-    {
-        let requests = fixture.inference.lock().unwrap();
-        let request = requests.last().unwrap();
-        assert_eq!(request.tag, Some(correlation));
-        assert_eq!(request.messages.len(), 3);
-        let converted = serde_json::to_value(&request.messages).unwrap();
-        assert_eq!(converted[0]["type"], "system");
-        assert_eq!(converted[1]["type"], "user");
-        assert_eq!(converted[2]["type"], "assistant");
-        assert!(!converted.to_string().contains("tag"));
-    }
-    let count = fixture
-        .history()
-        .iter()
-        .filter(|record| record.kind != "mcl")
-        .count();
-    for nested in [
-        json!({"type":"inject","messages":[]}),
-        json!({"type":"tag","tag":{}}),
-        json!({"type":"error","message":"invalid nested"}),
-        json!({"type":"compact","content":"removed"}),
+async fn history_records_are_distinct_from_messages_and_invalid_records_do_not_append() {
+    let mut f = Fixture::new();
+    let turn = f.start().await;
+    for entry in [
+        json!({"type":"tag","tag":{"token":"group"}}),
+        json!({"type":"error","code":"Timeout","message":"private failure","tag":{"token":"group"}}),
     ] {
-        let invalid = json!([{"type":"inject","messages":[nested]}]);
+        f.value(Host::Record(entry)).await;
+    }
+    for invalid in [
+        user("not a diagnostic"),
+        json!({"type":"tag","sequence":1,"tag":{}}),
+        json!({"type":"error","message":false}),
+    ] {
         assert_eq!(
-            fixture
-                .command("EFFECT history_append ?", vec![invalid.clone()])
-                .await
-                .error_kind(),
-            MclErrorKind::InvalidMessage
-        );
-        assert_eq!(
-            fixture
-                .command("EFFECT inference ?", vec![invalid])
-                .await
-                .error_kind(),
-            MclErrorKind::InvalidMessage
+            f.host(Host::Record(invalid)).await.unwrap_err().kind,
+            "InvalidRecord"
         );
     }
-    assert_eq!(
-        fixture
-            .history()
-            .iter()
-            .filter(|record| record.kind != "mcl")
-            .count(),
-        count
-    );
+    let records: Vec<_> = f
+        .history()
+        .into_iter()
+        .filter(|r| r.kind == "message")
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].payload["type"], "tag");
+    assert_eq!(records[1].payload["type"], "error");
+    for r in records {
+        assert_eq!(r.turn.as_ref(), Some(&turn));
+        assert_eq!(r.payload["tag"]["token"], "group");
+    }
+    let audits: Vec<_> = f
+        .audits()
+        .into_iter()
+        .filter(|r| r.payload["operation"] == "history.record")
+        .collect();
+    assert_eq!(audits.len(), 5);
+    for (i, r) in audits.iter().enumerate() {
+        assert_eq!(r.payload["succeeded"], i < 2);
+        assert!(!r.payload.to_string().contains("private failure"));
+    }
 }
 
 #[tokio::test]
-async fn inference_extensions_survive_history_and_projection_without_becoming_tags() {
-    let mut fixture = Fixture::new();
-    fixture.auto_inference.store(false, Ordering::Release);
-    let opaque = json!({"type":"compact","tag":"provider-private","nested":{"data":[1,null]},"signature":"opaque-signature"});
-    let input = json!([
-        {"type":"tag","tag":{"token":"extension-group"},"extension":{"marker":true}},
-        {"type":"system","content":"system","tag":{"display":1},"extension":opaque},
-        {"type":"inject","extension":{"container":true},"messages":[
-            {"type":"user","content":"question","tag":{"display":2},"extension":opaque},
-            {"type":"assistant","content":"answer","tool_calls":[{"id":"extension-call","tool_name":"visible","arguments":"{}"}],"tag":{"display":3},"extension":opaque},
-            {"type":"tool_call","tool_call_id":"extension-call","tool_name":"visible","content":"result","failed":false,"tag":{"display":4},"extension":opaque}
-        ]},
-        {"type":"error","message":"old error","extension":{"error":true}}
-    ]);
-    let stored = messages(
-        fixture
-            .command("EFFECT history_append ?", vec![input.clone()])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(stored[1]["extension"], opaque);
-    assert_eq!(stored[2]["messages"][2]["extension"], opaque);
-    let tag = json!({"token":"extension-group"});
-    let mut pending = fixture.enqueue(
-        "EFFECT inference ? ? ?",
-        vec![input.clone(), Value::Null, tag.clone()],
-    );
-    let recorded = fixture.inference.clone();
-    tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
-    let request = fixture.inference.lock().unwrap().last().unwrap().clone();
-    assert_eq!(request.messages.len(), 4);
-    let projected = serde_json::to_value(&request.messages).unwrap();
-    for item in projected.as_array().unwrap() {
-        assert_eq!(item["extension"], opaque);
-        assert!(item.get("tag").is_none());
-        assert!(item.get("sequence").is_none());
-    }
-    assert!(
-        matches!(&request.messages[3],InferenceMessage::Tool{call_id,..}if call_id=="extension-call")
-    );
-    let output_extension =
-        json!({"vendor":"synthetic","items":[{"type":"reasoning","signature":"reply-opaque"}]});
-    let mut reply = response();
-    reply.extension = Some(output_extension.as_object().unwrap().clone());
-    reply.session_extension = Some("session-only-state".into());
+async fn late_inference_failure_does_not_finish_a_replacement_turn() {
+    let mut f = Fixture::new();
+    f.auto_inference.store(false, Ordering::Release);
+    let turn = f.start().await;
+    let gateway = f.gateway();
+    let mut job = std::pin::pin!(gateway.call(
+        external(),
+        f.owner,
+        Default::default(),
+        infer(json!([user("question")]), Some(turn.clone()))
+    ));
+    assert!(futures_util::poll!(&mut job).is_pending());
+    let recorded = f.inference.clone();
+    tick_until(&mut f.app, || !recorded.lock().unwrap().is_empty()).await;
+    let request = recorded.lock().unwrap()[0].clone();
+    f.app.world_mut().agent_abort_turn(f.owner, &turn).unwrap();
+    let next = f.start().await;
+    assert_ne!(turn, next);
     request
         .reply
         .lock()
         .unwrap()
         .take()
         .unwrap()
-        .send(Ok(reply))
+        .send(Err(InferenceError::new(
+            InferenceErrorKind::Timeout,
+            "late failure",
+        )))
         .unwrap();
-    let result = drive(&mut fixture.app, &mut pending).await.unwrap();
-    let MclValue::Inference { message, .. } = result else {
-        panic!("inference result")
-    };
-    assert_eq!(message["extension"], output_extension);
-    assert_eq!(message["tag"], tag);
-    assert!(message.get("session_extension").is_none());
-    let stored_reply = messages(
-        fixture
-            .command("EFFECT history_append ?", vec![json!([message])])
-            .await
-            .unwrap(),
-    );
-    assert_eq!(stored_reply[0]["extension"], output_extension);
-    let before = fixture.inference.lock().unwrap().len();
-    for bad in [Value::Null, json!("opaque"), json!([]), json!(1)] {
-        let invalid = json!([{"type":"user","content":"invalid","extension":bad}]);
-        assert!(matches!(
-            fixture
-                .command("EFFECT inference ?", vec![invalid.clone()])
-                .await,
-            Err(_) | Ok(MclValue::Error(_))
-        ));
-        assert!(matches!(
-            fixture
-                .command("EFFECT history_append ?", vec![invalid])
-                .await,
-            Err(_) | Ok(MclValue::Error(_))
-        ));
-    }
-    assert_eq!(fixture.inference.lock().unwrap().len(), before);
+    assert_eq!(drive(&mut f.app, job).await.unwrap_err().kind, "Timeout");
+    assert_eq!(f.agent().turn().as_ref(), Some(&next));
+    assert_eq!(f.audits().last().unwrap().turn.as_ref(), Some(&turn));
 }

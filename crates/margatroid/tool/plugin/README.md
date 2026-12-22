@@ -16,7 +16,7 @@ Agent 和 Workspace 在创建实体时同步挂载 `ToolTasks::new()`。`tool_ex
 | `ToolTasks` | 调用宿主持有的活动任务集合 |
 | `ToolExecutionLimits` | 配置 VM 内存与输出窗口 |
 | `TaskObserverBinder` | 任务集合初始化时安装观察能力 |
-| `LuaServices` | 使用执行身份转交 MCL、Agent 与任务等业务操作 |
+| `LuaServices` | 使用执行身份转交 Agent 与任务等业务操作 |
 
 公开安装接口见 [lib](src/lib.rs)，业务服务安装入口为 `install_lua_services`，runner 入口为 `runner_main`。
 
@@ -65,7 +65,7 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 
 工具宿主用 `Address::validate` 校验地址格式，用 `world.entity_by_address` 定位实体，再核对组件和 Workspace。测试夹具先调用 `world.register_address(entity, path)`，再把返回的 `Address` 挂到同一实体；更换地址前先移除旧组件。
 
-服务回复与业务完成可能是两个步骤。`mcl_execute` 提交命令后在系统外等待原命令回复。`agent_stop` 先用 `AsyncRuntimeHandle::spawn` 安排独立等待，再发送 `StopAgent`；Lua 得到的是提交确认。调用任务被取消不影响等待，停止失败或回复丢失由 tracing 记录。
+服务回复与业务完成可能是两个步骤。`agent_stop` 先用 `AsyncRuntimeHandle::spawn` 安排独立等待，再发送 `StopAgent`；Lua 得到的是提交确认。调用任务被取消不影响等待，停止失败或回复丢失由 tracing 记录。
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。
 任务创建 Agent 前，普通工具日志归发起 Agent；Workspace 没有 AgentStorage，此时按实际级别输出 tracing。创建成功后，Driver 主动日志与 Lua 异常按执行绑定写入目标 Agent 的 `agent_logs`，来源为 `driver`，宿主故障保持 `host`。同任务创建多个 Agent 时，每个有效实例各收到一条，使用自己的地址与当前回合；失效绑定不会回写父 Agent。未绑定输出包含调用、任务、阶段及可用的重试次数、等待时间和请求 ID，不展开整个 details 对象。
@@ -88,9 +88,11 @@ if not result:empty() then local last = result[-1]:to_table() end
 
 表达式和消息支持 `+`、从 0 开始的整数索引、负索引及左闭右开的 `slice(start, end)`，`nil` 表示开放端。`from_table` 同步校验并冻结输入，禁止显式 `sequence`，首次使用时异步上传。消息还可查询 `len`、`empty`、`has_data`、`has_reasoning`、`has_tool_calls`，单条 assistant 可读 `stop_reason` 和 `usage`。`unwrap()` 可重复调用；失败返回 `nil, error`，含 `stage`、`kind`、`message`、`retryable` 和可选 `details`；效果失败另有从 1 开始的 `step`，后续步骤不执行。
 
-[消息桥](src/message.rs) 使用现有 `RunnerFrame::Host`。每次执行独占宿主表，最多 1024 个随机 128 位句柄，每条序列最多 65536 项，合计最多 1048576 项。最后一个 Lua 引用回收后随下次消息请求批量释放，退出时取消并等待在途调用、清空整表。仅 `from_table` 和 `to_table` 传输完整消息，效果中间值留在宿主。`eval` 和 `run` 每步通过已有宿主请求复核任务、来源及 Workspace，选择执行实例唯一绑定的存活 Agent；无绑定才用任务所属 Agent，多绑定或绑定失效均拒绝。目标不由 worker 指定。需要 World 中的 `mcl_core::MessageGateway`，调用由宿主携带真实执行实例和取消令牌。
+[消息桥](src/message.rs) 使用现有 `RunnerFrame::Host`。每次执行独占宿主表，最多 1024 个随机 128 位句柄，每条序列最多 65536 项，合计最多 1048576 项。最后一个 Lua 引用回收后随下次消息请求批量释放，退出时取消并等待在途调用、清空整表。仅 `from_table` 和 `to_table` 传输完整消息，效果中间值留在宿主。[宿主操作](../../lua_runtime/README.md#消息与宿主操作)、`eval` 和 `run` 的每一步都通过已有宿主请求复核任务、来源及 Workspace，选择执行实例唯一绑定的存活 Agent；无绑定才用任务所属 Agent，多绑定或绑定失效均拒绝。目标不由 worker 指定。需要 World 中的 `mcl_core::MessageGateway`，调用由宿主携带真实执行实例和取消令牌。
 
 同一 worker 执行会话首次求值或执行时固定目标实体及 Agent 实例，之后的调用不得切换到另一个目标，地址复用也不例外。
+
+首次路由后固定目标实体及会话。`take` 与历史 `append` 在提交前预留结果额度；消息入参、结果只传句柄，单条 `kind`、`content`、`tag` 只传所查属性。
 
 验证：`cargo test -p tool_plugin --lib message_` 和 `cargo test -p tool_plugin --test execution worker_message`。后者启动真实 worker，通过测试网关检查来源、表达式、消息操作和效果短路；Linux 监督器需要读取 `/proc/*/stat` 才能证明后代回收完成。
 [诊断测试](tests/diagnostics.rs) 展示来源关联、原始 traceback 保存与调用方错误结果。

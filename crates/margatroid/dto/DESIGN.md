@@ -34,7 +34,7 @@ DtoPlugin：无字段，Default
                 PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
                 PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
                 PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
-                DtoState从WorldAddressExt::address_index取得共享索引，安装前捕获ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
+                DtoState从WorldAddressExt::address_index取得共享索引，克隆已安装的mcl_core::MessageGateway（缺少则拒绝安装）、ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
 sync_bindings(clients: Clients) -> DtoSyncBindings
     行为：一次构造AgentUpdateContext及WorkspaceSyncBinding，资源工厂均从同一个AgentUpdateContext派生；任务绑定复用同一Clients但持独立集合来源表，不维护另一份聚合状态结构。
 task_sync_binding(clients: Clients) -> TaskObserverBinder
@@ -209,16 +209,17 @@ serve_connection(state: DtoState, connection: ConnectionId, socket: WebSocket, p
         入队Full/Closed按ClientSender规则取消慢连接；编码/预算错误明确诊断并关闭受影响连接，不静默重试。
         退出先clients.remove，关闭队列、清空pending和请求等待，等待本连接真实准备worker结束，再发送一次ClientDisconnected并释放guard。
 
-prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessage) -> Result<ReplyFuture, Value>
+prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessage, original: Value) -> Result<ReplyFuture, Value>
     行为：
-        从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。
+        从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。serve_connection传入的original仅保留type、id和message.address，等待回复时不另存完整Block内容。
         普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
-        网络MCL来源构造MclSource::External，identity取client:<connection_id>:<name>，长度最多512字节；取消能力取本连接ClientSender.cancel_token，并同时传入MclCommand.cancel。Lua宿主使用实际实体来源，与网络连接身份分开表达。
+        Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为Message；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
+        其余请求按字段构造HostAction::Send/Create/Set/Append/Snapshot/Snapshots/Restore/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/Wake/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
         一次性回复沿原oneshot交付。
         workspace.create/delete按原reply转交CreateWorkspace/DeleteWorkspace；agent.start按Existing/New构造StartWorkspaceAgent<ToolExecuteResponse, ToolError>并原样转交reply，agent.stop/archive对应StopAgent/ArchiveAgent。
         不再接收workspace.start/stop/restart/update；workspace.rename只修改展示别名，不恢复旧地址重命名语义；agent.start只发起Driver工具调用，不在网络层准备Agent持久化组件或创建实体。
-        客户端断开取消本连接token及网络等待，MCL来源受此token约束；已经受理的其他业务由所属监督等待实际收口。
+        客户端断开取消本连接token及网络等待，已经受理的业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
 
 request<T, R, E>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoPayload, ReplyFuture)
@@ -251,10 +252,16 @@ reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErro
 encode_response(value: Value) -> Option<String>
 invalid_reply(text: &str) -> Option<Value>
 frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
-mcl_result(value: MclValue) -> Result<Value, ProtocolErrorDto>
-    行为：Turn(id)投影为data={kind:"turn",value:id}，保留原请求id；Unit仍无data，不能把turn结果丢弃或投影为Unit。
+agent_operation(state: &DtoState, r: AgentOperation)
+    行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节拒绝。
+        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Message结果映射为HostOutput::Message；真实回复后deliver原oneshot，不以断开或取消代替收口。
+operation_error(failure: MessageFailure) -> ProtocolErrorDto
+    行为：kind转code，摘要限512字节，完整失败对象保留在details。
+operation_result(output: HostOutput) -> Result<Value, ProtocolErrorDto>
+    行为：Message数组或Value直接放入data，沿原请求type追加.result并保留原id。invalid_reply识别相同AgentOperationResultKind，已知请求的非法入参回复InvalidRequest。
 history_record(value: StoredHistoryRecord) -> Value
 mcl_record(value: StoredHistoryRecord) -> Value
+    行为：agent.mcl.req/res/sync沿用记录名称查询与同步操作审计，保留来源、turn、内容、payload、时间戳及真实序号，移除payload顶层内部标识。
 log_record(value: StoredAgentLog) -> Value
 clean_internal(value: &mut Value)
     行为：保持原网络type/id、规范持久内容及真实sequence，内部VM元数据仅在网络边界过滤。
@@ -307,6 +314,7 @@ ModelConfigSource
     Drop：关闭sync来源
 ModelConfigView(Arc<ModelConfigSource>)--Resource、Clone
 DtoState
+    gateway: mcl_core::MessageGateway
     addresses: Arc<AddressIndex>
     agents: AgentQueries
     workspaces: WorkspaceSyncBinding
@@ -330,7 +338,9 @@ Prepared<T, R, E = ProtocolErrorDto>
 WorkspaceRootRequest { workspace: String, reply: Reply<Result<PathBuf, StatusCode>> } impl Event
 ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
 RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
-DtoPayload：枚举，与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；历史、MCL和日志分页使用RecordRequest。
+GatewayAction：Host(mcl_core::HostAction) / Message(mcl_core::MessageAction)
+AgentOperation = Prepared<(String, GatewayAction), mcl_core::HostOutput>
+DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；历史、操作审计和日志分页使用RecordRequest。
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
     impl Event + Clone
@@ -344,7 +354,6 @@ AgentStartDto(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_
     行为：Existing和New都经workspace领域；New的node_name/alias在arguments内，不重复追加顶层字段。
 AgentStopDto(Prepared<AgentTargetDto, (), agent_core::AgentError>)
 AgentArchiveDto(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>)
-MclCommandDto(Prepared<MclExecuteDto, MclValue, MclError>)
     impl IntoEvent
 BoundaryError
     boundary(value: ProtocolErrorDto) -> Self
@@ -486,6 +495,6 @@ World DTO
 ├── model_routes_system：模型路由投影
 └── abort_control_system：中止控制
 
-Server → DtoState → 共享地址索引、Clients、AgentQueries、WorkspaceSyncBinding及资源根和模型配置访问能力
+Server → DtoState → MessageGateway、共享地址索引、Clients、AgentQueries、WorkspaceSyncBinding及资源根和模型配置访问能力
 └── dispatch_payload → 直接发送领域事件或读取已绑定来源 → 原ReplyFuture
 ```

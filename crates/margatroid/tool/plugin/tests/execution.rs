@@ -428,7 +428,7 @@ fn worker_message_handles_and_effect_pipeline() {
                     }
                     EffectStep::ToolCall{..} => {
                         assert_eq!(json!(msg)[0]["content"],"answer");
-                        Err(MessageFailure {kind:"Closed".into(),message:"closed".into(),retryable:true,details:Some(json!({"code":42}))})
+                        Err(MessageFailure {request_id:Some("host-id".into()),kind:"Closed".into(),message:"closed".into(),retryable:true,details:Some(json!({"code":42}))})
                     }
                 }
             }
@@ -458,6 +458,7 @@ fn worker_message_handles_and_effect_pipeline() {
             assert(margatroid.message:from_table({}):empty())
             local out,failure=msg:run(infer >> tools >> infer):unwrap()
             assert(not out and failure.stage=='toolcall' and failure.step==2 and failure.retryable and failure.details.code==42)
+            assert(failure.request_id=='host-id')
             local answer=assert(msg:run(infer):unwrap())
             assert(answer:stop_reason()=='completed' and not answer:has_tool_calls() and answer:usage()==nil)
             local missing, e=m:expression('absent'):eval():unwrap()

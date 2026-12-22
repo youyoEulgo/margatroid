@@ -9,9 +9,9 @@
 
 ## 围绕这些对象接入
 
-独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。有网关时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调，仍由 `Margatroid::enable` 在 configure 完成后统一开放。没有网关时不注册这些回调，不影响 `LuaServices` 提供的 `mcl:execute`。
+独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。有网关时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调，仍由 `Margatroid::enable` 在 configure 完成后统一开放。没有网关时不注册这些回调。
 
-`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
+`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。Block、历史、配置、模型、回合、就绪、唤醒和工具导入等[宿主操作](../README.md#消息与宿主操作)通过 `MessageGateway::host` 直接提交，不经 `LuaServices`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |
@@ -44,7 +44,7 @@ fn install_lua_runtime(app: &mut App) {
 
 调用方建立实际 owner 与 Workspace，安装 `LuaServices`，再发送 `StartDriverLuaVm`。
 [同一测试](tests/runtime.rs) 的 `start_request` 给出 program、environment 与 oneshot 回复端的完整构造。
-宿主服务或事件适配器在初始化完成后，以本次 `DriverLuaVmInstance` 调用 `WorldLuaRuntimeExt::driver_ready`，启动请求随之收到对应实例。测试中的Fixture通过自定义MCL处理器发送该通知。
+宿主服务或事件适配器在初始化完成后，以本次 `DriverLuaVmInstance` 调用 `WorldLuaRuntimeExt::driver_ready`，启动请求随之收到对应实例。
 随后 `margatroid:wait(target)` 通过服务等待目标唤醒，调用方可用该实例提交停止请求。
 
 ## 跟随一次 VM 生命周期
@@ -80,5 +80,4 @@ owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspac
 - 两阶段参数和 context 快照：[运行测试](tests/runtime.rs) 的 `standalone_configure_and_execute_receive_real_arguments_and_context`。
 - 自然退出、重复停止、旧实例与线程 join：[运行测试](tests/runtime.rs)。
 - 文件、数据、进程与 wait_any：[运行测试](tests/runtime.rs) 的 `driver_can_use_shared_data_files_processes_and_wait_any`。
-- MCL 返回值和错误值处理：[运行测试](tests/runtime.rs) 的 `mcl_failures_are_values_and_same_vm_continues_until_explicit_stop`。
 - 共享 host、HTTP 和值桥接：[core 开发入口](../core/README.md)。

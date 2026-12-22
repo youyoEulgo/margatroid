@@ -62,6 +62,11 @@ impl Plugin for DtoPlugin {
         let agent_context = probes::get_or_create_agent_context(app.world_mut());
         probes::install_resource_bindings(app.world_mut(), agent_context);
         let mut state = DtoState {
+            gateway: app
+                .world()
+                .get_resource::<mcl_core::MessageGateway>()
+                .expect("MessageGateway required before DtoPlugin")
+                .clone(),
             addresses: app.world_mut().address_index(),
             agents: probes::AgentQueries::default(),
             workspaces: app

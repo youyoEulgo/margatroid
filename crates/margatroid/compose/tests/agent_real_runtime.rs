@@ -38,13 +38,13 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
         "[[messages]]\ntype='system'\ncontent='fixture system'\n",
     );
     let script = DRIVER.replace(
-        " command('EFFECT ready')",
+        " assert(margatroid.agent:ready())",
         r#"
  local mcl = margatroid.mcl
  local expr = mcl:expression('@message:probe/sys:dev + transient')
  local snapshot, err = expr:eval():unwrap()
  assert(not err and snapshot:len() == 2)
- command('INJECT [] TO transient')
+ assert(margatroid.block:set('transient', margatroid.message:from_table({})))
  assert(snapshot[-1]:to_table()[1].content == 'temporary')
  local edited = assert(expr:eval():unwrap())
  assert(edited:len() == 1 and edited:to_table()[1].content == 'fixture system')
@@ -56,7 +56,7 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
  assert(empty:empty())
  local response, reason = snapshot:run(mcl:effect('inference') >> tools):unwrap()
  assert(not response and reason.stage == 'inference' and reason.step == 1)
- command('EFFECT ready')"#,
+ assert(margatroid.agent:ready())"#,
     );
     let driver = h.driver("typed", &script);
     let agent = h.start(h.workspace, &driver, json!({"node_name":"typed"}));
@@ -75,7 +75,22 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
         .iter()
         .filter_map(|row| row.record.payload["operation"].as_str())
         .collect::<Vec<_>>();
-    assert_eq!(actions, ["eval", "eval", "eval", "toolcall", "inference"]);
+    assert_eq!(
+        actions,
+        [
+            "block.create",
+            "block.create",
+            "eval",
+            "block.append",
+            "eval",
+            "block.set",
+            "eval",
+            "eval",
+            "toolcall",
+            "inference",
+            "agent.ready",
+        ]
+    );
     h.stop(agent);
     assert!(!storage.is_open());
     h.close();
@@ -184,23 +199,25 @@ fn stale_task_source_cannot_execute_mcl_against_a_recreated_node() {
     let stale = h.task(first).execution_id().to_owned();
     h.stop(first);
     let second = h.start(h.workspace, &driver, json!({"node_name":"coder"}));
-    let (tx, mut rx) = oneshot::channel();
-    h.app.world().send_event(mcl_core::MclCommand {
-        id: "stale-call".into(),
-        source: mcl_core::MclSource::Entity {
-            entity: h.workspace,
-            address: "/demo".into(),
-            instance: Some(stale),
-        },
-        target: second,
-        instruction: mcl_core::MclInstruction {
-            text: "GET saved".into(),
-            arguments: vec![],
-        },
-        cancel: Default::default(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    let reply = drive(&mut h.app, &mut rx).unwrap();
-    assert!(matches!(reply, mcl_core::MclValue::Error(_)));
+    let gateway = h
+        .app
+        .world()
+        .get_resource::<mcl_core::MessageGateway>()
+        .unwrap()
+        .clone();
+    let source = mcl_core::MclSource::Entity {
+        entity: h.workspace,
+        address: "/demo".into(),
+        instance: Some(stale),
+    };
+    let action = mcl_core::MessageAction::Evaluate(mcl_core::Expression::parse("saved").unwrap());
+    let failure = h
+        .run(async move {
+            gateway
+                .call(source, second, Default::default(), action)
+                .await
+        })
+        .unwrap_err();
+    assert_eq!(failure.kind, "SourceInvalid");
     h.close();
 }

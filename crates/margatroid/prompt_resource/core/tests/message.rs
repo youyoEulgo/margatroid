@@ -63,10 +63,62 @@ data = [{media_type = "image/jpeg", file = "media"}]
 }
 
 #[test]
+fn rereads_manifest_and_content_without_changing_previous_messages() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("message.toml");
+    let body = dir.path().join("body.md");
+    let read = || read_message_resource(&path, &PromptReadLimits::default());
+    assert_eq!(read().unwrap_err().kind, Kind::FileMissing);
+    fs::write(&body, "first").unwrap();
+    let load = |kind: &str| {
+        fs::write(
+            &path,
+            format!("[[messages]]\ntype='{kind}'\ncontent={{file='body.md'}}"),
+        )
+        .unwrap();
+        read().unwrap()
+    };
+    let first = load("system");
+    fs::write(&body, "second").unwrap();
+    assert_eq!(
+        serde_json::to_value(read().unwrap()).unwrap()[0]["content"],
+        "second"
+    );
+    for kind in ["user", "assistant"] {
+        assert_eq!(serde_json::to_value(load(kind)).unwrap()[0]["type"], kind);
+    }
+    fs::remove_file(body).unwrap();
+    let error = read().unwrap_err();
+    assert_eq!(error.kind, Kind::FileMissing);
+    assert!(error.path.unwrap().ends_with("body.md"));
+    assert_eq!(
+        serde_json::to_value(first).unwrap(),
+        json!([{"type":"system","content":"first"}])
+    );
+}
+
+#[test]
+fn rejects_invalid_manifest_encoding_and_does_not_echo_malformed_toml() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("message.toml");
+    let error = || read_message_resource(&path, &PromptReadLimits::default()).unwrap_err();
+    fs::write(&path, [0xff]).unwrap();
+    assert_eq!(error().kind, Kind::InvalidUtf8);
+    fs::write(&path, "[[messages]]\ntype='user'\ncontent='SECRET-CONTENT").unwrap();
+    let error = error();
+    assert_eq!(error.kind, Kind::InvalidDefinition);
+    assert!(!error.to_string().contains("SECRET-CONTENT"));
+}
+
+#[test]
 fn rejects_noncanonical_fields_and_variants() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("message.toml");
     for bad in [
+        "",
+        "role='system'",
+        "[[messages]]\ntype='SYSTEM'\ncontent='x'",
+        "[[messages]]\ntype=1",
         "messages=[]",
         "extra=1\n[[messages]]\ntype='assistant'",
         "[[messages]]\ntype='inject'",

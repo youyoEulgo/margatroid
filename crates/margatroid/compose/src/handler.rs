@@ -99,18 +99,12 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         .insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
     app.world_mut().insert_resource(clients);
     let bind = config.config().server_bind();
-    let imports = mcl_plugin::MclImportConfig {
-        prompt_root: options.data_root.join("prompts"),
-        tool_root: options.data_root.join("tools"),
-        sandbox_root: options.data_root.join("sandboxes"),
-    };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin);
     app.add_plugin(AxumPlugin::bind(bind))
         .add_plugin(config)
         .add_plugin(client_plugin::ClientPlugin::new())
         .add_plugin(tool_resource_plugin::ToolResourcePlugin::new())
-        .add_plugin(prompt_resource_plugin::PromptResourcePlugin::new())
         .add_plugin(sandbox_resource_plugin::SandboxResourcePlugin::new())
         .add_plugin(inference)
         .add_plugin(
@@ -121,7 +115,7 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         )
         .add_plugin(storage_plugin::StoragePlugin::new())
         .add_plugin(lua_runtime_plugin::LuaRuntimePlugin::new())
-        .add_plugin(mcl_plugin::MclPlugin::new().with_import_config(imports))
+        .add_plugin(mcl_plugin::MclPlugin::new())
         .add_plugin(agent_plugin::AgentPlugin::new(agent_sync))
         .add_plugin(workspace)
         .add_plugin(dto_plugin::DtoPlugin::new())

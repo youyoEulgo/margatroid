@@ -50,9 +50,8 @@ fn main() -> Result<(), address::AddressError> {
 | --- | --- | --- |
 | `driver` | `agent-drivers` | `main.lua` |
 | `tool` | `tools` | `main.lua` |
-| `prompt` | `prompts` | `prompt.toml` |
-| `message` | `messages` | `message.toml`（表达式直接寻址，不参与当前网络资源枚举） |
-| `sandbox` | `sandboxes` | `main.sh` |
+| `message` | `messages` | `message.toml` |
+| `wrapper` | `wrappers` | `main.sh` |
 
 例如，工具地址 `tool:margatroid/task-list:dev` 对应工具根目录下的 `margatroid/task-list/dev/main.lua`。文件解析逐层检查真实路径与资源根的包含关系。
 

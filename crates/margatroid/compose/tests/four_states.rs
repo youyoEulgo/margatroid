@@ -3,7 +3,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{MclCommand, MclInstruction, MclValue};
+use mcl_core::{HostAction, HostOutput, MclSource, MessageGateway};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -156,7 +156,7 @@ async fn mount(
     workspace: Entity,
     node: &str,
     task_id: &str,
-) -> (AgentHandle, WorkspaceAgent) {
+) -> (AgentHandle, WorkspaceAgent, MclSource) {
     let database = app
         .world()
         .get_component::<Workspace>(workspace)
@@ -183,7 +183,17 @@ async fn mount(
     )
     .unwrap();
     let record = database.commit_agent(&operation, candidate).unwrap();
-    create_task(app, workspace, task_id);
+    let task = create_task(app, workspace, task_id);
+    let source = MclSource::Entity {
+        entity: workspace,
+        address: app
+            .world()
+            .get_component::<Address>(workspace)
+            .unwrap()
+            .as_str()
+            .into(),
+        instance: Some(task.execution_id().to_owned()),
+    };
     let (tx, mut rx) = oneshot::channel();
     app.world().emit_event(StartAgent {
         workspace,
@@ -202,7 +212,7 @@ async fn mount(
     });
     let handle = drive(app, &mut rx).await.unwrap();
     drop(operation);
-    (handle, record)
+    (handle, record, source)
 }
 async fn stop(app: &mut App, address: &str) {
     let (tx, mut rx) = oneshot::channel();
@@ -212,35 +222,16 @@ async fn stop(app: &mut App, address: &str) {
     });
     drive(app, &mut rx).await.unwrap();
 }
-async fn command(
-    app: &mut App,
-    source: Entity,
-    target: Entity,
-    text: &str,
-    arguments: Vec<Value>,
-) -> MclValue {
-    let (tx, mut rx) = oneshot::channel();
-    app.world().emit_event(MclCommand {
-        id: format!("command:{text}"),
-        source: mcl_core::MclSource::Entity {
-            entity: source,
-            address: app
-                .world()
-                .get_component::<Address>(source)
-                .unwrap()
-                .as_str()
-                .into(),
-            instance: None,
-        },
-        target,
-        instruction: MclInstruction {
-            text: text.into(),
-            arguments,
-        },
-        cancel: CancellationToken::new(),
-        reply: Arc::new(Mutex::new(Some(tx))),
-    });
-    drive(app, &mut rx).await.unwrap()
+async fn drive_gateway<T>(app: &mut App, request: impl Future<Output = T>) -> T {
+    tokio::pin!(request);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut request => return result,
+            _ = tokio::time::sleep(Duration::from_millis(1)) => app.tick(),
+        }
+        assert!(Instant::now() < deadline, "gateway reply timed out");
+    }
 }
 async fn shutdown(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(10), compose::shutdown_app(app))
@@ -252,24 +243,34 @@ async fn shutdown(app: &mut App) {
 #[tokio::test]
 async fn actual_agent_states_are_starting_running_closing_and_ready_is_explicit() {
     let (_root, mut app, workspace) = fixture().await;
-    let (handle, _) = mount(&mut app, workspace, "coder", "driver-task").await;
+    let (handle, _, source) = mount(&mut app, workspace, "coder", "driver-task").await;
     let entity = handle.entity();
     assert_eq!(
         app.world().get_component::<Agent>(entity).unwrap().state(),
         AgentState::Starting
     );
+    let gateway = app
+        .world()
+        .get_resource::<MessageGateway>()
+        .unwrap()
+        .clone();
+    let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
     assert!(matches!(
-        command(&mut app, workspace, entity, "CONFIG GET", vec![]).await,
-        MclValue::Config(_)
+        drive_gateway(&mut app, host(HostAction::ConfigGet))
+            .await
+            .unwrap(),
+        HostOutput::Value(Value::Object(_))
     ));
+    let rejected = drive_gateway(&mut app, host(HostAction::StartTurn))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.kind, "StateRejected");
     assert!(matches!(
-        command(&mut app, workspace, entity, "EFFECT start_turn", vec![]).await,
-        MclValue::Error(_)
+        drive_gateway(&mut app, host(HostAction::Ready))
+            .await
+            .unwrap(),
+        HostOutput::Value(Value::Bool(true))
     ));
-    assert_eq!(
-        command(&mut app, workspace, entity, "EFFECT ready", vec![]).await,
-        MclValue::Unit
-    );
     assert_eq!(
         app.world().get_component::<Agent>(entity).unwrap().state(),
         AgentState::Running

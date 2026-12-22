@@ -100,11 +100,16 @@ enum NamespaceKind {
     Task,
     Workspace,
     Mcl,
+    Block,
+    History,
+    Config,
+    Inference,
+    Turn,
     Message,
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 16] = [
         Self::Files,
         Self::Data,
         Self::Text,
@@ -114,6 +119,11 @@ impl NamespaceKind {
         Self::Task,
         Self::Workspace,
         Self::Mcl,
+        Self::Block,
+        Self::History,
+        Self::Config,
+        Self::Inference,
+        Self::Turn,
         Self::Message,
         Self::Agent,
     ];
@@ -128,6 +138,11 @@ impl NamespaceKind {
             Self::Task => "task",
             Self::Workspace => "workspace",
             Self::Mcl => "mcl",
+            Self::Block => "block",
+            Self::History => "history",
+            Self::Config => "config",
+            Self::Inference => "inference",
+            Self::Turn => "turn",
             Self::Message => "message",
             Self::Agent => "agent",
         }
@@ -138,11 +153,57 @@ struct HostNamespace {
     callbacks: Callbacks,
 }
 const ROOT_METHODS: &[&str] = &["log", "wait_any", "wait"];
-const NAMESPACE_METHODS: &[(NamespaceKind, &str, &str, bool)] = &[
+type Method = (NamespaceKind, &'static str, &'static str, bool);
+const OPERATIONS: &[Method] = &[
+    (NamespaceKind::Block, "create", "block_create", true),
+    (NamespaceKind::Block, "append", "block_append", true),
+    (NamespaceKind::Block, "set", "block_set", true),
+    (NamespaceKind::Block, "insert", "block_insert", true),
+    (NamespaceKind::Block, "remove", "block_remove", true),
+    (NamespaceKind::Block, "move", "block_move", true),
+    (NamespaceKind::Block, "clear", "block_clear", true),
+    (NamespaceKind::Block, "take", "block_take", true),
+    (NamespaceKind::Block, "snapshot", "block_snapshot", true),
+    (NamespaceKind::Block, "snapshots", "block_snapshots", true),
+    (NamespaceKind::Block, "restore", "block_restore", true),
+    (NamespaceKind::History, "append", "history_append", true),
+    (NamespaceKind::History, "record", "history_record", true),
+    (NamespaceKind::Config, "get", "config_get", true),
+    (NamespaceKind::Config, "set", "config_set", true),
+    (NamespaceKind::Config, "delete", "config_delete", true),
+    (
+        NamespaceKind::Inference,
+        "set_model",
+        "inference_set_model",
+        true,
+    ),
+    (NamespaceKind::Tools, "import", "tools_import", true),
+    (
+        NamespaceKind::Tools,
+        "import_wrapper",
+        "tools_import_wrapper",
+        true,
+    ),
+    (
+        NamespaceKind::Tools,
+        "set_wrapper",
+        "tools_set_wrapper",
+        true,
+    ),
+    (NamespaceKind::Turn, "start", "turn_start", true),
+    (NamespaceKind::Turn, "finish", "turn_finish", true),
+    (NamespaceKind::Agent, "ready", "agent_ready", true),
+    (NamespaceKind::Agent, "wake", "agent_wake", true),
+];
+const NAMESPACE_METHODS: &[Method] = &[
     (NamespaceKind::Mcl, "expression", "mcl_expression", false),
     (NamespaceKind::Mcl, "effect", "mcl_effect", false),
-    (NamespaceKind::Message, "from_table", "message_from_table", false),
-    (NamespaceKind::Mcl, "execute", "mcl_execute", true),
+    (
+        NamespaceKind::Message,
+        "from_table",
+        "message_from_table",
+        false,
+    ),
     (NamespaceKind::Agent, "create", "agent_create", true),
     (NamespaceKind::Agent, "stop", "agent_stop", true),
     (NamespaceKind::Agent, "info", "agent_info", true),
@@ -195,6 +256,267 @@ const NAMESPACE_METHODS: &[(NamespaceKind, &str, &str, bool)] = &[
     (NamespaceKind::Task, "send", "task_send", true),
     (NamespaceKind::Task, "receive", "task_receive", true),
 ];
+fn namespace_methods() -> impl Iterator<Item = &'static Method> {
+    NAMESPACE_METHODS.iter().chain(OPERATIONS)
+}
+
+/// Small host arguments only. A message, when required, travels separately as
+/// bound userdata (in-process) or a session-local handle (runner).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum HostOperation {
+    Create(String, bool),
+    Set(String),
+    Append(String),
+    Insert(String, i64),
+    Remove(String, i64, i64),
+    Clear(String),
+    Move(String, String),
+    Take(String),
+    Snapshot(String),
+    Snapshots(String),
+    Restore(String, u64),
+    HistoryAppend,
+    Record(Value),
+    ConfigGet,
+    ConfigSet(String, Value),
+    ConfigDelete(String),
+    SetModel(Value),
+    ImportTool(String, String),
+    ImportWrapper(String, String),
+    SetWrapper(Option<String>),
+    StartTurn,
+    FinishTurn(String),
+    Ready,
+    Wake,
+}
+
+pub fn is_history_record(value: &Value) -> bool {
+    matches!(
+        value.get("type").and_then(Value::as_str),
+        Some("tag" | "error")
+    )
+}
+
+fn operation(
+    lua: &Lua,
+    key: &str,
+    args: MultiValue,
+) -> mlua::Result<(HostOperation, Option<AnyUserData>)> {
+    use HostOperation::*;
+    use mlua::Value::{Integer, Nil, String as Text, Table, UserData};
+    let invalid = || mlua::Error::runtime(format!("invalid arguments for {key}"));
+    let text = |s: &mlua::String| s.to_str().map(|s| s.to_string());
+    let mut message = None;
+    let op = match (key, args.into_vec().as_slice()) {
+        ("block_create", [Text(b), Table(t)]) => {
+            let mut temporary = false;
+            for pair in t.clone().pairs::<mlua::Value, mlua::Value>() {
+                match pair? {
+                    (Text(k), mlua::Value::Boolean(v)) if k == "temporary" => temporary = v,
+                    _ => return Err(invalid()),
+                }
+            }
+            Create(text(b)?, temporary)
+        }
+        ("block_set" | "block_append", [Text(b), UserData(m)]) => {
+            message = Some(m.clone());
+            if key == "block_set" {
+                Set(text(b)?)
+            } else {
+                Append(text(b)?)
+            }
+        }
+        ("block_insert", [Text(b), Integer(i), UserData(m)]) => {
+            message = Some(m.clone());
+            Insert(text(b)?, *i)
+        }
+        ("block_remove", [Text(b), Integer(a), Integer(z)]) => Remove(text(b)?, *a, *z),
+        ("block_clear", [Text(b)]) => Clear(text(b)?),
+        ("block_move", [Text(a), Text(b)]) => Move(text(a)?, text(b)?),
+        ("block_take", [Text(b)]) => Take(text(b)?),
+        ("block_snapshot", [Text(b)]) => Snapshot(text(b)?),
+        ("block_snapshots", [Text(b)]) => Snapshots(text(b)?),
+        ("block_restore", [Text(b), Integer(id)]) => {
+            Restore(text(b)?, (*id).try_into().map_err(|_| invalid())?)
+        }
+        ("history_append", [UserData(m)]) => {
+            message = Some(m.clone());
+            HistoryAppend
+        }
+        ("history_record", [v @ Table(_)]) => {
+            let record = data::from_lua_object(lua, v.clone())?;
+            if !is_history_record(&record) {
+                return Err(mlua::Error::runtime("expected a tag or error record"));
+            }
+            Record(record)
+        }
+        ("config_get", []) => ConfigGet,
+        ("config_set", [Text(p), v]) => ConfigSet(text(p)?, data::from_lua(lua, v.clone())?),
+        ("config_delete", [Text(p)]) => ConfigDelete(text(p)?),
+        ("inference_set_model", [v @ Table(_)]) => SetModel(data::from_lua_object(lua, v.clone())?),
+        ("tools_import", [Text(a), Text(b)]) => ImportTool(text(a)?, text(b)?),
+        ("tools_import_wrapper", [Text(a), Text(b)]) => ImportWrapper(text(a)?, text(b)?),
+        ("tools_set_wrapper", [Text(a)]) => SetWrapper(Some(text(a)?)),
+        ("tools_set_wrapper", [Nil]) => SetWrapper(None),
+        ("turn_start", []) => StartTurn,
+        ("turn_finish", [Text(t)]) => FinishTurn(text(t)?),
+        ("agent_ready", []) => Ready,
+        ("agent_wake", []) => Wake,
+        _ => return Err(invalid()),
+    };
+    Ok((op, message))
+}
+
+pub fn host_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
+    if value.is_null() {
+        Ok(mlua::Value::Boolean(true))
+    } else {
+        data::to_lua(lua, value)
+    }
+}
+
+pub fn install_operations<F, Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
+where
+    F: Fn(Lua, HostOperation, Option<AnyUserData>) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = mlua::Result<Result<mlua::Value, Value>>> + Send + 'static,
+{
+    for &(_, _, key, _) in OPERATIONS {
+        let call = call.clone();
+        let callback = lua.create_async_function(move |lua, args| {
+            let call = call.clone();
+            async move {
+                let result = match operation(&lua, key, args) {
+                    Ok((op, msg)) => call(lua.clone(), op, msg).await,
+                    Err(e) => Err(e),
+                };
+                let error = match result {
+                    Ok(Ok(value)) => return Ok((value, mlua::Value::Nil)),
+                    Ok(Err(error)) => error,
+                    Err(e) => message_failure(
+                        "host",
+                        None,
+                        "InvalidArguments",
+                        &e.to_string(),
+                        false,
+                        None,
+                        None,
+                    ),
+                };
+                Ok((mlua::Value::Nil, data::to_lua(&lua, error)?))
+            }
+        })?;
+        callbacks.set(key, callback)?;
+    }
+    Ok(())
+}
+
+// Expand in each adapter: this crate has no dependency on the business types.
+#[macro_export]
+macro_rules! decode_host_action {
+    ($op:expr,$message:expr,$action:ident) => {{
+        use $crate::host::HostOperation::*;
+        match ($op, $message) {
+            (Create(block, temporary), None) => Some($action::Create { block, temporary }),
+            (Set(block), Some(messages)) => Some($action::Set { block, messages }),
+            (Append(block), Some(messages)) => Some($action::Append { block, messages }),
+            (Insert(block, index), Some(messages)) => Some($action::Insert {
+                block,
+                index,
+                messages,
+            }),
+            (Remove(block, start, end), None) => Some($action::Remove { block, start, end }),
+            (Clear(block), None) => Some($action::Clear { block }),
+            (Move(from, to), None) => Some($action::Move { from, to }),
+            (Take(block), None) => Some($action::Take { block }),
+            (Snapshot(block), None) => Some($action::Snapshot { block }),
+            (Snapshots(block), None) => Some($action::Snapshots { block }),
+            (Restore(block, id), None) => Some($action::Restore { block, id }),
+            (HistoryAppend, Some(messages)) => Some($action::HistoryAppend(messages)),
+            (Record(v), None) if $crate::host::is_history_record(&v) => Some($action::Record(v)),
+            (ConfigGet, None) => Some($action::ConfigGet),
+            (ConfigSet(path, value), None) => Some($action::ConfigSet { path, value }),
+            (ConfigDelete(path), None) => Some($action::ConfigDelete { path }),
+            (SetModel(v), None) if v.is_object() => Some($action::SetModel(v)),
+            (ImportTool(address, alias), None) => Some($action::ImportTool { address, alias }),
+            (ImportWrapper(address, alias), None) => {
+                Some($action::ImportWrapper { address, alias })
+            }
+            (SetWrapper(alias), None) => Some($action::SetWrapper(alias)),
+            (StartTurn, None) => Some($action::StartTurn),
+            (FinishTurn(turn), None) => Some($action::FinishTurn(turn)),
+            (Ready, None) => Some($action::Ready),
+            (Wake, None) => Some($action::Wake),
+            _ => None,
+        }
+    }};
+}
+
+#[macro_export]
+macro_rules! message_property {
+    ($msg:expr,$method:expr,$ty:ident) => {{
+        let (kind, content, tag) = match $msg {
+            $ty::System { content, tag, .. } => ("system", Some(content), tag),
+            $ty::User { content, tag, .. } => ("user", Some(content), tag),
+            $ty::Assistant { content, tag, .. } => ("assistant", content.as_ref(), tag),
+            $ty::ToolCall { content, tag, .. } => ("tool_call", Some(content), tag),
+        };
+        match $method {
+            "kind" => serde_json::json!(kind),
+            "content" => serde_json::json!(content),
+            "tag" => serde_json::json!(tag),
+            _ => unreachable!(),
+        }
+    }};
+}
+
+pub fn message_failure(
+    stage: &str,
+    step: Option<usize>,
+    kind: &str,
+    message: &str,
+    retryable: bool,
+    details: Option<Value>,
+    request_id: Option<String>,
+) -> Value {
+    let mut error = serde_json::json!({
+        "stage": stage, "kind": kind, "message": message, "retryable": retryable,
+    });
+    if let Some(id) = request_id {
+        error["request_id"] = id.into();
+    }
+    if let Some(step) = step {
+        error["step"] = step.into();
+    }
+    if let Some(details) = details {
+        error["details"] = details;
+    }
+    error
+}
+
+pub fn args<const N: usize>(values: MultiValue) -> mlua::Result<[mlua::Value; N]> {
+    values
+        .into_vec()
+        .try_into()
+        .map_err(|_| mlua::Error::runtime(format!("expected {N} arguments")))
+}
+
+pub fn integer(value: mlua::Value) -> mlua::Result<i64> {
+    match value {
+        mlua::Value::Integer(n) => Ok(n),
+        _ => Err(mlua::Error::runtime("expected integer index")),
+    }
+}
+
+pub fn bounds(values: MultiValue) -> mlua::Result<(Option<i64>, Option<i64>)> {
+    let [a, b] = args(values)?;
+    let bound = |v| match v {
+        mlua::Value::Nil => Ok(None),
+        _ => integer(v).map(Some),
+    };
+    Ok((bound(a)?, bound(b)?))
+}
+
 fn unavailable(message: &str) -> mlua::Error {
     mlua::Error::external(SharedHostError::new(
         SharedHostErrorKind::Unavailable,
@@ -259,7 +581,7 @@ impl Margatroid {
                 frozen.insert(key.to_owned(), function);
             }
         }
-        for &(_, _, key, _) in NAMESPACE_METHODS {
+        for &(_, _, key, _) in namespace_methods() {
             if let Some(function) = supplied.get::<Option<Function>>(key)? {
                 frozen.insert(key.to_owned(), function);
             }
@@ -304,7 +626,7 @@ impl UserData for HostNamespace {
     }
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         let mut registered = std::collections::BTreeSet::new();
-        for &(_, name, _, asynchronous) in NAMESPACE_METHODS {
+        for &(_, name, _, asynchronous) in namespace_methods() {
             if !registered.insert(name) {
                 continue;
             }
@@ -313,8 +635,7 @@ impl UserData for HostNamespace {
                     name,
                     move |_, (object, args): (AnyUserData, MultiValue)| {
                         let function = object.borrow::<Self>().and_then(|host| {
-                            let key = NAMESPACE_METHODS
-                                .iter()
+                            let key = namespace_methods()
                                 .find_map(|(kind, candidate, key, _)| {
                                     (*kind == host.kind && *candidate == name).then_some(*key)
                                 })
@@ -327,8 +648,7 @@ impl UserData for HostNamespace {
             } else {
                 methods.add_function(name, move |_, (object, args): (AnyUserData, MultiValue)| {
                     let host = object.borrow::<Self>()?;
-                    let key = NAMESPACE_METHODS
-                        .iter()
+                    let key = namespace_methods()
                         .find_map(|(kind, candidate, key, _)| {
                             (*kind == host.kind && *candidate == name).then_some(*key)
                         })

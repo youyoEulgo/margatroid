@@ -4,8 +4,8 @@ use address::{Address, AddressError, ParsedAddress};
 fn missing_tag_is_rejected_and_explicit_tag_is_preserved() {
     for kind in [
         "tool",
-        "prompt",
-        "sandbox",
+        "message",
+        "wrapper",
         "driver",
         "workspace",
         "agent",

@@ -2566,7 +2566,6 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             )
             .map_err(lua_failure)?;
     }
-    let service_bridge = bridge.clone();
     let stop_bridge = bridge.clone();
     callbacks
         .set(
@@ -2588,7 +2587,6 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             .map_err(lua_failure)?,
         )
         .map_err(lua_failure)?;
-    callbacks.set("mcl_execute",lua.create_async_function(move|lua,(target,instruction,arguments):(String,String,Option<LuaValue>)|{let bridge=service_bridge.clone();async move{let arguments=arguments.map(|value|lua.from_value::<Value>(value)).transpose()?.unwrap_or_else(||serde_json::json!([]));let value=bridge.call(|request_id|RunnerFrame::Host{request_id,method:"mcl_execute".into(),arguments:serde_json::json!({"target":target,"instruction":instruction,"arguments":arguments})}).await.map_err(mlua::Error::external)?;data::to_lua(&lua,value)}}).map_err(lua_failure)?).map_err(lua_failure)?;
     let workspace_bridge = bridge.clone();
     callbacks
         .set(

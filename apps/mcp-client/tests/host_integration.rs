@@ -16,9 +16,7 @@ mod linux {
         time::{Duration, Instant},
     };
     use tokio::sync::oneshot;
-    use tool_core::{
-        ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks,
-    };
+    use tool_core::{ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
     use tool_plugin::ToolPlugin;
     use tool_resource_core::{ToolEntry, Tools, read_tool};
 
@@ -76,7 +74,6 @@ mod linux {
             app.add_plugin(RuntimePlugin::default())
                 .add_plugin(AsyncRuntimePlugin)
                 .add_plugin(ToolPlugin::new().with_runner_path(std::env::current_exe().unwrap()));
-            super::storage_fixture::config_system(&mut app);
             let workspace = app.world_mut().spawn();
             use address::WorldAddressExt as _;
             let address = app.world_mut().register_address(workspace, "/mcp").unwrap();
@@ -99,7 +96,6 @@ mod linux {
                 }),
             );
             let agent = app.world_mut().spawn();
-            super::storage_fixture::mount(app.world_mut(), agent, root.path());
             app.world_mut().insert_component(
                 agent,
                 agent_core::Agent::new(
@@ -109,8 +105,13 @@ mod linux {
                     root.path().to_owned(),
                 ),
             );
-            let address = app.world_mut().register_address(agent, "/mcp/agent").unwrap();
+            let address = app
+                .world_mut()
+                .register_address(agent, "/mcp/agent")
+                .unwrap();
             app.world_mut().insert_component(agent, address);
+            super::storage_fixture::mount(app.world_mut(), agent, root.path());
+            super::storage_fixture::config_gateway(app.world_mut(), agent);
             app.world_mut().agent_ready(agent).unwrap();
             app.world_mut()
                 .agent_set_turn(agent, Some("integration-turn".into()))
@@ -584,8 +585,8 @@ mod linux {
         let config = serde_json::to_value(config).unwrap();
         let startup = config["initialization"]["custom"].as_array().unwrap();
         assert_eq!(startup.len(), 1);
-        let replay = &startup[0]["arguments"][0][0];
-        assert_eq!(replay["tool_name"], "mcp_register");
+        let replay = &startup[0];
+        assert_eq!(replay["tool"], "mcp_register");
         let replay_arguments: Value =
             serde_json::from_str(replay["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(replay_arguments["alias_prefix"], "e2e_");
@@ -660,16 +661,9 @@ mod linux {
             1,
             "update must replace rather than append startup instructions"
         );
-        assert_eq!(
-            updated_startup[0]["arguments"][0][0]["tool_name"],
-            "mcp_register"
-        );
-        let persisted: Value = serde_json::from_str(
-            updated_startup[0]["arguments"][0][0]["arguments"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
+        assert_eq!(updated_startup[0]["tool"], "mcp_register");
+        let persisted: Value =
+            serde_json::from_str(updated_startup[0]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(persisted, updated_arguments);
         updated_arguments["alias_prefix"] = json!("again_");
         let again = f.execute(

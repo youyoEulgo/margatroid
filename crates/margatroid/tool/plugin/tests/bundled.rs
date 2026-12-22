@@ -20,8 +20,8 @@ use core_plugin::{App, Entity};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tool_core::{
-    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
-    ToolExecuteResponse, ToolExecutionLimits, ToolTasks,
+    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest, ToolExecuteResponse,
+    ToolExecutionLimits, ToolTasks,
 };
 use tool_plugin::ToolPlugin;
 use tool_resource_core::{read_tool, ToolEntry, Tools};
@@ -89,7 +89,6 @@ impl Fixture {
                     .with_runner_path(runner)
                     .with_limits(limits),
             );
-        storage_fixture::config_system(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -107,6 +106,7 @@ impl Fixture {
         );
         let agent = app.world_mut().spawn();
         storage_fixture::mount(app.world_mut(), agent, root.path());
+        storage_fixture::config_gateway(app.world_mut(), agent);
         app.world_mut().insert_component(
             agent,
             test_support::agent(
@@ -305,7 +305,7 @@ impl Fixture {
     fn sandbox(&mut self, name: &str) {
         use sandbox_resource_core::Sandboxes;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../resources/sandboxes/margatroid")
+            .join("../../../../resources/wrappers/margatroid")
             .join(name)
             .join("dev/main.sh")
             .canonicalize()

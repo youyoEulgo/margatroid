@@ -56,12 +56,67 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ("agent.history.req", target()),
         ("agent.log.req", target()),
         ("agent.mcl.req", target()),
+        ("agent.config.get", target()),
         (
-            "mcl.execute",
-            json!({"address":"/demo/coder","command":"CONFIG GET"}),
+            "agent.config.set",
+            json!({"address":"/demo/coder","path":"key","value":false}),
+        ),
+        (
+            "agent.config.delete",
+            json!({"address":"/demo/coder","path":"key"}),
+        ),
+        (
+            "agent.model.set",
+            json!({"address":"/demo/coder","parameters":{"model":"demo"}}),
+        ),
+        (
+            "agent.evaluate",
+            json!({"address":"/demo/coder","expression":"block"}),
+        ),
+        (
+            "agent.message.send",
+            json!({"address":"/demo/coder","messages":[{"type":"user","content":"hi"}]}),
+        ),
+        ("agent.turn.start", target()),
+        (
+            "agent.turn.finish",
+            json!({"address":"/demo/coder","turn":"one"}),
+        ),
+        ("agent.wake", target()),
+        (
+            "agent.tool.import",
+            json!({"address":"/demo/coder","alias":"demo","locator":"tool:margatroid/demo:dev"}),
+        ),
+        (
+            "agent.tool.call",
+            json!({"address":"/demo/coder","messages":[{"type":"assistant","tool_calls":[{"id":"x","tool_name":"demo","arguments":"{}"}]}],"turn":"t"}),
+        ),
+        (
+            "agent.block.create",
+            json!({"address":"/demo/coder","block":"b","temporary":true}),
+        ),
+        (
+            "agent.block.set",
+            json!({"address":"/demo/coder","block":"b","messages":[]}),
+        ),
+        (
+            "agent.block.append",
+            json!({"address":"/demo/coder","block":"b","messages":[]}),
+        ),
+        (
+            "agent.block.snapshot",
+            json!({"address":"/demo/coder","block":"b"}),
+        ),
+        (
+            "agent.block.snapshots",
+            json!({"address":"/demo/coder","block":"b"}),
+        ),
+        (
+            "agent.block.restore",
+            json!({"address":"/demo/coder","block":"b","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 38);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -72,7 +127,135 @@ fn all_client_types_round_trip_and_keep_request_ids() {
 }
 
 #[test]
+fn operations_require_their_own_fields_and_standard_messages() {
+    for (kind, mut fields) in [
+        ("agent.evaluate", json!({"expression":" "})),
+        ("agent.config.get", json!({"path":"ignored"})),
+        ("agent.config.set", json!({"path":"missing-value"})),
+        ("agent.config.delete", json!({"path":""})),
+        ("agent.model.set", json!({"parameters":[]})),
+        ("agent.block.create", json!({"block":"../bad"})),
+        (
+            "agent.block.append",
+            json!({"block":"b","messages":[{"type":"tag","tag":{}}]}),
+        ),
+        ("agent.block.restore", json!({"block":"b","id":-1})),
+        ("agent.turn.finish", json!({"turn":""})),
+        (
+            "agent.tool.import",
+            json!({"alias":"a","locator":"message:team/msg:dev"}),
+        ),
+        ("agent.tool.call", json!({"messages":[],"turn":null})),
+        ("agent.tool.call", json!({"messages":[]})),
+        (
+            "agent.tool.call",
+            json!({"messages":[{"type":"user","content":"hi"}]}),
+        ),
+        ("agent.message.send", json!({"messages":[]})),
+        (
+            "agent.message.send",
+            json!({"messages":[{"type":"assistant","content":"answer"}]}),
+        ),
+        (
+            "agent.block.append",
+            json!({"block":"b","messages":[{"type":"user","content":"hi","sequence":1}]}),
+        ),
+        (
+            "agent.tool.call",
+            json!({"messages":[{"id":"call","tool_name":"lookup","arguments":"{}"}]}),
+        ),
+        (
+            "agent.message.send",
+            json!({"messages":[{"type":"user","content":"a","sequence":0}]}),
+        ),
+        (
+            "agent.message.send",
+            json!({"messages":[{"type":"user","content":"a","images":[]}]}),
+        ),
+        (
+            "agent.message.send",
+            json!({"messages":[{"type":"error","message":"x"}]}),
+        ),
+        ("agent.wake", json!({"instance":"private"})),
+    ] {
+        fields["address"] = json!("/demo/coder");
+        assert!(parse(kind, fields).is_err(), "{kind}");
+    }
+}
+
+#[test]
+fn operation_results_are_strict_and_unwrapped() {
+    for (kind, data) in [
+        (
+            "agent.config.get",
+            json!({"user_setting":{"type":"assistant","replay":true}}),
+        ),
+        (
+            "agent.block.snapshots",
+            json!({"timeline":{},"snapshots":[]}),
+        ),
+        ("agent.turn.start", json!("one")),
+        ("agent.evaluate", json!([{"type":"user","content":"test"}])),
+        ("agent.tool.call", json!([])),
+        ("agent.message.send", json!(true)),
+        ("agent.block.create", json!(true)),
+        ("agent.block.set", json!(true)),
+        ("agent.block.append", json!(true)),
+        ("agent.block.snapshot", json!(true)),
+        ("agent.block.restore", json!(true)),
+        ("agent.config.set", json!(true)),
+        ("agent.config.delete", json!(true)),
+        ("agent.model.set", json!(true)),
+        ("agent.turn.finish", json!(true)),
+        ("agent.wake", json!(true)),
+        ("agent.tool.import", json!(true)),
+    ] {
+        let result = format!("{kind}.result");
+        let success = json!({"type":result,"id":"x","success":true,"data":data});
+        let failure = json!({"type":result,"id":"x","success":false,"error":error()});
+        for frame in [success, failure] {
+            let parsed: ServerMessage = serde_json::from_value(frame.clone()).unwrap();
+            assert_eq!(parsed.id(), Some("x"));
+            assert_eq!(json!(parsed), frame);
+        }
+        for invalid in [
+            json!({"type":result,"id":"x","success":true}),
+            json!({"type":result,"id":"x","success":true,"data":null}),
+            json!({"type":result,"id":"x","success":false,"data":data,"error":error()}),
+            json!({"type":result,"id":"x","success":true,"data":data,"instance":"private"}),
+        ] {
+            assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
+        }
+    }
+    for data in [
+        json!({"kind":"messages","value":[]}),
+        json!([{"type":"user"}]),
+        json!([{"type":"tag","tag":{}}]),
+    ] {
+        assert!(
+            serde_json::from_value::<ServerMessage>(
+                json!({"type":"agent.evaluate.result","id":"x","success":true,"data":data})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn retired_types_fields_and_invalid_envelopes_are_not_accepted() {
+    assert!(
+        parse(
+            "mcl.execute",
+            json!({"address":"/demo/coder","command":"CONFIG GET"})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ServerMessage>(
+            json!({"type":"mcl.execute.result","id":"x","success":true})
+        )
+        .is_err()
+    );
     for kind in [
         "state.query",
         "workspace.definitions.query",
@@ -191,11 +374,11 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
         "workspace.rename.result",
         "agent.rename.result",
         "agent.turn.abort.result",
-        "mcl.execute.result",
     ] {
         cases.push(json!({"type":kind,"id":"request-1","success":true}));
     }
     cases.extend([
+        json!({"type":"agent.wake.result","id":"request-1","success":true,"data":true}),
         json!({"type":"model.config.res","id":"request-1","success":true,"content":"models=[]"}),
         json!({"type":"model.config.sync","content":null,"error":null}),
         json!({"type":"model.config.update.result","id":"request-1","success":true}),
@@ -312,11 +495,11 @@ fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
     let script_path = tool.remove("script_path").unwrap();
     tool.insert("path".into(), script_path);
     assert!(serde_json::from_value::<ServerMessage>(legacy_path).is_err());
-    let result = json!({"type":"mcl.execute.result","id":"r","success":true,"data":{"kind":"block_snapshots","value":{"timeline":{},"snapshots":[]}}});
+    let result = json!({"type":"agent.block.snapshots.result","id":"r","success":true,"data":{"timeline":{},"snapshots":[]}});
     let message: ServerMessage = serde_json::from_value(result.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), result);
     let mut wrong = result;
-    wrong["data"]["kind"] = json!("unknown");
+    wrong["data"] = json!("unknown");
     assert!(serde_json::from_value::<ServerMessage>(wrong).is_err());
 }
 
@@ -350,10 +533,10 @@ fn message_sync_uses_one_reasoning_field_and_real_history_identity() {
 
 #[test]
 fn media_validation_does_not_echo_payloads() {
-    let message = |image| json!({"address":"/demo/coder","command":"INJECT ? TO pending[-1]","arguments":[[{"type":"user","content":"image","data":[image]}]]});
+    let message = |image| json!({"address":"/demo/coder","messages":[{"type":"user","content":"image","data":[image]}]});
     assert!(
         parse(
-            "mcl.execute",
+            "agent.message.send",
             message(json!({"media_type":"image/png","data":"iVBORw0KGgo="}))
         )
         .is_ok()
@@ -361,7 +544,7 @@ fn media_validation_does_not_echo_payloads() {
     let secret = "PRIVATE-NOT-BASE64";
     assert!(
         !parse(
-            "mcl.execute",
+            "agent.message.send",
             message(json!({"media_type":"image/png","data":secret}))
         )
         .unwrap_err()
@@ -370,14 +553,14 @@ fn media_validation_does_not_echo_payloads() {
     );
     let args = json!(["path",0.8,true,[1,2],{"$__toml_private_datetime":"1979-05-27T07:32:00Z"}]);
     let parsed = parse(
-        "mcl.execute",
-        json!({"address":"/demo/coder","command":"CONFIG SET ? ?","arguments":args}),
+        "agent.config.set",
+        json!({"address":"/demo/coder","path":"key","value":args}),
     )
     .unwrap();
-    let ClientMessage::MclExecute { message, .. } = parsed else {
+    let ClientMessage::AgentConfigSet { message, .. } = parsed else {
         panic!()
     };
-    assert_eq!(message.arguments, args.as_array().unwrap().clone());
+    assert_eq!(message.value, args);
     let error = ProtocolErrorDto::new("Invalid", "界".repeat(300));
     assert_eq!(error.message.chars().count(), 170);
     let value = serde_json::to_value(error).unwrap();
@@ -525,16 +708,15 @@ fn cumulative_chunk_requires_complete_text_pair_and_rejects_delta() {
 
 #[test]
 fn returned_turn_and_free_generation_chunk_preserve_explicit_optional_association() {
-    let response = ServerMessage::MclExecuteResult {
+    let response = ServerMessage::AgentOperationResult(AgentOperationResultDto {
+        kind: AgentOperationResultKind::TurnStart,
         id: "turn-request".into(),
         success: true,
-        data: Some(MclExecuteDataDto::Turn {
-            value: "turn:one".into(),
-        }),
+        data: Some(json!("turn:one")),
         error: None,
-    };
+    });
     let value: Value = serde_json::from_str(&encode_server_message(&response).unwrap()).unwrap();
-    assert_eq!(value["data"], json!({"kind":"turn","value":"turn:one"}));
+    assert_eq!(value["data"], json!("turn:one"));
     let raw = json!({"type":"agent.message.chunk.sync","tag":null,"address":"/demo/coder","turn":null,"generation":"free-request","sequence":1,"content":"summary","reasoning":""});
     let parsed: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(
@@ -544,7 +726,8 @@ fn returned_turn_and_free_generation_chunk_preserve_explicit_optional_associatio
     let mut missing = raw.clone();
     missing.as_object_mut().unwrap().remove("turn");
     assert!(serde_json::from_value::<ServerMessage>(missing).is_err());
-    let invalid = json!({"type":"mcl.execute.result","id":"turn-request","success":true,"data":{"kind":"turn","value":""}});
+    let invalid =
+        json!({"type":"agent.turn.start.result","id":"turn-request","success":true,"data":""});
     assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
 }
 
@@ -912,6 +1095,8 @@ fn resource_filters_are_optional_exact_strings_and_never_null() {
         json!({"scope":null}),
         json!({"name":null}),
         json!({"type":"Driver"}),
+        json!({"type":"prompt"}),
+        json!({"type":"sandbox"}),
         json!({"type":"agent"}),
         json!({"type":""}),
         json!({"scope":""}),
@@ -930,7 +1115,7 @@ fn resource(kind: &str) -> Value {
     let entry = match kind {
         "driver" => "main.lua",
         "tool" => "main.lua",
-        "prompt" => "prompt.toml",
+        "message" => "message.toml",
         _ => "main.sh",
     };
     let path = format!("/resources/{kind}/margatroid/sample/dev/{entry}");
@@ -938,7 +1123,7 @@ fn resource(kind: &str) -> Value {
 }
 #[test]
 fn resource_response_roundtrip_enforces_entry_kind_and_nullable_presence() {
-    for kind in ["driver", "tool", "prompt", "sandbox"] {
+    for kind in ["driver", "tool", "message", "wrapper"] {
         let row = resource(kind);
         let value =
             json!({"type":"resource.res","id":"r","success":true,"resources":[row.clone()]});
@@ -1030,10 +1215,16 @@ fn connection_identity_uses_names_and_only_the_webui_tag() {
 }
 
 #[test]
-fn standalone_mcl_object_arguments_and_nested_message_tags_are_opaque() {
+fn configuration_values_and_nested_message_tags_are_opaque() {
     let tag = json!({"type":"compact","data":[null,{"media_type":12}],"tag":"custom"});
-    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT inference (conversation) ? ?","arguments":[null,tag]})).is_ok());
-    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT history_append ?","arguments":[[{"type":"assistant","content":"answer","tag":tag}]]})).is_ok());
+    assert!(
+        parse(
+            "agent.config.set",
+            json!({"address":"/demo/coder","path":"key","value":tag})
+        )
+        .is_ok()
+    );
+    assert!(parse("agent.message.send",json!({"address":"/demo/coder","messages":[{"type":"user","content":"answer","tag":tag}]})).is_ok());
     let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":null,"generation":"g","history_sequence":null,"message":{"type":"assistant","content":"answer","tag":tag},"error":null});
     assert!(serde_json::from_value::<ServerMessage>(raw).is_ok());
 }

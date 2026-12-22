@@ -39,7 +39,7 @@ margatroid_home() -> Result<PathBuf, Error>
 
 initialize_home(root: &Path) -> IoResult<()>
     行为：
-        create_dir_all创建根、bin、workspaces、agent-drivers、prompts、sandboxes、tools
+        create_dir_all创建根、bin、workspaces、agent-drivers、messages、wrappers、tools
         对config.toml、models.toml分别以create_new创建；Unix使用0600权限，写入后sync_all
         config初值为server.bind=127.0.0.1:3939；models初值为models=[]
         已存在普通文件保留原始内容，由各领域加载器校验；路径为目录等类型时返回InvalidInput

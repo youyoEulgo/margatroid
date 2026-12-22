@@ -4,7 +4,10 @@ use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
 use core_plugin::{App, Entity, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
-use mcl_core::{MclCommand, MclError, MclErrorKind, MclValue, MessageArray};
+use mcl_core::{
+    HostAction, HostCall, HostOutput, MclSource, MessageAction, MessageFailure, MessageGateway,
+    Reference,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -14,13 +17,15 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
-struct CommandRecord {
+struct HostRecord {
     source: Entity,
     instance: Option<String>,
     target: Entity,
-    text: String,
-    arguments: Vec<serde_json::Value>,
+    action: HostAction,
 }
+
+struct FixtureHostCall(Mutex<Option<HostCall>>);
+impl core_plugin::Event for FixtureHostCall {}
 
 struct LookupWake {
     instance: DriverLuaVmInstance,
@@ -43,7 +48,7 @@ struct Fixture {
     app: App,
     owner: Entity,
     workspace: Entity,
-    commands: Arc<Mutex<Vec<CommandRecord>>>,
+    host_calls: Arc<Mutex<Vec<HostRecord>>>,
     exits: Arc<Mutex<Vec<DriverLuaVmExited>>>,
 }
 
@@ -87,88 +92,111 @@ impl Fixture {
             }),
         );
         let events = app.world().event_sender();
-        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();Box::pin(async move{
-            let invalid=|message:&str|LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,message);
-            if method=="execution_finished" { Ok(json!({}))
-            }else if method=="wait" {
-                let (reply, rx) = Reply::channel();
-                events.send_event(LookupWake {
-                    instance: DriverLuaVmInstance { owner: identity.source, start_id: identity.instance },
-                    reply,
-                });
-                let slot = rx.await.ok().flatten().ok_or_else(|| invalid("VM unavailable"))?;
-                let cancel = identity.cancel;
-                tokio::select!{_=cancel.cancelled()=>Err(invalid("wait cancelled")),result=DriverWakeSlot::wait(slot)=>{result?;Ok(serde_json::Value::Null)}}
-            }else if method=="mcl_execute"{
-                if args["target"]!="/test/runtime"{return Ok(json!({"Error":{"type":"error","message":"target mismatch"}}));}
-                let text=args["instruction"].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||invalid("instruction required"))?.to_owned();
-                let arguments=serde_json::from_value::<Vec<serde_json::Value>>(args["arguments"].clone()).map_err(|_|invalid("arguments must be array"))?;
-                let(tx,rx)=oneshot::channel();events.send_event(MclCommand{id:"fixture-mcl".into(),source:mcl_core::MclSource::Entity{entity:identity.source,address:identity.address,instance:Some(identity.instance)},target:owner,instruction:mcl_core::MclInstruction{text,arguments},cancel:identity.cancel,reply:Arc::new(Mutex::new(Some(tx)))});
-                match rx.await {Ok(Ok(value))=>Ok(serde_json::to_value(value).unwrap()),other=>Ok(json!({"Error":{"type":"error","message":format!("{other:?}"),"request_id":"fixture-mcl"}}))}
-            }else{Err(invalid("unknown fixture service"))}
-        })}));
-        let commands = Arc::new(Mutex::new(Vec::new()));
-        let recorded = commands.clone();
+        let host_events = events.clone();
+        app.world_mut()
+            .insert_resource(LuaServices::new(move |identity, method, _| {
+                let events = events.clone();
+                Box::pin(async move {
+                    let invalid = |message: &str| {
+                        LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest, message)
+                    };
+                    match method.as_str() {
+                        "execution_finished" => Ok(json!({})),
+                        "wait" => {
+                            let (reply, rx) = Reply::channel();
+                            events.send_event(LookupWake {
+                                instance: DriverLuaVmInstance {
+                                    owner: identity.source,
+                                    start_id: identity.instance,
+                                },
+                                reply,
+                            });
+                            let slot = rx
+                                .await
+                                .ok()
+                                .flatten()
+                                .ok_or_else(|| invalid("VM unavailable"))?;
+                            tokio::select! {
+                                _ = identity.cancel.cancelled() => Err(invalid("wait cancelled")),
+                                result = DriverWakeSlot::wait(slot) => {
+                                    result?;
+                                    Ok(serde_json::Value::Null)
+                                }
+                            }
+                        }
+                        _ => Err(invalid("unknown fixture service")),
+                    }
+                })
+            }));
+        let gateway = MessageGateway::new(move |call| {
+            assert_eq!(call.target, owner);
+            let MessageAction::Evaluate(expr) = call.action else {
+                panic!("expected an expression");
+            };
+            let refs = expr.references();
+            let [Reference::Block(block)] = refs.as_slice() else {
+                panic!("expected one fixture block");
+            };
+            let result = match block.as_str() {
+                "rejected" => Err(MessageFailure::new("EffectFailed", "business failure")),
+                "cancelled" => Err(MessageFailure::new("Cancelled", "call cancelled")),
+                "lost" => return,
+                "ctx" => Ok(serde_json::from_value(
+                    json!([{"type":"user","content":"after error"}]),
+                )
+                .unwrap()),
+                _ => panic!("unexpected block: {block}"),
+            };
+            let _ = call.reply.send(result);
+        })
+        .with_host(move |call| {
+            host_events.send_event(FixtureHostCall(Mutex::new(Some(call))));
+        });
+        app.world_mut().insert_resource(gateway);
+        let host_calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = host_calls.clone();
         app.add_system(
             RuntimePlugin::UPDATE,
             core_plugin::system(move |world: &mut World| {
-                let commands = world
-                    .event_reader::<MclCommand>()
-                    .into_iter()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for command in commands {
-                    let mcl_core::MclSource::Entity { entity: source, address, instance } = &command.source else {
+                for event in world.event_reader::<FixtureHostCall>() {
+                    let call = event.0.lock().unwrap().take().unwrap();
+                    let MclSource::Entity {
+                        entity,
+                        address,
+                        instance,
+                    } = call.source
+                    else {
                         panic!("runtime fixture requires an entity source");
                     };
                     assert_eq!(address, "/test/runtime");
-                    recorded.lock().unwrap().push(CommandRecord {
-                        source: *source,
-
+                    assert_eq!((entity, call.target), (owner, owner));
+                    recorded.lock().unwrap().push(HostRecord {
+                        source: entity,
                         instance: instance.clone(),
-                        target: command.target,
-                        text: command.instruction.text.clone(),
-                        arguments: command.instruction.arguments.clone(),
+                        target: call.target,
+                        action: call.action.clone(),
                     });
-                    if command.instruction.text == "HOLD" {
-                        continue;
-                    }
-                    if command.instruction.text == "LOST_REPLY" {
-                        drop(command.reply.lock().unwrap().take());
-                        continue;
-                    }
-                    if matches!(command.instruction.text.as_str(), "REJECT" | "CANCEL_CALL") {
-                        if let Some(sender) = command.reply.lock().unwrap().take() {
-                            let kind = if command.instruction.text == "CANCEL_CALL" {
-                                MclErrorKind::Cancelled
-                            } else {
-                                MclErrorKind::EffectFailed
-                            };
-                            let _ = sender.send(Err(MclError::new(kind, "business failure")));
+                    let result = match call.action {
+                        HostAction::Ready => {
+                            world
+                                .driver_ready(&DriverLuaVmInstance {
+                                    owner: entity,
+                                    start_id: instance.unwrap(),
+                                })
+                                .unwrap();
+                            Ok(HostOutput::Value(json!(true)))
                         }
-                        continue;
-                    }
-                    if command.instruction.text == "EFFECT ready" {
-                        world
-                            .driver_ready(&DriverLuaVmInstance {
-                                owner: *source,
-                                start_id: instance.clone().unwrap(),
-                            })
-                            .unwrap();
-                    }
-                    let value = if command.instruction.text == "ERROR_VALUE" {
-                        MclValue::Error(json!({"type": "error", "message": "normalized failure", "request_id": command.id}))
-                    } else if command.instruction.text == "ECHO" {
-                        MclValue::Array(MessageArray::Message(command.instruction.arguments))
-                    } else {
-                        MclValue::Unit
+                        HostAction::ConfigSet { .. } => Ok(HostOutput::Value(json!(true))),
+                        HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
+                        HostAction::Clear { .. } => {
+                            Err(MessageFailure::new("MissingBlock", "not found"))
+                        }
+                        action => panic!("unexpected host action: {action:?}"),
                     };
-                    if let Some(sender) = command.reply.lock().unwrap().take() {
-                        let _ = sender.send(Ok(value));
-                    }
+                    let _ = call.reply.send(result);
                 }
             })
-            .on::<MclCommand>(),
+            .on::<FixtureHostCall>(),
         );
         let exits = Arc::new(Mutex::new(Vec::new()));
         let recorded = exits.clone();
@@ -189,7 +217,7 @@ impl Fixture {
             app,
             owner,
             workspace,
-            commands,
+            host_calls,
             exits,
         }
     }
@@ -296,7 +324,7 @@ async fn draining_rejects_start_before_vm_execution() {
 async fn draining_still_joins_an_active_vm_before_stop_reply() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("margatroid.mcl:execute('/test/runtime', 'EFFECT ready'); while true do end")
+        .start("assert(margatroid.agent:ready()); while true do end")
         .await
         .unwrap();
     fixture
@@ -335,17 +363,17 @@ async fn starts_on_owned_thread_binds_source_and_stops_without_closing_workspace
         "record".into(),
         LuaBinding::Function(Arc::new(RecordThread(threads.clone()))),
     );
-    let mut receiver = fixture.start_request("assert(io ~= nil and os ~= nil and package ~= nil); assert(load ~= nil and loadfile ~= nil and dofile ~= nil); record(); margatroid.mcl:execute('/test/runtime', 'EFFECT ready'); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("assert(io ~= nil and os ~= nil and package ~= nil); assert(load ~= nil and loadfile ~= nil and dofile ~= nil); record(); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     assert_ne!(threads.lock().unwrap()[0], std::thread::current().id());
-    let commands = fixture.commands.lock().unwrap().clone();
-    assert_eq!(commands[0].source, fixture.owner);
-    assert_eq!(commands[0].target, fixture.owner);
+    let host_calls = fixture.host_calls.lock().unwrap().clone();
+    assert_eq!(host_calls[0].source, fixture.owner);
+    assert_eq!(host_calls[0].target, fixture.owner);
     assert_eq!(
-        commands[0].instance.as_deref(),
+        host_calls[0].instance.as_deref(),
         Some(instance.start_id.as_str())
     );
-    assert_eq!(commands[0].text, "EFFECT ready");
+    assert!(matches!(host_calls[0].action, HostAction::Ready));
     fixture.stop(instance).await.unwrap();
     assert!(
         fixture
@@ -424,7 +452,7 @@ async fn compile_error_early_exit_and_host_panic_settle_start_after_cleanup() {
                 .is_none()
         );
         let instance = fixture
-            .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')")
+            .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
             .await
             .unwrap();
         fixture.stop(instance).await.unwrap();
@@ -445,12 +473,12 @@ impl LuaHostFunction for PanicHost {
 async fn old_instances_cannot_ready_wake_or_stop_a_restarted_vm() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let old = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')")
+        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     fixture.stop(old.clone()).await.unwrap();
     let current = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')")
+        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     assert_ne!(old.start_id, current.start_id);
@@ -483,7 +511,7 @@ async fn old_instances_cannot_ready_wake_or_stop_a_restarted_vm() {
 async fn duplicate_stop_consumes_original_ended_receiver_only_once() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')")
+        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     let mut first = fixture.stop_request(instance.clone());
@@ -568,7 +596,10 @@ async fn standalone_vm_does_not_require_or_replace_workspace_execution_component
         .app
         .world_mut()
         .insert_component(fixture.owner, tasks.clone());
-    let instance = fixture.start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')").await.unwrap();
+    let instance = fixture
+        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .await
+        .unwrap();
     fixture.stop(instance).await.unwrap();
     assert!(
         fixture
@@ -607,7 +638,7 @@ async fn host_bridge_preserves_empty_arrays_nulls_and_rejects_mixed_sparse_cycli
         "bridge".into(),
         LuaBinding::Function(Arc::new(Bridge(calls.clone()))),
     );
-    let mut receiver = fixture.start_request("local value = bridge(); bridge(value); assert(not pcall(bridge, {[1]=true,x=true})); assert(not pcall(bridge, {[2]=true})); local cycle = {}; cycle.self=cycle; assert(not pcall(bridge, cycle)); margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("local value = bridge(); bridge(value); assert(not pcall(bridge, {[1]=true,x=true})); assert(not pcall(bridge, {[2]=true})); local cycle = {}; cycle.self=cycle; assert(not pcall(bridge, cycle)); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     let values = calls.lock().unwrap().clone();
     assert_eq!(values.len(), 1);
@@ -620,12 +651,31 @@ async fn host_bridge_preserves_empty_arrays_nulls_and_rejects_mixed_sparse_cycli
 }
 
 #[tokio::test]
-async fn mcl_host_passes_json_parameters_and_rejects_foreign_entity_targets() {
+async fn host_passes_json_parameters_and_rejects_foreign_entity_targets() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
-    let instance = fixture.start("local result = margatroid.mcl:execute('/test/runtime', 'ECHO', {{value=42}, {}}); assert(result.Array.Message[1].value == 42); assert(margatroid.mcl:execute('agent:missing/target:dev', 'ECHO').Error.type == 'error'); margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')").await.unwrap();
-    let records = fixture.commands.lock().unwrap().clone();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].arguments, [json!({"value": 42}), json!([])]);
+    let instance = fixture
+        .start(
+            r#"
+        assert(margatroid.config:set('probe', {{value=42}, {}}))
+        local result, err = margatroid.config:get()
+        assert(not err and result.value == 42)
+        local foreign, failure = margatroid.config:get('agent:missing/target:dev')
+        assert(not foreign and failure.kind == 'InvalidArguments')
+        assert(margatroid.agent:ready())
+        margatroid:wait('/test/runtime')
+    "#,
+        )
+        .await
+        .unwrap();
+    let records = fixture.host_calls.lock().unwrap().clone();
+    assert_eq!(records.len(), 3);
+    let HostAction::ConfigSet { path, value } = &records[0].action else {
+        panic!("expected config write");
+    };
+    assert_eq!(path, "probe");
+    assert_eq!(value, &json!([{"value":42}, []]));
+    assert!(matches!(records[1].action, HostAction::ConfigGet));
+    assert!(matches!(records[2].action, HostAction::Ready));
     assert_eq!(
         records[0].instance.as_deref(),
         Some(instance.start_id.as_str())
@@ -645,7 +695,7 @@ async fn require_only_resolves_injected_modules() {
             LuaValue::Integer(42),
         )]))),
     );
-    let mut receiver = fixture.start_request("assert(require('provided').value == 42); assert(not pcall(require, 'os')); margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("assert(require('provided').value == 42); assert(not pcall(require, 'os')); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     fixture.stop(instance).await.unwrap();
     fixture.close().await;
@@ -655,7 +705,7 @@ async fn require_only_resolves_injected_modules() {
 async fn instruction_hook_cancels_running_lua_without_wait_or_host_calls() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); while true do end")
+        .start("assert(margatroid.agent:ready()); while true do end")
         .await
         .unwrap();
     fixture.stop(instance).await.unwrap();
@@ -666,7 +716,7 @@ async fn instruction_hook_cancels_running_lua_without_wait_or_host_calls() {
 async fn natural_exit_is_reported_and_thread_is_joined_automatically() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); error('after-ready')")
+        .start("assert(margatroid.agent:ready()); error('after-ready')")
         .await
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -697,7 +747,7 @@ async fn natural_exit_is_reported_and_thread_is_joined_automatically() {
 async fn duplicate_start_is_rejected_and_original_instance_remains() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("margatroid.mcl:execute('/test/runtime','EFFECT ready'); margatroid:wait('/test/runtime')")
+        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     assert_eq!(
@@ -719,8 +769,6 @@ async fn duplicate_start_is_rejected_and_original_instance_remains() {
 
 #[tokio::test]
 async fn standalone_message_gateway_uses_current_vm_identity() {
-    use mcl_core::{MclSource, MessageAction, MessageFailure, MessageGateway, Reference};
-
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
@@ -742,6 +790,7 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
                 assert_eq!(step.name(), "inference");
                 assert_eq!(serde_json::to_value(input).unwrap()[0]["content"], "hello");
                 Err(MessageFailure {
+                    request_id: Some("host-id".into()),
                     kind: "Busy".into(),
                     message: "try again".into(),
                     retryable: true,
@@ -758,6 +807,7 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
         local out, err = msg:run(m:effect('inference')):unwrap()
         assert(not out and err.stage == 'inference' and err.step == 1)
         assert(err.kind == 'Busy' and err.message == 'try again')
+        assert(err.request_id == 'host-id')
         assert(err.retryable and err.details.delay == 2)
         assert(margatroid.message:from_table(msg:to_table()):len() == 1)
     "#).await.unwrap();
@@ -772,21 +822,23 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
 async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture.start(r#"
-        assert(not pcall(function() margatroid.mcl:expression('ctx') end))
-        for _, instruction in ipairs({'REJECT', 'CANCEL_CALL', 'LOST_REPLY', 'ERROR_VALUE'}) do
-            local ok, result = pcall(function(...) return margatroid.mcl:execute('/test/runtime',...) end, instruction)
-            assert(ok and result.Error.type == 'error')
-            assert(type(result.Error.request_id) == 'string')
-            assert(type(result.Error.message) == 'string')
+        for block, kind in pairs({rejected='EffectFailed', cancelled='Cancelled', lost='CleanupFailed'}) do
+            local result, err = margatroid.mcl:expression(block):eval():unwrap()
+            assert(not result and err.stage == 'eval' and err.kind == kind)
+            assert(type(err.message) == 'string' and not err.retryable)
         end
-        for _, arguments in ipairs({{}, {''}, {true}, {'ECHO', {[2]=true}}, {'ECHO', function() end}}) do
-            local ok, result = pcall(function(...) return margatroid.mcl:execute('/test/runtime',...) end, arguments[1], arguments[2])
-            assert(not ok or result.Error.type == 'error')
+        local cleared, failure = margatroid.block:clear('missing')
+        assert(not cleared and failure.stage == 'host' and failure.kind == 'MissingBlock')
+        for _, args in ipairs({{}, {''}, {true}, {'ctx', 'extra'}}) do
+            assert(not pcall(function() margatroid.mcl:expression(table.unpack(args)) end))
         end
         local cycle = {}; cycle.self = cycle
-        assert(not pcall(function() margatroid.mcl:execute('/test/runtime','ECHO', cycle) end))
-        assert(margatroid.mcl:execute('/test/runtime','ECHO', {{after_error=true}}).Array.Message[1].after_error)
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        for _, invalid in ipairs({{[2]=true}, function() end, cycle}) do
+            assert(not pcall(function() margatroid.message:from_table(invalid) end))
+        end
+        local result = assert(margatroid.mcl:expression('ctx'):eval():unwrap())
+        assert(result:to_table()[1].content == 'after error')
+        assert(margatroid.agent:ready())
         while true do margatroid:wait('/test/runtime') end
     "#).await.unwrap();
     assert!(fixture.exits.lock().unwrap().is_empty());
@@ -835,10 +887,10 @@ async fn shared_host_logs_use_current_turn_and_do_not_log_caught_faults_or_cance
         assert(not pcall(function() margatroid:log('info', 'explicit null', margatroid.data.null) end))
         margatroid:log('info', 'first', {answer=42})
         margatroid:log('debug', 'empty details', {})
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
         margatroid:log('warn', 'second')
-        margatroid.mcl:execute('/test/runtime','SECOND')
+        assert(margatroid.config:get())
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -853,11 +905,11 @@ async fn shared_host_logs_use_current_turn_and_do_not_log_caught_faults_or_cance
     fixture.app.world().driver_wake(&instance).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while !fixture
-        .commands
+        .host_calls
         .lock()
         .unwrap()
         .iter()
-        .any(|record| record.text == "SECOND")
+        .any(|record| matches!(record.action, HostAction::ConfigGet))
     {
         fixture.app.tick();
         assert!(Instant::now() < deadline);
@@ -957,7 +1009,7 @@ async fn driver_can_use_shared_data_files_processes_and_wait_any() {
         local running = margatroid.process:start('/bin/cat', {})
         running:write('still running')
         assert(running:read().data == 'still running')
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
     "#).await.unwrap();
     fixture.stop(instance).await.unwrap();
@@ -1018,7 +1070,7 @@ async fn stop_reaps_driver_process_before_ended_acknowledgement() {
         r#"
         local process = margatroid.process:start('/bin/sh', {'-c', 'echo $$; exec cat'})
         record_process(process:read().data)
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
     "#,
         environment,
@@ -1085,13 +1137,14 @@ async fn driver_host_denies_tools_and_tasks_and_keeps_context_and_namespaces_rea
             function() margatroid.context={} end,
             function() margatroid.data.null={} end,
             function() margatroid.files={} end,
-            function() margatroid.driver.mcl={} end,
+            function() margatroid.mcl={} end,
+            function() margatroid.mcl.expression=nil end,
         }) do assert(not pcall(operation)) end
         local context=margatroid.context
         context.kind='tool'
         assert(margatroid.context.kind == 'driver')
         assert(margatroid.data.null ~= nil)
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -1179,7 +1232,7 @@ async fn standalone_http_posts_raw_bytes_and_preserves_non_success_response() {
         local values={{}}
         for _,header in ipairs(response.headers)do if header.name=='x-test' then values[#values+1]=header.value end end
         assert(#values==2 and values[1]=='one' and values[2]=='two')
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
     "#
     );
@@ -1240,7 +1293,7 @@ async fn standalone_http_timeout_releases_request() {
         function execute()
             local ok,error=pcall(function() return margatroid.http:request({{url={url:?},timeout_ms=100}}) end)
             assert(not ok and tostring(error):lower():find('timeout'))
-            margatroid.mcl:execute('/test/runtime','EFFECT ready')
+            assert(margatroid.agent:ready())
             margatroid:wait('/test/runtime')
         end
     "#
@@ -1313,7 +1366,7 @@ async fn stopping_standalone_vm_releases_inflight_http_response() {
     let instance = fixture
         .start(&format!(
             r#"
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid.http:request({{url={url:?},timeout_ms=30000}})
         error('cancelled request resumed normally')
     "#
@@ -1373,7 +1426,7 @@ async fn agent_info_standalone_bridge_preserves_target_identity_and_null_model()
         assert(info.inference==margatroid.data.null and info.model==margatroid.data.null)
         assert(info.turn==margatroid.data.null and #info.tools==0)
         assert(not pcall(function()margatroid.agent:info('/foreign')end))
-        margatroid.mcl:execute('/test/runtime','EFFECT ready')
+        assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
     "#,
         )

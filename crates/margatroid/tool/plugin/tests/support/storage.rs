@@ -9,9 +9,9 @@ pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &
     ));
     std::fs::create_dir_all(&directory).unwrap();
     let storage = storage_core::open_storage(
-        &directory.join("agent.sqlite"),
-        &directory.join("settings.toml"),
-        "[compaction]\nthreshold = 0.8\n[initialization]\ndefault=[]\ncustom=[]\n",
+        &directory.join("state.sqlite"),
+        &directory.join("setting.toml"),
+        "[compaction]\nthreshold = 0.8\n[initialization]\ncustom=[]\n",
     )
     .unwrap();
     world.insert_component(agent, storage);
@@ -22,56 +22,34 @@ pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &
     }
 }
 
-/// The tool-only fixture supplies the CONFIG domain through actual storage.
-/// Full queue scheduling and nested calls are exercised in compose tests.
+/// Route this fixture's config actions to the mounted Agent's real storage.
 #[allow(dead_code)]
-pub fn config_system(app: &mut core_plugin::App) {
-    app.add_system(
-        app_runtime_plugin::RuntimePlugin::UPDATE,
-        core_plugin::system(move |world: &mut core_plugin::World| {
-            let requests = world
-                .event_reader::<mcl_core::MclCommand>()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            for request in requests {
-                let operation = match mcl_core::parse_instruction(&request.instruction).unwrap() {
-                    mcl_core::MclOperation::Config(mcl_core::ConfigOperation::Get) => {
-                        storage_core::StorageOperation::ReadConfig
+pub fn config_gateway(world: &mut core_plugin::World, agent: core_plugin::Entity) {
+    use mcl_core::{HostAction, HostOutput, MessageFailure, MessageGateway};
+    use storage_core::{execute_storage, AgentStorage, StorageOperation, StorageValue};
+
+    let storage = world.get_component::<AgentStorage>(agent).unwrap().clone();
+    world.insert_resource(
+        MessageGateway::new(|_| panic!("unexpected message action")).with_host(move |call| {
+            assert_eq!(call.target, agent);
+            let operation = match call.action {
+                HostAction::ConfigGet => StorageOperation::ReadConfig,
+                HostAction::ConfigSet { path, value } => StorageOperation::SetConfig {
+                    path,
+                    value: serde_json::from_value(value).unwrap(),
+                },
+                _ => panic!("unexpected host action"),
+            };
+            let result = execute_storage(&storage, operation)
+                .map(|value| match value {
+                    StorageValue::Config(table) => {
+                        HostOutput::Value(serde_json::to_value(table).unwrap())
                     }
-                    mcl_core::MclOperation::Config(mcl_core::ConfigOperation::Set {
-                        path,
-                        value,
-                    }) => storage_core::StorageOperation::SetConfig { path, value },
-                    _ => panic!("unexpected tool fixture MCL"),
-                };
-                let storage = world
-                    .get_component::<storage_core::AgentStorage>(request.target)
-                    .unwrap();
-                let value = storage_core::execute_storage(storage, operation)
-                    .map(|value| match value {
-                        storage_core::StorageValue::Config(value) => {
-                            mcl_core::MclValue::Config(value)
-                        }
-                        storage_core::StorageValue::Unit => mcl_core::MclValue::Unit,
-                        _ => panic!("unexpected CONFIG response"),
-                    })
-                    .map_err(|err| {
-                        mcl_core::MclError::new(
-                            mcl_core::MclErrorKind::StorageFailed,
-                            err.to_string(),
-                        )
-                    });
-                request
-                    .reply
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .unwrap()
-                    .send(value)
-                    .ok();
-            }
-        })
-        .on::<mcl_core::MclCommand>(),
+                    StorageValue::Unit => HostOutput::Value(true.into()),
+                    _ => panic!("unexpected config response"),
+                })
+                .map_err(|err| MessageFailure::new("StorageFailed", err.to_string()));
+            let _ = call.reply.send(result);
+        }),
     );
 }

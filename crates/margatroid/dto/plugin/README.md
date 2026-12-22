@@ -6,7 +6,7 @@
 
 `PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统。普通 WebSocket 请求在连接处理函数里转换，`DtoPayload` 只在 Server 内部使用，不进入 ECS 队列。
 
-完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配时，先准备运行调度、异步运行时、Axum服务、配置及客户端集合，再安装领域插件和 `DtoPlugin::new()`。
+完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配和集成测试先准备运行调度、异步运行时、Axum服务、配置及客户端集合，在 `DtoPlugin::new()` 前安装 `MclPlugin`。DTO 安装时只从 World 取得 `mcl_core::MessageGateway`，不依赖业务插件实现。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：
 
@@ -24,7 +24,9 @@ let workspace_updates = bindings.workspace;
 
 ## 入口与职责
 
-`DtoPlugin` 安装 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把地址解析为包含代际的实体，再把注册、创建、删除、启动、停止、归档和 MCL 请求直接发给领域。网络协议仍然使用地址，旧请求不会因为地址复用而重新定位到新 Agent。
+`DtoPlugin` 安装 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把地址解析为包含代际的实体，绑定后再异步调用网关。网络协议仍然使用地址，旧请求不会因为地址复用而重新定位到新 Agent。
+
+消息、Block、配置、模型、回合、唤醒和工具导入走 `HostAction`；求值和显式工具调用走 `MessageAction`。每次只派发一个动作。网关调用携带 `dto:<connection_id>:<请求id>` 用于审计；连接内的 ticket 防止在途请求重号。任务持有 `AxumWorkGuard`，断连后仍等待网关真实回复，不以取消信号代替任务完成。
 
 列表、回合、任务、用量、历史和 UI 查询使用生命周期探针绑定的视图和读取句柄，不借用 World。自定义装配须在安装 DTO 前配置 `ResourceRoots` 和模型文件；覆盖 World 中的资源不会替换已经捕获的句柄。工作区改名、资源扫描、记录分页及模型文件操作持有 `AxumWorkGuard`，连接断开不会提前结束已受理的工作。模型路由投影及中止操作仍需推进 World。
 
@@ -45,9 +47,9 @@ let workspace_updates = bindings.workspace;
 
 工具状态投影保留alias、description、input_schema与script_path，并附带owner_task_id和binding。资源查询的driver与tool入口统一指向main.lua。
 
-状态投递使用来源版本和当前快照，同一来源的连续更新可以合并。持久消息、MCL与日志读取Agent存储的提交水位，按实际序号交付新增记录。Driver UI和模型配置有各自的文件监控。
+状态投递使用来源版本和当前快照，同一来源的连续更新可以合并。持久消息、操作审计与日志读取Agent存储的提交水位，按实际序号交付新增记录。`agent.mcl.req/res/sync` 暂沿原审计记录名称，不执行命令。Driver UI和模型配置有各自的文件监控。
 
-客户端注册身份保存在共享Clients Resource的连接槽位，字段为connection_id、client_type与name。注册成功返回name和client_type，网络MCL使用独立External来源及该连接的取消token；Workspace与Agent继续按自己的实体地址定位。
+客户端注册身份保存在共享Clients Resource的连接槽位，字段为connection_id、client_type与name。注册成功返回name和client_type，网络操作使用独立External来源 `client:<connection_id>:<name>` 及该连接的取消token；Workspace与Agent继续按自己的实体地址定位。
 
 装配时直接取得 `RuntimeEventSender`。文件请求与模型刷新通过 `Reply` 等待目录或投影确认，等待期间响应 Axum 停止信号。异步操作直接调用 `AsyncRuntimeHandle::spawn`，业务结果通过原请求回复；拒绝提交时回复错误或撤销监控登记并记录诊断。监控持有工作凭证直至实际退出。
 

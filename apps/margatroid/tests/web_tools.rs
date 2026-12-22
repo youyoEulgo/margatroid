@@ -52,14 +52,15 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
     lua.load(
         r#"
         config_reads=0
-        margatroid={data={},mcl={},http={},task={}}
+        margatroid={data={},config={},http={},task={}}
         function margatroid.data:encode(format,value)return callbacks.data_encode(format,value)end
         function margatroid.data:decode(format,value)return callbacks.data_decode(format,value)end
         margatroid.data.null=callbacks.data_null
-        function margatroid.mcl:execute(address,command)
-            assert(address=='/demo/caller' and command=='CONFIG GET')
+        function margatroid.config:get(...)
+            assert(select('#',...)==0)
             config_reads=config_reads+1
-            return {Config={web={deepseek={api_key=key}}}}
+            if key=='' then return nil,{message='private-config-error'} end
+            return {web={deepseek={api_key=key}}}
         end
         margatroid.http.request=callbacks.http
         function margatroid.task:return_result(value)result=value end
@@ -84,6 +85,7 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
         ))
         .unwrap();
     assert!(lua.globals().get::<bool>("finished").unwrap());
+    assert_eq!(lua.globals().get::<u32>("config_reads").unwrap(), 1);
     let result = lua
         .from_value(lua.globals().get::<Value>("result").unwrap())
         .unwrap();
@@ -136,9 +138,12 @@ fn missing_key_never_dispatches_http_and_error_status_never_exposes_body() {
         } else {
             json!({"url":"https://example.com/page"})
         };
-        let (result, calls) = run(name, args.clone(), "   ", vec![]);
-        assert_eq!(result["ok"], false);
-        assert!(calls.is_empty());
+        for key in ["", "   "] {
+            let (result, calls) = run(name, args.clone(), key, vec![]);
+            assert_eq!(result["ok"], false);
+            assert!(!result.to_string().contains("private-config-error"));
+            assert!(calls.is_empty());
+        }
         for status in [401, 402, 429] {
             let (result, calls) = run(
                 name,

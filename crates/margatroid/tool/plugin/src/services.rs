@@ -110,14 +110,6 @@ enum ServiceRequest {
         target: String,
         reply: ServiceReply<Arc<Mutex<agent_core::AgentWakeSlot>>>,
     },
-    ExecuteMcl {
-        identity: LuaExecutionIdentity,
-        target: String,
-        text: String,
-        parameters: Vec<Value>,
-        tx: oneshot::Sender<Result<mcl_core::MclValue, mcl_core::MclError>>,
-        reply: ServiceReply<()>,
-    },
     FailedHandoff {
         pending: PendingAgentHandoff,
         reply: ServiceReply<Option<tool_core::TaskChildClose>>,
@@ -242,18 +234,6 @@ fn service_system(world: &mut World) {
                 reply,
             } => {
                 let _ = reply.send(handle_wait_slot(world, identity, target));
-            }
-            ServiceRequest::ExecuteMcl {
-                identity,
-                target,
-                text,
-                parameters,
-                tx,
-                reply,
-            } => {
-                let _ = reply.send(handle_execute_mcl(
-                    world, identity, target, text, parameters, tx,
-                ));
             }
             ServiceRequest::FailedHandoff { pending, reply } => {
                 let _ = reply.send(handle_failed_handoff(world, pending));
@@ -528,43 +508,6 @@ fn handle_wait_slot(
         .get_component::<agent_core::Agent>(entity)
         .ok_or_else(|| failure("Agent missing"))?
         .wake_slot())
-}
-
-fn handle_execute_mcl(
-    world: &World,
-    identity: LuaExecutionIdentity,
-    target: String,
-    text: String,
-    parameters: Vec<Value>,
-    tx: oneshot::Sender<Result<mcl_core::MclValue, mcl_core::MclError>>,
-) -> Result<(), LuaRuntimeError> {
-    validate_execution(world, &identity)?;
-    let target = address::Address::validate(&target).map_err(failure)?;
-    let entity = world
-        .entity_by_address(target)
-        .map_err(|_| failure("MCL target missing"))?;
-    let agent = world
-        .get_component::<agent_core::Agent>(entity)
-        .ok_or_else(|| failure("MCL target is not Agent"))?;
-    if agent.workspace() != identity.workspace {
-        return Err(failure("MCL target belongs to another Workspace"));
-    }
-    world.send_event(mcl_core::MclCommand {
-        id: format!("lua:{}:{}", identity.instance, next()),
-        source: mcl_core::MclSource::Entity {
-            entity: identity.source,
-            address: identity.address,
-            instance: Some(identity.instance),
-        },
-        target: entity,
-        instruction: mcl_core::MclInstruction {
-            text,
-            arguments: parameters,
-        },
-        cancel: identity.cancel,
-        reply: Arc::new(std::sync::Mutex::new(Some(tx))),
-    });
-    Ok(())
 }
 
 fn handle_failed_handoff(
@@ -952,36 +895,6 @@ async fn invoke(
             let slot = request!(sender, WaitSlot { identity, target })?;
             tokio::select! {biased;_=cancel.cancelled()=>Err(failure("wait cancelled")),result=agent_core::AgentWakeSlot::wait(slot)=>{result.map_err(failure)?;Ok(Value::Null)}}
         }
-        "mcl_execute" => {
-            let target = arguments
-                .get("target")
-                .and_then(Value::as_str)
-                .ok_or_else(|| failure("MCL target address required"))?
-                .to_owned();
-            let text = arguments
-                .get("instruction")
-                .and_then(Value::as_str)
-                .ok_or_else(|| failure("MCL instruction required"))?
-                .to_owned();
-            let parameters = arguments
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let parameters = serde_json::from_value::<Vec<Value>>(parameters).map_err(failure)?;
-            let cancel = identity.cancel.clone();
-            let (tx, rx) = oneshot::channel();
-            request!(
-                sender,
-                ExecuteMcl {
-                    identity,
-                    target,
-                    text,
-                    parameters,
-                    tx
-                }
-            )?;
-            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("MCL cancelled")),result=rx=>{let value=result.map_err(failure)?.map_err(failure)?;Ok(mcl_value(value))}}
-        }
         _ => Err(failure(format!("unknown Lua host operation {method}"))),
     }
 }
@@ -1077,22 +990,6 @@ fn next() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
-fn mcl_value(value: mcl_core::MclValue) -> Value {
-    match value {
-        mcl_core::MclValue::Unit => json!({}),
-        mcl_core::MclValue::Turn(turn) => json!({"Turn":turn}),
-        mcl_core::MclValue::Config(value) => json!({"Config":value}),
-        mcl_core::MclValue::Array(value) => json!({"Array":value}),
-        mcl_core::MclValue::Inference {
-            message,
-            stop_reason,
-        } => json!({"Inference":{"message":message,"stop_reason":stop_reason}}),
-        mcl_core::MclValue::Import { kind, alias } => json!({"Import":{"kind":kind,"alias":alias}}),
-        mcl_core::MclValue::BlockSnapshots(value) => json!({"BlockSnapshots":value}),
-        mcl_core::MclValue::Error(value) => json!({"Error":value}),
-    }
-}
-
 fn acknowledge_execution(world: &World, identity: &LuaExecutionIdentity) {
     if let Some(vm) = world.get_component::<lua_runtime_core::DriverLuaVm>(identity.source) {
         if vm.instance.start_id == identity.instance {

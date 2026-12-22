@@ -3,17 +3,12 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptResourceErrorKind {
-    OwnerMissing,
-    InvalidAlias,
-    AliasMissing,
     InvalidPath,
     FileMissing,
     TooLarge,
     InvalidUtf8,
     InvalidDefinition,
     ReadFailed,
-    Cancelled,
-    WorkerFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -181,7 +181,7 @@ service_system(world: &mut World)（plugin/src/services.rs）
     处理事件：ServiceEvent
     接收闭包结果：None
     提交闭包：None
-    产出事件：按请求发送agent_core::StopAgent、agent_core::StartAgent或mcl_core::MclCommand
+    产出事件：按请求发送agent_core::StopAgent、agent_core::StartAgent
     oneshot回复：Result<T, LuaRuntimeError>，T由ServiceRequest变体确定
     行为：PRE_UPDATE按event_reader顺序从每个事件的Mutex<Option<_>>取走请求，已取走则跳过。
         释放锁后按变体调用对应handle_*，将结果交给reply；等待者已退出也执行处理，不在系统内等待业务回复。
@@ -453,9 +453,8 @@ margatroid.process:start(program: String, arguments: Vec<String>) -> Future<Outp
         子进程归当前VM或ToolTask，随所属执行环境的取消、超时及真实清理回收
         只有Bash或终端工具显式启动shell-client，文件类工具不依赖该bin
 
-margatroid.mcl:execute(target: String, instruction: String, arguments: Option<Vec<Value>>) -> Future<Value>
-    行为：工具worker通过RunnerFrame::Host转发公共服务，宿主绑定实际ToolTaskHandle.execution_id及取消能力；与自动Lua使用同一LuaServices，原MCL队列/审计/oneshot保留。
-        mcl_value把MclValue::Unit显式投影为空JSON对象{}，其他成功值保持原结构，MCL Error保持{Error=...}；不以nil/null表示无数据成功。
+message::install(lua,callbacks,bridge)
+    行为：复用lua_runtime_core::host::install_operations。消息参数必须是当前Client的Remote，保持Lease直至回复；HostReply::Message构造新Remote，Value交host_value，Failure返回nil及错误表。
 margatroid.agent:info(address: String) -> Future<Value>
     行为：工具worker经RunnerFrame::Host转交同一LuaServices；handle_agent_info验证实际执行身份，调用agent_info按完整Address唯一定位Agent，核对同Workspace并读取快照。
 agent_info(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>
@@ -579,16 +578,20 @@ ProcessSession：原始子进程userdata
 Id = [u8; 16]--随机句柄
 Step = (String, Map<String, Value>)
 Request：release: Vec<Id>、op: Op，拒绝未知字段
-Op：FromTable(Value) | Inspect(Id,String) | Add(Id,Id) | Index(Id,i64) | Slice(Id,Option<i64>,Option<i64>) | Eval(Vec<Token>) | Run(Id,Vec<Step>)
+Op：FromTable(Value) | Inspect(Id,String) | Add(Id,Id) | Index(Id,i64) | Slice(Id,Option<i64>,Option<i64>) | Eval(Vec<Token>) | Run(Id,Vec<Step>) | Host(HostOperation,Option<Id>)
+HostReply：Message(Id) | Value(Value) | Failure(Value)
 Token：Text(String) | Add | Index(i64) | Slice(Option<i64>,Option<i64>)
-Handles(HashMap<Id,Message>)
+Handles：live: HashMap<Id,Message>、pending: HashMap<Id,usize>
     get(id)--只克隆本会话的消息，未知句柄失败
     release(ids)--移除指定句柄
-    insert(msg)--上限1024个句柄、单序列65536项、总计1048576项；getrandom生成id，碰撞拒绝
+    allocate(count)--合计live和pending，上限1024个句柄、单序列65536项、总计1048576项；getrandom生成id，碰撞拒绝
 Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: Weak<RuntimeEventSender>、owner: Entity、task: String、handle: ToolTaskHandle、cancel: CancellationToken
     respond(request_id, arguments)--反序列化Request，dispatch结果作为HostFrame::Response返回
     dispatch(request)--先释放旧句柄；本地内存操作直接执行；Eval按后缀栈重建Expression，Run严格解析全部行为并顺序执行，失败附阶段和步骤，成功登记结果。
-    call(action)--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续不一致拒绝；向MessageGateway提交动作。
+    route()--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续不一致拒绝。
+    call(action)--按route向MessageGateway::call提交求值或效果步骤。
+    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用MessageGateway::host。Take按一项、HistoryAppend按输入长度预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
+    inspect--kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
     close()--取消本次会话令牌
 Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
     request(op)--每256次非观察请求触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄
@@ -701,7 +704,6 @@ LuaServices安装（plugin/src/services.rs）
         AgentInfo{identity, target} | AgentDataDir{identity, target} -> Value
         StopAgent{identity, target} -> ()
         WaitSlot{identity, target} -> Arc<Mutex<AgentWakeSlot>>
-        ExecuteMcl{identity, target, text, parameters, tx} -> ()--tx交给MclCommand
         FailedHandoff{pending} -> Option<TaskChildClose>
         BeginCreation{checked, complete} -> Invocation
         PrepareCreation{checked, node, alias, path, original} -> PreparedCreation--world.entity_by_address命中完整节点地址时拒绝创建
@@ -776,13 +778,13 @@ LuaServices安装（plugin/src/services.rs）
     ToolContext::public_value(&self, arguments: &Value) -> Result<Value, serde_json::Error>
         行为：序列化独立context.arguments，移除source_origin、temp_dir和agent_name；只对实际Agent附agent_info，缺失工作根或Workspace时省略相应字段。
     invoke(sender, identity, method, arguments) -> Future<Output = Result<Value, LuaRuntimeError>>
-        行为：execution_finished先交finish_execution，允许取消后清理；其他调用先检查取消状态，业务请求的handle_*通过validate_execution复核来源身份。输入、唤醒、目标任务结束及MCL原回复在系统外等待。
+        行为：execution_finished先交finish_execution，允许取消后清理；其他调用先检查取消状态，业务请求的handle_*通过validate_execution复核来源身份。输入、唤醒、目标任务结束在系统外等待。
         execution_log将自动执行的主动日志投递给实际绑定Agent存储，沿原提交探针发布；无Agent的诊断由Lua宿主直接按原级别输出tracing，受既有日志级别及过滤配置控制。
         agent_data_dir要求Agent Address字符串，validate_execution后定位同Workspace真实Agent，返回其AgentStorage::data_dir字符串；目标不存在、跨Workspace或未挂载storage明确失败，不退回资源/工作目录、不创建目录。
         agent_stop提交原StopAgent并在调用栈外监督原reply；
         agent_create接收node_name/alias/project_root/config_path/ui_path，所属Workspace及Driver路径由宿主持有的实际执行身份取得，调用上述创建注入方法完成登记或同Driver复用；不同Driver不得接管已有节点，持久目录按普通、临时、归档类别区分。
         agent_create先登记在途创建完成观察，再按上述受监督准备/连接/提交/创建顺序执行；取消后仍等待原reply并通过返回AgentHandle清理。
-        mcl_execute沿MclCommand原reply，wait从目标agent_core::Agent.wake取得通用槽位，不引用旧AgentWaitSlot；所有宿主服务继续校验真实任务和取消状态。
+        wait从目标agent_core::Agent.wake取得通用槽位，不引用旧AgentWaitSlot；所有宿主服务继续校验真实任务和取消状态。
 
 ```
 

@@ -20,8 +20,8 @@ impl Fixture {
         let entry = match kind {
             "driver" => "main.lua",
             "tool" => "main.lua",
-            "prompt" => "prompt.toml",
-            "sandbox" => "main.sh",
+            "message" => "message.toml",
+            "wrapper" => "main.sh",
             _ => unreachable!(),
         };
         let path = roots
@@ -66,8 +66,8 @@ fn filters_are_optional_exact_and_combined_and_tags_are_preserved() {
     f.entry("tool", "b", "coder", "dev");
     f.entry("tool", "a", "coders", "dev");
     f.entry("driver", "a", "coder", "dev");
-    f.entry("prompt", "a", "context", "dev");
-    f.entry("sandbox", "a", "safe", "dev");
+    f.entry("message", "a", "context", "dev");
+    f.entry("wrapper", "a", "safe", "dev");
     assert_eq!(addresses(&f.roots(), ResourceQuery::default()).len(), 7);
     assert_eq!(
         addresses(
@@ -107,14 +107,14 @@ fn driver_and_tool_resources_share_the_main_lua_entry() {
     let f = Fixture::new();
     let driver = f.entry("driver", "a", "coder", "dev");
     f.entry("tool", "a", "read", "dev");
-    f.entry("prompt", "a", "p", "dev");
+    f.entry("message", "a", "context", "dev");
     let values = query_resources(&f.roots(), &ResourceQuery::default()).unwrap();
     let record = values.iter().find(|r| r.address.kind == "driver").unwrap();
     assert_eq!(record.path, driver.canonicalize().unwrap());
     assert_eq!(record.tool_path.as_ref(), Some(&record.path));
     assert!(values
         .iter()
-        .find(|r| r.address.kind == "prompt")
+        .find(|r| r.address.kind == "message")
         .unwrap()
         .tool_path
         .is_none());
@@ -122,24 +122,24 @@ fn driver_and_tool_resources_share_the_main_lua_entry() {
     assert_eq!(tool.tool_path.as_ref(), Some(&tool.path));
 }
 #[test]
-fn sandbox_resources_expose_only_the_launch_script_entry() {
+fn wrapper_resources_expose_only_the_launch_script_entry() {
     let f = Fixture::new();
-    let script = f.entry("sandbox", "a", "wrapped", "dev");
-    let policy_only = f.roots().sandbox.join("a/policy-only/dev");
+    let script = f.entry("wrapper", "a", "wrapped", "dev");
+    let policy_only = f.roots().wrapper.join("a/policy-only/dev");
     std::fs::create_dir_all(&policy_only).unwrap();
     std::fs::write(policy_only.join("policy.json"), "{}").unwrap();
     std::fs::write(script.with_file_name("private-policy.json"), "opaque").unwrap();
     let values = query_resources(
         &f.roots(),
         &ResourceQuery {
-            resource_type: Some("sandbox".into()),
+            resource_type: Some("wrapper".into()),
             scope: None,
             name: None,
         },
     )
     .unwrap();
     assert_eq!(values.len(), 1);
-    assert_eq!(values[0].address.to_string(), "sandbox:a/wrapped:dev");
+    assert_eq!(values[0].address.to_string(), "wrapper:a/wrapped:dev");
     assert_eq!(values[0].path, script.canonicalize().unwrap());
     assert!(values[0].tool_path.is_none());
 }
@@ -181,6 +181,8 @@ fn invalid_filter_parts_and_unknown_types_fail_before_filesystem_access() {
     let f = Fixture::new();
     for (kind, scope, name) in [
         (Some("unknown"), None, None),
+        (Some("prompt"), None, None),
+        (Some("sandbox"), None, None),
         (Some(""), None, None),
         (None, Some("../escape"), None),
         (None, Some(""), None),

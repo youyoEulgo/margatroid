@@ -4,7 +4,9 @@ mod blocks;
 mod logs;
 mod messages;
 
-pub use blocks::{read_block_snapshots, restore_block, snapshot_block};
+pub use blocks::{
+    move_block_messages, read_block_snapshots, restore_block, snapshot_block, take_block_message,
+};
 pub use logs::{append_agent_log, read_agent_logs};
 pub use messages::append_message_history;
 pub mod components;

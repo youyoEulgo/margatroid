@@ -1,8 +1,11 @@
-//! Lua values bound to one host. Only eval and run invoke asynchronous capabilities.
+//! Lua message values and operations bound to one host.
 use futures_util::future::BoxFuture;
-use lua_runtime_core::host::data;
+use lua_runtime_core::host::{
+    args, bounds, data, host_value, install_operations, integer, message_failure,
+};
 use margatroid_message::{AgentMessage, Message};
 use mcl_core::{Effect, EffectStep, Expression, MclSource, MessageAction, MessageGateway};
+use mcl_core::{HostAction, HostOutput};
 use mlua::{
     AnyUserData, Error, Lua, MetaMethod, MultiValue, Result, Table, UserData, UserDataMethods,
     Value,
@@ -16,6 +19,12 @@ pub type Computation = BoxFuture<'static, std::result::Result<Message, Failure>>
 
 /// Implementations own the execution identity, admission and cleanup of each operation.
 pub trait Host: Send + Sync + 'static {
+    fn host(
+        &self,
+        _action: HostAction,
+    ) -> BoxFuture<'static, std::result::Result<HostOutput, Failure>> {
+        Box::pin(async { Err(Failure::new("Unavailable", "host operation unavailable")) })
+    }
     fn evaluate(&self, expression: Expression) -> Computation;
     fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation;
 }
@@ -26,20 +35,34 @@ pub(crate) struct GatewayHost {
 }
 
 impl GatewayHost {
+    fn source(&self) -> MclSource {
+        MclSource::Entity {
+            entity: self.identity.source,
+            address: self.identity.address.clone(),
+            instance: Some(self.identity.instance.clone()),
+        }
+    }
     fn call(&self, action: MessageAction) -> Computation {
         let gateway = self.gateway.clone();
         let owner = self.identity.source;
-        let source = MclSource::Entity {
-            entity: owner,
-            address: self.identity.address.clone(),
-            instance: Some(self.identity.instance.clone()),
-        };
+        let source = self.source();
         let cancel = self.identity.cancel.child_token();
         Box::pin(async move { gateway.call(source, owner, cancel, action).await })
     }
 }
 
 impl Host for GatewayHost {
+    fn host(
+        &self,
+        action: HostAction,
+    ) -> BoxFuture<'static, std::result::Result<HostOutput, Failure>> {
+        let gateway = self.gateway.clone();
+        let owner = self.identity.source;
+        let source = self.source();
+        let cancel = self.identity.cancel.child_token();
+        Box::pin(async move { gateway.host(source, owner, cancel, action).await })
+    }
+
     fn evaluate(&self, expression: Expression) -> Computation {
         self.call(MessageAction::Evaluate(expression))
     }
@@ -54,39 +77,16 @@ struct Bound<T>(Arc<dyn Host>, T);
 struct Plan(Effect);
 struct Outcome(std::result::Result<Bound<Message>, serde_json::Value>);
 
-fn failure(stage: &str, step: Option<usize>, error: Failure) -> serde_json::Value {
-    let mut value = json!({"stage":stage,"kind":error.kind,"message":error.message,"retryable":error.retryable});
-    if let Some(step) = step {
-        value["step"] = step.into();
-    }
-    if let Some(details) = error.details {
-        value["details"] = details;
-    }
-    value
-}
-
-fn args<const N: usize>(values: MultiValue) -> Result<[Value; N]> {
-    values
-        .into_vec()
-        .try_into()
-        .map_err(|_| Error::runtime(format!("expected {N} arguments")))
-}
-fn integer(value: Value) -> Result<i64> {
-    match value {
-        Value::Integer(n) => Ok(n),
-        _ => Err(Error::runtime("expected integer index")),
-    }
-}
-fn bounds(values: MultiValue) -> Result<(Option<i64>, Option<i64>)> {
-    let [a, b] = args(values)?;
-    let bound = |v| {
-        if matches!(v, Value::Nil) {
-            Ok(None)
-        } else {
-            integer(v).map(Some)
-        }
-    };
-    Ok((bound(a)?, bound(b)?))
+fn failure(stage: &str, step: Option<usize>, e: Failure) -> serde_json::Value {
+    message_failure(
+        stage,
+        step,
+        &e.kind,
+        &e.message,
+        e.retryable,
+        e.details,
+        e.request_id,
+    )
 }
 
 impl UserData for Outcome {
@@ -220,6 +220,20 @@ impl UserData for Bound<Message> {
                 Ok(check(&this.1))
             });
         }
+        for name in ["kind", "content", "tag"] {
+            m.add_method(name, move |lua, this, values| {
+                let [] = args(values)?;
+                let [one] = this.1.items() else {
+                    return Err(Error::runtime("expected one message"));
+                };
+                let value = lua_runtime_core::message_property!(one.as_ref(), name, AgentMessage);
+                if value.is_null() {
+                    Ok(Value::Nil)
+                } else {
+                    data::to_lua(lua, value)
+                }
+            });
+        }
         for name in ["stop_reason", "usage"] {
             m.add_method(name, move |lua, this, values| {
                 let [] = args(values)?;
@@ -247,6 +261,30 @@ impl UserData for Bound<Message> {
 }
 
 pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> {
+    let target = host.clone();
+    install_operations(lua, callbacks, move |lua, op, input| {
+        let target = target.clone();
+        async move {
+            let message = input
+                .map(|object| {
+                    let bound = object.borrow::<Bound<Message>>()?;
+                    if !Arc::ptr_eq(&target, &bound.0) {
+                        return Err(Error::runtime("different message targets"));
+                    }
+                    Ok(bound.1.clone())
+                })
+                .transpose()?;
+            let action = lua_runtime_core::decode_host_action!(op, message, HostAction)
+                .ok_or_else(|| Error::runtime("invalid host operation"))?;
+            Ok(match target.host(action).await {
+                Ok(HostOutput::Message(msg)) => {
+                    Ok(Value::UserData(lua.create_userdata(Bound(target, msg))?))
+                }
+                Ok(HostOutput::Value(value)) => Ok(host_value(&lua, value)?),
+                Err(e) => Err(failure("host", None, e)),
+            })
+        }
+    })?;
     let target = host.clone();
     callbacks.set(
         "mcl_expression",
@@ -328,6 +366,7 @@ mod tests {
                         kind: "Missing".into(),
                         message: e.to_string(),
                         retryable: false,
+                        request_id: None,
                         details: None,
                     })
             })
@@ -351,6 +390,7 @@ mod tests {
                         kind: "Closed".into(),
                         message: "closed".into(),
                         retryable: false,
+                        request_id: None,
                         details: None,
                     })
                 }
