@@ -21,7 +21,7 @@ method(args) -> xxx
 # system      plugin/src/system.rs  同步创建实体、挂载组件和回复
 # handler     plugin/src/handler.rs  启停处理、回滚和关闭清理
 # types       plugin/src/types.rs；plugin/src/lib.rs  关闭操作的内部状态及AgentInstalled安装标记
-# types pub   core/src/types.rs；core/src/sync.rs  AgentHandle、公开状态与同步数据
+# types pub   core/src/types.rs；core/src/sync.rs；core/src/queue.rs  操作队列、AgentHandle、公开状态与同步数据
 # error       core/src/error.rs  AgentError
 ```
 
@@ -85,6 +85,8 @@ AgentPlugin：Agent启动插件
 ```text
 -- 公开，定义于agent_core
 Agent：Agent自身运行组件
+    operations: AgentQueue--每个Agent独立创建，begin_close和Drop调用close
+    operations(&self) -> &AgentQueue--借用当前实例队列
     workspace: Entity--所属Workspace实体
     parent: Entity--实际创建者，Workspace或Agent实体；完整Entity包含generation
     task_id: String--创建者parent的ToolTasks中实际启动任务id，不是模型call_id
@@ -165,7 +167,7 @@ start_agent_system(world: &mut World)
         校验address的父节点对应完整parent，并检查地址未占用；检查event.persistence是已打开的存储，不在本System打开数据库。
         调用storage_core::read_session_state(&event.persistence)，失败以StartFailed回复且不创建或发布实体。
         同步建立实体，调用register_address，失败则销毁新实体并回复StateRejected。使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载返回的Address及已恢复的Agent。
-        同步挂载MclQueue::default()、Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
+        同步挂载Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
         在plugin构造AgentHandle；通过tool_core::ToolTaskHandle::bind_child登记关闭回调，将返回的TaskChildBinding挂载到新实体，再发布和回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。
         首次安装的完整Entity没有旧来源，Installed和首次SourcesInstalled回调必须返回空等待；来源替换仅由既有实体的独立异步受理流程完成，不把等待塞进本System。
@@ -214,7 +216,7 @@ request_close(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseCont
 finish_close(control: &CloseControl, result: Result<(), AgentError>)
     行为：同步更新status与watch为Closed或Failed。
 prepare_close(world: &mut World, entity: Entity) -> Result<CloseContext, AgentError>
-    行为：校验完整Entity，实体或Agent组件已不存在则返回CleanupFailed；agent_begin_close及mcl_close关闭受理，取得MclDrain、任务集合、实际推理和存储句柄。
+    行为：校验完整Entity，实体或Agent组件已不存在则返回CleanupFailed；agent_begin_close关闭受理，取得AgentQueue克隆、任务集合、实际推理和存储句柄。
         tasks.close_admission后同步取消全部任务，推理retire_source并cancel；返回CloseContext { drain, tasks, inference, storage }。
 close_agent(sender: RuntimeEventSender, entity: Entity, control: Arc<CloseControl>, context: CloseContext) -> Future<Output = Result<(), AgentError>>
     行为：World外依次等drain、推理，再join_all所有自身任务finish，汇总清理错误。
@@ -250,6 +252,35 @@ CloseStatus：Clone
 # types pub
 
 ## 类型
+
+```text
+-- core/src/queue.rs
+OperationMode：Serial | Concurrent
+AgentQueue(Arc<Inner>)：Default + Clone
+    admit<T: Send + Sync + 'static>(&self, id: &str, identity: &Arc<T>) -> Result<OperationPermit, AgentError>
+        行为：锁内拒绝关闭、空白或重复id；登记id、身份弱引用并排入FIFO，返回未结算凭证。
+    owns<T: Send + Sync + 'static>(&self, id: &str, identity: &Arc<T>) -> bool
+        行为：队列未关闭、id已启动且分配地址相同时为真。
+    close(&self)--关闭受理，锁外取消队列令牌
+    pending(&self) -> usize--待分派数
+    active(&self) -> usize--全部登记数减待分派数
+    is_serial(&self) -> bool--当前是否有串行持有者
+    drain(&self) -> Future<Output = Result<(), AgentError>>
+        行为：先登记Notify等待再检查entries，清空后返回首个清理失败或成功。
+OperationPermit：不可克隆，queue: AgentQueue、id: String、settled: bool
+    try_start(&mut self, mode: OperationMode, wake: impl FnOnce() + Send + Sync + 'static) -> bool
+        行为：重复启动返回false。已有串行持有者或非队首时替换唤醒回调并返回false。队首获准则出队并登记模式，Concurrent立即在锁外唤醒后继。
+    cancel_token(&self) -> CancellationToken--取得队列子令牌
+    finish(self, failure: Option<AgentError>)--调用release
+    release(&mut self, failure: Option<AgentError>)
+        行为：标记已结算，移除登记及待分派id或释放串行权，记录首个错误。锁外通知排空及可运行的后继。
+    impl Drop--未结算则以CleanupFailed释放
+Inner：私有，state: Mutex<State>、cancel: CancellationToken、changed: Notify
+State：私有，closed和serial初始false，pending: VecDeque<String>、entries: BTreeMap<String, Entry>、failure: Option<AgentError>
+    next_wake(&mut self) -> Option<Wake>--无串行持有者时取走队首的唤醒回调
+Entry：私有，identity: Weak<dyn Any + Send + Sync>、mode: Option<OperationMode>、wake: Option<Wake>
+Wake = Box<dyn FnOnce() + Send + Sync>
+```
 
 ```text
 -- 公开，定义于agent_core
@@ -352,8 +383,8 @@ World
     │   ├── state: AgentState
     │   ├── turn: Option<String>
     │   ├── ready槽位
-    │   └── wake槽位
-    ├── MclQueue（mcl_core）
+    │   ├── wake槽位
+    │   └── AgentQueue → Arc<Inner>（agent_core）
     ├── Tools（tool_resource_core）
     ├── ToolTasks（tool_core）
     ├── TaskChildBinding（tool_core）→ 创建任务的弱引用

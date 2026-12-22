@@ -116,7 +116,7 @@ mod tests {
     use async_runtime_plugin::AsyncRuntimePlugin;
     use core_plugin::Entity;
     use mcl_core::*;
-    use std::sync::{Arc, Mutex, atomic::Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use storage_core::{StorageOperation, StorageRequest, StorageValue};
     use tokio::sync::oneshot;
@@ -174,37 +174,44 @@ mod tests {
             assert_eq!(message["request_id"], id);
             assert!(message["message"].as_str().unwrap().contains("not started"));
         }
-        let queue = app.world().get_component::<MclQueue>(owner).unwrap();
-        assert!(queue.commands.is_empty());
-        assert!(queue.active.lock().unwrap().is_empty());
-        assert!(!queue.locked.load(Ordering::Acquire));
+        let queue = app
+            .world()
+            .get_component::<agent_core::Agent>(owner)
+            .unwrap()
+            .operations();
+        assert_eq!(queue.pending(), 0);
+        assert_eq!(queue.active(), 0);
+        assert!(!queue.is_serial());
         assert_eq!(app.world().event_snapshot().normal_event_count, 0);
-        let failure = tokio::time::timeout(Duration::from_secs(1), queue.drain.wait())
+        let failure = tokio::time::timeout(Duration::from_secs(1), queue.drain())
             .await
             .unwrap()
             .unwrap_err();
-        assert_eq!(failure.kind, MclErrorKind::CleanupFailed);
+        assert_eq!(failure.kind, agent_core::AgentErrorKind::CleanupFailed);
     }
 
     #[tokio::test]
     async fn unlock_targets_only_the_waiting_queue() {
         let (mut app, owner) = fixture();
         let unrelated = app.world_mut().spawn();
-        app.world_mut().insert_component(owner, MclQueue::default());
-        let queue = app.world().get_component::<MclQueue>(owner).unwrap();
-        queue.locked.store(true, Ordering::Release);
+        let queue = app
+            .world()
+            .get_component::<agent_core::Agent>(owner)
+            .unwrap()
+            .operations()
+            .clone();
+        let mut permit = queue.admit("blocked", &Arc::new(())).unwrap();
+        assert!(permit.try_start(agent_core::OperationMode::Serial, || {}));
         let mut rx = enqueue(&app, owner, "invalid");
         app.tick();
-        let queue = app.world().get_component::<MclQueue>(owner).unwrap();
-        assert!(queue.waiting.swap(false, Ordering::Relaxed));
-        queue.locked.store(false, Ordering::Release);
+        assert_eq!(queue.pending(), 1);
         app.world().emit_event(types::QueueUnlocked(unrelated));
         app.tick();
         assert!(matches!(
             rx.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        app.world().emit_event(types::QueueUnlocked(owner));
+        permit.finish(None);
         app.tick();
         assert!(matches!(
             rx.try_recv().unwrap().unwrap(),
@@ -246,10 +253,10 @@ mod tests {
             assert!(matches!(start.await.unwrap().unwrap(), MclValue::Turn(_)));
             assert_eq!(wakes, [owner]);
             app.world()
-                .get_component::<MclQueue>(owner)
+                .get_component::<agent_core::Agent>(owner)
                 .unwrap()
-                .drain
-                .wait()
+                .operations()
+                .drain()
                 .await
                 .unwrap();
             let runtime = app

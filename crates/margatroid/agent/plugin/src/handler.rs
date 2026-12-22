@@ -12,7 +12,6 @@ use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, World};
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
-use mcl_core::{MclQueue, WorldMclExt};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use storage_core::AgentStorage;
 use tool_core::{TaskChildBinding, ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};
@@ -165,7 +164,6 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
     let ready = agent.ready_receiver();
     world.insert_component(entity, address);
     world.insert_component(entity, agent);
-    world.insert_component(entity, MclQueue::default());
     world.insert_component(entity, Tools::new());
     world.insert_component(entity, ToolTasks::new());
     world.insert_component(entity, ActiveInference::default());
@@ -417,7 +415,7 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
 }
 
 struct CloseContext {
-    drain: mcl_core::MclDrain,
+    drain: agent_core::AgentQueue,
     tasks: ToolTasks,
     inference: Option<inference_core::InferenceHandle>,
     storage: AgentStorage,
@@ -428,8 +426,7 @@ fn prepare_close(world: &mut World, entity: Entity) -> Result<CloseContext, Agen
             return Err(cleanup("close target is no longer an Agent"));
         }
         world.agent_begin_close(entity)?;
-        world.mcl_close(entity).map_err(cleanup)?;
-        let drain = world.mcl_drain(entity).map_err(cleanup)?;
+        let drain = world.get_component::<Agent>(entity).unwrap().operations().clone();
         let tasks = world
             .get_component::<ToolTasks>(entity)
             .ok_or_else(|| cleanup("Agent tasks missing"))?
@@ -460,7 +457,7 @@ async fn close_agent(
 ) -> Result<(), AgentError> {
     let CloseContext { drain, tasks, inference, storage } = context;
     let mut errors = Vec::new();
-    if let Err(e) = drain.wait().await {
+    if let Err(e) = drain.drain().await {
         errors.push(e.to_string());
     }
     if let Some(handle) = inference {

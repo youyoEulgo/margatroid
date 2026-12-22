@@ -12,7 +12,6 @@ use futures_util::{SinkExt, StreamExt};
 use inference_core::{
     ActiveInference, InferenceHandle, InferenceRequest, InferenceResponse, InferenceStopReason,
 };
-use mcl_core::MclQueue;
 use mcl_plugin::MclPlugin;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -162,7 +161,6 @@ impl Harness {
             )
             .unwrap(),
         );
-        app.world_mut().insert_component(agent, MclQueue::default());
         app.world_mut()
             .insert_component(agent, ActiveInference::default());
         app.world_mut().insert_component(agent, ToolTasks::new());
@@ -2155,6 +2153,13 @@ const FILE_ROOT: &str = "/%2Fdemo";
 fn workspace_file_get_head_and_updates_use_actual_working_directory_without_agent_or_registration()
 {
     let mut h = Harness::new();
+    let queue = h
+        .app
+        .world()
+        .get_component::<Agent>(h.agent)
+        .unwrap()
+        .operations()
+        .clone();
     h.app.world_mut().remove_component::<Agent>(h.agent);
     let image = b"\x89PNG\r\n\x1a\nactual-project-image";
     std::fs::write(h.root.path().join("mikuji.png"), image).unwrap();
@@ -2202,14 +2207,8 @@ fn workspace_file_get_head_and_updates_use_actual_working_directory_without_agen
             .select(&[ClientSelector::Broadcast])
             .is_empty()
     );
-    assert!(
-        h.app
-            .world()
-            .get_component::<MclQueue>(h.agent)
-            .unwrap()
-            .commands
-            .is_empty()
-    );
+    assert_eq!(queue.pending(), 0);
+    assert_eq!(queue.active(), 0);
 }
 #[cfg(unix)]
 #[test]

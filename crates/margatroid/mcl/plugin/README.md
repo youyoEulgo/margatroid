@@ -16,10 +16,10 @@
 | --- | --- |
 | `MclPlugin` | 安装命令 System，配置 schedule 与导入资源根目录 |
 | `MclImportConfig` | prompt、tool、sandbox 三个资源根路径 |
-| `MclQueue` | 每个目标的排队命令、执行锁与活动请求 |
+| `PendingCommands` | 已受理的命令内容、解析结果及 Agent 操作凭证 |
 | `CommandContext` | 一次命令持有的请求、操作、取消与领域调用材料 |
 | 完成 guard | 直接回复、活动移除、drain 更新及执行锁释放 |
-| `MclDrain` | 等待实际执行、审计及回复收口 |
+| `AgentQueue::drain` | 等待实际执行、审计及回复收口 |
 
 公开安装 API 为 `MclPlugin::new()`、`with_schedule(...)` 和 `with_import_config(...)`；其余执行细节通过 core 命令及结果交接。
 
@@ -53,7 +53,7 @@ app.add_plugin(RuntimePlugin::default())
 2. 发送 `MclCommand`；处理者校验来源 Address、可选宿主实例和目标 Starting/Running 状态，随后解析指令并加入目标队列。
 3. 对 `CREATE TEMP BLOCK msg (context)` 执行创建，再以 `INJECT ? TO msg.context` 绑定用户消息数组，最后提交 `GET msg.context`。
 4. Storage 回复后，执行方完成审计并通过原 oneshot 返回 `MclValue::Array(MessageArray::Message(...))`。
-5. 应用关闭时调用 core 的 `mcl_close`，在 World 外等待 `mcl_drain(...).wait().await`。
+5. 应用关闭时由 Agent 关闭队列，在 World 外等待 `queue.drain().await`。
 
 文本与 JSON 参数的写法见 [领域示例](../README.md)，完整语法见 [上级 base.lua](../../../../../base.lua)。
 

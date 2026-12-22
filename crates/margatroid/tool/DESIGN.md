@@ -163,7 +163,7 @@ tool_execute_system(world: &mut World)
     行为：
         在中止schedule之后执行；
         克隆本帧ToolExecuteRequest，逐个调用handle_tool_execute。
-        Registered变体逐请求复检原Agent身份、回合及权限；Path变体仅要求initiator实体存在并拥有ToolTasks，不要求Agent、Tools、MclQueue或AgentStorage。
+        Registered变体逐请求复检原Agent身份、回合及权限；Path变体仅要求initiator实体存在并拥有ToolTasks，不要求Agent、Tools或AgentStorage。
 
 install_host_requests(app: &mut App)（plugin/src/handler.rs）
     行为：在PRE_UPDATE注册host_requests，声明HostEvent与CleanupToolTask。

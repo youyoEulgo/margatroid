@@ -1,6 +1,6 @@
 # mcl_core
 
-`mcl_core` 提供 MCL 解析器、语法树、命令事件、结果值与队列生命周期契约。Rust 宿主可直接解析指令，也可向 [mcl_plugin](../plugin/README.md) 发送 `MclCommand` 完成领域执行。
+`mcl_core` 提供 MCL 解析器、语法树、命令事件、结果值与表达式。Rust 宿主可直接解析指令，也可向 [mcl_plugin](../plugin/README.md) 发送 `MclCommand` 完成领域执行。
 
 包依赖为 `margatroid_message`、mecs `core_plugin`、Serde、TOML 与 Tokio。完整命令语法见 [上级 base.lua](../../../../../base.lua)。
 
@@ -17,7 +17,6 @@
 | `Expression` / `Reference` | 独立的不可变消息表达式与 Block、消息资源引用 |
 | `MclCommand` / `MclReply` | 来源与目标、取消、执行关联及 oneshot |
 | `MclValue` / `MessageArray` | 领域结果与结构化消息数组 |
-| `MclQueue` / `MclDrain` | 接收队列、执行锁、取消与真实收口 |
 
 `parse_instruction(&MclInstruction)` 返回 `Result<MclOperation, MclError>`；`parse_selector(&str)` 与 `validate_identifier(&str)` 提供选择器和名称校验。
 
@@ -69,15 +68,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 关闭与收口
 
-`WorldMclExt::mcl_close(target)` 将目标队列设为停止受理，并触发共享取消令牌；`mcl_drain(target)` 返回可克隆的 `MclDrain`。调用方在 World 外执行 `drain.wait().await` 等待 outstanding 归零，实际清理错误随结果返回。
-
-`MclQueue` 跟踪 FIFO、活动命令与执行锁。`MclDrain::started()`、`completed(error)` 及 `wait()` 为执行方提供计数和等待契约。
+操作受理、串行与排空由 [AgentQueue](../../agent/core/README.md) 管理。MCL Core 不持有执行队列。
 
 ## 源码与测试导航
 
-- [公开导出、解析器与 World 扩展](src/lib.rs)。
+- [公开导出、解析器](src/lib.rs)。
 - [独立表达式与内联测试](src/expression.rs)：引用去重、快照复用、选择与资源上限。
 - [指令、语法树与结果](src/types.rs)。
-- [命令与回复事件](src/events.rs)、[队列组件](src/components.rs)、[错误分类](src/error.rs)。
+- [命令与回复事件](src/events.rs)、[错误分类](src/error.rs)。
 - [语法与序列化测试](tests/syntax.rs)：CONFIG、Block、选择器、快照、turn/tag。
 - [完整执行测试](../../compose/tests/mcl_commands.rs)：真实来源、领域回复、队列关闭和历史。

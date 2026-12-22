@@ -137,103 +137,88 @@ pub(crate) fn handle_command(world: &mut World, mut request: MclCommand) {
         if request.cancel.is_cancelled() {
             return Err(error(MclErrorKind::Cancelled, "MCL request was cancelled"));
         }
-        if !world.contains_component::<MclQueue>(request.target) {
-            world.insert_component(request.target, MclQueue::default());
-        }
-        let queue = world.get_component_mut::<MclQueue>(request.target).unwrap();
-        if !queue.accepting || queue.cancel.is_cancelled() {
-            return Err(error(MclErrorKind::Closed, "MCL queue is closed"));
-        }
-        if queue.commands.iter().any(|queued| queued.id == request.id)
-            || queue.active.lock().unwrap().contains_key(&request.id)
-        {
-            return Err(error(MclErrorKind::ParseFailed, "duplicate MCL request id"));
-        }
-        queue.drain.started();
-        queue.commands.push_back(request.clone());
-        Ok(())
+        let queue = world
+            .get_component::<Agent>(request.target)
+            .unwrap()
+            .operations();
+        queue.admit(&request.id, &request.reply).map_err(|failure| {
+            if failure.kind == agent_core::AgentErrorKind::InvalidRequest {
+                error(MclErrorKind::ParseFailed, "duplicate MCL request id")
+            } else {
+                error(MclErrorKind::Closed, "Agent queue is closed")
+            }
+        })
     })();
-    if let Err(error) = accepted {
-        respond(&request, Err(error));
+    let permit = match accepted {
+        Ok(permit) => permit,
+        Err(error) => return respond(&request, Err(error)),
+    };
+    let target = request.target;
+    if !world.contains_component::<PendingCommands>(target) {
+        world.insert_component(target, PendingCommands::default());
     }
+    let operation = parse_instruction(&request.instruction);
+    world
+        .get_component_mut::<PendingCommands>(target)
+        .unwrap()
+        .0
+        .push_back(PendingCommand {
+            request,
+            operation,
+            permit,
+        });
 }
 
 pub(crate) fn handle_queue(world: &mut World, target: Entity) {
+    let events = world.event_sender();
     loop {
-        let Some(queue) = world.get_component_mut::<MclQueue>(target) else {
+        let Some(queue) = world.get_component_mut::<PendingCommands>(target) else {
             return;
         };
-        if queue.commands.is_empty() {
+        let Some(head) = queue.0.front_mut() else {
             return;
-        }
-        // Register the waiter under the same lock used to release the active command.
-        if queue.locked.load(Ordering::Acquire) {
-            let _active = lock(&queue.active);
-            if queue.locked.load(Ordering::Acquire) {
-                queue.waiting.store(true, Ordering::Relaxed);
-                return;
+        };
+        let mode = match &head.operation {
+            Ok(MclOperation::Effect { name, .. })
+                if matches!(name.as_str(), "tool_call" | "inference" | "finish_turn") =>
+            {
+                agent_core::OperationMode::Concurrent
             }
-        }
-        let Some(request) = queue.commands.pop_front() else {
-            return;
+            _ => agent_core::OperationMode::Serial,
         };
-        let rejected =
-            if !queue.accepting || queue.cancel.is_cancelled() || request.cancel.is_cancelled() {
-                Some(error(
+        let wake = events.clone();
+        if !head
+            .permit
+            .try_start(mode, move || wake.send_event(QueueUnlocked(target)))
+        {
+            return;
+        }
+        let PendingCommand {
+            request,
+            operation,
+            permit,
+        } = queue.0.pop_front().unwrap();
+        let cancel = permit.cancel_token();
+        let prepared = (|| {
+            if cancel.is_cancelled() || request.cancel.is_cancelled() {
+                return Err(error(
                     MclErrorKind::Cancelled,
                     "MCL command cancelled before execution",
-                ))
-            } else {
-                None
-            };
-        if let Some(failed) = rejected {
-            respond(&request, Err(failed));
-            queue.drain.completed(None);
-            continue;
-        }
-        let source_cancel = match validate_source(world, &request) {
-            Ok(token) => token,
-            Err(failed) => {
-                respond(&request, Err(failed));
-                world
-                    .get_component::<MclQueue>(target)
-                    .unwrap()
-                    .drain
-                    .completed(None);
+                ));
+            }
+            Ok((validate_source(world, &request)?, operation?))
+        })();
+        let (source_cancel, operation) = match prepared {
+            Ok(values) => values,
+            Err(failure) => {
+                respond(&request, Err(failure));
+                permit.finish(None);
                 continue;
             }
         };
-        let operation = match parse_instruction(&request.instruction) {
-            Ok(operation) => operation,
-            Err(failed) => {
-                respond(&request, Err(failed));
-                world
-                    .get_component::<MclQueue>(target)
-                    .unwrap()
-                    .drain
-                    .completed(None);
-                continue;
-            }
-        };
-        let owns_lock = !matches!(&operation,MclOperation::Effect{name,..}if matches!(name.as_str(),"tool_call"|"inference"|"finish_turn"));
-        let queue = world.get_component_mut::<MclQueue>(target).unwrap();
-        if owns_lock {
-            queue.locked.store(true, Ordering::Release);
-        }
-        queue
-            .active
-            .lock()
-            .unwrap()
-            .insert(request.id.clone(), request.reply.clone());
-        let cancel = queue.cancel.child_token();
         let completion = CommandCompletion {
             request: request.clone(),
-            active: queue.active.clone(),
-            locked: queue.locked.clone(),
-            waiting: queue.waiting.clone(),
-            owns_lock,
-            drain: queue.drain.clone(),
-            world: world.event_sender(),
+            permit: Some(permit),
             started: false,
             settled: false,
         };
@@ -1150,17 +1135,9 @@ fn check_action(
         ));
     }
     validate_source(world, request)?;
-    let queue = world
-        .get_component::<MclQueue>(request.target)
-        .ok_or_else(|| error(MclErrorKind::Closed, "MCL queue is missing"))?;
-    if !queue.accepting
-        || queue.cancel.is_cancelled()
-        || !queue
-            .active
-            .lock()
-            .unwrap()
-            .get(&request.id)
-            .is_some_and(|reply| Arc::ptr_eq(reply, &request.reply))
+    if !world
+        .get_component::<Agent>(request.target)
+        .is_some_and(|agent| agent.operations().owns(&request.id, &request.reply))
     {
         return Err(error(
             MclErrorKind::Closed,

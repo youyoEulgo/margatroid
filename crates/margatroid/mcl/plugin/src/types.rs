@@ -29,14 +29,18 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(crate) struct PendingCommand {
+    pub request: MclCommand,
+    pub operation: Result<MclOperation, mcl_core::MclError>,
+    pub permit: agent_core::OperationPermit,
+}
+#[derive(Default)]
+pub(crate) struct PendingCommands(pub std::collections::VecDeque<PendingCommand>);
+impl core_plugin::Component for PendingCommands {}
+
 pub(crate) struct CommandCompletion {
     pub request: MclCommand,
-    pub active: std::sync::Arc<Mutex<BTreeMap<String, mcl_core::MclReply>>>,
-    pub locked: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pub waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pub owns_lock: bool,
-    pub drain: mcl_core::MclDrain,
-    pub world: RuntimeEventSender,
+    pub permit: Option<agent_core::OperationPermit>,
     pub started: bool,
     pub settled: bool,
 }
@@ -56,22 +60,13 @@ impl CommandCompletion {
                 )
             })
             .cloned();
-        let wake = {
-            use std::sync::atomic::Ordering;
-            let mut active = lock(&self.active);
-            active.remove(&self.request.id);
-            if self.owns_lock {
-                self.locked.store(false, Ordering::Release);
-                self.waiting.swap(false, Ordering::Relaxed)
-            } else {
-                false
-            }
-        };
         super::handler::respond(&self.request, result);
-        self.drain.completed(cleanup);
-        if wake {
-            self.world.send_event(QueueUnlocked(self.request.target));
-        }
+        self.permit.take().unwrap().finish(cleanup.map(|error| {
+            agent_core::AgentError::new(
+                agent_core::AgentErrorKind::CleanupFailed,
+                error.to_string(),
+            )
+        }));
     }
 }
 impl Drop for CommandCompletion {

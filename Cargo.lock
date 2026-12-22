@@ -22,6 +22,7 @@ dependencies = [
  "core_plugin",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -49,7 +50,6 @@ dependencies = [
  "core_plugin",
  "futures-util",
  "inference_core",
- "mcl_core",
  "serde_json",
  "storage_core",
  "tempfile",

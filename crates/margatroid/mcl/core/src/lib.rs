@@ -1,38 +1,15 @@
-mod components;
 mod effect;
 mod error;
 mod events;
 mod expression;
 mod types;
 
-pub use components::MclQueue;
 pub use effect::{Effect, EffectFailure, EffectStep};
-use core_plugin::{Entity, World};
 pub use error::{MclError, MclErrorKind};
 pub use events::{MclCommand, MclReply};
 pub use expression::{Expression, Reference};
 use std::collections::BTreeSet;
 pub use types::*;
-
-pub trait WorldMclExt {
-    fn mcl_close(&mut self, target: Entity) -> Result<(), MclError>;
-    fn mcl_drain(&self, target: Entity) -> Result<MclDrain, MclError>;
-}
-impl WorldMclExt for World {
-    fn mcl_close(&mut self, target: Entity) -> Result<(), MclError> {
-        let queue = self
-            .get_component_mut::<MclQueue>(target)
-            .ok_or_else(|| MclError::new(MclErrorKind::TargetMissing, "MCL queue missing"))?;
-        queue.accepting = false;
-        queue.cancel.cancel();
-        Ok(())
-    }
-    fn mcl_drain(&self, target: Entity) -> Result<MclDrain, MclError> {
-        self.get_component::<MclQueue>(target)
-            .map(|queue| queue.drain.clone())
-            .ok_or_else(|| MclError::new(MclErrorKind::TargetMissing, "MCL queue missing"))
-    }
-}
 
 fn invalid(message: &str) -> MclError {
     MclError::new(MclErrorKind::ParseFailed, message)

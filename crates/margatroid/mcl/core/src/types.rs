@@ -1,8 +1,5 @@
-use crate::MclError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-use tokio::sync::Notify;
 
 #[derive(Clone, Debug)]
 pub enum MclSource {
@@ -125,47 +122,4 @@ pub enum MclValue {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MessageArray {
     Message(Vec<Value>),
-}
-
-#[derive(Clone, Default)]
-pub struct MclDrain {
-    inner: Arc<DrainInner>,
-}
-#[derive(Default)]
-struct DrainInner {
-    state: Mutex<DrainState>,
-    changed: Notify,
-}
-#[derive(Default)]
-struct DrainState {
-    outstanding: usize,
-    error: Option<MclError>,
-}
-impl MclDrain {
-    pub fn started(&self) {
-        self.inner.state.lock().unwrap().outstanding += 1;
-    }
-    pub fn completed(&self, error: Option<MclError>) {
-        let mut state = self.inner.state.lock().unwrap();
-        state.outstanding = state.outstanding.saturating_sub(1);
-        if error.is_some() {
-            state.error = error;
-        }
-        drop(state);
-        self.inner.changed.notify_waiters();
-    }
-    pub async fn wait(&self) -> Result<(), MclError> {
-        loop {
-            let notified = self.inner.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let state = self.inner.state.lock().unwrap();
-                if state.outstanding == 0 {
-                    return state.error.clone().map_or(Ok(()), Err);
-                }
-            }
-            notified.await;
-        }
-    }
 }

@@ -8,7 +8,6 @@ agent_core = { path = "../core" }
 workspace_core = { path = "../../workspace/core" }
 tool_core = { path = "../../tool/core" }
 inference_core = { path = "../../inference/core" }
-mcl_core = { path = "../../mcl/core" }
 storage_core = { path = "../../storage/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 address = { path = "../../address" }

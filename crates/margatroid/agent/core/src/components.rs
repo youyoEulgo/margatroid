@@ -11,6 +11,7 @@ pub type AgentSessionPersistence =
     Arc<dyn Fn(Option<&str>) -> Result<(), AgentError> + Send + Sync>;
 
 pub struct Agent {
+    operations: crate::AgentQueue,
     pub(crate) workspace: Entity,
     pub(crate) parent: Entity,
     pub(crate) task_id: String,
@@ -27,6 +28,7 @@ pub struct Agent {
 impl Agent {
     pub fn new(workspace: Entity, parent: Entity, task_id: String, project_root: PathBuf) -> Self {
         Self {
+            operations: crate::AgentQueue::default(),
             workspace,
             parent,
             task_id,
@@ -40,6 +42,9 @@ impl Agent {
             ready: watch::channel(AgentReadyState::Pending).0,
             wake: Arc::new(Mutex::new(AgentWakeSlot::new())),
         }
+    }
+    pub fn operations(&self) -> &crate::AgentQueue {
+        &self.operations
     }
     pub fn workspace(&self) -> Entity {
         self.workspace
@@ -116,6 +121,7 @@ impl Agent {
         Ok(changed)
     }
     pub(crate) fn begin_close(&mut self) -> bool {
+        self.operations.close();
         let changed = self.state != AgentState::Closing || self.turn.is_some();
         self.state = AgentState::Closing;
         self.turn = None;
@@ -126,6 +132,7 @@ impl Agent {
 }
 impl Drop for Agent {
     fn drop(&mut self) {
+        self.operations.close();
         self.ready.send_replace(AgentReadyState::Closed);
         self.wake.lock().unwrap_or_else(|e| e.into_inner()).close();
     }

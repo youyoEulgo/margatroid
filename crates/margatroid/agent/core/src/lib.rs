@@ -1,6 +1,8 @@
 mod components;
 mod error;
 mod events;
+mod queue;
+pub use queue::{AgentQueue, OperationPermit, OperationMode};
 mod sync;
 mod types;
 pub use components::{Agent, AgentSessionPersistence};

@@ -19,8 +19,8 @@ method(args) -> xxx
 ```
 
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  解析入口与队列扩展；Plugin安装
-# components  core/src/components.rs  MclQueue
+# lib         core/src/lib.rs；plugin/src/lib.rs  解析入口；Plugin安装
+# components  plugin/src/types.rs  待分派命令载荷
 # events      core/src/events.rs；plugin/src/types.rs  MclCommand与内部队列通知
 # system      plugin/src/system.rs；plugin/src/handler.rs  指令调度与效果请求路由
 # handler     plugin/src/handler.rs；plugin/src/evaluate.rs  参数求值、消息来源解析及领域调用
@@ -51,18 +51,6 @@ parse_instruction(instruction: &MclInstruction) -> Result<MclOperation, MclError
 ## 类型
 
 ```text
--- 公开，定义于mcl_core
-WorldMclExt：队列访问扩展，公开trait
-    mcl_close(&mut self, target: Entity) -> Result<(), MclError>
-        行为：
-            关闭入队门，取消在途命令，排队项转入取消收口。
-    mcl_drain(&self, target: Entity) -> Result<MclDrain, MclError>
-        行为：
-            取得共享收口等待能力。
-    impl WorldMclExt for World
-```
-
-```text
 -- 公开，定义于mcl_plugin
 MclPlugin：MCL执行插件
     schedule: String
@@ -80,18 +68,12 @@ MclPlugin：MCL执行插件
 ## 类型
 
 ```text
--- 公开
-MclQueue：目标Entity的命令队列，公开组件
-    commands: VecDeque<MclCommand>
-    locked: Arc<AtomicBool>--跨线程指令锁；Acquire读取，Release解锁
-    waiting: Arc<AtomicBool>--初始false，active锁内登记和消费队列唤醒需求
-    active: Arc<Mutex<BTreeMap<String,MclReply>>>--实际在途id及原回复身份，不是返回队列
-    accepting: bool
-    drain: MclDrain
-    cancel: CancellationToken
-    default() -> Self
-        行为：同步创建空命令和active集合、未关闭cancel及接受门，不要求Driver VM或文件资源。
-    impl Component for MclQueue
+-- crate公开，定义于mcl_plugin
+PendingCommands(VecDeque<PendingCommand>)：目标实体的命令载荷组件，默认空，impl Component
+PendingCommand
+    request: MclCommand
+    operation: Result<MclOperation, MclError>
+    permit: agent_core::OperationPermit
 ```
 
 # events
@@ -179,14 +161,15 @@ Message::run(&self, effect: Effect) -> Future<Output = Result>
 handle_command(world: &mut World, request: MclCommand)
     行为：
         核对实体来源的地址及实际Lua执行实例，或外部来源的身份与连接取消状态；校验目标Entity、入队门及重复id；目标统一仅Starting/Running可接受。
-        入目标FIFO；
+        调用目标Agent.operations().admit登记id及原reply身份，按需挂载PendingCommands，将请求、解析结果和凭证入队；
         拒绝通过reply返回错误。
 
 handle_queue(world: &mut World, target: Entity)
     行为：
-        空队列返回；locked为true时取得active锁并复查，仍锁定则置waiting为true并返回；否则pop_front，取消/无效来源/语法错误直接原oneshot回复并drain.completed，继续下一条；
-        工具调用、推理及等待推理收口的finish_turn不持队列锁，其他操作先store(true)再提交Future；
-        分派时登记active[id]=原reply、取得目标Session/turn/Prompt快照及CommandCompletion，构造owned CommandContext；
+        无待分派载荷则返回。工具调用、推理、finish_turn采用Concurrent，其余采用Serial。
+        对队首凭证调用try_start，未获准则由登记的回调发送QueueUnlocked(target)唤醒，本次返回。
+        获准后弹出队首，取消、无效来源、解析失败直接回复并完成凭证，继续下一条。
+        成功时由CommandCompletion持有凭证，取得目标instance、turn、Prompt快照并构造CommandContext。
         仅历史追加和Block快照、列表及恢复克隆目标AgentStorage；调用AsyncRuntimeHandle::spawn提交owned执行Future，提交后回到循环检查剩余命令及执行锁；
         spawn返回Err时未启动的Future已释放，CommandCompletion::drop完成错误回复及解锁，继续分派下一条；
         不处理MCL返回事件，不在队列保留已分派命令，不实现隔离或多指令事务。
@@ -316,20 +299,15 @@ CommandContext：执行材料--原MclCommand、MclOperation、owned存储与执�
     completion: CommandCompletion--执行Future持有的收尾guard
 CommandCompletion：执行收尾guard
     request: MclCommand
-    active: Arc<Mutex<BTreeMap<String,MclReply>>>
-    locked: Arc<AtomicBool>
-    waiting: Arc<AtomicBool>
-    owns_lock: bool
-    drain: MclDrain
-    world: RuntimeEventSender
+    permit: Option<OperationPermit>
     started: bool--初始false，execute_command首次执行时设为true
     settled: bool
     finish(&mut self,result:Result<MclValue,MclError>)
-        行为：至多一次；记录CleanupFailed/CommitUnknown供drain；在active锁内移除请求，持锁者Release解锁并用swap(false)取走waiting；锁外通过原reply回复后drain.completed，仅取到true时发送QueueUnlocked(request.target)。
+        行为：至多一次，先通过原reply回复，取出凭证finish；仅CleanupFailed或CommitUnknown转为Agent清理错误。
     Drop
         行为：没有确认结果则以CleanupFailed收尾，不留下锁或丢失原reply。
 check_action(world,request,cancel)
-    行为：复检取消及来源、目标受理门，active必须含同id且Arc::ptr_eq匹配原reply；不要求命令仍位于队首。
+    行为：复检取消及来源、目标受理门，AgentQueue::owns必须确认同id的活动请求匹配原reply分配身份；不要求命令仍位于队首。
 ```
 
 # types pub
@@ -481,11 +459,6 @@ MclValue：命令返回值，公开枚举
     BlockSnapshots(serde_json::Value)--指定Block的timeline与已提交快照映射，不含其他Block
     Inference { message: serde_json::Value, stop_reason: String }
     Import { kind: ImportKind, alias: String }
-
-MclDrain：线程安全收口能力
-    wait(&self) -> Future<Output = Result<(), MclError>>
-        行为：
-            等待outstanding归零后才返回已记录清理错误或成功；不会因一个在途请求先失败而略过其他尚未完成请求。
 ```
 
 # error
@@ -533,7 +506,8 @@ Lua执行实例
 ```text
 Agent Entity
 ├── Agent（agent_core）
-├── MclQueue（mcl_core）
+│   └── AgentQueue（agent_core）
+├── PendingCommands（mcl_plugin，按需挂载）
 ├── 数据库及设置路径（所属领域）
 └── 各资源alias到路径的集合（所属领域core）
 

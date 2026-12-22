@@ -812,7 +812,7 @@ example arguments:
 
 ## 执行与错误处理
 
-目标队列按FIFO受理命令。CONFIG、Block、IMPORT及普通状态效果持有执行锁至操作与审计结束；inference、tool_call和finish_turn在异步等待期间允许后续命令分派。Agent关闭时，队列停止受理并请求取消，调用方通过MclDrain等待已受理执行与回复完成。
+目标队列按FIFO受理命令。CONFIG、Block、IMPORT及普通状态效果持有执行锁至操作与审计结束；inference、tool_call和finish_turn在异步等待期间允许后续命令分派。Agent关闭时，队列停止受理并请求取消，调用方通过AgentQueue::drain等待已受理执行与回复完成。
 
 常见错误类别：
 

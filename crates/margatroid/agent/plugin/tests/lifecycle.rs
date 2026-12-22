@@ -186,7 +186,7 @@ fn creates_all_components_synchronously_and_closes_storage_without_finishing_cre
     assert_eq!(agent.task_owner(), (f.workspace, "driver"));
     assert_eq!(agent.state(), AgentState::Starting);
     assert!(world.contains_component::<Address>(entity));
-    assert!(world.contains_component::<mcl_core::MclQueue>(entity));
+    assert_eq!(agent.operations().pending(), 0);
     assert!(world.contains_component::<tool_resource_core::Tools>(entity));
     assert!(world.contains_component::<ToolTasks>(entity));
     assert!(world.contains_component::<inference_core::ActiveInference>(entity));
@@ -389,14 +389,14 @@ fn rejects_missing_task_and_duplicate_address() {
 
 #[test]
 fn close_waits_for_mcl_and_actual_inference_exit() {
-    use mcl_core::WorldMclExt;
     let mut f = Fixture::new(quiet());
     let (req, mut rx) = f.request();
     f.app.world().send_event(req);
     let handle = f.until(&mut rx).unwrap();
     let entity = handle.entity();
-    let drain = f.app.world().mcl_drain(entity).unwrap();
-    drain.started();
+    let queue = f.app.world().get_component::<Agent>(entity).unwrap().operations();
+    let mut permit = queue.admit("worker", &Arc::new(())).unwrap();
+    assert!(permit.try_start(agent_core::OperationMode::Concurrent, || {}));
     let released = Arc::new(AtomicBool::new(false));
     let stopped = Arc::new(AtomicBool::new(false));
     let inference = inference_core::InferenceHandle {
@@ -441,7 +441,7 @@ fn close_waits_for_mcl_and_actual_inference_exit() {
     assert!(inference.cancel.is_cancelled());
     assert!(f.storage.is_open());
     assert!(f.app.world().is_alive(entity));
-    drain.completed(None);
+    permit.finish(None);
     for _ in 0..50 {
         f.tick();
         std::thread::yield_now();

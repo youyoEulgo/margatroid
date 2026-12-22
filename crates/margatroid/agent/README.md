@@ -18,7 +18,7 @@ Lua 任务通过创建请求得到 `AgentHandle`，等待 ready 后开展交互�
 再提交 `StartAgent<AgentStorage>`。请求携带父地址下的 Agent 地址、
 绝对项目目录和 UI 目录，以及接收结果的 oneshot。
 
-AgentPlugin 在调度帧中校验这些条件并创建实体，安装 MCL 队列、工具集合、
+AgentPlugin 在调度帧中校验这些条件并创建实体，由 Agent 持有操作队列，实体挂载工具集合、
 工具任务、推理状态和存储，再把 handle 绑定到创建任务。发布实体前从已打开存储恢复稳定会话身份和扩展；运行实例身份每次重新生成。扩展更新经统一World入口先提交存储，成功后才改变内存并发布，失败保持原值。
 调用方获得 handle 后，通过 ready 流程进入 Running，随后使用 MCL 开始回合。
 

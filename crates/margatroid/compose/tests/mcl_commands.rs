@@ -1310,12 +1310,8 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
         fixture
             .app
             .world()
-            .get_component::<MclQueue>(fixture.owner)
-            .unwrap()
-            .active
-            .lock()
-            .unwrap()
-            .is_empty()
+            .get_component::<Agent>(fixture.owner)
+            .unwrap().operations().active() == 0
     );
 }
 
@@ -1388,13 +1384,13 @@ async fn closing_queue_cancels_domain_and_waits_for_reply_before_drain() {
     let mut first = fixture.enqueue("EFFECT inference ?", vec![json!([user("question")])]);
     let recorded = fixture.inference.clone();
     tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
-    let drain = fixture.app.world().mcl_drain(fixture.owner).unwrap();
-    fixture.app.world_mut().mcl_close(fixture.owner).unwrap();
+    let queue = fixture.app.world().get_component::<Agent>(fixture.owner).unwrap().operations().clone();
+    queue.close();
     let mut queued = fixture.enqueue("CONFIG SET ? ?", vec![json!("must_not_exist"), json!(true)]);
 
     let request = fixture.inference.lock().unwrap()[0].clone();
     assert!(request.cancel.is_cancelled());
-    let mut waiting = Box::pin(drain.wait());
+    let mut waiting = Box::pin(queue.drain());
     assert!(
         tokio::time::timeout(Duration::from_millis(5), &mut waiting)
             .await
@@ -3395,10 +3391,8 @@ async fn queued_config_updates_and_reads_wait_for_actual_prior_commit() {
         !fixture
             .app
             .world()
-            .get_component::<MclQueue>(fixture.owner)
-            .unwrap()
-            .locked
-            .load(Ordering::Acquire)
+            .get_component::<Agent>(fixture.owner)
+            .unwrap().operations().is_serial()
     );
 }
 
