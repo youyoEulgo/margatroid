@@ -2,6 +2,8 @@ mod effect;
 mod error;
 mod events;
 mod expression;
+mod gateway;
+pub use gateway::{MessageAction,MessageGateway,MessageFailure,MessageCall};
 mod types;
 
 pub use effect::{Effect, EffectFailure, EffectStep};

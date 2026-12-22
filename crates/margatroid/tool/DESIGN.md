@@ -18,8 +18,8 @@ method(args) -> xxx
 # components  core/src/components.rs；core/src/execution.rs  ToolTasks与LuaExecutionTask
 # events      core/src/events.rs  ToolExecuteRequest
 # system      plugin/src/system.rs；plugin/src/handler.rs；plugin/src/services.rs  工具请求、宿主请求及服务事件路由
-# handler     plugin/src/handler.rs；plugin/src/handler/diagnostics.rs；plugin/src/services.rs；core/src/sync.rs  执行监督、诊断、宿主服务和任务更新
-# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/services.rs；core/src/execution.rs；core/src/types.rs  执行上下文、runner协议与服务绑定
+# handler     plugin/src/handler.rs；plugin/src/handler/diagnostics.rs；plugin/src/services.rs；plugin/src/message.rs；core/src/sync.rs  执行监督、诊断、消息会话、宿主服务和任务更新
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/services.rs；plugin/src/message.rs；core/src/execution.rs；core/src/types.rs  执行上下文、消息凭证、runner协议与服务绑定
 # types pub   core/src/types.rs；core/src/lifetime.rs；core/src/sync.rs；core/src/components.rs  工具调用、结果、任务生命周期与同步观察
 # error       core/src/error.rs  ToolError
 ```
@@ -173,7 +173,7 @@ host_requests(world: &mut World)
     提交闭包：None
     产出事件：注册作用域释放时发送HostEvent::Revoke对应请求
     oneshot回复：ToolReply<T> = Reply<Result<T, ToolError>>
-    行为：顺序取走HostRequest，处理Check、Register、Revoke、Revoked、Agents、Target、Read、Send、Services、Logs。Caller携带实体、任务ID与实际句柄；按调用核对身份，注册与撤销使用同一队列。随后提交CleanupToolTask::supervise，拒绝受理时回复CleanupFailed。
+    行为：顺序取走HostRequest，处理Check、Register、Revoke、Revoked、Agents、Target、Read、Send、Services、Message、Logs。Message调用resolve_services再交message_route。Caller携带实体、任务ID与实际句柄；按调用核对身份，注册与撤销使用同一队列。随后提交CleanupToolTask::supervise，拒绝受理时回复CleanupFailed。
 host_request<T: Send + 'static>(sender: &Weak<RuntimeEventSender>, build: impl FnOnce(ToolReply<T>) -> HostRequest) -> Future<Output=Result<T, ToolError>>
     行为：创建Reply通道，就地构造并发送具名请求，释放sender后等待结果；来源或回复丢失报CleanupFailed。
 
@@ -271,7 +271,7 @@ run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, sandbox_s
         直接启动可信supervisor，传递执行材料及可选规范沙箱脚本路径；--sandbox后只跟脚本路径。
         不建立内存cgroup、systemd scope或全局MemoryPool，不设置外部进程内存额度。
         独立writer任务串行写RunnerRequest和HostFrame，diagnostic_drain独立读取stderr；主select循环持续读取stdout及任务输入。
-        RunnerFrame::Host立即加入FuturesUnordered pending_hosts，响应完成后经writer发送；不在stdout读取分支串行await Host调用，避免子Agent关闭期间停止泵送清理消息。
+        RunnerFrame::Host的message请求进入独立pending_messages，最多1024个；其他调用进入pending_hosts。响应完成后经writer发送；不在stdout读取分支串行await Host调用。退出交换时先取消Session并等全部在途消息请求结束，再丢弃句柄表。
         主循环同时受cancel及lifetime_expired驱动；pending Host调用的等待取消不会取消create_agent已独立spawn的创建监督，任务finish_task仍等真实创建watch。
         取消或超时向supervisor发送终止请求，继续等待真实后代回收证明、supervisor退出和两端管道收口。
         清理失败保持监督，不以丢弃Future或收到Return冒充清理成功。
@@ -573,6 +573,36 @@ ProcessSession：原始子进程userdata
 # types
 
 ## 类型
+
+```text
+-- plugin/src/message.rs，独立worker执行实例
+Id = [u8; 16]--随机句柄
+Step = (String, Map<String, Value>)
+Request：release: Vec<Id>、op: Op，拒绝未知字段
+Op：FromTable(Value) | Inspect(Id,String) | Add(Id,Id) | Index(Id,i64) | Slice(Id,Option<i64>,Option<i64>) | Eval(Vec<Token>) | Run(Id,Vec<Step>)
+Token：Text(String) | Add | Index(i64) | Slice(Option<i64>,Option<i64>)
+Handles(HashMap<Id,Message>)
+    get(id)--只克隆本会话的消息，未知句柄失败
+    release(ids)--移除指定句柄
+    insert(msg)--上限1024个句柄、单序列65536项、总计1048576项；getrandom生成id，碰撞拒绝
+Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: Weak<RuntimeEventSender>、owner: Entity、task: String、handle: ToolTaskHandle、cancel: CancellationToken
+    respond(request_id, arguments)--反序列化Request，dispatch结果作为HostFrame::Response返回
+    dispatch(request)--先释放旧句柄；本地内存操作直接执行；Eval按后缀栈重建Expression，Run严格解析全部行为并顺序执行，失败附阶段和步骤，成功登记结果。
+    call(action)--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续不一致拒绝；向MessageGateway提交动作。
+    close()--取消本次会话令牌
+Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
+    request(op)--每256次非观察请求触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄
+Remote(Arc<Lease>)：共享消息凭证；id()首次使用时异步上传本地数据，成功后保存句柄
+Lease：client: Arc<Client>、state: tokio::sync::Mutex<State>；Drop将已上传的句柄加入released
+State：Local(Value) | Handle(Id)
+Outcome(Result<Remote,Value>)：unwrap返回消息与nil或nil与错误
+Plan(Vec<Step>)：右移按序组合
+Expr(Arc<Client>,Expression,Vec<Token>)：本地解析和组合，eval时才发送后缀序列
+-- plugin/src/services.rs
+MessageRoute = (MessageGateway,MclSource,Entity,String)
+message_route(world: &World, identity: LuaExecutionIdentity) -> Result<MessageRoute,LuaRuntimeError>
+    行为：验证执行身份、地址及Workspace状态，已有唯一绑定则核对Agent实例、parent和存储，未绑定使用来源Agent，多绑定拒绝；返回来源及实际目标。
+```
 
 私有：
 ```text

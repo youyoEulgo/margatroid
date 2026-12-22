@@ -138,7 +138,7 @@ lookup_driver_turn_system(world: &mut World)
 ```text
 -- plugin/src/message.rs
 install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> mlua::Result<()>
-    行为：将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。仅显式调用install时启用。
+    行为：将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。execute_lua在当前实例具备MessageGateway时安装GatewayHost。
         前两者调用Expression::parse、Effect::new；后者要求消息数组，拒绝显式sequence和超过65536条的输入，再反序列化为Message。
 failure(stage: &str, step: Option<usize>, error: Failure) -> Value
     行为：保留stage、kind、message、retryable及存在的step和details。
@@ -214,7 +214,10 @@ execute_lua(context, environment, logger, processes) -> Future<Output = Result<(
 
 ```text
 -- plugin/src/message.rs
-Failure：kind: String、message: String、retryable: bool、details: Option<Value>
+Failure：重导出mcl_core::MessageFailure
+GatewayHost：gateway: MessageGateway、identity: LuaExecutionIdentity
+    call(&self, action: MessageAction) -> Computation--固定当前VM的owner、地址及实例，以owner为目标并传入实例取消子令牌。
+    impl Host--evaluate提交Evaluate，execute提交Execute，不经文本命令转换。
 Computation = BoxFuture<'static, Result<Message, Failure>>
 Host：Send + Sync + 'static
     evaluate(&self, expression: Expression) -> Computation
@@ -253,6 +256,7 @@ ThreadDone：plugin私有线程退出guard
     impl Drop
         行为：线程执行返回或panic时将done置true，独立join监督随后取得真实线程结果。
 RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、events: RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
+    message_gateway: Option<MessageGateway>--启动时从World克隆
     execution_task: Option<tool_core::ToolTaskHandle>--plugin捕获并校验的本次真实任务能力，不由Lua提供
 StartResult(Result<StartOutput, StartError>)：plugin私有具名事件，impl Event + Clone
 StopResult(Result<StopOutput, StopError>)：plugin私有具名事件，impl Event + Clone
@@ -450,7 +454,7 @@ HttpContext::close_and_wait(&self) -> Future<Output = ()>
 ```
 
 ```text
--- plugin/src/message.rs显式安装后的Lua接口；常规Driver尚未注入此组回调
+-- plugin/src/message.rs在提供MessageGateway时安装的Lua接口
 margatroid.mcl:expression(text: String) -> Expression
     行为：只构造消息表达式。引用和组合均为Expression，不将字符串自动当作已求值消息。
 margatroid.mcl:effect(name: String, options?: Table) -> Effect

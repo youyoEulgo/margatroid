@@ -1,5 +1,90 @@
 use super::*;
 
+#[test]
+fn message_route_requires_unique_live_binding_for_workspace_task() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
+    install(&mut app);
+    let world = app.world_mut();
+    world.insert_resource(mcl_core::MessageGateway::new(|_| panic!("routing is pure")));
+    let owner = world.spawn();
+    let address = world.register_address(owner, "/demo").unwrap();
+    world.insert_component(owner, address);
+    world.insert_component(
+        owner,
+        crate::test_support::workspace(
+            "demo".into(),
+            root.path().join("workspace.yaml"),
+            root.path().into(),
+            workspace_core::WorkspaceState::Running,
+        ),
+    );
+    let tasks = tool_core::ToolTasks::new();
+    let (tx, _) = oneshot::channel();
+    let (task, _) = ToolTaskHandle::new(
+        &Default::default(),
+        "call".into(),
+        "tool".into(),
+        tx,
+        tasks.update_context(),
+        None,
+        crate::test_support::finish(),
+    )
+    .unwrap();
+    tasks.register("creator".into(), task.clone()).unwrap();
+    world.insert_component(owner, tasks);
+    let (_, bound) = register_invocation(world, &task, "creator", owner, root.path(), &json!({}));
+    let identity = LuaExecutionIdentity {
+        source: owner,
+        workspace: owner,
+        address: "/demo".into(),
+        instance: task.execution_id().into(),
+        cancel: task.cancel_token(),
+    };
+    assert!(message_route(world, identity.clone()).is_err());
+    for i in 0..2 {
+        let child = world.spawn();
+        let address = world
+            .register_address(child, &format!("/demo/agent{i}"))
+            .unwrap();
+        world.insert_component(child, address);
+        world.insert_component(
+            child,
+            agent_core::Agent::new(owner, owner, "creator".into(), root.path().into()),
+        );
+        let storage = storage_core::open_storage(
+            &root.path().join(format!("state{i}.sqlite")),
+            &root.path().join(format!("setting{i}.toml")),
+            "[custom]\nvalue=1\n",
+        )
+        .unwrap();
+        world.insert_component(child, storage);
+        handle_bind_agent(
+            world,
+            child,
+            identity.instance.clone(),
+            task.clone(),
+            owner,
+            "creator".into(),
+            bound.clone(),
+        )
+        .unwrap();
+        if i == 0 {
+            let (_, source, target, _) = message_route(world, identity.clone()).unwrap();
+            assert_eq!(target, child);
+            assert_eq!(source.instance(), Some(task.execution_id()));
+            let mut forged = identity.clone();
+            forged.workspace = child;
+            assert!(message_route(world, forged).is_err());
+            let agent = world.remove_component::<agent_core::Agent>(child).unwrap();
+            assert!(message_route(world, identity.clone()).is_err());
+            world.insert_component(child, agent);
+        }
+    }
+    assert!(message_route(world, identity).is_err());
+}
+
 #[tokio::test]
 async fn failed_agent_close_keeps_storage_and_cleanup_owned_until_retry() {
     let directory = tempfile::tempdir().unwrap();

@@ -1,8 +1,8 @@
 # MCL 接口参考
 
-> **版本边界**：本页下方的命令目录对应当前运行版本。以下设计示例描述新版 Margatroid Control Language，不可直接替换当前 Driver 的 `mcl:execute` 调用。参见 [MCL 目标契约](DESIGN.md)、[Lua 宿主](../lua_runtime/DESIGN.md)、[Block](../storage/DESIGN.md) 和[消息资源](../prompt_resource/DESIGN.md)。
+> **接口边界**：装配 `MclPlugin` 后，独立 VM 和工具 worker 可调用类型化消息接口。内置 Assistant Driver 仍使用下方的文本命令完成初始化和控制。两种入口共用 Agent 队列，类型化动作不转换为旧命令。参见 [MCL 设计](DESIGN.md)、[Lua 宿主](../lua_runtime/DESIGN.md)、[Block](../storage/DESIGN.md) 和[消息资源](../prompt_resource/DESIGN.md)。
 
-## 新版设计：先取得消息，再执行行为
+## 先取得消息，再执行行为
 
 `Message` 是唯一的表达式值，表示有序消息序列。`Expression` 描述如何取得它，`Effect` 描述如何使用它，`Result` 包装一次成功或失败。后三者不是额外的 MCL 值类型。
 

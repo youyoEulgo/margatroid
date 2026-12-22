@@ -30,6 +30,58 @@ fn messages(
     )
 }
 #[test]
+fn worker_evaluates_typed_messages_and_reports_effect_errors() {
+    let mut h = Harness::open();
+    runtime_support::write(
+        h.root.path(),
+        "messages/probe/sys/dev/message.toml",
+        "[[messages]]\ntype='system'\ncontent='fixture system'\n",
+    );
+    let script = DRIVER.replace(
+        " command('EFFECT ready')",
+        r#"
+ local mcl = margatroid.mcl
+ local expr = mcl:expression('@message:probe/sys:dev + transient')
+ local snapshot, err = expr:eval():unwrap()
+ assert(not err and snapshot:len() == 2)
+ command('INJECT [] TO transient')
+ assert(snapshot[-1]:to_table()[1].content == 'temporary')
+ local edited = assert(expr:eval():unwrap())
+ assert(edited:len() == 1 and edited:to_table()[1].content == 'fixture system')
+ local missing, failure = mcl:expression('absent'):eval():unwrap()
+ assert(not missing and failure.stage == 'eval')
+ local answer = margatroid.message:from_table({{type='assistant', content='done'}})
+ local tools = mcl:effect('toolcall')
+ local empty = assert(answer:run(tools):unwrap())
+ assert(empty:empty())
+ local response, reason = snapshot:run(mcl:effect('inference') >> tools):unwrap()
+ assert(not response and reason.stage == 'inference' and reason.step == 1)
+ command('EFFECT ready')"#,
+    );
+    let driver = h.driver("typed", &script);
+    let agent = h.start(h.workspace, &driver, json!({"node_name":"typed"}));
+    let storage = h
+        .app
+        .world()
+        .get_component::<AgentStorage>(agent)
+        .unwrap()
+        .clone();
+    let StorageValue::HistoryEntries(rows) =
+        storage_core::execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap()
+    else {
+        panic!("missing audit")
+    };
+    let actions = rows
+        .iter()
+        .filter_map(|row| row.record.payload["operation"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(actions, ["eval", "eval", "eval", "toolcall", "inference"]);
+    h.stop(agent);
+    assert!(!storage.is_open());
+    h.close();
+}
+
+#[test]
 fn real_driver_reuses_persistent_blocks_but_allocates_fresh_runtime_and_temp_namespace() {
     let mut h = Harness::open();
     let driver = h.driver("storage", DRIVER);

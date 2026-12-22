@@ -718,9 +718,61 @@ async fn duplicate_start_is_rejected_and_original_instance_remains() {
 }
 
 #[tokio::test]
+async fn standalone_message_gateway_uses_current_vm_identity() {
+    use mcl_core::{MclSource, MessageAction, MessageFailure, MessageGateway, Reference};
+
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let owner = fixture.owner;
+    let gateway = MessageGateway::new(move |call| {
+        let MclSource::Entity { entity, address, instance } = call.source else {
+            panic!("expected VM source");
+        };
+        assert_eq!((entity, call.target), (owner, owner));
+        assert_eq!(address, "/test/runtime");
+        assert!(!call.cancel.is_cancelled());
+        recorded.lock().unwrap().push((call.id, instance.unwrap()));
+        let result = match call.action {
+            MessageAction::Evaluate(expr) => {
+                let input = serde_json::from_value(json!([{"type":"user","content":"hello"}])).unwrap();
+                Ok(expr.eval(&[(Reference::Block("ctx".into()), input)].into()).unwrap())
+            }
+            MessageAction::Execute(step, input) => {
+                assert_eq!(step.name(), "inference");
+                assert_eq!(serde_json::to_value(input).unwrap()[0]["content"], "hello");
+                Err(MessageFailure {
+                    kind: "Busy".into(),
+                    message: "try again".into(),
+                    retryable: true,
+                    details: Some(json!({"delay": 2})),
+                })
+            }
+        };
+        call.reply.send(result).unwrap();
+    });
+    fixture.app.world_mut().insert_resource(gateway);
+    let instance = fixture.start(r#"
+        local m = margatroid.mcl
+        local msg = assert(m:expression('ctx'):eval():unwrap())
+        local out, err = msg:run(m:effect('inference')):unwrap()
+        assert(not out and err.stage == 'inference' and err.step == 1)
+        assert(err.kind == 'Busy' and err.message == 'try again')
+        assert(err.retryable and err.details.delay == 2)
+        assert(margatroid.message:from_table(msg:to_table()):len() == 1)
+    "#).await.unwrap();
+    fixture.close().await;
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].0, calls[1].0);
+    assert!(calls.iter().all(|(_, id)| id == &instance.start_id));
+}
+
+#[tokio::test]
 async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture.start(r#"
+        assert(not pcall(function() margatroid.mcl:expression('ctx') end))
         for _, instruction in ipairs({'REJECT', 'CANCEL_CALL', 'LOST_REPLY', 'ERROR_VALUE'}) do
             local ok, result = pcall(function(...) return margatroid.mcl:execute('/test/runtime',...) end, instruction)
             assert(ok and result.Error.type == 'error')

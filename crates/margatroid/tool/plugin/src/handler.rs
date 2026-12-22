@@ -1,4 +1,6 @@
 mod diagnostics;
+#[path = "message.rs"]
+mod message;
 use diagnostics::*;
 use lua_runtime_core::host::{self, data, process};
 use storage_core::{AgentLogLevel, AgentLogRecord, AgentLogSource, AgentStorage};
@@ -685,6 +687,7 @@ enum HostRequest {
     Read(Caller, TaskReference, ToolReply<Value>),
     Send(Caller, TaskReference, Value, ToolReply<Value>),
     Services(Caller, ToolReply<Services>),
+    Message(Caller, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
 pub(crate) fn install_host_requests(app: &mut core_plugin::App) {
@@ -743,6 +746,13 @@ fn host_requests(world: &mut World) {
             }
             HostRequest::Services(Caller(source, id, handle), r) => {
                 let _ = r.send(resolve_services(world, source, id, handle));
+            }
+            HostRequest::Message(Caller(source, id, handle), r) => {
+                let route = resolve_services(world, source, id, handle).and_then(|(_, identity)| {
+                    crate::services::message_route(world, identity)
+                        .map_err(|e| error(Kind::ExecutionFailed, e.to_string()))
+                });
+                let _ = r.send(route);
             }
             HostRequest::Logs(execution, r) => {
                 let _ = r.send(Ok(
@@ -1377,6 +1387,8 @@ async fn run_runner(
             .map_err(|_| error(Kind::RunnerProtocolFailed, "runner stdin shutdown failed"))
     });
     let lifetime = context.handle.clone();
+    let messages = message::Session::new(context);
+    let mut pending_messages = futures_util::stream::FuturesUnordered::new();
     let mut proven = false;
     let mut result = {
         let exchange = async {
@@ -1412,11 +1424,21 @@ async fn run_runner(
                         }
                         if context.configuration.is_none() && !matches!(frame.frame, RunnerFrame::LuaDiagnostic { .. }) { return Err(error(Kind::RunnerProtocolFailed, "worker request before configuration")); }
                         if let RunnerFrame::Host { request_id, method, arguments } = frame.frame {
+                            if method == message::METHOD {
+                                if pending_messages.len() >= message::MAX_HANDLES {
+                                    return Err(error(Kind::RunnerProtocolFailed, "too many pending message requests"));
+                                }
+                                pending_messages.push(messages.respond(request_id, arguments));
+                                continue;
+                            }
                             pending_hosts.push(call_host(context.world.clone(),context.request.agent,context.request.id.clone(),context.handle.clone(),request_id,method,arguments));
                             continue;
                         }
                         let response = host_frame(context, frame.frame).await?;
                         host.send(response).map_err(|_| error(Kind::RunnerProtocolFailed, "runner input closed"))?;
+                    }
+                    Some(response) = pending_messages.next(), if !pending_messages.is_empty() => {
+                        host.send(response).map_err(|_|error(Kind::RunnerProtocolFailed,"runner input closed"))?;
                     }
                     response = pending_hosts.next(), if !pending_hosts.is_empty() => {
                         let response = response.expect("nonempty pending host requests")?;
@@ -1440,6 +1462,10 @@ async fn run_runner(
                 ))
             })
     };
+    messages.close();
+    while pending_messages.next().await.is_some() {}
+    drop(pending_messages);
+    drop(messages);
     if let Err(failure) = &result {
         report_host_failure(context, failure).await;
         complete_reply(context, Err(failure.clone()));
@@ -2791,6 +2817,7 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
                 .map_err(lua_failure)?;
         }
     }
+    message::install(&lua, &callbacks, bridge.clone()).map_err(lua_failure)?;
     host::Margatroid::enable(&host, callbacks).map_err(lua_failure)?;
     let arguments = data::to_lua(&lua, request.arguments.clone()).map_err(lua_failure)?;
     let context = data::to_lua(

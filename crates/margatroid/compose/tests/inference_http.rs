@@ -339,6 +339,86 @@ impl Fixture {
 }
 
 #[test]
+fn typed_inference_reaches_streaming_provider_without_text_commands() {
+    use mcl_core::{EffectStep, MclSource, MessageAction, MessageGateway};
+    let server = HttpServer::new(trace("chat_completions"));
+    let mut fixture = Fixture::new(&server.url, "openai", "chat_completions");
+    let target = fixture.agent;
+    let config = fixture.request("params").0.config;
+    fixture.app.add_plugin(mcl_plugin::MclPlugin::new());
+    let storage = storage_core::open_storage(
+        &fixture.root.path().join("typed.sqlite"),
+        &fixture.root.path().join("setting.toml"),
+        "enabled=true",
+    )
+    .unwrap();
+    fixture
+        .app
+        .world_mut()
+        .insert_component(target, storage.clone());
+    fixture.app.world_mut().insert_component(
+        target,
+        inference_core::AgentInferenceConfig::new(config, Arc::new(|_| {})),
+    );
+    let gateway = fixture
+        .app
+        .world()
+        .get_resource::<MessageGateway>()
+        .unwrap()
+        .clone();
+    let input = serde_json::from_value(json!([{"type":"user","content":"typed input"}])).unwrap();
+    let step = EffectStep::Inference {
+        turn: Some("turn".into()),
+        tag: Some(serde_json::Map::from_iter([("trace".into(), json!(42))])),
+    };
+    let (tx, mut rx) = oneshot::channel();
+    fixture
+        .app
+        .world()
+        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .spawn(async move {
+            let source = MclSource::Entity {
+                entity: target,
+                address: "/demo/agent".into(),
+                instance: Some("driver-fixture".into()),
+            };
+            let result = gateway
+                .call(
+                    source,
+                    target,
+                    CancellationToken::new(),
+                    MessageAction::Execute(Arc::new(step), input),
+                )
+                .await;
+            let _ = tx.send(result);
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let value = loop {
+        fixture.app.tick();
+        match rx.try_recv() {
+            Ok(result) => break serde_json::to_value(result.unwrap()).unwrap(),
+            Err(oneshot::error::TryRecvError::Empty) => {}
+            Err(e) => panic!("typed request lost: {e}"),
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(value[0]["content"], "ok");
+    assert_eq!(value[0]["tag"]["trace"], 42);
+    assert_eq!(value[0]["usage"]["output_tokens"], 2);
+    assert_eq!(value[0]["stop_reason"], "completed");
+    let (_, _, body) = server
+        .received
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert!(body.to_string().contains("typed input"));
+    fixture.idle();
+    storage_core::close_storage(&storage).unwrap();
+}
+
+#[test]
 fn all_nine_provider_api_combinations_use_explicit_auth_endpoints_and_strict_streams() {
     for (provider, format) in [
         ("openai", "chat_completions"),

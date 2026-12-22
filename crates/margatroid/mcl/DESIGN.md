@@ -15,17 +15,17 @@ method(args) -> xxx
 
 ```text
 -- Margatroid Control Language：下列文件映射及未标记的伪代码均对应现行实现。
--- 标有“目标契约”的代码块定义新版行为约束，不是现行Rust声明，也不是新旧接口并存的约定。
+-- Lua接口描述使用宿主名称；Rust实现与公开类型以各自文件映射为准。
 ```
 
 ```text
 # lib         core/src/lib.rs；plugin/src/lib.rs  解析入口；Plugin安装
-# components  plugin/src/types.rs  待分派命令载荷
-# events      core/src/events.rs；plugin/src/types.rs  MclCommand与内部队列通知
+# components  plugin/src/types.rs；plugin/src/gateway.rs  待分派命令与消息载荷
+# events      core/src/events.rs；plugin/src/types.rs；plugin/src/gateway.rs  MclCommand、Incoming与内部队列通知
 # system      plugin/src/system.rs；plugin/src/handler.rs  指令调度与效果请求路由
-# handler     plugin/src/handler.rs；plugin/src/evaluate.rs  参数求值、消息来源解析及领域调用
-# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/evaluate.rs  执行上下文、异步载荷、效果请求及求值预算
-# types pub   core/src/types.rs；core/src/expression.rs；core/src/effect.rs  指令、语法树、选择器、结果值、独立表达式与行为管道
+# handler     plugin/src/handler.rs；plugin/src/evaluate.rs；plugin/src/gateway.rs  消息受理、来源解析及领域调用
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/evaluate.rs；plugin/src/gateway.rs  执行上下文、异步载荷、效果请求及求值预算
+# types pub   core/src/types.rs；core/src/expression.rs；core/src/effect.rs；core/src/gateway.rs  指令、表达式、行为管道与消息入口
 # error       core/src/error.rs  MclError
 ```
 
@@ -34,7 +34,7 @@ method(args) -> xxx
 ## 函数
 
 ```text
--- 目标契约，非现行接口：行为构造边界
+-- Lua宿主的行为构造边界
 构造行为(name, options?) -> Effect
     行为：校验行为名和选项，固定本次选项值；不捕获输入消息、运行任务或上次结果。
     行为由宿主执行；表达式内部不得出现行为节点。
@@ -58,7 +58,7 @@ MclPlugin：MCL执行插件
         build(self, app: &mut App)
             行为：
                 检查运行设施，schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule，安装mcl_command_system，不提供Lua宿主函数。
-                system(mcl_command_system).on::<MclCommand>().on::<QueueUnlocked>()
+                调用gateway::install插入MessageGateway；system(mcl_command_system).on::<MclCommand>().on::<Incoming>().on::<QueueUnlocked>()
                 读取两类输入，仅检查新请求或解锁通知指向的队列。
                 在相同schedule安装system(mcl_effect_system)，对下列每种私有效果事件分别.on::<事件类型>()。
 ```
@@ -70,6 +70,7 @@ MclPlugin：MCL执行插件
 ```text
 -- crate公开，定义于mcl_plugin
 PendingCommands(VecDeque<PendingCommand>)：目标实体的命令载荷组件，默认空，impl Component
+Waiting(VecDeque<Pending>)：目标实体的消息载荷组件，默认空，impl Component
 PendingCommand
     request: MclCommand
     operation: Result<MclOperation, MclError>
@@ -93,6 +94,7 @@ MclCommand：命令请求，公开事件
 
 -- 私有，定义于mcl_plugin
 QueueUnlocked(Entity)：因执行锁等待的目标实体
+Incoming(Mutex<Option<MessageCall>>)：私有消息事件；只认领一次，不保留原回复端
 效果事件共有字段：request: MclCommand、cancel: CancellationToken、reply: Reply<Result<返回类型,MclError>>
     CheckImportAlias(alias: String) -> ()
     SetModel(parameters: InferenceParameters) -> MclValue
@@ -112,12 +114,12 @@ QueueUnlocked(Entity)：因执行锁等待的目标实体
 ```text
 -- crate公开
 mcl_command_system(world: &mut World)
-    处理事件：MclCommand、QueueUnlocked
-    提交Future：execute_command(CommandContext) -> Future<Output = ()>
-    产出事件：None
-    oneshot回复：Result<MclValue, MclError>
+    处理事件：MclCommand、Incoming、QueueUnlocked
+    提交Future：execute_command及gateway::dispatch的监督任务
+    产出事件：类型化步骤按需投递InferenceRequest或ToolExecuteRequest::Registered
+    oneshot回复：命令使用Result<MclValue, MclError>，消息使用Result<Message, MessageFailure>
     行为：
-        按输入顺序调用handle_command；将请求目标和QueueUnlocked.0合入BTreeSet，逐个调用handle_queue。
+        先按输入顺序调用handle_command；将请求目标和QueueUnlocked.0合入BTreeSet，再调用gateway::accept加入消息目标；逐个调用handle_queue及gateway::dispatch。两种入口共用目标Agent的受理顺序。
 
 mcl_effect_system(world: &mut World)
     处理事件：按上述效果事件顺序逐类读取当前帧全部请求。
@@ -130,6 +132,27 @@ mcl_effect_system(world: &mut World)
 ## 函数
 
 ```text
+-- plugin/src/gateway.rs
+install(app: &mut App)--用RuntimeEventSender包装Incoming发送回调并插入MessageGateway
+validate(world: &World, call: &MessageCall) -> Result<CancellationToken, MessageFailure>
+    行为：拒绝取消或已关闭的回复端；调用validate_identity，要求来源令牌有效，实体来源必须是目标Workspace或同Workspace内的Agent。
+accept(world: &mut World, targets: &mut BTreeSet<Entity>)
+    行为：逐条取出Incoming，校验后以id及独立Arc身份申请AgentQueue凭证。失败直接回复，成功入Waiting并登记目标。
+dispatch(world: &mut World, target: Entity)
+    行为：按队首动作申请Serial求值或Concurrent执行，受阻时登记QueueUnlocked回调。获准后再次validate并检查队列取消、存储、运行时。
+        先提交监督任务，拒收则回复Closed并结算凭证。受理后求值使用evaluate_storage，行为调用prepare_message_effect；oneshot转交工作、回复和凭证，交接丢失时报告CleanupFailed。
+        监督任务在来源或调用取消时取消执行令牌并继续等待，panic转CleanupFailed；在阻塞线程追加mcl审计，包含来源、操作、回合、成功状态、消息数量及错误类别，不写完整输入。审计未确认则返回CommitUnknown。
+settle(reply: oneshot::Sender<Outcome>, permit: OperationPermit, outcome: Outcome)
+    行为：回复后完成凭证，仅CleanupFailed和CommitUnknown记为排空错误。
+-- plugin/src/handler.rs
+validate_identity(world: &World, target: Entity, source: &MclSource) -> Result<Option<CancellationToken>, MclError>
+    行为：校验目标Agent受理状态、外部身份或实际来源实体的Address与任务或VM实例，返回来源取消令牌。
+prepare_message_effect(world: &mut World, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: Message) -> Result<Work, MessageFailure>
+    行为：推理用project_message逐条投影并调用submit_inference，等待回复后构造单条Assistant，保留tag、usage、reasoning、extension、工具调用及stop_reason；inference_failure保留错误详情和重试建议。
+        工具只接受单条Assistant，typed_calls先检查全批身份及参数，submit_tools投递有效调用。join_all等待全部message_tool_reply，按原序生成ToolCall消息；业务失败保留failed，清理错误优先于其他设施错误。
+```
+
+```text
 -- plugin/src/evaluate.rs，plugin/src/lib.rs公开导出
 evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage, instance: String) -> Future<Output = Result<Message, MclError>>
     行为：调用evaluate，以目标实例、Block名称及All选择构建ReadMessages交给execute_storage，读取失败转StorageFailed，完整序列不能解码为标准Message时返回InvalidMessage。
@@ -140,7 +163,7 @@ evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits,
 ```
 
 ```text
--- 目标契约，非现行接口：宿主执行语义。Result在本块中指向Lua交付的执行结果。
+-- 宿主执行语义。Result在本块中指向Lua交付的执行结果。
 Lua宿主的表达式求值请求--区别于mcl_core的同步Expression::eval
     行为：每次独立受理，核对实际来源、目标及生命周期；由宿主根据引用取得本次输入。
         Block按单一有序序列读取；消息资源仅由宿主按地址解析。相同引用在一次求值内使用同一份输入。
@@ -290,6 +313,9 @@ Budget(usize)：plugin/src/evaluate.rs私有剩余输入字节计数
     impl std::io::Write
         write(&mut self, buf: &[u8]) -> std::io::Result<usize>--按长度检查扣减，超限失败，不保存编码内容
         flush(&mut self) -> std::io::Result<()>--返回Ok(())
+Pending：plugin/src/gateway.rs私有，call: MessageCall、permit: OperationPermit、_identity: Arc<()>
+Outcome = Result<Message, MessageFailure>
+Work = BoxFuture<'static, Outcome>
 ```
 
 ```text
@@ -318,6 +344,14 @@ check_action(world,request,cancel)
 
 ```text
 -- core/src/effect.rs，lib.rs公开导出
+MessageAction：core/src/gateway.rs，Evaluate(Expression) | Execute(Arc<EffectStep>, Message)
+MessageFailure：kind: String、message: String、retryable: bool、details: Option<Value>
+    new(kind, message) -> Self--默认不可重试且无详情
+MessageCall：id: String、source: MclSource、target: Entity、cancel: CancellationToken、action: MessageAction、reply: oneshot::Sender<Result<Message, MessageFailure>>
+MessageGateway(Arc<dyn Fn(MessageCall) + Send + Sync>)：Clone + Resource
+    new(send) -> Self--保存发送回调
+    call(&self, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction) -> Future<Output = Result<Message, MessageFailure>>
+        行为：拒绝已取消请求，以进程号和原子递增序号构造id，发送带子令牌及oneshot的请求；等待者丢弃时取消子令牌，回复丢失映射CleanupFailed。
 EffectStep：不可变单步描述
     Inference { turn: Option<String>, tag: Option<Map<String, Value>> }
     ToolCall { turn: Option<String> }
@@ -378,7 +412,7 @@ Parser<'a>(&'a str)：私有，持有未消费后缀
 ```
 
 ```text
--- 目标契约，非现行接口：语义类型，不指定跨crate的Rust依赖
+-- Lua宿主语义类型
 Message：MCL唯一值类型，固定的有序AgentMessage序列；不扩展其他值类型
     空序列、单条和多条消息分别为长度0、1、n的同一类型；宿主标量、执行错误、工具和包装器不属于值域。
     组合(Message, Message) -> Message--按顺序拼接已求值数据
@@ -491,7 +525,7 @@ eval → 借用宿主本次BTreeMap<Reference, Message>，不保留输入表
 ```
 
 ```text
--- 目标契约，非现行接口
+-- 消息计算的持有关系
 Lua执行实例
 ├── Expression → 不可变引用及组合结构
 ├── Effect → 有序步骤及各步固定选项
@@ -509,6 +543,7 @@ Agent Entity
 ├── Agent（agent_core）
 │   └── AgentQueue（agent_core）
 ├── PendingCommands（mcl_plugin，按需挂载）
+├── Waiting（mcl_plugin，按需挂载）→ Pending → OperationPermit
 ├── 数据库及设置路径（所属领域）
 └── 各资源alias到路径的集合（所属领域core）
 

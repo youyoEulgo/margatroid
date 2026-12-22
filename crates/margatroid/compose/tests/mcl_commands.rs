@@ -688,6 +688,101 @@ fn user(text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
+    let mut fixture = Fixture::new();
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(address::ResourceRoots::new(fixture.root.path()));
+    fixture.command("CREATE BLOCK typed", vec![]).await.unwrap();
+    fixture
+        .command("INJECT ? TO typed", vec![json!([user("private input")])])
+        .await
+        .unwrap();
+    let gateway = fixture
+        .app
+        .world()
+        .get_resource::<MessageGateway>()
+        .unwrap()
+        .clone();
+    let owner = fixture.owner;
+    let call = |action| {
+        let gateway = gateway.clone();
+        tokio::spawn(async move {
+            gateway
+                .call(
+                    MclSource::External {
+                        identity: "fixture".into(),
+                        cancel: Default::default(),
+                    },
+                    owner,
+                    Default::default(),
+                    action,
+                )
+                .await
+        })
+    };
+    let read = call(MessageAction::Evaluate(Expression::parse("typed").unwrap()));
+    tick_until(&mut fixture.app, || read.is_finished()).await;
+    let message = read.await.unwrap().unwrap();
+    assert_eq!(message.len(), 1);
+    let infer = call(MessageAction::Execute(
+        Arc::new(EffectStep::Inference {
+            turn: None,
+            tag: None,
+        }),
+        message,
+    ));
+    tick_until(&mut fixture.app, || infer.is_finished()).await;
+    let response = infer.await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(&response).unwrap()[0]["content"],
+        "response"
+    );
+    let tools = call(MessageAction::Execute(
+        Arc::new(EffectStep::ToolCall { turn: None }),
+        response,
+    ));
+    tick_until(&mut fixture.app, || tools.is_finished()).await;
+    assert!(tools.await.unwrap().unwrap().empty());
+    let history = fixture.history();
+    let audits: Vec<_> = history
+        .iter()
+        .filter(|r| r.payload.get("operation").is_some())
+        .collect();
+    assert_eq!(
+        audits
+            .iter()
+            .map(|r| r.content.as_str())
+            .collect::<Vec<_>>(),
+        ["eval", "inference", "toolcall"]
+    );
+    assert!(
+        audits
+            .iter()
+            .all(|r| !r.payload.to_string().contains("private input"))
+    );
+    let queue = fixture
+        .app
+        .world()
+        .get_component::<Agent>(owner)
+        .unwrap()
+        .operations();
+    assert_eq!((queue.pending(), queue.active()), (0, 0));
+    let queue = queue.clone();
+    fixture
+        .app
+        .world_mut()
+        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap()
+        .begin_drain();
+    let rejected = call(MessageAction::Evaluate(Expression::parse("typed").unwrap()));
+    tick_until(&mut fixture.app, || rejected.is_finished()).await;
+    assert_eq!(rejected.await.unwrap().unwrap_err().kind, "Closed");
+    queue.drain().await.unwrap();
+}
+
+#[tokio::test]
 async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional() {
     let mut fixture = Fixture::new();
     fixture

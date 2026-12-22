@@ -1,5 +1,6 @@
 mod evaluate;
 mod handler;
+mod gateway;
 pub use evaluate::{evaluate, evaluate_storage};
 mod system;
 mod types;
@@ -88,10 +89,12 @@ impl Plugin for MclPlugin {
         );
         app.world_mut().insert_resource(self.imports);
         app.world_mut().insert_resource(InstalledMcl);
+        gateway::install(app);
         app.add_system(
             &self.schedule,
             core_plugin::system(system::mcl_command_system)
                 .on::<mcl_core::MclCommand>()
+                .on::<gateway::Incoming>()
                 .on::<types::QueueUnlocked>(),
         );
         app.add_system(

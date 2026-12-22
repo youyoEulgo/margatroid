@@ -70,6 +70,29 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。
 任务创建 Agent 前，普通工具日志归发起 Agent；Workspace 没有 AgentStorage，此时按实际级别输出 tracing。创建成功后，Driver 主动日志与 Lua 异常按执行绑定写入目标 Agent 的 `agent_logs`，来源为 `driver`，宿主故障保持 `host`。同任务创建多个 Agent 时，每个有效实例各收到一条，使用自己的地址与当前回合；失效绑定不会回写父 Agent。未绑定输出包含调用、任务、阶段及可用的重试次数、等待时间和请求 ID，不展开整个 details 对象。
 `cargo test -p compose --test unified_lua` 覆盖真实 worker 的父子归属和共享任务多目标写入。
+
+## worker 消息与效果
+
+```lua
+local m = margatroid.mcl
+local ctx = m:expression('ctx')
+local history, err = ctx:slice(-8, nil):eval():unwrap()
+if not history then error(err.message) end
+local prompt = margatroid.message:from_table({{type='user', content='继续'}})
+local infer = m:effect('inference', {turn='turn-1'})
+local tools = m:effect('toolcall')
+local result, failure = (history + prompt):run(infer >> tools):unwrap()
+if not result then error(failure.message) end
+if not result:empty() then local last = result[-1]:to_table() end
+```
+
+表达式和消息支持 `+`、从 0 开始的整数索引、负索引及左闭右开的 `slice(start, end)`，`nil` 表示开放端。`from_table` 同步校验并冻结输入，禁止显式 `sequence`，首次使用时异步上传。消息还可查询 `len`、`empty`、`has_data`、`has_reasoning`、`has_tool_calls`，单条 assistant 可读 `stop_reason` 和 `usage`。`unwrap()` 可重复调用；失败返回 `nil, error`，含 `stage`、`kind`、`message`、`retryable` 和可选 `details`；效果失败另有从 1 开始的 `step`，后续步骤不执行。
+
+[消息桥](src/message.rs) 使用现有 `RunnerFrame::Host`。每次执行独占宿主表，最多 1024 个随机 128 位句柄，每条序列最多 65536 项，合计最多 1048576 项。最后一个 Lua 引用回收后随下次消息请求批量释放，退出时取消并等待在途调用、清空整表。仅 `from_table` 和 `to_table` 传输完整消息，效果中间值留在宿主。`eval` 和 `run` 每步通过已有宿主请求复核任务、来源及 Workspace，选择执行实例唯一绑定的存活 Agent；无绑定才用任务所属 Agent，多绑定或绑定失效均拒绝。目标不由 worker 指定。需要 World 中的 `mcl_core::MessageGateway`，调用由宿主携带真实执行实例和取消令牌。
+
+同一 worker 执行会话首次求值或执行时固定目标实体及 Agent 实例，之后的调用不得切换到另一个目标，地址复用也不例外。
+
+验证：`cargo test -p tool_plugin --lib message_` 和 `cargo test -p tool_plugin --test execution worker_message`。后者启动真实 worker，通过测试网关检查来源、表达式、消息操作和效果短路；Linux 监督器需要读取 `/proc/*/stat` 才能证明后代回收完成。
 [诊断测试](tests/diagnostics.rs) 展示来源关联、原始 traceback 保存与调用方错误结果。
 
 ## 平台与后续导航

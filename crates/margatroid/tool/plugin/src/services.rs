@@ -1146,6 +1146,10 @@ struct MonitoredAgent {
 }
 #[derive(Clone)]
 struct Invocation {
+    source: core_plugin::Entity,
+    workspace: Option<core_plugin::Entity>,
+    address: Option<String>,
+    owner_session: Option<String>,
     driver_bound: Arc<std::sync::atomic::AtomicBool>,
     task_id: String,
     path: Arc<Mutex<PathBuf>>,
@@ -1158,11 +1162,89 @@ struct ExecutionBindings {
     creating: Mutex<HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>>,
 }
 impl core_plugin::Resource for ExecutionBindings {}
+
+pub(crate) type MessageRoute = (
+    mcl_core::MessageGateway,
+    mcl_core::MclSource,
+    core_plugin::Entity,
+    String,
+);
+
+pub(crate) fn message_route(
+    world: &World,
+    identity: LuaExecutionIdentity,
+) -> Result<MessageRoute, LuaRuntimeError> {
+    use agent_core::{Agent, AgentState};
+    validate_execution(world, &identity)?;
+    let owner = identity.source;
+    if world.entity_by_address(&identity.address).ok() != Some(owner)
+        || !world.is_alive(identity.workspace)
+        || !world
+            .get_component::<workspace_core::Workspace>(identity.workspace)
+            .is_some_and(|w| w.state == workspace_core::WorkspaceState::Running)
+        || world
+            .get_component::<Agent>(owner)
+            .is_some_and(|a| a.state() == AgentState::Closing)
+    {
+        return Err(failure("message source or Workspace is closed"));
+    }
+    let registry = world
+        .get_resource::<ExecutionBindings>()
+        .ok_or_else(|| failure("bindings unavailable"))?;
+    let invocations = registry.invocations.lock().unwrap();
+    let invocation = invocations
+        .get(&identity.instance)
+        .ok_or_else(|| failure("message invocation missing"))?;
+    if invocation.source != owner
+        || invocation.workspace != Some(identity.workspace)
+        || invocation.address.as_deref() != Some(identity.address.as_str())
+        || invocation.owner_session.as_deref()
+            != world.get_component::<Agent>(owner).map(Agent::instance)
+    {
+        return Err(failure("message source has changed"));
+    }
+    let bindings = registry.diagnostics.lock().unwrap();
+    let bound = match bindings.get(&identity.instance) {
+        Some(entries) if entries.len() == 1 => entries.values().next(),
+        Some(_) => return Err(failure("ambiguous message target")),
+        None => None,
+    };
+    let target = bound.map_or(owner, |binding| binding.entity);
+    let agent = world
+        .get_component::<Agent>(target)
+        .filter(|a| {
+            world.is_alive(target)
+                && a.workspace() == identity.workspace
+                && a.state() != AgentState::Closing
+        })
+        .ok_or_else(|| failure("no live message target in Workspace"))?;
+    if let Some(binding) = bound {
+        if agent.instance() != binding.session
+            || agent.parent() != owner
+            || agent.task_id() != invocation.task_id
+            || !world
+                .get_component::<storage_core::AgentStorage>(target)
+                .is_some_and(|s| s.is_open() && s.same_database(&binding.storage))
+        {
+            return Err(failure("bound Agent is closed or replaced"));
+        }
+    }
+    let source = mcl_core::MclSource::Entity {
+        entity: owner,
+        address: identity.address,
+        instance: Some(identity.instance),
+    };
+    let gateway = world
+        .get_resource::<mcl_core::MessageGateway>()
+        .cloned()
+        .ok_or_else(|| failure("message gateway unavailable"))?;
+    Ok((gateway, source, target, agent.instance().into()))
+}
 pub(crate) fn register_invocation(
     world: &World,
     handle: &tool_core::ToolTaskHandle,
     task_id: &str,
-    _source: core_plugin::Entity,
+    source: core_plugin::Entity,
     path: &std::path::Path,
     arguments: &Value,
 ) -> (Arc<Mutex<PathBuf>>, Arc<std::sync::atomic::AtomicBool>) {
@@ -1177,6 +1259,14 @@ pub(crate) fn register_invocation(
         .insert(
             handle.execution_id().into(),
             Invocation {
+                source,
+                workspace: crate::handler::workspace_of(world, source).ok(),
+                address: world
+                    .get_component::<address::Address>(source)
+                    .map(|a| a.as_str().into()),
+                owner_session: world
+                    .get_component::<agent_core::Agent>(source)
+                    .map(|a| a.instance().into()),
                 driver_bound: driver_bound.clone(),
                 task_id: task_id.into(),
                 path: path.clone(),

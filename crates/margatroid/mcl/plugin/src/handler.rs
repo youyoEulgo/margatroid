@@ -11,6 +11,7 @@ use inference_core::{
     InferenceToolCall,
 };
 use lua_runtime_core::DriverLuaVm;
+use margatroid_message::{AgentMessage, Media, Message, TokenUsage, ToolCall};
 use mcl_core::*;
 use prompt_resource_core::{ImportPrompt, PromptReadLimits, PromptRole, Prompts, read_prompt};
 use sandbox_resource_core::{ImportSandbox, Sandboxes, WorldSandboxResourceExt};
@@ -48,8 +49,13 @@ fn validate_source(
     world: &World,
     request: &MclCommand,
 ) -> Result<Option<CancellationToken>, MclError> {
+    validate_identity(world,request.target,&request.source)
+}
+pub(crate) fn validate_identity(
+    world: &World, target: Entity, source: &MclSource,
+) -> Result<Option<CancellationToken>, MclError> {
     let agent = world
-        .get_component::<Agent>(request.target)
+        .get_component::<Agent>(target)
         .ok_or_else(|| error(MclErrorKind::TargetMissing, "MCL target Agent is missing"))?;
     if !matches!(agent.state(), AgentState::Starting | AgentState::Running) {
         return Err(error(
@@ -57,7 +63,7 @@ fn validate_source(
             "Agent is not accepting commands",
         ));
     }
-    let (source, source_address, source_instance) = match &request.source {
+    let (source, source_address, source_instance) = match source {
         MclSource::Entity {
             entity,
             address,
@@ -961,29 +967,50 @@ impl SubmitInference {
             ..
         } = self;
         check_action(world, &request, &cancel)?;
-        let config = world
-            .get_component::<AgentInferenceConfig>(request.target)
-            .ok_or_else(|| {
-                error(
-                    MclErrorKind::EffectFailed,
-                    "Agent inference configuration is missing",
-                )
-            })?
-            .parameters
-            .clone();
-        let (sender, receiver) = oneshot::channel();
-        world.send_event(InferenceRequest {
-            id: request.id,
-            agent: request.target,
-            turn: expected_turn,
+        submit_inference(
+            world,
+            request.id,
+            request.target,
+            expected_turn,
             tag,
-            messages: typed,
-            config,
+            typed,
             cancel,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        Ok(receiver)
+        )
     }
+}
+
+fn submit_inference(
+    world: &World,
+    id: String,
+    agent: Entity,
+    turn: Option<String>,
+    tag: Option<Value>,
+    messages: Vec<InferenceMessage>,
+    cancel: CancellationToken,
+) -> Result<oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>, MclError>
+{
+    let config = world
+        .get_component::<AgentInferenceConfig>(agent)
+        .ok_or_else(|| {
+            error(
+                MclErrorKind::EffectFailed,
+                "Agent inference configuration is missing",
+            )
+        })?
+        .parameters
+        .clone();
+    let (sender, receiver) = oneshot::channel();
+    world.send_event(InferenceRequest {
+        id,
+        agent,
+        turn,
+        tag,
+        messages,
+        config,
+        cancel,
+        reply: Arc::new(Mutex::new(Some(sender))),
+    });
+    Ok(receiver)
 }
 
 #[derive(Clone)]
@@ -1008,26 +1035,42 @@ impl SubmitToolBatch {
             ..
         } = self;
         check_action(world, &request, &cancel)?;
-        let mut pending = Vec::new();
-        for (index, (call, failed)) in calls.into_iter().enumerate() {
-            if let Some(failed) = failed {
-                pending.push((call, None, Some(failed)));
-                continue;
-            }
-            let (sender, receiver) = oneshot::channel();
-            world.send_event(ToolExecuteRequest::Registered {
-                id: format!("tool:{task_prefix}:{index}"),
-                agent: request.target,
-                turn: expected_turn.clone(),
-                alias: call.name.clone(),
-                call_id: call.id.clone(),
-                arguments: call.arguments.clone(),
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            pending.push((call, Some(receiver), None));
-        }
-        Ok(pending)
+        Ok(submit_tools(
+            world,
+            request.target,
+            expected_turn,
+            task_prefix,
+            calls,
+        ))
     }
+}
+
+fn submit_tools(
+    world: &World,
+    agent: Entity,
+    turn: Option<String>,
+    task_prefix: String,
+    calls: Vec<(InferenceToolCall, Option<String>)>,
+) -> Vec<PendingTool> {
+    let mut pending = Vec::with_capacity(calls.len());
+    for (index, (mut call, failed)) in calls.into_iter().enumerate() {
+        if let Some(failed) = failed {
+            pending.push((call, None, Some(failed)));
+            continue;
+        }
+        let (sender, receiver) = oneshot::channel();
+        world.send_event(ToolExecuteRequest::Registered {
+            id: format!("tool:{task_prefix}:{index}"),
+            agent,
+            turn: turn.clone(),
+            alias: call.name.clone(),
+            call_id: call.id.clone(),
+            arguments: call.arguments.take(),
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        pending.push((call, Some(receiver), None));
+    }
+    pending
 }
 
 pub(super) fn mcl_effect_system(world: &mut World) {
@@ -1611,6 +1654,310 @@ fn inference_result(
     })
 }
 
+fn message_failure(failure: MclError) -> MessageFailure {
+    MessageFailure::new(format!("{:?}", failure.kind), failure.message)
+}
+
+fn inference_failure(failure: inference_core::InferenceError) -> MessageFailure {
+    use inference_core::InferenceErrorKind::*;
+    let retryable = match failure.kind {
+        Timeout | RequestFailed | ResponseIncomplete => true,
+        ResponseStatus | ProviderError => {
+            failure
+                .details
+                .as_ref()
+                .and_then(|details| details.get("retryable"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        }
+        _ => false,
+    };
+    MessageFailure {
+        kind: format!("{:?}", failure.kind),
+        message: failure.message,
+        retryable,
+        details: failure.details,
+    }
+}
+
+fn parse_arguments(arguments: &str) -> Result<Value, MclError> {
+    serde_json::from_str(arguments).map_err(|_| {
+        error(
+            MclErrorKind::InvalidMessage,
+            "tool call arguments are not JSON",
+        )
+    })
+}
+
+fn typed_calls(
+    calls: &[ToolCall],
+) -> Result<Vec<(InferenceToolCall, Option<String>)>, MessageFailure> {
+    let mut unique = BTreeSet::new();
+    calls
+        .iter()
+        .map(|call| {
+            if call.id.trim().is_empty() || call.tool_name.trim().is_empty() {
+                return Err(MessageFailure::new(
+                    "InvalidMessage",
+                    "tool call id and name must be nonempty",
+                ));
+            }
+            if !unique.insert(&call.id) {
+                return Err(MessageFailure::new(
+                    "InvalidMessage",
+                    "duplicate tool call id",
+                ));
+            }
+            let (arguments, failed) = match parse_arguments(&call.arguments) {
+                Ok(arguments) => (arguments, None),
+                Err(failed) => (Value::Null, Some(failed.to_string())),
+            };
+            Ok((
+                InferenceToolCall {
+                    id: call.id.clone(),
+                    name: call.tool_name.clone(),
+                    arguments,
+                },
+                failed,
+            ))
+        })
+        .collect()
+}
+
+fn inference_images(data: &[Media]) -> Vec<inference_core::InferenceImage> {
+    data.iter()
+        .map(|image| inference_core::InferenceImage {
+            media_type: image.media_type.clone(),
+            data: image.data.clone(),
+        })
+        .collect()
+}
+
+fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFailure> {
+    Ok(match message {
+        AgentMessage::System {
+            content, extension, ..
+        } => InferenceMessage::System {
+            content: content.clone(),
+            extension: extension.clone(),
+        },
+        AgentMessage::User {
+            content,
+            extension,
+            data,
+            ..
+        } => InferenceMessage::User {
+            content: content.clone(),
+            extension: extension.clone(),
+            images: inference_images(data),
+        },
+        AgentMessage::Assistant {
+            reasoning,
+            content,
+            extension,
+            tool_calls,
+            ..
+        } => InferenceMessage::Assistant {
+            reasoning: reasoning.clone(),
+            content: content.clone(),
+            extension: extension.clone(),
+            tool_calls: typed_calls(tool_calls)?
+                .into_iter()
+                .map(|(call, failed)| match failed {
+                    Some(message) => Err(MessageFailure::new("InvalidMessage", message)),
+                    None => Ok(call),
+                })
+                .collect::<Result<_, _>>()?,
+        },
+        AgentMessage::ToolCall {
+            tool_call_id,
+            content,
+            extension,
+            data,
+            failed,
+            ..
+        } => {
+            if tool_call_id.trim().is_empty() {
+                return Err(MessageFailure::new(
+                    "InvalidMessage",
+                    "tool message call id is missing",
+                ));
+            }
+            InferenceMessage::Tool {
+                call_id: tool_call_id.clone(),
+                content: content.clone(),
+                extension: extension.clone(),
+                images: inference_images(data),
+                failed: *failed,
+            }
+        }
+    })
+}
+
+pub(crate) fn prepare_message_effect(
+    world: &mut World,
+    id: &str,
+    target: Entity,
+    cancel: CancellationToken,
+    step: Arc<EffectStep>,
+    input: Message,
+) -> Result<futures_util::future::BoxFuture<'static, Result<Message, MessageFailure>>, MessageFailure>
+{
+    match Arc::unwrap_or_clone(step) {
+        EffectStep::Inference { turn, tag } => {
+            let messages = input
+                .items()
+                .iter()
+                .map(|item| project_message(item))
+                .collect::<Result<_, _>>()?;
+            let id = id.to_owned();
+            let receiver = submit_inference(
+                world,
+                id.clone(),
+                target,
+                turn,
+                tag.clone().map(Value::Object),
+                messages,
+                cancel,
+            )
+            .map_err(message_failure)?;
+            Ok(async move {
+                let response = receiver
+                    .await
+                    .map_err(|_| MessageFailure::new("CleanupFailed", "inference reply was lost"))?
+                    .map_err(inference_failure)?;
+                let tool_calls = response
+                    .tool_calls
+                    .into_iter()
+                    .map(|call| ToolCall {
+                        id: call.id,
+                        tool_name: call.name,
+                        arguments: call.arguments.to_string(),
+                    })
+                    .collect();
+                Ok(Message::new(vec![AgentMessage::Assistant {
+                    sequence: None,
+                    tag,
+                    extension: response.extension,
+                    request_id: Some(id),
+                    reasoning: response.reasoning,
+                    content: response.content,
+                    tool_calls,
+                    usage: response.usage.map(|usage| TokenUsage {
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        cache_hit_tokens: usage.cache_hit_tokens,
+                    }),
+                    stop_reason: Some(response.stop_reason.as_str().to_owned()),
+                }]))
+            }
+            .boxed())
+        }
+        EffectStep::ToolCall { turn } => {
+            let calls = match input.items() {
+                [item] => match item.as_ref() {
+                    AgentMessage::Assistant { tool_calls, .. } => Some(tool_calls),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .ok_or_else(|| {
+                MessageFailure::new("InvalidMessage", "toolcall requires one assistant message")
+            })?;
+            let pending = submit_tools(
+                world,
+                target,
+                turn,
+                tool_batch_prefix(),
+                typed_calls(calls)?,
+            );
+            Ok(async move {
+                // Do not short-circuit a batch while other tools still owe replies.
+                let results =
+                    futures_util::future::join_all(pending.into_iter().map(message_tool_reply))
+                        .await;
+                // Cleanup failure must reach the queue even if an earlier submission failed.
+                if let Some(failure) = results
+                    .iter()
+                    .filter_map(|r| r.as_ref().err())
+                    .find(|e| e.kind == "CleanupFailed")
+                {
+                    return Err(failure.clone());
+                }
+                results
+                    .into_iter()
+                    .collect::<Result<_, _>>()
+                    .map(Message::new)
+            }
+            .boxed())
+        }
+    }
+}
+
+async fn message_tool_reply(
+    (call, receiver, fallback): PendingTool,
+) -> Result<AgentMessage, MessageFailure> {
+    use tool_core::ToolErrorKind::*;
+    let (content, images, failed) = match (receiver, fallback) {
+        (None, Some(message)) => (message, Vec::new(), true),
+        (Some(receiver), None) => match receiver.await {
+            Ok(Ok(response)) => {
+                if (!response.call_id.is_empty() && response.call_id != call.id)
+                    || (!response.alias.is_empty() && response.alias != call.name)
+                {
+                    return Err(MessageFailure::new(
+                        "EffectFailed",
+                        "tool response association does not match request",
+                    ));
+                }
+                (response.content, response.images, response.failed)
+            }
+            Ok(Err(failure)) => match failure.kind {
+                AliasMissing | InvalidArguments | ExecutionFailed | OutputTooLarge | Timeout
+                | MissingReturn | AlreadyReturned => (failure.to_string(), Vec::new(), true),
+                _ => {
+                    return Err(MessageFailure::new(
+                        format!("{:?}", failure.kind),
+                        failure.message,
+                    ));
+                }
+            },
+            Err(_) => {
+                return Err(MessageFailure::new(
+                    "CleanupFailed",
+                    "tool call reply was lost",
+                ));
+            }
+        },
+        _ => unreachable!("each tool has either a receiver or a local failure"),
+    };
+    Ok(AgentMessage::ToolCall {
+        sequence: None,
+        tag: None,
+        extension: None,
+        tool_call_id: call.id,
+        tool_name: call.name,
+        content,
+        data: images
+            .into_iter()
+            .map(|image| Media {
+                media_type: image.media_type,
+                data: image.data,
+            })
+            .collect(),
+        failed,
+    })
+}
+
+fn tool_batch_prefix() -> String {
+    static NEXT_TOOL_BATCH: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "{}:{}",
+        std::process::id(),
+        NEXT_TOOL_BATCH.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 async fn execute_tools(
     context: &CommandContext,
     messages: Vec<Value>,
@@ -1618,12 +1965,7 @@ async fn execute_tools(
 ) -> Result<MclValue, MclError> {
     let calls = executable_calls(&Value::Array(messages))?;
     let expected_turn = turn;
-    static NEXT_TOOL_BATCH: AtomicU64 = AtomicU64::new(1);
-    let task_prefix = format!(
-        "{}:{}",
-        std::process::id(),
-        NEXT_TOOL_BATCH.fetch_add(1, Ordering::Relaxed)
-    );
+    let task_prefix = tool_batch_prefix();
     let (reply, result) = Reply::channel();
     context.events.send_event(SubmitToolBatch {
         request: context.request.clone(),
@@ -1755,12 +2097,7 @@ fn assistant_calls(message: &Value) -> Result<Vec<InferenceToolCall>, MclError> 
                 )
             })?;
             let arguments = match arguments {
-                Value::String(arguments) => serde_json::from_str(arguments).map_err(|_| {
-                    error(
-                        MclErrorKind::InvalidMessage,
-                        "tool call arguments are not JSON",
-                    )
-                })?,
+                Value::String(arguments) => parse_arguments(arguments)?,
                 value => value.clone(),
             };
             Ok(InferenceToolCall {
@@ -1926,6 +2263,268 @@ fn validate_messages(messages: &[Value]) -> Result<(), MclError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod message_effect_tests {
+    use super::*;
+    use core_plugin::App;
+    use tool_core::{ToolError, ToolErrorKind, ToolExecuteResponse};
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
+        app
+    }
+
+    fn assistant(calls: &[(&str, &str)]) -> Message {
+        Message::new(vec![AgentMessage::Assistant {
+            sequence: None,
+            request_id: None,
+            reasoning: None,
+            tag: None,
+            extension: None,
+            content: None,
+            usage: None,
+            stop_reason: None,
+            tool_calls: calls
+                .iter()
+                .map(|&(id, arguments)| ToolCall {
+                    id: id.into(),
+                    tool_name: "lookup".into(),
+                    arguments: arguments.into(),
+                })
+                .collect(),
+        }])
+    }
+
+    #[tokio::test]
+    async fn inference_dispatch_and_assistant_preserve_domain_fields() {
+        let mut app = app();
+        let world = app.world_mut();
+        let target = world.spawn();
+        world.insert_component(
+            target,
+            AgentInferenceConfig::new(
+                inference_core::InferenceParameters {
+                    model: "m".into(),
+                    temperature: None,
+                    top_p: None,
+                    max_output_tokens: None,
+                    stop: vec![],
+                },
+                Arc::new(|_| {}),
+            ),
+        );
+        let tag = serde_json::Map::from_iter([("token".into(), json!(1))]);
+        let input = Message::new(vec![AgentMessage::User {
+            sequence: Some(42),
+            tag: None,
+            extension: Some(tag.clone()),
+            content: "question".into(),
+            data: vec![Media {
+                media_type: "image/png".into(),
+                data: "abc".into(),
+            }],
+        }]);
+        let work = prepare_message_effect(
+            world,
+            "req",
+            target,
+            CancellationToken::new(),
+            Arc::new(EffectStep::Inference {
+                turn: Some("turn".into()),
+                tag: Some(tag.clone()),
+            }),
+            input,
+        )
+        .unwrap();
+        world.advance_event_frame();
+        let request = world
+            .event_reader::<InferenceRequest>()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(request.agent, target);
+        assert_eq!(request.turn.as_deref(), Some("turn"));
+        assert_eq!(request.tag, Some(json!({"token":1})));
+        assert!(
+            matches!(request.messages.as_slice(), [InferenceMessage::User { images, extension: Some(ext), .. }] if images[0].data == "abc" && ext == &tag)
+        );
+        let response = InferenceResponse {
+            reasoning: Some("reason".into()),
+            content: Some("answer".into()),
+            stop_reason: inference_core::InferenceStopReason::ToolCalls,
+            usage: Some(inference_core::InferenceUsage {
+                input_tokens: 7,
+                output_tokens: 4,
+                cache_hit_tokens: Some(3),
+            }),
+            extension: Some(tag.clone()),
+            tool_calls: vec![InferenceToolCall {
+                id: "a".into(),
+                name: "lookup".into(),
+                arguments: json!({"q":1}),
+            }],
+            session_extension: None,
+        };
+        lock(&request.reply)
+            .take()
+            .unwrap()
+            .send(Ok(response))
+            .unwrap();
+        let output = work.await.unwrap();
+        let AgentMessage::Assistant {
+            request_id,
+            tag: actual,
+            usage,
+            stop_reason,
+            extension,
+            tool_calls,
+            reasoning,
+            ..
+        } = output.items()[0].as_ref()
+        else {
+            panic!()
+        };
+        assert_eq!(request_id.as_deref(), Some("req"));
+        assert_eq!(actual.as_ref(), Some(&tag));
+        assert_eq!(extension, actual);
+        assert_eq!(usage.as_ref().unwrap().cache_hit_tokens, Some(3));
+        assert_eq!(stop_reason.as_deref(), Some("tool_calls"));
+        assert_eq!(reasoning.as_deref(), Some("reason"));
+        assert_eq!(tool_calls[0].arguments, r#"{"q":1}"#);
+    }
+
+    #[test]
+    fn retry_advice_is_typed_and_details_survive() {
+        use inference_core::InferenceErrorKind::*;
+        for (kind, retryable) in [
+            (ProviderError, true),
+            (ResponseStatus, true),
+            (Timeout, true),
+            (ResponseInvalid, false),
+        ] {
+            let details = Some(json!({"retryable":true,"request_id":"r"}));
+            let failure = inference_failure(inference_core::InferenceError {
+                kind,
+                message: "failed".into(),
+                details: details.clone(),
+            });
+            assert_eq!(failure.retryable, retryable);
+            assert_eq!(failure.details, details);
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_batch_validates_before_dispatch_and_preserves_positions() {
+        let mut app = app();
+        let world = app.world_mut();
+        let target = world.spawn();
+        let step = Arc::new(EffectStep::ToolCall {
+            turn: Some("turn".into()),
+        });
+        let mut prepare = |input| {
+            prepare_message_effect(
+                world,
+                "req",
+                target,
+                CancellationToken::new(),
+                step.clone(),
+                input,
+            )
+        };
+        for input in [
+            Message::new(vec![]),
+            assistant(&[]).concat(&assistant(&[])),
+            assistant(&[("a", "{}"), ("a", "{}")]),
+            assistant(&[("a", "{}"), (" ", "{}")]),
+        ] {
+            assert!(prepare(input).is_err());
+        }
+        assert!(prepare(assistant(&[])).unwrap().await.unwrap().empty());
+        let work = prepare(assistant(&[("a", "{}"), ("b", "{"), ("c", "{}")])).unwrap();
+        world.advance_event_frame();
+        let requests: Vec<_> = world
+            .event_reader::<ToolExecuteRequest>()
+            .into_iter()
+            .map(|request| {
+                let ToolExecuteRequest::Registered {
+                    call_id,
+                    turn,
+                    reply,
+                    ..
+                } = request
+                else {
+                    panic!()
+                };
+                assert_eq!(turn.as_deref(), Some("turn"));
+                (call_id.as_str(), lock(reply).take().unwrap())
+            })
+            .collect();
+        let [("a", first), ("c", last)]: [_; 2] = requests.try_into().unwrap() else {
+            panic!()
+        };
+        last.send(Err(ToolError::new(ToolErrorKind::InvalidArguments, "bad")))
+            .unwrap();
+        first
+            .send(Ok(ToolExecuteResponse {
+                call_id: "a".into(),
+                alias: "lookup".into(),
+                content: "done".into(),
+                images: vec![],
+                failed: false,
+            }))
+            .unwrap();
+        let output = work.await.unwrap();
+        let actual: Vec<_> = output
+            .items()
+            .iter()
+            .map(|item| match item.as_ref() {
+                AgentMessage::ToolCall {
+                    tool_call_id,
+                    failed,
+                    ..
+                } => (tool_call_id.as_str(), *failed),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(actual, [("a", false), ("b", true), ("c", true)]);
+    }
+
+    #[tokio::test]
+    async fn infrastructure_failure_still_waits_for_all_replies() {
+        let mut app = app();
+        let world = app.world_mut();
+        let target = world.spawn();
+        let mut work = prepare_message_effect(
+            world,
+            "req",
+            target,
+            CancellationToken::new(),
+            Arc::new(EffectStep::ToolCall { turn: None }),
+            assistant(&[("a", "{}"), ("b", "{}")]),
+        )
+        .unwrap();
+        world.advance_event_frame();
+        let mut replies = world
+            .event_reader::<ToolExecuteRequest>()
+            .into_iter()
+            .map(|event| {
+                let ToolExecuteRequest::Registered { reply, .. } = event else {
+                    panic!()
+                };
+                lock(reply).take().unwrap()
+            });
+        replies
+            .next()
+            .unwrap()
+            .send(Err(ToolError::new(ToolErrorKind::SubmitFailed, "closed")))
+            .unwrap();
+        assert!(futures_util::poll!(&mut work).is_pending());
+        drop(replies.next().unwrap());
+        assert_eq!(work.await.unwrap_err().kind, "CleanupFailed");
+    }
 }
 
 #[cfg(test)]

@@ -143,6 +143,7 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
         services: world
             .get_resource::<lua_runtime_core::LuaServices>()
             .cloned(),
+        message_gateway: world.get_resource::<mcl_core::MessageGateway>().cloned(),
         storage,
         execution_task,
         root,
@@ -997,14 +998,14 @@ async fn execute_lua(
             host::http::install_http(&lua, http.clone()).map_err(lua_error)?,
         )
         .map_err(lua_error)?;
-    if let Some(services) = context.services.clone() {
-        let identity = lua_runtime_core::LuaExecutionIdentity {
-            source: context.instance.owner,
-            workspace: context.workspace,
-            address: context.source_address.clone(),
-            instance: context.instance.start_id.clone(),
-            cancel: context.cancel.clone(),
+    if let Some(gateway) = context.message_gateway.clone() {
+        let host = crate::message::GatewayHost {
+            gateway,
+            identity: logger.identity.clone(),
         };
+        crate::message::install(&lua, &callbacks, Arc::new(host)).map_err(lua_error)?;
+    }
+    if let Some(services) = context.services.clone() {
         for (callback, method) in [
             ("mcl_execute", "mcl_execute"),
             ("agent_create", "agent_create"),
@@ -1024,7 +1025,7 @@ async fn execute_lua(
             ("task_list", "task_list"),
         ] {
             let services = services.clone();
-            let identity = identity.clone();
+            let identity = logger.identity.clone();
             let method = method.to_owned();
             callbacks.set(callback,lua.create_async_function(move|lua,args:mlua::MultiValue|{let services=services.clone();let identity=identity.clone();let method=method.clone();async move{
                 let values=args.into_iter().map(|value|host::data::from_lua(&lua,value)).collect::<mlua::Result<Vec<_>>>()?;

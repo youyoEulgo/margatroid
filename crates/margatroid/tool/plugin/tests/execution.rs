@@ -402,6 +402,79 @@ frame({'type': 'stopped', 'result': {'Ok': None}, 'cleanup_proven': True})
 }
 
 #[test]
+fn worker_message_handles_and_effect_pipeline() {
+    use mcl_core::{EffectStep, MclSource, MessageAction, MessageFailure, MessageGateway, Reference};
+    let mut fixture = Fixture::new();
+    let owner = fixture.agent;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    fixture.app.world_mut().insert_resource(MessageGateway::new(move |call| {
+        assert_eq!(call.target, owner);
+        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
+        let mut calls = seen.lock().unwrap();
+        let result = match call.action {
+            MessageAction::Evaluate(expr) => {
+                calls.push("eval");
+                let input = serde_json::from_value(json!([{"type":"user","content":"input"}])).unwrap();
+                expr.eval(&[(Reference::Block("ctx".into()),input)].into()).map_err(|e| MessageFailure::new("Missing",e.to_string()))
+            }
+            MessageAction::Execute(step,msg) => {
+                calls.push(step.name());
+                match step.as_ref() {
+                    EffectStep::Inference{turn,..} => {
+                        assert_eq!(turn.as_deref(),Some("turn"));
+                        assert_eq!(msg.len(),1);
+                        Ok(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap())
+                    }
+                    EffectStep::ToolCall{..} => {
+                        assert_eq!(json!(msg)[0]["content"],"answer");
+                        Err(MessageFailure {kind:"Closed".into(),message:"closed".into(),retryable:true,details:Some(json!({"code":42}))})
+                    }
+                }
+            }
+        };
+        call.reply.send(result).unwrap();
+    }));
+    fixture.tool("messages",r#"
+        function execute()
+            local m = margatroid.mcl
+            local ctx = m:expression('ctx')
+            local opts = {turn='turn'}
+            local infer = m:effect('inference',opts)
+            opts.turn='changed'
+            local tools = m:effect('toolcall')
+            local result = (ctx+ctx):slice(1,nil)[-1]:eval()
+            local msg, err = result:unwrap()
+            assert(not err and msg:len()==1 and not msg:empty())
+            local t=msg:to_table()
+            local imported=margatroid.message:from_table(t)
+            t[1].content='changed'
+            assert(result:unwrap():to_table()[1].content=='input')
+            assert((msg+imported):slice(1,nil)[0]:to_table()[1].content=='input')
+            for i=1,1100 do local temporary = msg[0] end
+            assert(not pcall(function() return msg[1] end))
+            assert(not pcall(function() return msg+ctx end))
+            assert(not pcall(function() return margatroid.message:from_table({{type='user',content='x',sequence=1}}) end))
+            assert(margatroid.message:from_table({}):empty())
+            local out,failure=msg:run(infer >> tools >> infer):unwrap()
+            assert(not out and failure.stage=='toolcall' and failure.step==2 and failure.retryable and failure.details.code==42)
+            local answer=assert(msg:run(infer):unwrap())
+            assert(answer:stop_reason()=='completed' and not answer:has_tool_calls() and answer:usage()==nil)
+            local missing, e=m:expression('absent'):eval():unwrap()
+            assert(not missing and e.stage=='eval' and e.kind=='Missing' and e.step==nil)
+            margatroid.task:return_result('ok')
+        end
+    "#);
+    let reply = fixture.execute("msg", "messages", json!({}));
+    assert_eq!(fixture.response(reply).unwrap().content, "ok");
+    fixture.removed("msg");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        ["eval", "inference", "toolcall", "inference", "eval"]
+    );
+}
+
+#[test]
 fn short_return_then_self_finish_stops_even_caught_finish_control() {
     let mut fixture = Fixture::new();
     fixture.tool("short", "function execute(args, context) margatroid.task:return_result('hello'); pcall(function() margatroid.task:finish(margatroid.context.task_id) end); margatroid.process:start('/bin/sh', {'-c','touch unreachable-after-finish'}):wait(); margatroid.task:append_output('unreachable') end");

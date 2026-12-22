@@ -9,7 +9,9 @@
 
 ## 围绕这些对象接入
 
-独立宿主可在 `Margatroid::enable` 前调用 [message::install](src/message.rs)，提供绑定目标的 `Host`。表达式求值和管道执行分别调用 `evaluate` 和 `execute`。内联测试使用独立宿主验证 Lua 边界，并不连接真实推理服务。当前应用的 Driver 尚未切换该入口。
+独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。有网关时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调，仍由 `Margatroid::enable` 在 configure 完成后统一开放。没有网关时不注册这些回调，不影响 `LuaServices` 提供的 `mcl:execute`。
+
+`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |

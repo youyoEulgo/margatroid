@@ -17,7 +17,9 @@ pub(crate) fn mcl_command_system(world: &mut World) {
     for wake in world.event_reader::<QueueUnlocked>() {
         targets.insert(wake.0);
     }
+    crate::gateway::accept(world, &mut targets);
     for target in targets {
         handle_queue(world, target);
+        crate::gateway::dispatch(world, target);
     }
 }

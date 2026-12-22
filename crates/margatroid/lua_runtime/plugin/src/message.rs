@@ -2,7 +2,7 @@
 use futures_util::future::BoxFuture;
 use lua_runtime_core::host::data;
 use margatroid_message::{AgentMessage, Message};
-use mcl_core::{Effect, EffectStep, Expression};
+use mcl_core::{Effect, EffectStep, Expression, MclSource, MessageAction, MessageGateway};
 use mlua::{
     AnyUserData, Error, Lua, MetaMethod, MultiValue, Result, Table, UserData, UserDataMethods,
     Value,
@@ -10,13 +10,7 @@ use mlua::{
 use serde_json::json;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub struct Failure {
-    pub kind: String,
-    pub message: String,
-    pub retryable: bool,
-    pub details: Option<serde_json::Value>,
-}
+pub use mcl_core::MessageFailure as Failure;
 
 pub type Computation = BoxFuture<'static, std::result::Result<Message, Failure>>;
 
@@ -24,6 +18,35 @@ pub type Computation = BoxFuture<'static, std::result::Result<Message, Failure>>
 pub trait Host: Send + Sync + 'static {
     fn evaluate(&self, expression: Expression) -> Computation;
     fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation;
+}
+
+pub(crate) struct GatewayHost {
+    pub gateway: MessageGateway,
+    pub identity: lua_runtime_core::LuaExecutionIdentity,
+}
+
+impl GatewayHost {
+    fn call(&self, action: MessageAction) -> Computation {
+        let gateway = self.gateway.clone();
+        let owner = self.identity.source;
+        let source = MclSource::Entity {
+            entity: owner,
+            address: self.identity.address.clone(),
+            instance: Some(self.identity.instance.clone()),
+        };
+        let cancel = self.identity.cancel.child_token();
+        Box::pin(async move { gateway.call(source, owner, cancel, action).await })
+    }
+}
+
+impl Host for GatewayHost {
+    fn evaluate(&self, expression: Expression) -> Computation {
+        self.call(MessageAction::Evaluate(expression))
+    }
+
+    fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation {
+        self.call(MessageAction::Execute(step, input))
+    }
 }
 
 #[derive(Clone)]
