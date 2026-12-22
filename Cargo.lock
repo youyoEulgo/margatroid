@@ -1346,6 +1346,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "margatroid_message"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "margatroid_protocol"
 version = "0.1.0"
 dependencies = [
@@ -1374,6 +1382,7 @@ name = "mcl_core"
 version = "0.1.0"
 dependencies = [
  "core_plugin",
+ "margatroid_message",
  "serde",
  "serde_json",
  "tokio",
@@ -1788,7 +1797,12 @@ dependencies = [
 name = "prompt_resource_core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "core_plugin",
+ "margatroid_message",
+ "rustix",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
  "toml",

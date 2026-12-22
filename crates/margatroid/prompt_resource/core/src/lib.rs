@@ -1,6 +1,7 @@
 mod components;
 mod error;
 mod events;
+mod message;
 pub mod types;
 
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use core_plugin::{Entity, World};
 pub use components::Prompts;
 pub use error::{PromptResourceError, PromptResourceErrorKind};
 pub use events::{ImportPrompt, ImportPromptReply};
+pub use message::read_message_resource;
 pub use types::{PromptInput, PromptReadLimits, PromptRole};
 
 use PromptResourceErrorKind as Kind;

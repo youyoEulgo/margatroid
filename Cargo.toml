@@ -7,6 +7,7 @@ members = [
     "crates/mecs/app_runtime_plugin",
     "crates/mecs/async_runtime_plugin",
     "crates/margatroid/address",
+    "crates/margatroid/message",
     "crates/margatroid/axum_plugin",
     "crates/margatroid/agent_driver/core",
     "crates/margatroid/client/core",

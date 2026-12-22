@@ -25,6 +25,10 @@ sample/
 `Prompts` 保存入口路径；每次使用调用 `read_prompt` 取得当前文件内容。
 已返回的 `PromptInput` 属于本次调用材料，后续文件编辑作用于下一次读取。
 
+另有独立的 `read_message_resource` 同步入口，直接读取 `message.toml` 的有序 `[[messages]]`，
+解析正文和媒体文件并返回 `margatroid_message::Message`。它不参与上述 alias 登记，不回退到 `prompt.toml`。
+字段、路径和累计预算见 [core 元数据契约](core/README.md#消息资源元数据)。
+
 ## 最小调用流程
 
 1. 调用入口完成资源地址解析、资源种类与跨类别 alias 检查。

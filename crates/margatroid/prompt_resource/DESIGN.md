@@ -12,7 +12,7 @@ System区分请求事件、结果事件、任务提交与oneshot回复，使用R
 core提供提示词读取与路径集合；plugin通过mecs异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
 
 ```text
--- 新版MCL目标契约，非现行文件格式；下文PromptInput与PromptRole对应现行实现
+-- core独立读取message.toml；现有ImportPrompt与read_prompt仍使用prompt.toml及PromptInput
 消息资源：按资源地址提供只读的有序消息序列
     元数据：逐条明确宿主AgentMessage的具体变体和完整字段，不通过文件名、路径或调用场景推测类型。
     解析：宿主按地址定位资源，读取元数据和所引用的载荷，按消息类型校验必需字段、可选字段及数据限制。
@@ -24,7 +24,7 @@ core提供提示词读取与路径集合；plugin通过mecs异步运行时提交
 # 板块格式
 
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# lib         core/src/lib.rs、core/src/message.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
 # components  core/src/components.rs  Prompts路径集合
 # events      core/src/events.rs  ImportPrompt
 # system      plugin/src/system.rs  导入请求与异步结果路由
@@ -62,6 +62,18 @@ PromptResourcePlugin：提示词路径登记插件
 ```text
 read_prompt(path: &Path, limits: &PromptReadLimits) -> Result<PromptInput, PromptResourceError>
     行为：有界读取prompt.toml和content.md；校验role为system、user或assistant，正文为非空有界UTF-8；不按alias、scope或目标字段猜测角色。返回本次材料，不保存正文缓存。
+
+read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<margatroid_message::Message, PromptResourceError>
+    行为：以清单父目录为根，按manifest_bytes有界读取UTF-8 TOML；json_compatible递归排除日期时间和非有限浮点数后转JSON值。
+        根表仅允许非空messages数组；逐表按原序要求type为system、user、assistant或tool_call，禁止sequence。
+        共有可选tag、extension对象；system和user必需content；assistant可选request_id、reasoning、content、tool_calls、usage、stop_reason；
+        tool_call必需tool_call_id、tool_name、content、failed；仅user和tool_call允许可选data数组。
+        content为字符串或仅含file的表，后者读取UTF-8文本替换；data每项只含字符串media_type、file，以标准Base64编码文件字节并将file换为data。
+        所有content的UTF-8字节和媒体原始字节逐次共扣content_bytes，每次文件读取上限为剩余额度。
+        每条经serde_json::from_value::<margatroid_message::AgentMessage>校验，任意失败返回错误；全部成功调用Message::new(Vec<AgentMessage>)。
+    私有open_relative：仅普通相对路径分量，拒绝反斜杠、冒号；Unix固定根目录句柄，逐级openat禁止跟随链接，末项打开前检查普通文件并非阻塞打开；
+        非Unix逐级检查链接和文件类型，规范路径须位于规范根目录下。
+    私有read_bytes：打开后复核普通文件和长度，最多读上限加一字节探测增长，超限报TooLarge；utf8解码失败报InvalidUtf8。
 ```
 
 # components

@@ -25,7 +25,7 @@ method(args) -> xxx
 # system      plugin/src/system.rs；plugin/src/handler.rs  指令调度与效果请求路由
 # handler     plugin/src/handler.rs  参数求值及领域调用
 # types       plugin/src/types.rs；plugin/src/handler.rs  执行上下文、异步载荷与效果请求
-# types pub   core/src/types.rs  指令、语法树、选择器与结果值
+# types pub   core/src/types.rs；core/src/expression.rs；core/src/effect.rs  指令、语法树、选择器、结果值、独立表达式与行为管道
 # error       core/src/error.rs  MclError
 ```
 
@@ -34,10 +34,7 @@ method(args) -> xxx
 ## 函数
 
 ```text
--- 目标契约，非现行接口：表达式构造与执行边界
-构造表达式(text) -> Expression
-    行为：解析完整文本并检查组合结构；只构造不可变表达式，不解析实际资源、不访问World、不受理任务。
-    引用与组合返回同一类Expression；构造成功不保证引用的Block或资源此时存在。
+-- 目标契约，非现行接口：行为构造边界
 构造行为(name, options?) -> Effect
     行为：校验行为名和选项，固定本次选项值；不捕获输入消息、运行任务或上次结果。
     行为由宿主执行；表达式内部不得出现行为节点。
@@ -152,7 +149,7 @@ mcl_effect_system(world: &mut World)
 
 ```text
 -- 目标契约，非现行接口：宿主执行语义。Result在本块中指向Lua交付的执行结果。
-Expression::eval(&self) -> Future<Output = Result>
+Lua宿主的表达式求值请求--区别于mcl_core的同步Expression::eval
     行为：每次独立受理，核对实际来源、目标及生命周期；由宿主根据引用取得本次输入。
         Block按单一有序序列读取；消息资源仅由宿主按地址解析。相同引用在一次求值内使用同一份输入。
         在给定输入上按表达式顺序选择、切片、拼接，不修改来源；成功返回Ok(固定的Message)。
@@ -325,17 +322,73 @@ check_action(world,request,cancel)
 ## 类型
 
 ```text
+-- core/src/effect.rs，lib.rs公开导出
+EffectStep：不可变单步描述
+    Inference { turn: Option<String>, tag: Option<Map<String, Value>> }
+    ToolCall { turn: Option<String> }
+    name(&self) -> &'static str--返回inference或toolcall
+EffectFailure<E>：单步执行失败，stage: &'static str，step: usize（从1开始），error: E
+Effect(Arc<[Arc<EffectStep>]>)：不可变非空步骤序列
+    new(name: &str, options: Map<String, Value>) -> Result<Self, &'static str>
+        行为：可选turn必须是非空白、无控制字符、至多512字节的字符串；仅inference接受可选对象tag；拒绝未知名称和剩余选项。
+    then(&self, next: &Self) -> Result<Self, &'static str>
+        行为：按左右顺序克隆步骤引用并展平，超过256步拒绝。
+    run<E,F,Fut>(&self, input: Message, execute: F) -> Future<Output = Result<Message, EffectFailure<E>>>
+        约束：F: FnMut(Arc<EffectStep>, Message) -> Fut，Fut: Future<Output = Result<Message,E>>
+        行为：逐个等待宿主回调，仅将成功输出交给下一步；首个失败附步骤名与序号返回，否则返回最终消息。
+
+-- core/src/expression.rs；lib.rs公开导出Reference和Expression，不参与parse_instruction
+Reference：Clone、Debug、PartialEq、Eq、PartialOrd、Ord
+    Block(String) | Resource(String)--资源保留完整地址，不含前导标记
+Node：私有，Debug
+    Empty | Read(Reference) | Concat(Expression, Expression)
+    Index(Expression, i64) | Slice(Expression, Option<i64>, Option<i64>)
+Expression：Clone、Debug
+    node: Arc<Node>
+    depth: usize--操作深度，叶为0
+    nodes: usize--展开节点数
+    bytes: usize--展开引用字符串总字节数
+    parse(text: &str) -> Result<Self, MclError>
+        行为：原文最多16384字节，Parser(text).sum(0)后须耗尽输入；解析及构造错误均为ParseFailed。
+    build(node: Node) -> Result<Self, MclError>
+        行为：最大子深度加一，节点数为子树之和加一，引用字节数相加；共享子树按出现次数计算。
+            深度超过64、节点超过1024或引用超过16384字节则拒绝，否则以Arc持有节点。
+    concat(&self, other: &Self) -> Result<Self, MclError>
+    index(&self, index: i64) -> Result<Self, MclError>
+    slice(&self, start: Option<i64>, end: Option<i64>) -> Result<Self, MclError>
+        行为：克隆子表达式，分别交build构造Concat、Index、Slice，不读取消息。
+    references(&self) -> Vec<Reference>
+        行为：collect递归将Read键借入BTreeSet，按序克隆唯一键。
+    eval(&self, inputs: &BTreeMap<Reference, Message>) -> Result<Message, MclError>
+        行为：以1048576项预算调用evaluate，各次求值独立，Message来自margatroid_message。
+    evaluate(&self, inputs: &BTreeMap<Reference, Message>, remaining: &mut usize) -> Result<Message, MclError>
+        行为：Empty构造空Message；Read查表，缺失报SourceInvalid，按长度扣费后克隆。
+            子树从左到右递归，共用预算。Concat按长度和扣费后调用Message::concat；
+            Index扣一项后调用Message::index，越界报InvalidRange；Slice按输入长度扣费后调用Message::slice。
+    -- 模块函数
+charge(remaining: &mut usize, items: usize) -> Result<(), MclError>
+    行为：单次超过65536项或剩余不足报InvalidRange，否则扣减。
+Parser<'a>(&'a str)：私有，持有未消费后缀
+    take(char) -> bool / expect(char) -> Result<(), MclError>
+        行为：跳过前导空白并尝试消费指定字符；expect在未匹配时失败。
+    sum(nesting: usize) -> Result<Expression, MclError>
+        行为：读取term，循环左结合调用concat。
+    term(nesting: usize) -> Result<Expression, MclError>
+        行为：括号递归sum，嵌套最多64层；否则构造Empty或Read。循环读取后缀，按有无冒号调用slice或index，要求闭合。
+    bound() -> Result<Option<i64>, MclError>
+        行为：冒号或右方括号前空白端点返回None，否则去两端空白解析i64；索引不得省略。
+    reference() -> Result<Reference, MclError>
+        行为：读取至空白、加号、圆括号或方括号。普通名称交validate_identifier；带标记者要求message类型和显式scope、name、tag，
+            各段非空，拒绝点、双点、控制字符、正反斜杠和冒号。
+```
+
+```text
 -- 目标契约，非现行接口：语义类型，不指定跨crate的Rust依赖
 Message：MCL唯一值类型，固定的有序AgentMessage序列；不扩展其他值类型
     空序列、单条和多条消息分别为长度0、1、n的同一类型；宿主标量、执行错误、工具和包装器不属于值域。
     组合(Message, Message) -> Message--按顺序拼接已求值数据
     索引或切片(Message) -> Message--只操作当前内存值，不访问任何来源
     选择规则：索引从零开始，负数以末尾为基准，越界失败；切片左闭右开，开放端点取对应边界，截断后起点不小于终点则为空。
-Expression：不可变、可复用的消息描述，不是另一种值类型
-    引用--Block名称或消息资源地址；不持有可写组件或数据库连接
-    组合(Expression, Expression) -> Expression--顺序组合，不求值
-    索引或切片(Expression) -> Expression--记录选择，不读取来源
-    禁止与Message混合组合；无Literal(Message)隐式提升，无run方法。
 Effect：宿主提供的不可变行为描述，不是MCL值
     单步：inference或toolcall；没有eval行为、默认行为或空行为链。
     工具步骤：只接受单条Assistant；没有调用返回空序列，多个结果按调用顺序排列。工具业务失败产生失败消息，执行设施或清理失败返回错误。
@@ -439,6 +492,14 @@ MclErrorKind：错误类别，公开枚举
 ```
 
 # 持有关系
+
+```text
+Expression → Arc<Node>
+├── Empty / Read → 无输入 / Reference
+├── Concat → 左、右Expression
+└── Index / Slice → 子Expression与选择参数
+eval → 借用宿主本次BTreeMap<Reference, Message>，不保留输入表
+```
 
 ```text
 -- 目标契约，非现行接口

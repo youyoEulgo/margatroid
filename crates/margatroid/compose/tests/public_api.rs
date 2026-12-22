@@ -69,7 +69,7 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
                         .join(path)
                         .canonicalize()
                         .unwrap();
-                    if !target.starts_with(root) {
+                    if !target.starts_with(root) || target == root.join("message") {
                         continue;
                     }
                     if layer == "core" {
@@ -88,7 +88,7 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
             }
         }
     }
-    for package in ["protocol_next", "protocol"] {
+    for package in ["protocol_next", "protocol", "message"] {
         let manifest = root.join(package).join("Cargo.toml");
         if !manifest.is_file() {
             continue;
@@ -100,7 +100,7 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
         for (_, dep) in document["dependencies"].as_table().unwrap() {
             assert!(
                 dep.get("path").is_none(),
-                "network protocol must have only general library dependencies"
+                "{package} must have only general library dependencies"
             );
         }
     }

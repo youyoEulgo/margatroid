@@ -1,12 +1,16 @@
 mod components;
+mod effect;
 mod error;
 mod events;
+mod expression;
 mod types;
 
 pub use components::MclQueue;
+pub use effect::{Effect, EffectFailure, EffectStep};
 use core_plugin::{Entity, World};
 pub use error::{MclError, MclErrorKind};
 pub use events::{MclCommand, MclReply};
+pub use expression::{Expression, Reference};
 use std::collections::BTreeSet;
 pub use types::*;
 
