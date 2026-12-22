@@ -59,7 +59,6 @@ fn close_waits_for_active_management_gate_and_releases_temp_data() {
         &storage,
         StorageOperation::CreateBlock {
             name: "temporary".into(),
-            fields: vec!["messages".into()],
             instance: Some("vm".into()),
         },
     )

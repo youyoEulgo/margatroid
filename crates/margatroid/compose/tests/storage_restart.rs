@@ -267,7 +267,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         &mut app,
         workspace,
         entity,
-        "CREATE BLOCK saved (messages)",
+        "CREATE BLOCK saved",
         vec![],
     )
     .await;
@@ -277,7 +277,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
             &mut app,
             workspace,
             entity,
-            "INJECT ? TO saved.messages",
+            "INJECT ? TO saved",
             vec![json!([message.clone()])]
         )
         .await,
@@ -295,7 +295,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         &mut app,
         workspace,
         entity,
-        "CREATE TEMP BLOCK scratch (messages)",
+        "CREATE TEMP BLOCK scratch",
         vec![],
     )
     .await;
@@ -303,7 +303,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         &mut app,
         workspace,
         entity,
-        "INJECT ? TO scratch.messages",
+        "INJECT ? TO scratch",
         vec![json!([{"type":"user","content":"temporary"}])],
     )
     .await;
@@ -343,7 +343,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
             &mut app,
             workspace,
             second.entity(),
-            "GET saved.messages",
+            "GET saved",
             vec![]
         )
         .await,
@@ -354,7 +354,7 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
             &mut app,
             workspace,
             second.entity(),
-            "GET scratch.messages",
+            "GET scratch",
             vec![]
         )
         .await,

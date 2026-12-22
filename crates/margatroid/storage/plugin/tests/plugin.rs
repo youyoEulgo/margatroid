@@ -68,7 +68,6 @@ fn oneshot_worker_persists_and_cancel_after_commit_keeps_success() {
         owner,
         StorageOperation::CreateBlock {
             name: "b".into(),
-            fields: vec!["m".into()],
             instance: None,
         },
         cancel.clone(),
@@ -83,7 +82,6 @@ fn oneshot_worker_persists_and_cancel_after_commit_keeps_success() {
             StorageOperation::ReadMessages {
                 selectors: vec![MessageSelector {
                     block: "b".into(),
-                    field: "m".into(),
                     instance: None,
                     selection: MessageSelection::All
                 }]
@@ -124,7 +122,6 @@ fn generation_mismatch_and_cancelled_request_never_execute() {
     app.world_mut().insert_component(owner, storage.clone());
     let operation = StorageOperation::CreateBlock {
         name: "b".into(),
-        fields: vec![],
         instance: None,
     };
     let mut rx = request(&app, old, operation.clone(), CancellationToken::new());

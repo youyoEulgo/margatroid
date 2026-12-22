@@ -45,7 +45,7 @@ method(args) -> xxx
 parse_instruction(instruction: &MclInstruction) -> Result<MclOperation, MclError>
     行为：
         按IMPORT、CREATE、GET、INJECT、CONFIG、EFFECT分流；
-        检查语法和问号参数数量，不访问World或文件。
+        创建Block仅接受单个名称，不接受列声明。选择器校验Block标识符与范围，命令中的提示词引用显式区分别名。检查语法和问号参数数量，不访问World或文件。
 ```
 
 ## 类型
@@ -131,6 +131,8 @@ mcl_effect_system(world: &mut World)
 
 ```text
 -- plugin/src/evaluate.rs，plugin/src/lib.rs公开导出
+evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage, instance: String) -> Future<Output = Result<Message, MclError>>
+    行为：调用evaluate，以目标实例、Block名称及All选择构建ReadMessages交给execute_storage，读取失败转StorageFailed，完整序列不能解码为标准Message时返回InvalidMessage。
 evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, read_block: impl FnMut(&str) -> Result<Message, MclError> + Send + 'static) -> Future<Output = Result<Message, MclError>>
     行为：spawn_blocking中逐个处理expression.references()去重结果；每次读取前和求值前校验取消。
         Block调用已授权read_block；资源通过resolve_file定位roots.message下入口，调用read_message_resource；寻址及读取错误分别转SourceInvalid、InvalidMessage。
@@ -409,7 +411,7 @@ MclInstruction：输入指令
 
 MclOperation：语法树，公开枚举
     Import { kind: ImportKind, locator: String, alias: String }
-    Create { name: String, fields: Vec<String>, temporary: bool }
+    Create { name: String, temporary: bool }
     Get(MessageExpression)
     Inject { source: MessageParameter, target: Selector }
     Config(ConfigOperation)
@@ -423,9 +425,8 @@ ConfigOperation：设置操作，公开枚举
     Set { path: String, value: toml::Value }
     Delete { path: String }
 
-Selector：消息字段选择器
+Selector：Block消息序列选择器
     block: String
-    field: String
     range: Selection
 
 Selection：选择范围，公开枚举

@@ -126,17 +126,17 @@ MCL业务错误在Lua边界以 `{Error={type="error",message=string,request_id=s
 
 ## 消息来源与选择器
 
-消息表达式按逗号顺序组合提示词alias和Block字段，例如 `soul, session.conversation, entry.pending[0]`。EFFECT中的表达式使用一对圆括号：`(soul, session.conversation)`。
+现行命令将单个名称解析为 Block，导入的提示词用 `@` 加别名引用，例如 `@soul, conversation, pending[0]`。EFFECT 的消息来源用圆括号包围：`(@soul, conversation)`。新版独立表达式只接受完整消息资源地址，不解析提示词别名。
 
 | 形式 | 作用 |
 | --- | --- |
-| `block.field` | 选择完整字段数组 |
-| `block.field[index]` | 读取时选择单项，返回数组；注入时选择插入位置 |
-| `block.field[start,end]` | 选择同号且有序的范围 |
+| `block` | 选择完整消息序列 |
+| `block[index]` | 读取时选择单项，返回数组；注入时选择插入位置 |
+| `block[start,end]` | 选择同号且有序的范围 |
 
 读取索引从0开始，负索引从末尾计数，`-1`为最后一项。对长度为N的数组，非负范围 `[a,b]` 选择零起始位置 `[a,b)`；负范围 `[a,b]` 选择位置 `[N+1+a,N+1+b)`，对应负索引的左开右闭范围。例：五项数组的 `[1,3]` 选择第2、3项，`[-3,-1]` 选择倒数第2项和最后一项。
 
-单索引注入把消息插到非负索引元素之前，或负索引元素之后。`[0]`插到开头，`[-1]`追加到末尾。空字段读取 `[0]` 返回空数组；超出可选范围返回InvalidRange。
+单索引注入把消息插到非负索引元素之前，或负索引元素之后。`[0]`插到开头，`[-1]`追加到末尾。空序列读取 `[0]` 返回空数组；超出可选范围返回InvalidRange。
 
 完整内部消息对象包括system、user、assistant、tool_call、error、inject和tag；所有类型支持Driver自定义的可选对象tag。inject仅包装system/user/assistant/tool_call四种基础消息，推理前按顺序展开；纯tag和error保留在历史与展示侧，实际推理内容剥离标签。用户与工具图片使用 `data` 数组；工具调用参数在内部消息中使用JSON字符串。格式示例见 [协议消息定义](../protocol/README.md)。
 
@@ -238,12 +238,12 @@ IMPORT SANDBOX sandbox:margatroid/workspace-write:dev AS workspace_write
 
 ## CREATE BLOCK
 
-创建或打开持久消息Block。已有Block按已登记字段打开并保留内容。
+创建或打开持久消息Block。已有 Block 保留原序列。
 
 调用：
 
 ```text
-CREATE BLOCK block (field, other_field)
+CREATE BLOCK block
 ```
 
 参数：
@@ -251,15 +251,12 @@ CREATE BLOCK block (field, other_field)
 - `block` : identifier · required <br>
   当前Agent内的Block名称。
 
-- `fields` : array<identifier> · required <br>
-  圆括号内以逗号分隔的字段名称，至少一项且名称唯一；每个字段保存消息数组。
-
 返回：Unit。持久timeline与快照由Agent存储管理。
 
 example:
 
 ```text
-CREATE BLOCK session (conversation)
+CREATE BLOCK conversation
 ```
 
 ```json
@@ -273,7 +270,7 @@ CREATE BLOCK session (conversation)
 调用：
 
 ```text
-CREATE TEMP BLOCK block (field, other_field)
+CREATE TEMP BLOCK block
 ```
 
 参数与CREATE BLOCK相同。TEMP身份由目标Agent.instance和Block名称共同确定，正文及快照驻留内存，实例收口时释放。
@@ -283,7 +280,7 @@ CREATE TEMP BLOCK block (field, other_field)
 example:
 
 ```text
-CREATE TEMP BLOCK msg (instructions, compact_context, compact_prompt)
+CREATE TEMP BLOCK instructions
 ```
 
 ```json
@@ -310,7 +307,7 @@ GET source, other_source
 example:
 
 ```text
-GET soul, session.conversation[-2,-1]
+GET @soul, conversation[-2,-1]
 ```
 
 ```json
@@ -319,14 +316,14 @@ GET soul, session.conversation[-2,-1]
 
 ## INJECT
 
-把消息来源写入目标Block字段。
+把消息来源写入目标 Block。
 
 调用：
 
 ```text
-INJECT expression TO block.field
-INJECT ? TO block.field[index]
-INJECT [] TO block.field[start,end]
+INJECT expression TO block
+INJECT ? TO block[index]
+INJECT [] TO block[start,end]
 ```
 
 参数：
@@ -335,17 +332,17 @@ INJECT [] TO block.field[start,end]
   表达式读取提示词及Block，问号从arguments读取完整消息数组，空数组表示空来源。
 
 - `target` : selector · required <br>
-  无索引时替换完整字段；单索引时插入；范围选择时替换所选消息。
+  无索引时替换完整序列；单索引时插入；范围选择时替换所选消息。
 
 - `arguments[0]` : array<AgentMessage> · required for `?` <br>
   完整消息数组；arguments仅在问号形式携带这一项。
 
-返回：Unit。空来源替换完整字段用于清空，替换范围用于删除所选消息。
+返回：Unit。空来源替换完整序列用于清空，替换范围用于删除所选消息。
 
 example:
 
 ```text
-INJECT ? TO session.conversation[-1]
+INJECT ? TO conversation[-1]
 ```
 
 ```json
@@ -353,7 +350,7 @@ INJECT ? TO session.conversation[-1]
 ```
 
 ```text
-INJECT [] TO entry.pending[0,1]
+INJECT [] TO pending[0,1]
 ```
 
 ```json
@@ -504,7 +501,7 @@ EFFECT inference ? ? ?
 example:
 
 ```text
-EFFECT inference (msg.instructions, session.conversation) ? ?
+EFFECT inference (instructions, conversation) ? ?
 ```
 
 ```json
@@ -514,7 +511,7 @@ EFFECT inference (msg.instructions, session.conversation) ? ?
 自由调用的压缩示例：
 
 ```text
-EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?
+EFFECT inference (instructions, compact_context, compact_prompt) ? ?
 ```
 
 ```json
@@ -540,8 +537,8 @@ EFFECT inference ? ? ?
 ```text
 EFFECT tool_call ?
 EFFECT tool_call ? ?
-EFFECT tool_call (block.field[index].tool_calls)
-EFFECT tool_call (block.field[index].tool_calls) ?
+EFFECT tool_call (block[index].tool_calls)
+EFFECT tool_call (block[index].tool_calls) ?
 EFFECT tool_call (sources)
 ```
 
@@ -651,7 +648,7 @@ EFFECT block_snapshot ?
 example arguments:
 
 ```json
-["session"]
+["conversation"]
 ```
 
 ## EFFECT block_snapshots
@@ -677,9 +674,6 @@ EFFECT block_snapshots ?
   - `file_name` : string · required · nullable <br>
     持久文件名；TEMP为null。
 
-  - `fields_json` : object · required <br>
-    字段与存储映射。
-
   - `upstream_id` : integer · required · nullable <br>
     当前timeline的上游快照ID；根来源为null。
 
@@ -692,16 +686,13 @@ EFFECT block_snapshots ?
   - `file_name` : string · required · nullable <br>
     持久快照文件名；TEMP为null。
 
-  - `fields_json` : object · required <br>
-    快照字段映射。
-
   - `upstream_id` : integer · required · nullable <br>
     快照上游ID，根快照为null。
 
 example arguments:
 
 ```json
-["session"]
+["conversation"]
 ```
 
 ## EFFECT block_restore
@@ -722,12 +713,12 @@ EFFECT block_restore ? ?
 - `arguments[1]` : integer · required <br>
   所属Block内的正整数snapshot_id。
 
-返回：Unit。恢复范围为该Block的正文与字段，Driver执行状态、设置、消息历史和工具资源继续沿各自生命周期管理。
+返回：Unit。恢复范围为该Block的消息序列，Driver执行状态、设置、消息历史和工具资源继续沿各自生命周期管理。
 
 example arguments:
 
 ```json
-["session", 1]
+["conversation", 1]
 ```
 
 ## EFFECT start_turn
@@ -818,7 +809,7 @@ example arguments:
 
 - `ParseFailed`：命令语法、标识符或参数形状错误。
 - `ArgumentMismatch`：问号数量或显式效果参数错误。
-- `InvalidRange`：消息索引或范围超出字段边界。
+- `InvalidRange`：消息索引或范围超出序列边界。
 - `ConfigPathInvalid`、`ConfigTypeMismatch`：设置路径或TOML值错误。
 - `AliasConflict`、`AliasMissing`：别名登记冲突或读取目标缺失。
 - `EffectFailed`：对应领域效果受理失败。

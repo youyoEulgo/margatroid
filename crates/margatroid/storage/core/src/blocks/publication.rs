@@ -115,7 +115,6 @@ pub(super) fn recover(db: &Connection, root: &Path) -> Result<(), StorageError> 
         let mapping: Mapping = serde_json::from_slice(&fs::read(entry.path()).map_err(read_err)?)
             .map_err(schema_err)?;
         valid_name(&mapping.name)?;
-        validate_fields(&mapping.fields)?;
         block_path(root, &mapping)?;
         if mapping.id < 0 || mapping.intent.is_some() || marker_path(root, &mapping) != entry.path()
         {
@@ -124,11 +123,11 @@ pub(super) fn recover(db: &Connection, root: &Path) -> Result<(), StorageError> 
         if let Some(stored) = mappings(db)?.into_iter().find(|m| {
             m.name == mapping.name && m.instance == mapping.instance && m.id == mapping.id
         }) {
-            if stored.file != mapping.file || stored.fields != mapping.fields {
+            if stored.file != mapping.file {
                 return Err(schema_err("publication mapping conflict"));
             }
             // Commit happened: preserve the published file and remove only its stale marker.
-            validate_file(&block_path(root, &stored)?, &stored.fields)?;
+            validate_file(&block_path(root, &stored)?)?;
             finish(root, &mapping)?;
         } else {
             abandon(root, &mapping)?;

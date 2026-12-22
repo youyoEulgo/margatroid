@@ -5,6 +5,40 @@ use prompt_resource_core::{PromptReadLimits, read_message_resource};
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
+/// Read from a previously authorized Agent instance without borrowing its World.
+pub async fn evaluate_storage(
+    expression: Expression,
+    roots: ResourceRoots,
+    limits: PromptReadLimits,
+    cancel: CancellationToken,
+    storage: storage_core::AgentStorage,
+    instance: String,
+) -> Result<Message, MclError> {
+    use storage_core::{
+        MessageSelection, MessageSelector, StorageOperation, StorageValue, execute_storage,
+    };
+    evaluate(expression, roots, limits, cancel, move |name| {
+        let operation = StorageOperation::ReadMessages {
+            selectors: vec![MessageSelector {
+                block: name.to_owned(),
+                instance: Some(instance.clone()),
+                selection: MessageSelection::All,
+            }],
+        };
+        let StorageValue::Messages(rows) = execute_storage(&storage, operation)
+            .map_err(|e| MclError::new(MclErrorKind::StorageFailed, e.to_string()))?
+        else {
+            return Err(MclError::new(
+                MclErrorKind::StorageFailed,
+                "expected messages",
+            ));
+        };
+        serde_json::from_value(serde_json::Value::Array(rows))
+            .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))
+    })
+    .await
+}
+
 /// Resolve one snapshot on a blocking worker. The caller supplies the target's
 /// already-authorized Block reader, never a borrow of the World.
 pub async fn evaluate(
@@ -72,6 +106,64 @@ impl std::io::Write for Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn eval_combines_temp_and_persistent_blocks_and_survives_close() {
+        use storage_core::{
+            MessageSelection, MessageSelector, MessageSource, StorageOperation, execute_storage,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = storage_core::open_storage(
+            &root.join("state.sqlite"),
+            &root.join("setting.toml"),
+            "x=1",
+        )
+        .unwrap();
+        for (name, instance) in [("pending", Some("vm".to_owned())), ("conversation", None)] {
+            execute_storage(
+                &db,
+                StorageOperation::CreateBlock {
+                    name: name.into(),
+                    instance: instance.clone(),
+                },
+            )
+            .unwrap();
+            execute_storage(
+                &db,
+                StorageOperation::ReplaceMessages {
+                    sources: vec![MessageSource::Literal(vec![
+                        serde_json::json!({"type":"user","content":name}),
+                    ])],
+                    target: MessageSelector {
+                        block: name.into(),
+                        instance,
+                        selection: MessageSelection::All,
+                    },
+                },
+            )
+            .unwrap();
+        }
+        let read = |vm: &str| {
+            evaluate_storage(
+                Expression::parse("conversation + pending[-1]").unwrap(),
+                ResourceRoots::new(root),
+                Default::default(),
+                CancellationToken::new(),
+                db.clone(),
+                vm.to_owned(),
+            )
+        };
+        let result = read("vm").await.unwrap();
+        assert!(read("other").await.is_err());
+        storage_core::close_storage(&db).unwrap();
+        assert_eq!(
+            read("vm").await.unwrap_err().kind,
+            MclErrorKind::StorageFailed
+        );
+        let values = serde_json::to_value(result).unwrap();
+        assert_eq!(values[0]["content"], "conversation");
+        assert_eq!(values[1]["content"], "pending");
+    }
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

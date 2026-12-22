@@ -31,7 +31,7 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 const AGENT_SESSION: &str = "CREATE TABLE agent_session(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0),extension TEXT CHECK(extension IS NULL OR typeof(extension)='text'));";
 const AGENT_LOGS: &str = "CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY CHECK(sequence>0),created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>=0),level TEXT NOT NULL CHECK(typeof(level)='text' AND level IN ('debug','info','warn','error')),source TEXT NOT NULL CHECK(typeof(source)='text' AND source IN ('driver','tool','host')),stage TEXT NOT NULL CHECK(typeof(stage)='text'),message TEXT NOT NULL CHECK(typeof(message)='text'),details_json TEXT CHECK(details_json IS NULL OR (typeof(details_json)='text' AND json_valid(details_json) AND json_type(details_json)='object')),context_json TEXT CHECK(context_json IS NULL OR (typeof(context_json)='text' AND json_valid(context_json) AND json_type(context_json)='object')),origin TEXT CHECK(origin IS NULL OR typeof(origin)='text'),raw_error TEXT CHECK(raw_error IS NULL OR typeof(raw_error)='text'),traceback TEXT CHECK(traceback IS NULL OR typeof(traceback)='text'));";
 const HISTORY: &str = "CREATE TABLE agent_messages(sequence INTEGER PRIMARY KEY CHECK(sequence>0),turn TEXT,role TEXT NOT NULL CHECK(length(role)>0),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'),created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY,source TEXT NOT NULL CHECK(length(source)>0),turn TEXT,content TEXT NOT NULL,payload TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));";
@@ -279,9 +279,9 @@ fn initialize(db: &mut Connection) -> Result<(), StorageError> {
         } else if version != SCHEMA_VERSION
             || actual != expected(&format!("{HISTORY}{mapping}{AGENT_LOGS}{AGENT_SESSION}"))?
         {
-            return Err(schema_err(
-                "database does not match the current five-table schema (version 6)",
-            ));
+            return Err(schema_err(format!(
+                "database does not match the current five-table schema (version {SCHEMA_VERSION})"
+            )));
         }
         session_state(db)?;
         Ok(())

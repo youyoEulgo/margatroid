@@ -691,24 +691,24 @@ fn user(text: &str) -> Value {
 async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional() {
     let mut fixture = Fixture::new();
     fixture
-        .command("CREATE BLOCK session (conversation)", vec![])
+        .command("CREATE BLOCK conversation", vec![])
         .await
         .unwrap();
     fixture
         .command(
-            "INJECT ? TO session.conversation",
+            "INJECT ? TO conversation",
             vec![json!([user("first"), user("second")])],
         )
         .await
         .unwrap();
     fixture
-        .command("CREATE BLOCK session (conversation)", vec![])
+        .command("CREATE BLOCK conversation", vec![])
         .await
         .unwrap();
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation[-1]", vec![])
+                .command("GET conversation[-1]", vec![])
                 .await
                 .unwrap()
         ),
@@ -716,7 +716,7 @@ async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional
     );
     fixture
         .command(
-            "INJECT session.conversation[0] TO session.conversation[-1]",
+            "INJECT conversation[0] TO conversation[-1]",
             vec![],
         )
         .await
@@ -724,7 +724,7 @@ async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation", vec![])
+                .command("GET conversation", vec![])
                 .await
                 .unwrap()
         ),
@@ -733,7 +733,7 @@ async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional
     assert_eq!(
         fixture
             .command(
-                "INJECT session.conversation[0] TO session.conversation[99]",
+                "INJECT conversation[0] TO conversation[99]",
                 vec![]
             )
             .await
@@ -743,7 +743,7 @@ async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation", vec![])
+                .command("GET conversation", vec![])
                 .await
                 .unwrap()
         )
@@ -751,13 +751,13 @@ async fn message_blocks_reopen_without_clearing_and_self_inject_is_transactional
         3
     );
     fixture
-        .command("INJECT [] TO session.conversation[0,2]", vec![])
+        .command("INJECT [] TO conversation[0,2]", vec![])
         .await
         .unwrap();
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation", vec![])
+                .command("GET conversation", vec![])
                 .await
                 .unwrap()
         ),
@@ -771,23 +771,23 @@ async fn temporary_blocks_are_vm_scoped_and_permanent_blocks_are_fallbacks() {
     let mut fixture = Fixture::new();
     let _ready = fixture.vm("first");
     fixture
-        .command("CREATE TEMP BLOCK entry (pending)", vec![])
+        .command("CREATE TEMP BLOCK pending", vec![])
         .await
         .unwrap();
     fixture
-        .command("CREATE BLOCK session (conversation)", vec![])
+        .command("CREATE BLOCK conversation", vec![])
         .await
         .unwrap();
     fixture
         .command(
-            "INJECT ? TO entry.pending",
+            "INJECT ? TO pending",
             vec![json!([user("temporary")])],
         )
         .await
         .unwrap();
     fixture
         .command(
-            "INJECT ? TO session.conversation",
+            "INJECT ? TO conversation",
             vec![json!([user("persistent")])],
         )
         .await
@@ -795,20 +795,20 @@ async fn temporary_blocks_are_vm_scoped_and_permanent_blocks_are_fallbacks() {
     let _ready = fixture.vm("second");
     assert_eq!(
         fixture
-            .command("GET entry.pending", vec![])
+            .command("GET pending", vec![])
             .await
             .error_kind(),
         MclErrorKind::StorageFailed
     );
     fixture
-        .command("CREATE TEMP BLOCK entry (pending)", vec![])
+        .command("CREATE TEMP BLOCK pending", vec![])
         .await
         .unwrap();
-    assert!(messages(fixture.command("GET entry.pending", vec![]).await.unwrap()).is_empty());
+    assert!(messages(fixture.command("GET pending", vec![]).await.unwrap()).is_empty());
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation", vec![])
+                .command("GET conversation", vec![])
                 .await
                 .unwrap()
         ),
@@ -968,12 +968,12 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
             .is_none()
     );
     fixture
-        .command("CREATE BLOCK session (conversation)", vec![])
+        .command("CREATE BLOCK conversation", vec![])
         .await
         .unwrap();
     fixture
         .command(
-            "INJECT ? TO session.conversation",
+            "INJECT ? TO conversation",
             vec![json!([user("stored")])],
         )
         .await
@@ -982,7 +982,7 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
         messages(
             fixture
                 .command(
-                    "GET session.conversation, soul, session.conversation",
+                    "GET conversation, @soul, conversation",
                     vec![]
                 )
                 .await
@@ -996,7 +996,7 @@ async fn imports_validate_dependencies_kind_and_cross_category_aliases_and_rerea
     );
     fs::write(prompt.join("content.md"), "updated prompt").unwrap();
     assert_eq!(
-        messages(fixture.command("GET soul", vec![]).await.unwrap())[0]["content"],
+        messages(fixture.command("GET @soul", vec![]).await.unwrap())[0]["content"],
         "updated prompt"
     );
     assert_eq!(fixture.imports.lock().unwrap().len(), 3);
@@ -2147,7 +2147,7 @@ async fn bundled_drivers_record_inference_error_messages_and_keep_running_while_
             let index = 0;
             fixture
                 .command(
-                    "INJECT ? TO entry.pending[-1]",
+                    "INJECT ? TO pending[-1]",
                     vec![json!([user(&format!("message-{index}"))])],
                 )
                 .await
@@ -2577,7 +2577,7 @@ async fn parse_and_effect_preconditions_return_errors_without_fabricated_tool_id
             MclErrorKind::InvalidMessage,
         ),
         (
-            "EFFECT tool_call (missing)",
+            "EFFECT tool_call (@missing)",
             vec![],
             MclErrorKind::AliasMissing,
         ),
@@ -2753,14 +2753,15 @@ async fn snapshot_assert_message(fixture: &mut Fixture, target: &str, contents: 
 }
 
 #[tokio::test]
-async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
+async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     let mut fixture = Fixture::new();
     snapshot_command_unit(
         &mut fixture,
-        "CREATE BLOCK session (conversation, summary)",
+        "CREATE BLOCK session",
         vec![],
     )
     .await;
+    snapshot_command_unit(&mut fixture, "CREATE BLOCK summary", vec![]).await;
     let initial = snapshot_map(&mut fixture, "session").await;
     assert_eq!(initial["snapshots"], json!([]));
     assert!(initial["timeline"]["upstream_id"].is_null());
@@ -2768,22 +2769,16 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(
-        initial["timeline"]["fields_json"]
-            .as_object()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert!(initial["timeline"].get("fields_json").is_none());
 
     for (index, label) in [(1, "original"), (2, "second")] {
         snapshot_write(
             &mut fixture,
-            "session.conversation",
+            "session",
             &format!("{label} conversation"),
         )
         .await;
-        snapshot_write(&mut fixture, "session.summary", &format!("{label} summary")).await;
+        snapshot_write(&mut fixture, "summary", &format!("{label} summary")).await;
         snapshot_command_unit(
             &mut fixture,
             "EFFECT block_snapshot ?",
@@ -2798,11 +2793,11 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
     }
     snapshot_write(
         &mut fixture,
-        "session.conversation",
+        "session",
         "departing conversation",
     )
     .await;
-    snapshot_write(&mut fixture, "session.summary", "departing summary").await;
+    snapshot_write(&mut fixture, "summary", "departing summary").await;
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_restore ? ?",
@@ -2811,11 +2806,11 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
     .await;
     snapshot_assert_message(
         &mut fixture,
-        "session.conversation",
+        "session",
         "original conversation",
     )
     .await;
-    snapshot_assert_message(&mut fixture, "session.summary", "original summary").await;
+    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
     let restored = snapshot_map(&mut fixture, "session").await;
     assert_eq!(restored["timeline"]["file_name"], timeline_file);
     assert_eq!(restored["timeline"]["upstream_id"], 1);
@@ -2828,7 +2823,7 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
     assert!(
         snapshots
             .iter()
-            .all(|item| item["fields_json"] == initial["timeline"]["fields_json"])
+            .all(|item| item.get("fields_json").is_none())
     );
     let files = snapshots
         .iter()
@@ -2852,7 +2847,7 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
         snapshots.as_slice()
     );
 
-    // Restoring the departure snapshot proves it saved both live tables, not the target.
+    // Restoring the departure snapshot proves it saved the live sequence, not the target.
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_restore ? ?",
@@ -2861,11 +2856,11 @@ async fn block_snapshot_restore_preserves_all_children_and_branch_ancestry() {
     .await;
     snapshot_assert_message(
         &mut fixture,
-        "session.conversation",
+        "session",
         "departing conversation",
     )
     .await;
-    snapshot_assert_message(&mut fixture, "session.summary", "departing summary").await;
+    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
     assert_eq!(
         snapshot_map(&mut fixture, "session").await["timeline"]["file_name"],
         timeline_file
@@ -2878,11 +2873,11 @@ async fn block_snapshot_identifiers_and_restore_targets_are_block_local() {
     for block in ["session", "notes"] {
         snapshot_command_unit(
             &mut fixture,
-            &format!("CREATE BLOCK {block} (messages)"),
+            &format!("CREATE BLOCK {block}"),
             vec![],
         )
         .await;
-        snapshot_write(&mut fixture, &format!("{block}.messages"), block).await;
+        snapshot_write(&mut fixture, block, block).await;
         snapshot_command_unit(&mut fixture, "EFFECT block_snapshot ?", vec![json!(block)]).await;
     }
     snapshot_command_unit(
@@ -2912,8 +2907,8 @@ async fn block_snapshot_identifiers_and_restore_targets_are_block_local() {
     ));
     assert_eq!(snapshot_map(&mut fixture, "notes").await, notes);
     assert_eq!(snapshot_map(&mut fixture, "session").await, session);
-    snapshot_assert_message(&mut fixture, "notes.messages", "notes").await;
-    snapshot_assert_message(&mut fixture, "session.messages", "session").await;
+    snapshot_assert_message(&mut fixture, "notes", "notes").await;
+    snapshot_assert_message(&mut fixture, "session", "session").await;
 }
 
 #[tokio::test]
@@ -2921,12 +2916,13 @@ async fn block_snapshot_invalid_arguments_leave_content_and_snapshot_maps_unchan
     let mut fixture = Fixture::new();
     snapshot_command_unit(
         &mut fixture,
-        "CREATE BLOCK session (conversation, summary)",
+        "CREATE BLOCK session",
         vec![],
     )
     .await;
-    snapshot_write(&mut fixture, "session.conversation", "keep conversation").await;
-    snapshot_write(&mut fixture, "session.summary", "keep summary").await;
+    snapshot_command_unit(&mut fixture, "CREATE BLOCK summary", vec![]).await;
+    snapshot_write(&mut fixture, "session", "keep conversation").await;
+    snapshot_write(&mut fixture, "summary", "keep summary").await;
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_snapshot ?",
@@ -2978,16 +2974,16 @@ async fn block_snapshot_invalid_arguments_leave_content_and_snapshot_maps_unchan
             before,
             "failed operation changed snapshot ancestry: {text} {arguments:?}"
         );
-        snapshot_assert_message(&mut fixture, "session.conversation", "keep conversation").await;
-        snapshot_assert_message(&mut fixture, "session.summary", "keep summary").await;
+        snapshot_assert_message(&mut fixture, "session", "keep conversation").await;
+        snapshot_assert_message(&mut fixture, "summary", "keep summary").await;
     }
 }
 
 #[tokio::test]
 async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_fallback() {
     let mut fixture = Fixture::new();
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK session (conversation)", vec![]).await;
-    snapshot_write(&mut fixture, "session.conversation", "permanent").await;
+    snapshot_command_unit(&mut fixture, "CREATE BLOCK session", vec![]).await;
+    snapshot_write(&mut fixture, "session", "permanent").await;
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_snapshot ?",
@@ -2999,11 +2995,11 @@ async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_
     let _ready_first = fixture.vm("snapshot-vm-first");
     snapshot_command_unit(
         &mut fixture,
-        "CREATE TEMP BLOCK entry (conversation)",
+        "CREATE TEMP BLOCK entry",
         vec![],
     )
     .await;
-    snapshot_write(&mut fixture, "entry.conversation", "first VM snapshot").await;
+    snapshot_write(&mut fixture, "entry", "first VM snapshot").await;
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_snapshot ?",
@@ -3016,11 +3012,11 @@ async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_
         first["timeline"]["file_name"],
         permanent["timeline"]["file_name"]
     );
-    snapshot_write(&mut fixture, "entry.conversation", "first VM departure").await;
+    snapshot_write(&mut fixture, "entry", "first VM departure").await;
 
     let _ready_second = fixture.vm("snapshot-vm-second");
     assert_eq!(snapshot_map(&mut fixture, "session").await, permanent);
-    snapshot_assert_message(&mut fixture, "session.conversation", "permanent").await;
+    snapshot_assert_message(&mut fixture, "session", "permanent").await;
     assert!(matches!(
         fixture
             .command("EFFECT block_snapshots ?", vec![json!("entry")])
@@ -3030,11 +3026,11 @@ async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_
     ));
     snapshot_command_unit(
         &mut fixture,
-        "CREATE TEMP BLOCK entry (conversation)",
+        "CREATE TEMP BLOCK entry",
         vec![],
     )
     .await;
-    snapshot_write(&mut fixture, "entry.conversation", "second VM snapshot").await;
+    snapshot_write(&mut fixture, "entry", "second VM snapshot").await;
     // The first VM's ID 1 must not resolve in the new TEMP Block.
     assert!(matches!(
         fixture
@@ -3043,7 +3039,7 @@ async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_
             .unwrap(),
         MclValue::Error(_)
     ));
-    snapshot_assert_message(&mut fixture, "entry.conversation", "second VM snapshot").await;
+    snapshot_assert_message(&mut fixture, "entry", "second VM snapshot").await;
     snapshot_command_unit(
         &mut fixture,
         "EFFECT block_snapshot ?",
@@ -3078,7 +3074,7 @@ async fn block_snapshot_temporary_namespaces_isolate_vm_snapshots_and_permanent_
 #[tokio::test]
 async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     let mut fixture = Fixture::new();
-    snapshot_command_unit(&mut fixture, "CREATE BLOCK session (conversation)", vec![]).await;
+    snapshot_command_unit(&mut fixture, "CREATE BLOCK session", vec![]).await;
     let recorded = messages(
         fixture
             .command("EFFECT history_append ?", vec![json!([user("original")])])
@@ -3088,7 +3084,7 @@ async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     let sequence = recorded[0]["sequence"].as_u64().unwrap();
     snapshot_command_unit(
         &mut fixture,
-        "INJECT ? TO session.conversation",
+        "INJECT ? TO session",
         vec![json!(recorded)],
     )
     .await;
@@ -3101,14 +3097,14 @@ async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     let edited = json!({"type":"user","content":"changed","sequence":sequence});
     snapshot_command_unit(
         &mut fixture,
-        "INJECT ? TO session.conversation",
+        "INJECT ? TO session",
         vec![json!([edited.clone()])],
     )
     .await;
     assert_eq!(
         messages(
             fixture
-                .command("GET session.conversation", vec![])
+                .command("GET session", vec![])
                 .await
                 .unwrap()
         ),
@@ -3131,7 +3127,7 @@ async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     .await;
     let restored = messages(
         fixture
-            .command("GET session.conversation", vec![])
+            .command("GET session", vec![])
             .await
             .unwrap(),
     );
@@ -3157,7 +3153,7 @@ async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     assert!(matches!(
         fixture
             .command(
-                "INJECT ? TO session.conversation",
+                "INJECT ? TO session",
                 vec![json!([forged.clone()])]
             )
             .await
@@ -3166,7 +3162,7 @@ async fn recorded_message_sequence_survives_context_snapshot_and_restore() {
     ));
     let current = messages(
         fixture
-            .command("GET session.conversation", vec![])
+            .command("GET session", vec![])
             .await
             .unwrap(),
     );
@@ -3183,13 +3179,13 @@ async fn tool_call_projects_calls_from_a_message_and_rejects_the_old_assistant_e
     fixture.add_tool("bash");
     fixture.command("EFFECT start_turn", vec![]).await.unwrap();
     fixture
-        .command("CREATE BLOCK projection (messages)", vec![])
+        .command("CREATE BLOCK projection", vec![])
         .await
         .unwrap();
     let assistant = json!({"type":"assistant","tool_calls":[{"id":"projected","tool_name":"bash","arguments":"{}"}]});
     fixture
         .command(
-            "INJECT ? TO projection.messages",
+            "INJECT ? TO projection",
             vec![json!([assistant.clone()])],
         )
         .await
@@ -3197,7 +3193,7 @@ async fn tool_call_projects_calls_from_a_message_and_rejects_the_old_assistant_e
     let result = messages(
         fixture
             .command(
-                "EFFECT tool_call (projection.messages[-1].tool_calls)",
+                "EFFECT tool_call (projection[-1].tool_calls)",
                 vec![],
             )
             .await

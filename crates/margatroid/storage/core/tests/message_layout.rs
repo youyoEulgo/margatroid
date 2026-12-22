@@ -8,7 +8,6 @@ fn open(dir: &std::path::Path) -> AgentStorage {
 fn selector() -> MessageSelector {
     MessageSelector {
         block: "session".into(),
-        field: "messages".into(),
         instance: None,
         selection: MessageSelection::All,
     }
@@ -36,7 +35,6 @@ fn normalized_columns_round_trip_every_role_without_redundant_payload() {
         &storage,
         StorageOperation::CreateBlock {
             name: "session".into(),
-            fields: vec!["messages".into()],
             instance: None,
         },
     )
@@ -83,7 +81,7 @@ fn normalized_columns_round_trip_every_role_without_redundant_payload() {
     let block =
         Connection::open(d.path().join("state.sqlite.blocks/session/timeline.sqlite")).unwrap();
     let rows: Vec<(Option<i64>, String)> = block
-        .prepare("SELECT sequence,payload FROM f0 ORDER BY position")
+        .prepare("SELECT sequence,payload FROM messages ORDER BY position")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
@@ -147,7 +145,6 @@ fn history_appends_are_new_and_block_sequences_are_optional_driver_metadata() {
         &storage,
         StorageOperation::CreateBlock {
             name: "session".into(),
-            fields: vec!["messages".into()],
             instance: None,
         },
     )
@@ -185,7 +182,7 @@ fn history_appends_are_new_and_block_sequences_are_optional_driver_metadata() {
     let db =
         Connection::open(d.path().join("state.sqlite.blocks/session/timeline.sqlite")).unwrap();
     let sequence: Vec<Option<i64>> = db
-        .prepare("SELECT sequence FROM f0 ORDER BY position")
+        .prepare("SELECT sequence FROM messages ORDER BY position")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
@@ -207,13 +204,11 @@ fn temp_create_opens_existing_content_and_payload_duplicates_are_rejected() {
     let storage = open(d.path());
     let create = || StorageOperation::CreateBlock {
         name: "entry".into(),
-        fields: vec!["pending".into()],
         instance: Some("vm".into()),
     };
     execute_storage(&storage, create()).unwrap();
     let target = MessageSelector {
         block: "entry".into(),
-        field: "pending".into(),
         instance: Some("vm".into()),
         selection: MessageSelection::All,
     };
@@ -391,7 +386,6 @@ fn tags_and_flat_injected_messages_survive_snapshot_restore_without_column_chang
         &storage,
         StorageOperation::CreateBlock {
             name: "session".into(),
-            fields: vec!["messages".into()],
             instance: None,
         },
     )
@@ -566,7 +560,6 @@ fn extensions_roundtrip_all_roles_and_remain_single_payload_fields() {
         &storage,
         StorageOperation::CreateBlock {
             name: "session".into(),
-            fields: vec!["messages".into()],
             instance: None,
         },
     )

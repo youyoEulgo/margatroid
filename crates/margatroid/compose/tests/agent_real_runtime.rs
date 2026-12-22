@@ -23,7 +23,6 @@ fn messages(
         StorageOperation::ReadMessages {
             selectors: vec![MessageSelector {
                 block: block.into(),
-                field: "messages".into(),
                 instance,
                 selection: MessageSelection::All,
             }],
@@ -143,7 +142,7 @@ fn stale_task_source_cannot_execute_mcl_against_a_recreated_node() {
         },
         target: second,
         instruction: mcl_core::MclInstruction {
-            text: "GET saved.messages".into(),
+            text: "GET saved".into(),
             arguments: vec![],
         },
         cancel: Default::default(),

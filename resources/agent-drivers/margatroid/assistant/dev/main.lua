@@ -59,8 +59,8 @@ function execute(arguments, context)
 
     local function enqueue_inference(previous_tag)
         local tag = inference_tag("inference", previous_tag)
-        local message = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
-        command("INJECT ? TO entry.pending[-1]", {{message}})
+        local message = command("EFFECT inference (instructions, conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
+        command("INJECT ? TO pending[-1]", {{message}})
     end
 
     local function compaction_split(conversation, keep_messages)
@@ -84,14 +84,14 @@ function execute(arguments, context)
         if message.usage.input_tokens + message.usage.output_tokens < threshold then
             return false
         end
-        local conversation = command("GET session.conversation").Array.Message
+        local conversation = command("GET conversation").Array.Message
         return compaction_split(conversation, config.compaction.keep_messages) > 1
     end
 
     local function compact()
         local tag = inference_tag("compact")
         local config = settings()
-        local conversation = command("GET session.conversation").Array.Message
+        local conversation = command("GET conversation").Array.Message
         local split = compaction_split(conversation, config.compaction.keep_messages)
         if split == 1 then
             return {type = "error", tag = tag, message = "No earlier context to compact"}
@@ -101,9 +101,9 @@ function execute(arguments, context)
         for index = 1, split - 1 do
             earlier[#earlier + 1] = conversation[index]
         end
-        command("INJECT ? TO msg.compact_context", {earlier})
-        command("INJECT compact TO msg.compact_prompt")
-        return command("EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?", {margatroid.data.null, tag}).Inference.message
+        command("INJECT ? TO compact_context", {earlier})
+        command("INJECT @compact TO compact_prompt")
+        return command("EFFECT inference (instructions, compact_context, compact_prompt) ? ?", {margatroid.data.null, tag}).Inference.message
     end
 
     local function process_compaction(message)
@@ -119,7 +119,7 @@ function execute(arguments, context)
         end
 
         local config = settings()
-        local conversation = command("GET session.conversation").Array.Message
+        local conversation = command("GET conversation").Array.Message
         local split = compaction_split(conversation, config.compaction.keep_messages)
         if split == 1 then
             handle_error({type = "error", tag = message.tag, message = "No earlier context to compact"}, true)
@@ -131,9 +131,9 @@ function execute(arguments, context)
         for index = split, #conversation do
             replacement[#replacement + 1] = conversation[index]
         end
-        command("EFFECT block_snapshot ?", {"session"})
-        command("INJECT ? TO session.conversation", {replacement})
-        command("INJECT soul TO msg.instructions")
+        command("EFFECT block_snapshot ?", {"conversation"})
+        command("INJECT ? TO conversation", {replacement})
+        command("INJECT @soul TO instructions")
         return true
     end
 
@@ -173,7 +173,7 @@ function execute(arguments, context)
     initialize()
     margatroid.task:return_result({address = agent.address, task_id = context.task_id})
     if subdriver then
-        command("INJECT ? TO entry.pending[-1]", {{{type = "user", content = assert(context.arguments.instructions)}}})
+        command("INJECT ? TO pending[-1]", {{{type = "user", content = assert(context.arguments.instructions)}}})
     end
 
     local function finish_turn()
@@ -239,9 +239,9 @@ function execute(arguments, context)
                 fail_turn()
                 return
             end
-            local response = command("EFFECT inference (msg.instructions, session.conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
+            local response = command("EFFECT inference (instructions, conversation) ? ?", {turn or margatroid.data.null, tag}).Inference.message
             if response.type ~= "error" then
-                command("INJECT ? TO entry.pending[-1]", {{response}})
+                command("INJECT ? TO pending[-1]", {{response}})
                 return
             end
             message = record_failure(response)
@@ -257,12 +257,12 @@ function execute(arguments, context)
     local function inject_context(message)
         for _, item in ipairs(message.messages or {}) do
             item = append_history(item)
-            command("INJECT ? TO session.conversation[-1]", {{item}})
+            command("INJECT ? TO conversation[-1]", {{item}})
         end
     end
 
     local function process_next()
-        local message = command("GET entry.pending[0]").Array.Message[1]
+        local message = command("GET pending[0]").Array.Message[1]
         if not message then
             local source, value = margatroid:wait_any({
                 wake = function() return margatroid:wait(agent.address) end,
@@ -273,13 +273,13 @@ function execute(arguments, context)
             end
             return
         end
-        command("INJECT [] TO entry.pending[0,1]")
+        command("INJECT [] TO pending[0,1]")
         if message.type ~= "inject" and message.type ~= "error" then message = append_history(message) end
 
         if message.type == "inject" then
             inject_context(message)
         elseif message.type == "user" then
-            command("INJECT ? TO session.conversation[-1]", {{message}})
+            command("INJECT ? TO conversation[-1]", {{message}})
             turn = command("EFFECT start_turn").Turn
             enqueue_inference()
         elseif message.type == "assistant" then
@@ -289,21 +289,21 @@ function execute(arguments, context)
             if (message.content and message.content ~= "")
                 or (message.reasoning and message.reasoning ~= "")
                 or #(message.tool_calls or {}) > 0 then
-                command("INJECT ? TO session.conversation[-1]", {{message}})
+                command("INJECT ? TO conversation[-1]", {{message}})
             end
             if #(message.tool_calls or {}) == 0 then
                 if maybe_compact(message) then process_compaction(compact()) end
                 finish_turn()
             else
-                local results = command("EFFECT tool_call (session.conversation[-1].tool_calls) ?", {turn}).Array.Message
+                local results = command("EFFECT tool_call (conversation[-1].tool_calls) ?", {turn}).Array.Message
                 pending_tool_results = #results
-                command("INJECT ? TO entry.pending[-1]", {results})
+                command("INJECT ? TO pending[-1]", {results})
                 if maybe_compact(message) then process_compaction(compact()) end
             end
         elseif message.type == "error" then
             handle_error(message)
         elseif message.type == "tool_call" then
-            command("INJECT ? TO session.conversation[-1]", {{message}})
+            command("INJECT ? TO conversation[-1]", {{message}})
             pending_tool_results = pending_tool_results - 1
             if pending_tool_results == 0 then
                 enqueue_inference()

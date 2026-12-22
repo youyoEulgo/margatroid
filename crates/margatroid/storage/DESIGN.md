@@ -48,7 +48,7 @@ close_storage(storage: &AgentStorage) -> Result<(), StorageError>
 execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<StorageValue, StorageError>
     行为：
         取得共享受理门并检查非retired且Connection存在，关闭后统一返回Closed；再按StorageOperation分派；Block操作通过共享受理门解析timeline，管理库操作使用管理库事务，设置操作使用设置文件锁
-        CreateBlock的TEMP只在DatabaseState.temporary创建内存集合，已存在仅比较子项名，不清空；持久Block调用blocks::create发布工作库及timeline
+        Block操作交给blocks::execute；CreateBlock按instance区分TEMP和持久Block，重复创建不清空消息
         ReadMessages/ReadMessageSources固定各来源工作文件视图，读取期间阻止内部写入及回档穿过操作边界
         ReplaceMessages先读取全部来源，不按sequence查历史或比较内容；TEMP在受理门内完成范围替换，持久目标在单个写事务内读取、校验范围并替换
         跨文件来源不修改，失败不改目标，不宣称跨文件SQL写事务；普通写入不访问snapshot文件
@@ -99,13 +99,13 @@ subscribe_record_changes(storage: &AgentStorage) -> RecordChanges
 snapshot_block(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<(), StorageError>
     行为：
         storage_core公开同步函数，阻塞执行到结果确认，不派发事件；异步调用者负责blocking worker及真实join
-        None仅访问持久命名空间，Some按实例参数优先TEMP再回退持久；不匹配其他TEMP实例，拒绝文件路径或子项路径
-        取得管理锁后按固定顺序取得temporary锁；Some(instance)命中内存Block则深复制其子项集合到本Block局部ID快照并更新上游，不写库或文件；否则解析持久timeline
+        None仅访问持久命名空间，Some按实例参数优先TEMP再回退持久；不匹配其他TEMP实例，拒绝文件路径
+        取得管理锁后按固定顺序取得temporary锁；Some(instance)命中内存Block则深复制消息向量到本Block局部ID快照并更新上游，不写库或文件；否则解析持久timeline
         分配本Block未使用的新snapshot_id及快照文件名；身份单调分配但不表示当前启用代，不覆盖或复用旧文件
-        使用SQLite一致性复制完整工作库，取得所有子项表、消息、顺序及索引，不清空、压缩或重构业务内容
+        使用SQLite一致性复制完整工作库，保留messages表的全部消息及顺序，不清空、压缩或重构业务内容
         处理已提交WAL内容，不能fs::copy活动主文件；SQLite复制API只实现显式快照，不额外生成兜底备份
         创建目标副本前通过publication::begin原子发布归属marker；完成副本校验与持久化后在管理库单事务登记snapshot记录，成功移除marker
-        snapshot记录复制timeline的block归属、子项映射及原upstream_id，file_name指向新快照
+        snapshot记录复制timeline的Block归属及原upstream_id，file_name指向新快照
         timeline的file_name不变，仅将upstream_id更新为新snapshot_id；snapshot记录自身不指向自身
         提交后快照永久只读，普通读写继续原工作文件，无须重连、换文件名或携带快照ID
         确认未提交的失败保留工作文件与上游，由publication::abandon回收明确归属的未发布副本；提交事实不明保留marker用于下次核验
@@ -122,7 +122,7 @@ append_message_history(storage: &AgentStorage, messages: &[serde_json::Value], t
 read_block_snapshots(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<serde_json::Value, StorageError>
     行为：
         读取指定Block命名空间的timeline和快照映射；命中TEMP从纯内存集合生成，file_name为null；持久从管理库读取
-        timeline包含固定file_name、子项映射、当前upstream_id；snapshots包含snapshot_id、file_name、子项映射、upstream_id
+        timeline包含file_name、当前upstream_id；snapshots各项包含snapshot_id、file_name、upstream_id
         snapshots按本Block的snapshot_id升序排列，根上游为null；不以文件编号大小推断父子关系
         只列本Block，不读取或修改其他Block，不枚举任意目录，不返回未提交的回档中间态
         不执行快照、不消费记录；与快照和回档共用受理门，不派发新事件
@@ -131,24 +131,28 @@ restore_block(storage: &AgentStorage, name: &str, instance: Option<&str>, snapsh
     行为：
         对调用者是完整原子操作：回档前归档、恢复目标、提交timeline映射全部收口才返回成功，中间态不对正常读写开放
         验证目标属于同Block同命名空间的已登记只读快照，拒绝跨Block/VM引用及任意路径
-        取得存储受理门，命中TEMP则先验证目标、深复制当前内容保存内存快照，再原子替换子项集合并指向目标，完全不落盘；持久路径固定timeline与目标，分配本Block局部ID
+        取得存储受理门，命中TEMP则先验证目标、深复制当前消息向量保存内存快照，再以目标副本替换当前序列并指向目标，完全不落盘；持久路径固定timeline与目标，分配本Block局部ID
         收口工作库读写，完成checkpoint并关闭全部工作连接，确保工作主文件包含已提交WAL内容并妥善处理WAL/SHM
-        管理库事务登记restore_intent={archive_id,target_id,target_fields}；旧上游及子项映射留在timeline行，工作/归档/.restore路径由该行与ID规范推导
+        管理库事务登记restore_intent={archive_id,target_id}；旧上游留在timeline行，工作/归档/.restore路径由该行与ID规范推导
         intent登记前确认新归档文件不存在；在intent持久化后，将原timeline工作文件改名为新的snapshot文件，确认目录持久化；不复制当前工作内容来保存归档
         新snapshot保留timeline原上游，记录被离开的分支；目标快照本身始终只读不移动
-        将目标snapshot完整复制为受控暂存工作库，验证schema和全部子项，持久化后发布到原timeline路径并同步目录
-        管理库单事务登记改名产生的snapshot，timeline.upstream_id改为目标ID，子项映射改为目标映射，工作文件名保持原名，清除intent
+        将目标snapshot完整复制为受控暂存工作库，验证schema和消息位置，持久化后发布到原timeline路径并同步目录
+        管理库单事务登记改名产生的snapshot，timeline.upstream_id改为目标ID，工作文件名保持原名，清除intent
         释放受理门并返回成功；Block连接每次操作临时打开，后续普通GET/INJECT仍打开同名工作库
         SQLite映射事务和文件改名/复制不是天然跨文件事务；intent负责完成同一次操作，不能仅凭rename原子就宣称整体原子
         intent提交前失败不改变工作内容及上游；提交后直至最终提交不能开放该Block或取消后直接推进普通读写
         崩溃恢复先按intent识别旧工作文件是否已改名，再完成固定目标复制和最终映射提交，不再次分配ID或再次归档
-        无法证明文件所处阶段、目标损坏或IO失败不能完成时返回CommitUnknown/CleanupFailed并保持Block封闭，不伪报成功或旧状态未变
+        intent提交后调用finish_restore，失败则将共享状态置为retired并返回实际错误，不伪报成功或旧状态未变
         不覆盖任何已登记快照；恢复只能发布到已核验的固定工作路径，回收暂存文件前核对归属
-        仅恢复指定Block的数据库及子项映射，不修改其他Block、历史、会话日志或设置
+        仅恢复指定Block，不修改其他Block、历史、会话日志或设置
 
 
 私有，定义于storage_core：
 ```text
+range(selection: MessageSelection, len: usize, write: bool) -> Result<(usize, usize), StorageError>
+    行为：返回半开区间；非负端点取原值，负端点换算为len+1+n。All取0..len，Range要求两端同号或均非负；溢出、逆序或越界返回InvalidRange。
+        Index写入取端点处空区间以插入；读取非负索引取从端点开始的一条，负索引取端点前一条，空序列读取Index(0)返回空区间。
+
 session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
 
@@ -180,25 +184,32 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     initialize(db, root, retired)
         行为：恢复发布marker，完成持久restore_intent，校验全部文件、schema、当前映射及祖先链
     resolve(db, name, instance) -> Mapping
-        行为：只解析管理库持久timeline，instance必须为空，校验子项映射并拒绝未完成intent；TEMP在调用方先查内存
-    create(db, root, retired, name, fields, instance)
-        行为：校验名称、字段及生命周期，建立publication归属，创建Block2子项表并提交timeline；确认未提交失败回收副本
-    selected(db, root, memory, selector) / field_values(connection, table) -> Vec<Value>
-        行为：TEMP直接读取实例内存向量；持久以只读连接按position读取消息列并join重建，执行数组选择器；写事务复用field_values
-    execute(db, root, retired, memory, operation) -> StorageValue
-        行为：分派Block操作；替换先读sources，再在目标单事务读取、校验并写入新行；不修改其他库
+        行为：调用方先查TEMP；校验名称和实例，按命名空间查timeline，未命中再查持久空命名空间；找不到返回BlockMissing，存在未完成intent返回CleanupFailed
+    create(db: &Connection, root: &Path, retired: &AtomicBool, name: String, instance: Option<String>) -> Result<(), StorageError>
+        行为：校验名称和生命周期；已有timeline拒绝未完成intent，否则校验工作文件并返回；新建时建立publication归属，创建messages表、设置版本并持久化工作库，再提交timeline；确认未提交失败回收副本
+    selected(db, root, memory, selector) -> Result<Vec<Value>, StorageError>
+        行为：命中TEMP直接使用实例内消息向量，否则解析持久timeline并以只读连接调用message_values；按range计算读范围并复制切片
+    message_values(connection: &Connection) -> Result<Vec<Value>, StorageError>
+        行为：按position升序读取messages表的messages::COLUMNS，经messages::from_row和messages::join(row, true)重建消息
+    source_values(db, root, memory, sources) -> Result<Vec<Value>, StorageError>
+        行为：按来源顺序拼接结果，Stored调用selected，Literal直接取消息向量
+    execute(db, root, retired, memory, op) -> Result<StorageValue, StorageError>
+        行为：CreateBlock拒绝同名持久与TEMP混用；Some校验实例并按(instance,name)对内存条目调用or_default，None调用create(db, root, retired, name, None)
+            ReadMessages将选择器转为Stored，与ReadMessageSources一样调用source_values并返回Messages
+            ReplaceMessages先用source_values读取全部来源；TEMP按写范围直接splice；持久目标在单事务中调用message_values、计算写范围并splice，再清空messages表，逐条调用messages::split并从position=0连续写回
+            DropTemporaryBlocks校验实例并仅保留其他实例的内存条目
     finish_restore(db, root, retired, current)
         行为：依据已登记Intent，归档不存在才rename；始终以目标快照重建受控.restore文件，再发布工作文件并最终提交映射
-    copy_database(source, destination, fields)
-        行为：验证源并以create_new占用目标，通过SQLite Backup逐页复制，关闭目标、校验Block2及持久化
-    validate_file(path, fields)
-        行为：只读打开，校验user_version=2、精确子项DDL、quick_check及连续position；缺失文件不自动创建
-    memory_block_mut(memory, name, instance) -> Option<&mut MemoryBlock>
+    copy_database(source: &Path, destination: &Path) -> Result<(), StorageError>
+        行为：验证源并以create_new占用目标，通过SQLite Backup复制，关闭目标、调用validate_file校验副本并持久化
+    validate_file(path: &Path) -> Result<(), StorageError>
+        行为：只读打开，校验user_version=3、固定MESSAGES定义的精确DDL、quick_check及空表或从0连续的position；缺失文件不自动创建
+    memory_block_mut(memory, name, instance) -> Result<Option<&mut MemoryBlock>, StorageError>
         行为：校验逻辑标识及非空实例，从(instance,name)键取得TEMP；未命中允许调用者回退持久Block
     locked(storage, operation) / transaction(db, retired, operation)
         行为：先管理连接锁后temporary锁；检查不可用标记；事务使用finish_transaction，提交不明退役，公开函数不外借Connection
-    mappings / block_path / filename / directory / hex / valid_name / namespace / validate_fields / field_sql / next_id / snapshot_mapping
-        行为：读取映射、校验宿主管理路径和命名空间、生成安全子项DDL、分配Block本地ID并构造归档映射
+    mappings / block_path / filename / directory / hex / valid_name / namespace / next_id / snapshot_mapping
+        行为：读取映射、校验宿主管理路径和命名空间、分配Block本地ID并构造归档映射
     sync_file(path) / sync_directory(path)
         行为：确认文件及目录持久化，事实不明返回CommitUnknown
 私有，定义于storage_core::blocks::publication：
@@ -241,31 +252,30 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         main.agent_messages：sequence、turn、role、content、data、tool_call、payload、created_at_ms--消息按统一映射拆列，payload仅剩余字段
         main.mcl_records：sequence、source、turn、content、payload、created_at_ms--纯指令记录
         main.agent_logs：sequence、created_at_ms、level、source、stage、message、details_json、context_json、origin、raw_error、traceback
-        main.block_snapshots：record_id、block_name、instance、kind、snapshot_id、file_name、fields_json、upstream_id、restore_intent
+        main.block_snapshots：record_id、block_name、instance、kind、snapshot_id、file_name、upstream_id、restore_intent
             管理库instance约束为空，仅保存持久Block；snapshot_id、文件编号和upstream引用以block_name为作用域，各Block独立分配互不影响；record_id仅内部行标识
             kind为timeline或snapshot；每个逻辑Block恰有一条timeline，创建后不因快照更换该行或工作文件
-            timeline内部snapshot_id=0、初始upstream_id=NULL；查询JSON不暴露timeline的内部ID；file_name指固定工作库，fields_json保存子项到表的映射
+            timeline内部snapshot_id=0、初始upstream_id=NULL；查询JSON不暴露timeline的内部ID；file_name指固定工作库
             snapshot每条记录对应一张不可变副本，snapshot_id标识它，upstream_id记录创建时timeline的原上游
             upstream_id同Block同命名空间引用另一条snapshot，根为空；不指向timeline、不形成自环
             普通快照：新记录upstream=timeline旧上游，timeline上游=新记录；timeline工作文件保持不动
             回档：先记intent，将工作文件改名归档，复制目标恢复原工作路径；最终同事务登记归档及timeline目标上游
-            fields_json仅保存子项名到物理表名，不保存消息数组；恢复时与目标文件同步切换
             restore_intent仅timeline允许非空，保存持久回档状态，不新增管理事件或额外备份机制
     Block文件：<管理库完整路径>.blocks/<Block逻辑名>/timeline.sqlite及snapshot_<id>.sqlite
         一个Block固定一个可写timeline数据库；每次快照从当前工作库完整复制一个只读数据库，不轮换工作文件
-        一张子项表对应一个Block子项，每条消息为position INTEGER PRIMARY KEY、sequence可空、role、content、data可空、tool_call可空、payload
+        唯一表messages：position INTEGER PRIMARY KEY CHECK(position>=0)、sequence INTEGER CHECK(sequence>0)可空、role TEXT NOT NULL、content TEXT NOT NULL、data TEXT可空、tool_call TEXT可空、payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object')
         role保存内部type；system/user/tool_call结果content为原文本；assistant content为{reasoning,content}JSON；inject content为四种基础消息组成的messages数组JSON；error message映射content；tag content为空字符串，tag和extension对象各自仅保存在payload。
         data及tool_calls分别存JSON到data与tool_call列，tag及其他元数据进入payload；sequence引用真实历史序号；读取重建完整内部消息并按split重新校验。
-        快照及恢复均按完整数据库文件操作，所有子项表与库内状态自然一起保留，不逐子项重建或按当前定义补表
+        快照及恢复均按完整数据库文件操作，不逐条重建消息或补表
         position表达当前数组顺序，不充当跨快照稳定消息ID；负索引和范围仍按既有数组语义计算
-        物理目录、文件名及表名由宿主规范生成，不以未验证业务名拼接SQL或任意路径；空子项也建空表
+        物理目录和文件名由宿主规范生成，表名固定为messages；新建Block的消息序列为空
         普通快照、回档前快照及目标快照均不被后续普通写入修改，不因切换分支自动删除
     TEMP：DatabaseState.temporary纯内存集合
-        (instance,Block逻辑名)映射MemoryBlock，各子项为消息向量，快照深复制整个子项集合并保留局部ID和上游
+        (instance,Block逻辑名)映射MemoryBlock，当前序列和每个快照各持有一个独立消息向量，快照保留局部ID和上游
         TEMP内容、映射、快照和恢复状态不进入管理库，不创建目录、SQLite文件或intent；丢弃存储句柄即释放全部内存
         DropTemporaryBlocks在真实VM及MCL退出后只移除该实例数据，不影响其他实例或持久Block
     行为：
-        PRAGMA user_version管理库=6、Block文件=2；旧布局明确拒绝，不迁移
+        PRAGMA user_version管理库=7、Block文件=3；旧布局明确拒绝，不迁移
         空目录创建新布局；旧main.blocks布局、缺失文件、schema或映射不一致明确报错，不迁移、不备份、不兼容
         初始化核对timeline、snapshot及其上游，先完成明确restore_intent，才允许一般读写；不猜测生成丢失快照
         初始化先publication::recover：按完整归属marker核验已提交/未提交文件，未发布.pending只删除自身；不碰无marker无映射的文件
@@ -377,12 +387,11 @@ PendingReply：reply、active: AtomicBool；最后释放时若仍active且sender
 ## 类型
 
 ```text
--- 新版MCL目标契约，非现行存储结构；本块以外的选择器与Schema对应现行实现
-Block：一个Block只对应一条有序消息序列，不定义列或字段集合
+Block：一个Block只对应一条有序消息序列
     定位：宿主确定目标Agent及Block名称，临时数据另受实际执行实例隔离；选择范围直接作用于该序列。
     读取：返回已固定的消息数据，释放读取资源后才交付；已返回内容不随覆盖、恢复或关闭改变。
     写入：只由宿主显式提交；组合表达式和消息资源不是可写位置。
-    快照：以单个持久Block为单位，不隐含多个Block的联合快照或事务。
+    快照：以单个Block为单位，不隐含多个Block的联合快照或事务。
     持久化：TEMP Block及其快照仅驻内存；不得为求值、缓存或恢复将TEMP数据写入磁盘。
 ```
 
@@ -400,24 +409,21 @@ Mapping：私有，定义于core/src/blocks.rs
     instance: String--持久为空串
     id: i64--timeline=0、snapshot>0
     file: String--受控相对路径
-    fields: BTreeMap<String, String>--子项到fN
     upstream: Option<i64>
     intent: Option<Intent>
 Intent：私有，定义于core/src/blocks.rs
     archive_id: i64
     target_id: i64
-    target_fields: BTreeMap<String, String>
 
-MemoryBlock：私有，定义于core/src/blocks.rs
-    fields: BTreeMap<String,Vec<Value>>
+MemoryBlock：crate公开，定义于core/src/blocks.rs，派生Default
+    messages: Vec<Value>
     upstream: Option<u64>
     snapshots: BTreeMap<u64,MemorySnapshot>
-    new(fields) -> Result<Self,StorageError>--校验唯一非空子项
-    snapshot() -> Result<(),StorageError>--本Block分配ID并深复制全部子项
-    restore(id) -> Result<(),StorageError>--目标存在才保存当前快照并替换全部子项
-    query() -> Value--timeline/snapshot file_name均为null
+    snapshot(&mut self) -> Result<(), StorageError>--本Block最大快照ID加1，首个为1，不超过i64::MAX；深复制消息向量并保留原上游，再将当前上游设为新ID
+    restore(&mut self, id: u64) -> Result<(), StorageError>--先克隆目标，不存在返回InvalidRequest；调用snapshot保存当前序列，再替换为目标序列并指向目标ID
+    query(&self) -> Value--timeline和各snapshot的file_name均为null
 MemorySnapshot：私有，定义于core/src/blocks.rs
-    fields: BTreeMap<String,Vec<Value>>
+    messages: Vec<Value>
     upstream: Option<u64>
 MessageRow：私有，定义于core/src/messages.rs
     sequence: Option<i64>
@@ -460,7 +466,7 @@ StoredAgentLog：持久日志返回值，公开类型
     record: AgentLogRecord--成功写入或读取时created_at_ms为Some真实存储值
 
 StorageOperation：机械存储操作，公开枚举
-    CreateBlock { name: String, fields: Vec<String>, instance: Option<String> }
+    CreateBlock { name: String, instance: Option<String> }
     ReadMessages { selectors: Vec<MessageSelector> }
     ReadMessageSources { sources: Vec<MessageSource> }
     DropTemporaryBlocks { instance: String }--沿原事件与变体释放该VM实例TEMP内存Block和快照；不动持久归档
@@ -476,8 +482,7 @@ StorageOperation：机械存储操作，公开枚举
 
 MessageSelector：消息选择器
     block: String
-    field: String
-    instance: Option<String>--None为持久Block，Some为本次VM临时命名空间
+    instance: Option<String>--None为持久Block，Some优先查本次VM的TEMP，未命中再查持久Block
     selection: MessageSelection
 
 MessageSelection：选择范围，公开枚举
@@ -545,7 +550,7 @@ StorageError：存储错误，公开类型
 StorageErrorKind：错误类别，公开枚举
     Closed | CloseFailed--共享来源关闭及关闭失败，可重复close收口
     OwnerMissing | Closed | InvalidRequest | InvalidRecord
-    SchemaMismatch | LifecycleMismatch | BlockMissing | FieldMissing | InvalidRange
+    SchemaMismatch | LifecycleMismatch | BlockMissing | InvalidRange
     ConfigInvalid | ConfigPathInvalid | ConfigTypeMismatch
     ReadFailed | WriteFailed | Cancelled | CommitUnknown | CleanupFailed | WorkerFailed
 ```
@@ -562,10 +567,10 @@ Agent Entity
     │   │   ├── main.mcl_records--纯MCL审计
     │   │   ├── main.agent_session--固定缓存身份及opaque推理扩展
     │   │   ├── main.agent_logs--独立会话日志
-    │   │   └── main.block_snapshots--timeline/snapshot文件、子项映射、上游与在途回档
+    │   │   └── main.block_snapshots--timeline/snapshot文件、上游与在途回档
     │   ├── 持久Block文件
     │   │   ├── 每Block固定timeline工作库--普通快照不切换
-    │   │   └── 不可变snapshot文件--每子项一表，每消息一行
+    │   │   └── 不可变snapshot文件--与timeline一样只有messages表，每消息一行
     │   └── 按VM实例隔离的TEMP内存Block及快照
     │       └── 生命周期结束后释放该实例内存，不接触磁盘
     ├── settings_path

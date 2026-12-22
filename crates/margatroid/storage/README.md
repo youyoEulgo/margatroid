@@ -13,7 +13,7 @@ Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、推理�
 | 历史 | 消息与 MCL 记录共用真实递增 sequence | [历史操作](core/src/lib.rs) |
 | 推理会话 | 固定缓存身份及 opaque provider 会话扩展 | [会话读写](core/src/lib.rs) |
 | Agent 日志 | 使用独立 sequence 的诊断记录 | [日志](core/src/logs.rs) |
-| 消息 Block | 按字段组织消息数组，支持选择、替换和快照 | [Block](core/src/blocks.rs) |
+| 消息 Block | 每个 Block 保存一条有序消息序列，支持选择、替换和快照 | [Block](core/src/blocks.rs) |
 | 设置 | 逐次读取和原子替换 TOML 文件 | [配置操作](core/src/lib.rs) |
 | 提交水位 | 观察消息、MCL、日志的已提交高水位 | [分页与水位](core/src/pages.rs) |
 
@@ -28,8 +28,8 @@ Storage 管理单个 Agent 的消息历史、MCL 审计、运行日志、推理�
     snapshot_<id>.sqlite
 ```
 
-管理库保存历史、日志、推理会话状态和持久 Block 映射，Block 正文保存在各自的 SQLite 文件。
-TEMP Block 以运行 instance 与 Block 名为键保存在内存，快照同样采用内存副本。
+管理库保存历史、日志、推理会话状态和持久 Block 的文件及上游关系。每个 Block 文件只有一张 `messages` 表，按 `position` 排列消息。
+TEMP Block 以运行 instance 与 Block 名为键，每个 Block 在内存中保存一个消息向量，快照深复制该向量。
 `DropTemporaryBlocks` 负责释放指定 instance 的 TEMP 集合。
 
 ## 一次存储调用的路径
@@ -54,11 +54,11 @@ Agent 的 token 用量在打开管理库时从全部持久 assistant 历史重�
 
 历史追加使用 `append_message_history`，返回带真实 sequence 的内部消息。
 支持system、user、assistant、tool_call、error、inject和tag七种消息。每种消息的tag为可选JSON对象；纯tag消息要求提供该对象，字段语义由Driver解释。inject.messages仅包含system、user、assistant和tool_call，并沿用各自的tag字段。标签作为元数据保存在payload中，历史、Block和快照读取时原样恢复。assistant的可选stop_reason限定为completed、tool_calls、length、content_filter，Driver过程状态由tag表达。消息映射与边界见 [消息存储实现](core/src/messages.rs) 和 [消息布局测试](core/tests/message_layout.rs)。
-Block 数组位置使用 `MessageSelection`，历史关联使用消息自身的 sequence。
+`MessageSelector` 用 `block` 和 `instance` 定位 Block，`selection` 直接选择整条序列、单个位置或范围。历史关联使用消息自身的 sequence，不使用 Block 位置。
 消息与 MCL 共用时间线，Agent 日志水位按其独立序列解释。
 分页使用排他 before/after 边界和正数 limit，结果按 sequence 升序返回。
 
-`snapshot_block` 完整复制工作 timeline；`restore_block` 先归档当前 timeline，再恢复目标快照。
+对持久 Block，`snapshot_block` 完整复制工作 timeline，不切换工作文件；`restore_block` 先将当前 timeline 改名归档，再把目标快照复制回原工作路径。
 快照上游表达分支关系，快照 ID 表达分配顺序；恢复范围为所选 Block。
 恢复意图与发布记录负责跨文件操作的中断恢复，详见 [快照实现](core/src/blocks.rs)。
 
@@ -69,7 +69,7 @@ Block 数组位置使用 `MessageSelection`，历史关联使用消息自身的 
 旧版本或会话行缺失、损坏明确失败，不自动迁移或重建。
 
 设置路径、schema 和消息形状按 core 契约校验，调用方通过 `StorageError.kind` 选择处理方式。
-管理库要求 schema v6，持久 Block 要求 schema v2，结构冲突返回 `SchemaMismatch`。
+管理库要求 schema v7，持久 Block 的工作库和快照要求 schema v3。旧版本或结构不匹配返回 `SchemaMismatch`，不自动迁移。
 完整接入与边界案例可从 [core 测试](core/tests/storage.rs)、
 [快照测试](core/tests/snapshots.rs) 和 [插件请求测试](plugin/tests/plugin.rs) 进入。
 

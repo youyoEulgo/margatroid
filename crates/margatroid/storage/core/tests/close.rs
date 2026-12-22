@@ -24,7 +24,6 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
         &storage,
         StorageOperation::CreateBlock {
             name: "memory".into(),
-            fields: vec!["messages".into()],
             instance: None,
         },
     )
@@ -47,7 +46,6 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
             StorageOperation::ReadHistory,
             StorageOperation::CreateBlock {
                 name: "after-close".into(),
-                fields: vec!["messages".into()],
                 instance: Some("vm".into()),
             },
             StorageOperation::DropTemporaryBlocks {

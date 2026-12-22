@@ -311,11 +311,7 @@ async fn execute_operation(context: &CommandContext) -> Result<MclValue, MclErro
         return Err(error(MclErrorKind::Cancelled, "MCL command cancelled"));
     }
     match context.operation.clone() {
-        MclOperation::Create {
-            name,
-            fields,
-            temporary,
-        } => {
+        MclOperation::Create { name, temporary } => {
             let instance = if temporary {
                 Some(context.instance.clone().ok_or_else(|| {
                     error(
@@ -329,11 +325,7 @@ async fn execute_operation(context: &CommandContext) -> Result<MclValue, MclErro
             expect_unit(
                 storage(
                     context,
-                    StorageOperation::CreateBlock {
-                        name,
-                        fields,
-                        instance,
-                    },
+                    StorageOperation::CreateBlock { name, instance },
                     context.cancel.clone(),
                 )
                 .await?,
@@ -436,7 +428,6 @@ fn expect_unit(value: StorageValue) -> Result<MclValue, MclError> {
 fn selector(context: &CommandContext, selector: Selector) -> storage_core::MessageSelector {
     storage_core::MessageSelector {
         block: selector.block,
-        field: selector.field,
         instance: context.instance.clone(),
         selection: match selector.range {
             Selection::All => storage_core::MessageSelection::All,

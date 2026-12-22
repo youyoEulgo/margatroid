@@ -28,16 +28,16 @@ function execute(args,context)
  end
  assert(type(margatroid.agent:data_dir(agent.address))=='string')
  assert(not pcall(function()margatroid.agent:data_dir()end))
- local empty=command('CREATE BLOCK saved (messages)')
+ local empty=command('CREATE BLOCK saved')
  assert(margatroid.data:encode('json',empty)=='{}')
  local bad=margatroid.mcl:execute(agent.address,'INVALID_MCL_INSTRUCTION')
  assert(type(bad.Error.message)=='string')
- command('CREATE TEMP BLOCK transient (messages)')
- local previous=command('GET transient.messages').Array.Message
+ command('CREATE TEMP BLOCK transient')
+ local previous=command('GET transient').Array.Message
  assert(#previous==0,'temporary messages reused across actual Agent instances')
- command('INJECT ? TO transient.messages',{{{type='user',content='temporary'}}})
+ command('INJECT ? TO transient',{{{type='user',content='temporary'}}})
  command('EFFECT ready')
- if args.append then command('INJECT ? TO saved.messages',{{{type='user',content=args.append}}}) end
+ if args.append then command('INJECT ? TO saved',{{{type='user',content=args.append}}}) end
  if args.model then
   local result=command('EFFECT model_set ?',{{model='offline'}})
   assert(margatroid.data:encode('json',result)=='{}')

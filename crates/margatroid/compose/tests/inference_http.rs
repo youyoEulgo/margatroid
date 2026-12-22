@@ -1494,15 +1494,13 @@ fn native_response_extensions_survive_storage_replay_at_source_and_do_not_cross_
         storage_core::execute_storage(
             &storage,
             storage_core::StorageOperation::CreateBlock {
-                name: "session".into(),
-                fields: vec!["conversation".into()],
+                name: "conversation".into(),
                 instance: None,
             },
         )
         .unwrap();
         let selector = storage_core::MessageSelector {
-            block: "session".into(),
-            field: "conversation".into(),
+            block: "conversation".into(),
             instance: None,
             selection: storage_core::MessageSelection::All,
         };

@@ -38,7 +38,6 @@ fn multi_selector_read_has_one_snapshot_during_concurrent_storage_writes() {
 fn selector(block: &str) -> MessageSelector {
     MessageSelector {
         block: block.into(),
-        field: "messages".into(),
         instance: None,
         selection: MessageSelection::All,
     }
@@ -49,7 +48,6 @@ fn create(storage: &AgentStorage, block: &str) {
             storage,
             StorageOperation::CreateBlock {
                 name: block.into(),
-                fields: vec!["messages".into()],
                 instance: None
             }
         )
@@ -302,7 +300,7 @@ fn self_reference_sources_snapshot_range_and_sql_failure_preserve_messages() {
     let mapping = read_block_snapshots(&storage, "b", None).unwrap();
     let file = std::path::PathBuf::from(format!("{}.blocks", db.display()))
         .join(mapping["timeline"]["file_name"].as_str().unwrap());
-    Connection::open(file).unwrap().execute_batch("CREATE TRIGGER fail_update BEFORE DELETE ON f0 BEGIN SELECT RAISE(ABORT,'failure'); END;").unwrap();
+    Connection::open(file).unwrap().execute_batch("CREATE TRIGGER fail_update BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,'failure'); END;").unwrap();
     assert_eq!(
         execute_storage(
             &storage,
@@ -367,7 +365,6 @@ fn temporary_namespaces_isolate_and_conflicting_lifecycle_does_not_recreate() {
             &storage,
             StorageOperation::CreateBlock {
                 name: "temp".into(),
-                fields: vec!["messages".into()],
                 instance: Some(instance.into()),
             },
         )
@@ -398,7 +395,6 @@ fn temporary_namespaces_isolate_and_conflicting_lifecycle_does_not_recreate() {
             &storage,
             StorageOperation::CreateBlock {
                 name: "temp".into(),
-                fields: vec!["messages".into()],
                 instance: None
             }
         )
@@ -485,7 +481,6 @@ fn temporary_blocks_drop_per_instance_and_never_grow_persistent_database_across_
             &storage,
             StorageOperation::CreateBlock {
                 name: "temporary".into(),
-                fields: vec!["messages".into()],
                 instance: Some(instance.clone()),
             },
         )
@@ -538,7 +533,6 @@ fn temporary_blocks_drop_per_instance_and_never_grow_persistent_database_across_
         &storage,
         StorageOperation::CreateBlock {
             name: "orphan".into(),
-            fields: vec!["messages".into()],
             instance: Some("crashed".into()),
         },
     )
@@ -570,7 +564,6 @@ fn dropping_one_temp_instance_preserves_other_instances_and_persistent_blocks() 
             &storage,
             StorageOperation::CreateBlock {
                 name: "temporary".into(),
-                fields: vec!["messages".into()],
                 instance: Some(instance.into()),
             },
         )

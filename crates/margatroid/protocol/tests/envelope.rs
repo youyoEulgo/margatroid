@@ -10,7 +10,7 @@ fn large_mcl_request_and_message_result_have_no_envelope_byte_limit() {
     let text = json!({
         "type":"mcl.execute", "id":"large-request",
         "message":{
-            "address":"/demo/coder", "command":"INJECT ? TO session.conversation[-1]",
+            "address":"/demo/coder", "command":"INJECT ? TO conversation[-1]",
             "arguments":[[{"type":"user","content":content}]]
         }
     })

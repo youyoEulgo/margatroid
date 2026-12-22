@@ -34,10 +34,12 @@ default = [
     { command = "IMPORT TOOL tool:margatroid/task-list:dev AS task_list", arguments = [] },
     { command = "IMPORT SANDBOX sandbox:margatroid/workspace-write:dev AS workspace_write", arguments = [] },
     { command = "IMPORT SANDBOX sandbox:margatroid/read-only:dev AS read_only", arguments = [] },
-    { command = "CREATE TEMP BLOCK msg (instructions, compact_prompt, compact_context)", arguments = [] },
-    { command = "CREATE TEMP BLOCK entry (pending)", arguments = [] },
-    { command = "CREATE BLOCK session (conversation)", arguments = [] },
-    { command = "INJECT soul TO msg.instructions", arguments = [] },
-    { command = "INJECT compact TO msg.compact_prompt", arguments = [] },
+    { command = "CREATE TEMP BLOCK instructions", arguments = [] },
+    { command = "CREATE TEMP BLOCK compact_prompt", arguments = [] },
+    { command = "CREATE TEMP BLOCK compact_context", arguments = [] },
+    { command = "CREATE TEMP BLOCK pending", arguments = [] },
+    { command = "CREATE BLOCK conversation", arguments = [] },
+    { command = "INJECT @soul TO instructions", arguments = [] },
+    { command = "INJECT @compact TO compact_prompt", arguments = [] },
 ]
 custom = []

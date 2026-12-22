@@ -138,11 +138,11 @@ impl Fixture {
                         assert_eq!(request.instruction.arguments.len(), 2);
                         assert!(request.instruction.arguments[1].is_object());
                         assert!(request.instruction.arguments[1]["token"].is_string());
-                        if text.contains("msg.compact_context") {
-                            assert_eq!(text, "EFFECT inference (msg.instructions, msg.compact_context, msg.compact_prompt) ? ?");
+                        if text.contains("compact_context") {
+                            assert_eq!(text, "EFFECT inference (instructions, compact_context, compact_prompt) ? ?");
                             assert_eq!(request.instruction.arguments[0], Value::Null);
                         } else {
-                            assert_eq!(text, "EFFECT inference (msg.instructions, session.conversation) ? ?");
+                            assert_eq!(text, "EFFECT inference (instructions, conversation) ? ?");
                         }
                         let label = state.history.iter().rev().find(|item| item["type"] == "tag" && item["tag"]["token"] == request.instruction.arguments[1]["token"]).map(|item| {
                             if item["tag"].get("retry").is_some() { "retry".to_owned() }
@@ -172,25 +172,25 @@ impl Fixture {
                             MclValue::Config(config)
                         }
                     } else if text=="EFFECT model_set ?"{MclValue::Unit
-                    } else if text == "GET session.conversation" {
+                    } else if text == "GET conversation" {
                         MclValue::Array(MessageArray::Message(state.conversation.clone()))
                     } else if text == "EFFECT block_snapshot ?" {
-                        assert_eq!(request.instruction.arguments, vec![json!("session")]);
+                        assert_eq!(request.instruction.arguments, vec![json!("conversation")]);
                         let saved = state.conversation.clone();
                         state.snapshots.push(saved);
                         MclValue::Unit
-                    } else if text == "INJECT ? TO msg.compact_context" {
+                    } else if text == "INJECT ? TO compact_context" {
                         state.compact_prefixes.push(request.instruction.arguments[0].as_array().unwrap().clone());
                         MclValue::Unit
-                    } else if text == "INJECT ? TO session.conversation" {
+                    } else if text == "INJECT ? TO conversation" {
                         state.conversation = request.instruction.arguments[0].as_array().unwrap().clone();
                         MclValue::Unit
-                    } else if text == "GET entry.pending[0]" {
+                    } else if text == "GET pending[0]" {
                         MclValue::Array(MessageArray::Message(state.pending.front().cloned().into_iter().collect()))
-                    } else if text == "INJECT [] TO entry.pending[0,1]" {
+                    } else if text == "INJECT [] TO pending[0,1]" {
                         state.pending.pop_front();
                         MclValue::Unit
-                    } else if text == "INJECT ? TO entry.pending[-1]" {
+                    } else if text == "INJECT ? TO pending[-1]" {
                         state.pending.extend(request.instruction.arguments[0].as_array().unwrap().iter().cloned());
                         MclValue::Unit
                     } else if text == "EFFECT history_append ?" {
@@ -345,14 +345,14 @@ impl Fixture {
 async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
     for source in [ASSISTANT] {
         for stage in [
-            "GET entry.pending[0]",
-            "INJECT [] TO entry.pending[0,1]",
+            "GET pending[0]",
+            "INJECT [] TO pending[0,1]",
             "EFFECT history_append ?",
-            "INJECT ? TO session.conversation[-1]",
+            "INJECT ? TO conversation[-1]",
             "EFFECT start_turn",
             "CONFIG GET",
-            "EFFECT inference (msg.instructions, session.conversation) ? ?",
-            "INJECT ? TO entry.pending[-1]",
+            "EFFECT inference (instructions, conversation) ? ?",
+            "INJECT ? TO pending[-1]",
             "EFFECT finish_turn",
         ] {
             let mut fixture = Fixture::new();
@@ -533,16 +533,16 @@ async fn compaction_snapshots_before_replacement_and_preserves_context_on_snapsh
             let prefix = source.split("\n    initialize()\n").next().unwrap();
             let program = format!(
                 r#"{prefix}
-local before = #command("GET session.conversation").Array.Message
+local before = #command("GET conversation").Array.Message
 assert(maybe_compact({{}}) == false)
 local needed = maybe_compact({{usage = {{input_tokens = {tokens}, output_tokens = 0}}}})
 assert(type(needed) == "boolean")
 assert(needed == ({tokens} >= 4096 * 0.8))
-assert(#command("GET session.conversation").Array.Message == before)
+assert(#command("GET conversation").Array.Message == before)
 if needed then
     local result = compact()
     assert(result.type == "assistant" and result.content == "done")
-    assert(#command("GET session.conversation").Array.Message == before)
+    assert(#command("GET conversation").Array.Message == before)
     process_compaction(result)
 end
 local marker = {{type = "user", content = "probe-ok"}}
@@ -567,13 +567,13 @@ end
                         !state
                             .calls
                             .iter()
-                            .any(|c| c == "INJECT soul TO msg.instructions")
+                            .any(|c| c == "INJECT @soul TO instructions")
                     );
                     assert!(
                         !state
                             .calls
                             .iter()
-                            .any(|call| call == "INJECT ? TO session.conversation")
+                            .any(|call| call == "INJECT ? TO conversation")
                     );
                 }
                 fixture.close(None).await;
@@ -595,7 +595,7 @@ end
                         !state
                             .calls
                             .iter()
-                            .any(|c| c == "INJECT ? TO session.conversation")
+                            .any(|c| c == "INJECT ? TO conversation")
                     );
                 } else {
                     assert!(
@@ -621,12 +621,12 @@ end
                     let replace = state
                         .calls
                         .iter()
-                        .position(|c| c == "INJECT ? TO session.conversation")
+                        .position(|c| c == "INJECT ? TO conversation")
                         .unwrap();
                     let refresh_compact = state
                         .calls
                         .iter()
-                        .position(|c| c == "INJECT compact TO msg.compact_prompt")
+                        .position(|c| c == "INJECT @compact TO compact_prompt")
                         .unwrap();
                     let inference = state
                         .calls
@@ -636,7 +636,7 @@ end
                     let refresh_soul = state
                         .calls
                         .iter()
-                        .position(|c| c == "INJECT soul TO msg.instructions")
+                        .position(|c| c == "INJECT @soul TO instructions")
                         .unwrap();
                     assert!(refresh_compact < inference);
                     assert!(snap < replace && replace < refresh_soul);
@@ -680,9 +680,9 @@ async fn compact_returns_error_or_compact_without_history_or_context_updates_unt
             r#"{prefix}
 local failed=compact()
 assert(failed.type=="error" and failed.message=="provider connection refused")
-assert(#command("GET session.conversation").Array.Message==4)
+assert(#command("GET conversation").Array.Message==4)
 process_compaction(failed)
-assert(#command("GET session.conversation").Array.Message==4)
+assert(#command("GET conversation").Array.Message==4)
 command("EFFECT ready")
 margatroid:wait(agent.address)
 end
@@ -705,12 +705,12 @@ end
                 !state
                     .calls
                     .iter()
-                    .any(|c| c == "INJECT soul TO msg.instructions")
+                    .any(|c| c == "INJECT @soul TO instructions")
             );
             let refresh = state
                 .calls
                 .iter()
-                .position(|c| c == "INJECT compact TO msg.compact_prompt")
+                .position(|c| c == "INJECT @compact TO compact_prompt")
                 .unwrap();
             let inference = state
                 .calls
@@ -722,7 +722,7 @@ end
                 !state
                     .calls
                     .iter()
-                    .any(|call| call == "INJECT ? TO session.conversation")
+                    .any(|call| call == "INJECT ? TO conversation")
             );
         }
         fixture.close(Some(instance)).await;
@@ -775,10 +775,10 @@ async fn configured_initialization_runs_defaults_before_custom_and_stops_on_cust
             {
                 let mut state = fixture.commands.lock().unwrap();
                 state.initialization = Some(
-                    json!({"default":[{"command":"CREATE TEMP BLOCK defaults (messages)","arguments":[]},{"command":"INJECT [] TO defaults.messages","arguments":[]}],"custom":[{"command":"CREATE TEMP BLOCK custom (messages)","arguments":[]},{"command":"INJECT [] TO custom.messages","arguments":[]}]}),
+                    json!({"default":[{"command":"CREATE TEMP BLOCK defaults","arguments":[]},{"command":"INJECT [] TO defaults","arguments":[]}],"custom":[{"command":"CREATE TEMP BLOCK custom","arguments":[]},{"command":"INJECT [] TO custom","arguments":[]}]}),
                 );
                 if fail_custom {
-                    state.fail = Some("CREATE TEMP BLOCK custom (messages)".into());
+                    state.fail = Some("CREATE TEMP BLOCK custom".into());
                 }
             }
             let started = fixture.start(source).await;
@@ -797,23 +797,23 @@ async fn configured_initialization_runs_defaults_before_custom_and_stops_on_cust
                 let state = fixture.commands.lock().unwrap();
                 let find = |text: &str| state.calls.iter().position(|command| command == text);
                 assert!(
-                    find("CREATE TEMP BLOCK defaults (messages)").unwrap()
-                        < find("INJECT [] TO defaults.messages").unwrap()
+                    find("CREATE TEMP BLOCK defaults").unwrap()
+                        < find("INJECT [] TO defaults").unwrap()
                 );
                 assert!(
-                    find("INJECT [] TO defaults.messages").unwrap()
-                        < find("CREATE TEMP BLOCK custom (messages)").unwrap()
+                    find("INJECT [] TO defaults").unwrap()
+                        < find("CREATE TEMP BLOCK custom").unwrap()
                 );
                 if fail_custom {
-                    assert!(find("INJECT [] TO custom.messages").is_none());
+                    assert!(find("INJECT [] TO custom").is_none());
                     assert!(find("EFFECT ready").is_none());
                 } else {
                     assert!(
-                        find("CREATE TEMP BLOCK custom (messages)").unwrap()
-                            < find("INJECT [] TO custom.messages").unwrap()
+                        find("CREATE TEMP BLOCK custom").unwrap()
+                            < find("INJECT [] TO custom").unwrap()
                     );
                     assert!(
-                        find("INJECT [] TO custom.messages").unwrap()
+                        find("INJECT [] TO custom").unwrap()
                             < find("EFFECT ready").unwrap()
                     );
                 }
@@ -915,13 +915,13 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
         let replace = state
             .calls
             .iter()
-            .position(|call| call == "INJECT ? TO session.conversation")
+            .position(|call| call == "INJECT ? TO conversation")
             .unwrap();
         let retry = state
             .calls
             .iter()
             .rposition(|call| {
-                call == "EFFECT inference (msg.instructions, session.conversation) ? ?"
+                call == "EFFECT inference (instructions, conversation) ? ?"
             })
             .unwrap();
         assert!(snapshot < replace && replace < retry);

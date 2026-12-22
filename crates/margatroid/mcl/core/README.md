@@ -12,7 +12,7 @@
 | --- | --- |
 | `MclInstruction` | `text: String` 和 `arguments: Vec<Value>` |
 | `MclOperation` | Import、Create、Get、Inject、Config、Effect 语法树 |
-| `Selector` / `Selection` | Block 字段及 All、Index、Range 选择 |
+| `Selector` / `Selection` | Block 名称及 All、Index、Range 选择 |
 | `MessageExpression` | 按顺序组合 Prompt alias 与 Block selector |
 | `Expression` / `Reference` | 独立的不可变消息表达式与 Block、消息资源引用 |
 | `MclCommand` / `MclReply` | 来源与目标、取消、执行关联及 oneshot |
@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-解析器检查单条指令、问号数量、字段名称、范围及效果参数形状。范围端点要求同号并有序；索引从 0 开始，`-1` 表示末项。领域资源读取、权限、消息校验及执行由 plugin 接续。
+解析器检查单条指令、问号数量、Block 名称、范围及效果参数形状。范围端点要求同号并有序；索引从 0 开始，`-1` 表示末项。领域资源读取、权限、消息校验及执行由 plugin 接续。
 
 ## 命令与结果接入
 

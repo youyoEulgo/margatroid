@@ -6,32 +6,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub(crate) const SCHEMA: &str = "CREATE TABLE block_snapshots(record_id INTEGER PRIMARY KEY,block_name TEXT NOT NULL CHECK(length(block_name)>0),instance TEXT NOT NULL CHECK(instance=''),kind TEXT NOT NULL CHECK(kind IN ('timeline','snapshot')),snapshot_id INTEGER NOT NULL CHECK(snapshot_id>=0),file_name TEXT NOT NULL UNIQUE,fields_json TEXT NOT NULL CHECK(json_valid(fields_json) AND json_type(fields_json)='object'),upstream_id INTEGER CHECK(upstream_id>0),restore_intent TEXT CHECK(restore_intent IS NULL OR (json_valid(restore_intent) AND json_type(restore_intent)='object')),UNIQUE(block_name,instance,snapshot_id),CHECK((kind='timeline' AND snapshot_id=0) OR (kind='snapshot' AND snapshot_id>0 AND restore_intent IS NULL)),CHECK(upstream_id IS NULL OR upstream_id<>snapshot_id));";
-const BLOCK_VERSION: i64 = 2;
-type Fields = BTreeMap<String, String>;
+pub(crate) const SCHEMA: &str = "CREATE TABLE block_snapshots(record_id INTEGER PRIMARY KEY,block_name TEXT NOT NULL CHECK(length(block_name)>0),instance TEXT NOT NULL CHECK(instance=''),kind TEXT NOT NULL CHECK(kind IN ('timeline','snapshot')),snapshot_id INTEGER NOT NULL CHECK(snapshot_id>=0),file_name TEXT NOT NULL UNIQUE,upstream_id INTEGER CHECK(upstream_id>0),restore_intent TEXT CHECK(restore_intent IS NULL OR (json_valid(restore_intent) AND json_type(restore_intent)='object')),UNIQUE(block_name,instance,snapshot_id),CHECK((kind='timeline' AND snapshot_id=0) OR (kind='snapshot' AND snapshot_id>0 AND restore_intent IS NULL)),CHECK(upstream_id IS NULL OR upstream_id<>snapshot_id));";
+const BLOCK_VERSION: i64 = 3;
+const MESSAGES: &str = "CREATE TABLE messages(position INTEGER PRIMARY KEY CHECK(position>=0),sequence INTEGER CHECK(sequence>0),role TEXT NOT NULL,content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'));";
 pub(crate) type MemoryBlocks = BTreeMap<(String, String), MemoryBlock>;
 #[derive(Clone)]
 struct MemorySnapshot {
-    fields: BTreeMap<String, Vec<Value>>,
+    messages: Vec<Value>,
     upstream: Option<u64>,
 }
+#[derive(Default)]
 pub(crate) struct MemoryBlock {
-    fields: BTreeMap<String, Vec<Value>>,
+    messages: Vec<Value>,
     upstream: Option<u64>,
     snapshots: BTreeMap<u64, MemorySnapshot>,
 }
 impl MemoryBlock {
-    fn new(fields: Vec<String>) -> Result<Self, StorageError> {
-        let names: BTreeSet<_> = fields.iter().cloned().collect();
-        if names.len() != fields.len() || names.iter().any(String::is_empty) {
-            return Err(err(K::InvalidRequest, "empty or duplicate TEMP child"));
-        }
-        Ok(Self {
-            fields: names.into_iter().map(|n| (n, Vec::new())).collect(),
-            upstream: None,
-            snapshots: BTreeMap::new(),
-        })
-    }
     fn snapshot(&mut self) -> Result<(), StorageError> {
         let id = self
             .snapshots
@@ -45,7 +35,7 @@ impl MemoryBlock {
         self.snapshots.insert(
             id,
             MemorySnapshot {
-                fields: self.fields.clone(),
+                messages: self.messages.clone(),
                 upstream: self.upstream,
             },
         );
@@ -59,19 +49,12 @@ impl MemoryBlock {
             .cloned()
             .ok_or_else(|| err(K::InvalidRequest, "snapshot does not belong to TEMP Block"))?;
         self.snapshot()?;
-        self.fields = target.fields;
+        self.messages = target.messages;
         self.upstream = Some(id);
         Ok(())
     }
     fn query(&self) -> Value {
-        let mapping = |fields: &BTreeMap<String, Vec<Value>>| {
-            fields
-                .keys()
-                .enumerate()
-                .map(|(i, n)| (n.clone(), Value::String(format!("f{i}"))))
-                .collect::<serde_json::Map<String, Value>>()
-        };
-        json!({"timeline":{"file_name":null,"fields_json":mapping(&self.fields),"upstream_id":self.upstream},"snapshots":self.snapshots.iter().map(|(id,s)|json!({"snapshot_id":id,"file_name":null,"fields_json":mapping(&s.fields),"upstream_id":s.upstream})).collect::<Vec<_>>()})
+        json!({"timeline":{"file_name":null,"upstream_id":self.upstream},"snapshots":self.snapshots.iter().map(|(id,s)|json!({"snapshot_id":id,"file_name":null,"upstream_id":s.upstream})).collect::<Vec<_>>()})
     }
 }
 fn memory_block_mut<'a>(
@@ -91,7 +74,6 @@ struct Mapping {
     instance: String,
     id: i64,
     file: String,
-    fields: Fields,
     upstream: Option<i64>,
     intent: Option<Intent>,
 }
@@ -100,7 +82,6 @@ struct Mapping {
 struct Intent {
     archive_id: i64,
     target_id: i64,
-    target_fields: Fields,
 }
 fn hex(value: &str) -> String {
     value
@@ -147,17 +128,16 @@ fn block_path(root: &Path, mapping: &Mapping) -> Result<PathBuf, StorageError> {
     Ok(path)
 }
 fn mappings(db: &Connection) -> Result<Vec<Mapping>, StorageError> {
-    let rows = db.prepare("SELECT block_name,instance,snapshot_id,file_name,fields_json,upstream_id,restore_intent FROM block_snapshots ORDER BY block_name,instance,snapshot_id").map_err(read_err)?
-        .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,Option<String>>(6)?))).map_err(read_err)?
+    let rows = db.prepare("SELECT block_name,instance,snapshot_id,file_name,upstream_id,restore_intent FROM block_snapshots ORDER BY block_name,instance,snapshot_id").map_err(read_err)?
+        .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<String>>(5)?))).map_err(read_err)?
         .collect::<rusqlite::Result<Vec<_>>>().map_err(read_err)?;
     rows.into_iter()
-        .map(|(name, instance, id, file, fields, upstream, intent)| {
+        .map(|(name, instance, id, file, upstream, intent)| {
             Ok(Mapping {
                 name,
                 instance,
                 id,
                 file,
-                fields: serde_json::from_str(&fields).map_err(schema_err)?,
                 upstream,
                 intent: intent
                     .map(|s| serde_json::from_str(&s))
@@ -198,32 +178,18 @@ fn resolve(db: &Connection, name: &str, instance: Option<&str>) -> Result<Mappin
         })
         .cloned()
         .ok_or_else(|| err(K::BlockMissing, name))?;
-    validate_fields(&mapping.fields)?;
     if mapping.intent.is_some() {
         return Err(err(K::CleanupFailed, "Block has unfinished restore"));
     }
     Ok(mapping)
 }
-fn field_sql(table: &str) -> String {
-    format!("CREATE TABLE {table}(position INTEGER PRIMARY KEY CHECK(position>=0),sequence INTEGER CHECK(sequence>0),role TEXT NOT NULL,content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'));")
-}
-fn validate_fields(fields: &Fields) -> Result<(), StorageError> {
-    for (index, (name, table)) in fields.iter().enumerate() {
-        if name.is_empty() || table != &format!("f{index}") {
-            return Err(schema_err("invalid Block child mapping"));
-        }
-    }
-    Ok(())
-}
-fn validate_file(path: &Path, fields: &Fields) -> Result<(), StorageError> {
-    validate_fields(fields)?;
+fn validate_file(path: &Path) -> Result<(), StorageError> {
     let db =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(schema_err)?;
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(schema_err)?;
-    let sql: String = fields.values().map(|table| field_sql(table)).collect();
-    if version != BLOCK_VERSION || schema(&db)? != expected(&sql)? {
+    if version != BLOCK_VERSION || schema(&db)? != expected(MESSAGES)? {
         return Err(schema_err("Block database schema mismatch"));
     }
     let check: String = db
@@ -232,11 +198,15 @@ fn validate_file(path: &Path, fields: &Fields) -> Result<(), StorageError> {
     if check != "ok" {
         return Err(schema_err(check));
     }
-    for table in fields.values() {
-        let valid:bool=db.query_row(&format!("SELECT count(*)=coalesce(max(position)+1,0) AND coalesce(min(position),0)=0 FROM {table}"),[],|r|r.get(0)).map_err(schema_err)?;
-        if !valid {
-            return Err(schema_err("noncontiguous Block positions"));
-        }
+    let valid: bool = db
+        .query_row(
+            "SELECT count(*)=coalesce(max(position)+1,0) AND coalesce(min(position),0)=0 FROM messages",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(schema_err)?;
+    if !valid {
+        return Err(schema_err("noncontiguous Block positions"));
     }
     Ok(())
 }
@@ -252,7 +222,7 @@ fn sync_directory(path: &Path) -> Result<(), StorageError> {
         .map_err(|e| err(K::CommitUnknown, e))
 }
 fn insert(db: &Connection, m: &Mapping) -> Result<(), StorageError> {
-    db.execute("INSERT INTO block_snapshots(block_name,instance,kind,snapshot_id,file_name,fields_json,upstream_id) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![m.name,m.instance,if m.id==0 {"timeline"} else {"snapshot"},m.id,m.file,serde_json::to_string(&m.fields).map_err(write_err)?,m.upstream]).map_err(write_err)?;
+    db.execute("INSERT INTO block_snapshots(block_name,instance,kind,snapshot_id,file_name,upstream_id) VALUES(?1,?2,?3,?4,?5,?6)", params![m.name,m.instance,if m.id==0 {"timeline"} else {"snapshot"},m.id,m.file,m.upstream]).map_err(write_err)?;
     Ok(())
 }
 fn transaction<T>(
@@ -267,8 +237,8 @@ fn transaction<T>(
     }
     result
 }
-fn copy_database(source: &Path, destination: &Path, fields: &Fields) -> Result<(), StorageError> {
-    validate_file(source, fields)?;
+fn copy_database(source: &Path, destination: &Path) -> Result<(), StorageError> {
+    validate_file(source)?;
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -284,7 +254,7 @@ fn copy_database(source: &Path, destination: &Path, fields: &Fields) -> Result<(
             .map_err(write_err)?;
     }
     target.close().map_err(|(_, e)| write_err(e))?;
-    validate_file(destination, fields)?;
+    validate_file(destination)?;
     sync_file(destination)
 }
 fn next_id(db: &Connection, m: &Mapping) -> Result<i64, StorageError> {
@@ -341,7 +311,7 @@ pub fn snapshot_block(
         let source = block_path(root, &current)?;
         let destination = block_path(root, &snapshot)?;
         publication::begin(root, &snapshot)?;
-        if let Err(failed) = copy_database(&source, &destination, &current.fields) {
+        if let Err(failed) = copy_database(&source, &destination) {
             publication::abandon(root, &snapshot)?;
             return Err(failed);
         }
@@ -371,7 +341,7 @@ pub fn read_block_snapshots(
             return Ok(block.query());
         }
         let current = resolve(db, name, instance)?;
-        let value = |m: &Mapping| json!({"file_name":m.file,"fields_json":m.fields,"upstream_id":m.upstream});
+        let value = |m: &Mapping| json!({"file_name":m.file,"upstream_id":m.upstream});
         let mut snapshots = Vec::new();
         for m in mappings(db)?
             .into_iter()
@@ -403,9 +373,9 @@ pub fn restore_block(
                 m.name == current.name && m.instance == current.instance && m.id == id && id > 0
             })
             .ok_or_else(|| err(K::InvalidRequest, "snapshot does not belong to Block"))?;
-        validate_file(&block_path(root, &target)?, &target.fields)?;
+        validate_file(&block_path(root, &target)?)?;
         let work = block_path(root, &current)?;
-        validate_file(&work, &current.fields)?;
+        validate_file(&work)?;
         let connection = Connection::open_with_flags(&work, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(write_err)?;
         let (busy, _, _): (i64, i64, i64) = connection
@@ -421,7 +391,6 @@ pub fn restore_block(
         let intent = Intent {
             archive_id: next_id(db, &current)?,
             target_id: id,
-            target_fields: target.fields,
         };
         let archive_path = block_path(root, &snapshot_mapping(&current, intent.archive_id))?;
         if archive_path.exists() {
@@ -459,8 +428,7 @@ fn finish_restore(
                 && m.id > 0
         })
         .ok_or_else(|| schema_err("restore target missing"))?;
-    if target.fields != intent.target_fields
-        || intent.archive_id <= 0
+    if intent.archive_id <= 0
         || all.iter().any(|m| {
             m.name == current.name && m.instance == current.instance && m.id == intent.archive_id
         })
@@ -471,13 +439,13 @@ fn finish_restore(
     let archive_path = block_path(root, &archive)?;
     let work = block_path(root, current)?;
     let target_path = block_path(root, target)?;
-    validate_file(&target_path, &target.fields)?;
+    validate_file(&target_path)?;
     if !archive_path.exists() {
-        validate_file(&work, &current.fields)?;
+        validate_file(&work)?;
         fs::rename(&work, &archive_path).map_err(write_err)?;
         sync_directory(parent(&work))?;
     }
-    validate_file(&archive_path, &archive.fields)?;
+    validate_file(&archive_path)?;
     // This path belongs exclusively to the durable intent and can be regenerated.
     let temp = work.with_extension("restore");
     if fs::symlink_metadata(&temp).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -486,12 +454,12 @@ fn finish_restore(
     if temp.exists() {
         fs::remove_file(&temp).map_err(write_err)?;
     }
-    copy_database(&target_path, &temp, &target.fields)?;
+    copy_database(&target_path, &temp)?;
     fs::rename(&temp, &work).map_err(write_err)?;
     sync_file(&work)?;
     transaction(db, retired, || {
         insert(db, &archive)?;
-        db.execute("UPDATE block_snapshots SET upstream_id=?1,fields_json=?2,restore_intent=NULL WHERE block_name=?3 AND instance=?4 AND snapshot_id=0",params![target.id,serde_json::to_string(&target.fields).map_err(write_err)?,current.name,current.instance]).map_err(write_err)?;
+        db.execute("UPDATE block_snapshots SET upstream_id=?1,restore_intent=NULL WHERE block_name=?2 AND instance=?3 AND snapshot_id=0",params![target.id,current.name,current.instance]).map_err(write_err)?;
         Ok(())
     })
 }
@@ -533,7 +501,7 @@ pub(crate) fn initialize(
         {
             return Err(schema_err("snapshot without timeline"));
         }
-        validate_file(&block_path(root, m)?, &m.fields)?;
+        validate_file(&block_path(root, m)?)?;
     }
     Ok(())
 }
@@ -552,15 +520,10 @@ fn create(
     root: &Path,
     retired: &AtomicBool,
     name: String,
-    fields: Vec<String>,
     instance: Option<String>,
 ) -> Result<(), StorageError> {
     valid_name(&name)?;
     let ns = namespace(instance.as_deref())?;
-    let unique: BTreeSet<_> = fields.iter().collect();
-    if unique.len() != fields.len() || fields.iter().any(String::is_empty) {
-        return Err(err(K::InvalidRequest, "empty or duplicate Block child"));
-    }
     let all = mappings(db)?;
     if all
         .iter()
@@ -568,11 +531,6 @@ fn create(
     {
         return Err(err(K::LifecycleMismatch, &name));
     }
-    let fields: Fields = unique
-        .into_iter()
-        .enumerate()
-        .map(|(n, name)| (name.clone(), format!("f{n}")))
-        .collect();
     if let Some(existing) = all
         .iter()
         .find(|m| m.name == name && m.instance == ns && m.id == 0)
@@ -580,17 +538,13 @@ fn create(
         if existing.intent.is_some() {
             return Err(err(K::CleanupFailed, "unfinished restore"));
         }
-        if existing.fields != fields {
-            return Err(schema_err(&name));
-        }
-        return validate_file(&block_path(root, existing)?, &fields);
+        return validate_file(&block_path(root, existing)?);
     }
     let m = Mapping {
         name,
         instance: ns.to_owned(),
         id: 0,
         file: String::new(),
-        fields,
         upstream: None,
         intent: None,
     };
@@ -607,10 +561,9 @@ fn create(
             .open(&path)
             .map_err(write_err)?;
         let connection = Connection::open(&path).map_err(write_err)?;
-        let sql: String = m.fields.values().map(|table| field_sql(table)).collect();
         connection
             .execute_batch(&format!(
-                "BEGIN IMMEDIATE;{sql}PRAGMA user_version={BLOCK_VERSION};COMMIT;"
+                "BEGIN IMMEDIATE;{MESSAGES}PRAGMA user_version={BLOCK_VERSION};COMMIT;"
             ))
             .map_err(write_err)?;
         connection.close().map_err(|(_, e)| write_err(e))?;
@@ -636,30 +589,23 @@ fn selected(
     if let Some(instance) = selector.instance.as_deref() {
         namespace(Some(instance))?;
         if let Some(block) = memory.get(&(instance.to_owned(), selector.block.clone())) {
-            let values = block
-                .fields
-                .get(&selector.field)
-                .ok_or_else(|| err(K::FieldMissing, &selector.field))?;
+            let values = &block.messages;
             let (a, b) = range(selector.selection, values.len(), false)?;
             return Ok(values[a..b].to_vec());
         }
     }
     let m = resolve(db, &selector.block, selector.instance.as_deref())?;
-    let table = m
-        .fields
-        .get(&selector.field)
-        .ok_or_else(|| err(K::FieldMissing, &selector.field))?;
     let path = block_path(root, &m)?;
     let connection =
         Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(read_err)?;
-    let values = field_values(&connection, table)?;
+    let values = message_values(&connection)?;
     let (a, b) = range(selector.selection, values.len(), false)?;
     Ok(values[a..b].to_vec())
 }
-fn field_values(connection: &Connection, table: &str) -> Result<Vec<Value>, StorageError> {
+fn message_values(connection: &Connection) -> Result<Vec<Value>, StorageError> {
     let rows = connection
         .prepare(&format!(
-            "SELECT {} FROM {table} ORDER BY position",
+            "SELECT {} FROM messages ORDER BY position",
             messages::COLUMNS
         ))
         .map_err(read_err)?
@@ -693,31 +639,19 @@ pub(crate) fn execute(
     op: StorageOperation,
 ) -> Result<StorageValue, StorageError> {
     match op {
-        StorageOperation::CreateBlock {
-            name,
-            fields,
-            instance,
-        } => {
+        StorageOperation::CreateBlock { name, instance } => {
             valid_name(&name)?;
             if let Some(instance) = instance {
                 namespace(Some(&instance))?;
                 if mappings(db)?.iter().any(|m| m.name == name) {
                     return Err(err(K::LifecycleMismatch, name));
                 }
-                let key = (instance, name);
-                let block = MemoryBlock::new(fields)?;
-                if let Some(old) = memory.get(&key) {
-                    if old.fields.keys().ne(block.fields.keys()) {
-                        return Err(schema_err("TEMP child mismatch"));
-                    }
-                } else {
-                    memory.insert(key, block);
-                }
+                memory.entry((instance, name)).or_default();
             } else {
                 if memory.keys().any(|(_, n)| n == &name) {
                     return Err(err(K::LifecycleMismatch, name));
                 }
-                create(db, root, retired, name, fields, None)?;
+                create(db, root, retired, name, None)?;
             }
         }
         StorageOperation::ReadMessages { selectors } => {
@@ -738,35 +672,28 @@ pub(crate) fn execute(
             if let Some(block) =
                 memory_block_mut(memory, &target.block, target.instance.as_deref())?
             {
-                let values = block
-                    .fields
-                    .get_mut(&target.field)
-                    .ok_or_else(|| err(K::FieldMissing, &target.field))?;
+                let values = &mut block.messages;
                 let (a, b) = range(target.selection, values.len(), true)?;
                 values.splice(a..b, replacement);
                 return Ok(StorageValue::Unit);
             }
             let m = resolve(db, &target.block, target.instance.as_deref())?;
-            let table = m
-                .fields
-                .get(&target.field)
-                .ok_or_else(|| err(K::FieldMissing, &target.field))?;
             let connection = Connection::open_with_flags(
                 block_path(root, &m)?,
                 OpenFlags::SQLITE_OPEN_READ_WRITE,
             )
             .map_err(write_err)?;
             transaction(&connection, retired, || {
-                let mut values = field_values(&connection, table)?;
+                let mut values = message_values(&connection)?;
                 let (a, b) = range(target.selection, values.len(), true)?;
                 values.splice(a..b, replacement);
                 connection
-                    .execute(&format!("DELETE FROM {table}"), [])
+                    .execute("DELETE FROM messages", [])
                     .map_err(write_err)?;
                 let mut statement = connection
-                    .prepare(&format!(
-                        "INSERT INTO {table}(position,sequence,role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)"
-                    ))
+                    .prepare(
+                        "INSERT INTO messages(position,sequence,role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)"
+                    )
                     .map_err(write_err)?;
                 for (i, value) in values.iter().enumerate() {
                     let row = messages::split(value)?;

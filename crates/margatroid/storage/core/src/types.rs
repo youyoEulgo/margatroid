@@ -79,7 +79,6 @@ pub struct StoredAgentLog {
 pub enum StorageOperation {
     CreateBlock {
         name: String,
-        fields: Vec<String>,
         instance: Option<String>,
     },
     ReadMessages {
@@ -114,7 +113,6 @@ pub enum StorageOperation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageSelector {
     pub block: String,
-    pub field: String,
     pub instance: Option<String>,
     pub selection: MessageSelection,
 }

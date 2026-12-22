@@ -350,7 +350,7 @@ fn message_sync_uses_one_reasoning_field_and_real_history_identity() {
 
 #[test]
 fn media_validation_does_not_echo_payloads() {
-    let message = |image| json!({"address":"/demo/coder","command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"user","content":"image","data":[image]}]]});
+    let message = |image| json!({"address":"/demo/coder","command":"INJECT ? TO pending[-1]","arguments":[[{"type":"user","content":"image","data":[image]}]]});
     assert!(
         parse(
             "mcl.execute",
@@ -1032,7 +1032,7 @@ fn connection_identity_uses_names_and_only_the_webui_tag() {
 #[test]
 fn standalone_mcl_object_arguments_and_nested_message_tags_are_opaque() {
     let tag = json!({"type":"compact","data":[null,{"media_type":12}],"tag":"custom"});
-    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT inference (session.conversation) ? ?","arguments":[null,tag]})).is_ok());
+    assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT inference (conversation) ? ?","arguments":[null,tag]})).is_ok());
     assert!(parse("mcl.execute",json!({"address":"/demo/coder","command":"EFFECT history_append ?","arguments":[[{"type":"assistant","content":"answer","tag":tag}]]})).is_ok());
     let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":null,"generation":"g","history_sequence":null,"message":{"type":"assistant","content":"answer","tag":tag},"error":null});
     assert!(serde_json::from_value::<ServerMessage>(raw).is_ok());

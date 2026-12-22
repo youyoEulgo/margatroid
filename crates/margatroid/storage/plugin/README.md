@@ -47,6 +47,7 @@ app.add_plugin(RuntimePlugin::default())
 4. Handler 通过 `AsyncRuntimeHandle::spawn` 提交监督 Future。监督者等待内部 Tokio 任务，遇到 `JoinError` 时尝试回复 `WorkerFailed`。
 5. 内部 `storage_task` 在 `spawn_blocking` 中调用 `execute_storage`，等待 worker 真实退出后直接向原 oneshot 交付结果，不再查询 owner。
 
+创建 Block 时，`StorageRequest.operation` 使用 `StorageOperation::CreateBlock { name, instance }`。读写请求中的 `MessageSelector { block, instance, selection }` 直接选择该 Block 的消息序列范围，由 core 执行。
 完整的组件挂载、`CreateBlock` 请求、tick 驱动及结果接收示例见
 [plugin 测试](tests/plugin.rs) 的 `app`、`request`、`wait` 与首个测试。
 请求消费见 [system](src/system.rs)，worker 与回复持有关系见 [handler](src/handler.rs)。

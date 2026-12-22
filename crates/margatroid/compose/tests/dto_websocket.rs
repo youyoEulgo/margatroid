@@ -826,7 +826,7 @@ fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() 
     harness.command(
         &mut socket,
         "create-large-session",
-        "CREATE BLOCK session (conversation)",
+        "CREATE BLOCK conversation",
         json!([]),
     );
     let created = harness.next(&mut socket, |value| value["id"] == "create-large-session");
@@ -837,7 +837,7 @@ fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() 
     harness.command(
         &mut socket,
         "inject-large-session",
-        "INJECT ? TO session.conversation",
+        "INJECT ? TO conversation",
         json!([[{"type":"user","content":content}]]),
     );
     let injected = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
@@ -848,7 +848,7 @@ fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() 
     harness.command(
         &mut socket,
         "get-large-session",
-        "GET session.conversation",
+        "GET conversation",
         json!([]),
     );
     let result = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
@@ -873,8 +873,7 @@ fn full_session_block_larger_than_32_mib_can_be_injected_and_queried_over_mcl() 
         storage,
         StorageOperation::ReadMessages {
             selectors: vec![storage_core::MessageSelector {
-                block: "session".into(),
-                field: "conversation".into(),
+                block: "conversation".into(),
                 instance: None,
                 selection: storage_core::MessageSelection::All,
             }],
@@ -3497,8 +3496,8 @@ fn large_internal_compaction_audit_keeps_later_user_and_tool_messages_live() {
     execute_storage(&storage, StorageOperation::AppendHistory {
         records:vec![HistoryRecord {
             source:Some("/demo/coder".into()),turn:None,kind:"mcl".into(),
-            content:"INJECT ? TO msg.compact_context".into(),
-            payload:json!({"text":"INJECT ? TO msg.compact_context","arguments":[context.clone()],"succeeded":true}),
+            content:"INJECT ? TO compact_context".into(),
+            payload:json!({"text":"INJECT ? TO compact_context","arguments":[context.clone()],"succeeded":true}),
             created_at_ms:Some(1),
         }],
     }).unwrap();

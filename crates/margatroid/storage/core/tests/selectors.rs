@@ -93,7 +93,6 @@ fn mixed_literal_and_stored_sources_use_one_snapshot_during_concurrent_storage_w
 fn selector(block: &str, instance: Option<&str>) -> MessageSelector {
     MessageSelector {
         block: block.into(),
-        field: "messages".into(),
         instance: instance.map(Into::into),
         selection: MessageSelection::All,
     }
@@ -103,7 +102,6 @@ fn create(storage: &AgentStorage, name: &str, instance: Option<&str>) {
         storage,
         StorageOperation::CreateBlock {
             name: name.into(),
-            fields: vec!["messages".into()],
             instance: instance.map(Into::into),
         },
     )

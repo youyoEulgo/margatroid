@@ -42,7 +42,6 @@ pub enum MclOperation {
     },
     Create {
         name: String,
-        fields: Vec<String>,
         temporary: bool,
     },
     Get(MessageExpression),
@@ -71,7 +70,6 @@ pub enum ConfigOperation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
     pub block: String,
-    pub field: String,
     pub range: Selection,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

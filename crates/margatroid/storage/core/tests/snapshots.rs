@@ -17,67 +17,67 @@ fn create(s: &AgentStorage, name: &str, instance: Option<&str>) {
         s,
         StorageOperation::CreateBlock {
             name: name.into(),
-            fields: vec!["context".into(), "pending".into()],
             instance: instance.map(str::to_owned),
         },
     )
     .unwrap();
 }
-fn selector(name: &str, field: &str, instance: Option<&str>) -> MessageSelector {
+fn selector(name: &str, instance: Option<&str>) -> MessageSelector {
     MessageSelector {
         block: name.into(),
-        field: field.into(),
         instance: instance.map(str::to_owned),
         selection: MessageSelection::All,
     }
 }
-fn write(s: &AgentStorage, name: &str, field: &str, value: Value, instance: Option<&str>) {
+fn write(s: &AgentStorage, name: &str, value: Value, instance: Option<&str>) {
     execute_storage(
         s,
         StorageOperation::ReplaceMessages {
             sources: vec![MessageSource::Literal(vec![value])],
-            target: selector(name, field, instance),
+            target: selector(name, instance),
         },
     )
     .unwrap();
 }
-fn read(s: &AgentStorage, name: &str, field: &str, instance: Option<&str>) -> StorageValue {
+fn read(s: &AgentStorage, name: &str, instance: Option<&str>) -> StorageValue {
     execute_storage(
         s,
         StorageOperation::ReadMessages {
-            selectors: vec![selector(name, field, instance)],
+            selectors: vec![selector(name, instance)],
         },
     )
     .unwrap()
 }
 #[test]
-fn snapshot_ancestry_restore_renames_old_timeline_and_preserves_every_child() {
+fn snapshot_ancestry_restore_renames_old_timeline_and_isolates_blocks() {
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
+    create(&s, "pending", None);
     write(
         &s,
         "session",
-        "context",
         json!({"type":"assistant","nested":[null,true,"你好"]}),
         None,
     );
-    write(&s, "session", "pending", message(json!("first")), None);
+    write(&s, "pending", message(json!("first")), None);
     let initial = read_block_snapshots(&s, "session", Some("vm")).unwrap();
     assert_eq!(initial["snapshots"], json!([]));
     assert!(initial["timeline"]["upstream_id"].is_null());
     let path = root(d.path()).join(initial["timeline"]["file_name"].as_str().unwrap());
     let canonical = path.clone();
     snapshot_block(&s, "session", Some("vm")).unwrap();
+    snapshot_block(&s, "pending", None).unwrap();
     assert_eq!(
         read_block_snapshots(&s, "session", None).unwrap()["timeline"]["file_name"],
         initial["timeline"]["file_name"]
     );
-    write(&s, "session", "context", message(json!(2)), None);
-    write(&s, "session", "pending", message(json!("second")), None);
+    write(&s, "session", message(json!(2)), None);
+    write(&s, "pending", message(json!("second")), None);
     snapshot_block(&s, "session", None).unwrap();
-    write(&s, "session", "context", message(json!(3)), None);
-    write(&s, "session", "pending", message(json!("third")), None);
+    snapshot_block(&s, "pending", None).unwrap();
+    write(&s, "session", message(json!(3)), None);
+    write(&s, "pending", message(json!("third")), None);
     let before = fs::read(&path).unwrap();
     #[cfg(unix)]
     let inode = {
@@ -87,6 +87,12 @@ fn snapshot_ancestry_restore_renames_old_timeline_and_preserves_every_child() {
     restore_block(&s, "session", None, 1).unwrap();
     let map = read_block_snapshots(&s, "session", None).unwrap();
     assert_eq!(map["timeline"]["upstream_id"], 1);
+    assert!(map["timeline"].get("fields_json").is_none());
+    assert!(map["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item.get("fields_json").is_none()));
     assert_eq!(map["snapshots"].as_array().unwrap().len(), 3);
     assert!(map["snapshots"][0]["upstream_id"].is_null());
     assert_eq!(map["snapshots"][1]["upstream_id"], 1);
@@ -100,11 +106,16 @@ fn snapshot_ancestry_restore_renames_old_timeline_and_preserves_every_child() {
     }
     assert_eq!(path, canonical);
     assert_eq!(
-        read(&s, "session", "pending", None),
+        read(&s, "pending", None),
+        StorageValue::Messages(vec![message(json!("third"))])
+    );
+    restore_block(&s, "pending", None, 1).unwrap();
+    assert_eq!(
+        read(&s, "pending", None),
         StorageValue::Messages(vec![message(json!("first"))])
     );
     assert_eq!(
-        read(&s, "session", "context", None),
+        read(&s, "session", None),
         StorageValue::Messages(vec![
             json!({"type":"assistant","nested":[null,true,"你好"]})
         ])
@@ -120,7 +131,7 @@ fn snapshot_ancestry_restore_renames_old_timeline_and_preserves_every_child() {
     );
 }
 #[test]
-fn identifiers_are_block_local_and_temporary_files_are_removed_only_for_their_owner() {
+fn identifiers_are_block_local_and_temporary_blocks_are_removed_only_for_their_owner() {
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
@@ -156,6 +167,7 @@ fn identifiers_are_block_local_and_temporary_files_are_removed_only_for_their_ow
         .chain(std::iter::once(&old["timeline"]))
     {
         assert!(item["file_name"].is_null());
+        assert!(item.get("fields_json").is_none());
     }
     assert!(read_block_snapshots(&s, "temp", Some("vm-a")).is_err());
     assert!(read_block_snapshots(&s, "temp", Some("vm-b")).is_ok());
@@ -166,21 +178,21 @@ fn identifiers_are_block_local_and_temporary_files_are_removed_only_for_their_ow
     assert!(read_block_snapshots(&s, "session", None).is_ok());
 }
 #[test]
-fn child_tables_have_natural_rows_and_wal_commits_are_included_in_snapshot() {
+fn messages_table_has_natural_rows_and_wal_commits_are_included_in_snapshot() {
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
     let map = read_block_snapshots(&s, "session", None).unwrap();
     let path = root(d.path()).join(map["timeline"]["file_name"].as_str().unwrap());
     let db = Connection::open(&path).unwrap();
-    db.execute_batch("PRAGMA journal_mode=WAL;INSERT INTO f0(position,role,content,payload) VALUES(0,'user','in wal','{}');").unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL;INSERT INTO messages(position,role,content,payload) VALUES(0,'user','in wal','{}');").unwrap();
     snapshot_block(&s, "session", None).unwrap();
     let map = read_block_snapshots(&s, "session", None).unwrap();
     let snap =
         Connection::open(root(d.path()).join(map["snapshots"][0]["file_name"].as_str().unwrap()))
             .unwrap();
     assert_eq!(
-        snap.query_row("SELECT count(*) FROM f0", [], |r| r.get::<_, i64>(0))
+        snap.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         1
     );
@@ -191,33 +203,74 @@ fn child_tables_have_natural_rows_and_wal_commits_are_included_in_snapshot() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(tables, ["f0", "f1"]);
+    assert_eq!(tables, ["messages"]);
     drop(db);
     drop(snap);
     restore_block(&s, "session", None, 1).unwrap();
     assert_eq!(
-        read(&s, "session", "context", None),
+        read(&s, "session", None),
         StorageValue::Messages(vec![json!({"type":"user","content":"in wal"})])
     );
 }
+#[test]
+fn legacy_block_version_or_field_table_is_rejected_without_rewriting() {
+    for file in ["timeline.sqlite", "snapshot_1.sqlite"] {
+        for mutation in [
+            "PRAGMA user_version=2",
+            "ALTER TABLE messages RENAME TO f0",
+            "ALTER TABLE messages RENAME TO f0; PRAGMA user_version=2",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let s = storage(d.path());
+            create(&s, "session", None);
+            write(&s, "session", message(json!("keep")), None);
+            snapshot_block(&s, "session", None).unwrap();
+            drop(s);
+            let state = d.path().join("state.sqlite");
+            let block = root(d.path()).join("session").join(file);
+            Connection::open(&block)
+                .unwrap()
+                .execute_batch(mutation)
+                .unwrap();
+            let mapping = fs::read(&state).unwrap();
+            let before = fs::read(&block).unwrap();
+            assert_eq!(
+                open_storage(&state, &d.path().join("settings.toml"), "")
+                    .err()
+                    .unwrap()
+                    .kind,
+                StorageErrorKind::SchemaMismatch,
+                "{file}: {mutation}"
+            );
+            assert_eq!(fs::read(&state).unwrap(), mapping);
+            assert_eq!(fs::read(&block).unwrap(), before);
+            assert_eq!(fs::read_dir(block.parent().unwrap()).unwrap().count(), 2);
+        }
+    }
+}
+
 #[test]
 fn restore_recovers_same_intent_before_rename_after_rename_and_after_publish() {
     for phase in 0..3 {
         let d = tempfile::tempdir().unwrap();
         let s = storage(d.path());
         create(&s, "session", None);
-        write(&s, "session", "context", message(json!(1)), None);
+        write(&s, "session", message(json!(1)), None);
         snapshot_block(&s, "session", None).unwrap();
-        write(&s, "session", "context", message(json!(2)), None);
+        write(&s, "session", message(json!(2)), None);
         snapshot_block(&s, "session", None).unwrap();
-        write(&s, "session", "context", message(json!(3)), None);
+        write(&s, "session", message(json!(3)), None);
         let map = read_block_snapshots(&s, "session", None).unwrap();
         let work = root(d.path()).join(map["timeline"]["file_name"].as_str().unwrap());
         let archive = work.parent().unwrap().join("snapshot_3.sqlite");
         let target = root(d.path()).join(map["snapshots"][0]["file_name"].as_str().unwrap());
         drop(s);
         let db = Connection::open(d.path().join("state.sqlite")).unwrap();
-        db.execute("UPDATE block_snapshots SET restore_intent=?1 WHERE kind='timeline'",[json!({"archive_id":3,"target_id":1,"target_fields":map["snapshots"][0]["fields_json"]}).to_string()]).unwrap();
+        db.execute(
+            "UPDATE block_snapshots SET restore_intent=?1 WHERE kind='timeline'",
+            [json!({"archive_id":3,"target_id":1}).to_string()],
+        )
+        .unwrap();
         drop(db);
         if phase >= 1 {
             fs::rename(&work, &archive).unwrap();
@@ -227,7 +280,7 @@ fn restore_recovers_same_intent_before_rename_after_rename_and_after_publish() {
         }
         let s = storage(d.path());
         assert_eq!(
-            read(&s, "session", "context", None),
+            read(&s, "session", None),
             StorageValue::Messages(vec![message(json!(1))])
         );
         let map = read_block_snapshots(&s, "session", None).unwrap();
@@ -244,9 +297,9 @@ fn failed_final_mapping_commit_seals_storage_then_recovers_without_extra_archive
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
-    write(&s, "session", "context", message(json!(1)), None);
+    write(&s, "session", message(json!(1)), None);
     snapshot_block(&s, "session", None).unwrap();
-    write(&s, "session", "context", message(json!(2)), None);
+    write(&s, "session", message(json!(2)), None);
     let db = Connection::open(d.path().join("state.sqlite")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_archive BEFORE INSERT ON block_snapshots WHEN NEW.snapshot_id=2 BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert!(restore_block(&s, "session", None, 1).is_err());
@@ -262,7 +315,7 @@ fn failed_final_mapping_commit_seals_storage_then_recovers_without_extra_archive
     assert_eq!(map["snapshots"].as_array().unwrap().len(), 2);
     assert_eq!(map["timeline"]["upstream_id"], 1);
     assert_eq!(
-        read(&s, "session", "context", None),
+        read(&s, "session", None),
         StorageValue::Messages(vec![message(json!(1))])
     );
 }
@@ -271,7 +324,7 @@ fn invalid_restore_does_not_change_work_or_consume_a_snapshot_identifier() {
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
-    write(&s, "session", "context", message(json!(1)), None);
+    write(&s, "session", message(json!(1)), None);
     let before = read_block_snapshots(&s, "session", None).unwrap();
     for id in [0, 1, u64::MAX] {
         assert!(restore_block(&s, "session", None, id).is_err());
@@ -289,17 +342,10 @@ fn invalid_restore_does_not_change_work_or_consume_a_snapshot_identifier() {
 
 #[test]
 fn publication_recovery_removes_only_proven_unpublished_files_and_keeps_committed_snapshots() {
-    fn marker(
-        root: &Path,
-        name: &str,
-        id: i64,
-        file: &str,
-        fields: &Value,
-        upstream: Value,
-    ) -> PathBuf {
+    fn marker(root: &Path, name: &str, id: i64, file: &str, upstream: Value) -> PathBuf {
         let encoded: String = name.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         let marker = root.join(format!("publish__{encoded}_{id}.json"));
-        fs::write(&marker,json!({"name":name,"instance":"","id":id,"file":file,"fields":fields,"upstream":upstream,"intent":null}).to_string()).unwrap();
+        fs::write(&marker,json!({"name":name,"instance":"","id":id,"file":file,"upstream":upstream,"intent":null}).to_string()).unwrap();
         marker
     }
     let d = tempfile::tempdir().unwrap();
@@ -317,21 +363,13 @@ fn publication_recovery_removes_only_proven_unpublished_files_and_keeps_committe
         .unwrap()
         .to_owned();
     fs::copy(&timeline, &file).unwrap();
-    marker(
-        &root,
-        "session",
-        2,
-        &relative,
-        &map["timeline"]["fields_json"],
-        json!(1),
-    );
+    marker(&root, "session", 2, &relative, json!(1));
     let committed = &map["snapshots"][0];
     marker(
         &root,
         "session",
         1,
         committed["file_name"].as_str().unwrap(),
-        &committed["fields_json"],
         Value::Null,
     );
     let external = root.join("external-data.sqlite");
@@ -355,7 +393,6 @@ fn publication_recovery_removes_only_proven_unpublished_files_and_keeps_committe
         "orphan",
         0,
         orphan.strip_prefix(&root).unwrap().to_str().unwrap(),
-        &json!({"context":"f0","pending":"f1"}),
         Value::Null,
     );
     drop(s);
@@ -385,11 +422,11 @@ fn snapshot_crash_child() {
     let phase = std::env::var("STORAGE_SNAPSHOT_CRASH_PHASE").unwrap();
     let s = storage(path);
     create(&s, "session", None);
-    write(&s, "session", "context", message(json!(1)), None);
+    write(&s, "session", message(json!(1)), None);
     snapshot_block(&s, "session", None).unwrap();
-    write(&s, "session", "context", message(json!(2)), None);
+    write(&s, "session", message(json!(2)), None);
     snapshot_block(&s, "session", None).unwrap();
-    write(&s, "session", "context", message(json!(3)), None);
+    write(&s, "session", message(json!(3)), None);
     let map = read_block_snapshots(&s, "session", None).unwrap();
     let work = root(path).join(map["timeline"]["file_name"].as_str().unwrap());
     let archive = work.parent().unwrap().join("snapshot_3.sqlite");
@@ -398,7 +435,11 @@ fn snapshot_crash_child() {
         db.execute_batch("CREATE TRIGGER fail_archive BEFORE INSERT ON block_snapshots WHEN NEW.snapshot_id=3 BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
         assert!(restore_block(&s, "session", None, 1).is_err());
     } else {
-        db.execute("UPDATE block_snapshots SET restore_intent=?1 WHERE kind='timeline'",[json!({"archive_id":3,"target_id":1,"target_fields":map["snapshots"][0]["fields_json"]}).to_string()]).unwrap();
+        db.execute(
+            "UPDATE block_snapshots SET restore_intent=?1 WHERE kind='timeline'",
+            [json!({"archive_id":3,"target_id":1}).to_string()],
+        )
+        .unwrap();
         if phase == "renamed" {
             fs::rename(&work, &archive).unwrap();
         }
@@ -448,7 +489,7 @@ fn killed_process_restore_intents_recover_without_duplicate_archive() {
         }
         let s = storage(d.path());
         assert_eq!(
-            read(&s, "session", "context", None),
+            read(&s, "session", None),
             StorageValue::Messages(vec![message(json!(1))])
         );
         let map = read_block_snapshots(&s, "session", None).unwrap();
@@ -464,12 +505,12 @@ fn incomplete_marker_recovers_and_temporary_snapshots_never_touch_disk() {
     let s = storage(d.path());
     let before = fs::read(d.path().join("state.sqlite")).unwrap();
     create(&s, "temp", Some("crashed"));
-    write(&s, "temp", "context", message(json!(1)), Some("crashed"));
+    write(&s, "temp", message(json!(1)), Some("crashed"));
     snapshot_block(&s, "temp", Some("crashed")).unwrap();
-    write(&s, "temp", "context", message(json!(2)), Some("crashed"));
+    write(&s, "temp", message(json!(2)), Some("crashed"));
     restore_block(&s, "temp", Some("crashed"), 1).unwrap();
     assert_eq!(
-        read(&s, "temp", "context", Some("crashed")),
+        read(&s, "temp", Some("crashed")),
         StorageValue::Messages(vec![message(json!(1))])
     );
     assert!(!root(d.path()).exists());
@@ -496,9 +537,9 @@ fn unregistered_restore_destination_is_not_mistaken_for_current_timeline() {
     let d = tempfile::tempdir().unwrap();
     let s = storage(d.path());
     create(&s, "session", None);
-    write(&s, "session", "context", message(json!(1)), None);
+    write(&s, "session", message(json!(1)), None);
     snapshot_block(&s, "session", None).unwrap();
-    write(&s, "session", "context", message(json!(2)), None);
+    write(&s, "session", message(json!(2)), None);
     let before = read_block_snapshots(&s, "session", None).unwrap();
     let work = root(d.path()).join(before["timeline"]["file_name"].as_str().unwrap());
     let collision = work.parent().unwrap().join("snapshot_2.sqlite");
@@ -506,7 +547,7 @@ fn unregistered_restore_destination_is_not_mistaken_for_current_timeline() {
     assert!(restore_block(&s, "session", None, 1).is_err());
     assert_eq!(fs::read(collision).unwrap(), b"unowned file");
     assert_eq!(
-        read(&s, "session", "context", None),
+        read(&s, "session", None),
         StorageValue::Messages(vec![message(json!(2))])
     );
     assert_eq!(read_block_snapshots(&s, "session", None).unwrap(), before);

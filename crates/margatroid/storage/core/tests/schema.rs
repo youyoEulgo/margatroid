@@ -29,6 +29,15 @@ fn new_database_contains_only_current_five_tables_and_reopens() {
             .unwrap(),
         SCHEMA_VERSION
     );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pragma_table_info('block_snapshots') WHERE name='fields_json'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        0
+    );
     let columns: Vec<String> = db
         .prepare("PRAGMA table_info(agent_messages)")
         .unwrap()
@@ -173,6 +182,27 @@ fn version_five_database_is_rejected_without_migration() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn version_six_or_legacy_block_mapping_is_rejected_without_migration() {
+    for mutation in [
+        "PRAGMA user_version=6",
+        "ALTER TABLE block_snapshots ADD COLUMN fields_json TEXT NOT NULL CHECK(json_valid(fields_json) AND json_type(fields_json)='object')",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite");
+        let settings = directory.path().join("setting.toml");
+        drop(open_storage(&path, &settings, "").unwrap());
+        Connection::open(&path).unwrap().execute_batch(mutation).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            open_storage(&path, &settings, "").err().unwrap().kind,
+            StorageErrorKind::SchemaMismatch
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
 }
 
 #[test]

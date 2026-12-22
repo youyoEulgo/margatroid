@@ -11,7 +11,7 @@
 | `AgentSessionState` | 固定缓存 identity 和可空 opaque 推理会话 extension |
 | `AgentStorage` | `open_storage` 返回的组件句柄，克隆共享数据库状态 |
 | `StorageOperation` / `StorageValue` | Block、配置和历史操作及其结果 |
-| `MessageSelector` / `MessageSource` | 描述消息字段、数组范围，以及存储或字面量来源 |
+| `MessageSelector` / `MessageSource` | 选择 Block 消息序列的范围，指定存储或字面量来源 |
 | `RecordRange` / `RecordPage<T>` | 描述排他序号范围、升序记录和双向续读游标 |
 | `RecordChanges` / `RecordWatermarks` | watch 接收器与消息、MCL、日志的已提交水位 |
 | `AgentTokenUsage` | 全部已提交 assistant 历史的 token 用量与推理次数 |
@@ -61,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 按任务查接口
 
-- Block 创建、读取和替换：`execute_storage` 配合 `StorageOperation`，见 [选择器测试](tests/selectors.rs)。
+- Block 创建、读取和替换：向 `execute_storage` 传入 `StorageOperation::CreateBlock { name, instance }` 创建 Block。读取和替换使用 `MessageSelector { block, instance, selection }`，`MessageSelection::All`、`Index` 和 `Range` 直接作用于该 Block 的唯一消息序列，见 [选择器测试](tests/selectors.rs)。
 - 快照与回档：`snapshot_block`、`read_block_snapshots`、`restore_block`，见 [快照测试](tests/snapshots.rs)。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 消息追加：`append_message_history` 返回带真实 sequence 的消息，见 [消息实现](src/messages.rs)。
@@ -79,7 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
 
-管理库 schema 为 v6，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+持久 Block 的工作库和快照使用 schema v3。`messages` 表按从 0 连续的 `position` 排序，可空的 `sequence` 只记录真实历史序号。TEMP 的当前消息和各份快照分别保存在内存向量中。
+
+管理库 schema 为 v7，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
 默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；旧版本拒绝且不迁移。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 不解析 JSON，也不将它放入消息历史或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。

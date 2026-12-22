@@ -276,7 +276,7 @@ mod mailbox_compaction {
             std::fs::write(driver.join("setting.toml"),format!("sandbox=[]\n[inference]\n[compaction]\nthreshold=0.8\nkeep_messages=2\n[initialization]{}",std::fs::read_to_string(resources.join(format!("agent-drivers/margatroid/{name}/dev/setting.toml"))).unwrap().split_once("[initialization]").unwrap().1)).unwrap();
 
             let settings_file = driver.join("setting.toml");
-            let text=std::fs::read_to_string(&settings_file).unwrap().replace("custom = []","custom = [{command='IMPORT TOOL tool:margatroid/bash-exec:dev AS init_exec',arguments=[]}, {command='CREATE TEMP BLOCK user_setup (messages)',arguments=[]}, {command='INJECT soul TO user_setup.messages',arguments=[]}, {command='EFFECT tool_call ?', arguments=[[{id='init-tool',tool_name='init_exec',arguments='{\"cmd\":\"printf initialized > initialization-result.txt\"}'}]]}]");
+            let text=std::fs::read_to_string(&settings_file).unwrap().replace("custom = []","custom = [{command='IMPORT TOOL tool:margatroid/bash-exec:dev AS init_exec',arguments=[]}, {command='CREATE TEMP BLOCK user_setup',arguments=[]}, {command='INJECT @soul TO user_setup',arguments=[]}, {command='EFFECT tool_call ?', arguments=[[{id='init-tool',tool_name='init_exec',arguments='{\"cmd\":\"printf initialized > initialization-result.txt\"}'}]]}]");
             std::fs::write(&settings_file, text).unwrap();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
@@ -532,7 +532,7 @@ mod mailbox_compaction {
                 &mut socket,
                 "mcl.execute",
                 "custom-initialized",
-                json!({"address":address,"command":"GET user_setup.messages","arguments":[]}),
+                json!({"address":address,"command":"GET user_setup","arguments":[]}),
                 &mut seen,
             )
             .await;
@@ -574,12 +574,12 @@ mod mailbox_compaction {
                 "model selection returns Unit"
             );
             let original = json!([{"type":"user","content":"old question"},{"type":"assistant","content":"old answer"},{"type":"user","content":"recent question"},{"type":"assistant","content":"recent answer"}]);
-            request(&mut socket,"mcl.execute","context",json!({"address":address,"command":"INJECT ? TO session.conversation","arguments":[original]}),&mut seen).await;
+            request(&mut socket,"mcl.execute","context",json!({"address":address,"command":"INJECT ? TO conversation","arguments":[original]}),&mut seen).await;
             let baseline = request(
                 &mut socket,
                 "mcl.execute",
                 "baseline-context",
-                json!({"address":address,"command":"GET session.conversation","arguments":[]}),
+                json!({"address":address,"command":"GET conversation","arguments":[]}),
                 &mut seen,
             )
             .await;
@@ -644,12 +644,12 @@ mod mailbox_compaction {
                 &mut socket,
                 "mcl.execute",
                 "failed-context",
-                json!({"address":address,"command":"GET session.conversation","arguments":[]}),
+                json!({"address":address,"command":"GET conversation","arguments":[]}),
                 &mut seen,
             )
             .await;
             assert_eq!(unchanged["data"]["value"], baseline["data"]["value"]);
-            let snapshots=request(&mut socket,"mcl.execute","failed-snapshots",json!({"address":address,"command":"EFFECT block_snapshots ?","arguments":["session"]}),&mut seen).await;
+            let snapshots=request(&mut socket,"mcl.execute","failed-snapshots",json!({"address":address,"command":"EFFECT block_snapshots ?","arguments":["conversation"]}),&mut seen).await;
             assert!(snapshots["data"]["value"]["snapshots"]
                 .as_array()
                 .unwrap()
@@ -693,7 +693,7 @@ mod mailbox_compaction {
                 && value["message"]["tag"]["token"] == compact["message"]["tag"]["token"]));
             assert!(compact["generation"].is_string());
             assert_eq!(compact["tag"], compact["message"]["tag"]);
-            tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","result-context",json!({"address":address,"command":"GET session.conversation","arguments":[]}),&mut seen).await;if context["data"]["value"][0]["content"]=="Conversation checkpoint:\nmanual summary"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","result-context",json!({"address":address,"command":"GET conversation","arguments":[]}),&mut seen).await;if context["data"]["value"][0]["content"]=="Conversation checkpoint:\nmanual summary"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
             let state = request(
                 &mut socket,
                 "agent.turn.req",
@@ -703,7 +703,7 @@ mod mailbox_compaction {
             )
             .await;
             assert!(state["state"]["turn"].is_null());
-            request(&mut socket,"mcl.execute","normal-inject",json!({"address":address,"command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"inject","messages":[{"type":"user","content":"after-mailbox"}]}]]}),&mut seen).await;
+            request(&mut socket,"mcl.execute","normal-inject",json!({"address":address,"command":"INJECT ? TO pending[-1]","arguments":[[{"type":"inject","messages":[{"type":"user","content":"after-mailbox"}]}]]}),&mut seen).await;
             request(
                 &mut socket,
                 "mcl.execute",
@@ -712,7 +712,7 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","post-mailbox-context",json!({"address":address,"command":"GET session.conversation","arguments":[]}),&mut seen).await;if context["data"]["value"].as_array().unwrap().last().unwrap()["content"]=="after-mailbox"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10),async{loop{let context=request(&mut socket,"mcl.execute","post-mailbox-context",json!({"address":address,"command":"GET conversation","arguments":[]}),&mut seen).await;if context["data"]["value"].as_array().unwrap().last().unwrap()["content"]=="after-mailbox"{break;}tokio::time::sleep(Duration::from_millis(5)).await;}}).await.unwrap();
             request(&mut socket,"mcl.execute","inherited-config",json!({"address":address,"command":"CONFIG SET ? ?","arguments":["inheritance_marker","from-parent"]}),&mut seen).await;
             let parent_inference = json!({"model":"offline","temperature":0.65,"top_p":0.85,"max_output_tokens":321,"stop":["CHILD_STOP"]});
             let configured = request(&mut socket,"mcl.execute","parent-inference-active",json!({"address":address,"command":"EFFECT model_set ?","arguments":[parent_inference]}),&mut seen).await;
@@ -738,7 +738,7 @@ mod mailbox_compaction {
                 "[inference]\nmodel='unavailable-child-template'",
             );
             std::fs::write(&settings_file, child_defaults).unwrap();
-            request(&mut socket,"mcl.execute","spawn-user",json!({"address":address,"command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"user","content":"spawn subagent"}]]}),&mut seen).await;
+            request(&mut socket,"mcl.execute","spawn-user",json!({"address":address,"command":"INJECT ? TO pending[-1]","arguments":[[{"type":"user","content":"spawn subagent"}]]}),&mut seen).await;
             request(
                 &mut socket,
                 "mcl.execute",
@@ -955,7 +955,7 @@ mod mailbox_compaction {
                 .iter()
                 .all(|task| task["task_id"] != child_task_id));
             assert!(attempts.load(Ordering::Acquire) >= 4);
-            request(&mut socket,"mcl.execute","spawn-failure-user",json!({"address":address,"command":"INJECT ? TO entry.pending[-1]","arguments":[[{"type":"user","content":"spawn failing subagent"}]]}),&mut seen).await;
+            request(&mut socket,"mcl.execute","spawn-failure-user",json!({"address":address,"command":"INJECT ? TO pending[-1]","arguments":[[{"type":"user","content":"spawn failing subagent"}]]}),&mut seen).await;
             request(
                 &mut socket,
                 "mcl.execute",

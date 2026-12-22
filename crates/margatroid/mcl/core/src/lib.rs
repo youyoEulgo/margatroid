@@ -8,7 +8,6 @@ pub use effect::{Effect, EffectFailure, EffectStep};
 pub use error::{MclError, MclErrorKind};
 pub use events::{MclCommand, MclReply};
 pub use expression::{Expression, Reference};
-use std::collections::BTreeSet;
 pub use types::*;
 
 fn invalid(message: &str) -> MclError {
@@ -58,14 +57,9 @@ pub fn parse_selector(text: &str) -> Result<Selector, MclError> {
         }
         None => (text, Selection::All),
     };
-    let (block, field) = path
-        .split_once('.')
-        .ok_or_else(|| invalid("selector requires block.field"))?;
-    validate_identifier(block)?;
-    validate_identifier(field)?;
+    validate_identifier(path)?;
     Ok(Selector {
-        block: block.into(),
-        field: field.into(),
+        block: path.into(),
         range,
     })
 }
@@ -98,11 +92,11 @@ fn expression(text: &str) -> Result<MessageExpression, MclError> {
         .into_iter()
         .map(|part| {
             let part = part.trim();
-            if part.contains('.') {
-                Ok(MessageSource::Selector(parse_selector(part)?))
+            if let Some(alias) = part.strip_prefix('@') {
+                validate_identifier(alias)?;
+                Ok(MessageSource::PromptAlias(alias.into()))
             } else {
-                validate_identifier(part)?;
-                Ok(MessageSource::PromptAlias(part.into()))
+                Ok(MessageSource::Selector(parse_selector(part)?))
             }
         })
         .collect::<Result<Vec<_>, MclError>>()?;
@@ -127,28 +121,10 @@ pub fn parse_instruction(input: &MclInstruction) -> Result<MclOperation, MclErro
             let body = body
                 .strip_prefix("BLOCK ")
                 .ok_or_else(|| invalid("expected BLOCK"))?;
-            let (name, fields) = body
-                .split_once('(')
-                .ok_or_else(|| invalid("expected fields"))?;
-            let name = name.trim();
+            let name = body.trim();
             validate_identifier(name)?;
-            let fields = fields
-                .strip_suffix(')')
-                .ok_or_else(|| invalid("unclosed fields"))?;
-            let fields = fields
-                .split(',')
-                .map(|f| {
-                    let f = f.trim();
-                    validate_identifier(f)?;
-                    Ok(f.to_string())
-                })
-                .collect::<Result<Vec<_>, MclError>>()?;
-            if fields.iter().collect::<BTreeSet<_>>().len() != fields.len() {
-                return Err(invalid("duplicate fields"));
-            }
             MclOperation::Create {
                 name: name.into(),
-                fields,
                 temporary,
             }
         }
