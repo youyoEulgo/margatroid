@@ -200,11 +200,13 @@ pub(crate) run_driver(context: RunContext) -> LocalFuture
     行为：沿本次VM线程运行execute_lua，捕获诊断；日志只用宿主注入回调，有实际Agent则沿存储提交，无Agent则tracing，不创建独立日志库。
         执行完成后等待process registry真实cleanup；仅RunContext.execution_task为Some时调用LuaServices.execution_finished，等待本次实际任务的创建交接和子Agent关闭。None时独立VM只关闭自身资源、发ended并join线程，不触及owner的其他任务。Agent清理由公共服务登记的关闭句柄监督完成，不发送StopAgent关闭自身所属任务；独立VM不拥有Agent领域清理逻辑。
         具有实际任务能力时进程清理后通过LuaServices.execution_finished交付执行诊断，等待创建交接、绑定Agent真实停止及日志提交，再完成ended及DriverLuaVmExited；服务清理失败设置cleanup_result/ended错误且不确认task清理完成；尚未交接启动则短任务正常结束确认成功、失败确认原错误。
+validate_environment(environment: &LuaEnvironment) -> Result<(), LuaRuntimeError>
+    行为：全局名和模块名不得为空或含控制字符；全局名禁止mcl、wait、require、margatroid、arguments、binding、context。
 execute_lua(context, environment, logger, processes) -> Future<Output = Result<(), LuaRuntimeError>>
     行为：调用共享create_environment，安装取消hook后复用configuration_globals/load_program；configure返回ToolConfiguration，纯阶段能力未启用。
-        从宿主环境execution_context.arguments固定取得原始参数，省略时为空对象；configure与execute均接收该参数及本次可信context，不硬传nil。
+        从environment.globals取出argument数据，省略时为空对象；另取execution_context或缺省的agent_info对象，三项不能是函数。独立VM未注册工具，configure和execute分别调用entry_arguments(lua, &argument, None)，第二参为nil。
         enable_execution加载同一标准库并恢复保存全局，Margatroid.enable安装相同公共方法；读取execute并异步调用，配置超时同时约束CPU及等待。
-        source为实际执行Entity/执行instance，目标由方法显式指定；context含workspace/resource_dir/task_id/task_address和独立arguments副本，不预造Agent，不从Lua副本判定Driver身份。
+        source为实际执行Entity/执行instance，目标由方法显式指定；margatroid.context按来源提供workspace，覆盖project_root/resource_dir/task_id/task_address，不预造Agent，不从Lua副本判定Driver身份。
         公共服务回调通过LuaServices，文件/data/text/process/http沿共享安装器；全程不按HostKind裁剪API。
         创建本次HttpContext并安装http_request回调；HTTP在执行者线程的异步runtime内执行，不经World或业务服务代理。execute_lua返回前close并等待HTTP在途Future释放，之后才能完成VM退出。
 
@@ -328,7 +330,7 @@ LuaHostFunction：异步宿主接口，公开trait
         行为：返回异步结果，不借用World。
 
 Margatroid：共享Lua userdata
-    context: serde_json::Value--只读执行身份、调用关联及arguments
+    context: serde_json::Value--只读宿主执行身份和调用关联快照
     files: 文件操作子对象--read、write、list、info、create_directory、matches
     data: 数据转换子对象--encode、decode、image_prepare及null标记
     text: 文本搜索子对象--search
@@ -354,22 +356,21 @@ HostNamespace：只读子对象
 HostDefinition：两种执行环境共用的宿主定义
     kind: HostKind
     context: serde_json::Value--真实宿主上下文
-    arguments: serde_json::Value--安装时合入context.arguments，不作为Lua根对象字段
 
 HostKind：执行身份
     Driver | Tool
 
 LuaHostContext字段约定：JSON对象保存真实执行元数据
     kind: Driver | Tool
-    arguments: LuaValue--工具调用参数，Driver为data.null
     agent_info: Option<LuaValue>--按需工具的调用方Agent信息；自动执行尚未创建Agent时缺省
     project_root: Option<PathBuf>--只在当前环境确实提供时存在
-    driver_instance: Option<String>
+    workspace: Option<LuaValue>
+    agent_address: Option<String>
     task_id: String--实际执行任务id
     task_address: String--自动执行任务所在完整execution Address，供同Workspace结构化任务引用
     call_id, alias: Option<String>--有模型调用时提供
     owner_task_id: Option<String>
-    binding: Option<LuaValue>
+    owner_agent: Option<String>
     resource_dir: Option<PathBuf>--实际Lua资源来源目录
     不公开data_dir或temp_dir；持久目录通过margatroid.agent:data_dir(address)按明确Agent查询
 
@@ -389,10 +390,13 @@ LuaFailureDiagnostic：从类型化Lua错误提取的诊断
 LuaFailureClass：错误分类
     Syntax | Runtime | Callback | External | Memory | Other
 
+entry_arguments(lua: &Lua, argument: &serde_json::Value, binding: Option<&serde_json::Value>) -> mlua::Result<(mlua::Value, mlua::Value)>
+    行为：使用data::to_lua分别转换调用参数和已提供的注册绑定；无绑定时第二项为Lua nil。每次构建独立值，不读取或写入宿主上下文。
+
 Margatroid::install(lua: &Lua, definition: HostDefinition) -> Result<AnyUserData, LuaError>
     行为：
         两种运行时复用同一userdata、字段getter和值转换，不在plugin间互相调用
-        强制context.kind匹配宿主身份，context及其arguments返回独立副本
+        拒绝非对象以及包含argument、arguments或binding的宿主元数据；强制context.kind匹配宿主身份，getter每次返回独立副本
         files、data、text、process、http、mcl、message、block、history、config、inference、turn、agent、workspace、tools、task均为不可替换子对象，未enable时方法均明确拒绝
         data.null保留空值身份，根对象不再提供version、arguments或null字段
         不保留旧全局mcl、wait、agent_info、顶层文件编解码方法或tool命名空间作为兼容入口
@@ -620,7 +624,7 @@ LuaRuntimeErrorKind：错误类别，公开枚举，Clone
 ```text
 工具Driver调用
 └── ToolTask监督 → runner子进程内Lua VM
-    ├── 冻结的真实执行上下文与arguments副本
+    ├── 宿主执行上下文；独立的调用参数与注册绑定副本
     ├── 公共LuaServices → tool_plugin注入的宿主实现
     └── 创建的Agent → 任务的异步子关闭能力
 

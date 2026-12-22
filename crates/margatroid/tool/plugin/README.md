@@ -44,21 +44,22 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 ## 一次执行的所有权交接
 
 1. System 校验执行实体和可选 turn，取得工具记录、程序路径、工作目录及选中脚本的 owned 数据。
-2. 注册任务后，System 从 World 取得 `AsyncRuntimeHandle`，直接 `spawn` 持有 `ToolLaunchGuard` 的 Future。启动任务把监督器的 `JoinHandle` 交给任务句柄后才放行监督器；worker 加载 Lua，调用 `configure(arguments, context)`。
-3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 execute。
+2. 注册任务后，System 从 World 取得 `AsyncRuntimeHandle`，直接 `spawn` 持有 `ToolLaunchGuard` 的 Future。启动任务把监督器的 `JoinHandle` 交给任务句柄后才放行监督器；worker 加载 Lua，调用 `configure(argument, binding)`。
+3. worker 通过 Configured 协议等待宿主确认 `timeout_ms`，然后开放能力并运行 `execute(argument, binding)`。
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
 5. 结束时监督器回收 worker、后代、管道与临时资源，再通过 core 完成移除。
 
 `ToolRuntime` 与 `ServiceOwner` 各持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调只保留对应的 `Weak`。
 启动端直接处理交接错误，并将交接 panic 转为 `SubmitFailed`，无需等待下一帧。显式补偿先解除 guard，避免析构时重复回复或取消。缺少运行时、提交被拒或启动 Future 在交接前被丢弃时，由 guard 析构补偿。交接成功只表示监督器接管，执行结果和真实清理仍由监督器负责。
 
+启动请求 `RunnerRequest` 版本为 2，调用参数 `arguments`、注册绑定 `binding` 与宿主元数据 `context` 分开传输。宿主与 runner 需要配套构建；后续双向消息帧仍为版本 1。
 协议帧经 stdout 的双向版本化 NDJSON 传输，诊断使用 stderr；相关实现入口见 [handler](src/handler.rs)。
 `return_result` 保留任务存活，自身 `finish` 通过执行控制结束 Lua，结束其他任务则等待实际清理。
 配置确认后的任务 deadline 覆盖执行与后续交互，零表示持续存活；预算说明见 [配置测试](tests/configuration.rs)。
 
 ## 来源身份与业务能力
 
-工具记录保存description与input_schema值及script_path。Registered按登记的schema快照校验，每次执行读取script_path；Path按main.lua定位同目录description.md与input.schema.json。context.resource_dir取实际脚本父目录，source_origin为实际脚本路径。
+工具记录保存description与input_schema值及script_path。Registered按登记的schema快照校验，每次执行读取script_path；Path按main.lua定位同目录description.md与input.schema.json。margatroid.context.resource_dir取实际脚本父目录，source_origin为实际脚本路径。
 
 动态注册要求显式script_path。描述支持description字符串或description_path文件，schema支持input_schema值或schema_path文件，每对来源选择一项。异步worker读取并校验材料，World阶段复核执行身份、目标及lifetime，再原子发布整批值快照。
 自动任务和工具 worker 转发的共享服务调用都携带 `LuaExecutionIdentity`。需要访问 World 时，`request!` 将具名 `ServiceRequest` 和对应类型的 oneshot 回复端封装为 `ServiceEvent`。`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。`with_schedule` 不改变服务系统的调度。

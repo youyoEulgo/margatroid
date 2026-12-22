@@ -220,7 +220,8 @@ async fn shutdown(app: &mut App) {
 
 const DRIVER: &str = r#"
 function configure() return {timeout_ms=0} end
-function execute(args,context)
+function execute(args)
+ local context=margatroid.context
  local agent=margatroid.agent:create({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
  assert(margatroid.agent:ready())
  margatroid.task:return_result(agent.address)

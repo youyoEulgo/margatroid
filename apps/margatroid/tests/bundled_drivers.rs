@@ -1315,8 +1315,8 @@ fn subdriver_creates_fresh_agent_from_default_config_before_returning_task_id() 
             include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
         let lua = mlua::Lua::new();
         lua.load(r#"
-ctx={kind="tool",resource_dir="/driver",project_root="/project",task_id="task",arguments={instructions="delegated objective",path="src",alias="Child"}}
-margatroid={agent={}}
+argument={instructions="delegated objective",path="src",alias="Child"}
+margatroid={agent={},context={kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
 function margatroid.agent:create(options)
  assert(options.node_name==nil and options.alias=="Child" and options.project_root=="/project/src" and options.config_path=="/driver/setting.toml" and options.ui_path=="/driver/subagent-ui")
  return {address="/probe/assistant/~temporary-task"}
@@ -1324,7 +1324,7 @@ end
 "#).exec().unwrap();
         let prefix = source.split("    local turn").next().unwrap();
         lua.load(format!(
-            "{prefix}\nreturn agent\nend\nreturn execute(ctx.arguments,ctx)"
+            "{prefix}\nreturn agent\nend\nreturn execute(argument,nil)"
         ))
         .eval::<mlua::Value>()
         .unwrap();
@@ -1340,8 +1340,8 @@ fn top_level_driver_uses_explicit_node_alias_and_relative_work_directory() {
             include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
         let lua = mlua::Lua::new();
         lua.load(r#"
-ctx={kind="tool",resource_dir="/driver",project_root="/project",task_id="task",arguments={node_name="assistant",alias="Assistant",path="src"}}
-margatroid={agent={}}
+argument={node_name="assistant",alias="Assistant",path="src"}
+margatroid={agent={},context={kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
 function margatroid.agent:create(options)
  assert(options.node_name=="assistant" and options.alias=="Assistant" and options.project_root=="/project/src")
  assert(options.ui_path=="/driver/ui" and options.config_path=="/driver/setting.toml")
@@ -1351,13 +1351,13 @@ end
 "#).exec().unwrap();
         let prefix = source.split("    local turn").next().unwrap();
         lua.load(format!(
-            "{prefix}\nreturn agent\nend\nreturn execute(ctx.arguments,ctx)"
+            "{prefix}\nreturn agent\nend\nreturn execute(argument,nil)"
         ))
         .eval::<mlua::Value>()
         .unwrap();
-        lua.load("ctx.arguments.path='../outside'").exec().unwrap();
+        lua.load("argument.path='../outside'").exec().unwrap();
         assert!(lua
-            .load("return execute(ctx.arguments,ctx)")
+            .load("return execute(argument,nil)")
             .eval::<mlua::Value>()
             .is_err());
     }

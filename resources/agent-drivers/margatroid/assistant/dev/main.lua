@@ -2,9 +2,10 @@ function configure()
     return {timeout_ms = 0}
 end
 
-function execute(arguments, context)
-    local subdriver = arguments.instructions ~= nil
-    local relative_work = arguments.path or "."
+function execute(argument)
+    local context = margatroid.context
+    local subdriver = argument.instructions ~= nil
+    local relative_work = argument.path or "."
     assert(type(relative_work) == "string" and relative_work ~= "" and relative_work:sub(1, 1) ~= "/", "path must be relative")
     for part in relative_work:gmatch("[^/]+") do
         assert(part ~= "..", "path must remain inside the creator work directory")
@@ -13,8 +14,8 @@ function execute(arguments, context)
     assert(type(work_root) == "string" and work_root:sub(1, 1) == "/", "creator project_root must be absolute")
     if relative_work ~= "." then work_root = work_root:gsub("/+$", "") .. "/" .. relative_work end
     local agent = margatroid.agent:create({
-        node_name = arguments.node_name,
-        alias = arguments.alias,
+        node_name = argument.node_name,
+        alias = argument.alias,
         project_root = work_root,
         config_path = context.resource_dir .. "/setting.toml",
         ui_path = context.resource_dir .. (subdriver and "/subagent-ui" or "/ui"),
@@ -246,7 +247,7 @@ function execute(arguments, context)
     initialize()
     margatroid.task:return_result({address = agent.address, task_id = context.task_id})
     if subdriver then
-        run_turn(margatroid.message:from_table({{type = "user", content = arguments.instructions}}))
+        run_turn(margatroid.message:from_table({{type = "user", content = argument.instructions}}))
         while true do margatroid.task:receive() end
     end
     while true do

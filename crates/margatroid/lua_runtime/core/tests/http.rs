@@ -104,7 +104,6 @@ async fn lua_byte_strings_and_readonly_phase_gate() {
         HostDefinition {
             kind: HostKind::Tool,
             context: serde_json::json!({}),
-            arguments: serde_json::json!({}),
         },
     )
     .unwrap();

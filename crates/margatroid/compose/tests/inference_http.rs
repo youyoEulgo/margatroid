@@ -337,7 +337,7 @@ impl Fixture {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("description.md"), description).unwrap();
         std::fs::write(directory.join("input.schema.json"), "{\"type\":\"object\"}").unwrap();
-        std::fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() end").unwrap();
+        std::fs::write(directory.join("main.lua"), "function configure() return {timeout_ms=30000} end\nfunction execute() end").unwrap();
         let mut tools = Tools::new();
         tools
             .insert("visible".into(), common::tool(directory.join("main.lua")))

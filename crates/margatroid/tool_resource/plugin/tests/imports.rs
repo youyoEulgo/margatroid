@@ -34,7 +34,7 @@ impl Fixture {
         fs::create_dir(&directory).unwrap();
         fs::write(directory.join("description.md"), "sample").unwrap();
         fs::write(directory.join("input.schema.json"), "{}").unwrap();
-        fs::write(directory.join("main.lua"), "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result(1) end").unwrap();
+        fs::write(directory.join("main.lua"), "function configure() return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result(1) end").unwrap();
         directory.join("main.lua")
     }
 }

@@ -208,7 +208,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         Registered变体entry = Tools.get(request.alias) or return 对应工具错误
         使用entry.input_schema校验arguments
         按entry.script_path读取实际脚本执行；
-        owner_task_id与binding放入context
+        owner_task_id属于宿主上下文，binding作为RunnerRequest的独立注册绑定传递
         Registered变体从SelectedSandbox及Sandboxes取得可选脚本入口；Path仅使用发起者已具备的沙箱脚本，无此组件时直接启动worker，不扩张进程权限。
         模型参数不能覆盖宿主context标记
         固定本次工具、脚本路径和目录参数，准备owned执行材料，不跨await借用World。
@@ -239,7 +239,7 @@ supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
         blocking worker读取程序；Registered变体使用受理时固定的ToolEntry及Schema，Path变体按main.lua入口读取同目录description.md、input.schema.json及脚本，不依赖Tools记录；
         sandbox_resource_core::read_sandbox读取并校验沙箱脚本，取得规范入口路径。
         校验arguments与本入口的有效schema，后端策略由资源脚本处理；
-        检查本任务取消状态后启动run_runner，动态入口不读取注册schema作回退。配置及execute收到相同可信owner_task_id/binding/resource_dir，不接受arguments覆盖。
+        检查本任务取消状态后启动run_runner，动态入口不读取注册schema作回退。宿主快照包含owner_task_id及resource_dir；两个入口分别经entry_arguments构造本次调用参数和注册绑定，均不从脚本取回身份。
         接收runner的Return时通过共享句柄的原子return裁决交付结果，不结束runner；
         中止、错误与正常Return共用唯一回复端，不能在context另持独立可回复状态；
         缓存写入、覆盖、正常/强制Return、错误及清理移除均调用update_task；任务输入与脚本read只保留各自原语义。
@@ -325,14 +325,14 @@ supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
 
 run_tool_worker(request: RunnerRequest) -> Result<(), ToolError>
     行为：
-        在受沙箱限制的worker内创建Lua，先以纯计算环境加载脚本并运行configure(arguments, context)，Lua VM内存上限始终生效，执行hook只处理取消及工具声明的deadline；
-        创建只读元数据对象margatroid，context与arguments字段对应本次调用；configure阶段仅提供元数据访问。
+        在受沙箱限制的worker内创建Lua，先以纯计算环境加载脚本并运行configure(argument, binding)，Lua VM内存上限始终生效，执行hook只处理取消及工具声明的deadline；
+        创建只读元数据对象margatroid，context只含宿主执行信息；configure阶段仅提供元数据访问。
         Lua全局只注入margatroid对象，不安装同名全局宿主函数、json表、args或context，也不保留margatroid()函数入口。
         公共实现不依赖Tool、MCL或Storage领域；本plugin通过其core契约构造能力回调并填入共享定义
         字段getter返回独立数据，Lua修改取得的表不改变宿主调用标记。
         异步方法同步取得内部共享句柄并释放userdata借用，再执行等待，支持同一对象并发调用。
         安装共享Margatroid对象定义，按tool身份、configure阶段和当前执行边界绑定允许的能力
-        配置经Configured帧往返确认后启用公共执行方法与margatroid.tools与margatroid.task方法，再运行execute(arguments, context)，不重新加载脚本
+        配置经Configured帧往返确认后启用公共执行方法与margatroid.tools与margatroid.task方法，再运行execute(argument, binding)，不重新加载脚本
         创建执行级HttpContext并用lua_runtime_core共享install_http绑定http_request；HTTP在当前受沙箱约束的worker直接执行，不通过HostFrame/LuaServices转发到权限更大的daemon。
         HttpContext使用当前执行cancel和整体deadline；worker自然退出先close_and_wait释放在途请求流，再进入原进程与任务清理。worker被强制终止时由OS关闭socket，父监督仍等待原worker真实退出。
         无新增System、事件或进程协议，HTTP的输入、响应、固定预算与错误定义使用Lua Runtime设计，不复制另一套HTTP实现。
@@ -357,7 +357,7 @@ run_tool_worker(request: RunnerRequest) -> Result<(), ToolError>
 
 ```text
 Margatroid：共享Rust userdata，Lua全局对象名margatroid
-    context: serde_json::Value--只读身份、路径、调用关联及arguments，返回独立副本
+    context: serde_json::Value--只读身份、路径与调用关联，返回独立副本
     files: 文件操作子对象
     data: 数据格式转换子对象，含null空值标记
     text: 通用文本搜索子对象
@@ -489,7 +489,7 @@ margatroid.tools:register(registration: RegisterToolsRequest) -> Future<Output =
     行为：仅工具execute可用。注册批次指定目标Agent，每项lifetime独立指定任务；缺省Agent为当前Agent，缺省lifetime不绑定发起任务。
         inject_tools通过Check与Register请求校验实际发起任务身份和同Workspace当前目标，原子登记完整批次。
         绑定任务关闭时只撤销该批次对应注册，不取消已受理调用，不增加同步事件或监听任务。
-        MCP资源用同一脚本的binding.kind区分mcp_tool和mcp_update，无binding执行首次注册；任务id和远端入口由可信context提供，不进入模型参数。
+        MCP资源用同一脚本的binding.kind区分mcp_tool和mcp_update，无binding执行首次注册；当前任务ID来自margatroid.context，服务任务ID和远端工具名来自注册时的binding，不进入模型参数。
         业务与更新定义均可绑定同一服务任务；已受理的更新执行独立于该归属，关闭旧服务后仍能继续注册新定义并使自身成为服务任务，宿主不增加MCP专用分流或持久化接口。
 margatroid.workspace:agents() -> Future<Output = Vec<Value>>
     行为：工具execute异步请求WorkspaceAgents，宿主核对实际调用任务后实时查询同Workspace成员address/name/state，不缓存启动时成员列表。
@@ -659,14 +659,15 @@ ToolContext：发送给工具worker的纯值
     call_id: String
     alias: String
     owner_task_id: Option<String>
-    binding: Option<Value>
     resource_dir: PathBuf
     project_root: PathBuf
     temp_dir: PathBuf
 RunnerRequest
+    VERSION: u32 = 2--启动包版本，后续双向帧版本为1
     protocol_version: u32
     program: String
-    arguments: Value
+    arguments: Value--调用方参数
+    binding: Option<Value>--注册者绑定到工具的上下文参数
     context: ToolContext
     limits: ToolExecutionLimits
 ToolLaunchGuard
@@ -775,8 +776,8 @@ LuaServices安装（plugin/src/services.rs）
         行为：通过TakeCreations取走该execution_id的creating列表逐个等待真实done，再通过RemoveBindings移除诊断和invocations。
     finish_execution(sender: Arc<RuntimeEventSender>, identity: LuaExecutionIdentity, diagnostic: Value) -> Future<Output = Result<Value, LuaRuntimeError>>
         行为：通过ExecutionOwner定位实际任务，先finish_task，再close_registrations、finish_children及retry_cleanups；不发送StopAgent关闭本任务。
-    ToolContext::public_value(&self, arguments: &Value) -> Result<Value, serde_json::Error>
-        行为：序列化独立context.arguments，移除source_origin、temp_dir和agent_name；只对实际Agent附agent_info，缺失工作根或Workspace时省略相应字段。
+    ToolContext::public_value(&self) -> Result<Value, serde_json::Error>
+        行为：序列化ToolContext，移除source_origin、temp_dir和agent_name；只对实际Agent附agent_info，缺失工作根或Workspace时省略相应字段。
     invoke(sender, identity, method, arguments) -> Future<Output = Result<Value, LuaRuntimeError>>
         行为：execution_finished先交finish_execution，允许取消后清理；其他调用先检查取消状态，业务请求的handle_*通过validate_execution复核来源身份。输入、唤醒、目标任务结束在系统外等待。
         execution_log将自动执行的主动日志投递给实际绑定Agent存储，沿原提交探针发布；无Agent的诊断由Lua宿主直接按原级别输出tracing，受既有日志级别及过滤配置控制。

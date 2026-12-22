@@ -1,10 +1,10 @@
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 120000 }
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
-    local quote = "'" .. arguments.cmd:gsub("'", "'\\''") .. "'"
+function execute(argument)
+    local context = margatroid.context
+    local quote = "'" .. argument.cmd:gsub("'", "'\\''") .. "'"
     local client = dofile(context.resource_dir .. "/shell.lua")(context)
     local result = client.exec("bash --noprofile --norc -c " .. quote, { max_output_bytes = 64 * 1024 })
     local content = result.stdout

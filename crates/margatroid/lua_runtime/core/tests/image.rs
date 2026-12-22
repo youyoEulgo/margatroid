@@ -34,7 +34,6 @@ fn fixture(kind: HostKind) -> (Lua, mlua::AnyUserData) {
         HostDefinition {
             kind,
             context: json!({}),
-            arguments: json!({}),
         },
     )
     .unwrap();
@@ -140,7 +139,6 @@ fn image_options_and_decoder_fail_explicitly_and_configure_remains_closed() {
         HostDefinition {
             kind: HostKind::Driver,
             context: json!({}),
-            arguments: json!({}),
         },
     )
     .unwrap();

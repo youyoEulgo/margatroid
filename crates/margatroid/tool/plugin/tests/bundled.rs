@@ -133,7 +133,7 @@ impl Fixture {
             program.to_owned()
         } else {
             format!(
-                "function configure(arguments, context) return {{timeout_ms={}}} end\n{program}",
+                "function configure() return {{timeout_ms={}}} end\n{program}",
                 self.configuration.timeout_ms,
             )
         };
@@ -577,7 +577,7 @@ fn task_control_tools_pass_structured_messages_null_and_shared_cache_cursors() {
     let mut f = Fixture::new();
     f.tool(
         "worker",
-        r#"function execute(arguments, context)
+        r#"function execute(arguments)
         margatroid.task:return_result(margatroid.context.task_id)
         while true do
             local value = margatroid.task:receive()

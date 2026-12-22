@@ -52,7 +52,7 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
     lua.load(
         r#"
         config_reads=0
-        margatroid={data={},config={},http={},task={}}
+        margatroid={data={},config={},http={},task={},context={agent_info={address='/demo/caller'},task_id='test-task'}}
         function margatroid.data:encode(format,value)return callbacks.data_encode(format,value)end
         function margatroid.data:decode(format,value)return callbacks.data_decode(format,value)end
         margatroid.data.null=callbacks.data_null
@@ -78,11 +78,7 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
     lua.globals()
         .get::<mlua::Function>("execute")
         .unwrap()
-        .call::<()>((
-            lua.to_value(&args).unwrap(),
-            lua.to_value(&json!({"agent_info":{"address":"/demo/caller"},"task_id":"test-task"}))
-                .unwrap(),
-        ))
+        .call::<()>((lua.to_value(&args).unwrap(), mlua::Value::Nil))
         .unwrap();
     assert!(lua.globals().get::<bool>("finished").unwrap());
     assert_eq!(lua.globals().get::<u32>("config_reads").unwrap(), 1);

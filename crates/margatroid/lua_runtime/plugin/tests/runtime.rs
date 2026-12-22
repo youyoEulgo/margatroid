@@ -63,7 +63,10 @@ impl Fixture {
             )
             .add_plugin(LuaRuntimePlugin::new().with_config(config).unwrap());
         let owner = app.world_mut().spawn();
-        let address = app.world_mut().register_address(owner, "/test/runtime").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(owner, "/test/runtime")
+            .unwrap();
         app.world_mut().insert_component(owner, address);
         let directory = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
@@ -774,7 +777,12 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
     let recorded = calls.clone();
     let owner = fixture.owner;
     let gateway = MessageGateway::new(move |call| {
-        let MclSource::Entity { entity, address, instance } = call.source else {
+        let MclSource::Entity {
+            entity,
+            address,
+            instance,
+        } = call.source
+        else {
             panic!("expected VM source");
         };
         assert_eq!((entity, call.target), (owner, owner));
@@ -783,8 +791,11 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
         recorded.lock().unwrap().push((call.id, instance.unwrap()));
         let result = match call.action {
             MessageAction::Evaluate(expr) => {
-                let input = serde_json::from_value(json!([{"type":"user","content":"hello"}])).unwrap();
-                Ok(expr.eval(&[(Reference::Block("ctx".into()), input)].into()).unwrap())
+                let input =
+                    serde_json::from_value(json!([{"type":"user","content":"hello"}])).unwrap();
+                Ok(expr
+                    .eval(&[(Reference::Block("ctx".into()), input)].into())
+                    .unwrap())
             }
             MessageAction::Execute(step, input) => {
                 assert_eq!(step.name(), "inference");
@@ -801,7 +812,9 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
         call.reply.send(result).unwrap();
     });
     fixture.app.world_mut().insert_resource(gateway);
-    let instance = fixture.start(r#"
+    let instance = fixture
+        .start(
+            r#"
         local m = margatroid.mcl
         local msg = assert(m:expression('ctx'):eval():unwrap())
         local out, err = msg:run(m:effect('inference')):unwrap()
@@ -810,7 +823,10 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
         assert(err.request_id == 'host-id')
         assert(err.retryable and err.details.delay == 2)
         assert(margatroid.message:from_table(msg:to_table()):len() == 1)
-    "#).await.unwrap();
+    "#,
+        )
+        .await
+        .unwrap();
     fixture.close().await;
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
@@ -1155,11 +1171,20 @@ async fn driver_host_denies_tools_and_tasks_and_keeps_context_and_namespaces_rea
 }
 
 #[tokio::test]
-async fn standalone_configure_and_execute_receive_real_arguments_and_context() {
+async fn standalone_entries_receive_fresh_argument_and_no_registration_binding() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let mut environment = fixture.environment();
-    environment.globals.insert("execution_context".into(),LuaBinding::Value(LuaValue::from_json(json!({
-        "workspace":{"address":"/test"},"arguments":{"node_name":"runtime","alias":"Fixture","path":".","nested":{"value":42}}
+    environment.globals.insert(
+        "execution_context".into(),
+        LuaBinding::Value(
+            LuaValue::from_json(json!({
+                "workspace":{"address":"/test"}
+            }))
+            .unwrap(),
+        ),
+    );
+    environment.globals.insert("argument".into(),LuaBinding::Value(LuaValue::from_json(json!({
+        "node_name":"runtime","alias":"Fixture","path":".","nested":{"value":42},"binding":"caller"
     })).unwrap()));
     let (sender, mut reply) = oneshot::channel();
     fixture.app.world().send_event(StartDriverLuaVm {
@@ -1168,17 +1193,20 @@ async fn standalone_configure_and_execute_receive_real_arguments_and_context() {
         program: LuaProgram {
             origin: "arguments.lua".into(),
             source: r#"
-            function configure(arguments, context)
-                assert(arguments.node_name=='runtime' and arguments.nested.value==42)
-                assert(context.project_root:sub(1,1)=='/')
+            function configure(argument, binding)
+                assert(binding == nil and argument.binding == 'caller')
+                assert(argument.node_name=='runtime' and argument.nested.value==42)
+                assert(margatroid.context.project_root:sub(1,1)=='/')
+                assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
+                argument.nested.value=0
                 return {timeout_ms=0}
             end
-            function execute(arguments, context)
-                assert(arguments.alias=='Fixture' and arguments.path=='.')
-                assert(context.project_root:sub(1,1)=='/')
-                assert(margatroid.context.arguments.node_name=='runtime')
-                arguments.node_name='mutated'
-                assert(margatroid.context.arguments.node_name=='runtime')
+            function execute(argument, binding)
+                assert(binding == nil and _G.argument == nil and _G.execution_context == nil)
+                assert(argument.alias=='Fixture' and argument.path=='.' and argument.nested.value==42)
+                assert(margatroid.context.workspace.address=='/test')
+                assert(margatroid.context.kind=='driver' and margatroid.context.task_id ~= nil)
+                assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
             end
         "#
             .into(),

@@ -25,10 +25,10 @@ async fn missing_selected_script_never_falls_back_to_unrestricted_worker() {
         .spawn()
         .unwrap();
     let request = json!({
-        "protocol_version":1,
-        "program":"function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.process:start('/bin/touch', {'unsafe'}):wait(); margatroid.task:return_result('unsafe') end",
+        "protocol_version":2,
+        "program":"function configure() return {timeout_ms=30000} end\nfunction execute() margatroid.process:start('/bin/touch', {'unsafe'}):wait(); margatroid.task:return_result('unsafe') end",
         "arguments":{},
-        "context":{"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "context":{"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     });
     let mut stdin = child.stdin.take().unwrap();
@@ -69,10 +69,10 @@ async fn sandbox_startup_failure_reports_generic_error_without_raw_stderr() {
         .spawn()
         .unwrap();
     let request = json!({
-        "protocol_version":1,
+        "protocol_version":2,
         "program":"function configure()return {timeout_ms=30000}end function execute()error('must not run')end",
         "arguments":{},
-        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":"/tmp"},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":"/tmp"},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     });
     let mut input = child.stdin.take().unwrap();
@@ -145,8 +145,8 @@ time.sleep(0.5)
     let mut input = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let request = json!({
-        "protocol_version":1,"program":program,"arguments":{},
-        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":root.path()},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"native-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "protocol_version":2,"program":program,"arguments":{},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":root.path()},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"native-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     });
     async fn send(input: &mut tokio::process::ChildStdin, value: Value) {
@@ -243,10 +243,10 @@ exec "$@"
         input.write_all(&bytes).await.unwrap();
     }
     send(&mut input,json!({
-        "protocol_version":1,
+        "protocol_version":2,
         "program":"function configure() return {timeout_ms=30000} end function execute(arguments) margatroid.task:return_result(arguments); margatroid.task:receive() end",
         "arguments":{"message":"spaces ' and $ preserved"},
-        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":directory},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"script-test","call_id":"call","alias":"tool","owner_task_id":null,"binding":null,"resource_dir":directory,"project_root":directory,"temp_dir":root.path()},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":directory},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"script-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":directory,"project_root":directory,"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     })).await;
     let mut returned = false;

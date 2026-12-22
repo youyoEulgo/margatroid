@@ -5,8 +5,8 @@ local MAX_PENDING = 4096
 local MAX_QUEUE = 4096
 local QUEUE_BYTES = 2 * FRAME_BYTES
 
-function configure(arguments, context)
-    if type(context.binding) == "table" and context.binding.kind == "mcp_tool" then
+function configure(_, binding)
+    if type(binding) == "table" and binding.kind == "mcp_tool" then
         return { timeout_ms = 30000 }
     end
     return { timeout_ms = 0 }
@@ -83,15 +83,15 @@ local function format_result(response)
     return envelope
 end
 
-local function call_remote(arguments, context)
-    if type(context.binding) ~= "table" or context.binding.kind ~= "mcp_tool"
-        or type(context.binding.remote_tool) ~= "string" or type(context.binding.agent) ~= "string"
-        or type(context.binding.task_id) ~= "string" then
+local function call_remote(arguments, context, binding)
+    if type(binding) ~= "table" or binding.kind ~= "mcp_tool"
+        or type(binding.remote_tool) ~= "string" or type(binding.agent) ~= "string"
+        or type(binding.task_id) ~= "string" then
         error("missing remote_tool binding")
     end
-    margatroid.task:send({agent=context.binding.agent,task_id=context.binding.task_id}, {
+    margatroid.task:send({agent=binding.agent,task_id=binding.task_id}, {
         operation = "call", id = context.task_id, reply_to = context.task_id,
-        tool = context.binding.remote_tool, arguments = arguments,
+        tool = binding.remote_tool, arguments = arguments,
     })
     while true do
         local response = margatroid.task:receive()
@@ -152,7 +152,7 @@ local function persist_registration(replay, replacing)
     if not saved then error(err.message or tostring(err), 0) end
 end
 
-local function prepare_registration(arguments, context, state)
+local function prepare_registration(arguments, context, state, binding)
     if type(context.agent_info) ~= "table" or type(context.agent_info.address) ~= "string" then
         error("MCP registration requires a calling Agent", 0)
     end
@@ -169,7 +169,6 @@ local function prepare_registration(arguments, context, state)
     if type(state.prefix) ~= "string" then error("invalid MCP alias prefix", 0) end
     state.update_schema = margatroid.data:decode("json", margatroid.files:read(context.resource_dir .. "/input.schema.json"))
     if not object(state.update_schema) then error("invalid MCP registration schema", 0) end
-    local binding = context.binding
     if binding ~= nil then
         if type(binding) ~= "table" or binding.kind ~= "mcp_update"
             or binding.agent ~= context.agent_info.address
@@ -382,16 +381,16 @@ local function register_server(arguments, context, state)
     end
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
+function execute(argument, binding)
+    local context = margatroid.context
     local state = { pending = {}, returned = false }
     local ok, err = pcall(function()
-        local kind = type(context.binding) == "table" and context.binding.kind or nil
-        if context.binding == nil or kind == "mcp_update" then
-            prepare_registration(arguments, context, state)
-            register_server(arguments, context, state)
+        local kind = type(binding) == "table" and binding.kind or nil
+        if binding == nil or kind == "mcp_update" then
+            prepare_registration(argument, context, state, binding)
+            register_server(argument, context, state)
         elseif kind == "mcp_tool" then
-            call_remote(arguments, context)
+            call_remote(argument, context, binding)
             state.returned = true
         else
             error("unknown MCP binding kind", 0)

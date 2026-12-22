@@ -150,7 +150,8 @@ fn fixture(home: &Path, address: std::net::SocketAddr) -> PathBuf {
         "agent-drivers/margatroid/shutdown/dev/main.lua",
         r#"
 function configure()return {timeout_ms=0}end
-function execute(arguments,context)
+function execute(arguments)
+ local context=margatroid.context
 local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
 assert(margatroid.tools:import('tool:margatroid/shutdown:dev', 'shutdown'))
 assert(margatroid.agent:ready())
@@ -174,9 +175,9 @@ end
         "tools/margatroid/shutdown/dev/main.lua",
         r#"
 function configure() return {timeout_ms=0} end
-function execute(arguments, context)
+function execute(arguments)
     local child
-    if margatroid.context.arguments.kind == 'terminal' then
+    if arguments.kind == 'terminal' then
         local client = dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context)
         child = client.terminal()
         child:write('/bin/bash ./children.sh terminal\r')
@@ -195,7 +196,7 @@ function execute(arguments, context)
             output = output .. chunk.data
         end
     end
-    margatroid.task:return_result({ready=true, kind=margatroid.context.arguments.kind})
+    margatroid.task:return_result({ready=true, kind=arguments.kind})
     -- Returning a result leaves both the Lua task and the subprocess alive.
     while true do margatroid.task:receive() end
 end
@@ -521,7 +522,8 @@ async fn non_running_shutdown_case(starting: bool, name: &str) {
     let program = if starting {
         r#"
 function configure()return {timeout_ms=0}end
-function execute(arguments,context)
+function execute(arguments)
+ local context=margatroid.context
  local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
  local child=margatroid.process:start('/bin/sleep',{'600'})
  margatroid.files:write('initializing','ready')
@@ -531,7 +533,8 @@ end
     } else {
         r#"
 function configure()return {timeout_ms=0}end
-function execute(arguments,context)
+function execute(arguments)
+ local context=margatroid.context
  local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
  error('intentional Driver initialization failure')
 end

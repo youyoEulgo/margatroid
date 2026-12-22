@@ -214,7 +214,7 @@ fn cloned_import_requests_share_a_single_reply() {
 
 fn valid_tool(fixture: &Fixture) -> PathBuf {
     fixture.write("input.schema.json", r#"{"type":"object"}"#);
-    fixture.write("main.lua", "function configure(arguments, context) return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result({ value = 1 }) end");
+    fixture.write("main.lua", "function configure() return {timeout_ms=30000} end\nfunction execute() margatroid.task:return_result({ value = 1 }) end");
     fixture.write("description.md", "sample");
     fixture.path("main.lua")
 }

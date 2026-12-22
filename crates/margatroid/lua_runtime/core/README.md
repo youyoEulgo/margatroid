@@ -11,7 +11,7 @@
 | `LuaProgram` | 调用方传入的源码及 origin 路径 |
 | `LuaEnvironment` | 调用方注入的 globals 与 modules |
 | `LuaValue` | 显式区分数组、对象、null 和标量的共享值 |
-| `HostDefinition` | 安装宿主时固定 kind、context 和 arguments |
+| `HostDefinition` | 安装宿主时固定 kind 与宿主元数据 context |
 | `Margatroid` | 保存可信宿主定义与执行阶段回调 |
 | `LuaExecutionIdentity` | 保存 source、workspace、address、instance 与取消 token |
 | `LuaServices` | 接收上述身份、方法名和 JSON 参数的异步业务分派器 |
@@ -33,7 +33,6 @@ let (lua, host) = create_environment(
     HostDefinition {
         kind: HostKind::Tool,
         context: json!({"task_id": "example"}),
-        arguments: json!({"value": 42}),
     },
     16 * 1024 * 1024,
 ).unwrap();
@@ -41,6 +40,7 @@ let (lua, host) = create_environment(
 
 `configuration_globals`、`load_program` 与 `enable_execution` 的顺序见 [环境构建实现](src/environment.rs)。
 `Margatroid::enable` 固定该次执行的回调表，context getter 每次返回独立值。
+`host::entry_arguments(&lua, &argument, binding.as_ref())` 在每次调用入口前分别构造调用参数和注册绑定，不将它们装入 `HostDefinition`。
 `HostKind` 用于来源展示，执行能力取决于真实安装的回调。
 
 ## 从脚本能力找到实现

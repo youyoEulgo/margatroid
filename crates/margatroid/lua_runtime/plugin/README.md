@@ -68,7 +68,7 @@ fn install_lua_runtime(app: &mut App) {
 ## 业务身份怎样保留
 
 owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspace、address、instance 和取消 token。
-业务服务据此验证来源；Lua context 作为脚本可读快照提供参数、资源目录与任务地址。
+业务服务据此验证来源；`margatroid.context` 提供资源目录与任务地址。`LuaEnvironment.globals` 中的 `argument` 在执行前单独取出，缺省为空对象，不注入 Lua 全局。独立 VM 没有工具注册，两个入口的第二个参数为 nil。
 只有 owner 的真实任务集合中 execution_id 匹配本次执行时，plugin 才捕获任务能力，
 并通过 `execution_finished` 等待其任务创建交接与子 Agent 清理。
 独立 VM 自身的 ready/wake 服务于嵌入入口，业务 Agent 等待由 `LuaServices` 转交实际 AgentWakeSlot。
@@ -77,7 +77,7 @@ owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspac
 
 ## 继续查接口与示例
 
-- 两阶段参数和 context 快照：[运行测试](tests/runtime.rs) 的 `standalone_configure_and_execute_receive_real_arguments_and_context`。
+- 两阶段参数和 context 快照：[运行测试](tests/runtime.rs) 的 `standalone_entries_receive_fresh_argument_and_no_registration_binding`。
 - 自然退出、重复停止、旧实例与线程 join：[运行测试](tests/runtime.rs)。
 - 文件、数据、进程与 wait_any：[运行测试](tests/runtime.rs) 的 `driver_can_use_shared_data_files_processes_and_wait_any`。
 - 共享 host、HTTP 和值桥接：[core 开发入口](../core/README.md)。

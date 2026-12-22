@@ -1,4 +1,4 @@
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 30000 }
 end
 
@@ -61,9 +61,9 @@ local function perform(arguments, context)
     return report(#entries == 0 and "[]" or margatroid.data:encode("json", entries))
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
-    local result = perform(arguments, context)
+function execute(argument)
+    local context = margatroid.context
+    local result = perform(argument, context)
     margatroid.task:return_result(result)
     margatroid.task:finish(context.task_id)
 end

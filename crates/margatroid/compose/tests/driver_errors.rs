@@ -447,7 +447,10 @@ impl Fixture {
         self.app.world().send_event(StartDriverLuaVm {
             owner:self.owner, workspace:self.workspace,
             program:LuaProgram {source, origin:PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources/agent-drivers/margatroid/assistant/dev/shipped-driver.lua"), },
-            environment:LuaEnvironment {globals:BTreeMap::from([("execution_context".into(), LuaBinding::Value(LuaValue::from_json(json!({"workspace":{"address":"/unit"},"agent_info":{"address":"/unit/parent"},"arguments":arguments,"resource_dir":"/tmp"})).unwrap()))]), modules:BTreeMap::new()},
+            environment:LuaEnvironment {globals:BTreeMap::from([
+                ("execution_context".into(), LuaBinding::Value(LuaValue::from_json(json!({"workspace":{"address":"/unit"},"agent_info":{"address":"/unit/parent"}})).unwrap())),
+                ("argument".into(), LuaBinding::Value(LuaValue::from_json(arguments).unwrap())),
+            ]), modules:BTreeMap::new()},
             reply:Arc::new(Mutex::new(Some(sender))),
         });
         self.drive(|| reply.try_recv().ok()).await

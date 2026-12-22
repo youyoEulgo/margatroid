@@ -13,7 +13,6 @@ fn setup_at(root: std::path::PathBuf) -> (Lua, ProcessRegistry) {
         crate::host::HostDefinition {
             kind: crate::host::HostKind::Tool,
             context: serde_json::json!({"project_root": root}),
-            arguments: serde_json::json!({}),
         },
     )
     .unwrap();

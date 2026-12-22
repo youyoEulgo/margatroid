@@ -92,15 +92,23 @@ Process                            - Process
 
 ## 程序阶段
 
+`configure(argument, binding)` 和 `execute(argument, binding)` 的两个实参来自不同来源：
+
+- `argument` 是调用方为**这一次调用**提交的参数。工具请求和工具调用记录中的字段仍叫 `arguments`。
+- `binding` 是注册者通过 `tools:register` 为**这个工具**绑定的上下文参数，直接传入原值，不合并宿主字段。未设置时为 `nil`；静态路径调用和独立 VM 没有注册绑定。`binding` 可通过工具信息查询，不用于保存秘密。
+- `margatroid` 提供宿主能力，`margatroid.context` 只提供宿主执行信息。当前任务 ID 取 `margatroid.context.task_id`；若注册者定义了 `binding.task_id`，它只表示注册者约定的值。`lifetime` 决定注册何时失效，不等于 `binding`。
+
+两个阶段各自获得新的 Lua 参数副本。修改 `configure` 的参数表不会修改注册记录或 `execute` 的参数。入口实参不是全局变量，宿主快照中不再有 `arguments` 或 `binding`。
+
 ```lua
-function configure(arguments, context)
+function configure(argument, binding)
     return {timeout_ms = 30000}
 end
 
-function execute(arguments, context)
-    local content = margatroid.files:read(arguments.path)
+function execute(argument, binding)
+    local content = margatroid.files:read(argument.path)
     margatroid.task:return_result(content)
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.context.task_id)
 end
 ```
 
@@ -124,9 +132,6 @@ local context = margatroid.context
 
 - `kind` : `"tool"` 或 `"driver"` · required <br>
   当前执行宿主类型
-
-- `arguments` : `Value` · required <br>
-  本次执行参数，默认空对象
 
 - `task_id` : `string` · required <br>
   工具任务ID或独立VM启动ID
@@ -163,9 +168,6 @@ local context = margatroid.context
 
 - `owner_task_id` : `string` · optional <br>
   动态工具所属任务ID
-
-- `binding` : `Value` · optional <br>
-  注册时提供的工具私有绑定
 
 
 独立VM额外提供 `task_address: string`，取自实际执行来源地址；`resource_dir` 取自 `LuaProgram.origin` 的父目录。其余字段来自装配方提供的 `execution_context` 或 `agent_info`，具体能力按该VM安装的回调提供。
@@ -752,7 +754,7 @@ object，字段见 [AgentInfo](#agentinfo)。查询取得一次World状态快照
 example:
 
 ```lua
-local info = margatroid.agent:info(context.agent_info.address)
+local info = margatroid.agent:info(margatroid.context.agent_info.address)
 if type(info.model) == "table" then
     local window = info.model.context_window_tokens
     margatroid:log("info", "active model", {
@@ -881,9 +883,9 @@ margatroid.tools:register({
     agent = child.address,
     tools = {{
         alias = "example",
-        description_path = context.resource_dir .. "/description.md",
+        description_path = margatroid.context.resource_dir .. "/description.md",
         input_schema = {type = "object", properties = {}},
-        script_path = context.resource_dir .. "/main.lua",
+        script_path = margatroid.context.resource_dir .. "/main.lua",
     }},
 })
 ```
@@ -1371,7 +1373,7 @@ Agent创建参数。
   绑定的真实任务作用域，使用对象形式。
 
 - `binding` : Value · optional <br>
-  调用工具时交给context的私有数据。
+  注册时绑定到工具的上下文参数。作为 configure、execute 的第二个实参交付，不属于宿主执行上下文。
 
 ## TaskReference
 

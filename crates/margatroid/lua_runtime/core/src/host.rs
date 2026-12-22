@@ -51,7 +51,20 @@ impl HostKind {
 pub struct HostDefinition {
     pub kind: HostKind,
     pub context: Value,
-    pub arguments: Value,
+}
+
+/// Each entry call gets fresh Lua values, distinct from the host metadata.
+pub fn entry_arguments(
+    lua: &Lua,
+    argument: &Value,
+    binding: Option<&Value>,
+) -> mlua::Result<(mlua::Value, mlua::Value)> {
+    let argument = data::to_lua(lua, argument.clone())?;
+    let binding = match binding {
+        Some(value) => data::to_lua(lua, value.clone())?,
+        None => mlua::Value::Nil,
+    };
+    Ok((argument, binding))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharedHostErrorKind {
@@ -548,8 +561,16 @@ impl Margatroid {
                 "host context must be an object",
             ))
         })?;
+        if ["argument", "arguments", "binding"]
+            .iter()
+            .any(|key| context.contains_key(*key))
+        {
+            return Err(mlua::Error::external(SharedHostError::new(
+                SharedHostErrorKind::InvalidArguments,
+                "entry arguments and registration binding are not host metadata",
+            )));
+        }
         context.insert("kind".into(), definition.kind.as_str().into());
-        context.insert("arguments".into(), definition.arguments.clone());
         let callbacks = Arc::new(Mutex::new(None));
         let namespaces = NamespaceKind::ALL
             .into_iter()

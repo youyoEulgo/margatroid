@@ -2547,16 +2547,15 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
             .world_mut()
             .insert_resource(address::ResourceRoots::new(resources));
         fixture.restart_agent();
-        let context = LuaValue::from_json(json!({
-            "workspace": {"address":"/unit"},
-            "arguments": {"node_name":"test", "alias":"Bundled fixture", "path":"."}
-        }))
-        .unwrap();
+        let context = LuaValue::from_json(json!({"workspace": {"address":"/unit"}})).unwrap();
+        let argument =
+            LuaValue::from_json(json!({"node_name":"test", "alias":"Bundled fixture", "path":"."}))
+                .unwrap();
         let environment = LuaEnvironment {
-            globals: std::collections::BTreeMap::from([(
-                "execution_context".into(),
-                LuaBinding::Value(context),
-            )]),
+            globals: std::collections::BTreeMap::from([
+                ("execution_context".into(), LuaBinding::Value(context)),
+                ("argument".into(), LuaBinding::Value(argument)),
+            ]),
             modules: Default::default(),
         };
         let (sender, mut started) = oneshot::channel();

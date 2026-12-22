@@ -194,7 +194,7 @@ ToolEntry：工具记录
     script_path: PathBuf
     owner_task_id: Option<String>--生命周期任务id，来自已解析实际任务
     owner_agent: Option<String>--生命周期Agent的规范公开地址
-    binding: Option<serde_json::Value>--工具自己的不透明路由数据，例如远端工具名
+    binding: Option<serde_json::Value>--注册者绑定的上下文参数，作为 Lua 入口第二实参，例如远端工具名
 
 InjectedToolDefinition：注入项
     alias: String

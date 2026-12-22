@@ -403,7 +403,6 @@ mod tests {
             HostDefinition {
                 kind: HostKind::Driver,
                 context: json!({}),
-                arguments: json!({}),
             },
         )?;
         let callbacks = lua.create_table()?;

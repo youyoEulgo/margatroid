@@ -17,7 +17,8 @@ use workspace_core::{CreateWorkspace, Workspace};
 
 pub const DRIVER: &str = r#"
 function configure() return {timeout_ms=0} end
-function execute(args,context)
+function execute(args)
+ local context=margatroid.context
  assert(context.temp_dir==nil and context.data_dir==nil)
  assert(not pcall(function()margatroid.agent:create({owner='forged',node_name='invalid'})end))
  local agent=margatroid.agent:create({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=args.config_path or context.resource_dir..'/setting.toml',ui_path=args.ui_path or context.resource_dir..'/ui'})
@@ -322,7 +323,8 @@ fn same_task_closes_all_created_agents(runner: PathBuf) {
     let mut h = Harness::with_runner(runner);
     let path=h.driver("siblings",r#"
 function configure()return{timeout_ms=0}end
-function execute(args,context)
+function execute(args)
+ local context=margatroid.context
  local addresses={}
  for _,name in ipairs({'alpha','beta'})do
   local a=margatroid.agent:create({node_name=name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})

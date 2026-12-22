@@ -828,7 +828,10 @@ fn validate_environment(environment: &LuaEnvironment) -> Result<(), LuaRuntimeEr
     for name in environment.globals.keys() {
         if name.is_empty()
             || name.chars().any(char::is_control)
-            || matches!(name.as_str(), "mcl" | "wait" | "require" | "margatroid")
+            || matches!(
+                name.as_str(),
+                "mcl" | "wait" | "require" | "margatroid" | "arguments" | "binding" | "context"
+            )
         {
             return Err(failure(
                 LuaRuntimeErrorKind::EnvironmentFailed,
@@ -873,14 +876,26 @@ async fn execute_lua(
             ));
         }
     };
+    let argument = match environment.globals.remove("argument") {
+        Some(LuaBinding::Value(value)) => value.to_json()?,
+        None => serde_json::json!({}),
+        Some(LuaBinding::Function(_)) => {
+            return Err(failure(
+                LuaRuntimeErrorKind::EnvironmentFailed,
+                "argument must be data",
+            ));
+        }
+    };
     let mut execution_context = match environment.globals.remove("execution_context") {
         Some(LuaBinding::Value(value)) => value.to_json()?,
-        _ => serde_json::json!({"agent_info":agent_info,"project_root":root}),
+        None => serde_json::json!({"agent_info":agent_info}),
+        Some(LuaBinding::Function(_)) => {
+            return Err(failure(
+                LuaRuntimeErrorKind::EnvironmentFailed,
+                "execution_context must be data",
+            ));
+        }
     };
-    let execution_arguments = execution_context
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
     if let Some(values) = execution_context.as_object_mut() {
         values.insert("project_root".into(), serde_json::json!(root));
         values.insert(
@@ -899,8 +914,7 @@ async fn execute_lua(
     let (lua, object) = lua_runtime_core::create_environment(
         HostDefinition {
             kind: HostKind::Driver,
-            context: execution_context.clone(),
-            arguments: execution_arguments.clone(),
+            context: execution_context,
         },
         config.max_memory_bytes,
     )
@@ -932,10 +946,7 @@ async fn execute_lua(
         .globals()
         .get::<mlua::Function>("configure")
         .map_err(lua_error)?
-        .call((
-            host::data::to_lua(&lua, execution_arguments.clone()).map_err(lua_error)?,
-            host::data::to_lua(&lua, execution_context.clone()).map_err(lua_error)?,
-        ))
+        .call(host::entry_arguments(&lua, &argument, None).map_err(lua_error)?)
         .map_err(lua_error)?;
     let configuration: tool_core::ToolConfiguration =
         serde_json::from_value(host::data::from_lua(&lua, configured).map_err(lua_error)?)
@@ -1113,12 +1124,12 @@ async fn execute_lua(
         .globals()
         .get::<mlua::Function>("execute")
         .map_err(lua_error)?;
-    let public_context = host::data::to_lua(&lua, execution_context).map_err(lua_error)?;
+    let inputs = host::entry_arguments(&lua, &argument, None).map_err(lua_error)?;
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Err(failure(LuaRuntimeErrorKind::Cancelled, "Lua execution cancelled")),
         () = async {if let Some(deadline)=deadline{tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;}else{std::future::pending::<()>().await;}}=>Err(failure(LuaRuntimeErrorKind::ExecutionFailed,"Lua execution deadline exceeded")),
-        result = function.call_async::<()>((host::data::to_lua(&lua, execution_arguments).map_err(lua_error)?,public_context)) => {
+        result = function.call_async::<()>(inputs) => {
             if cancel.is_cancelled() { Err(failure(LuaRuntimeErrorKind::Cancelled, "Driver cancelled")) }
             else { result.map_err(|error| logger.capture(error, LuaRuntimeErrorKind::ExecutionFailed)) }
         }

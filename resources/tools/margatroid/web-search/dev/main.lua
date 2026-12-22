@@ -107,7 +107,8 @@ local function run(arguments, context)
     return { ok = true, content = table.concat(lines, "\n") }
 end
 
-function execute(arguments, context)
-    margatroid.task:return_result(run(arguments, context))
+function execute(argument)
+    local context = margatroid.context
+    margatroid.task:return_result(run(argument, context))
     margatroid.task:finish(context.task_id)
 end

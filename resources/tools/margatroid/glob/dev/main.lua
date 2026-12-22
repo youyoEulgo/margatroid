@@ -1,4 +1,4 @@
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 30000 }
 end
 
@@ -37,9 +37,9 @@ local function perform(arguments, context)
     return { ok = true, content = table.concat(output, "\n") }
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
-    local ok, result = pcall(perform, arguments, context)
+function execute(argument)
+    local context = margatroid.context
+    local ok, result = pcall(perform, argument, context)
     if ok then margatroid.task:return_result(result)
     elseif type(result) == "table" and result.file_failure then
         margatroid.task:return_result({ ok = false, content = result.message })

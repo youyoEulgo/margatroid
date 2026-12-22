@@ -10,12 +10,56 @@ fn host(kind: HostKind) -> (Lua, AnyUserData) {
         &lua,
         HostDefinition {
             kind,
-            context: json!({"kind":"spoof", "identity":"trusted", "object":{},"array":[],"null":null,"arguments":"spoof"}),
-            arguments: json!({"object":{}, "array":[], "nested":{"value":42},"null":null}),
+            context: json!({"kind":"spoof", "identity":"trusted", "object":{},"array":[],"null":null}),
         },
     )
     .unwrap();
     (lua, object)
+}
+
+#[test]
+fn entry_inputs_are_fresh_and_cannot_be_host_metadata() {
+    let (lua, _) = host(HostKind::Tool);
+    let argument = json!({"object":{}, "array":[], "nested":{"value":42},"null":null});
+    let binding = json!({"nested":{"value":7},"task_id":"registered"});
+    let check = lua
+        .load(
+            r#"function(argument, binding)
+        assert(argument.nested.value == 42 and binding.nested.value == 7)
+        assert(argument.null == margatroid.data.null)
+        assert(binding.task_id == 'registered' and margatroid.context.task_id == nil)
+        argument.nested.value = 0
+        binding.nested.value = 0
+        return argument.object, argument.array
+    end"#,
+        )
+        .eval::<mlua::Function>()
+        .unwrap();
+    for _ in 0..2 {
+        let inputs = host::entry_arguments(&lua, &argument, Some(&binding)).unwrap();
+        let (object, array): (mlua::Value, mlua::Value) = check.call(inputs).unwrap();
+        assert_eq!(host::data::from_lua(&lua, object).unwrap(), json!({}));
+        assert_eq!(host::data::from_lua(&lua, array).unwrap(), json!([]));
+    }
+    assert!(
+        host::entry_arguments(&lua, &argument, None)
+            .unwrap()
+            .1
+            .is_nil()
+    );
+    assert_eq!(
+        host::entry_arguments(&lua, &argument, Some(&json!(false)))
+            .unwrap()
+            .1,
+        mlua::Value::Boolean(false)
+    );
+    for key in ["argument", "arguments", "binding"] {
+        let definition = HostDefinition {
+            kind: HostKind::Driver,
+            context: json!({(key): {}}),
+        };
+        assert!(Margatroid::install(&Lua::new(), definition).is_err());
+    }
 }
 
 #[tokio::test]
@@ -25,11 +69,9 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(type(margatroid)=='userdata')
         assert(margatroid.context.kind=='tool')
         local loaded_context=margatroid.context; loaded_context.kind='driver'; loaded_context.identity='tampered'
-        local arguments=margatroid.context.arguments; arguments.nested.value=0
+        assert(margatroid.context.argument==nil and margatroid.context.arguments==nil and margatroid.context.binding==nil)
         assert(margatroid.context.kind=='tool' and margatroid.context.identity=='trusted')
         assert(margatroid.context.null == margatroid.data.null)
-        assert(margatroid.context.arguments.null == margatroid.data.null)
-        assert(margatroid.context.arguments.nested.value==42)
         for _,field in ipairs({'context','files','data','text','process','mcl','message','block','history','config','turn','inference','agent','workspace','tools','task'}) do
             assert(not pcall(function() margatroid[field]={} end))
         end
@@ -117,8 +159,6 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
             r#"
             assert(margatroid.data:encode('json', margatroid.context.object)=='{}')
             assert(margatroid.data:encode('json', margatroid.context.array)=='[]')
-            assert(margatroid.data:encode('json', margatroid.context.arguments.object)=='{}')
-            assert(margatroid.data:encode('json', margatroid.context.arguments.array)=='[]')
             margatroid:log('info','hello')
             assert(margatroid.mcl:expression('driver')=='driver')
             assert(margatroid.task:read_output()=='tool')

@@ -19,27 +19,27 @@ use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, Event, World};
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
-use sandbox_resource_core::{SandboxReadLimits, Sandboxes, SelectedSandbox, read_sandbox};
-use serde::Serialize;
+use sandbox_resource_core::{read_sandbox, SandboxReadLimits, Sandboxes, SelectedSandbox};
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{json, Value};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tool_core::{
-    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
-    ToolTaskHandle, ToolTasks, parse_tool_result,
+    parse_tool_result, ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
+    ToolTaskHandle, ToolTasks,
 };
 use tool_resource_core::{RegisterToolsRequest, RegistrationId, TaskReference, ToolEntry, Tools};
 use workspace_core::Workspace;
 
-use crate::ToolPlugin;
 use crate::types::{
     HostFrame, HostWire, NoExternalSchema, RunnerFrame, RunnerRequest, RunnerWire, SharedBridge,
     ToolContext, ToolExecutionContext, WorkerBridge,
 };
+use crate::ToolPlugin;
 
 fn error(kind: Kind, message: impl Into<String>) -> ToolError {
     ToolError::new(kind, message)
@@ -514,9 +514,10 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 )
             })?;
         let request = RunnerRequest {
-            protocol_version: 1,
+            protocol_version: RunnerRequest::VERSION,
             program,
             arguments: context.request.arguments.clone(),
+            binding: context.tool_entry.binding.clone(),
             context: ToolContext {
                 agent_name: context.agent_name.clone(),
                 agent_address: context.agent_address.clone(),
@@ -532,7 +533,6 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 call_id: context.request.call_id.clone(),
                 alias: context.request.alias.clone(),
                 owner_task_id: context.tool_entry.owner_task_id.clone(),
-                binding: context.tool_entry.binding.clone(),
                 resource_dir: resource_dir(&context.tool_entry.script_path)?.to_owned(),
                 project_root: context.project_root.clone(),
                 temp_dir: temporary.path().to_owned(),
@@ -748,10 +748,11 @@ fn host_requests(world: &mut World) {
                 let _ = r.send(resolve_services(world, source, id, handle));
             }
             HostRequest::Message(Caller(source, id, handle), r) => {
-                let route = resolve_services(world, source, id, handle).and_then(|(_, identity)| {
-                    crate::services::message_route(world, identity)
-                        .map_err(|e| error(Kind::ExecutionFailed, e.to_string()))
-                });
+                let route =
+                    resolve_services(world, source, id, handle).and_then(|(_, identity)| {
+                        crate::services::message_route(world, identity)
+                            .map_err(|e| error(Kind::ExecutionFailed, e.to_string()))
+                    });
                 let _ = r.send(route);
             }
             HostRequest::Logs(execution, r) => {
@@ -2001,7 +2002,7 @@ impl MacProcessTracker {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn shutdown_signal() -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
+    use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hangup = signal(SignalKind::hangup())?;
@@ -2032,7 +2033,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     let Ok(Some(request)) = request else {
         return 2;
     };
-    if request.protocol_version != 1 || request.limits.validate().is_err() {
+    if request.protocol_version != RunnerRequest::VERSION || request.limits.validate().is_err() {
         return 2;
     }
 
@@ -2200,7 +2201,7 @@ pub async fn runner_main() -> i32 {
     let Ok(Some(request)) = read_json::<RunnerRequest, _>(&mut input).await else {
         return 2;
     };
-    if request.protocol_version != 1 || request.limits.validate().is_err() {
+    if request.protocol_version != RunnerRequest::VERSION || request.limits.validate().is_err() {
         return 2;
     }
 
@@ -2307,9 +2308,8 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             kind: host::HostKind::Tool,
             context: request
                 .context
-                .public_value(&request.arguments)
+                .public_value()
                 .map_err(|_| error(Kind::InvalidRequest, "invalid tool context"))?,
-            arguments: request.arguments.clone(),
         },
         request.limits.lua_vm_memory_bytes,
     )
@@ -2337,15 +2337,6 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
     // Configuration runs with only the metadata API; execution capabilities are
     // installed after the host accepts the configuration.
     let execution_globals = lua_runtime_core::configuration_globals(&lua).map_err(lua_failure)?;
-    let arguments = data::to_lua(&lua, request.arguments.clone()).map_err(lua_failure)?;
-    let context = data::to_lua(
-        &lua,
-        request
-            .context
-            .public_value(&request.arguments)
-            .map_err(|failure| error(Kind::InvalidArguments, failure.to_string()))?,
-    )
-    .map_err(lua_failure)?;
     // Registering async userdata methods may load the coroutine library in mlua.
     globals
         .set("coroutine", LuaValue::Nil)
@@ -2378,7 +2369,9 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             .await);
         }
     };
-    let configured: LuaValue = match configure.call((arguments.clone(), context.clone())) {
+    let inputs = host::entry_arguments(&lua, &request.arguments, request.binding.as_ref())
+        .map_err(lua_failure)?;
+    let configured: LuaValue = match configure.call(inputs) {
         Ok(value) => value,
         Err(failure) => {
             return Err(report_startup_failure(
@@ -2817,18 +2810,10 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
     }
     message::install(&lua, &callbacks, bridge.clone()).map_err(lua_failure)?;
     host::Margatroid::enable(&host, callbacks).map_err(lua_failure)?;
-    let arguments = data::to_lua(&lua, request.arguments.clone()).map_err(lua_failure)?;
-    let context = data::to_lua(
-        &lua,
-        request
-            .context
-            .public_value(&request.arguments)
-            .map_err(|failure| error(Kind::InvalidArguments, failure.to_string()))?,
-    )
-    .map_err(lua_failure)?;
     let execution = async {
         if let Some(execute) = globals.get::<Option<mlua::Function>>("execute")? {
-            execute.call_async::<LuaValue>((arguments, context)).await?;
+            let inputs = host::entry_arguments(&lua, &request.arguments, request.binding.as_ref())?;
+            execute.call_async::<LuaValue>(inputs).await?;
         }
         Ok::<(), mlua::Error>(())
     };
@@ -3317,13 +3302,12 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         world_action(&mut app, cleanup_owner(&context))
             .await
             .unwrap();
-        assert!(
-            app.world()
-                .get_component::<Tools>(context.request.agent)
-                .unwrap()
-                .get("owned")
-                .is_none()
-        );
+        assert!(app
+            .world()
+            .get_component::<Tools>(context.request.agent)
+            .unwrap()
+            .get("owned")
+            .is_none());
         assert!(owner.cancel_token().is_cancelled());
         assert!(caller.cancel_token().is_cancelled());
         assert!(!accepted.cancel_token().is_cancelled());
@@ -3544,15 +3528,13 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             call_id: "call".into(),
             alias: "alias".into(),
             owner_task_id: None,
-            binding: None,
             resource_dir: PathBuf::from("/resource"),
             project_root: PathBuf::from("/project"),
             temp_dir: PathBuf::from("/temp"),
         };
         let wire = serde_json::to_vec(&context).unwrap();
         let received: ToolContext = serde_json::from_slice(&wire).unwrap();
-        let arguments = serde_json::json!({"message": "hello"});
-        let public_context = received.public_value(&arguments).unwrap();
+        let public_context = received.public_value().unwrap();
         assert!(public_context.get("data_dir").is_none());
         assert!(public_context.get("temp_dir").is_none());
         let LuaValue::Table(table) = data::to_lua(&lua, public_context.clone()).unwrap() else {
@@ -3572,22 +3554,14 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         ));
         context.owner_agent = Some("/agents/test/lifetime-dev".into());
         context.owner_task_id = Some("owner".into());
-        context.binding = Some(serde_json::json!({"method": "echo"}));
         let wire = serde_json::to_vec(&context).unwrap();
         let received: ToolContext = serde_json::from_slice(&wire).unwrap();
-        let arguments = serde_json::json!({"message": "hello"});
-        let public_context = received.public_value(&arguments).unwrap();
+        let public_context = received.public_value().unwrap();
         let LuaValue::Table(table) = data::to_lua(&lua, public_context.clone()).unwrap() else {
             panic!("context table");
         };
-        assert_eq!(
-            table
-                .get::<mlua::Table>("arguments")
-                .unwrap()
-                .get::<String>("message")
-                .unwrap(),
-            "hello"
-        );
+        assert!(!table.contains_key("arguments").unwrap());
+        assert!(!table.contains_key("binding").unwrap());
         assert_eq!(table.get::<String>("project_root").unwrap(), "/project");
         assert_eq!(
             table.get::<String>("owner_agent").unwrap(),
@@ -3598,7 +3572,6 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             host::HostDefinition {
                 kind: host::HostKind::Tool,
                 context: public_context,
-                arguments: serde_json::json!({"message": "host arguments"}),
             },
         )
         .unwrap();
@@ -3607,11 +3580,11 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             assert(margatroid.context.kind == "tool")
             assert(margatroid.context.agent_info.name == "test")
             assert(margatroid.context.project_root == "/project")
-            assert(margatroid.context.arguments.message == "host arguments")
+            assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
             assert(not pcall(function() margatroid.context = {} end))
             local context = margatroid.context
-            context.arguments.message = "changed"
-            assert(margatroid.context.arguments.message == "host arguments")
+            context.agent_info.name = "changed"
+            assert(margatroid.context.agent_info.name == "test")
             assert(margatroid.arguments == nil)
             assert(margatroid.version == nil)
             assert(margatroid.null == nil)
@@ -3620,14 +3593,6 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         .exec()
         .unwrap();
         assert_eq!(table.get::<String>("owner_task_id").unwrap(), "owner");
-        assert_eq!(
-            table
-                .get::<mlua::Table>("binding")
-                .unwrap()
-                .get::<String>("method")
-                .unwrap(),
-            "echo"
-        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ local function fail(message)
     error({skill_failure = true, message = message}, 0)
 end
 
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 30000 }
 end
 
@@ -225,8 +225,7 @@ local function register_skill(arguments, context)
     return margatroid.data:encode("json", { alias = meta.name, skill_md = skill_md, files = files })
 end
 
-local function read_skill(arguments, context)
-    local binding = context.binding
+local function read_skill(arguments, binding)
     if type(binding) ~= "table" or binding.kind ~= "skill" then fail("invalid skill binding") end
     local root, actual = root_for(binding.skill_md)
     if parent(normalized(binding.skill_md)) ~= root or actual ~= normalized(binding.skill_md) then
@@ -253,12 +252,12 @@ local function read_skill(arguments, context)
         kind = "binary", size_bytes = size })
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
+function execute(argument, binding)
+    local context = margatroid.context
     WINDOWS = package.config:sub(1, 1) == "\\"
     local ok, result = pcall(function()
-        if context.binding == nil then return register_skill(arguments, context) end
-        return read_skill(arguments, context)
+        if binding == nil then return register_skill(argument, context) end
+        return read_skill(argument, binding)
     end)
     if ok then
         margatroid.task:return_result(result)

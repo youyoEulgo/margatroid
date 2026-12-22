@@ -57,8 +57,8 @@ async fn runner(
     let mut input = child.stdin.take().unwrap();
     let output = BufReader::new(child.stdout.take().unwrap());
     send(&mut input, json!({
-        "protocol_version": 1, "program": program, "arguments": arguments,
-        "context": {"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"configure-test", "call_id":"call", "alias":"tool", "owner_task_id":null,"binding":null,"resource_dir":root.path(),"project_root":root.path(), "temp_dir":root.path()},
+        "protocol_version": 2, "program": program, "arguments": arguments,
+        "context": {"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"configure-test", "call_id":"call", "alias":"tool", "owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(), "temp_dir":root.path()},
         "limits": ToolExecutionLimits::default()
     })).await;
     (root, child, input, output)
@@ -167,13 +167,15 @@ async fn configuration_uses_arguments_and_execution_waits_for_host_acknowledgeme
         end
         assert(context == nil and args == nil and json == nil and base64 == nil and await_any == nil)
         assert(margatroid.context.task_id == 'configure-test')
-        assert(margatroid.context.arguments.budget == 500)
-        function configure(arguments, context)
-            assert(context.task_id == margatroid.context.task_id)
-            assert(arguments.budget == margatroid.context.arguments.budget)
-            return {timeout_ms=margatroid.context.arguments.budget}
+        assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
+        function configure(argument, binding)
+            assert(binding == nil and argument.budget == 500)
+            local budget = argument.budget
+            argument.budget = 1
+            return {timeout_ms=budget}
         end
-        function execute()
+        function execute(argument, binding)
+            assert(binding == nil and argument.budget == 500)
             assert(loads == 1)
             margatroid.process:start('/bin/touch', {'executed'}):wait()
             margatroid.task:return_result('done')

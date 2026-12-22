@@ -1,9 +1,9 @@
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 0 }
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
+function execute()
+    local context = margatroid.context
     local client = dofile(context.resource_dir .. "/shell.lua")(context)
     local terminal = client.terminal()
     margatroid.task:return_result({ task_id = context.task_id })

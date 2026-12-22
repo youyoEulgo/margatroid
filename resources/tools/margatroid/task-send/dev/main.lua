@@ -1,10 +1,10 @@
-function configure(arguments, context)
+function configure()
     return { timeout_ms = 30000 }
 end
 
-function execute(arguments, context)
-    arguments = context.arguments
-    margatroid.task:send(arguments.task_id, arguments.value)
+function execute(argument)
+    local context = margatroid.context
+    margatroid.task:send(argument.task_id, argument.value)
     margatroid.task:return_result({ delivered = true })
     margatroid.task:finish(context.task_id)
 end

@@ -61,8 +61,8 @@ fn update_replaces_only_exact_original_entry_and_keeps_plain_registration_entry(
         local old=methods.replay('mcp_register',old_args)
         local other={tool='skill_register',arguments='{"path":"keep"}'}
         config_json=encode({initialization={custom={other,old,other}}})
-        ctx.binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
-        local state={};methods.prepare(new_args,ctx,state)
+        binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
+        local state={};methods.prepare(new_args,ctx,state,binding)
         assert(#closed==1 and writes==0)
         methods.persist(state.replay,state.replacing)
         local custom=decode(config_json).initialization.custom
@@ -82,10 +82,10 @@ fn missing_ambiguous_or_wrong_agent_update_never_closes_old_task() {
         lua.globals().set("mode", mode).unwrap();
         lua.load(r#"
             local old=methods.replay('mcp_register',old_args)
-            ctx.binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
+            binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
             if mode=='duplicate' then config_json=encode({initialization={custom={old,old}}}) end
-            if mode=='wrong-agent' then ctx.binding.agent='/other' end
-            local ok=pcall(methods.prepare,new_args,ctx,{})
+            if mode=='wrong-agent' then binding.agent='/other' end
+            local ok=pcall(methods.prepare,new_args,ctx,{},binding)
             assert(not ok and #closed==0 and writes==0)
         "#).exec().unwrap();
     }
@@ -97,8 +97,8 @@ fn save_failure_preserves_old_configuration_and_next_update_can_locate_it() {
     lua.load(r#"
         local old=methods.replay('mcp_register',old_args)
         config_json=encode({initialization={custom={old}}});local before=config_json
-        ctx.binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
-        local state={};methods.prepare(new_args,ctx,state)
+        binding={kind='mcp_update',agent='/agent',task_id='old',register_alias='mcp_register',replay=old}
+        local state={};methods.prepare(new_args,ctx,state,binding)
         fail_save=true
         local saved,err=pcall(methods.persist,state.replay,state.replacing)
         assert(not saved and err=='save failed')
@@ -156,7 +156,7 @@ fn discovered_tools_and_updater_use_the_explicit_resource_script() {
         local returned
         function margatroid.task:return_result(value) returned=decode(value) end
         local state={pending={}}
-        methods.prepare(new_args,ctx,state)
+        methods.prepare(new_args,ctx,state,binding)
         local ok,err=pcall(register_server_for_test,new_args,ctx,state)
         assert(not ok and tostring(err):find('test registration completed',1,true))
         assert(registered and returned.task_id=='new' and writes==1)
@@ -168,7 +168,7 @@ fn first_registration_deduplicates_replay_and_only_remote_calls_have_short_deadl
     let (lua, _) = fixture();
     lua.load(
         r#"
-        assert(configure({},ctx).timeout_ms==0)
+        assert(configure({},binding).timeout_ms==0)
         local replay=methods.replay('mcp_register',old_args)
         methods.persist(replay,nil);assert(writes==1)
         methods.persist(replay,nil);assert(writes==1)
@@ -179,8 +179,8 @@ fn first_registration_deduplicates_replay_and_only_remote_calls_have_short_deadl
         methods.prepare(decode(saved.arguments),ctx,restarted)
         methods.persist(restarted.replay,nil);assert(writes==1)
         assert(methods.locate(decode(config_json).initialization.custom,restarted)==1)
-        ctx.binding={kind='mcp_tool'};assert(configure({},ctx).timeout_ms==30000)
-        ctx.binding={kind='mcp_update'};assert(configure({},ctx).timeout_ms==0)
+        binding={kind='mcp_tool'};assert(configure({},binding).timeout_ms==30000)
+        binding={kind='mcp_update'};assert(configure({},binding).timeout_ms==0)
     "#,
     )
     .exec()

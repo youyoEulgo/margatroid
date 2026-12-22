@@ -45,15 +45,23 @@ pub(crate) struct ToolExecutionContext {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RunnerRequest {
     pub protocol_version: u32,
     pub program: String,
     pub arguments: Value,
+    pub binding: Option<Value>,
     pub context: ToolContext,
     pub limits: ToolExecutionLimits,
 }
 
+impl RunnerRequest {
+    // Only the launch envelope changed; subsequent host/worker frames are unchanged.
+    pub(crate) const VERSION: u32 = 2;
+}
+
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ToolContext {
     pub agent_name: String,
     pub agent_address: String,
@@ -68,22 +76,18 @@ pub(crate) struct ToolContext {
     pub alias: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_task_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub binding: Option<Value>,
     pub resource_dir: PathBuf,
     pub project_root: PathBuf,
     pub temp_dir: PathBuf,
 }
 
 impl ToolContext {
-    pub(crate) fn public_value(&self, arguments: &Value) -> Result<Value, serde_json::Error> {
+    pub(crate) fn public_value(&self) -> Result<Value, serde_json::Error> {
         let mut value = serde_json::to_value(self)?;
         if let Some(context) = value.as_object_mut() {
-            context.insert("arguments".into(), arguments.clone());
             context.remove("source_origin");
             context.remove("temp_dir");
             context.remove("agent_name");
-            context.insert("kind".into(), Value::String("tool".into()));
             if !self.agent_address.is_empty()
                 && !self.workspace.is_null()
                 && self.workspace.get("address").and_then(Value::as_str)

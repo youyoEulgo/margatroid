@@ -138,7 +138,7 @@ impl Fixture {
             program.to_owned()
         } else {
             format!(
-                "function configure(arguments, context) return {{timeout_ms={}}} end\n{program}",
+                "function configure() return {{timeout_ms={}}} end\n{program}",
                 self.configuration.timeout_ms,
             )
         };
@@ -478,7 +478,7 @@ fn worker_message_handles_and_effect_pipeline() {
 #[test]
 fn short_return_then_self_finish_stops_even_caught_finish_control() {
     let mut fixture = Fixture::new();
-    fixture.tool("short", "function execute(args, context) margatroid.task:return_result('hello'); pcall(function() margatroid.task:finish(margatroid.context.task_id) end); margatroid.process:start('/bin/sh', {'-c','touch unreachable-after-finish'}):wait(); margatroid.task:append_output('unreachable') end");
+    fixture.tool("short", "function execute(args, binding) margatroid.task:return_result('hello'); pcall(function() margatroid.task:finish(margatroid.context.task_id) end); margatroid.process:start('/bin/sh', {'-c','touch unreachable-after-finish'}):wait(); margatroid.task:append_output('unreachable') end");
     let reply = fixture.execute("short-task", "short", json!({}));
     let response = fixture.response(reply).unwrap();
     assert_eq!(response.content, "hello");
@@ -497,7 +497,7 @@ fn return_keeps_vm_alive_across_turn_changes_and_supports_json_cache_replacement
     let mut fixture = Fixture::new();
     fixture.tool(
         "background",
-        r#"function execute(args, context)
+        r#"function execute(args, binding)
         margatroid.task:return_result({task_id=margatroid.context.task_id})
         while true do
             local input = margatroid.task:receive()
@@ -559,10 +559,10 @@ fn return_keeps_vm_alive_across_turn_changes_and_supports_json_cache_replacement
 #[test]
 fn finish_other_task_waits_for_real_cleanup_and_removes_both_entries() {
     let mut fixture = Fixture::new();
-    fixture.tool("background", "function execute(args, context) margatroid.task:return_result('started'); margatroid.task:receive(); margatroid.task:append_output('unexpected') end");
+    fixture.tool("background", "function execute(args, binding) margatroid.task:return_result('started'); margatroid.task:receive(); margatroid.task:append_output('unexpected') end");
     let reply = fixture.execute("target", "background", json!({}));
     fixture.response(reply).unwrap();
-    fixture.tool("closer", "function execute(args, context) margatroid.task:finish(margatroid.context.arguments.target); margatroid.task:return_result('closed'); margatroid.task:finish(margatroid.context.task_id) end");
+    fixture.tool("closer", "function execute(args, binding) margatroid.task:finish(args.target); margatroid.task:return_result('closed'); margatroid.task:finish(margatroid.context.task_id) end");
     let reply = fixture.execute("closer", "closer", json!({"target":"target"}));
     assert_eq!(fixture.response(reply).unwrap().content, "closed");
     fixture.removed("target");
@@ -575,7 +575,7 @@ fn lua_can_send_receive_and_read_another_same_agent_task() {
     let mut fixture = Fixture::new();
     fixture.tool(
         "echo",
-        r#"function execute(args, context)
+        r#"function execute(args, binding)
         margatroid.task:return_result('ready')
         local input=margatroid.task:receive()
         margatroid.task:append_output(input.value)
@@ -587,11 +587,11 @@ fn lua_can_send_receive_and_read_another_same_agent_task() {
     fixture.response(reply).unwrap();
     fixture.tool(
         "reader",
-        r#"function execute(args, context)
-        margatroid.task:send(margatroid.context.arguments.target, {value={1,true,margatroid.data.null}, reply_to=margatroid.context.task_id})
+        r#"function execute(args, binding)
+        margatroid.task:send(args.target, {value={1,true,margatroid.data.null}, reply_to=margatroid.context.task_id})
         margatroid.task:receive()
-        local result=margatroid.task:read_output(margatroid.context.arguments.target)
-        margatroid.task:finish(margatroid.context.arguments.target)
+        local result=margatroid.task:read_output(args.target)
+        margatroid.task:finish(args.target)
         margatroid.task:return_result(result)
         margatroid.task:finish(margatroid.context.task_id)
     end"#,
@@ -635,14 +635,14 @@ fn recorded_schema_is_authoritative_while_program_is_read_for_each_execution() {
     let mut fixture = Fixture::new();
     fixture.tool(
         "fresh",
-        "function execute(args,context) margatroid.task:return_result('first'); margatroid.task:finish(margatroid.context.task_id) end",
+        "function execute(args, binding) margatroid.task:return_result('first'); margatroid.task:finish(margatroid.context.task_id) end",
     );
     let reply = fixture.execute("first", "fresh", json!({}));
     assert_eq!(fixture.response(reply).unwrap().content, "first");
     fixture.removed("first");
     std::fs::write(
         fixture.root.path().join("fresh/main.lua"),
-        "function configure() return {timeout_ms=30000} end function execute(args,context) margatroid.task:return_result('changed'); margatroid.task:finish(margatroid.context.task_id) end",
+        "function configure() return {timeout_ms=30000} end function execute(args, binding) margatroid.task:return_result('changed'); margatroid.task:finish(margatroid.context.task_id) end",
     ).unwrap();
     let reply = fixture.execute("second", "fresh", json!({}));
     assert_eq!(fixture.response(reply).unwrap().content, "changed");
@@ -669,7 +669,7 @@ fn recorded_schema_is_authoritative_while_program_is_read_for_each_execution() {
 #[test]
 fn independent_supervisor_reaps_setsid_descendants_after_return_and_finish() {
     let mut fixture = Fixture::new();
-    fixture.tool("escape", r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+    fixture.tool("escape", r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
         client.exec("setsid /bin/sh -c 'echo $$ > escaped.pid; exec sleep 15' </dev/null >/dev/null 2>&1 &")
         client.exec("while [ ! -s escaped.pid ]; do sleep 0.01; done")
         margatroid.task:return_result('spawned')
@@ -723,7 +723,7 @@ fn closed_agent_rejects_new_calls_with_background_task() {
 #[test]
 fn reply_receiver_drop_does_not_cancel_a_registered_task() {
     let mut fixture = Fixture::new();
-    fixture.tool("detached", "function execute(args,context) margatroid.task:return_result('ignored'); margatroid.task:append_output('alive'); margatroid.task:receive(); margatroid.task:finish(margatroid.context.task_id) end");
+    fixture.tool("detached", "function execute(args, binding) margatroid.task:return_result('ignored'); margatroid.task:append_output('alive'); margatroid.task:receive(); margatroid.task:finish(margatroid.context.task_id) end");
     let reply = fixture.execute("detached", "detached", json!({}));
     drop(reply);
     assert_eq!(fixture.output("detached").output, vec![json!("alive")]);
@@ -807,7 +807,7 @@ fn unlimited_infinite_execution_is_explicitly_cancellable() {
 #[test]
 fn result_images_are_validated_by_the_core_across_the_runner_protocol() {
     let mut fixture = Fixture::new();
-    fixture.tool("image", "function execute(args, context) margatroid.task:return_result({ok=true,content='image',images={{media_type='image/png',data='iVBORw0KGgo='}}}); margatroid.task:finish(margatroid.context.task_id) end");
+    fixture.tool("image", "function execute(args, binding) margatroid.task:return_result({ok=true,content='image',images={{media_type='image/png',data='iVBORw0KGgo='}}}); margatroid.task:finish(margatroid.context.task_id) end");
     let reply = fixture.execute("image", "image", json!({}));
     let result = fixture.response(reply).unwrap();
     assert_eq!(result.images.len(), 1);
@@ -847,7 +847,7 @@ fn bundled_bash_exec_sleep_eleven_seconds_succeeds_with_author_configured_budget
 fn shell_obeys_only_the_task_lifetime_including_unlimited() {
     for timeout_ms in [0, 3_000] {
         let mut fixture = Fixture::with_configuration(ToolConfiguration { timeout_ms });
-        fixture.tool("slow-shell", "function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context); local result=client.exec('sleep 0.25; printf done'); margatroid.task:return_result(result.stdout); margatroid.task:finish(margatroid.context.task_id) end");
+        fixture.tool("slow-shell", "function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context); local result=client.exec('sleep 0.25; printf done'); margatroid.task:return_result(result.stdout); margatroid.task:finish(margatroid.context.task_id) end");
         let reply = fixture.execute("slow-shell", "slow-shell", json!({}));
         assert_eq!(fixture.response(reply).unwrap().content, "done");
         fixture.removed("slow-shell");
@@ -859,7 +859,7 @@ fn task_lifetime_reports_timeout_after_real_descendant_cleanup() {
     let mut fixture = Fixture::with_configuration(ToolConfiguration { timeout_ms: 250 });
     fixture.tool(
         "shell-timeout",
-        r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+        r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
         client.exec("echo $$ > shell.pid; sleep 15 & echo $! > child.pid; wait")
         margatroid.task:return_result('unexpected success')
     end"#,
@@ -888,7 +888,7 @@ fn total_execution_deadline_still_bounds_shell_work() {
     let mut fixture = Fixture::with_configuration(ToolConfiguration { timeout_ms: 500 });
     fixture.tool(
         "total-timeout",
-        r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+        r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
         client.exec("echo $$ > total-shell.pid; exec sleep 15")
         margatroid.task:return_result('unexpected success')
     end"#,
@@ -919,7 +919,7 @@ fn tool_local_shell_timeouts_are_rejected_before_spawning_a_child() {
         fixture.tool(
             &id,
             &format!(
-                "function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context); client.exec('touch unexpected-child', {{timeout_ms={timeout}}}) end"
+                "function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context); client.exec('touch unexpected-child', {{timeout_ms={timeout}}}) end"
             ),
         );
         let reply = fixture.execute(&id, &id, json!({}));
@@ -949,7 +949,7 @@ fn execution_timeout_still_reaps_a_background_vm_after_return() {
 #[test]
 fn selected_sandbox_is_read_fresh_and_invalid_utf8_never_starts_tool() {
     let mut fixture = Fixture::new();
-    fixture.tool("safe", "function execute(args,context) margatroid.task:append_output('must-not-run'); margatroid.task:return_result('unsafe'); margatroid.task:finish(margatroid.context.task_id) end");
+    fixture.tool("safe", "function execute(args, binding) margatroid.task:append_output('must-not-run'); margatroid.task:return_result('unsafe'); margatroid.task:finish(margatroid.context.task_id) end");
     let script = fixture.root.path().join("main.sh");
     std::fs::write(&script, [0xff]).unwrap();
     let mut sandboxes = sandbox_resource_core::Sandboxes::new(crate::test_probe());
@@ -970,7 +970,7 @@ fn selected_sandbox_is_read_fresh_and_invalid_utf8_never_starts_tool() {
 #[test]
 fn duplicate_task_id_does_not_replace_the_existing_shared_handle() {
     let mut fixture = Fixture::new();
-    fixture.tool("background", "function execute(args,context) margatroid.task:return_result('first'); margatroid.task:receive(); margatroid.task:finish(margatroid.context.task_id) end");
+    fixture.tool("background", "function execute(args, binding) margatroid.task:return_result('first'); margatroid.task:receive(); margatroid.task:finish(margatroid.context.task_id) end");
     let reply = fixture.execute("same", "background", json!({}));
     fixture.response(reply).unwrap();
     let reply = fixture.execute("same", "background", json!({}));
@@ -1127,7 +1127,7 @@ fn pending_task_mailbox_preserves_all_values_without_blocking_the_original_reply
     let mut fixture = Fixture::new();
     fixture.tool(
         "mailbox",
-        r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+        r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
         client.exec("sleep 0.1")
         margatroid.task:return_result({ ready = true })
         while true do
@@ -1180,7 +1180,7 @@ fn bash_exit_finishes_task_even_if_a_background_process_keeps_the_pty_open() {
 #[test]
 fn unlimited_task_waits_for_input_and_other_task_finish_proves_cleanup() {
     let mut fixture = Fixture::with_configuration(ToolConfiguration { timeout_ms: 0 });
-    fixture.tool("waiting", "function execute(arguments, context) margatroid.task:return_result(margatroid.context.task_id); local value=margatroid.task:receive(); margatroid.task:append_output(value); margatroid.task:receive() end");
+    fixture.tool("waiting", "function execute(arguments, binding) margatroid.task:return_result(margatroid.context.task_id); local value=margatroid.task:receive(); margatroid.task:append_output(value); margatroid.task:receive() end");
     let reply = fixture.execute("waiting", "waiting", json!({}));
     fixture.response(reply).unwrap();
     std::thread::sleep(Duration::from_millis(300));
@@ -1317,7 +1317,7 @@ fn runner_does_not_inherit_daemon_controlling_terminal() {
             let mut fixture = Fixture::new();
             fixture.tool(
                 "raw-mode",
-                r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+                r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
                 local result = client.exec([=[python3 - <<'PY'
 import errno, os, signal, termios
 signal.signal(signal.SIGTTOU, signal.SIG_DFL)
@@ -1357,7 +1357,7 @@ fn cancelling_stopped_runner_group_under_controlling_terminal_reaps_children() {
             let mut fixture = Fixture::new();
             fixture.tool(
                 "stopped",
-                r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+                r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
                 local result = client.exec([=[python3 - <<'PY'
 import json, os
 worker = os.getpid()
@@ -1454,14 +1454,14 @@ fn accepted_batch_abort_returns_long_call_immediately_and_preserves_returned_bac
     let mut fixture = Fixture::with_configuration(ToolConfiguration { timeout_ms: 0 });
     fixture.tool(
         "echo-abort",
-        r#"function execute(args, context)
+        r#"function execute(args, binding)
         margatroid.task:return_result('background-ready')
         while true do margatroid.task:append_output(margatroid.task:receive()) end
     end"#,
     );
     fixture.tool(
         "long-abort",
-        r#"function execute(args, context) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
+        r#"function execute(args, binding) local client=dofile(margatroid.context.resource_dir..'/shell.lua')(margatroid.context);
         client.exec("sleep 60 & echo $! > abort-child.pid; wait")
         margatroid.task:return_result('unexpected natural result')
     end"#,
@@ -1539,14 +1539,19 @@ fn accepted_batch_abort_returns_long_call_immediately_and_preserves_returned_bac
 }
 
 const DYNAMIC_PROGRAM: &str = r#"
-function configure(args, context)
+function configure(args, binding)
     if margatroid.context.owner_task_id ~= nil then
         assert(margatroid.context.owner_task_id == 'owner')
-        assert(margatroid.context.binding.operation == margatroid.context.alias)
+        assert(binding.operation == margatroid.context.alias)
+        assert(margatroid.context.binding == nil and margatroid.context.arguments == nil)
+        binding.operation = 'mutated in configure'
+        args.text = 'mutated in configure'
+    else
+        assert(binding == nil)
     end
     return {timeout_ms=0}
 end
-function execute(args, context)
+function execute(args, binding)
     if margatroid.context.owner_task_id == nil then
         margatroid.tools:register({tools={
             {lifetime={task_id=margatroid.context.task_id}, alias='dynamic_text', script_path=margatroid.context.resource_dir..'/main.lua',description='text operation', input_schema={type='object',required={'text'},properties={text={type='string'}}},binding={operation='dynamic_text'}},
@@ -1570,11 +1575,13 @@ function execute(args, context)
             end
         end
     else
-        if margatroid.context.arguments.returned then
+        assert(binding.operation == margatroid.context.alias)
+        assert(args.text ~= 'mutated in configure')
+        if args.returned then
             margatroid.task:return_result({alive=margatroid.context.task_id})
             while true do margatroid.task:append_output(margatroid.task:receive()) end
         end
-        margatroid.task:send(margatroid.context.owner_task_id,{reply_to=margatroid.context.task_id,request_id=margatroid.context.call_id,value=margatroid.context.arguments.text or margatroid.context.arguments.number,alias=margatroid.context.alias,hold=margatroid.context.arguments.hold})
+        margatroid.task:send(margatroid.context.owner_task_id,{reply_to=margatroid.context.task_id,request_id=margatroid.context.call_id,value=args.text or args.number,alias=margatroid.context.alias,hold=args.hold})
         local response=margatroid.task:receive()
         assert(response.request_id == margatroid.context.call_id)
         assert(response.resource_dir == margatroid.context.resource_dir)
@@ -1647,7 +1654,7 @@ fn dynamic_aliases_use_distinct_recorded_schemas_and_reverse_concurrent_response
 fn owner_finish_removes_aliases_without_cancelling_pending_or_returned_tasks() {
     let mut f = Fixture::new();
     f.tool("factory", DYNAMIC_PROGRAM);
-    f.tool("other_factory", "function execute(args,context) margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='other_dynamic',script_path=margatroid.context.resource_dir..'/main.lua',description='other',input_schema={type='object'}}}}); margatroid.task:return_result('ready'); margatroid.task:receive() end");
+    f.tool("other_factory", "function execute(args, binding) margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='other_dynamic',script_path=margatroid.context.resource_dir..'/main.lua',description='other',input_schema={type='object'}}}}); margatroid.task:return_result('ready'); margatroid.task:receive() end");
     let other = f.execute("other-owner", "other_factory", json!({}));
     f.response(other).unwrap();
     let owner = f.execute("owner", "factory", json!({}));
@@ -1697,14 +1704,14 @@ fn explicit_noncaller_owner_and_static_aliases_have_independent_lifetimes() {
     f.tool(
         "factory",
         r#"function configure() return {timeout_ms=0} end
-        function execute(args,context)
-            if margatroid.context.binding ~= nil then
+        function execute(args, binding)
+            if binding ~= nil then
                 assert(margatroid.context.owner_task_id == nil)
                 margatroid.task:return_result('static survived')
                 margatroid.task:finish(margatroid.context.task_id)
-            elseif margatroid.context.arguments.owner ~= nil then
+            elseif args.owner ~= nil then
                 margatroid.tools:register({tools={
-                    {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}},
+                    {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=args.owner}},
                     {alias='static_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='static',input_schema={type='object'},binding={static=true}}
                 }})
                 margatroid.task:return_result('injected')
@@ -1757,10 +1764,10 @@ fn invalid_explicit_owner_rejects_static_and_bound_entries_as_one_batch() {
     finish_task(&mut f, "finished-owner");
     f.tool(
         "factory",
-        r#"function execute(args,context)
+        r#"function execute(args, binding)
             local ok,err=pcall(function() margatroid.tools:register({tools={
                 {alias='static_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='static',input_schema={type='object'}},
-                {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=margatroid.context.arguments.owner}}
+                {alias='bound_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='bound',input_schema={type='object'},lifetime={task_id=args.owner}}
             }}) end)
             margatroid.task:return_result({accepted=ok,error=tostring(err)})
             margatroid.task:finish(margatroid.context.task_id)
@@ -1788,7 +1795,7 @@ fn injection_alias_conflict_rejects_the_whole_batch() {
     let mut f = Fixture::new();
     f.tool(
         "factory",
-        r#"function execute(args,context)
+        r#"function execute(args, binding)
         local ok,err=pcall(function() margatroid.tools:register({tools={
             {alias='fresh_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='fresh',input_schema={type='object'}},
             {alias='factory',script_path=margatroid.context.resource_dir..'/main.lua',description='conflict',input_schema={type='object'}}
@@ -1809,7 +1816,7 @@ fn injection_alias_conflict_rejects_the_whole_batch() {
 #[test]
 fn cancellation_between_injection_dispatch_and_world_commit_leaves_no_aliases() {
     let mut f = Fixture::new();
-    f.tool("factory", "function execute(args,context) margatroid.task:append_output('inject-dispatching'); margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='cancelled_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='cancelled',input_schema={type='object'}}}}); margatroid.task:return_result('unexpected'); margatroid.task:receive() end");
+    f.tool("factory", "function execute(args, binding) margatroid.task:append_output('inject-dispatching'); margatroid.tools:register({tools={{lifetime={task_id=margatroid.context.task_id},alias='cancelled_alias',script_path=margatroid.context.resource_dir..'/main.lua',description='cancelled',input_schema={type='object'}}}}); margatroid.task:return_result('unexpected'); margatroid.task:receive() end");
     let reply = f.execute("cancelled-owner", "factory", json!({}));
     // Observe the worker without ticking World, leaving its injection uncommitted.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1839,13 +1846,13 @@ fn tool_host_namespaces_reject_legacy_aliases_and_preserve_readonly_context() {
     f.tool(
         "contract",
         r#"
-function configure(arguments, context)
-    assert(context.arguments.value == 'original')
-    assert(margatroid.context.arguments.value == 'original')
+function configure(arguments, binding)
+    assert(arguments.value == 'original' and binding == nil)
+    assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
     return {timeout_ms=30000}
 end
-function execute(arguments, context)
-    assert(context.arguments.value == 'original')
+function execute(arguments, binding)
+    assert(arguments.value == 'original' and binding == nil)
     assert(margatroid.version == nil and margatroid.arguments == nil and margatroid.null == nil)
     assert(margatroid.tool == nil)
     for _, name in ipairs({'read_file','write_file','path_info','path_resolve','directory_list',
@@ -1864,9 +1871,9 @@ function execute(arguments, context)
         function() margatroid.tools.register={} end,
     }) do assert(not pcall(operation)) end
     local copy=margatroid.context
-    copy.arguments.value='forged'
+    copy.arguments={value='forged'}
     copy.task_id='forged'
-    assert(margatroid.context.arguments.value == 'original')
+    assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
     assert(margatroid.context.task_id == 'contract')
     assert(margatroid.data.null ~= nil)
     margatroid.task:return_result('contract verified')
@@ -1943,17 +1950,17 @@ fn cross_agent_registration_uses_third_agent_lifetime_and_preserves_accepted_cal
     let owner = f.tasks().get("lifetime").unwrap();
     f.agent = source;
     f.tool("factory",r#"function configure() return {timeout_ms=0} end
- function execute()
+ function execute(args, binding)
   local ctx=margatroid.context
   assert(ctx.workspace.address=='/workspace-test-unit-dev' and ctx.workspace.alias=='test',margatroid.data:encode('json',ctx.workspace))
-  if ctx.binding then
+  if binding then
    local output=margatroid.task:read_output({agent=ctx.owner_agent,task_id=ctx.owner_task_id})
    assert(output.output[1]=='owner-ready')
    margatroid.task:send({agent=ctx.owner_agent,task_id=ctx.owner_task_id},{reply_to={agent=ctx.agent_info.address,task_id=ctx.task_id}})
    local result=margatroid.task:receive();margatroid.task:return_result(result.answer);margatroid.task:receive()
   else
    local agents=margatroid.workspace:agents();assert(#agents==3,margatroid.data:encode("json",agents))
-   margatroid.tools:register({agent=ctx.arguments.target,tools={{alias='remote',script_path=margatroid.context.resource_dir..'/main.lua',description='remote',input_schema={type='object'},lifetime={agent=ctx.arguments.owner,task_id='lifetime'},binding={remote=true}}}})
+   margatroid.tools:register({agent=args.target,tools={{alias='remote',script_path=margatroid.context.resource_dir..'/main.lua',description='remote',input_schema={type='object'},lifetime={agent=args.owner,task_id='lifetime'},binding={remote=true}}}})
    margatroid.task:return_result('registered')
   end
  end"#);
@@ -2050,7 +2057,7 @@ fn workspace_members_are_live_and_cross_workspace_registration_is_rejected() {
         .unwrap()
         .as_str()
         .to_owned();
-    f.tool("factory",r#"function execute() margatroid.tools:register({agent=margatroid.context.arguments.target,tools={{alias='forbidden',script_path=margatroid.context.resource_dir..'/main.lua',description='forbidden',input_schema={type='object'}}}});margatroid.task:return_result('unexpected') end"#);
+    f.tool("factory",r#"function execute(args) margatroid.tools:register({agent=args.target,tools={{alias='forbidden',script_path=margatroid.context.resource_dir..'/main.lua',description='forbidden',input_schema={type='object'}}}});margatroid.task:return_result('unexpected') end"#);
     let reply = f.execute("cross-workspace", "factory", json!({"target":address}));
     assert!(f.response(reply).is_err());
     f.removed("cross-workspace");
@@ -2072,7 +2079,7 @@ fn free_tools_initialize_without_turn_and_do_not_inherit_an_active_turn() {
         (AgentState::Running, Some("unrelated-turn".to_owned())),
     ] {
         let mut fixture = Fixture::new();
-        fixture.tool("free-init",r#"function execute(args,context) assert(context.turn==nil);margatroid.task:return_result('free-initialized') end"#);
+        fixture.tool("free-init",r#"function execute(args, binding) assert(margatroid.context.turn==nil);margatroid.task:return_result('free-initialized') end"#);
         fixture
             .app
             .world_mut()
@@ -2121,12 +2128,12 @@ fn dynamic_file_metadata_is_snapshotted_and_explicit_script_is_read_each_call() 
         r#"{"type":"object","required":["value"],"properties":{"value":{"type":"string"}}}"#,
     )
     .unwrap();
-    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, context) margatroid.task:return_result({version=1,value=args.value,resource_dir=context.resource_dir}); margatroid.task:finish(context.task_id) end").unwrap();
+    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, binding) margatroid.task:return_result({version=1,value=args.value,resource_dir=margatroid.context.resource_dir}); margatroid.task:finish(margatroid.context.task_id) end").unwrap();
     fixture.tool("file-factory", r#"
-function execute(args, context)
+function execute(args, binding)
     margatroid.tools:register({tools={{alias='explicit_file_tool', description_path=args.description_path, schema_path=args.schema_path, script_path=args.script_path}}})
     margatroid.task:return_result('registered')
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.context.task_id)
 end
 "#);
     let reply = fixture.execute(
@@ -2154,7 +2161,7 @@ end
         r#"{"type":"object","properties":{"value":{"type":"integer"}}}"#,
     )
     .unwrap();
-    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, context) margatroid.task:return_result({version=2,value=args.value,resource_dir=context.resource_dir}); margatroid.task:finish(context.task_id) end").unwrap();
+    std::fs::write(&script, "function configure() return {timeout_ms=30000} end function execute(args, binding) margatroid.task:return_result({version=2,value=args.value,resource_dir=margatroid.context.resource_dir}); margatroid.task:finish(margatroid.context.task_id) end").unwrap();
     let call = fixture.execute(
         "explicit-live-call",
         "explicit_file_tool",
@@ -2227,17 +2234,17 @@ fn agent_info_worker_reads_current_runtime_selection_and_preserves_agent_state()
         ("second".into(), route("second-upstream", 8192)),
     ]));
     f.app.world_mut().insert_resource(routes.clone());
-    f.tool("inspect-info",r#"function execute(args, context)
-        local info=margatroid.agent:info(context.agent_info.address)
-        assert(info.address==context.agent_info.address and info.workspace==context.workspace.address)
-        assert(info.parent==context.workspace.address and info.state=='running' and info.turn=='test-turn')
+    f.tool("inspect-info",r#"function execute(args, binding)
+        local info=margatroid.agent:info(margatroid.context.agent_info.address)
+        assert(info.address==margatroid.context.agent_info.address and info.workspace==margatroid.context.workspace.address)
+        assert(info.parent==margatroid.context.workspace.address and info.state=='running' and info.turn=='test-turn')
         local sibling=margatroid.agent:info('/agents/same-workspace')
         assert(sibling.inference==margatroid.data.null and sibling.model==margatroid.data.null)
         assert(not pcall(function()margatroid.agent:info('/agents/foreign')end))
         assert(not pcall(function()margatroid.agent:info('/agents/missing')end))
         assert(not pcall(function()margatroid.agent:info('relative')end))
         margatroid.task:return_result(margatroid.data:encode('json',info))
-        margatroid.task:finish(context.task_id)
+        margatroid.task:finish(margatroid.context.task_id)
     end"#);
     let read_info = |f: &mut Fixture, id| {
         let response = f.execute(id, "inspect-info", json!({}));
