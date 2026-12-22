@@ -139,6 +139,13 @@ pub enum ClientMessage {
         id: String,
         message: AgentBlockMessagesDto,
     },
+    #[serde(rename = "agent.block.read")]
+    AgentBlockRead { id: String, message: AgentBlockDto },
+    #[serde(rename = "agent.block.edit")]
+    AgentBlockEdit {
+        id: String,
+        message: AgentBlockEditDto,
+    },
     #[serde(rename = "agent.block.snapshot")]
     AgentBlockSnapshot { id: String, message: AgentBlockDto },
     #[serde(rename = "agent.block.snapshots")]
@@ -201,6 +208,8 @@ impl ClientMessage {
             | Self::AgentBlockCreate { id, .. }
             | Self::AgentBlockSet { id, .. }
             | Self::AgentBlockAppend { id, .. }
+            | Self::AgentBlockRead { id, .. }
+            | Self::AgentBlockEdit { id, .. }
             | Self::AgentBlockSnapshot { id, .. }
             | Self::AgentBlockSnapshots { id, .. }
             | Self::AgentBlockRestore { id, .. }
@@ -1393,6 +1402,15 @@ pub struct AgentBlockMessagesDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AgentBlockEditDto {
+    pub address: AddressDto,
+    pub block: String,
+    pub index: u64,
+    pub revision: String,
+    pub messages: Vec<AgentMessageDto>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentBlockDto {
     pub address: AddressDto,
     pub block: String,
@@ -1814,6 +1832,10 @@ pub enum AgentOperationResultKind {
     BlockSet,
     #[serde(rename = "agent.block.append.result")]
     BlockAppend,
+    #[serde(rename = "agent.block.read.result")]
+    BlockRead,
+    #[serde(rename = "agent.block.edit.result")]
+    BlockEdit,
     #[serde(rename = "agent.block.snapshot.result")]
     BlockSnapshot,
     #[serde(rename = "agent.block.snapshots.result")]

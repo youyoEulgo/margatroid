@@ -1316,6 +1316,44 @@ test('abortTurn uses the current turn and ignores unrelated or stale receipts', 
   }
 });
 
+test('single-message edits use the read revision and never send neighbouring messages', async () => {
+  const e = setup();
+  try {
+    const block = 'conversation';
+    const revision = 'c'.repeat(64);
+    const rows = [1, 2, 3].map(sequence => ({ type: 'user', content: `${sequence}`, sequence }));
+    const read = e.store.readAgentBlock(block);
+    const query = e.sent.at(-1)!;
+    assert.equal(query.type, 'agent.block.read');
+    assert.deepEqual(query.message, { address, block });
+    e.receive({ type: 'agent.block.read.result', ...operationResult(query.id, { messages: rows, revision }) });
+    assert.deepEqual(await read, { messages: rows, revision });
+    const mark = e.sent.length;
+    await assert.rejects(e.store.editAgentBlockMessage(block, 1, revision, rows[1]), /sequence/);
+    await assert.rejects(e.store.editAgentBlockMessage(block, -1, revision, null), /index/);
+    await assert.rejects(e.store.editAgentBlockMessage(block, 1, '', null), /revision/);
+    assert.equal(e.sent.length, mark);
+    const replacement = { type: 'user', content: 'changed' };
+    for (const item of [replacement, null]) {
+      const write = e.store.editAgentBlockMessage(block, 1, revision, item);
+      const command = e.sent.at(-1)!;
+      assert.equal(command.type, 'agent.block.edit');
+      assert.deepEqual(command.message, { address, block, index: 1, revision, messages: item ? [item] : [] });
+      if (item) {
+        e.receive({ type: 'agent.block.edit.result', ...operationResult(command.id) });
+        assert.equal(await write, true);
+      } else {
+        e.receive({ type: 'agent.block.edit.result', id: command.id, success: false,
+          error: { code: 'BlockConflict', message: 'context changed' } });
+        await assert.rejects(write, { code: 'BlockConflict' });
+      }
+    }
+    assert.equal(e.sent.length, mark + 2);
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('wrapper and config document operations send only the requested command', async () => {
   const e = setup();
   try {

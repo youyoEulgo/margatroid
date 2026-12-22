@@ -100,6 +100,15 @@ subscribe_record_changes(storage: &AgentStorage) -> RecordChanges
         同一共享数据库句柄的所有成功写入经publish_record_changes统一推进；失败、回滚、相同配置写入、分页读取和工具输出游标读取不制造新增记录通知。
         plugin在实际存储来源挂载后先取得接收端和当前高水位，再建立监控，通知可合并但读取位置以数据库真实sequence为准。
 
+read_block_versioned(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<(Vec<serde_json::Value>, String), StorageError>
+    行为：locked内以name、instance及MessageSelection::All构造选择器，调用selected读取有序全块，返回消息向量及其block_revision。
+
+edit_block_message(storage: &AgentStorage, name: &str, instance: Option<&str>, revision: &str, index: u64, replacement: Option<serde_json::Value>) -> Result<(), StorageError>
+    行为：locked内定义check，先比较block_revision，不同返回BlockConflict；再要求index小于消息数，否则返回InvalidRange，成功返回从0开始的usize位置。
+        memory_block_mut命中TEMP时先check，Some经replacement_row校验后直接替换向量元素，None移除该元素。
+        否则resolve并经block_path读写打开现有timeline，单次transaction内调用message_values和check。
+        Some经replacement_row拆列，按position更新单行，sequence置NULL并写role、content、data、tool_call、payload；None按position删除单行，再按原位置升序逐行将后续position减1。每条写语句必须命中一行，否则WriteFailed。不修改历史和快照。
+
 take_block_message<T: DeserializeOwned>(storage: &AgentStorage, name: &str, instance: Option<&str>) -> Result<Option<T>, StorageError>
     行为：locked内调用edit_messages；空序列返回None，否则先decode首项为T，再删除位置0，成功返回Some(item)。解码失败不消费消息。
 
@@ -212,6 +221,10 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         行为：validate_file后仅以读写方式打开现有文件
     decode<T: DeserializeOwned>(value: &Value) -> Result<T, StorageError>
         行为：调用T::deserialize，失败返回InvalidRecord
+    block_revision(values: &[Value]) -> Result<String, StorageError>
+        行为：serde_json::to_writer将有序消息切片编码为紧凑JSON数组写入Sha256，返回摘要的小写十六进制字符串
+    replacement_row(value: &Value) -> Result<messages::MessageRow, StorageError>
+        行为：调用messages::split，若消息或inject.messages中任一子消息含sequence键（包括null）返回InvalidRecord，否则返回拆分行
     edit_messages<T>(db, root, retired, memory, name, instance, edit) -> Result<T, StorageError>
         行为：命中TEMP直接edit(&mut messages, true)，编辑须先完成所有可失败校验；否则解析并读写打开已有timeline，在transaction内调用message_values、edit(&mut values, false)，删除原表全部行并核对行数，append_rows从0写回，返回编辑结果
     source_values(db, root, memory, sources) -> Result<Vec<Value>, StorageError>
@@ -576,7 +589,7 @@ StorageError：存储错误，公开类型
 StorageErrorKind：错误类别，公开枚举
     Closed | CloseFailed--共享来源关闭及关闭失败，可重复close收口
     OwnerMissing | Closed | InvalidRequest | InvalidRecord
-    SchemaMismatch | LifecycleMismatch | BlockMissing | InvalidRange
+    SchemaMismatch | LifecycleMismatch | BlockMissing | BlockConflict | InvalidRange
     ConfigInvalid | ConfigConflict | ConfigPathInvalid | ConfigTypeMismatch
     ReadFailed | WriteFailed | Cancelled | CommitUnknown | CleanupFailed | WorkerFailed
 ```

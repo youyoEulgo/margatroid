@@ -61,6 +61,11 @@ Agent 的 token 用量在打开管理库时从全部持久 assistant 历史重�
 历史追加使用 `append_message_history`，返回带真实 sequence 的内部消息。
 支持system、user、assistant、tool_call、error、inject和tag七种消息。每种消息的tag为可选JSON对象；纯tag消息要求提供该对象，字段语义由Driver解释。inject.messages仅包含system、user、assistant和tool_call，并沿用各自的tag字段。标签作为元数据保存在payload中，历史、Block和快照读取时原样恢复。assistant的可选stop_reason限定为completed、tool_calls、length、content_filter，Driver过程状态由tag表达。消息映射与边界见 [消息存储实现](core/src/messages.rs) 和 [消息布局测试](core/tests/message_layout.rs)。
 `MessageSelector` 用 `block` 和 `instance` 定位 Block，`selection` 直接选择整条序列、单个位置或范围。历史关联使用消息自身的 sequence，不使用 Block 位置。
+
+单条编辑先用 `read_block_versioned` 取得有序消息和 `revision`，再调用 `edit_block_message(storage, name, instance, &revision, index, replacement)`。`revision` 是完整消息数组（含已有 sequence）紧凑 JSON 的 SHA-256 小写十六进制摘要，内容和顺序恢复后版本也恢复。持锁核对全块，任何位置变化导致版本不符时返回 `BlockConflict`，应重读并重新确认目标。`index` 从 0 开始，越界返回 `InvalidRange`。
+
+`None` 删除，`Some` 整条替换，不继承旧 sequence；替换消息及 inject 子消息不得携带 sequence，即使是 null。TEMP 只改内存，持久 Block 在同一写事务内校验并更新或删除目标行，删除后只平移后续位置。其他消息、历史和快照不变。见[单条编辑与回滚测试](core/tests/selectors.rs)。
+
 取首条用 `take_block_message`，整段追加并清空源用 `move_block_messages`，不要用多次读写拼接。这两个入口与普通编辑、快照及回档共用受理锁。持久 Block 之间的移动用 SQLite `ATTACH` 事务；涉及 TEMP 时只在内存中管理 TEMP 端，目标写入失败不消费源。不同存储介质或多个文件间不保证崩溃原子性。
 消息与 MCL 共用时间线，Agent 日志水位按其独立序列解释。
 分页使用排他 before/after 边界和正数 limit，结果按 sequence 升序返回。

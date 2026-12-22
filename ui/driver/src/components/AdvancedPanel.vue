@@ -293,7 +293,15 @@ const sessionExpression = ref(BLOCK);
 const sessionMessages = ref<BasicAgentMessage[]>([]);
 const sessionIndex = ref<number | null>(null);
 const sessionDraft = ref("");
-const sessionBlockDraft = ref<string | null>(null);
+type EditMode = "new" | "copy" | "replace" | "single";
+const editMode = ref<EditMode | null>(null);
+const rawMode = ref(false);
+const blockRevision = ref("");
+let checkBlockTarget: (() => void) | undefined;
+const canEditRow = computed(() => !!blockRevision.value && sessionExpression.value.trim() === BLOCK);
+const originalDraft = ref("");
+const resultExpression = ref("");
+const sessionChanged = computed(() => editMode.value !== null && sessionDraft.value !== originalDraft.value);
 const sessionLoaded = ref(false);
 const snapshotNotice = ref("");
 const sessionNotice = ref("");
@@ -304,7 +312,10 @@ const snapshotLoading = ref(false);
 
 const sessionExpressionPreview = computed(() =>
   JSON.stringify(
-    {
+    sessionExpression.value.trim() === BLOCK ? {
+      type: "agent.block.read",
+      message: { address: selectedAgent.value, block: BLOCK },
+    } : {
       type: "agent.evaluate",
       message: {
         address: selectedAgent.value,
@@ -323,25 +334,65 @@ function writableCopy(message: BasicAgentMessage) {
   return copy;
 }
 
-function setSessionIndex(index: number) {
-  sessionIndex.value = index;
-  const message = sessionMessages.value[index];
-  sessionDraft.value = message ? JSON.stringify(writableCopy(message), null, 2) : "";
+function startEdit(mode: EditMode, value: unknown) {
+  sessionNotice.value = "";
+  rawMode.value = mode !== "single" || !isRecord(value) || typeof value.content !== "string";
+  originalDraft.value = JSON.stringify(value, null, 2);
+  sessionDraft.value = originalDraft.value;
+  editMode.value = mode;
 }
 
-async function loadSession() {
-  if (!selectedAgentReady.value || sessionLoading.value) return;
+const draftContent = computed({
+  get: () => JSON.parse(sessionDraft.value).content as string,
+  set: (content: string) => {
+    sessionDraft.value = JSON.stringify({ ...JSON.parse(sessionDraft.value), content }, null, 2);
+  },
+});
+
+function toggleRawMode() {
+  if (rawMode.value) {
+    const message = draftMessage();
+    if (!message) return;
+    if (typeof message.content !== "string") {
+      sessionNotice.value = "This message has no text content. Edit the JSON instead.";
+      return;
+    }
+  }
+  sessionNotice.value = "";
+  rawMode.value = !rawMode.value;
+}
+
+function endEdit() {
+  editMode.value = null;
+  originalDraft.value = "";
+  sessionDraft.value = "";
+  sessionNotice.value = "";
+}
+
+function cancelEdit() {
+  if (!sessionChanged.value || window.confirm("Discard this context draft?")) endEdit();
+}
+
+async function loadSession(preferredIndex?: number) {
+  if (!selectedAgentReady.value || sessionLoading.value || editMode.value) return;
   sessionLoading.value = true;
   sessionNotice.value = "";
+  const expression = sessionExpression.value.trim();
+  blockRevision.value = "";
+  checkBlockTarget = undefined;
   try {
-    const values = await store.evaluateAgent(sessionExpression.value);
+    const check = store.captureAgentTarget();
+    const block = expression === BLOCK ? await store.readAgentBlock(BLOCK) : null;
+    const values = block ? block.messages : await store.evaluateAgent(expression);
+    check();
+    if (block) {
+      blockRevision.value = block.revision;
+      checkBlockTarget = check;
+    }
+    resultExpression.value = expression;
     sessionMessages.value = values;
     sessionLoaded.value = true;
-    if (values.length) setSessionIndex(values.length - 1);
-    else {
-      sessionIndex.value = null;
-      sessionDraft.value = JSON.stringify({ type: "user", content: "" }, null, 2);
-    }
+    sessionIndex.value = values.length ? Math.min(preferredIndex ?? values.length - 1, values.length - 1) : null;
   } catch (error) {
     sessionNotice.value = error instanceof Error ? error.message : "Could not evaluate expression";
   } finally {
@@ -351,13 +402,11 @@ async function loadSession() {
 
 async function loadBlockDraft() {
   if (busy.value || !selectedAgentReady.value) return;
-  if (sessionBlockDraft.value !== null && !window.confirm("Discard the replacement draft and reload conversation?")) return;
   busy.value = true;
   sessionNotice.value = "";
-  sessionBlockDraft.value = null;
   try {
     const messages = await store.evaluateAgent(BLOCK);
-    sessionBlockDraft.value = JSON.stringify(messages.map(writableCopy), null, 2);
+    startEdit("replace", messages.map(writableCopy));
   } catch (error) {
     sessionNotice.value = error instanceof Error ? error.message : "Could not read conversation";
   } finally {
@@ -365,11 +414,38 @@ async function loadBlockDraft() {
   }
 }
 
-async function refreshContext(notice: string) {
-  sessionBlockDraft.value = null;
+async function refreshContext(notice: string, preferredIndex?: number) {
+  endEdit();
   sessionExpression.value = BLOCK;
-  await loadSession();
+  await loadSession(preferredIndex);
   sessionNotice.value = [notice, sessionNotice.value].filter(Boolean).join(" ");
+}
+
+async function changeSelected(remove: boolean) {
+  const index = sessionIndex.value;
+  const row = sessionPreview.value;
+  if (index === null || !row || !canEditRow.value || !checkBlockTarget || busy.value || sessionLoading.value) return;
+  const replacement = remove ? null : draftMessage();
+  if (!remove && !replacement) return;
+  if (remove && !window.confirm(`Delete message #${index} (${row.type}) from conversation? Saved chat history will not change.`)) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  try {
+    checkBlockTarget();
+    await store.editAgentBlockMessage(BLOCK, index, blockRevision.value, replacement);
+    await refreshContext(`Message #${index} ${remove ? 'deleted' : 'updated'}.`, index);
+  } catch (error) {
+    if (isRecord(error) && error.code === "BlockConflict") {
+      blockRevision.value = "";
+      sessionNotice.value = remove
+        ? "Context changed. Reload conversation and select the message again."
+        : "Context changed. Copy your draft, cancel and reload conversation before editing again.";
+    } else {
+      sessionNotice.value = error instanceof Error ? error.message : "Message change not confirmed";
+    }
+  } finally {
+    busy.value = false;
+  }
 }
 
 function draftMessage(): RequestAgentMessage | null {
@@ -386,12 +462,10 @@ function draftMessage(): RequestAgentMessage | null {
 
 function blockMessages(): RequestAgentMessage[] | null {
   try {
-    if (sessionBlockDraft.value === null) return null;
-    const value: unknown = JSON.parse(sessionBlockDraft.value);
+    const value: unknown = JSON.parse(sessionDraft.value);
     if (
       !Array.isArray(value) ||
-      !value.every(isRequestAgentMessage) ||
-      !value.every((item) => !("sequence" in item))
+      !value.every(isRequestAgentMessage)
     )
       throw new Error("invalid");
     return value;
@@ -405,7 +479,6 @@ function blockMessages(): RequestAgentMessage[] | null {
 async function appendSession() {
   const message = draftMessage();
   if (!message || busy.value || sessionLoading.value) return;
-  if (sessionBlockDraft.value !== null && !window.confirm("Append this message and discard the replacement draft?")) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
@@ -500,7 +573,7 @@ async function snapshotSession() {
 async function restoreSnapshot(item: Record<string, unknown>) {
   const id = snapshotIdOf(item);
   if (id === null || busy.value || snapshotLoading.value) return;
-  if (!window.confirm(`Restore snapshot ${id} over conversation and discard any replacement draft? History is unchanged.`)) return;
+  if (!window.confirm(`Restore snapshot ${id} over conversation and discard any context draft? History is unchanged.`)) return;
   busy.value = true;
   snapshotNotice.value = "";
   try {
@@ -508,11 +581,10 @@ async function restoreSnapshot(item: Record<string, unknown>) {
     snapshotNotice.value =
       "Block restored. Persisted history is unchanged.";
     await loadSnapshots();
-    sessionBlockDraft.value = null;
+    endEdit();
     sessionLoaded.value = false;
     sessionExpression.value = BLOCK;
     sessionMessages.value = [];
-    sessionDraft.value = "";
     sessionIndex.value = null;
   } catch (error) {
     snapshotNotice.value =
@@ -522,17 +594,9 @@ async function restoreSnapshot(item: Record<string, unknown>) {
   }
 }
 
-const sessionPreview = computed<AgentMessage | null>(() => {
-  try {
-    const parsed: unknown = JSON.parse(sessionDraft.value);
-    if (isAgentMessage(parsed)) return parsed;
-  } catch {
-    // Ignore invalid draft; the preview falls back to the selected message.
-  }
-  if (sessionIndex.value !== null)
-    return sessionMessages.value[sessionIndex.value] ?? null;
-  return null;
-});
+const sessionPreview = computed(() =>
+  sessionIndex.value === null ? null : sessionMessages.value[sessionIndex.value] ?? null,
+);
 
 const config = ref<AgentConfigDocument | null>(null);
 const draft = ref("");
@@ -549,6 +613,7 @@ const checkConfigTarget = ref<() => void>();
 
 function requestClose() {
   if (configBusy.value) return;
+  if (sessionChanged.value && !window.confirm("Discard this context draft?")) return;
   if (!dirty.value || window.confirm("Discard unsaved changes to setting.toml?")) emit("close");
 }
 function onEscape(event: KeyboardEvent) {
@@ -826,38 +891,50 @@ onMounted(() => {
       </div>
 
       <div v-else-if="tab === 'session'" class="advanced-session">
-        <div class="advanced-section-heading">
-          <div>
-            <strong>{{ BLOCK }}</strong>
-            <span>Live Driver context block</span>
+        <div v-if="editMode" class="context-edit">
+          <div class="advanced-section-heading">
+            <div>
+              <strong v-if="editMode === 'single'">Edit message #{{ sessionIndex }} · {{ sessionPreview?.type }}</strong>
+              <strong v-else>{{ editMode === 'replace' ? 'Replace entire conversation' : editMode === 'copy' ? 'Append a copy' : 'Append a new message' }}</strong>
+              <span>{{ editMode === 'single' ? 'Updates only this message in conversation.' : editMode === 'replace' ? 'Full conversation · JSON array' : 'One message · JSON object' }}</span>
+            </div>
+            <div class="advanced-actions">
+              <button type="button" class="secondary-button" :disabled="busy" @click="cancelEdit">Cancel</button>
+              <button v-if="editMode === 'single'" type="button" class="primary-button"
+                :disabled="busy || !canEditRow || !sessionChanged" @click="changeSelected(false)">Save message</button>
+              <button v-else-if="editMode === 'replace'" type="button" class="primary-button"
+                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">Replace entire conversation…</button>
+              <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">Append to conversation</button>
+            </div>
           </div>
-          <div class="advanced-actions">
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="sessionLoading || busy"
-              @click="loadSession"
-            >
-              {{ sessionLoading ? "Evaluating…" : "Evaluate" }}
-            </button>
+          <div v-if="editMode === 'single'" class="advanced-actions">
+            <button type="button" class="secondary-button" :disabled="busy" @click="toggleRawMode">{{ rawMode ? 'Edit text' : 'Edit JSON' }}</button>
           </div>
+          <p v-else-if="editMode === 'replace'" class="advanced-hint advanced-warning">
+            This is the full live block, not the expression result. Saving overwrites all messages, including any received since you opened this editor.
+          </p>
+          <p v-else class="advanced-hint">
+            Adds one message to the end of conversation. The selected message is not changed. This does not send a chat request.
+          </p>
+          <textarea v-if="!rawMode" v-model="draftContent" class="field-input" :readonly="busy" aria-label="Message content" />
+          <textarea v-else v-model="sessionDraft" class="field-input schema-json advanced-session-json"
+            :readonly="busy" spellcheck="false" :aria-label="editMode === 'replace' ? 'Whole block messages JSON' : editMode === 'single' ? 'Selected message JSON' : 'Message to append JSON'" />
+          <p class="advanced-hint"><span v-if="rawMode">Omit sequence. </span>Changes affect future model input, not saved history.</p>
+          <p v-if="sessionNotice" role="alert" class="advanced-error">{{ sessionNotice }}</p>
         </div>
-        <label class="field-label">
-          <span>Message expression</span>
-          <input
-            v-model="sessionExpression"
-            class="field-input"
-            spellcheck="false"
-            placeholder="conversation[-8:]"
-            aria-label="Message expression"
-          />
-        </label>
-        <pre class="init-preview">{{ sessionExpressionPreview }}</pre>
-        <p class="advanced-hint advanced-warning">
-          Editing this block changes the Driver’s live inference context
-          immediately. Block operations do not append history, wake the Agent
-          or start inference. Only whole-block set or append are available.
-        </p>
+        <template v-else>
+        <form class="context-query" @submit.prevent="loadSession()">
+          <label for="context-expression">Message expression</label>
+          <input id="context-expression" v-model="sessionExpression" class="field-input"
+            spellcheck="false" placeholder="conversation[-8:]" aria-label="Message expression" />
+          <button type="submit" class="secondary-button" :disabled="sessionLoading || busy || !sessionExpression.trim()">
+            {{ sessionLoading ? 'Loading…' : sessionExpression.trim() === BLOCK ? 'Reload' : 'Evaluate' }}
+          </button>
+        </form>
+        <details class="session-raw context-request">
+          <summary>Preview request · read only</summary>
+          <pre class="init-preview">{{ sessionExpressionPreview }}</pre>
+        </details>
         <p v-if="sessionNotice" role="status" class="advanced-notice">{{ sessionNotice }}</p>
         <div class="advanced-split advanced-session-split">
           <aside class="advanced-list">
@@ -869,7 +946,7 @@ onMounted(() => {
                 'advanced-list-item',
                 { active: sessionIndex === index },
               ]"
-              @click="setSessionIndex(index)"
+              @click="sessionIndex = index"
             >
               <strong>#{{ index }} · {{ message.type }}</strong>
               <span>{{
@@ -878,10 +955,26 @@ onMounted(() => {
               }}</span>
             </button>
             <p v-if="!sessionMessages.length" class="advanced-empty">
-              Expression returned no messages.
+              {{ sessionLoading ? "Loading…" : sessionLoaded ? "Expression returned no messages." : "No results loaded." }}
             </p>
           </aside>
           <div class="advanced-editor">
+            <div v-if="sessionLoaded" class="advanced-section-heading context-result">
+              <div>
+                <strong>{{ canEditRow ? 'Message #' + (sessionIndex ?? '–') : 'Read-only result' }} · {{ sessionMessages.length }} total</strong>
+                <span>{{ resultExpression }}</span>
+              </div>
+              <div v-if="sessionPreview" class="advanced-actions">
+                <template v-if="canEditRow">
+                  <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
+                    @click="startEdit('single', writableCopy(sessionPreview))">Edit</button>
+                  <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
+                    @click="changeSelected(true)">Delete…</button>
+                </template>
+                <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
+                  @click="startEdit('copy', writableCopy(sessionPreview))">Append a copy…</button>
+              </div>
+            </div>
             <div v-if="sessionPreview" class="session-preview">
               <div class="session-preview-meta">
                 <span>{{ sessionPreview.type }}</span>
@@ -909,65 +1002,28 @@ onMounted(() => {
                   sessionPreview.content
                 }}</pre>
               </template>
-              <template v-if="sessionPreview.type === 'inject'">
-                <span class="session-preview-label">messages</span>
-                <pre class="session-preview-text">{{
-                  JSON.stringify(sessionPreview.messages, null, 2)
-                }}</pre>
-              </template>
             </div>
-            <details class="session-raw" open>
-              <summary>Append one message</summary>
-              <textarea
-                v-model="sessionDraft"
-                class="field-input schema-json advanced-session-json"
-                spellcheck="false"
-                aria-label="Message to append JSON"
-              ></textarea>
-              <div class="advanced-actions">
-                <button
-                  type="button"
-                  class="secondary-button"
-                  :disabled="busy || sessionLoading"
-                  @click="appendSession"
-                >
-                  Append to {{ BLOCK }}
-                </button>
-              </div>
-            </details>
-            <details class="session-raw">
-              <summary>Replace whole {{ BLOCK }} block</summary>
-              <button type="button" class="secondary-button" :disabled="busy || sessionLoading" @click="loadBlockDraft">
-                {{ sessionBlockDraft === null ? "Load full conversation" : "Reload full conversation" }}
-              </button>
-              <textarea
-                v-if="sessionBlockDraft !== null"
-                v-model="sessionBlockDraft"
-                class="field-input schema-json advanced-session-json"
-                spellcheck="false"
-                aria-label="Whole block messages JSON"
-              ></textarea>
-              <div class="advanced-actions">
-                <button
-                  type="button"
-                  class="secondary-button"
-                  :disabled="busy || sessionLoading || sessionBlockDraft === null"
-                  @click="replaceSessionBlock"
-                >
-                  Set block
-                </button>
-                <button
-                  type="button"
-                  class="secondary-button advanced-danger"
-                  :disabled="busy || sessionLoading"
-                  @click="clearSessionBlock"
-                >
-                  Clear block
-                </button>
-              </div>
+            <details v-if="sessionPreview" class="session-raw" :open="!('content' in sessionPreview && sessionPreview.content) && !('reasoning' in sessionPreview && sessionPreview.reasoning)">
+              <summary>Raw JSON · read only</summary>
+              <pre class="session-preview-text">{{ JSON.stringify(sessionPreview, null, 2) }}</pre>
             </details>
           </div>
         </div>
+        <div class="advanced-section-heading context-actions">
+          <div>
+            <strong>{{ BLOCK }}</strong>
+            <span>Live context · Changes do not modify chat history.</span>
+          </div>
+          <div class="advanced-actions">
+            <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
+              @click="startEdit('new', { type: 'user', content: '' })">New message…</button>
+            <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
+              @click="loadBlockDraft">Edit full conversation…</button>
+            <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
+              @click="clearSessionBlock">Clear conversation…</button>
+          </div>
+        </div>
+        </template>
       </div>
       <div v-else-if="tab === 'snapshots'" class="advanced-session">
         <div class="advanced-section-heading">
@@ -1058,6 +1114,41 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.context-query {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px 12px;
+}
+.context-query label {
+  grid-column: 1 / -1;
+  color: var(--mg-text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+}
+.context-query input {
+  min-height: 36px;
+  border-radius: 9px;
+  font: 12px/18px var(--mg-font-mono);
+}
+.context-request .init-preview { margin: 0; }
+.context-result, .context-actions { flex-wrap: wrap; }
+.context-result > div { min-width: 0; overflow-wrap: anywhere; }
+.context-result button { flex: none; }
+.context-edit {
+  display: flex;
+  flex: 1 0 320px;
+  flex-direction: column;
+  gap: 12px;
+}
+.context-edit textarea {
+  flex: 1;
+  min-height: 180px;
+  resize: none;
+  border-radius: 10px;
+  font: 12px/20px var(--mg-font-mono);
+}
+
 .agent-config { gap: 12px; }
 .config-source {
   display: grid;

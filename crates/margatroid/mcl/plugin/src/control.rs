@@ -18,6 +18,8 @@ pub(crate) fn name(action: &HostAction) -> &'static str {
     match action {
         Send(_) => "agent.message.send",
         Create { .. } => "block.create",
+        BlockRead { .. } => "block.read",
+        BlockEdit { .. } => "block.edit",
         Set { .. } => "block.set",
         Append { .. } => "block.append",
         Insert { .. } => "block.insert",

@@ -657,6 +657,109 @@ fn writable(path: &Path) -> Result<Connection, StorageError> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(write_err)
 }
 
+fn block_revision(values: &[Value]) -> Result<String, StorageError> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, values).map_err(read_err)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Read the ordered messages and the SHA-256 of their compact JSON array.
+pub fn read_block_versioned(
+    storage: &AgentStorage,
+    name: &str,
+    instance: Option<&str>,
+) -> Result<(Vec<Value>, String), StorageError> {
+    locked(storage, |db, root, _, memory| {
+        let selector = MessageSelector {
+            block: name.into(),
+            instance: instance.map(Into::into),
+            selection: MessageSelection::All,
+        };
+        let values = selected(db, root, memory, &selector)?;
+        let revision = block_revision(&values)?;
+        Ok((values, revision))
+    })
+}
+
+fn replacement_row(value: &Value) -> Result<messages::MessageRow, StorageError> {
+    let row = messages::split(value)?;
+    if value.get("sequence").is_some()
+        || (row.role == "inject"
+            && value["messages"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|m| m.get("sequence").is_some())))
+    {
+        return Err(err(K::InvalidRecord, "replacement cannot supply sequence"));
+    }
+    Ok(row)
+}
+
+/// Replace or delete one zero-based position only if the entire Block still matches.
+pub fn edit_block_message(
+    storage: &AgentStorage,
+    name: &str,
+    instance: Option<&str>,
+    revision: &str,
+    index: u64,
+    replacement: Option<Value>,
+) -> Result<(), StorageError> {
+    locked(storage, |db, root, retired, memory| {
+        let check = |values: &[Value]| {
+            if block_revision(values)? != revision {
+                return Err(err(K::BlockConflict, "Block content changed"));
+            }
+            if index >= values.len() as u64 {
+                return Err(err(K::InvalidRange, "message index outside Block"));
+            }
+            Ok(index as usize)
+        };
+        if let Some(block) = memory_block_mut(memory, name, instance)? {
+            let position = check(&block.messages)?;
+            if let Some(value) = replacement {
+                replacement_row(&value)?;
+                block.messages[position] = value;
+            } else {
+                block.messages.remove(position);
+            }
+            return Ok(());
+        }
+
+        let path = block_path(root, &resolve(db, name, instance)?)?;
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(write_err)?;
+        transaction(&connection, retired, || {
+            let values = message_values(&connection)?;
+            let position = check(&values)?;
+            let changed = if let Some(value) = &replacement {
+                let row = replacement_row(value)?;
+                connection.execute(
+                    "UPDATE messages SET sequence=NULL,role=?1,content=?2,data=?3,tool_call=?4,payload=?5 WHERE position=?6",
+                    params![row.role, row.content, row.data, row.tool_call, row.payload, position],
+                )
+            } else {
+                connection.execute("DELETE FROM messages WHERE position=?1", [position])
+            }
+            .map_err(write_err)?;
+            if changed != 1 {
+                return Err(write_err("expected one edited Block message"));
+            }
+            if replacement.is_none() {
+                // Move into the vacant primary key in ascending order, independent of SQLite's scan order.
+                let mut shift = connection
+                    .prepare("UPDATE messages SET position=position-1 WHERE position=?1")
+                    .map_err(write_err)?;
+                for next in position + 1..values.len() {
+                    if shift.execute([next]).map_err(write_err)? != 1 {
+                        return Err(write_err("missing Block message during shift"));
+                    }
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 fn edit_messages<T>(
     db: &Connection,
     root: &Path,

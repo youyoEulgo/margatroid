@@ -259,6 +259,113 @@ fn message(value: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
+fn versioned_edits_check_the_whole_block_and_preserve_history_and_snapshots() {
+    use sha2::{Digest, Sha256};
+    for instance in [None, Some("vm")] {
+        let d = tempfile::tempdir().unwrap();
+        let s = open_storage(&d.path().join("db"), &d.path().join("cfg"), "").unwrap();
+        create(&s, "a", instance);
+        let input: Vec<_> = (0..4).map(|i| message(json!(i))).collect();
+        let original = append_message_history(&s, &input, None).unwrap();
+        let history = execute_storage(&s, StorageOperation::ReadHistoryEntries).unwrap();
+        execute_storage(
+            &s,
+            StorageOperation::ReplaceMessages {
+                sources: vec![MessageSource::Literal(original.clone())],
+                target: selector("a", instance),
+            },
+        )
+        .unwrap();
+        snapshot_block(&s, "a", instance).unwrap();
+        let read = || read_block_versioned(&s, "a", Some("vm")).unwrap();
+        let edit = |rev, i, value| edit_block_message(&s, "a", Some("vm"), rev, i, value);
+        let before = read();
+        assert_eq!(before.0, original);
+        let digest = Sha256::digest(serde_json::to_vec(&original).unwrap());
+        assert_eq!(before.1, format!("{digest:x}"));
+        for index in [4, u64::MAX] {
+            assert_eq!(
+                edit(&before.1, index, None).unwrap_err().kind,
+                StorageErrorKind::InvalidRange
+            );
+        }
+        for invalid in [
+            original[1].clone(),
+            json!({"type":"user","content":"x","sequence":null}),
+            json!({"type":"inject","messages":[original[1]]}),
+            json!({"type":"user","content":42}),
+        ] {
+            assert_eq!(
+                edit(&before.1, 1, Some(invalid)).unwrap_err().kind,
+                StorageErrorKind::InvalidRecord
+            );
+        }
+        assert_eq!(read(), before);
+        let replacement = json!({"type":"assistant","content":"new","tag":{"k":1}});
+        edit(&before.1, 1, Some(replacement.clone())).unwrap();
+        let mut expected = original.clone();
+        expected[1] = replacement;
+        let after = read();
+        assert_eq!(after.0, expected);
+        assert_eq!(
+            edit(&before.1, 0, None).unwrap_err().kind,
+            StorageErrorKind::BlockConflict
+        );
+        edit(&after.1, 0, None).unwrap();
+        assert_eq!(read().0, expected[1..]);
+        assert_eq!(
+            execute_storage(&s, StorageOperation::ReadHistoryEntries).unwrap(),
+            history
+        );
+        restore_block(&s, "a", instance, 1).unwrap();
+        assert_eq!(read(), before);
+        assert_eq!(d.path().join("db.blocks/a").exists(), instance.is_none());
+    }
+}
+
+#[test]
+fn persistent_edit_uses_local_writes_and_rolls_back_a_failed_shift() {
+    let d = tempfile::tempdir().unwrap();
+    let s = open_storage(&d.path().join("db"), &d.path().join("cfg"), "").unwrap();
+    create(&s, "a", None);
+    execute_storage(
+        &s,
+        StorageOperation::ReplaceMessages {
+            sources: vec![MessageSource::Literal(
+                (0..4).map(|i| message(json!(i))).collect(),
+            )],
+            target: selector("a", None),
+        },
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(d.path().join("db.blocks/a/timeline.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_insert BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'insert'); END;
+         CREATE TRIGGER local_delete BEFORE DELETE ON messages WHEN OLD.position != 1
+         BEGIN SELECT RAISE(ABORT,'unrelated delete'); END;
+         CREATE TRIGGER local_update BEFORE UPDATE ON messages WHEN OLD.position IN (0,3)
+         BEGIN SELECT RAISE(ABORT,'blocked update'); END;",
+    )
+    .unwrap();
+    let read = || read_block_versioned(&s, "a", None).unwrap();
+    edit_block_message(&s, "a", None, &read().1, 1, Some(message(json!(9)))).unwrap();
+    let before = read();
+    assert_eq!(
+        edit_block_message(&s, "a", None, &before.1, 1, None)
+            .unwrap_err()
+            .kind,
+        StorageErrorKind::WriteFailed
+    );
+    assert_eq!(read(), before);
+    db.execute_batch("DROP TRIGGER local_update").unwrap();
+    edit_block_message(&s, "a", None, &before.1, 1, None).unwrap();
+    assert_eq!(
+        read().0,
+        [message(json!(0)), message(json!(2)), message(json!(3))]
+    );
+}
+
+#[test]
 fn move_preserves_order_and_snapshots_for_all_lifecycle_pairs() {
     use serde_json::Value;
     for (from, to) in [

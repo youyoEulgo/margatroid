@@ -298,6 +298,15 @@ export interface AgentBlockMessagesRequest {
   block: string;
   messages: RequestAgentMessage[];
 }
+export interface AgentBlockDocument {
+  messages: BasicAgentMessage[];
+  revision: string;
+}
+export interface AgentBlockEditRequest extends AgentBlockRequest {
+  index: number;
+  revision: string;
+  messages: [] | [RequestAgentMessage];
+}
 export interface AgentBlockRequest {
   address: string;
   block: string;
@@ -375,6 +384,8 @@ export type ClientMessage =
   | { type: 'agent.config.delete'; id: string; message: AgentConfigDeleteRequest }
   | { type: 'agent.model.set'; id: string; message: AgentModelSetRequest }
   | { type: 'agent.block.create'; id: string; message: AgentBlockCreateRequest }
+  | { type: 'agent.block.read'; id: string; message: AgentBlockRequest }
+  | { type: 'agent.block.edit'; id: string; message: AgentBlockEditRequest }
   | { type: 'agent.block.set'; id: string; message: AgentBlockMessagesRequest }
   | { type: 'agent.block.append'; id: string; message: AgentBlockMessagesRequest }
   | { type: 'agent.block.snapshot'; id: string; message: AgentBlockRequest }
@@ -471,6 +482,8 @@ export type ServerMessage =
   | ({ type: 'agent.config.delete.result' } & OperationResult<true>)
   | ({ type: 'agent.model.set.result' } & OperationResult<true>)
   | ({ type: 'agent.block.create.result' } & OperationResult<true>)
+  | ({ type: 'agent.block.read.result' } & OperationResult<AgentBlockDocument>)
+  | ({ type: 'agent.block.edit.result' } & OperationResult<true>)
   | ({ type: 'agent.block.set.result' } & OperationResult<true>)
   | ({ type: 'agent.block.append.result' } & OperationResult<true>)
   | ({ type: 'agent.block.snapshot.result' } & OperationResult<true>)
@@ -866,6 +879,9 @@ const basicMessages = (data: unknown): boolean =>
   Array.isArray(data) && data.every(isBasicAgentMessage);
 const trueData = (data: unknown): boolean => data === true;
 const objectData = (data: unknown): boolean => isRecord(data);
+export const isAgentBlockDocument = (data: unknown): data is AgentBlockDocument =>
+  isRecord(data) && exactKeys(data, ['messages', 'revision']) && basicMessages(data.messages) &&
+  typeof data.revision === 'string' && /^[0-9a-f]{64}$/.test(data.revision);
 export const isAgentConfigDocument = (data: unknown): data is AgentConfigDocument =>
   isRecord(data) &&
   exactKeys(data, ['content', 'revision']) &&
@@ -1075,6 +1091,10 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       case 'agent.config.read.result':
         valid = operation(isAgentConfigDocument);
         break;
+      case 'agent.block.read.result':
+        valid = operation(isAgentBlockDocument);
+        break;
+      case 'agent.block.edit.result':
       case 'agent.config.update.result':
       case 'agent.wrapper.set.result':
       case 'agent.config.set.result':

@@ -28,6 +28,8 @@ let workspace_updates = bindings.workspace;
 
 消息、Block、配置、模型、运行时 wrapper 选择、回合、唤醒和工具导入走 `HostAction`；求值和显式工具调用走 `MessageAction`。配置全文读写直接转发 `ConfigRead`、`ConfigUpdate { content, revision }`，不按字段转换；`SetWrapper(alias)` 不触发配置写入。每次只派发一个动作。网关调用携带 `dto:<connection_id>:<请求id>` 用于审计；连接内的 ticket 防止在途请求重号。任务持有 `AxumWorkGuard`，断连后仍等待网关真实回复，不以取消信号代替任务完成。
 
+`agent.block.read` 通过 `BlockRead` 返回网关提供的 `{messages, revision}`。`agent.block.edit` 将零基下标、读取版本和空数组（删除）或单条消息（替换）交给 `BlockEdit`，不在 DTO 中读后整块回写。成功返回 `true`，版本过期透传 `BlockConflict`。
+
 列表、回合、任务、用量、历史和 UI 查询使用生命周期探针绑定的视图和读取句柄，不借用 World。自定义装配须在安装 DTO 前配置 `ResourceRoots` 和模型文件；覆盖 World 中的资源不会替换已经捕获的句柄。工作区改名、资源扫描、记录分页及模型文件操作持有 `AxumWorkGuard`，连接断开不会提前结束已受理的工作。模型路由投影及中止操作仍需推进 World。
 
 | 接口 | 用途 |

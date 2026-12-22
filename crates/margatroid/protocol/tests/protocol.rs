@@ -113,6 +113,15 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","block":"b","messages":[]}),
         ),
         (
+            "agent.block.read",
+            json!({"address":"/demo/coder","block":"b"}),
+        ),
+        (
+            "agent.block.edit",
+            json!({"address":"/demo/coder","block":"b","index":u64::MAX,
+                   "revision":"ab01".repeat(16),"messages":[]}),
+        ),
+        (
             "agent.block.snapshot",
             json!({"address":"/demo/coder","block":"b"}),
         ),
@@ -125,7 +134,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","block":"b","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 41);
+    assert_eq!(cases.len(), 43);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -150,6 +159,8 @@ fn operations_require_their_own_fields_and_standard_messages() {
         ("agent.config.delete", json!({"path":""})),
         ("agent.model.set", json!({"parameters":[]})),
         ("agent.block.create", json!({"block":"../bad"})),
+        ("agent.block.read", json!({"block":"../bad"})),
+        ("agent.block.read", json!({"block":"b","index":0})),
         (
             "agent.block.append",
             json!({"block":"b","messages":[{"type":"tag","tag":{}}]}),
@@ -196,6 +207,67 @@ fn operations_require_their_own_fields_and_standard_messages() {
         fields["address"] = json!("/demo/coder");
         assert!(parse(kind, fields).is_err(), "{kind}");
     }
+}
+
+#[test]
+fn block_edit_and_read_enforce_message_and_revision_contracts() {
+    let revision = "0123456789abcdef".repeat(4);
+    let row = json!({"type":"system","content":"new"});
+    let edit = json!({"address":"/demo/coder","block":"b","index":0,
+                      "revision":revision,"messages":[row]});
+    assert!(parse("agent.block.edit", edit.clone()).is_ok());
+    for key in ["address", "block", "index", "revision", "messages"] {
+        let mut bad = edit.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(parse("agent.block.edit", bad).is_err(), "{key}");
+    }
+    for (key, value) in [
+        ("block", json!("../bad")),
+        ("index", json!(-1)),
+        ("index", json!(0.5)),
+        ("extra", json!(true)),
+        ("messages", json!([row, row])),
+        ("messages", json!([{"type":"tag","tag":{}}])),
+        (
+            "messages",
+            json!([{"type":"user","content":"x","sequence":1}]),
+        ),
+        (
+            "messages",
+            json!([{"type":"user","content":"x","sequence":null}]),
+        ),
+    ] {
+        let mut bad = edit.clone();
+        bad[key] = value;
+        assert!(parse("agent.block.edit", bad).is_err(), "{key}");
+    }
+    let read = |data: Value| {
+        serde_json::from_value::<ServerMessage>(
+            json!({"type":"agent.block.read.result","id":"r","success":true,"data":data}),
+        )
+    };
+    for bad in ["0".repeat(63), "A".repeat(64), "g".repeat(64)] {
+        let mut request = edit.clone();
+        request["revision"] = json!(bad);
+        assert!(parse("agent.block.edit", request).is_err());
+        assert!(read(json!({"messages":[],"revision":bad})).is_err());
+    }
+    for data in [
+        json!({"messages":[]}),
+        json!({"revision":revision}),
+        json!({"revision":revision,"messages":[],"extra":true}),
+        json!({"revision":revision,"messages":[{"type":"user"}]}),
+        json!({"revision":revision,"messages":[{"type":"tag","tag":{}}]}),
+        json!({"revision":revision,"messages":[{"type":"system","content":"x","sequence":0}]}),
+    ] {
+        assert!(read(data).is_err());
+    }
+    assert!(
+        serde_json::from_value::<ServerMessage>(
+            json!({"type":"agent.block.edit.result","id":"r","success":true,"data":false})
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -253,6 +325,14 @@ fn operation_results_are_strict_and_unwrapped() {
         ("agent.block.create", json!(true)),
         ("agent.block.set", json!(true)),
         ("agent.block.append", json!(true)),
+        (
+            "agent.block.read",
+            json!({"revision":"a".repeat(64),"messages":[
+                {"type":"system","content":"one"},
+                {"type":"user","content":"two","sequence":42}
+            ]}),
+        ),
+        ("agent.block.edit", json!(true)),
         ("agent.block.snapshot", json!(true)),
         ("agent.block.restore", json!(true)),
         ("agent.config.set", json!(true)),

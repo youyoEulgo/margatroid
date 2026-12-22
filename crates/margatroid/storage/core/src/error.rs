@@ -10,6 +10,7 @@ pub enum StorageErrorKind {
     SchemaMismatch,
     LifecycleMismatch,
     BlockMissing,
+    BlockConflict,
     InvalidRange,
     ConfigInvalid,
     ConfigConflict,

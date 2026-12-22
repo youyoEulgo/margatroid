@@ -699,6 +699,62 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
 }
 
 #[tokio::test]
+async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletion() {
+    for temporary in [false, true] {
+        let mut f = Fixture::new();
+        f.create("conversation", temporary).await;
+        let block = || "conversation".to_owned();
+        let read = || Host::BlockRead { block: block() };
+        let input = json!([user("a"), user("b"), user("c")]);
+        let saved = f
+            .host(Host::HistoryAppend(serde_json::from_value(input).unwrap()))
+            .await
+            .unwrap();
+        let HostOutput::Message(messages) = saved else {
+            panic!()
+        };
+        let original = json!(messages);
+        f.value(Host::Set {
+            block: block(),
+            messages,
+        })
+        .await;
+        f.snapshot("conversation").await;
+        let before = f.value(read()).await;
+        assert_eq!(before["messages"], original);
+        let edit = |doc: &Value, rows: Value| Host::BlockEdit {
+            block: block(),
+            index: 1,
+            revision: doc["revision"].as_str().unwrap().into(),
+            messages: serde_json::from_value(rows).unwrap(),
+        };
+        f.value(edit(&before, json!([user("edited")]))).await;
+        let after = f.value(read()).await;
+        assert_eq!(
+            after["messages"],
+            json!([original[0], user("edited"), original[2]])
+        );
+        assert_eq!(
+            f.host(edit(&before, json!([]))).await.unwrap_err().kind,
+            "BlockConflict"
+        );
+        assert_eq!(f.value(read()).await, after);
+        f.value(edit(&after, json!([]))).await;
+        assert_eq!(
+            f.value(read()).await["messages"],
+            json!([original[0], original[2]])
+        );
+        let snapshots = f.snapshots("conversation").await;
+        f.restore(
+            "conversation",
+            snapshots["snapshots"][0]["snapshot_id"].as_u64().unwrap(),
+        )
+        .await;
+        assert_eq!(f.value(read()).await["messages"], original);
+    }
+}
+
+#[tokio::test]
 async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_atomic() {
     let mut f = Fixture::new();
     let block = String::from("session");

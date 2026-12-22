@@ -940,6 +940,18 @@ fn prepare_request(
                 messages: messages(m.messages)?
             })
         ),
+        ClientMessage::AgentBlockRead { message: m, .. } => {
+            operation!(m, Host(HostAction::BlockRead { block: m.block }))
+        }
+        ClientMessage::AgentBlockEdit { message: m, .. } => operation!(
+            m,
+            Host(HostAction::BlockEdit {
+                block: m.block,
+                index: m.index,
+                revision: m.revision,
+                messages: messages(m.messages)?
+            })
+        ),
         ClientMessage::AgentBlockSnapshot { message: m, .. } => {
             operation!(m, Host(HostAction::Snapshot { block: m.block }))
         }

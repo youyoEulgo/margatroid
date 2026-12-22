@@ -81,6 +81,38 @@ pub(crate) fn execute(
             )
             .map_err(failed)?;
         }
+        BlockRead { block } => {
+            let (messages, revision) =
+                storage_core::read_block_versioned(storage, &block, Some(instance))
+                    .map_err(failed)?;
+            let messages: Message =
+                serde_json::from_value(Value::Array(messages)).map_err(invalid)?;
+            return Ok(HostOutput::Value(
+                serde_json::json!({"messages": messages, "revision": revision}),
+            ));
+        }
+        BlockEdit {
+            block,
+            index,
+            revision,
+            messages,
+        } => {
+            if messages.len() > 1 {
+                return Err(MessageFailure::new(
+                    "InvalidMessage",
+                    "expected zero or one message",
+                ));
+            }
+            storage_core::edit_block_message(
+                storage,
+                &block,
+                Some(instance),
+                &revision,
+                index,
+                rows(messages)?.pop(),
+            )
+            .map_err(failed)?;
+        }
         Set { block, messages } => replace(block, All, rows(messages)?)?,
         Append { block, messages } => replace(block, Index(-1), rows(messages)?)?,
         Insert {

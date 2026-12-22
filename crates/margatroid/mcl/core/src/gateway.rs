@@ -16,6 +16,15 @@ pub enum HostAction {
         block: String,
         temporary: bool,
     },
+    BlockRead {
+        block: String,
+    },
+    BlockEdit {
+        block: String,
+        index: u64,
+        revision: String,
+        messages: Message,
+    },
     Set {
         block: String,
         messages: Message,

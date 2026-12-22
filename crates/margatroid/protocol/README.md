@@ -33,6 +33,8 @@
 | `agent.model.set` | `parameters` 对象 | `true` |
 | `agent.block.create` | `block`、`temporary?`（默认 false） | `true` |
 | `agent.block.set`、`agent.block.append` | `block`、`messages` | `true` |
+| `agent.block.read` | `block` | `{messages: 标准消息数组, revision: string}` |
+| `agent.block.edit` | `block`、`index`（u64）、`revision`、`messages` | `true` |
 | `agent.block.snapshot` | `block` | `true` |
 | `agent.block.snapshots` | `block` | 含 `timeline` 和 `snapshots` 的对象 |
 | `agent.block.restore` | `block`、`id`（快照编号，非信封请求 ID） | `true` |
@@ -44,7 +46,9 @@
 
 `agent.config.read` 返回 TOML 原文及其 SHA-256（`revision` 为 64 位小写十六进制），不限制读取长度。`agent.config.update` 提交读取时的 `revision` 和替换全文；版本冲突时重新读取。允许空 TOML，更新上限为 1 MiB（按 UTF-8 字节计）。协议不解释配置字段。`agent.wrapper.set` 只切换运行时已导入的 wrapper，`null` 清除选择，不写配置。
 
-操作的 `messages` 使用标准消息数组（system、user、assistant、tool_call），不得指定 `sequence`。发送用户输入只接受非空 user 序列。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、追加历史或开始回合。例如：
+`agent.block.read` 返回完整数组及同一版本的 `revision`（64 位小写十六进制字符串）。消息可带真实历史 `sequence`。`agent.block.edit` 使用读取时的 `revision` 和数组的零基 `index`（不是 `sequence`）；`messages: []` 删除该行，单条消息替换该行，不接受多条。版本过期返回 `error.code: "BlockConflict"`，需重新读取并确认目标行。
+
+请求的 `messages` 使用标准消息数组（system、user、assistant、tool_call），不得指定 `sequence`。发送用户输入只接受非空 user 序列。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、追加历史或开始回合。例如：
 
 ```json
 {"type":"agent.tool.call","id":"run-1","message":{"address":"/demo/assistant","messages":[{"type":"assistant","tool_calls":[{"id":"call-1","tool_name":"lookup","arguments":"{}"}]}]}}

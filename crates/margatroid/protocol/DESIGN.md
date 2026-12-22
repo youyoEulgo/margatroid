@@ -93,6 +93,8 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentBlockCreate { id: String, message: AgentBlockCreateDto }
     AgentBlockSet { id: String, message: AgentBlockMessagesDto }
     AgentBlockAppend { id: String, message: AgentBlockMessagesDto }
+    AgentBlockRead { id: String, message: AgentBlockDto }
+    AgentBlockEdit { id: String, message: AgentBlockEditDto }
     AgentBlockSnapshot { id: String, message: AgentBlockDto }
     AgentBlockSnapshots { id: String, message: AgentBlockDto }
     AgentBlockRestore { id: String, message: AgentBlockRestoreDto }
@@ -225,6 +227,8 @@ AgentWrapperSetDto { address: AddressDto, alias: Option<String> }
 AgentModelSetDto { address: AddressDto, parameters: serde_json::Map<String, Value> }
 AgentBlockCreateDto { address: AddressDto, block: String, temporary: bool }--省略temporary取false
 AgentBlockMessagesDto { address: AddressDto, block: String, messages: Vec<AgentMessageDto> }
+AgentBlockEditDto { address: AddressDto, block: String, index: u64, revision: String, messages: Vec<AgentMessageDto> }
+    行为：parse_client_message对Read和Edit调用validate_target(address)、validate_identifier(block)。Edit另要求valid_revision(revision)、messages长度不超过1，再调用validate_messages校验原始数组，禁止显式sequence（包括null）。
 AgentBlockDto { address: AddressDto, block: String }
 AgentBlockRestoreDto { address: AddressDto, block: String, id: u64 }
 AgentToolImportDto { address: AddressDto, alias: String, locator: String }
@@ -391,9 +395,11 @@ AgentOperationResultDto
     error: Option<ProtocolErrorDto>
 AgentOperationResultKind：对应请求名追加.result
     MessageSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ConfigRead / ConfigUpdate / WrapperSet / ModelSet
-    BlockCreate / BlockSet / BlockAppend / BlockSnapshot / BlockSnapshots / BlockRestore
+    BlockCreate / BlockSet / BlockAppend / BlockRead / BlockEdit / BlockSnapshot / BlockSnapshots / BlockRestore
     TurnStart / TurnFinish / Wake / ToolImport / ToolCall
-    行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求标准消息数组并校验AgentMessageDto与内部消息字段；ConfigGet要求对象，ConfigRead要求对象仅含不限长度的content字符串和通过valid_revision的revision字符串，BlockSnapshots要求timeline对象和snapshots数组；其余要求布尔true。配置与错误详情不按消息解释。
+    行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求valid_message_result(data)；BlockRead要求对象仅含通过valid_revision的revision字符串和通过valid_message_result的messages。ConfigGet要求对象，ConfigRead要求对象仅含不限长度的content字符串和通过valid_revision的revision字符串，BlockSnapshots要求timeline对象和snapshots数组；其余含BlockEdit要求布尔true。配置与错误详情不按消息解释。
+valid_message_result(value: &Value) -> Result<bool, ProtocolError>
+    行为：先validate_internal_message_fields，允许合法历史sequence；再要求standard_messages且可解码为Vec<AgentMessageDto>。
 ```
 
 # error

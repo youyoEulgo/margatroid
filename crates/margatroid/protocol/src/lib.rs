@@ -214,7 +214,8 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
             validate_target(&message.address)?;
             validate_identifier(&message.block)?;
         }
-        ClientMessage::AgentBlockSnapshot { message, .. }
+        ClientMessage::AgentBlockRead { message, .. }
+        | ClientMessage::AgentBlockSnapshot { message, .. }
         | ClientMessage::AgentBlockSnapshots { message, .. } => {
             validate_target(&message.address)?;
             validate_identifier(&message.block)?;
@@ -222,6 +223,14 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
         ClientMessage::AgentBlockRestore { message, .. } => {
             validate_target(&message.address)?;
             validate_identifier(&message.block)?;
+        }
+        ClientMessage::AgentBlockEdit { message, .. } => {
+            validate_target(&message.address)?;
+            validate_identifier(&message.block)?;
+            if !valid_revision(&message.revision) || message.messages.len() > 1 {
+                return Err(invalid("invalid block edit"));
+            }
+            validate_messages(&raw["message"]["messages"])?;
         }
         ClientMessage::AgentBlockSet { message, .. }
         | ClientMessage::AgentBlockAppend { message, .. } => {
@@ -929,9 +938,11 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         let data = &value["data"];
         let valid = match operation {
             TurnStart => data.as_str().is_some_and(valid_request_id),
-            Evaluate | ToolCall => {
-                validate_internal_message_fields(data)?;
-                standard_messages(data) && Vec::<AgentMessageDto>::deserialize(data).is_ok()
+            Evaluate | ToolCall => valid_message_result(data)?,
+            BlockRead => {
+                data.as_object().is_some_and(|fields| fields.len() == 2)
+                    && data["revision"].as_str().is_some_and(valid_revision)
+                    && valid_message_result(&data["messages"])?
             }
             ConfigGet => data.is_object(),
             ConfigRead => {
@@ -1095,6 +1106,11 @@ fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
     }
     Ok(())
 }
+fn valid_message_result(value: &Value) -> Result<bool, ProtocolError> {
+    validate_internal_message_fields(value)?;
+    Ok(standard_messages(value) && Vec::<AgentMessageDto>::deserialize(value).is_ok())
+}
+
 fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> {
     match value {
         Value::Array(items) => {

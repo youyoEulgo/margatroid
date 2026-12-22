@@ -19,3 +19,8 @@ Advanced → Configuration edits the current Agent's `setting.toml`, including
 `initialization.custom`. Save validates TOML and checks the last read revision.
 On conflict, copy the draft before reloading. Saving does not restart the Driver
 or activate a model or wrapper. Keep `[execution]` even when omitting `wrapper`.
+
+Advanced → Context reads `conversation` together with its revision. Select a row
+to edit its text or JSON in place, or confirm deletion. The change affects live
+context only. If the block changed, reload and select the row again. Slices and
+combined expressions are read-only; their indices are not block positions.

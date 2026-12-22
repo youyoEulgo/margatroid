@@ -882,6 +882,59 @@ fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
 }
 
 #[test]
+fn block_edit_replaces_or_deletes_one_row_and_rejects_stale_reads() {
+    let mut h = Harness::new();
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "block-editor");
+    let mut call = |kind: &str, mut fields: Value| {
+        fields["block"] = json!("conversation");
+        h.operation(&mut socket, kind, kind, fields);
+        let reply = h.next(&mut socket, |v| v["id"] == kind);
+        assert_eq!(reply["type"], format!("{kind}.result"));
+        reply
+    };
+    assert_eq!(call("agent.block.create", json!({}))["data"], true);
+    let first = json!({"type":"system","content":"keep"});
+    let second = json!({"type":"user","content":"old","data":[]});
+    let replacement = json!({"type":"user","content":"new","data":[]});
+    assert_eq!(
+        call("agent.block.set", json!({"messages":[first,second]}))["data"],
+        true
+    );
+    let initial = call("agent.block.read", json!({}));
+    assert_eq!(initial["data"]["messages"], json!([first, second]));
+    let revision = &initial["data"]["revision"];
+    let invalid = call(
+        "agent.block.edit",
+        json!({"index":1,"revision":revision,"messages":[first,second]}),
+    );
+    assert_eq!(invalid["error"]["code"], "InvalidRequest");
+    let replaced = call(
+        "agent.block.edit",
+        json!({"index":1,"revision":revision,"messages":[replacement]}),
+    );
+    assert_eq!(replaced["data"], true, "{replaced}");
+    let stale = call(
+        "agent.block.edit",
+        json!({"index":1,"revision":revision,"messages":[]}),
+    );
+    assert_eq!(stale["error"]["code"], "BlockConflict", "{stale}");
+    assert!(stale.get("data").is_none());
+    let current = call("agent.block.read", json!({}));
+    assert_eq!(current["data"]["messages"], json!([first, replacement]));
+    assert_ne!(&current["data"]["revision"], revision);
+    let deleted = call(
+        "agent.block.edit",
+        json!({"index":0,"revision":current["data"]["revision"],"messages":[]}),
+    );
+    assert_eq!(deleted["data"], true, "{deleted}");
+    assert_eq!(
+        call("agent.block.read", json!({}))["data"]["messages"],
+        json!([replacement])
+    );
+}
+
+#[test]
 fn operations_use_registered_target_and_return_unwrapped_values() {
     let mut h = Harness::new();
     let mut socket = h.connect();

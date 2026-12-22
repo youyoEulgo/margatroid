@@ -3,6 +3,8 @@ import { defineStore } from 'pinia';
 import {
   parseServerMessage,
   isAgentConfigDocument,
+  isAgentBlockDocument,
+  type AgentBlockDocument,
   type AgentConfigDocument,
   isRecord,
   isAgentMessage,
@@ -65,6 +67,8 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.model.set': 'agent.model.set.result',
   'agent.block.create': 'agent.block.create.result',
   'agent.block.set': 'agent.block.set.result',
+  'agent.block.read': 'agent.block.read.result',
+  'agent.block.edit': 'agent.block.edit.result',
   'agent.block.append': 'agent.block.append.result',
   'agent.block.snapshot': 'agent.block.snapshot.result',
   'agent.block.snapshots': 'agent.block.snapshots.result',
@@ -1588,6 +1592,27 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       'agent.block.create',
     );
   }
+  async function readAgentBlock(block: string): Promise<AgentBlockDocument> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    const target = agentOperationTarget();
+    const data = await request({ type: 'agent.block.read', id: randomId(), message: { address: target.agent, block } }, target);
+    if (!isAgentBlockDocument(data)) throw new Error('Invalid block document');
+    return data;
+  }
+  async function editAgentBlockMessage(
+    block: string, index: number, revision: string, replacement: RequestAgentMessage | null,
+  ): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid message index');
+    if (!/^[0-9a-f]{64}$/.test(revision)) throw new Error('Invalid block revision');
+    const messages: [] | [RequestAgentMessage] = replacement === null ? [] : [replacement];
+    validMessages(messages);
+    const target = agentOperationTarget();
+    return requireTrue(await request({
+      type: 'agent.block.edit', id: randomId(),
+      message: { address: target.agent, block, index, revision, messages },
+    }, target), 'agent.block.edit');
+  }
   async function setAgentBlock(block: string, messages: RequestAgentMessage[]): Promise<true> {
     if (!validBlockName(block)) throw new Error('Block name is invalid');
     validMessages(messages);
@@ -2391,6 +2416,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.model.set.result':
       case 'agent.block.create.result':
       case 'agent.block.set.result':
+      case 'agent.block.edit.result':
       case 'agent.block.append.result':
       case 'agent.block.snapshot.result':
       case 'agent.block.restore.result':
@@ -2402,6 +2428,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.evaluate.result':
       case 'agent.tool.call.result':
         settleOperation(event, expectedMessages);
+        break;
+      case 'agent.block.read.result':
+        settleOperation(event, isAgentBlockDocument);
         break;
       case 'agent.config.read.result':
         settleOperation(event, isAgentConfigDocument);
@@ -2702,6 +2731,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     setAgentModel,
     createAgentBlock,
     setAgentBlock,
+    readAgentBlock,
+    editAgentBlockMessage,
     appendAgentBlock,
     snapshotAgentBlock,
     listAgentBlockSnapshots,

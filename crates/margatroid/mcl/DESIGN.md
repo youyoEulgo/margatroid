@@ -113,6 +113,7 @@ control::import(world: &World, owner: Entity, address: String, alias: String, wr
     行为：验证别名、资源类型、根和现有登记冲突；阻塞线程resolve_file后检查取消，提交ImportTool或ImportSandbox并等真实oneshot。
 data::execute(storage: &AgentStorage, instance: &str, turn: Option<String>, action: HostAction) -> Result<HostOutput, MessageFailure>
     行为：Create选择是否携带实例；Set、Append、Insert、Remove、Clear映射为ReplaceMessages，使用All、Index或Range。
+        BlockRead调用read_block_versioned，解码标准消息，交付{messages, revision}；BlockEdit拒绝多条输入，调用edit_block_message按版本与零基下标替换单条或删除（空序列）。
         Move调用move_block_messages，Take调用take_block_message并返回零或一条消息。快照调用snapshot_block、read_block_snapshots或restore_block。
         HistoryAppend序列化标准消息并通过append_message_history取得带序号的结果；Record经validate_record限定tag或error后走同一入口。
         ConfigRead读取原文和版本并返回{content,revision}，ConfigUpdate将完整原文及期望版本交存储校验并替换，不激活配置。
@@ -177,6 +178,7 @@ Effect(Arc<[Arc<EffectStep>]>)
         行为：顺序传递每步返回值；首个错误携带阶段名与从1开始的序号返回。
 MessageAction = Evaluate(Expression) | Execute(Arc<EffectStep>, Message)
 HostAction = Send(Message) | Create{block,temporary} | Set{block,messages} | Append{block,messages} | Insert{block,index,messages} | Remove{block,start,end}
+    | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:Message}
     | Clear{block} | Move{from,to} | Take{block} | Snapshot{block} | Snapshots{block} | Restore{block,id} | HistoryAppend(Message) | Record(Value)
     | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
     | SetWrapper(Option<String>) | StartTurn | FinishTurn(String) | Ready | Wake
