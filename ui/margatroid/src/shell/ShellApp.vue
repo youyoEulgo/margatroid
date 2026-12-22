@@ -38,6 +38,7 @@ const {
   workspaceSnapshots,
   agentUiBundle,
   agentUiLoading,
+  agentUiError,
   agentLogHistoryLoaded,
   selectedSessionLogs,
   selectedMclEntries,
@@ -106,6 +107,7 @@ const channelLabel = computed(() => {
 const uiState = computed(() => {
   if (!selectedAgent.value) return 'Choose an agent to load its Driver UI.';
   if (agentUiLoading.value) return 'Loading Driver UI…';
+  if (agentUiError.value) return agentUiError.value;
   if (!agentUiBundle.value) return 'No Driver UI.';
   return '';
 });
@@ -156,7 +158,7 @@ function selectMember(agent: string | null, path?: string) {
 }
 function directoryBaseName(value: string): string {
   const base = value.trim().split(/[\\/]/u).filter(Boolean).pop() ?? '';
-  return base.replace(/[\\/:\x00-\x1f\x7f]+/gu, '-').trim() || 'workspace';
+  return base.replace(/[\\/:\p{Cc}]+/gu, '-').trim() || 'workspace';
 }
 function uniqueWorkspaceNode(base: string): string {
   const used = new Set(
@@ -490,15 +492,15 @@ onBeforeUnmount(() => {
             :class="{ active: activityTab === 'mcl' }"
             @click="activityTab = 'mcl'"
           >
-            MCL <span>{{ selectedMclEntries.length }}</span>
+            Audit <span>{{ selectedMclEntries.length }}</span>
           </button>
         </div>
         <div v-if="activityTab === 'mcl'" class="activity-list">
           <div v-if="!selectedMclEntries.length" class="activity-empty">
-            No MCL records for the selected agent
+            No operation audit records for the selected agent
           </div>
           <article v-for="record in selectedMclEntries" :key="record.key" class="mcl-entry">
-            <code>{{ record.content || 'MCL command' }}</code>
+            <code>{{ record.content || 'operation' }}</code>
             <small>{{ formatRecordTime(record.timestamp, true) }}</small>
           </article>
         </div>

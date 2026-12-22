@@ -11,7 +11,6 @@ import {
 interface DriverBootstrap {
   endpoint: string;
   address: string;
-  contextPath?: string;
 }
 const driverBoot: DriverBootstrap | undefined = (
   window as unknown as { __MARGATROID_DRIVER__?: DriverBootstrap }
@@ -26,10 +25,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Circle,
-  CircleDot,
-  ShieldCheck,
-  ShieldOff,
   CloudOff,
   Command,
   ImagePlus,
@@ -73,7 +68,6 @@ import {
 const store = useWorkbenchStore();
 const {
   endpoint,
-  driverContextPath,
   tokenUsage,
   contextTokens,
   contextWindowTokens,
@@ -96,7 +90,6 @@ const {
   sidebarTree,
   toolOptions,
   sandboxOptions,
-  resourceWriteInFlight,
   visibleMessages,
   selectedMclEntries,
   selectedSessionLogs,
@@ -136,7 +129,6 @@ watch(
     compactNotice.value = "";
     importingImages.value = false;
     submittingMessage.value = false;
-    sendStage.value = null;
     uploadMenuOpen.value = false;
     modelMenuOpen.value = false;
     if (imagePicker.value) imagePicker.value.value = "";
@@ -152,21 +144,6 @@ const canEditComposer = computed(
     !submittingMessage.value &&
     !compacting.value,
 );
-async function compactContext() {
-  if (!canEditComposer.value || compacting.value) return;
-  compacting.value = true;
-  compactNotice.value = "";
-  composerError.value = "";
-  try {
-    await store.compactContext();
-    compactNotice.value = "Compaction requested.";
-    uploadMenuOpen.value = false;
-  } catch {
-    composerError.value = "Compaction request failed";
-  } finally {
-    compacting.value = false;
-  }
-}
 async function importFiles(files: File[]) {
   if (!canEditComposer.value || importingImages.value || !files.length) return;
   const generation = draftGeneration;
@@ -238,7 +215,6 @@ function pasteImages(event: ClipboardEvent) {
 }
 
 const submittingMessage = ref(false);
-const sendStage = ref<"injecting" | "waking" | null>(null);
 const draftInput = ref<HTMLTextAreaElement | null>(null);
 const messageList = ref<HTMLElement | null>(null);
 const conversationPane = ref<HTMLElement | null>(null);
@@ -257,7 +233,6 @@ const settingsOpen = ref(false);
 const settingsTab = ref<"connection" | "models">("connection");
 const logFilter = ref<"all" | "errors">("all");
 const endpointDraft = ref(endpoint.value);
-const contextPathDraft = ref(driverContextPath.value);
 const formError = ref("");
 const activityLogs = computed(() => selectedSessionLogs.value);
 const displayedLogs = computed(() => {
@@ -354,8 +329,9 @@ async function chooseModel(id: string) {
   composerError.value = "";
   try {
     await store.selectModel(id);
-  } catch {
-    composerError.value = "Model change failed";
+  } catch (error) {
+    composerError.value =
+      error instanceof Error ? error.message : "Model change failed";
   } finally {
     modelSwitching.value = false;
   }
@@ -458,13 +434,6 @@ function closeOverlaysOnEscape(event: KeyboardEvent) {
   sidebarOpen.value = false;
 }
 
-function onComposerEnter(event: KeyboardEvent) {
-  // Enter confirms an IME candidate instead of sending while composing.
-  if (event.isComposing || event.keyCode === 229) return;
-  event.preventDefault();
-  void submitMessage();
-}
-
 let driverSelectionWatch: (() => void) | undefined;
 function selectDriverAgent() {
   if (!driverBoot) return;
@@ -482,8 +451,6 @@ onMounted(() => {
   if (driverBoot) {
     store.endpoint = driverBoot.endpoint;
     endpointDraft.value = driverBoot.endpoint;
-    if (driverBoot.contextPath)
-      store.driverContextPath = driverBoot.contextPath;
     driverSelectionWatch = watch(() => store.sidebarTree, selectDriverAgent, {
       deep: true,
       immediate: true,
@@ -514,42 +481,13 @@ onBeforeUnmount(() => {
   store.disconnect();
 });
 
-async function submitMessage() {
-  const text = draft.value.trim();
-  if (
-    (!text && !draftImages.value.length) ||
-    !canEditComposer.value ||
-    importingImages.value
-  )
-    return;
-  const generation = draftGeneration;
-  submittingMessage.value = true;
-  composerError.value = "";
-  try {
-    await store.sendMessage(text, wireImages(draftImages.value), (stage) => {
-      if (generation === draftGeneration) sendStage.value = stage;
-    });
-    if (generation !== draftGeneration) return;
-    draft.value = "";
-    draftImages.value = [];
-    followMessages.value = true;
-    nextTick(scrollMessages);
-  } catch (error) {
-    if (generation === draftGeneration) composerError.value = "Send failed";
-  } finally {
-    if (generation === draftGeneration) {
-      submittingMessage.value = false;
-      sendStage.value = null;
-    }
-  }
-}
-
 async function runAgentAction(action: () => Promise<unknown>) {
   try {
     await action();
-  } catch {
+  } catch (error) {
     if (connectionStatus.value === "online")
-      composerError.value = "Action failed";
+      composerError.value =
+        error instanceof Error ? error.message : "Action failed";
   }
 }
 
@@ -557,36 +495,14 @@ async function runWorkspaceAction(action: () => Promise<unknown>) {
   try {
     await action();
     workspaceNotice.value = "";
-  } catch {
-    workspaceNotice.value = "Workspace operation failed";
+  } catch (error) {
+    workspaceNotice.value =
+      error instanceof Error ? error.message : "Workspace operation failed";
   }
 }
 
 function abortTurn() {
   void runAgentAction(() => store.abortTurn());
-}
-
-const NO_SANDBOX = "";
-const sandboxChoices = computed(() => [
-  {
-    value: NO_SANDBOX,
-    label: "None",
-    hint: "No sandbox: tools run with the daemon user permissions",
-  },
-  ...sandboxOptions.value.options.map((resource) => ({
-    value: resource,
-    label: resource,
-    hint: resource,
-  })),
-]);
-const sandboxSelection = computed(
-  () => sandboxOptions.value.activated[0] ?? NO_SANDBOX,
-);
-
-function selectSandbox(value: string) {
-  void runAgentAction(() =>
-    store.setSandbox(value === NO_SANDBOX ? null : value),
-  );
 }
 
 function selectWorkspace(key: string) {
@@ -610,14 +526,12 @@ function openAdvanced() {
 function openSettings() {
   settingsTab.value = "connection";
   endpointDraft.value = endpoint.value;
-  contextPathDraft.value = driverContextPath.value;
   formError.value = "";
   settingsOpen.value = true;
 }
 
 function saveSettings() {
   try {
-    driverContextPath.value = contextPathDraft.value.trim();
     if (store.connect(endpointDraft.value)) settingsOpen.value = false;
     else formError.value = "Check the WebSocket endpoint";
   } catch {
@@ -843,7 +757,6 @@ function showsMeta(index: number): boolean {
 // them never depends on which message they came from.
 type RowKind =
   | "images"
-  | "compact"
   | "thinking"
   | "content"
   | "error"
@@ -881,10 +794,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
     }
     if (message.role === "tag") {
       push("tagGroup");
-      return;
-    }
-    if (message.role === "compact") {
-      push("compact");
       return;
     }
     if (message.role === "assistant") {
@@ -1093,21 +1002,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
                     </div>
                   </div>
                 </details>
-                <details
-                  v-else-if="row.kind === 'compact'"
-                  class="message-disclosure message-compact"
-                >
-                  <summary>Compacted context</summary>
-                  <div
-                    class="message-content message-compact-content"
-                    v-html="
-                      renderMarkdown(
-                        row.message.content,
-                        markdownContext(row.message),
-                      )
-                    "
-                  ></div>
-                </details>
                 <div
                   v-else-if="row.kind === 'images'"
                   class="image-row history-image-row"
@@ -1296,7 +1190,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           :class="{ active: activityTab === 'mcl' }"
           @click="activityTab = 'mcl'"
         >
-          MCL <span>{{ mclRecords.length }}</span>
+          Audit <span>{{ mclRecords.length }}</span>
         </button>
       </div>
       <div
@@ -1307,7 +1201,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
         aria-labelledby="mcl-tab"
       >
         <p v-if="!mclRecords.length" class="activity-empty">
-          No MCL records for the selected agent
+          No operation audit records for the selected agent
         </p>
         <details
           v-for="record in mclRecords"
@@ -1315,7 +1209,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           class="mcl-audit-entry"
         >
           <summary>
-            #{{ record.sequence }} · {{ record.content || "MCL command" }} ·
+            #{{ record.sequence }} · {{ record.content || "operation" }} ·
             {{ formatTime(record.timestamp) }}
           </summary>
           <pre>{{ metadataText(record.payload) }}</pre>
@@ -1444,20 +1338,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
             placeholder="ws://127.0.0.1:3939/ws"
             @keydown.enter="saveSettings"
           />
-          <label class="field-label" for="context-path"
-            >Driver context path</label
-          >
-          <input
-            id="context-path"
-            v-model="contextPathDraft"
-            class="field-input"
-            placeholder="Path defined by your driver"
-            @keydown.enter="saveSettings"
-          />
-          <p class="field-label">
-            Driver-defined destination for messages. Change only if your driver
-            uses a different path.
-          </p>
           <p v-if="formError" class="form-error">{{ formError }}</p>
           <div class="dialog-actions">
             <button class="secondary-button" @click="settingsOpen = false">

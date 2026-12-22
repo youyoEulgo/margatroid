@@ -960,3 +960,25 @@
   color: var(--mg-text-quaternary);
   font-size: 11px;
 }
+
+.advanced-import {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--mg-border-l1);
+  border-radius: 8px;
+}
+
+.advanced-import > summary {
+  color: var(--mg-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.advanced-import .schema-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

@@ -19,12 +19,28 @@ import {
 const store = useWorkbenchStore();
 const { modelConfigContent, modelConfigError, modelConfigLoading } = storeToRefs(store);
 const routes = ref<ModelRoute[]>([]);
+const mode = ref<'form' | 'raw'>('form');
+const rawDraft = ref('');
 const initialized = ref(false);
 const dirty = ref(false);
 const saving = ref(false);
 const notice = ref('');
 const externalChange = ref(false);
 const rowError = ref<number | null>(null);
+let draftRevision = 0;
+let baseContent: string | null = null;
+let editorKeyCounter = 0;
+
+function withEditorKeys(routes: ModelRoute[]): ModelRoute[] {
+  for (const route of routes) {
+    if (!route.editorKey) route.editorKey = `route-${++editorKeyCounter}`;
+  }
+  return routes;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function blankRoute(): ModelRoute {
   return {
@@ -34,13 +50,14 @@ function blankRoute(): ModelRoute {
     apiType: 'chat_completions',
     baseUrl: '',
     apiKey: '',
-    contextWindow: '1m',
+    contextWindow: '',
     thinking: '',
     reasoningEffort: '',
     providerConfig: null,
     providerConfigText: '',
     extra: {},
     providerConfigJsonError: null,
+    editorKey: `route-${++editorKeyCounter}`,
   };
 }
 
@@ -48,15 +65,91 @@ const canSave = computed(
   () => initialized.value && dirty.value && !saving.value && !modelConfigLoading.value,
 );
 
+function syncProviderConfigText(route: ModelRoute) {
+  route.providerConfigText = route.providerConfig
+    ? JSON.stringify(route.providerConfig, null, 2)
+    : '';
+  route.providerConfigJsonError = null;
+}
+
+function providerConfigTextChanged(route: ModelRoute) {
+  route.providerConfigJsonError = null;
+  const text = route.providerConfigText.trim();
+  if (!text) {
+    route.providerConfig = null;
+    markDirty();
+    return;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!isObject(parsed)) {
+      route.providerConfigJsonError = 'provider_config must be a JSON object.';
+    } else {
+      route.providerConfig = parsed;
+    }
+  } catch {
+    route.providerConfigJsonError = 'provider_config must be valid JSON.';
+  }
+  markDirty();
+}
+
+function defaultProviderConfig(provider: string): Record<string, unknown> | null {
+  switch (provider) {
+    case 'azure':
+      return {
+        deployment: '',
+        api_version: 'v1',
+        auth_mode: 'api_key',
+        endpoint_mode: 'v1',
+        developer_role: false,
+      };
+    case 'codex':
+      return {
+        account_id: '',
+        transport: 'sse',
+        supports_max_output_tokens: true,
+        developer_role: true,
+      };
+    case 'vertex':
+      return {
+        auth: 'api_key',
+        endpoint_scope: 'project',
+        project: '',
+        location: '',
+        publisher: 'google',
+      };
+    case 'bedrock':
+      return {
+        region: '',
+        auth: { type: 'bearer', token: '' },
+        cache: { ttl: 'default' },
+      };
+    case 'google':
+    case 'mistral':
+    case 'pi':
+      return {};
+    default:
+      return null;
+  }
+}
+
 watch(
   modelConfigContent,
   (content) => {
     if (content === null) return;
-    const parsed = parseModelConfig(content);
-    if (!initialized.value || !dirty.value) {
-      routes.value = parsed;
+    if (!initialized.value) {
+      routes.value = withEditorKeys(parseModelConfig(content));
+      rawDraft.value = content;
+      baseContent = content;
       initialized.value = true;
-    } else if (serializeModelConfig(parsed) !== serializeModelConfig(routes.value)) {
+      return;
+    }
+    if (!dirty.value) {
+      routes.value = withEditorKeys(parseModelConfig(content));
+      rawDraft.value = content;
+      baseContent = content;
+      externalChange.value = false;
+    } else if (content !== baseContent) {
       externalChange.value = true;
     }
   },
@@ -65,6 +158,7 @@ watch(
 
 function markDirty() {
   dirty.value = true;
+  draftRevision += 1;
   notice.value = '';
   rowError.value = null;
 }
@@ -89,13 +183,8 @@ function clearUnsupportedAdvanced(route: ModelRoute) {
 function providerChanged(route: ModelRoute) {
   const supported = supportedApiTypes(route.provider);
   if (!supported.includes(route.apiType)) route.apiType = supported[0] ?? 'chat_completions';
-  if (providerNeedsConfig(route.provider)) {
-    route.providerConfig = {};
-    route.providerConfigText = '{}';
-  } else {
-    route.providerConfig = null;
-    route.providerConfigText = '';
-  }
+  route.providerConfig = defaultProviderConfig(route.provider);
+  syncProviderConfigText(route);
   clearUnsupportedAdvanced(route);
   markDirty();
 }
@@ -109,84 +198,222 @@ function thinkingChanged(route: ModelRoute) {
   if (!thinkingOptions(route).includes(route.thinking)) route.thinking = '';
   if (!effortOptions(route).includes(route.reasoningEffort)) route.reasoningEffort = '';
   if (
-    route.provider === 'deepseek' &&
-    route.apiType === 'chat_completions' &&
+    ['openai', 'azure', 'codex'].includes(route.provider) &&
     route.thinking === 'enabled' &&
     !route.reasoningEffort
   )
-    route.reasoningEffort = 'high';
+    route.reasoningEffort = 'medium';
+  if (route.provider === 'anthropic' && route.thinking !== 'adaptive')
+    route.reasoningEffort = '';
+  if (route.provider === 'deepseek' && route.apiType === 'chat_completions') {
+    if (route.thinking !== 'enabled') route.reasoningEffort = '';
+    else if (!route.reasoningEffort) route.reasoningEffort = 'high';
+  }
   markDirty();
 }
 
-function parseProviderConfig(route: ModelRoute): boolean {
-  route.providerConfigJsonError = null;
-  if (!route.providerConfigText.trim()) {
-    route.providerConfig = null;
-    return true;
+function displayOptions(values: readonly string[]) {
+  return values.map((value) => ({ value, label: value === '' ? 'Default' : value }));
+}
+
+function apiKeyLabel(route: ModelRoute): string {
+  if (route.provider === 'codex') return 'Access token';
+  if (route.provider === 'azure' && configValue(route, 'auth_mode') === 'bearer_token')
+    return 'Bearer token';
+  if (route.provider === 'vertex' && configValue(route, 'auth') === 'access_token')
+    return 'Access token';
+  return 'API key';
+}
+
+function ensureProviderConfig(route: ModelRoute): Record<string, unknown> {
+  if (!isObject(route.providerConfig)) route.providerConfig = {};
+  return route.providerConfig;
+}
+
+function configValue(route: ModelRoute, path: string): unknown {
+  let cursor: unknown = route.providerConfig;
+  for (const part of path.split('.')) {
+    if (!isObject(cursor)) return undefined;
+    cursor = cursor[part];
   }
-  try {
-    const parsed: unknown = JSON.parse(route.providerConfigText);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      route.providerConfigJsonError = 'provider_config must be a JSON object.';
-      return false;
+  return cursor;
+}
+
+function setConfigValue(route: ModelRoute, path: string, value: unknown) {
+  const parts = path.split('.');
+  if (value === undefined || value === null || value === '') {
+    if (!isObject(route.providerConfig)) return;
+    let cursor: Record<string, unknown> = route.providerConfig;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const next = cursor[parts[index]!];
+      if (!isObject(next)) return;
+      cursor = next;
     }
-    route.providerConfig = parsed as Record<string, unknown>;
-    return true;
-  } catch {
-    route.providerConfigJsonError = 'provider_config must be valid JSON.';
-    return false;
+    delete cursor[parts[parts.length - 1]!];
+  } else {
+    const config = ensureProviderConfig(route);
+    let cursor: Record<string, unknown> = config;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      const key = parts[index]!;
+      if (!isObject(cursor[key])) cursor[key] = {};
+      cursor = cursor[key] as Record<string, unknown>;
+    }
+    cursor[parts[parts.length - 1]!] = value;
+  }
+  syncProviderConfigText(route);
+  markDirty();
+}
+
+function configText(route: ModelRoute, path: string): string {
+  const value = configValue(route, path);
+  return value === undefined || value === null ? '' : String(value);
+}
+
+function setConfigBoolean(route: ModelRoute, path: string, value: boolean) {
+  setConfigValue(route, path, value);
+}
+
+function setConfigNumber(route: ModelRoute, path: string, raw: string) {
+  if (!raw.trim()) {
+    setConfigValue(route, path, undefined);
+    return;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return;
+  setConfigValue(route, path, value);
+}
+
+function setVertexScope(route: ModelRoute, scope: string) {
+  setConfigValue(route, 'endpoint_scope', scope);
+  if (scope === 'collection') {
+    setConfigValue(route, 'project', undefined);
+    setConfigValue(route, 'location', undefined);
   }
 }
 
-function reload() {
-  externalChange.value = false;
-  notice.value = '';
-  dirty.value = false;
-  rowError.value = null;
-  routes.value = parseModelConfig(modelConfigContent.value);
-  initialized.value = modelConfigContent.value !== null;
-  store.requestModelConfig();
+function setBedrockAuthType(route: ModelRoute, type: string) {
+  const config = ensureProviderConfig(route);
+  config.auth =
+    type === 'sig_v4'
+      ? { type: 'sig_v4', access_key_id: '', secret_access_key: '' }
+      : { type: 'bearer', token: '' };
+  syncProviderConfigText(route);
+  markDirty();
+}
+
+function toolChoiceKind(route: ModelRoute, path: string): string {
+  const value = configValue(route, path);
+  if (typeof value === 'string') return value || 'default';
+  if (isObject(value) && value.type === 'function') return 'function';
+  return 'default';
+}
+
+function setToolChoice(route: ModelRoute, path: string, value: string) {
+  if (value === 'default') {
+    setConfigValue(route, path, undefined);
+    return;
+  }
+  if (value === 'function') {
+    setConfigValue(route, path, { type: 'function', function: { name: '' } });
+    return;
+  }
+  setConfigValue(route, path, value);
+}
+
+function setToolChoiceName(route: ModelRoute, path: string, name: string) {
+  const current = configValue(route, path);
+  const base = isObject(current) ? current : { type: 'function', function: {} };
+  const fn = isObject(base.function) ? base.function : {};
+  setConfigValue(route, path, {
+    type: 'function',
+    function: { ...fn, ...(name ? { name } : {}) },
+  });
 }
 
 function useServerVersion() {
-  if (modelConfigContent.value !== null) routes.value = parseModelConfig(modelConfigContent.value);
+  if (modelConfigContent.value !== null) {
+    routes.value = withEditorKeys(parseModelConfig(modelConfigContent.value));
+    rawDraft.value = modelConfigContent.value;
+    baseContent = modelConfigContent.value;
+  }
   dirty.value = false;
   externalChange.value = false;
+  rowError.value = null;
   notice.value = '';
+  draftRevision += 1;
+}
+
+function reload() {
+  dirty.value = false;
+  externalChange.value = false;
+  rowError.value = null;
+  notice.value = '';
+  draftRevision += 1;
+  if (modelConfigContent.value !== null) {
+    routes.value = withEditorKeys(parseModelConfig(modelConfigContent.value));
+    rawDraft.value = modelConfigContent.value;
+    baseContent = modelConfigContent.value;
+    initialized.value = true;
+  }
+  store.requestModelConfig();
+}
+
+function switchMode(next: 'form' | 'raw') {
+  if (next === mode.value) return;
+  if (next === 'raw') {
+    rawDraft.value =
+      dirty.value && mode.value === 'form'
+        ? serializeModelConfig(routes.value)
+        : (baseContent ?? rawDraft.value);
+    mode.value = 'raw';
+    return;
+  }
+  routes.value = withEditorKeys(parseModelConfig(rawDraft.value));
+  mode.value = 'form';
 }
 
 async function save() {
   if (!canSave.value) return;
   rowError.value = null;
-  const ids = new Set<string>();
-  for (const [index, route] of routes.value.entries()) {
-    if (!parseProviderConfig(route)) {
-      rowError.value = index;
-      notice.value = route.providerConfigJsonError ?? 'Invalid provider_config.';
-      return;
-    }
-    const error = validateModelRoute(route);
-    if (error) {
-      rowError.value = index;
-      notice.value = error;
-      return;
-    }
-    if (ids.has(route.id)) {
-      rowError.value = index;
-      notice.value = 'Route id must be unique across the file.';
-      return;
-    }
-    ids.add(route.id);
-  }
-  saving.value = true;
   notice.value = '';
+  let text = rawDraft.value;
+  if (mode.value === 'form') {
+    const ids = new Set<string>();
+    for (const [index, route] of routes.value.entries()) {
+      const error = validateModelRoute(route);
+      if (error) {
+        rowError.value = index;
+        notice.value = error;
+        return;
+      }
+      if (ids.has(route.id)) {
+        rowError.value = index;
+        notice.value = 'Route id must be unique across the file.';
+        return;
+      }
+      ids.add(route.id);
+    }
+    text = serializeModelConfig(routes.value);
+  }
+  if (new TextEncoder().encode(text).length > 1048576) {
+    notice.value = 'Model configuration exceeds the 1 MiB UTF-8 limit.';
+    return;
+  }
+  const submittedRevision = draftRevision;
+  saving.value = true;
   try {
-    await store.updateModelConfig(serializeModelConfig(routes.value));
-    dirty.value = false;
-    externalChange.value = false;
-    notice.value = 'Model configuration saved.';
-  } catch {
-    notice.value = 'Model configuration was not saved';
+    await store.updateModelConfig(text);
+    if (draftRevision === submittedRevision) {
+      dirty.value = false;
+      externalChange.value = false;
+      baseContent = modelConfigContent.value ?? text;
+      notice.value = 'Model configuration saved.';
+    } else {
+      notice.value = 'Earlier revision saved; newer edits remain unsaved.';
+    }
+  } catch (error) {
+    notice.value =
+      error instanceof Error ? error.message : 'Model configuration was not saved';
   } finally {
     saving.value = false;
   }
@@ -200,13 +427,18 @@ async function save() {
         <strong>models.toml</strong>
         <span>{{ routes.length }} route{{ routes.length === 1 ? '' : 's' }}</span>
       </div>
-      <button type="button" class="secondary-button" :disabled="modelConfigLoading" @click="reload">
-        Reload
-      </button>
+      <div class="model-config-actions">
+        <button type="button" class="secondary-button" @click="switchMode(mode === 'form' ? 'raw' : 'form')">
+          {{ mode === 'form' ? 'Edit TOML' : 'Edit form' }}
+        </button>
+        <button type="button" class="secondary-button" :disabled="modelConfigLoading" @click="reload">
+          Reload
+        </button>
+      </div>
     </div>
     <p class="field-hint">
-      Global daemon model routes. Every route needs a unique id, a provider/API pair, and valid
-      credentials. The composer lists route ids.
+      Global daemon model routes. Every route needs a unique id, provider/API pair, base URL and
+      valid credentials. The composer lists route ids.
     </p>
     <p v-if="externalChange" class="model-config-notice" role="status">
       The model file changed outside this editor.
@@ -214,131 +446,544 @@ async function save() {
         Use server version
       </button>
     </p>
-    <p v-if="modelConfigError && !initialized" class="form-error">
-      Model configuration is unavailable
+    <p v-if="modelConfigError" class="form-error">
+      {{
+        initialized
+          ? 'Model configuration sync failed: '
+          : 'Model configuration is unavailable: '
+      }}{{ modelConfigError }}
     </p>
-    <div v-if="routes.length" class="model-route-list">
-      <article
-        v-for="(route, index) in routes"
-        :key="index"
-        :class="['model-route-card', { 'model-route-card--invalid': rowError === index }]"
-      >
-        <div class="model-route-heading">
-          <strong>Route {{ index + 1 }}</strong>
-          <button
-            type="button"
-            class="model-route-remove"
-            title="Remove route"
-            aria-label="Remove route"
-            @click="removeRoute(index)"
-          >
-            <Trash2 :size="14" />
-          </button>
-        </div>
-        <div class="model-route-grid">
-          <label>
-            <span>Route id</span>
-            <input v-model="route.id" class="field-input" @input="markDirty" />
-          </label>
-          <label>
-            <span>Model name</span>
-            <input v-model="route.model" class="field-input" @input="markDirty" />
-          </label>
-          <label>
-            <span>Provider</span>
-            <FormSelect
-              v-model="route.provider"
-              :options="MODEL_PROVIDERS"
-              @change="providerChanged(route)"
-            />
-          </label>
-          <label>
-            <span>API type</span>
-            <FormSelect
-              v-model="route.apiType"
-              :options="supportedApiTypes(route.provider)"
-              @change="apiTypeChanged(route)"
-            />
-          </label>
-          <label class="model-route-wide">
-            <span>Base URL</span>
-            <input
-              v-model="route.baseUrl"
-              class="field-input"
-              placeholder="https://api.example.com/v1"
-              @input="markDirty"
-            />
-          </label>
-          <label v-if="route.provider !== 'bedrock'" class="model-route-wide">
-            <span>API key</span>
-            <input
-              v-model="route.apiKey"
-              class="field-input"
-              type="password"
-              autocomplete="off"
-              @input="markDirty"
-            />
-          </label>
-          <p v-else class="field-hint model-route-wide">
-            Bedrock credentials are configured in provider_config.auth.
-          </p>
-          <label>
-            <span>Context window</span>
-            <input
-              v-model="route.contextWindow"
-              class="field-input"
-              placeholder="1m"
-              @input="markDirty"
-            />
-          </label>
-          <label>
-            <span>Thinking</span>
-            <FormSelect
-              v-model="route.thinking"
-              :options="thinkingOptions(route)"
-              placeholder="default"
-              :disabled="thinkingOptions(route).length <= 1"
-              @change="thinkingChanged(route)"
-            />
-          </label>
-          <label>
-            <span>Reasoning effort</span>
-            <FormSelect
-              v-model="route.reasoningEffort"
-              :options="effortOptions(route)"
-              placeholder="default"
-              :disabled="
-                effortOptions(route).length <= 1 ||
-                (route.provider === 'deepseek' && route.thinking !== 'enabled')
-              "
-              @change="markDirty"
-            />
-          </label>
-          <label
-            v-if="providerNeedsConfig(route.provider) || route.providerConfigText"
-            class="model-route-wide"
-          >
-            <span>provider_config (JSON)</span>
-            <textarea
-              v-model="route.providerConfigText"
-              class="field-input schema-json"
-              spellcheck="false"
-              placeholder="{}"
-              @input="
-                parseProviderConfig(route);
-                markDirty();
-              "
-            ></textarea>
-            <small v-if="route.providerConfigJsonError" class="form-error">{{
-              route.providerConfigJsonError
-            }}</small>
-          </label>
-        </div>
-      </article>
+
+    <div v-if="mode === 'raw'" class="model-raw-editor">
+      <p class="field-hint">
+        Raw TOML edit preserves comments and fields not shown by the quick form. Backend
+        validation applies before the file is replaced.
+      </p>
+      <textarea
+        v-model="rawDraft"
+        class="field-input schema-json model-raw-text"
+        spellcheck="false"
+        aria-label="Model configuration TOML"
+        @input="markDirty"
+      ></textarea>
     </div>
-    <p v-else class="info-empty">No model routes configured.</p>
+
+    <template v-else>
+      <div v-if="routes.length" class="model-route-list">
+        <article
+          v-for="(route, index) in routes"
+          :key="route.editorKey ?? index"
+          :class="['model-route-card', { 'model-route-card--invalid': rowError === index }]"
+        >
+          <div class="model-route-heading">
+            <strong>Route {{ index + 1 }}</strong>
+            <button
+              type="button"
+              class="model-route-remove"
+              title="Remove route"
+              aria-label="Remove route"
+              @click="removeRoute(index)"
+            >
+              <Trash2 :size="14" />
+            </button>
+          </div>
+          <div class="model-route-grid">
+            <label>
+              <span>Route id</span>
+              <input v-model="route.id" class="field-input" @input="markDirty" />
+            </label>
+            <label>
+              <span>Model name</span>
+              <input v-model="route.model" class="field-input" @input="markDirty" />
+            </label>
+            <label>
+              <span>Provider</span>
+              <FormSelect
+                v-model="route.provider"
+                :options="MODEL_PROVIDERS"
+                @change="providerChanged(route)"
+              />
+            </label>
+            <label>
+              <span>API type</span>
+              <FormSelect
+                v-model="route.apiType"
+                :options="supportedApiTypes(route.provider)"
+                @change="apiTypeChanged(route)"
+              />
+            </label>
+            <label class="model-route-wide">
+              <span>Base URL</span>
+              <input
+                v-model="route.baseUrl"
+                class="field-input"
+                placeholder="https://api.example.com/v1"
+                @input="markDirty"
+              />
+            </label>
+            <label v-if="route.provider !== 'bedrock'" class="model-route-wide">
+              <span>{{ apiKeyLabel(route) }}</span>
+              <input
+                v-model="route.apiKey"
+                class="field-input"
+                type="password"
+                autocomplete="off"
+                @input="markDirty"
+              />
+            </label>
+            <p v-else class="field-hint model-route-wide">
+              Bedrock credentials are configured in provider_config.auth.
+            </p>
+            <label>
+              <span>Context window</span>
+              <input
+                v-model="route.contextWindow"
+                class="field-input"
+                placeholder="1m"
+                @input="markDirty"
+              />
+            </label>
+            <label>
+              <span>Thinking</span>
+              <FormSelect
+                v-model="route.thinking"
+                :options="displayOptions(thinkingOptions(route))"
+                placeholder="default"
+                :disabled="thinkingOptions(route).length <= 1"
+                @change="thinkingChanged(route)"
+              />
+            </label>
+            <label>
+              <span>Reasoning effort</span>
+              <FormSelect
+                v-model="route.reasoningEffort"
+                :options="displayOptions(effortOptions(route))"
+                placeholder="default"
+                :disabled="effortOptions(route).length <= 1"
+                @change="markDirty"
+              />
+            </label>
+
+            <template v-if="route.provider === 'azure'">
+              <label>
+                <span>Deployment</span>
+                <input
+                  :value="configText(route, 'deployment')"
+                  class="field-input"
+                  @input="setConfigValue(route, 'deployment', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label>
+                <span>API version</span>
+                <input
+                  :value="configText(route, 'api_version')"
+                  class="field-input"
+                  placeholder="v1"
+                  @input="setConfigValue(route, 'api_version', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label>
+                <span>Auth mode</span>
+                <FormSelect
+                  :model-value="configText(route, 'auth_mode')"
+                  :options="['api_key', 'bearer_token']"
+                  @change="setConfigValue(route, 'auth_mode', $event)"
+                />
+              </label>
+              <label>
+                <span>Endpoint mode</span>
+                <FormSelect
+                  :model-value="configText(route, 'endpoint_mode')"
+                  :options="['v1']"
+                  @change="setConfigValue(route, 'endpoint_mode', $event)"
+                />
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'developer_role') === true"
+                  @change="setConfigBoolean(route, 'developer_role', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Developer role (system projection)</span>
+              </label>
+            </template>
+
+            <template v-if="route.provider === 'codex'">
+              <label class="model-route-wide">
+                <span>Account ID</span>
+                <input
+                  :value="configText(route, 'account_id')"
+                  class="field-input"
+                  @input="setConfigValue(route, 'account_id', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label>
+                <span>Transport</span>
+                <FormSelect
+                  :model-value="configText(route, 'transport')"
+                  :options="['sse']"
+                  @change="setConfigValue(route, 'transport', $event)"
+                />
+              </label>
+              <label>
+                <span>Service tier</span>
+                <FormSelect
+                  :model-value="configText(route, 'service_tier')"
+                  :options="displayOptions(['', 'auto', 'default', 'flex', 'scale', 'priority', 'fast', 'ultrafast'])"
+                  placeholder="default"
+                  @change="setConfigValue(route, 'service_tier', $event)"
+                />
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'supports_max_output_tokens') === true"
+                  @change="setConfigBoolean(route, 'supports_max_output_tokens', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Supports max_output_tokens</span>
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'developer_role') === true"
+                  @change="setConfigBoolean(route, 'developer_role', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Developer role</span>
+              </label>
+            </template>
+
+            <template v-if="route.provider === 'google' || route.provider === 'vertex'">
+              <template v-if="route.provider === 'vertex'">
+                <label>
+                  <span>Auth</span>
+                  <FormSelect
+                    :model-value="configText(route, 'auth')"
+                    :options="['api_key', 'access_token']"
+                    placeholder="api_key"
+                    @change="setConfigValue(route, 'auth', $event)"
+                  />
+                </label>
+                <label>
+                  <span>Endpoint scope</span>
+                  <FormSelect
+                    :model-value="configText(route, 'endpoint_scope')"
+                    :options="['project', 'collection']"
+                    placeholder="project"
+                    @change="setVertexScope(route, $event)"
+                  />
+                </label>
+                <label v-if="configText(route, 'endpoint_scope') !== 'collection'">
+                  <span>Project</span>
+                  <input
+                    :value="configText(route, 'project')"
+                    class="field-input"
+                    @input="setConfigValue(route, 'project', ($event.target as HTMLInputElement).value)"
+                  />
+                </label>
+                <label v-if="configText(route, 'endpoint_scope') !== 'collection'">
+                  <span>Location</span>
+                  <input
+                    :value="configText(route, 'location')"
+                    class="field-input"
+                    placeholder="us-central1"
+                    @input="setConfigValue(route, 'location', ($event.target as HTMLInputElement).value)"
+                  />
+                </label>
+                <label>
+                  <span>Publisher</span>
+                  <input
+                    :value="configText(route, 'publisher')"
+                    class="field-input"
+                    placeholder="google"
+                    @input="setConfigValue(route, 'publisher', ($event.target as HTMLInputElement).value)"
+                  />
+                </label>
+              </template>
+              <label
+                v-for="capability in [
+                  'images',
+                  'function_call_ids',
+                  'multimodal_function_response',
+                  'require_thought_signatures',
+                  'thinking_budget',
+                  'thinking_level',
+                  'strict_tools',
+                ]"
+                :key="capability"
+                class="model-check"
+              >
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, (route.provider === 'vertex' ? 'google.capabilities.' : 'capabilities.') + capability) === true"
+                  @change="
+                    setConfigBoolean(
+                      route,
+                      (route.provider === 'vertex' ? 'google.capabilities.' : 'capabilities.') + capability,
+                      ($event.target as HTMLInputElement).checked,
+                    )
+                  "
+                />
+                <span>{{ capability }}</span>
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, (route.provider === 'vertex' ? 'google.thinking.include_thoughts' : 'thinking.include_thoughts')) === true"
+                  @change="
+                    setConfigBoolean(
+                      route,
+                      route.provider === 'vertex'
+                        ? 'google.thinking.include_thoughts'
+                        : 'thinking.include_thoughts',
+                      ($event.target as HTMLInputElement).checked,
+                    )
+                  "
+                />
+                <span>Include thoughts</span>
+              </label>
+              <label>
+                <span>Thinking budget tokens</span>
+                <input
+                  class="field-input"
+                  type="number"
+                  :value="configText(route, route.provider === 'vertex' ? 'google.thinking.budget_tokens' : 'thinking.budget_tokens')"
+                  placeholder="-1..2147483647"
+                  @input="
+                    setConfigNumber(
+                      route,
+                      route.provider === 'vertex'
+                        ? 'google.thinking.budget_tokens'
+                        : 'thinking.budget_tokens',
+                      ($event.target as HTMLInputElement).value,
+                    )
+                  "
+                />
+              </label>
+              <label>
+                <span>Thinking level</span>
+                <FormSelect
+                  :model-value="configText(route, route.provider === 'vertex' ? 'google.thinking.level' : 'thinking.level')"
+                  :options="displayOptions(['', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'])"
+                  placeholder="not set"
+                  @change="
+                    setConfigValue(
+                      route,
+                      route.provider === 'vertex'
+                        ? 'google.thinking.level'
+                        : 'thinking.level',
+                      $event,
+                    )
+                  "
+                />
+              </label>
+              <label>
+                <span>Tool choice</span>
+                <FormSelect
+                  :model-value="configText(route, route.provider === 'vertex' ? 'google.tool_choice' : 'tool_choice')"
+                  :options="displayOptions(['', 'AUTO', 'NONE', 'ANY', 'VALIDATED'])"
+                  placeholder="default"
+                  @change="
+                    setConfigValue(
+                      route,
+                      route.provider === 'vertex' ? 'google.tool_choice' : 'tool_choice',
+                      $event,
+                    )
+                  "
+                />
+              </label>
+              <label class="model-route-wide">
+                <span>Cached content</span>
+                <input
+                  :value="configText(route, route.provider === 'vertex' ? 'google.cached_content' : 'cached_content')"
+                  class="field-input"
+                  @input="
+                    setConfigValue(
+                      route,
+                      route.provider === 'vertex' ? 'google.cached_content' : 'cached_content',
+                      ($event.target as HTMLInputElement).value,
+                    )
+                  "
+                />
+              </label>
+            </template>
+
+            <template v-if="route.provider === 'bedrock'">
+              <label>
+                <span>Region</span>
+                <input
+                  :value="configText(route, 'region')"
+                  class="field-input"
+                  placeholder="us-east-1"
+                  @input="setConfigValue(route, 'region', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label>
+                <span>Auth type</span>
+                <FormSelect
+                  :model-value="configText(route, 'auth.type') || 'bearer'"
+                  :options="['bearer', 'sig_v4']"
+                  @change="setBedrockAuthType(route, $event)"
+                />
+              </label>
+              <label v-if="configText(route, 'auth.type') === 'sig_v4'">
+                <span>Access key id</span>
+                <input
+                  :value="configText(route, 'auth.access_key_id')"
+                  class="field-input"
+                  @input="setConfigValue(route, 'auth.access_key_id', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label v-if="configText(route, 'auth.type') === 'sig_v4'">
+                <span>Secret access key</span>
+                <input
+                  type="password"
+                  :value="configText(route, 'auth.secret_access_key')"
+                  class="field-input"
+                  autocomplete="off"
+                  @input="setConfigValue(route, 'auth.secret_access_key', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label v-if="configText(route, 'auth.type') === 'sig_v4'">
+                <span>Session token</span>
+                <input
+                  type="password"
+                  :value="configText(route, 'auth.session_token')"
+                  class="field-input"
+                  autocomplete="off"
+                  @input="setConfigValue(route, 'auth.session_token', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label v-else class="model-route-wide">
+                <span>Bearer token</span>
+                <input
+                  type="password"
+                  :value="configText(route, 'auth.token')"
+                  class="field-input"
+                  autocomplete="off"
+                  @input="setConfigValue(route, 'auth.token', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'cache.system') === true"
+                  @change="setConfigBoolean(route, 'cache.system', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Cache system</span>
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'cache.tools') === true"
+                  @change="setConfigBoolean(route, 'cache.tools', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Cache tools</span>
+              </label>
+              <label class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'cache.last_user') === true"
+                  @change="setConfigBoolean(route, 'cache.last_user', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Cache last user</span>
+              </label>
+              <label>
+                <span>Cache TTL</span>
+                <FormSelect
+                  :model-value="configText(route, 'cache.ttl') || 'default'"
+                  :options="['default', '1h']"
+                  @change="setConfigValue(route, 'cache.ttl', $event === 'default' ? undefined : $event)"
+                />
+              </label>
+            </template>
+
+            <template v-if="route.provider === 'mistral' || route.provider === 'pi'">
+              <label v-if="route.provider === 'mistral'">
+                <span>Prompt mode</span>
+                <FormSelect
+                  :model-value="configText(route, 'prompt_mode')"
+                  :options="displayOptions(['', 'reasoning'])"
+                  placeholder="default"
+                  @change="setConfigValue(route, 'prompt_mode', $event)"
+                />
+              </label>
+              <label v-if="route.provider === 'mistral'">
+                <span>Nested reasoning effort</span>
+                <FormSelect
+                  :model-value="configText(route, 'reasoning_effort')"
+                  :options="displayOptions(['', 'none', 'low', 'medium', 'high', 'max'])"
+                  placeholder="default"
+                  @change="setConfigValue(route, 'reasoning_effort', $event)"
+                />
+              </label>
+              <label v-else>
+                <span>Nested reasoning</span>
+                <FormSelect
+                  :model-value="configText(route, 'reasoning')"
+                  :options="displayOptions(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])"
+                  placeholder="default"
+                  @change="setConfigValue(route, 'reasoning', $event)"
+                />
+              </label>
+              <label>
+                <span>Cache retention</span>
+                <FormSelect
+                  :model-value="configText(route, 'cache_retention')"
+                  :options="displayOptions(['', 'none', 'short', 'long'])"
+                  placeholder="default"
+                  @change="setConfigValue(route, 'cache_retention', $event)"
+                />
+              </label>
+              <label>
+                <span>Tool choice</span>
+                <FormSelect
+                  :model-value="toolChoiceKind(route, 'tool_choice')"
+                  :options="route.provider === 'mistral' ? ['default', 'auto', 'none', 'any', 'required', 'function'] : ['default', 'auto', 'none', 'required', 'function']"
+                  @change="setToolChoice(route, 'tool_choice', $event)"
+                />
+              </label>
+              <label v-if="toolChoiceKind(route, 'tool_choice') === 'function'">
+                <span>Tool function name</span>
+                <input
+                  :value="configText(route, 'tool_choice.function.name')"
+                  class="field-input"
+                  @input="setToolChoiceName(route, 'tool_choice', ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+              <label v-if="route.provider === 'pi'" class="model-check">
+                <input
+                  type="checkbox"
+                  :checked="configValue(route, 'debug') === true"
+                  @change="setConfigBoolean(route, 'debug', ($event.target as HTMLInputElement).checked)"
+                />
+                <span>Debug</span>
+              </label>
+            </template>
+
+            <details
+              v-if="providerNeedsConfig(route.provider) || route.providerConfigText"
+              class="model-route-wide"
+            >
+              <summary>provider_config (JSON)</summary>
+              <textarea
+                v-model="route.providerConfigText"
+                class="field-input schema-json"
+                spellcheck="false"
+                aria-label="provider_config JSON"
+                @input="providerConfigTextChanged(route)"
+              ></textarea>
+              <small v-if="route.providerConfigJsonError" class="form-error">
+                {{ route.providerConfigJsonError }}
+              </small>
+            </details>
+          </div>
+        </article>
+      </div>
+      <p v-else class="info-empty">No model routes configured. Add a route or switch to Edit TOML.</p>
+    </template>
+
     <div class="model-config-actions">
-      <button type="button" class="secondary-button" @click="addRoute">
+      <button v-if="mode === 'form'" type="button" class="secondary-button" @click="addRoute">
         <Plus :size="14" /> Add route
       </button>
       <span v-if="notice" class="model-config-notice" role="status">{{ notice }}</span>

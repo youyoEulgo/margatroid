@@ -90,8 +90,12 @@ function archiveAgent(workspace: SidebarWorkspace, agent: SidebarAgent) {
   emit('archiveAgent', workspace.address, agent.nodeName);
   closeMenus();
 }
-onMounted(() => document.addEventListener('click', closeMenus));
-onBeforeUnmount(() => document.removeEventListener('click', closeMenus));
+onMounted(() => {
+  if (typeof document !== 'undefined') document.addEventListener('click', closeMenus);
+});
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') document.removeEventListener('click', closeMenus);
+});
 </script>
 
 <template>

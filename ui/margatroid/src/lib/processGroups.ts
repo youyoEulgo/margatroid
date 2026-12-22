@@ -59,13 +59,10 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
   for (const [token, group] of groups) {
     const compact = groupCompact(group.entries);
     const failed = groupFailed(group.entries);
-    const hasAssistant = group.entries.some(
-      (entry) => entry.role === 'assistant' || entry.role === 'compact',
-    );
+    const hasAssistant = group.entries.some((entry) => entry.role === 'assistant');
     const hasFullAssistant = group.entries.some(
       (entry) =>
-        (entry.role === 'assistant' || entry.role === 'compact') &&
-        (entry.kind !== 'stream' || entry.payload !== null),
+        entry.role === 'assistant' && (entry.kind !== 'stream' || entry.payload !== null),
     );
     let retryAttempt: number | null = null;
     let retryTotal: number | null = null;
@@ -134,7 +131,7 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
       const summary = summaries.get(token);
       if (summary) output.push(summary);
     }
-    if (groupCompact(group.entries)) continue;
+    if (groupCompact(group.entries) && !groupFailed(group.entries)) continue;
     if (message.role === 'tag' || message.role === 'error') continue;
     output.push(message);
   }

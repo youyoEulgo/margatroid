@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
-import { isRecord, isAgentMessage, type AgentMessage } from "@/types/protocol";
+import {
+  isAgentMessage,
+  isRecord,
+  isRequestAgentMessage,
+  type AgentMessage,
+  type BasicAgentMessage,
+  type RequestAgentMessage,
+} from "@/types/protocol";
 import { useWorkbenchStore } from "@/stores/workbench";
 import { imageSource } from "@/lib/images";
 import { X } from "lucide-vue-next";
-import FormSelect from "@/components/FormSelect.vue";
 import ToolSchemaField from "@/components/ToolSchemaField.vue";
 
 interface SchemaField {
@@ -14,201 +20,13 @@ interface SchemaField {
   required: boolean;
 }
 
-interface InitArg {
-  kind: "json" | "text" | "number" | "select";
-  label: string;
-  inline?: boolean;
-  placeholder?: string;
-  options?: { value: string; label: string }[];
-}
-interface InitTemplate {
-  id: string;
-  label: string;
-  template: string;
-  args: InitArg[];
-}
-interface CustomInit {
-  template: string;
-  values: string[];
-  active: number | null;
-  command: string;
-  argumentsText: string;
-}
-
-const INIT_TEMPLATES: InitTemplate[] = [
-  {
-    id: "import_tool",
-    label: "IMPORT TOOL",
-    template: "IMPORT TOOL <arg1> AS <arg2>",
-    args: [
-      {
-        kind: "text",
-        label: "resource",
-        inline: true,
-        placeholder: "tool:local/read-file:latest",
-      },
-      { kind: "text", label: "alias", inline: true, placeholder: "read_file" },
-    ],
-  },
-  {
-    id: "import_message",
-    label: "IMPORT MESSAGE",
-    template: "IMPORT MESSAGE <arg1> AS <arg2>",
-    args: [
-      {
-        kind: "text",
-        label: "resource",
-        inline: true,
-        placeholder: "prompt:local/coder-soul:latest",
-      },
-      { kind: "text", label: "alias", inline: true, placeholder: "soul" },
-    ],
-  },
-  {
-    id: "import_sandbox",
-    label: "IMPORT SANDBOX",
-    template: "IMPORT SANDBOX <arg1> AS <arg2>",
-    args: [
-      {
-        kind: "text",
-        label: "resource",
-        inline: true,
-        placeholder: "sandbox:local/read-only:latest",
-      },
-      { kind: "text", label: "alias", inline: true, placeholder: "read_only" },
-    ],
-  },
-  {
-    id: "inject",
-    label: "INJECT messages",
-    template: "INJECT <arg1> TO <arg2>",
-    args: [
-      {
-        kind: "json",
-        label: "messages",
-        placeholder: '[{"type":"system","content":""}]',
-      },
-      {
-        kind: "text",
-        label: "target",
-        inline: true,
-        placeholder: "session.conversation[-1]",
-      },
-    ],
-  },
-  {
-    id: "config_set",
-    label: "CONFIG SET",
-    template: "CONFIG SET <arg1> <arg2>",
-    args: [
-      { kind: "text", label: "path", placeholder: "compaction.threshold" },
-      { kind: "json", label: "value", placeholder: "0.8" },
-    ],
-  },
-  {
-    id: "config_delete",
-    label: "CONFIG DELETE",
-    template: "CONFIG DELETE <arg1>",
-    args: [{ kind: "text", label: "path", placeholder: "custom.option" }],
-  },
-  {
-    id: "create_block",
-    label: "CREATE BLOCK",
-    template: "CREATE BLOCK <arg1> (<arg2>)",
-    args: [
-      { kind: "text", label: "name", inline: true, placeholder: "session" },
-      {
-        kind: "text",
-        label: "fields",
-        inline: true,
-        placeholder: "conversation",
-      },
-    ],
-  },
-  {
-    id: "create_temp_block",
-    label: "CREATE TEMP BLOCK",
-    template: "CREATE TEMP BLOCK <arg1> (<arg2>)",
-    args: [
-      { kind: "text", label: "name", inline: true, placeholder: "entry" },
-      { kind: "text", label: "fields", inline: true, placeholder: "pending" },
-    ],
-  },
-  {
-    id: "snapshot",
-    label: "EFFECT block_snapshot",
-    template: "EFFECT block_snapshot <arg1>",
-    args: [
-      {
-        kind: "select",
-        label: "block",
-        options: [{ value: "session", label: "session" }],
-      },
-    ],
-  },
-  {
-    id: "restore",
-    label: "EFFECT block_restore",
-    template: "EFFECT block_restore <arg1> <arg2>",
-    args: [
-      {
-        kind: "select",
-        label: "block",
-        options: [{ value: "session", label: "session" }],
-      },
-      { kind: "number", label: "snapshot id", placeholder: "1" },
-    ],
-  },
-  {
-    id: "sandbox_use",
-    label: "EFFECT sandbox_use",
-    template: "EFFECT sandbox_use <arg1>",
-    args: [{ kind: "json", label: "aliases", placeholder: '["read_only"]' }],
-  },
-  {
-    id: "tool_call",
-    label: "EFFECT tool_call",
-    template: "EFFECT tool_call <arg1>",
-    args: [{ kind: "json", label: "tool calls", placeholder: "[]" }],
-  },
-  {
-    id: "effect",
-    label: "EFFECT",
-    template: "EFFECT <arg1>",
-    args: [
-      {
-        kind: "select",
-        label: "effect",
-        inline: true,
-        options: ["wake", "start_turn", "finish_turn", "ready"].map(
-          (value) => ({ value, label: value }),
-        ),
-      },
-    ],
-  },
-  {
-    id: "custom",
-    label: "Custom command",
-    template: "<arg1>",
-    args: [
-      {
-        kind: "text",
-        label: "command",
-        inline: true,
-        placeholder: "GET session.conversation",
-      },
-      { kind: "json", label: "arguments", placeholder: "[]" },
-    ],
-  },
-];
-
+const BLOCK = "conversation";
 const emit = defineEmits<{ close: [] }>();
 const store = useWorkbenchStore();
 const { selectedAgent, selectedAgentReady, toolDefinitions } =
   storeToRefs(store);
 const tab = ref<"tools" | "session" | "initialization">("tools");
 const busy = ref(false);
-const notice = ref("");
 
 const tools = computed(() =>
   selectedAgent.value
@@ -258,26 +76,11 @@ function fieldType(field: SchemaField): string {
       : "";
 }
 
-function fieldEnum(field: SchemaField): unknown[] | null {
-  return Array.isArray(field.schema.enum) ? field.schema.enum : null;
-}
-
-function itemsSchema(field: SchemaField): Record<string, unknown> | null {
-  return isRecord(field.schema.items) ? field.schema.items : null;
-}
-
-function itemType(field: SchemaField): string {
-  const type = itemsSchema(field)?.type;
-  return typeof type === "string" ? type : "string";
-}
-
-function itemEnum(field: SchemaField): unknown[] | null {
-  const items = itemsSchema(field);
-  return items && Array.isArray(items.enum) ? items.enum : null;
-}
-
-function itemIsJson(field: SchemaField): boolean {
-  return ["array", "object"].includes(itemType(field));
+function enumOptions(values: unknown[]) {
+  return values.map((value) => ({
+    value: String(value),
+    label: String(value),
+  }));
 }
 
 function schemaDefault(schema: Record<string, unknown>): unknown {
@@ -306,98 +109,18 @@ function schemaDefault(schema: Record<string, unknown>): unknown {
   }
 }
 
-function defaultValue(field: SchemaField): unknown {
-  return schemaDefault(field.schema);
-}
-
 function resetTool() {
   toolValues.value = {};
   toolMessages.value = [];
   toolError.value = "";
   for (const field of schemaFields.value)
-    toolValues.value[field.key] = defaultValue(field);
+    toolValues.value[field.key] = schemaDefault(field.schema);
 }
 
 watch(selectedToolAlias, resetTool);
 
-function valueOf(field: SchemaField): string {
-  const value = toolValues.value[field.key];
-  return typeof value === "string"
-    ? value
-    : value === undefined || value === null
-      ? ""
-      : String(value);
-}
-
 function setValue(field: SchemaField, value: unknown) {
   toolValues.value[field.key] = value;
-}
-
-function enumOptions(values: unknown[]) {
-  return values.map((value) => ({
-    value: String(value),
-    label: String(value),
-  }));
-}
-
-function setEnumValue(field: SchemaField, value: string) {
-  toolValues.value[field.key] =
-    fieldEnum(field)?.find((option) => String(option) === value) ?? value;
-}
-
-function arrayValue(field: SchemaField): unknown[] {
-  const value = toolValues.value[field.key];
-  return Array.isArray(value) ? value : [];
-}
-
-function arrayItemValue(field: SchemaField, index: number): string {
-  const value = arrayValue(field)[index];
-  return typeof value === "string"
-    ? value
-    : value === undefined || value === null
-      ? ""
-      : String(value);
-}
-
-function setArrayItem(field: SchemaField, index: number, value: unknown) {
-  const values = [...arrayValue(field)];
-  values[index] = value;
-  toolValues.value[field.key] = values;
-}
-
-function addArrayItem(field: SchemaField) {
-  const values = [...arrayValue(field)];
-  const enumValue = itemEnum(field)?.[0];
-  if (enumValue !== undefined) values.push(enumValue);
-  else if (itemType(field) === "boolean") values.push(false);
-  else if (itemIsJson(field))
-    values.push(itemType(field) === "array" ? "[]" : "{}");
-  else values.push("");
-  toolValues.value[field.key] = values;
-}
-
-function removeArrayItem(field: SchemaField, index: number) {
-  const values = [...arrayValue(field)];
-  values.splice(index, 1);
-  toolValues.value[field.key] = values;
-}
-
-function enumArrayItem(field: SchemaField, index: number, value: string) {
-  setArrayItem(
-    field,
-    index,
-    itemEnum(field)?.find((option) => String(option) === value) ?? value,
-  );
-}
-
-function visibleToolResult(result: unknown): AgentMessage[] {
-  if (
-    !isRecord(result) ||
-    !isRecord(result.Array) ||
-    !Array.isArray(result.Array.Message)
-  )
-    return [];
-  return result.Array.Message.filter(isAgentMessage);
 }
 
 function validateSchemaValue(
@@ -469,6 +192,35 @@ const toolArgumentsPreview = computed(() => {
   return JSON.stringify(args, null, 2);
 });
 
+const toolCallPreview = computed(() => {
+  if (!selectedTool.value) return "";
+  const args: Record<string, unknown> = {};
+  for (const field of schemaFields.value)
+    args[field.key] = toolValues.value[field.key] ?? null;
+  return JSON.stringify(
+    {
+      type: "agent.tool.call",
+      message: {
+        address: selectedAgent.value,
+        messages: [
+          {
+            type: "assistant",
+            tool_calls: [
+              {
+                id: "ui-tool-1",
+                tool_name: selectedTool.value.alias,
+                arguments: JSON.stringify(args),
+              },
+            ],
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  );
+});
+
 async function invokeTool() {
   if (!selectedTool.value || !selectedAgentReady.value || busy.value) return;
   toolError.value = "";
@@ -495,26 +247,70 @@ async function invokeTool() {
       tool_name: selectedTool.value.alias,
       arguments: JSON.stringify(args),
     };
-    const result = await store.executeMclCommand("EFFECT tool_call ?", [
-      [call],
-    ]);
-    toolMessages.value = visibleToolResult(result);
-    if (!toolMessages.value.length)
-      toolMessages.value = [
-        { type: "system", content: JSON.stringify(result, null, 2) },
-      ];
-  } catch {
-    toolError.value = "Tool call failed";
+    const messages: RequestAgentMessage[] = [
+      { type: "assistant", tool_calls: [call] },
+    ];
+    const result = await store.callAgentTools(messages);
+    toolMessages.value = result.filter(isAgentMessage);
+    if (!toolMessages.value.length) toolMessages.value = [];
+  } catch (error) {
+    toolError.value =
+      error instanceof Error ? error.message : "Tool call failed";
   } finally {
     busy.value = false;
   }
 }
 
-const sessionMessages = ref<AgentMessage[]>([]);
+const importAlias = ref("");
+const importLocator = ref("");
+const importNotice = ref("");
+const importBusy = ref(false);
+
+async function importTool() {
+  if (!selectedAgentReady.value || !importAlias.value.trim() || importBusy.value)
+    return;
+  importBusy.value = true;
+  importNotice.value = "";
+  try {
+    await store.importAgentTool(
+      importAlias.value.trim(),
+      importLocator.value.trim(),
+    );
+    importNotice.value = "Tool imported.";
+    importAlias.value = "";
+    importLocator.value = "";
+  } catch (error) {
+    importNotice.value =
+      error instanceof Error ? error.message : "Tool import failed";
+  } finally {
+    importBusy.value = false;
+  }
+}
+
+const sessionExpression = ref(BLOCK);
+const sessionMessages = ref<BasicAgentMessage[]>([]);
 const sessionIndex = ref<number | null>(null);
 const sessionDraft = ref("");
+const sessionBlockDraft = ref("[]");
 const sessionNotice = ref("");
 const sessionLoading = ref(false);
+const snapshots = ref<Record<string, unknown>[]>([]);
+const timeline = ref<Record<string, unknown> | null>(null);
+const snapshotLoading = ref(false);
+
+const sessionExpressionPreview = computed(() =>
+  JSON.stringify(
+    {
+      type: "agent.evaluate",
+      message: {
+        address: selectedAgent.value,
+        expression: sessionExpression.value,
+      },
+    },
+    null,
+    2,
+  ),
+);
 
 function setSessionIndex(index: number) {
   sessionIndex.value = index;
@@ -527,255 +323,186 @@ async function loadSession() {
   sessionLoading.value = true;
   sessionNotice.value = "";
   try {
-    const result = await store.executeMclCommand("GET session.conversation");
-    const values =
-      isRecord(result) &&
-      isRecord(result.Array) &&
-      Array.isArray(result.Array.Message)
-        ? result.Array.Message.filter(isAgentMessage)
-        : [];
+    const values = await store.evaluateAgent(sessionExpression.value);
     sessionMessages.value = values;
+    sessionBlockDraft.value = JSON.stringify(values, null, 2);
     if (values.length) setSessionIndex(Math.max(0, values.length - 1));
     else {
       sessionIndex.value = null;
       sessionDraft.value = '{\n  "type": "user",\n  "content": ""\n}';
     }
-  } catch {
-    sessionNotice.value = "Could not load session";
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Could not evaluate expression";
   } finally {
     sessionLoading.value = false;
   }
 }
 
-function draftMessage(): AgentMessage | null {
+function draftMessage(): RequestAgentMessage | null {
   try {
     const value: unknown = JSON.parse(sessionDraft.value);
-    if (!isAgentMessage(value)) throw new Error("invalid");
+    if (!isRequestAgentMessage(value)) throw new Error("invalid");
     return value;
   } catch {
-    sessionNotice.value = "Message must be valid AgentMessage JSON";
+    sessionNotice.value =
+      "Message must be valid request AgentMessage JSON without sequence";
     return null;
   }
 }
 
-async function sessionCommand(command: string, args: unknown[]) {
-  if (!selectedAgentReady.value || busy.value) return;
-  busy.value = true;
-  sessionNotice.value = "";
+function blockMessages(): RequestAgentMessage[] | null {
   try {
-    await store.executeMclCommand(command, args);
-    await loadSession();
+    const value: unknown = JSON.parse(sessionBlockDraft.value);
+    if (
+      !Array.isArray(value) ||
+      !value.every(isRequestAgentMessage) ||
+      !value.every((item) => !("sequence" in item))
+    )
+      throw new Error("invalid");
+    return value;
   } catch {
-    sessionNotice.value = "Session update failed";
-  } finally {
-    busy.value = false;
+    sessionNotice.value =
+      "Block content must be a JSON array of request AgentMessages without sequence";
+    return null;
   }
 }
 
 async function appendSession() {
   const message = draftMessage();
-  if (!message) return;
-  await sessionCommand("INJECT ? TO session.conversation[-1]", [[message]]);
+  if (!message || busy.value) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  try {
+    await store.appendAgentBlock(BLOCK, [message]);
+    sessionNotice.value = "Message appended to conversation.";
+    await loadSession();
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Block append failed";
+  } finally {
+    busy.value = false;
+  }
 }
 
-async function insertSession() {
-  const message = draftMessage();
-  if (!message) return;
-  if (sessionIndex.value === null) return appendSession();
-  await sessionCommand(
-    `INJECT ? TO session.conversation[${sessionIndex.value}]`,
-    [[message]],
-  );
+async function replaceSessionBlock() {
+  const messages = blockMessages();
+  if (!messages || busy.value) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  try {
+    await store.setAgentBlock(BLOCK, messages);
+    sessionNotice.value = "Conversation block replaced.";
+    await loadSession();
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Block replacement failed";
+  } finally {
+    busy.value = false;
+  }
 }
 
-async function replaceSession() {
-  const message = draftMessage();
-  if (!message || sessionIndex.value === null) return;
-  await sessionCommand(
-    `INJECT ? TO session.conversation[${sessionIndex.value},${sessionIndex.value + 1}]`,
-    [[message]],
-  );
+async function clearSessionBlock() {
+  if (busy.value) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  try {
+    await store.setAgentBlock(BLOCK, []);
+    sessionNotice.value = "Conversation block cleared.";
+    await loadSession();
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Block clear failed";
+  } finally {
+    busy.value = false;
+  }
 }
 
-async function deleteSession() {
-  if (sessionIndex.value === null) return;
-  await sessionCommand(
-    `INJECT [] TO session.conversation[${sessionIndex.value},${sessionIndex.value + 1}]`,
-    [],
-  );
+function snapshotIdOf(item: Record<string, unknown>): bigint | number | null {
+  const value = item.snapshot_id;
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return value;
+  if (typeof value === "string" && /^\d+$/u.test(value)) return BigInt(value);
+  return null;
+}
+
+function readableField(item: Record<string, unknown>, key: string): string {
+  const value = item[key];
+  return value === null || value === undefined ? "null" : String(value);
+}
+
+async function loadSnapshots() {
+  if (!selectedAgentReady.value || snapshotLoading.value) return;
+  snapshotLoading.value = true;
+  try {
+    const data = await store.listAgentBlockSnapshots(BLOCK);
+    timeline.value = data.timeline;
+    snapshots.value = data.snapshots;
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Could not load snapshots";
+  } finally {
+    snapshotLoading.value = false;
+  }
 }
 
 async function snapshotSession() {
-  await sessionCommand("EFFECT block_snapshot ?", ["session"]);
-  sessionNotice.value = "Session snapshot requested.";
-}
-
-function tryParseJson(value: string): unknown {
+  if (!selectedAgentReady.value || busy.value) return;
+  busy.value = true;
+  sessionNotice.value = "";
   try {
-    return JSON.parse(value);
-  } catch {
-    return undefined;
+    await store.snapshotAgentBlock(BLOCK);
+    sessionNotice.value = "Block snapshot created.";
+    await loadSnapshots();
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Snapshot failed";
+  } finally {
+    busy.value = false;
   }
 }
 
-function readableValue(value: unknown, depth = 0): string {
-  const indent = "  ".repeat(depth);
-  if (Array.isArray(value)) {
-    if (!value.length) return "[]";
-    return `[\n${value
-      .map(
-        (item) => `${"  ".repeat(depth + 1)}${readableValue(item, depth + 1)}`,
-      )
-      .join(",\n")}\n${indent}]`;
+async function restoreSnapshot(item: Record<string, unknown>) {
+  const id = snapshotIdOf(item);
+  if (id === null || busy.value) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  try {
+    await store.restoreAgentBlock(BLOCK, id);
+    sessionNotice.value =
+      "Block restored. Persisted history is unchanged.";
+    await loadSnapshots();
+    await loadSession();
+  } catch (error) {
+    sessionNotice.value =
+      error instanceof Error ? error.message : "Block restore failed";
+  } finally {
+    busy.value = false;
   }
-  if (isRecord(value)) {
-    const entries = Object.entries(value);
-    if (!entries.length) return "{}";
-    return `{\n${entries
-      .map(
-        ([key, item]) =>
-          `${"  ".repeat(depth + 1)}${key}: ${readableValue(item, depth + 1)}`,
-      )
-      .join(",\n")}\n${indent}}`;
-  }
-  if (typeof value === "string") return value;
-  return String(value);
-}
-
-function readableArguments(value: string): string {
-  const parsed = tryParseJson(value);
-  return parsed === undefined ? value : readableValue(parsed);
 }
 
 const sessionPreview = computed<AgentMessage | null>(() => {
-  const parsed = tryParseJson(sessionDraft.value);
-  if (isAgentMessage(parsed)) return parsed;
+  try {
+    const parsed: unknown = JSON.parse(sessionDraft.value);
+    if (isAgentMessage(parsed)) return parsed;
+  } catch {
+    // Ignore invalid draft; the preview falls back to the selected message.
+  }
   if (sessionIndex.value !== null)
     return sessionMessages.value[sessionIndex.value] ?? null;
   return null;
 });
 
-const customItems = ref<CustomInit[]>([]);
+interface CustomInitialization {
+  tool: string;
+  arguments: string;
+}
+const customItems = ref<CustomInitialization[]>([]);
 const initializationNotice = ref("");
-const templateOptions = INIT_TEMPLATES.map((template) => ({
-  value: template.id,
-  label: template.label,
-}));
 
-function templateById(id: string): InitTemplate {
-  return (
-    INIT_TEMPLATES.find((template) => template.id === id) ?? INIT_TEMPLATES[0]!
-  );
-}
-
-function defaultValues(template: InitTemplate): string[] {
-  return template.args.map((arg) => {
-    if (arg.kind === "select") return arg.options?.[0]?.value ?? "";
-    if (arg.kind === "json")
-      return ["inject", "sandbox_use", "tool_call", "custom"].includes(
-        template.id,
-      )
-        ? "[]"
-        : "null";
-    return "";
-  });
-}
-
-function buildInit(item: CustomInit) {
-  const template = templateById(item.template);
-  if (template.id === "custom") {
-    item.command = String(item.values[0] ?? "").trim();
-    try {
-      const parsed = JSON.parse(String(item.values[1] ?? "[]"));
-      item.argumentsText = Array.isArray(parsed)
-        ? JSON.stringify(parsed, null, 2)
-        : "";
-    } catch {
-      item.argumentsText = "";
-    }
-    return;
-  }
-  const args: unknown[] = [];
-  let command = template.template;
-  let valid = true;
-  template.args.forEach((arg, index) => {
-    const raw = String(item.values[index] ?? "");
-    if (arg.inline) {
-      command = command.replace(`<arg${index + 1}>`, raw);
-      return;
-    }
-    command = command.replace(`<arg${index + 1}>`, "?");
-    try {
-      if (arg.kind === "json") args.push(JSON.parse(raw));
-      else if (arg.kind === "number") {
-        const number = Number(raw);
-        if (!Number.isFinite(number)) throw new Error("not a number");
-        args.push(number);
-      } else args.push(raw);
-    } catch {
-      valid = false;
-      args.push(undefined);
-    }
-  });
-  item.command = command.trim();
-  item.argumentsText = valid ? JSON.stringify(args, null, 2) : "";
-}
-
-function itemForStored(item: Record<string, unknown>): CustomInit {
-  const command = typeof item.command === "string" ? item.command : "";
-  const args = Array.isArray(item.arguments) ? item.arguments : [];
-  let template = "custom";
-  let values = [command, JSON.stringify(args, null, 2)];
-  let match = /^IMPORT (TOOL|MESSAGE|SANDBOX)\s+(\S+)\s+AS\s+(\S+)/u.exec(
-    command,
-  );
-  if (match) {
-    template =
-      match[1] === "TOOL"
-        ? "import_tool"
-        : match[1] === "MESSAGE"
-          ? "import_message"
-          : "import_sandbox";
-    values = [match[2] ?? "", match[3] ?? ""];
-  } else if ((match = /^INJECT \? TO (.+)$/u.exec(command))) {
-    template = "inject";
-    values = [JSON.stringify(args[0] ?? [], null, 2), match[1] ?? ""];
-  } else if (command === "CONFIG SET ? ?") {
-    template = "config_set";
-    values = [String(args[0] ?? ""), JSON.stringify(args[1] ?? null, null, 2)];
-  } else if (command === "CONFIG DELETE ?") {
-    template = "config_delete";
-    values = [String(args[0] ?? "")];
-  } else if ((match = /^CREATE (TEMP )?BLOCK (\S+) \((.+)\)$/u.exec(command))) {
-    template = match[1] ? "create_temp_block" : "create_block";
-    values = [match[2] ?? "", match[3] ?? ""];
-  } else if (command === "EFFECT block_snapshot ?") {
-    template = "snapshot";
-    values = [String(args[0] ?? "session")];
-  } else if (command === "EFFECT block_restore ? ?") {
-    template = "restore";
-    values = [String(args[0] ?? "session"), String(args[1] ?? "")];
-  } else if (command === "EFFECT sandbox_use ?") {
-    template = "sandbox_use";
-    values = [JSON.stringify(args[0] ?? [], null, 2)];
-  } else if (command === "EFFECT tool_call ?") {
-    template = "tool_call";
-    values = [JSON.stringify(args[0] ?? [], null, 2)];
-  } else if (
-    (match = /^EFFECT (wake|start_turn|finish_turn|ready)$/u.exec(command))
-  ) {
-    template = "effect";
-    values = [match[1] ?? "wake"];
-  }
-  const custom: CustomInit = {
-    template,
-    values,
-    active: null,
-    command,
-    argumentsText: JSON.stringify(args, null, 2),
-  };
-  buildInit(custom);
-  return custom;
+function defaultArguments(): string {
+  return "{}";
 }
 
 async function loadInitialization() {
@@ -783,107 +510,67 @@ async function loadInitialization() {
   busy.value = true;
   initializationNotice.value = "";
   try {
-    const result = await store.executeMclCommand("CONFIG GET");
-    const config =
-      isRecord(result) && isRecord(result.Config) ? result.Config : {};
+    const config = await store.getAgentConfig();
     const initialization = isRecord(config.initialization)
       ? config.initialization
       : {};
     const custom = Array.isArray(initialization.custom)
       ? initialization.custom
       : [];
-    customItems.value = custom.filter(isRecord).map(itemForStored);
-  } catch {
-    initializationNotice.value = "Could not load initialization";
+    customItems.value = custom
+      .filter(isRecord)
+      .map((item) => ({
+        tool: typeof item.tool === "string" ? item.tool : "",
+        arguments:
+          typeof item.arguments === "string"
+            ? item.arguments
+            : JSON.stringify(item.arguments ?? {}),
+      }));
+  } catch (error) {
+    initializationNotice.value =
+      error instanceof Error
+        ? error.message
+        : "Could not load initialization";
   } finally {
     busy.value = false;
   }
 }
 
 function addCustom() {
-  const template = templateById("import_tool");
-  const item: CustomInit = {
-    template: template.id,
-    values: defaultValues(template),
-    active: null,
-    command: "",
-    argumentsText: "",
-  };
-  buildInit(item);
-  customItems.value.push(item);
-}
-
-function changeTemplate(item: CustomInit) {
-  const template = templateById(item.template);
-  item.values = defaultValues(template);
-  item.active = null;
-  buildInit(item);
-}
-
-function toggleArg(item: CustomInit, index: number) {
-  item.active = item.active === index ? null : index;
-}
-
-function setArgValue(item: CustomInit, index: number, value: string) {
-  item.values[index] = value;
-  buildInit(item);
+  customItems.value.push({ tool: "", arguments: defaultArguments() });
 }
 
 function removeCustom(index: number) {
   customItems.value.splice(index, 1);
 }
 
-function commandSegments(item: CustomInit) {
-  return templateById(item.template)
-    .template.split(/(<arg\d+>)/u)
-    .filter((part) => part.length > 0)
-    .map((part) => {
-      const match = /^<arg(\d+)>$/u.exec(part);
-      return match
-        ? { text: "", arg: Number(match[1]) }
-        : { text: part, arg: null };
-    });
-}
-
 async function saveInitialization() {
   if (!selectedAgentReady.value || busy.value) return;
-  const custom: { command: string; arguments: unknown[] }[] = [];
+  initializationNotice.value = "";
+  const items: CustomInitialization[] = [];
   for (const [index, item] of customItems.value.entries()) {
-    const template = templateById(item.template);
-    for (const [argIndex, arg] of template.args.entries()) {
-      if (!String(item.values[argIndex] ?? "").trim()) {
-        initializationNotice.value = `Command ${index + 1}: arg${argIndex + 1} (${arg.label}) is required`;
-        return;
-      }
-    }
-    buildInit(item);
-    if (!item.argumentsText) {
-      initializationNotice.value = `Command ${index + 1} has an invalid JSON argument`;
+    if (!item.tool.trim()) {
+      initializationNotice.value = `Entry ${index + 1}: tool alias is required`;
       return;
     }
-    const args = JSON.parse(item.argumentsText) as unknown[];
-    if (!item.command) {
-      initializationNotice.value = `Command ${index + 1} is incomplete`;
+    try {
+      JSON.parse(item.arguments);
+    } catch {
+      initializationNotice.value = `Entry ${index + 1}: arguments must be valid JSON text`;
       return;
     }
-    const slots = [...item.command].filter((char) => char === "?").length;
-    if (args.length !== slots) {
-      initializationNotice.value = `Command ${index + 1} needs ${slots} argument(s) for its ? slots`;
-      return;
-    }
-    custom.push({ command: item.command, arguments: args });
+    items.push({ tool: item.tool.trim(), arguments: item.arguments });
   }
   busy.value = true;
-  initializationNotice.value = "";
   try {
-    await store.executeMclCommand("CONFIG SET ? ?", [
-      "initialization.custom",
-      custom,
-    ]);
+    await store.setAgentConfig("initialization.custom", items);
     initializationNotice.value =
       "Custom initialization saved; it applies on the next Driver start.";
-  } catch {
-    initializationNotice.value = "Initialization was not saved";
+  } catch (error) {
+    initializationNotice.value =
+      error instanceof Error
+        ? error.message
+        : "Initialization was not saved";
   } finally {
     busy.value = false;
   }
@@ -891,16 +578,19 @@ async function saveInitialization() {
 
 async function switchTab(next: "tools" | "session" | "initialization") {
   tab.value = next;
-  notice.value = "";
   if (next === "tools" && !selectedToolAlias.value && tools.value[0])
     selectedToolAlias.value = tools.value[0].alias;
-  if (next === "session") await loadSession();
+  if (next === "session") {
+    await loadSession();
+    await loadSnapshots();
+  }
   if (next === "initialization") await loadInitialization();
 }
 
 onMounted(() => {
   if (tools.value[0]) selectedToolAlias.value = tools.value[0].alias;
   void loadSession();
+  void loadSnapshots();
 });
 </script>
 
@@ -910,11 +600,11 @@ onMounted(() => {
       class="advanced-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="Advanced Driver tools"
+      aria-label="Advanced Driver operations"
     >
       <header class="advanced-header">
         <div>
-          <span class="eyebrow">Coder Driver</span>
+          <span class="eyebrow">Driver</span>
           <h2>Advanced</h2>
         </div>
         <button
@@ -930,7 +620,7 @@ onMounted(() => {
         <button
           v-for="item in [
             { id: 'tools', label: 'Tools' },
-            { id: 'session', label: 'Session' },
+            { id: 'session', label: 'Context' },
             { id: 'initialization', label: 'Initialization' },
           ] as const"
           :key="item.id"
@@ -941,7 +631,6 @@ onMounted(() => {
           {{ item.label }}
         </button>
       </div>
-      <p v-if="notice" class="advanced-notice">{{ notice }}</p>
 
       <div v-if="tab === 'tools'" class="advanced-split">
         <aside class="advanced-list">
@@ -959,6 +648,38 @@ onMounted(() => {
             <span>{{ tool.description || "No description." }}</span>
           </button>
           <p v-if="!tools.length" class="advanced-empty">No tools loaded.</p>
+          <details class="advanced-import">
+            <summary>Import tool</summary>
+            <label class="schema-field">
+              <span>Alias</span>
+              <input
+                v-model="importAlias"
+                class="field-input"
+                placeholder="lookup"
+                :disabled="importBusy"
+              />
+            </label>
+            <label class="schema-field">
+              <span>Locator</span>
+              <input
+                v-model="importLocator"
+                class="field-input"
+                placeholder="tool:margatroid/lookup:dev"
+                :disabled="importBusy"
+              />
+            </label>
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="importBusy || !importAlias.trim() || !importLocator.trim()"
+              @click="importTool"
+            >
+              {{ importBusy ? "Importing…" : "Import tool" }}
+            </button>
+            <p v-if="importNotice" class="advanced-notice">
+              {{ importNotice }}
+            </p>
+          </details>
         </aside>
         <div v-if="selectedTool" class="advanced-editor">
           <div class="advanced-section-heading">
@@ -1003,6 +724,13 @@ onMounted(() => {
             </div>
             <pre>{{ toolArgumentsPreview }}</pre>
           </div>
+          <div class="tool-args-preview">
+            <div class="tool-args-preview-head">
+              <span>Tool call request preview</span>
+              <span>named operation</span>
+            </div>
+            <pre>{{ toolCallPreview }}</pre>
+          </div>
           <p v-if="!schemaFields.length" class="advanced-empty">
             This tool has no input schema; call it without arguments.
           </p>
@@ -1035,12 +763,15 @@ onMounted(() => {
             </article>
           </div>
         </div>
+        <div v-else class="advanced-editor">
+          <p class="advanced-empty">Select a tool to call it.</p>
+        </div>
       </div>
 
       <div v-else-if="tab === 'session'" class="advanced-session">
         <div class="advanced-section-heading">
           <div>
-            <strong>session.conversation</strong>
+            <strong>{{ BLOCK }}</strong>
             <span>Live Driver context block</span>
           </div>
           <div class="advanced-actions">
@@ -1050,7 +781,15 @@ onMounted(() => {
               :disabled="sessionLoading"
               @click="loadSession"
             >
-              {{ sessionLoading ? "Loading…" : "Reload" }}
+              {{ sessionLoading ? "Evaluating…" : "Evaluate" }}
+            </button>
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="snapshotLoading"
+              @click="loadSnapshots"
+            >
+              {{ snapshotLoading ? "Loading…" : "Snapshots" }}
             </button>
             <button
               type="button"
@@ -1062,9 +801,21 @@ onMounted(() => {
             </button>
           </div>
         </div>
+        <label class="field-label">
+          <span>Message expression</span>
+          <input
+            v-model="sessionExpression"
+            class="field-input"
+            spellcheck="false"
+            placeholder="conversation[-8:]"
+            aria-label="Message expression"
+          />
+        </label>
+        <pre class="init-preview">{{ sessionExpressionPreview }}</pre>
         <p class="advanced-hint advanced-warning">
           Editing this block changes the Driver’s live inference context
-          immediately. Message edits are not persisted history.
+          immediately. Block operations do not append history, wake the Agent
+          or start inference. Only whole-block set or append are available.
         </p>
         <div class="advanced-split advanced-session-split">
           <aside class="advanced-list">
@@ -1085,7 +836,7 @@ onMounted(() => {
               }}</span>
             </button>
             <p v-if="!sessionMessages.length" class="advanced-empty">
-              Session is empty.
+              Expression returned no messages.
             </p>
           </aside>
           <div class="advanced-editor">
@@ -1119,65 +870,105 @@ onMounted(() => {
               <template v-if="sessionPreview.type === 'inject'">
                 <span class="session-preview-label">messages</span>
                 <pre class="session-preview-text">{{
-                  readableValue(sessionPreview.messages)
+                  JSON.stringify(sessionPreview.messages, null, 2)
                 }}</pre>
               </template>
             </div>
-            <details class="session-raw">
-              <summary>Raw JSON</summary>
+            <details class="session-raw" open>
+              <summary>Append one message</summary>
               <textarea
                 v-model="sessionDraft"
                 class="field-input schema-json advanced-session-json"
                 spellcheck="false"
-                aria-label="Selected session message JSON"
+                aria-label="Message to append JSON"
               ></textarea>
+              <div class="advanced-actions">
+                <button
+                  type="button"
+                  class="secondary-button"
+                  :disabled="busy"
+                  @click="appendSession"
+                >
+                  Append to {{ BLOCK }}
+                </button>
+              </div>
             </details>
-            <div class="advanced-actions">
-              <button
-                type="button"
-                class="secondary-button"
-                :disabled="busy"
-                @click="insertSession"
-              >
-                Insert before
-              </button>
-              <button
-                type="button"
-                class="secondary-button"
-                :disabled="busy"
-                @click="appendSession"
-              >
-                Append
-              </button>
-              <button
-                type="button"
-                class="secondary-button"
-                :disabled="busy"
-                @click="replaceSession"
-              >
-                Replace
-              </button>
-              <button
-                type="button"
-                class="secondary-button advanced-danger"
-                :disabled="busy"
-                @click="deleteSession"
-              >
-                Delete
-              </button>
-            </div>
+            <details class="session-raw">
+              <summary>Replace whole {{ BLOCK }} block</summary>
+              <textarea
+                v-model="sessionBlockDraft"
+                class="field-input schema-json advanced-session-json"
+                spellcheck="false"
+                aria-label="Whole block messages JSON"
+              ></textarea>
+              <div class="advanced-actions">
+                <button
+                  type="button"
+                  class="secondary-button"
+                  :disabled="busy"
+                  @click="replaceSessionBlock"
+                >
+                  Set block
+                </button>
+                <button
+                  type="button"
+                  class="secondary-button advanced-danger"
+                  :disabled="busy"
+                  @click="clearSessionBlock"
+                >
+                  Clear block
+                </button>
+              </div>
+            </details>
             <p v-if="sessionNotice" class="advanced-notice">
               {{ sessionNotice }}
             </p>
           </div>
         </div>
+        <div class="advanced-section-heading">
+          <div>
+            <strong>Snapshots</strong>
+            <span>Restore replaces the block timeline only; history is unchanged.</span>
+          </div>
+        </div>
+        <p v-if="timeline" class="advanced-hint">
+          timeline: {{ readableField(timeline, "file_name") }} · upstream
+          {{ readableField(timeline, "upstream_id") }}
+        </p>
+        <div v-if="snapshots.length" class="advanced-custom-list">
+          <article
+            v-for="(snapshot, index) in snapshots"
+            :key="index"
+            class="advanced-custom-row"
+          >
+            <div class="advanced-custom-head">
+              <strong>
+                Snapshot
+                {{ readableField(snapshot, "snapshot_id") }}
+              </strong>
+              <button
+                type="button"
+                class="secondary-button"
+                :disabled="busy"
+                @click="restoreSnapshot(snapshot)"
+              >
+                Restore
+              </button>
+            </div>
+            <p class="advanced-hint">
+              file: {{ readableField(snapshot, "file_name") }} · upstream:
+              {{ readableField(snapshot, "upstream_id") }}
+            </p>
+          </article>
+        </div>
+        <p v-else class="advanced-empty">No snapshots for {{ BLOCK }}.</p>
       </div>
 
       <div v-else class="advanced-init">
         <div class="advanced-section-heading">
           <div>
             <strong>initialization.custom</strong>
-            <span>Commands run after the Driver defaults on startup</span>
+            <span>Tool calls run after the Driver defaults on startup</span>
           </div>
           <div class="advanced-actions">
             <button
@@ -1186,7 +977,7 @@ onMounted(() => {
               :disabled="busy"
               @click="addCustom"
             >
-              Add command
+              Add entry
             </button>
             <button
               type="button"
@@ -1199,8 +990,8 @@ onMounted(() => {
           </div>
         </div>
         <p class="advanced-hint">
-          Pick an MCL command and fill its typed fields. Commands run after the
-          Driver defaults on the next start.
+          Each entry is a tool alias and its JSON argument string. Entries run
+          after the Driver defaults on the next start.
         </p>
         <div class="advanced-custom-list">
           <article
@@ -1209,11 +1000,7 @@ onMounted(() => {
             class="advanced-custom-row"
           >
             <div class="advanced-custom-head">
-              <FormSelect
-                v-model="item.template"
-                :options="templateOptions"
-                @change="changeTemplate(item)"
-              />
+              <strong>Entry {{ index + 1 }}</strong>
               <button
                 type="button"
                 class="advanced-remove"
@@ -1222,86 +1009,35 @@ onMounted(() => {
                 Remove
               </button>
             </div>
-            <div class="init-template">
-              <template
-                v-for="(segment, segmentIndex) in commandSegments(item)"
-                :key="segmentIndex"
-              >
-                <span>{{ segment.text }}</span>
-                <button
-                  v-if="segment.arg"
-                  type="button"
-                  class="init-arg-chip"
-                  :class="{ active: item.active === segment.arg - 1 }"
-                  @click="toggleArg(item, segment.arg - 1)"
-                >
-                  arg{{ segment.arg }}
-                </button>
-              </template>
+            <div class="init-fields">
+              <label>
+                <span>Tool alias</span>
+                <input
+                  v-model="item.tool"
+                  class="field-input"
+                  placeholder="skill_register"
+                />
+              </label>
+              <label class="init-wide">
+                <span>Arguments JSON string</span>
+                <textarea
+                  v-model="item.arguments"
+                  class="field-input schema-json init-arg-json"
+                  spellcheck="false"
+                  placeholder='{"path":"/skills/example/SKILL.md"}'
+                ></textarea>
+              </label>
             </div>
-            <div class="init-args">
-              <div
-                v-for="(arg, argIndex) in templateById(item.template).args"
-                :key="argIndex"
-                class="init-arg"
-                :class="{ active: item.active === argIndex }"
-              >
-                <button
-                  type="button"
-                  class="init-arg-trigger"
-                  @click="toggleArg(item, argIndex)"
-                >
-                  <span class="init-arg-chip">arg{{ argIndex + 1 }}</span>
-                  <span>{{ arg.label }}</span>
-                  <span class="init-arg-chevron">{{
-                    item.active === argIndex ? "−" : "+"
-                  }}</span>
-                </button>
-                <div v-if="item.active === argIndex" class="init-arg-editor">
-                  <FormSelect
-                    v-if="arg.kind === 'select'"
-                    :model-value="item.values[argIndex] ?? ''"
-                    :options="arg.options ?? []"
-                    @change="setArgValue(item, argIndex, $event)"
-                  />
-                  <textarea
-                    v-else-if="arg.kind === 'json'"
-                    class="field-input schema-json init-arg-json"
-                    :value="item.values[argIndex]"
-                    :placeholder="arg.placeholder"
-                    spellcheck="false"
-                    @input="
-                      setArgValue(
-                        item,
-                        argIndex,
-                        ($event.target as HTMLTextAreaElement).value,
-                      )
-                    "
-                  ></textarea>
-                  <input
-                    v-else
-                    class="field-input"
-                    :type="arg.kind === 'number' ? 'number' : 'text'"
-                    :value="item.values[argIndex]"
-                    :placeholder="arg.placeholder"
-                    @input="
-                      setArgValue(
-                        item,
-                        argIndex,
-                        ($event.target as HTMLInputElement).value,
-                      )
-                    "
-                  />
-                </div>
-              </div>
-            </div>
-            <pre class="init-preview"
-              >{{ item.command }} {{
-                readableArguments(item.argumentsText)
-              }}</pre>
+            <pre class="init-preview">{{
+              JSON.stringify(
+                { tool: item.tool, arguments: item.arguments },
+                null,
+                2,
+              )
+            }}</pre>
           </article>
           <p v-if="!customItems.length" class="advanced-empty">
-            No custom commands.
+            No custom initialization entries.
           </p>
         </div>
         <p v-if="initializationNotice" class="advanced-notice">

@@ -259,10 +259,15 @@ onMounted(async () => {
           <ShieldCheck :size="14" /> Sandboxes <span>{{ sandboxOptions.options.length }}</span>
         </h3>
         <div v-if="sandboxOptions.options.length" class="info-list">
-          <div v-for="alias in sandboxOptions.options" :key="alias" class="info-row">
+          <div
+            v-for="resource in sandboxOptions.resources"
+            :key="resource.alias"
+            class="info-row"
+            :title="resource.path"
+          >
             <ShieldCheck :size="13" />
-            <code>{{ alias }}</code>
-            <span v-if="alias === sandboxActive" class="info-badge">active</span>
+            <code>{{ resource.alias }}</code>
+            <span v-if="resource.alias === sandboxActive" class="info-badge">active</span>
           </div>
         </div>
         <p v-else class="info-empty">No sandboxes imported.</p>

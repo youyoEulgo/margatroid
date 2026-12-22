@@ -3,7 +3,6 @@ import type { AgentUiBundle, AgentUiFile } from '@/types/protocol';
 export interface DriverBootstrap {
   endpoint: string;
   address: string;
-  contextPath?: string;
 }
 
 function decodeBase64(value: string): Uint8Array {

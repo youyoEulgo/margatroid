@@ -30,7 +30,7 @@ const normalizedOptions = computed(() =>
 );
 const label = computed(() => {
   const selected = normalizedOptions.value.find((option) => option.value === props.modelValue);
-  return selected?.label ?? props.placeholder ?? 'default';
+  return selected?.label || props.placeholder || 'default';
 });
 
 function place() {

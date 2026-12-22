@@ -4,6 +4,8 @@ import {
   parseServerMessage,
   isRecord,
   isAgentMessage,
+  isBasicAgentMessage,
+  isRequestAgentMessage,
   type AgentHistory,
   type AgentMessage,
   type AgentState,
@@ -13,7 +15,6 @@ import {
   type ServerMessage,
   type ToolCall,
   type WorkspaceConfig,
-  type WorkspaceDefinition,
   type WorkspaceInfo,
   type WorkspaceReference,
   type UserImage,
@@ -26,18 +27,18 @@ import {
   type AgentLogRecord,
   type AgentMclRecord,
   type RangeQuery,
-  type MclData,
   type AgentTokenUsage,
+  type ProtocolError,
+  type BasicAgentMessage,
+  type RequestAgentMessage,
+  type BlockSnapshotsData,
+  type ResourceType,
 } from '@/types/protocol';
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
 
 function normalizeTag(value: unknown): AgentTag | null {
-  if (isRecord(value)) return value as AgentTag;
-  if (value === 'compact') return { compact: {} };
-  if (value === 'inference') return { inference: {} };
-  if (value === 'retry') return { retry: {} };
-  return null;
+  return isRecord(value) ? (value as AgentTag) : null;
 }
 
 export type ConnectionStatus = 'offline' | 'connecting' | 'online';
@@ -50,18 +51,26 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.stop': 'agent.stop.result',
   'agent.archive': 'agent.archive.result',
   'agent.turn.abort': 'agent.turn.abort.result',
-  'mcl.execute': 'mcl.execute.result',
   'model.config.update': 'model.config.update.result',
+  'agent.message.send': 'agent.message.send.result',
+  'agent.evaluate': 'agent.evaluate.result',
+  'agent.config.get': 'agent.config.get.result',
+  'agent.config.set': 'agent.config.set.result',
+  'agent.config.delete': 'agent.config.delete.result',
+  'agent.model.set': 'agent.model.set.result',
+  'agent.block.create': 'agent.block.create.result',
+  'agent.block.set': 'agent.block.set.result',
+  'agent.block.append': 'agent.block.append.result',
+  'agent.block.snapshot': 'agent.block.snapshot.result',
+  'agent.block.snapshots': 'agent.block.snapshots.result',
+  'agent.block.restore': 'agent.block.restore.result',
+  'agent.turn.start': 'agent.turn.start.result',
+  'agent.turn.finish': 'agent.turn.finish.result',
+  'agent.wake': 'agent.wake.result',
+  'agent.tool.import': 'agent.tool.import.result',
+  'agent.tool.call': 'agent.tool.call.result',
 };
-export type MessageRole =
-  | 'system'
-  | 'user'
-  | 'assistant'
-  | 'compact'
-  | 'tool'
-  | 'error'
-  | 'tag'
-  | 'record';
+export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'error' | 'tag' | 'record';
 export interface ToolResult {
   content: string;
   failed: boolean;
@@ -118,12 +127,20 @@ interface PendingCommand {
   reject: (error: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
   target?: Target;
+  identity?: string | null;
+  connection: number;
+  routeRevision?: number;
   read?: boolean;
   turn?: string;
   expectedType?: ServerMessage['type'];
 }
+interface QueryContext extends Target {
+  identity: string | null;
+  connection: number;
+}
 interface AbortGuard extends Target {
   id: string;
+  identity: string | null;
   turn: string;
   failed: boolean;
   streamKeys: Set<string>;
@@ -188,47 +205,6 @@ export function workspaceDisplayName(
   }
   return resourceName(path);
 }
-export function contextInjection(
-  content: string,
-  path: string,
-  images: UserImage[] = [],
-): { command: string; arguments: unknown[] } {
-  if (
-    !/^[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]*(?:\[-?\d+(?:\s*,\s*-?\d+)?\])?$/.test(
-      path.trim(),
-    )
-  )
-    throw new Error('Configure a valid driver block.field selector before injecting a message');
-  return {
-    command: `INJECT ? TO ${path.trim()}`,
-    arguments: [
-      [
-        {
-          type: 'user',
-          content,
-          ...(images.length
-            ? { data: images.map(({ media_type, data }) => ({ media_type, data })) }
-            : {}),
-        },
-      ],
-    ],
-  };
-}
-export function parseArguments(raw: string): unknown[] {
-  const value: unknown = JSON.parse(raw);
-  if (!Array.isArray(value))
-    throw new Error('Arguments must be a JSON array, with one value per ? placeholder');
-  return value;
-}
-function sameImages(left: UserImage[], right: UserImage[]): boolean {
-  return (
-    left.length === right.length &&
-    left.every(
-      (image, index) =>
-        image.media_type === right[index]!.media_type && image.data === right[index]!.data,
-    )
-  );
-}
 export function historyMessage(entry: HistoryMessage): AgentMessage | null {
   const payload =
     isRecord(entry.payload) && isRecord(entry.payload.message)
@@ -292,10 +268,9 @@ function decodeMessage(
         },
       ];
     case 'assistant':
-    case 'compact':
       return [
         {
-          role: message.type,
+          role: 'assistant',
           thinking: message.reasoning ?? '',
           content: message.content ?? '',
           toolCalls: message.tool_calls ?? [],
@@ -358,7 +333,7 @@ function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
       });
   const callIds = new Set<string>();
   const merged = entries.map((entry) => {
-    if ((entry.role !== 'assistant' && entry.role !== 'compact') || !entry.toolCalls.length)
+    if (entry.role !== 'assistant' || !entry.toolCalls.length)
       return entry;
     const attached = new Map<string, ToolResult>();
     for (const call of entry.toolCalls) {
@@ -664,9 +639,15 @@ function normalizeEndpoint(raw: string): string {
   return url.toString();
 }
 
+function serializeClientMessage(value: unknown): string {
+  const rawJson = (JSON as unknown as { rawJSON?: (raw: string) => unknown }).rawJSON;
+  return JSON.stringify(value, (_key, item) => {
+    if (typeof item !== 'bigint') return item;
+    return rawJson ? rawJson(item.toString()) : item.toString();
+  });
+}
 export const useWorkbenchStore = defineStore('workbench', () => {
   const endpoint = ref(defaultEndpoint());
-  const driverContextPath = ref('entry.pending[-1]');
   const connectionStatus = ref<ConnectionStatus>('offline');
   const stateReady = ref(false);
   const agentStateReady = ref(false);
@@ -681,8 +662,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const agentUsageQueries = new Map<string, { address: string; identity: string }>();
   const agentInstanceEpochs = new Map<string, number>();
   const knownAgentAddresses = new Set<string>();
+  let knownAgentIdentities = new Map<string, string>();
   let requestedAgentUsageIdentity: string | null = null;
-  const uiQueries = new Map<string, string>();
+  const uiQueries = new Map<string, { address: string; identity: string | null; connection: number }>();
   const workspaceSnapshots = ref<WorkspaceSnapshot[]>([]);
   const activeAgentInfos = ref<AgentInfo[]>([]);
   const turnStates = ref(new Map<string, string | null>());
@@ -691,8 +673,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const agentLogs = ref(new Map<string, AgentLogRecord[]>());
   const mclRecords = ref(new Map<string, AgentMclRecord[]>());
   const historyCursors = ref(new Map<string, { before: number | null; after: number | null }>());
-  const recordQueries = new Map<string, Target>();
-  const historyQueries = new Map<string, Target>();
+  const recordQueries = new Map<string, QueryContext>();
+  const historyQueries = new Map<string, QueryContext>();
   const definitions = ref<WorkspaceConfig[]>([]);
   const runtimeWorkspaces = ref<WorkspaceInfo[]>([]);
   const agentStates = ref<AgentState[]>([]);
@@ -720,23 +702,19 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const pending = new Map<string, PendingCommand>();
   const completedStreams = new Set<string>();
   const abortedStreams = new Set<string>();
-  const sendingTargets = new Set<string>();
-  const pendingWakes = new Map<
-    string,
-    { workspace: string; agent: string; content: string; images: UserImage[] }
-  >();
-  const resourceWritePending = ref('');
-  const resourceWriteInFlight = computed(() => !!resourceWritePending.value);
   // Tools are advertised by the Agent state and are read-only in this panel.
   const toolOptions = computed(() => selectedAgentState.value?.tools ?? []);
   const sandboxOptions = computed(() => ({
     options: selectedAgentState.value?.sandboxes ?? [],
     activated: selectedAgentState.value?.sandbox ? [selectedAgentState.value.sandbox] : [],
+    resources:
+      activeAgentInfos.value.find((info) => info.address === selectedAgent.value)?.sandboxes ?? [],
   }));
   let socket: WebSocket | null = null;
   let registrationId = '';
   const listQueries = new Map<string, 'workspace.req' | 'agent.req'>();
   let routeRevision = 0;
+  let connectionEpoch = 0;
   let initializedSelection = false;
   let autoSelectSingle = true;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -841,7 +819,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     () =>
       new Set(
         selectedHistoryEntries.value
-          .filter((entry) => entry.role === 'assistant' || entry.role === 'compact')
+          .filter((entry) => entry.role === 'assistant' || entry.role === 'error')
           .map((entry) => entry.id),
       ),
   );
@@ -889,7 +867,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const contextTokens = computed(() => {
     let latest: number | null = null;
     for (const entry of visibleMessages.value) {
-      if (entry.role !== 'assistant' && entry.role !== 'compact') continue;
+      if (entry.role !== 'assistant') continue;
       const value =
         isRecord(entry.payload) && isRecord(entry.payload.message)
           ? entry.payload.message
@@ -914,7 +892,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       output = 0,
       cached = 0;
     for (const entry of visibleMessages.value) {
-      if (entry.role !== 'assistant' && entry.role !== 'compact') continue;
+      if (entry.role !== 'assistant') continue;
       const value =
         isRecord(entry.payload) && isRecord(entry.payload.message)
           ? entry.payload.message
@@ -946,11 +924,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function connected(): boolean {
     return socket?.readyState === WebSocket.OPEN && registeredClient.value !== null;
   }
+  function controlText(value: string): boolean {
+    return /\p{Cc}/u.test(value);
+  }
   function sendQuery(type: 'workspace.req' | 'agent.req') {
     if (connected()) {
       const id = randomId();
       listQueries.set(id, type);
-      socket!.send(JSON.stringify({ type, id, message: {} } satisfies ClientMessage));
+      socket!.send(serializeClientMessage({ type, id, message: {} } satisfies ClientMessage));
     }
   }
   function queryState() {
@@ -965,25 +946,60 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function matchesTarget(target: Pick<Target, 'agent'>): boolean {
     return agentStates.value.some((s) => s.agent === target.agent);
   }
-  function updateAgentInstanceEpochs() {
-    const live = new Set(activeAgentInfos.value.map((agent) => agent.address));
-    for (const address of live) {
-      if (!knownAgentAddresses.has(address))
-        agentInstanceEpochs.set(address, (agentInstanceEpochs.get(address) ?? 0) + 1);
-    }
-    knownAgentAddresses.clear();
-    for (const address of live) knownAgentAddresses.add(address);
-  }
-  function agentIdentity(address: string): string | null {
-    const info = activeAgentInfos.value.find((agent) => agent.address === address);
-    if (!info) return null;
+  function identityKey(info: AgentInfo, epoch: number): string {
     return [
       info.address,
       info.workspace,
       info.creator.address,
       info.creator.task_id,
-      String(agentInstanceEpochs.get(address) ?? 0),
+      String(epoch),
     ].join('\u001f');
+  }
+  function updateAgentInstanceEpochs(): string[] {
+    const next = new Map<string, string>();
+    const changed: string[] = [];
+    const live = new Set<string>();
+    for (const info of activeAgentInfos.value) {
+      live.add(info.address);
+      if (!knownAgentAddresses.has(info.address))
+        agentInstanceEpochs.set(info.address, (agentInstanceEpochs.get(info.address) ?? 0) + 1);
+      const key = identityKey(info, agentInstanceEpochs.get(info.address) ?? 0);
+      next.set(info.address, key);
+      const previous = knownAgentIdentities.get(info.address);
+      if (previous !== undefined && previous !== key) changed.push(info.address);
+    }
+    knownAgentAddresses.clear();
+    for (const address of live) knownAgentAddresses.add(address);
+    knownAgentIdentities = next;
+    return changed;
+  }
+  function agentIdentity(address: string): string | null {
+    return knownAgentIdentities.get(address) ?? null;
+  }
+  function resetAgentInstanceState(address: string) {
+    const drop = <T>(source: Map<string, T>) =>
+      new Map([...source].filter(([key]) => key !== address));
+    turnStates.value = drop(turnStates.value);
+    taskStates.value = drop(taskStates.value);
+    agentLogs.value = drop(agentLogs.value);
+    mclRecords.value = drop(mclRecords.value);
+    histories.value = histories.value.filter((history) => history.agent !== address);
+    streams.value = new Map([...streams.value].filter(([, stream]) => stream.agent !== address));
+    for (const [id, guard] of abortGuards.value)
+      if (guard.agent === address) abortGuards.value.delete(id);
+    for (const [id, query] of recordQueries)
+      if (query.agent === address) {
+        recordQueries.delete(id);
+        historyQueries.delete(id);
+      }
+    for (const [id, query] of uiQueries)
+      if (query.address === address) uiQueries.delete(id);
+    if (agentUiAddress.value === address) {
+      agentUiAddress.value = '';
+      agentUiBundle.value = null;
+      agentUiLoading.value = false;
+      agentUiError.value = '';
+    }
   }
   function clearAgentUsage() {
     agentUsage.value = null;
@@ -997,7 +1013,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     agentUsageQueries.set(id, { address, identity });
     try {
       socket!.send(
-        JSON.stringify({
+        serializeClientMessage({
           type: 'agent.usage.req',
           id,
           message: { address },
@@ -1056,13 +1072,23 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (!identity || identity !== requestedAgentUsageIdentity) return;
     applyAgentUsage(event.address, identity, event.revision, event.usage);
   }
+  function queryContext(target: Target): QueryContext {
+    return {
+      ...target,
+      identity: agentIdentity(target.agent),
+      connection: connectionEpoch,
+    };
+  }
+  function queryContextValid(query: QueryContext): boolean {
+    return query.connection === connectionEpoch && query.identity === agentIdentity(query.agent);
+  }
   function queryAgentDetails(target: Target) {
     if (!connected()) return;
     for (const type of ['agent.turn.req', 'agent.task.req'] as const) {
       const id = randomId();
-      recordQueries.set(id, target);
+      recordQueries.set(id, queryContext(target));
       socket!.send(
-        JSON.stringify({
+        serializeClientMessage({
           type,
           id,
           message: { address: target.agent },
@@ -1073,10 +1099,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function queryHistoryFor(target: Target, range: RangeQuery = {}) {
     if (!connected() || !matchesTarget(target)) return;
     const id = randomId();
-    recordQueries.set(id, target);
-    historyQueries.set(id, target);
+    const context = queryContext(target);
+    recordQueries.set(id, context);
+    historyQueries.set(id, context);
     socket!.send(
-      JSON.stringify({
+      serializeClientMessage({
         type: 'agent.history.req',
         id,
         message: { address: target.agent, limit: 50, ...range },
@@ -1087,9 +1114,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const target = currentTarget(false);
     if (!target || !connected()) return;
     const id = randomId();
-    recordQueries.set(id, target);
+    recordQueries.set(id, queryContext(target));
     socket!.send(
-      JSON.stringify({
+      serializeClientMessage({
         type: kind === 'log' ? 'agent.log.req' : 'agent.mcl.req',
         id,
         message: { address: target.agent, limit: 50, ...range },
@@ -1106,7 +1133,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function loadOlderHistory() {
     const target = currentTarget(false);
     if (!target) return;
-    if ([...historyQueries.values()].some((query) => query.agent === target.agent)) return;
+    if (
+      [...historyQueries.values()].some(
+        (query) => query.agent === target.agent && queryContextValid(query),
+      )
+    )
+      return;
     const cursor = historyCursors.value.get(targetKey(target));
     if (cursor?.before === null) return;
     const oldest = selectedHistory.value?.messages.reduce<number | null>(
@@ -1123,9 +1155,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     pending.clear();
   }
   function resourcesReset() {
-    resourceWritePending.value = '';
   }
   function closeSocket() {
+    connectionEpoch++;
     if (socket) {
       socket.onclose = null;
       socket.close();
@@ -1138,11 +1170,18 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     recordQueries.clear();
     historyQueries.clear();
     listQueries.clear();
+    uiQueries.clear();
     registrationId = '';
-    pendingWakes.clear();
     modelConfigQueries.clear();
     modelConfigLoading.value = false;
+    agentUiAddress.value = '';
+    agentUiBundle.value = null;
+    agentUiLoading.value = false;
+    agentUiError.value = '';
     streams.value = new Map();
+    completedStreams.clear();
+    abortedStreams.clear();
+    abortGuards.value.clear();
     clearAgentUsage();
     rejectPending('Backend WebSocket closed');
   }
@@ -1168,7 +1207,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       if (socket !== next) return;
       registrationId = randomId();
       next.send(
-        JSON.stringify({
+        serializeClientMessage({
           type: 'connection.register',
           id: registrationId,
           message: { client_type: 'webui', name: `webui-${randomId()}` },
@@ -1186,16 +1225,26 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     };
     next.onclose = () => {
       if (socket !== next) return;
+      connectionEpoch++;
       socket = null;
       registeredClient.value = null;
       stateReady.value = false;
       agentStateReady.value = false;
       connectionStatus.value = 'offline';
       streams.value = new Map();
-      pendingWakes.clear();
+      completedStreams.clear();
+      abortedStreams.clear();
+      abortGuards.value.clear();
+      recordQueries.clear();
+      historyQueries.clear();
+      listQueries.clear();
       uiQueries.clear();
       modelConfigQueries.clear();
       modelConfigLoading.value = false;
+      agentUiAddress.value = '';
+      agentUiBundle.value = null;
+      agentUiLoading.value = false;
+      agentUiError.value = '';
       resourcesReset();
       clearAgentUsage();
       rejectPending('Backend WebSocket disconnected');
@@ -1237,6 +1286,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     requestAgentUi(accepted);
     reconcileAgentUsage();
   }
+  function agentUiFailure(error: ProtocolError): string {
+    if (error.code === 'AgentUiNotReady') return 'Driver UI is not ready yet.';
+    return `Driver UI unavailable: ${error.message}`;
+  }
   function requestAgentUi(address: string | null = selectedAgent.value): void {
     if (!address || !connected()) return;
     const state = agentStates.value.find((candidate) => candidate.agent === address);
@@ -1253,9 +1306,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       agentUiError.value = '';
     }
     const id = randomId();
-    uiQueries.set(id, address);
+    uiQueries.set(id, {
+      address,
+      identity: agentIdentity(address),
+      connection: connectionEpoch,
+    });
     socket!.send(
-      JSON.stringify({
+      serializeClientMessage({
         type: 'agent.ui.req',
         id,
         message: { address },
@@ -1315,8 +1372,25 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     return { workspace: workspace.id, agent: selectedAgent.value };
   }
+  function protocolFailure(error: ProtocolError): Error {
+    const failure = new Error(error.message) as Error & { code?: string; details?: unknown };
+    failure.name = 'ProtocolRequestError';
+    failure.code = error.code;
+    failure.details = error.details;
+    return failure;
+  }
+  function commandContextValid(command: PendingCommand): boolean {
+    if (command.connection !== connectionEpoch) return false;
+    if (!command.target) return true;
+    if (!matchesTarget(command.target)) return false;
+    if (command.identity !== undefined && agentIdentity(command.target.agent) !== command.identity)
+      return false;
+    if (command.routeRevision !== undefined && command.routeRevision !== routeRevision) return false;
+    return true;
+  }
   function request(request: ClientMessage, target?: Target, read = false): Promise<unknown> {
     if (!connected()) return Promise.reject(new Error('Register a daemon connection first'));
+    const identity = target ? agentIdentity(target.agent) : undefined;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         pending.delete(request.id);
@@ -1327,12 +1401,18 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         reject,
         timeout,
         target,
+        identity,
+        connection: connectionEpoch,
+        routeRevision: target ? routeRevision : undefined,
         read,
-        turn: request.type === 'agent.turn.abort' ? request.message.turn : undefined,
+        turn:
+          request.type === 'agent.turn.abort' || request.type === 'agent.turn.finish'
+            ? request.message.turn
+            : undefined,
         expectedType: COMMAND_RESULT[request.type],
       });
       try {
-        socket!.send(JSON.stringify(request));
+        socket!.send(serializeClientMessage(request));
       } catch (error) {
         clearTimeout(timeout);
         pending.delete(request.id);
@@ -1340,40 +1420,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
     });
   }
-  function executeFor(
-    target: Target,
-    command: string,
-    argumentsValue: unknown[] = [],
-  ): Promise<unknown> {
-    if (!command.trim() || !Array.isArray(argumentsValue))
-      return Promise.reject(new Error('Enter an MCL command and a JSON argument array'));
-    return request(
-      {
-        type: 'mcl.execute',
-        id: randomId(),
-        message: {
-          address: target.agent,
-
-          command: command.trim(),
-          arguments: argumentsValue,
-        },
-      },
-      target,
-      command.trim().startsWith('GET ') || command.trim() === 'CONFIG GET',
-    );
-  }
-  function executeMclCommand(command: string, argumentsValue: unknown[] = []): Promise<unknown> {
-    try {
-      return executeFor(currentTarget()!, command, argumentsValue);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
   function resourceTargetSnapshot(target: Target | null): string {
     if (!target || !connected()) return '';
     return JSON.stringify([
       endpoint.value,
       routeRevision,
+      connectionEpoch,
+      agentIdentity(target.agent),
       target.workspace,
       target.agent,
       selectedAgentState.value?.tools,
@@ -1384,37 +1437,287 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (resourceTargetSnapshot(currentTarget(false)) !== snapshot)
       throw new Error('Selected agent changed during resource settings update');
   }
-  async function setSandbox(alias: string | null): Promise<void> {
-    if (resourceWritePending.value) throw new Error('Wait for the current sandbox request');
-    const target = currentTarget()!;
-    const snapshot = resourceTargetSnapshot(target);
-    assertTarget(target, snapshot);
-    if (alias !== null && !selectedAgentState.value!.sandboxes.includes(alias))
-      throw new Error('Choose an imported sandbox alias');
-    const aliases = alias === null ? [] : [alias];
-    resourceWritePending.value = snapshot;
-    let saved = false;
-    try {
-      const persisted = await executeFor(target, 'CONFIG SET ? ?', ['sandbox', aliases]);
-      requireUnit(persisted, 'CONFIG SET sandbox');
-      saved = true;
-      assertTarget(target, snapshot);
-      const applied = await executeFor(target, 'EFFECT sandbox_use ?', [aliases]);
-      requireUnit(applied, 'EFFECT sandbox_use');
-      assertTarget(target, snapshot);
-      queryState();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      addLog('ERROR', message, 'ui.sandbox');
-      // Save and apply are separate steps; refresh the authoritative Agent
-      // snapshot so the panel shows what actually runs.
-      queryState();
-      throw new Error(
-        saved ? `Sandbox saved but not activated: ${message}` : `Sandbox was not saved: ${message}`,
-      );
-    } finally {
-      if (resourceWritePending.value === snapshot) resourceWritePending.value = '';
-    }
+  function requireTrue(value: unknown, operation: string): true {
+    if (value !== true)
+      throw new Error(`${operation} did not return true; inspect state before retrying`);
+    return true;
+  }
+  function requireConfigObject(value: unknown, operation: string): Record<string, unknown> {
+    if (!isRecord(value)) throw new Error(`${operation} did not return a configuration object`);
+    return value;
+  }
+  function requireMessageArray(value: unknown, operation: string): BasicAgentMessage[] {
+    if (!Array.isArray(value) || !value.every(isBasicAgentMessage))
+      throw new Error(`${operation} did not return message records`);
+    return value;
+  }
+  function validBlockName(block: string): boolean {
+    return /^[A-Za-z_][A-Za-z0-9_-]*$/u.test(block);
+  }
+  function validMessages(messages: RequestAgentMessage[]): RequestAgentMessage[] {
+    if (!Array.isArray(messages) || !messages.every(isRequestAgentMessage))
+      throw new Error('Messages must be standard submittable Agent messages without sequence');
+    return messages;
+  }
+  function agentOperationTarget(override?: Target): Target {
+    return override ?? currentTarget()!;
+  }
+  async function evaluateAgent(expression: string): Promise<BasicAgentMessage[]> {
+    if (!expression.trim() || expression.includes('\u0000') || new TextEncoder().encode(expression).length > 16384)
+      throw new Error('Enter a valid message expression up to 16 KiB');
+    const target = agentOperationTarget();
+    return requireMessageArray(
+      await request(
+        { type: 'agent.evaluate', id: randomId(), message: { address: target.agent, expression } },
+        target,
+      ),
+      'agent.evaluate',
+    );
+  }
+  async function getAgentConfig(targetOverride?: Target): Promise<Record<string, unknown>> {
+    const target = agentOperationTarget(targetOverride);
+    return requireConfigObject(
+      await request({ type: 'agent.config.get', id: randomId(), message: { address: target.agent } }, target),
+      'agent.config.get',
+    );
+  }
+  async function setAgentConfig(path: string, value: unknown, targetOverride?: Target): Promise<true> {
+    if (!path.trim() || controlText(path) || new TextEncoder().encode(path).length > 4096)
+      throw new Error('Configuration path must be a non-empty key path');
+    if (value === undefined) throw new Error('Configuration value is required');
+    const target = agentOperationTarget(targetOverride);
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.config.set',
+          id: randomId(),
+          message: { address: target.agent, path, value },
+        },
+        target,
+      ),
+      'agent.config.set',
+    );
+  }
+  async function deleteAgentConfig(path: string): Promise<true> {
+    if (!path.trim() || controlText(path) || new TextEncoder().encode(path).length > 4096)
+      throw new Error('Configuration path must be a non-empty key path');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        { type: 'agent.config.delete', id: randomId(), message: { address: target.agent, path } },
+        target,
+      ),
+      'agent.config.delete',
+    );
+  }
+  async function setAgentModel(parameters: Record<string, unknown>, targetOverride?: Target): Promise<true> {
+    if (!isRecord(parameters)) throw new Error('Model parameters must be an object');
+    const target = agentOperationTarget(targetOverride);
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.model.set',
+          id: randomId(),
+          message: { address: target.agent, parameters },
+        },
+        target,
+      ),
+      'agent.model.set',
+    );
+  }
+  async function createAgentBlock(block: string, temporary = false): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.block.create',
+          id: randomId(),
+          message: {
+            address: target.agent,
+            block,
+            ...(temporary ? { temporary: true } : {}),
+          },
+        },
+        target,
+      ),
+      'agent.block.create',
+    );
+  }
+  async function setAgentBlock(block: string, messages: RequestAgentMessage[]): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    validMessages(messages);
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.block.set',
+          id: randomId(),
+          message: { address: target.agent, block, messages },
+        },
+        target,
+      ),
+      'agent.block.set',
+    );
+  }
+  async function appendAgentBlock(block: string, messages: RequestAgentMessage[]): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    validMessages(messages);
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.block.append',
+          id: randomId(),
+          message: { address: target.agent, block, messages },
+        },
+        target,
+      ),
+      'agent.block.append',
+    );
+  }
+  async function snapshotAgentBlock(block: string): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.block.snapshot',
+          id: randomId(),
+          message: { address: target.agent, block },
+        },
+        target,
+      ),
+      'agent.block.snapshot',
+    );
+  }
+  async function listAgentBlockSnapshots(block: string): Promise<BlockSnapshotsData> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    const target = agentOperationTarget();
+    const data = await request(
+      {
+        type: 'agent.block.snapshots',
+        id: randomId(),
+        message: { address: target.agent, block },
+      },
+      target,
+    );
+    if (
+      !isRecord(data) ||
+      !isRecord(data.timeline) ||
+      !Array.isArray(data.snapshots) ||
+      !data.snapshots.every(isRecord)
+    )
+      throw new Error('agent.block.snapshots did not return a snapshot listing');
+    return { timeline: data.timeline, snapshots: data.snapshots };
+  }
+  async function restoreAgentBlock(block: string, id: number | bigint): Promise<true> {
+    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    const snapshotId = typeof id === 'bigint' ? id : BigInt(id);
+    if (snapshotId < 0n || snapshotId > 18446744073709551615n)
+      throw new Error('Snapshot id is outside the u64 range');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.block.restore',
+          id: randomId(),
+          message: { address: target.agent, block, id: snapshotId },
+        },
+        target,
+      ),
+      'agent.block.restore',
+    );
+  }
+  async function startAgentTurn(): Promise<string> {
+    const target = agentOperationTarget();
+    const value = await request(
+      { type: 'agent.turn.start', id: randomId(), message: { address: target.agent } },
+      target,
+    );
+    if (typeof value !== 'string' || !value.trim())
+      throw new Error('agent.turn.start did not return a turn identifier');
+    return value;
+  }
+  async function finishAgentTurn(turn: string): Promise<true> {
+    if (!turn.trim() || controlText(turn) || new TextEncoder().encode(turn).length > 512)
+      throw new Error('Turn identifier is required');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.turn.finish',
+          id: randomId(),
+          message: { address: target.agent, turn },
+        },
+        target,
+      ),
+      'agent.turn.finish',
+    );
+  }
+  async function wakeAgent(): Promise<true> {
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        { type: 'agent.wake', id: randomId(), message: { address: target.agent } },
+        target,
+      ),
+      'agent.wake',
+    );
+  }
+  async function importAgentTool(alias: string, locator: string): Promise<true> {
+    if (!validBlockName(alias)) throw new Error('Tool alias is invalid');
+    if (
+      !/^tool:(?!\.{1,2}\/)[^/\\:\p{Cc}]+\/(?!\.{1,2}:)[^/\\:\p{Cc}]+:(?!\.{1,2}$)[^/\\:\p{Cc}]+$/u.test(
+        locator,
+      )
+    )
+      throw new Error('Tool locator must use tool:scope/name:tag');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request(
+        {
+          type: 'agent.tool.import',
+          id: randomId(),
+          message: { address: target.agent, alias, locator },
+        },
+        target,
+      ),
+      'agent.tool.import',
+    );
+  }
+  async function callAgentTools(
+    messages: RequestAgentMessage[],
+    turn?: string,
+    targetOverride?: Target,
+  ): Promise<BasicAgentMessage[]> {
+    validMessages(messages);
+    if (messages.length !== 1 || messages[0]!.type !== 'assistant')
+      throw new Error('Tool calls require exactly one assistant message');
+    if (
+      turn !== undefined &&
+      (typeof turn !== 'string' ||
+        !turn.trim() ||
+        controlText(turn) ||
+        new TextEncoder().encode(turn).length > 512)
+    )
+      throw new Error('Explicit turn must be a valid non-empty turn identifier');
+    const target = agentOperationTarget(targetOverride);
+    return requireMessageArray(
+      await request(
+        {
+          type: 'agent.tool.call',
+          id: randomId(),
+          message: {
+            address: target.agent,
+            messages,
+            ...(turn === undefined ? {} : { turn }),
+          },
+        },
+        target,
+      ),
+      'agent.tool.call',
+    );
   }
   function requestModelConfig(): void {
     if (!connected()) return;
@@ -1422,7 +1725,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     modelConfigQueries.add(id);
     modelConfigLoading.value = true;
     socket!.send(
-      JSON.stringify({
+      serializeClientMessage({
         type: 'model.config.req',
         id,
         message: {},
@@ -1430,6 +1733,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function updateModelConfig(content: string): Promise<unknown> {
+    if (new TextEncoder().encode(content).length > 1048576)
+      throw new Error('Model configuration exceeds the 1 MiB UTF-8 limit');
     return request({
       type: 'model.config.update',
       id: randomId(),
@@ -1440,115 +1745,77 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const target = currentTarget(false);
     if (!target) throw new Error('Select a running agent explicitly');
     const snapshot = resourceTargetSnapshot(target);
-    const saved = await executeFor(target, 'CONFIG SET ? ?', ['inference.model', id]);
-    requireUnit(saved, 'CONFIG SET inference.model');
-    assertTarget(target, snapshot);
-    const config = await executeFor(target, 'CONFIG GET');
-    const settings = isRecord(config) && isRecord(config.Config) ? config.Config : null;
-    if (!settings || !isRecord(settings.inference))
-      throw new Error('Inference settings are unavailable');
-    await executeFor(target, 'EFFECT model_set ?', [settings.inference]);
-    assertTarget(target, snapshot);
-    queryState();
+    let saved = false;
+    try {
+      const persist = await setAgentConfig('inference.model', id, target);
+      requireTrue(persist, 'agent.config.set inference.model');
+      saved = true;
+      assertTarget(target, snapshot);
+      const config = await getAgentConfig(target);
+      assertTarget(target, snapshot);
+      const inference = isRecord(config.inference) ? config.inference : null;
+      if (!inference || inference.model !== id)
+        throw new Error('Inference settings are unavailable for the selected model id');
+      const applied = await setAgentModel(inference, target);
+      requireTrue(applied, 'agent.model.set');
+      assertTarget(target, snapshot);
+      queryState();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const message = saved
+        ? `Model route saved but activation failed: ${detail}`
+        : `Model route selection failed: ${detail}`;
+      addLog('ERROR', message, 'ui.model');
+      throw new Error(message);
+    }
   }
   async function compactContext(): Promise<void> {
     const target = currentTarget(false);
     if (!target) throw new Error('Select a running agent explicitly');
     const snapshot = resourceTargetSnapshot(target);
-    const config = await executeFor(target, 'CONFIG GET');
+    const config = await getAgentConfig(target);
     assertTarget(target, snapshot);
-    const settings = isRecord(config) && isRecord(config.Config) ? config.Config : null;
-    const driverTask = settings?.driver_task;
-    if (driverTask === undefined || driverTask === null)
-      throw new Error('The Driver task target is unavailable');
-    const calls = [
+    const driverTask = config.driver_task;
+    if (!isRecord(driverTask)) throw new Error('The Driver task target is unavailable');
+    const callId = `compact-${randomId()}`;
+    const toolCallId = `compact-send-${randomId()}`;
+    const messages: RequestAgentMessage[] = [
       {
-        id: `compact-${randomId()}`,
-        tool_name: 'task_send',
-        arguments: JSON.stringify({ task_id: driverTask, value: { type: 'compact' } }),
+        type: 'assistant',
+        tool_calls: [
+          {
+            id: toolCallId,
+            tool_name: 'task_send',
+            arguments: JSON.stringify({ task_id: driverTask, value: { type: 'compact' } }),
+          },
+        ],
       },
     ];
-    const result = await executeFor(target, 'EFFECT tool_call ?', [calls]);
-    const messages =
-      isRecord(result) && isRecord(result.Array) && Array.isArray(result.Array.Message)
-        ? result.Array.Message
-        : [];
-    if (messages.some((message) => isRecord(message) && message.failed === true))
+    const result = await callAgentTools(messages, undefined, target);
+    if (result.some((message) => message.type === 'tool_call' && message.failed))
       throw new Error('Compaction task delivery failed');
     assertTarget(target, snapshot);
+    addLog('INFO', `Compaction task sent (${callId})`, 'ui.compact');
   }
-  async function sendMessage(
-    content: string,
-    images: UserImage[] = [],
-    onStage?: (stage: 'injecting' | 'waking') => void,
-  ): Promise<unknown> {
+  async function sendMessage(content: string, images: UserImage[] = []): Promise<true> {
     if (!content.trim() && !images.length) throw new Error('Message is empty');
-    if (!selectedAgentIdle.value) throw new Error('The selected agent is not idle');
     const target = currentTarget()!;
-    const revision = routeRevision;
-    const targetKey = `${target.workspace}:${target.agent}`;
-    if (sendingTargets.has(targetKey))
-      throw new Error('A message is already awaiting acknowledgement for this agent');
-    const text = content.trim();
-    const instruction = contextInjection(text, driverContextPath.value, images);
-    const queued = pendingWakes.get(targetKey);
-    const alreadyInjected =
-      !!queued && queued.content === text && sameImages(queued.images, images);
-    sendingTargets.add(targetKey);
-    let stage: 'injecting' | 'waking' = alreadyInjected ? 'waking' : 'injecting';
-    onStage?.(stage);
-    try {
-      if (alreadyInjected) {
-        // The daemon already accepted this message into entry.pending; a wake
-        // failure must not inject the same text a second time.
-        addLog('INFO', 'Message was already injected; retrying wake only', 'ui.send');
-      } else {
-        if (queued)
-          addLog(
-            'WARN',
-            'A previously injected message is still queued; it will be consumed by this wake',
-            'ui.send',
-          );
-        addLog('INFO', 'Sending message; waiting for daemon injection acknowledgement', 'ui.send', [
-          { name: 'images', value: String(images.length) },
-        ]);
-        const injected = await executeFor(target, instruction.command, instruction.arguments);
-        requireUnit(injected, 'INJECT ? TO entry.pending[-1]');
-        const current = currentTarget(false);
-        if (
-          revision !== routeRevision ||
-          !current ||
-          current.workspace !== target.workspace ||
-          current.agent !== target.agent
-        )
-          throw new Error('Selected agent changed during send');
-        pendingWakes.set(targetKey, {
-          workspace: target.workspace,
-          agent: target.agent,
-
-          content: text,
-          images: images.map(({ media_type, data }) => ({ media_type, data })),
-        });
-        stage = 'waking';
-        onStage?.(stage);
-        addLog('INFO', 'Message injected; waiting for daemon wake acknowledgement', 'ui.send');
-      }
-      const result = await executeFor(target, 'EFFECT wake');
-      requireUnit(result, 'EFFECT wake');
-      pendingWakes.delete(targetKey);
-      addLog('INFO', 'Daemon acknowledged message and wake', 'ui.send');
-      return result;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      addLog(
-        'ERROR',
-        `Message send failed while awaiting ${stage === 'injecting' ? 'injection' : 'wake'} acknowledgement: ${detail}`,
-        'ui.send',
-      );
-      throw error;
-    } finally {
-      sendingTargets.delete(targetKey);
-    }
+    if (!selectedAgentState.value?.model)
+      throw new Error('Select an active model before sending messages');
+    const message: RequestAgentMessage = {
+      type: 'user',
+      content: content.trim(),
+      data: images.map(({ media_type, data }) => ({ media_type, data })),
+    };
+    const result = await request(
+      {
+        type: 'agent.message.send',
+        id: randomId(),
+        message: { address: target.agent, messages: [message] },
+      },
+      target,
+    );
+    return requireTrue(result, 'agent.message.send');
   }
   function remember(set: Set<string>, key: string) {
     set.add(key);
@@ -1564,6 +1831,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const guard: AbortGuard = {
       ...target,
       id,
+      identity: agentIdentity(target.agent),
       turn: state.turn,
       failed: false,
       streamKeys: new Set(),
@@ -1600,6 +1868,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   function reconcileAbortGuards() {
     for (const [id, guard] of abortGuards.value) {
+      if (guard.identity !== agentIdentity(guard.agent)) {
+        abortGuards.value.delete(id);
+        continue;
+      }
       const state = agentStates.value.find(
         (candidate) =>
           workspaceKey(candidate.workspace) === guard.workspace && candidate.agent === guard.agent,
@@ -1672,12 +1944,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (failure) command.reject(typeof failure === 'string' ? new Error(failure) : failure);
     else command.resolve(result);
   }
-  function requireUnit(value: unknown, operation: string): void {
-    if (value !== 'Unit')
-      throw new Error(
-        `${operation} did not acknowledge Unit; the outcome is unknown, inspect state before retrying`,
-      );
-  }
   function reconcileStreams() {
     if (!streams.value.size) return;
     const tracked = new Set<string>();
@@ -1690,7 +1956,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       for (const entry of history.messages) {
         if (entry.kind !== 'message') continue;
         const message = historyMessage(entry);
-        if (message?.type !== 'assistant') continue;
+        if (message?.type !== 'assistant' && message?.type !== 'error') continue;
         assistantIds.add(`${workspace}:${history.agent}:${payloadRequestId(entry)}`);
       }
     }
@@ -1714,18 +1980,23 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates.value = retain(taskStates.value);
     agentLogs.value = retain(agentLogs.value);
     mclRecords.value = retain(mclRecords.value);
-    for (const [key, wake] of pendingWakes) if (!live.has(wake.agent)) pendingWakes.delete(key);
     histories.value = histories.value.filter((history) => live.has(history.agent));
   }
   function projectSnapshots() {
-    updateAgentInstanceEpochs();
+    const changedInstances = updateAgentInstanceEpochs();
+    for (const address of changedInstances) resetAgentInstanceState(address);
     definitions.value = workspaceSnapshots.value.map((workspace) => ({
       path: workspace.address,
       cache: {
-        path: workspace.address,
-        alias: workspace.alias,
+        name: workspace.alias,
         project_root: workspace.project_root,
-        agents: [],
+        agents: workspace.agents
+          .filter((agent) => agent.category === 'normal' && agent.node_name)
+          .map((agent) => ({
+            name: agent.node_name!,
+            driver: agent.tool_path,
+            home_root: '',
+          })),
       },
     }));
     runtimeWorkspaces.value = workspaceSnapshots.value.map((workspace) => ({
@@ -1767,13 +2038,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         lastFailures.value.set(key, { message: state.error.message });
         if (previous?.message !== state.error.message)
           addLog('ERROR', `${state.error.code}: ${state.error.message}`, 'ui.agent');
-      } else if (['starting', 'running', 'stopping'].includes(state.status))
+      } else if (['starting', 'running'].includes(state.status))
         lastFailures.value.delete(key);
     }
     reconcileAbortGuards();
     reconcileSelection();
     reconcileStreams();
     const selected = selectedAgent.value;
+    if (selected && changedInstances.includes(selected)) queryHistory();
     if (selected && selected !== agentUiAddress.value) requestAgentUi(selected);
     else if (!selected && agentUiAddress.value) {
       agentUiLoading.value = false;
@@ -1811,26 +2083,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const query = recordQueries.get(id);
     recordQueries.delete(id);
     historyQueries.delete(id);
-    if (!query || !matchesTarget(query) || (address !== undefined && query.agent !== address))
+    if (
+      !query ||
+      !queryContextValid(query) ||
+      (address !== undefined && query.agent !== address)
+    )
       return null;
-    return query;
-  }
-  function mclValue(data: MclData | undefined): unknown {
-    if (!data) return 'Unit';
-    switch (data.kind) {
-      case 'messages':
-        return { Array: { Message: data.value } };
-      case 'config':
-        return { Config: data.value };
-      case 'import':
-        return { Import: data.value };
-      case 'inference':
-        return { Inference: data.value };
-      case 'block_snapshots':
-        return { BlockSnapshots: data.value };
-      case 'turn':
-        return { Turn: data.value };
-    }
+    return { workspace: query.workspace, agent: query.agent };
   }
   function handleFull(event: Extract<ServerMessage, { type: 'agent.message.full.sync' }>) {
     const state = agentStates.value.find((a) => a.agent === event.address);
@@ -1892,11 +2151,47 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     if (event.error) addLog('ERROR', event.error.message, event.address);
   }
+  const expectedTrue = (value: unknown): boolean => value === true;
+  const expectedMessages = (value: unknown): boolean =>
+    Array.isArray(value) && value.every(isBasicAgentMessage);
+  const expectedObject = (value: unknown): boolean => isRecord(value);
+  const expectedSnapshots = (value: unknown): boolean =>
+    isRecord(value) &&
+    isRecord(value.timeline) &&
+    Array.isArray(value.snapshots) &&
+    value.snapshots.every(isRecord);
+  const expectedTurn = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+  function settleOperation(
+    event: Extract<ServerMessage, { success: boolean }>,
+    check: (data: unknown) => boolean,
+  ) {
+    if (!('id' in event)) return;
+    const command = pending.get(event.id);
+    if (!command) return;
+    if (!commandContextValid(command)) {
+      settle(event.id, null, 'Agent instance changed before the command result');
+      return;
+    }
+    if (event.success === false) {
+      settle(event.id, null, protocolFailure((event as { error: ProtocolError }).error));
+      return;
+    }
+    const data = 'data' in event ? (event as { data?: unknown }).data : undefined;
+    if (!check(data)) {
+      settle(event.id, null, 'Malformed operation result');
+      return;
+    }
+    settle(event.id, data);
+  }
   function handleServerMessage(event: ServerMessage) {
     if ('id' in event) {
       const command = pending.get(event.id);
       if (command?.expectedType && command.expectedType !== event.type) {
         settle(event.id, null, `Received ${event.type} for a waiting ${command.expectedType}`);
+        return;
+      }
+      if (command && !commandContextValid(command)) {
+        settle(event.id, null, 'Agent instance changed before the command result');
         return;
       }
     }
@@ -1922,7 +2217,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         settle(
           event.id,
           event.success ? event.resources : null,
-          event.success ? undefined : event.error.message,
+          event.success ? undefined : protocolFailure(event.error),
         );
         break;
       case 'workspace.res':
@@ -1973,13 +2268,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.start.result':
       case 'agent.stop.result':
       case 'agent.archive.result':
-        settle(event.id, null, event.success ? undefined : event.error.message);
+        settle(event.id, null, event.success ? undefined : protocolFailure(event.error));
         break;
       case 'agent.turn.abort.result': {
         if (!pending.has(event.id)) break;
         const guard = abortGuards.value.get(event.id);
         if (!event.success && guard) guard.failed = true;
-        settle(event.id, null, event.success ? undefined : event.error.message);
+        settle(event.id, null, event.success ? undefined : protocolFailure(event.error));
         if (!event.success) queryState();
         break;
       }
@@ -2005,7 +2300,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         }
         break;
       case 'model.config.update.result':
-        settle(event.id, null, event.success ? undefined : event.error.message);
+        settle(event.id, null, event.success ? undefined : protocolFailure(event.error));
         break;
       case 'agent.turn.res': {
         const query = queryTarget(event.id);
@@ -2042,29 +2337,48 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.usage.sync':
         handleAgentUsageSync(event);
         break;
-      case 'mcl.execute.result': {
-        const command = pending.get(event.id);
-        if (!command) break;
-        if (command.target && !matchesTarget(command.target)) {
-          settle(event.id, null, 'Agent instance changed before the command result');
-          break;
-        }
-        settle(
-          event.id,
-          event.success ? mclValue(event.data) : null,
-          event.success ? undefined : event.error.message,
-        );
+      case 'agent.message.send.result':
+      case 'agent.config.set.result':
+      case 'agent.config.delete.result':
+      case 'agent.model.set.result':
+      case 'agent.block.create.result':
+      case 'agent.block.set.result':
+      case 'agent.block.append.result':
+      case 'agent.block.snapshot.result':
+      case 'agent.block.restore.result':
+      case 'agent.turn.finish.result':
+      case 'agent.wake.result':
+      case 'agent.tool.import.result':
+        settleOperation(event, expectedTrue);
         break;
-      }
+      case 'agent.evaluate.result':
+      case 'agent.tool.call.result':
+        settleOperation(event, expectedMessages);
+        break;
+      case 'agent.config.get.result':
+        settleOperation(event, expectedObject);
+        break;
+      case 'agent.block.snapshots.result':
+        settleOperation(event, expectedSnapshots);
+        break;
+      case 'agent.turn.start.result':
+        settleOperation(event, expectedTurn);
+        break;
       case 'agent.ui.res': {
         const requested = uiQueries.get(event.id);
         uiQueries.delete(event.id);
-        if (!requested || requested !== event.address) break;
+        if (
+          !requested ||
+          requested.address !== event.address ||
+          requested.connection !== connectionEpoch ||
+          requested.identity !== agentIdentity(event.address)
+        )
+          break;
         if (event.address !== agentUiAddress.value) break;
         agentUiLoading.value = false;
         if (!event.success) {
-          addLog('ERROR', event.error.message, 'ui.agent-ui');
-          agentUiError.value = 'Driver UI failed to load';
+          addLog('ERROR', `${event.error.code}: ${event.error.message}`, 'ui.agent-ui');
+          agentUiError.value = agentUiFailure(event.error);
           break;
         }
         agentUiBundle.value = event.ui;
@@ -2075,8 +2389,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         if (event.address !== agentUiAddress.value) break;
         agentUiLoading.value = false;
         if (event.error) {
-          addLog('ERROR', event.error.message, 'ui.agent-ui');
-          agentUiError.value = 'Driver UI failed to load';
+          addLog('ERROR', `${event.error.code}: ${event.error.message}`, 'ui.agent-ui');
+          agentUiError.value = agentUiFailure(event.error);
           break;
         }
         agentUiError.value = '';
@@ -2237,7 +2551,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function queryResources(
     message: {
-      type?: 'driver' | 'tool' | 'prompt' | 'sandbox';
+      type?: ResourceType;
       scope?: string;
       name?: string;
     } = {},
@@ -2272,7 +2586,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     loadOlderHistory,
     queryRecords,
     endpoint,
-    driverContextPath,
     connectionStatus,
     registeredClient,
     stateReady,
@@ -2325,11 +2638,24 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectWorkspace,
     selectAgent,
     sendMessage,
-    executeMclCommand,
+    evaluateAgent,
+    getAgentConfig,
+    setAgentConfig,
+    deleteAgentConfig,
+    setAgentModel,
+    createAgentBlock,
+    setAgentBlock,
+    appendAgentBlock,
+    snapshotAgentBlock,
+    listAgentBlockSnapshots,
+    restoreAgentBlock,
+    startAgentTurn,
+    finishAgentTurn,
+    wakeAgent,
+    importAgentTool,
+    callAgentTools,
     toolOptions,
     sandboxOptions,
-    resourceWriteInFlight,
-    setSandbox,
     clearLogs,
     handleServerMessage,
   };
