@@ -1697,6 +1697,7 @@ async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation(
 #[tokio::test]
 async fn wrapper_selection_initializes_missing_components_and_still_requires_real_aliases() {
     let mut fixture = Fixture::new();
+    let file = fixture.value(Host::ConfigRead).await;
     let selections = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
     let captured = selections.clone();
     fixture
@@ -1786,6 +1787,38 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
     );
     fixture.value(Host::SetWrapper(None)).await;
     assert_eq!(*selections.lock().unwrap(), [Some("safe".into()), None]);
+    assert_eq!(fixture.value(Host::ConfigRead).await, file);
+}
+
+#[tokio::test]
+async fn raw_settings_edits_detect_key_writes_and_do_not_activate_or_audit_secrets() {
+    let mut f = Fixture::new();
+    let before = f.value(Host::ConfigRead).await;
+    let content = "# preserve this\n[execution]\nwrapper = 'not-imported'\n[web]\nkey = 'private-test-value'\n";
+    let update = |file: &Value| Host::ConfigUpdate {
+        content: content.into(),
+        revision: file["revision"].as_str().unwrap().into(),
+    };
+    assert_eq!(f.value(update(&before)).await, true);
+    let after = f.value(Host::ConfigRead).await;
+    assert_eq!(after["content"], content);
+    assert_ne!(before["revision"], after["revision"]);
+    assert!(!f.app.world().contains_component::<SelectedSandbox>(f.owner));
+    f.value(Host::ConfigDelete {
+        path: "execution.wrapper".into(),
+    })
+    .await;
+    assert_eq!(
+        f.host(update(&after)).await.unwrap_err().kind,
+        "ConfigConflict"
+    );
+    assert!(
+        f.value(Host::ConfigGet).await["execution"]
+            .get("wrapper")
+            .is_none()
+    );
+    let audit = execute_storage(f.storage(), StorageOperation::ReadMclRecords).unwrap();
+    assert!(!format!("{audit:?}").contains("private-test-value"));
 }
 
 #[tokio::test]

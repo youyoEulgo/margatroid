@@ -25,7 +25,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  ShieldCheck,
   CloudOff,
   Command,
   ImagePlus,
@@ -53,6 +52,7 @@ import {
 import SidebarTree from "@/components/SidebarTree.vue";
 import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
 import AdvancedPanel from "./components/AdvancedPanel.vue";
+import SandboxPicker from "./components/SandboxPicker.vue";
 import { formatToolPayload, inlineToolPayload } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
@@ -93,7 +93,6 @@ const {
   selectedAgentWorking,
   sidebarTree,
   toolOptions,
-  sandboxOptions,
   visibleMessages,
   selectedMclEntries,
   selectedSessionLogs,
@@ -419,6 +418,7 @@ function closeFloatingOnOutsideClick(event: MouseEvent) {
 
 function closeOverlaysOnEscape(event: KeyboardEvent) {
   if (event.key !== "Escape") return;
+  if (advancedOpen.value) return;
   settingsOpen.value = false;
   activityOpen.value = false;
   advancedOpen.value = false;
@@ -550,6 +550,7 @@ function selectMember(agent: string | null, key?: string) {
 }
 
 function openAdvanced() {
+  toolsOpen.value = false;
   advancedOpen.value = true;
 }
 
@@ -1420,7 +1421,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           <button
             class="advanced-trigger"
             type="button"
-            title="Advanced tools, session and initialization"
+            title="Advanced tools, context, snapshots and configuration"
             @click="openAdvanced"
           >
             <SlidersHorizontal :size="13" /> Advanced
@@ -1469,35 +1470,11 @@ const conversationRows = computed<ConversationRow[]>(() => {
           </div>
 
           <div
-            v-if="toolsOpen"
+            v-show="toolsOpen"
             id="tool-manager-panel"
             class="tool-manager-panel"
           >
-            <section class="tool-resource-group">
-              <div class="tool-resource-heading">
-                <span>Sandbox</span>
-                <span>{{ sandboxOptions.options.length }}</span>
-              </div>
-              <div v-if="sandboxOptions.options.length" class="tool-resource-list">
-                <div
-                  v-for="resource in sandboxOptions.resources"
-                  :key="resource.alias"
-                  class="tool-resource-row"
-                  :title="resource.path"
-                >
-                  <ShieldCheck :size="14" />
-                  <code>{{ resource.alias }}</code>
-                  <span
-                    v-if="sandboxOptions.activated[0] === resource.alias"
-                    class="info-badge"
-                    >active</span
-                  >
-                </div>
-              </div>
-              <p v-else class="advanced-empty">
-                No sandbox resources imported.
-              </p>
-            </section>
+            <SandboxPicker :key="composerRoute" />
 
             <section class="tool-resource-group">
               <div class="tool-resource-heading">
@@ -1656,6 +1633,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
     >
       <section
         class="dialog"
+        :class="{ 'model-dialog': settingsTab === 'models' }"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
@@ -1714,10 +1692,10 @@ const conversationRows = computed<ConversationRow[]>(() => {
             </button>
           </div>
         </template>
-        <ModelConfigPanel v-else />
+        <ModelConfigPanel v-show="settingsTab === 'models'" />
       </section>
     </div>
-    <AdvancedPanel v-if="advancedOpen" @close="advancedOpen = false" />
+    <AdvancedPanel v-if="advancedOpen" :key="composerRoute" @close="advancedOpen = false" />
     <div v-if="dragActive" class="image-drop-overlay">
       <div class="image-drop-card">
         <ImagePlus :size="28" />

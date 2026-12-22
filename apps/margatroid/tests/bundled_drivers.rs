@@ -368,6 +368,34 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(unbound_agent["status"], "running");
+            assert_eq!(unbound_agent["sandbox"], Value::Null);
+            let raw = request(&mut socket, "agent.config.read", "read-settings", json!({"address":address}), &mut seen).await;
+            let original_settings = raw["data"]["content"].as_str().unwrap();
+            let annotated = format!("# keep this comment\n{original_settings}");
+            request(&mut socket, "agent.config.update", "edit-settings", json!({
+                "address":address, "revision":raw["data"]["revision"], "content":annotated
+            }), &mut seen).await;
+            for (step, alias) in [("restricted", Some("read_only")), ("direct", None)] {
+                let file = request(&mut socket, "agent.config.read", &format!("before-{step}"), json!({"address":address}), &mut seen).await;
+                request(&mut socket, "agent.wrapper.set", &format!("switch-{step}"), json!({"address":address,"alias":alias}), &mut seen).await;
+                let current = request(&mut socket, "agent.req", &format!("state-{step}"), json!({}), &mut seen).await;
+                assert_eq!(current["agents"][0]["sandbox"], json!(alias));
+                let unchanged = request(&mut socket, "agent.config.read", &format!("after-{step}"), json!({"address":address}), &mut seen).await;
+                assert_eq!(file["data"], unchanged["data"]);
+                let mut change = json!({"address":address,"path":"execution.wrapper"});
+                let operation = if let Some(name) = alias {
+                    change["value"] = json!(name);
+                    "agent.config.set"
+                } else {
+                    "agent.config.delete"
+                };
+                request(&mut socket, operation, &format!("persist-{step}"), change, &mut seen).await;
+                let saved = request(&mut socket, "agent.config.read", &format!("saved-{step}"), json!({"address":address}), &mut seen).await;
+                let text = saved["data"]["content"].as_str().unwrap();
+                assert!(text.starts_with("# keep this comment\n"));
+                let parsed: Value = toml::from_str(text).unwrap();
+                assert_eq!(parsed["execution"]["wrapper"], json!(alias));
+            }
             assert!(
                 unbound_agent["model"].is_null(),
                 "main Driver starts ready before frontend model selection: {unbound}"
@@ -586,6 +614,7 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(restarted_agent["status"], "running");
+            assert_eq!(restarted_agent["sandbox"], Value::Null);
             assert_eq!(
                 restarted_agent["model"]["id"], "offline",
                 "saved nonempty inference settings are activated during startup"

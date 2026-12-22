@@ -57,6 +57,15 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ("agent.log.req", target()),
         ("agent.mcl.req", target()),
         ("agent.config.get", target()),
+        ("agent.config.read", target()),
+        (
+            "agent.config.update",
+            json!({"address":"/demo/coder","content":"","revision":"ab01".repeat(16)}),
+        ),
+        (
+            "agent.wrapper.set",
+            json!({"address":"/demo/coder","alias":null}),
+        ),
         (
             "agent.config.set",
             json!({"address":"/demo/coder","path":"key","value":false}),
@@ -116,7 +125,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","block":"b","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 41);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -131,6 +140,12 @@ fn operations_require_their_own_fields_and_standard_messages() {
     for (kind, mut fields) in [
         ("agent.evaluate", json!({"expression":" "})),
         ("agent.config.get", json!({"path":"ignored"})),
+        ("agent.config.read", json!({"path":"ignored"})),
+        ("agent.config.update", json!({"content":""})),
+        ("agent.config.update", json!({"revision":"a".repeat(64)})),
+        ("agent.wrapper.set", json!({})),
+        ("agent.wrapper.set", json!({"alias":""})),
+        ("agent.wrapper.set", json!({"alias":false})),
         ("agent.config.set", json!({"path":"missing-value"})),
         ("agent.config.delete", json!({"path":""})),
         ("agent.model.set", json!({"parameters":[]})),
@@ -184,6 +199,43 @@ fn operations_require_their_own_fields_and_standard_messages() {
 }
 
 #[test]
+fn config_text_budget_is_update_only_and_revisions_are_lowercase_hex() {
+    let update = |content: &str, revision: &str| {
+        parse(
+            "agent.config.update",
+            json!({"address":"/demo/coder","content":content,"revision":revision}),
+        )
+    };
+    let read = |data: Value| {
+        serde_json::from_value::<ServerMessage>(
+            json!({"type":"agent.config.read.result","id":"r","success":true,"data":data}),
+        )
+    };
+    for bad in [
+        "0".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        assert!(update("", &bad).is_err());
+        assert!(read(json!({"content":"","revision":bad})).is_err());
+    }
+    let revision = "0123456789abcdef".repeat(4);
+    for bad in [
+        json!({"content":""}),
+        json!({"content":null,"revision":revision}),
+        json!({"content":"","revision":revision,"path":"extra"}),
+    ] {
+        assert!(read(bad).is_err());
+    }
+    let mut content = "é".repeat(512 * 1024);
+    assert!(update(&content, &revision).is_ok());
+    content.push('x');
+    assert!(update(&content, &revision).is_err());
+    assert!(read(json!({"content":content,"revision":revision})).is_ok());
+}
+
+#[test]
 fn operation_results_are_strict_and_unwrapped() {
     for (kind, data) in [
         (
@@ -205,6 +257,12 @@ fn operation_results_are_strict_and_unwrapped() {
         ("agent.block.restore", json!(true)),
         ("agent.config.set", json!(true)),
         ("agent.config.delete", json!(true)),
+        (
+            "agent.config.read",
+            json!({"content":"","revision":"0".repeat(64)}),
+        ),
+        ("agent.config.update", json!(true)),
+        ("agent.wrapper.set", json!(true)),
         ("agent.model.set", json!(true)),
         ("agent.turn.finish", json!(true)),
         ("agent.wake", json!(true)),

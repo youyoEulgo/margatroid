@@ -1909,6 +1909,10 @@ textarea:focus-visible {
 }
 
 .dialog {
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   width: min(520px, 100%);
   padding: 24px;
   border: 1px solid var(--mg-border-l1);
@@ -2103,6 +2107,10 @@ textarea:focus-visible {
   background: var(--mg-bg-active);
 }
 
+.dialog.model-dialog {
+  width: min(760px, 100%);
+}
+
 .model-config-panel {
   display: flex;
   min-height: 0;
@@ -2113,6 +2121,7 @@ textarea:focus-visible {
 .model-config-heading,
 .model-config-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -2142,6 +2151,7 @@ textarea:focus-visible {
 
 .model-route-card {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   gap: 10px;
   padding: 12px;
@@ -2188,6 +2198,12 @@ textarea:focus-visible {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 9px 10px;
+}
+
+@media (max-width: 560px) {
+  .model-route-card .model-route-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .model-route-grid label {

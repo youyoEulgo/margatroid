@@ -119,6 +119,24 @@ pub(crate) fn execute(
             validate_record(&record)?;
             append_message_history(storage, &[record], turn.as_deref()).map_err(failed)?;
         }
+        ConfigRead => {
+            let StorageValue::ConfigText { content, revision } =
+                execute_storage(storage, StorageOperation::ReadConfigText).map_err(failed)?
+            else {
+                return Err(MessageFailure::new("StorageFailed", "expected config text"));
+            };
+            return Ok(HostOutput::Value(serde_json::json!({
+                "content": content,
+                "revision": revision,
+            })));
+        }
+        ConfigUpdate { content, revision } => {
+            execute_storage(
+                storage,
+                StorageOperation::UpdateConfig { content, revision },
+            )
+            .map_err(failed)?;
+        }
         ConfigGet => {
             let StorageValue::Config(table) =
                 execute_storage(storage, StorageOperation::ReadConfig).map_err(failed)?
@@ -358,6 +376,42 @@ mod tests {
     }
 
     #[test]
+    fn config_text_roundtrip_and_stale_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(&dir);
+        let call = |action| execute(&storage, "vm", None, action);
+        let HostOutput::Value(initial) = call(ConfigRead).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            initial,
+            json!({
+                "content": "",
+                "revision": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            })
+        );
+        let update = || ConfigUpdate {
+            content: "# 私密\r\nx=1".into(),
+            revision: initial["revision"].as_str().unwrap().into(),
+        };
+        assert!(matches!(
+            call(update()).unwrap(),
+            HostOutput::Value(Value::Bool(true))
+        ));
+        assert_eq!(call(update()).unwrap_err().kind, "ConfigConflict");
+        let HostOutput::Value(saved) = call(ConfigRead).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            saved,
+            json!({
+                "content": "# 私密\r\nx=1",
+                "revision": "c41badcf83c2fc1a0e9e5aece4ccc02bfa6bbbd8b1279506cdf6674bfa7daa79"
+            })
+        );
+    }
+
+    #[test]
     fn config_roundtrip_and_unhandled_actions() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(&dir);
@@ -385,7 +439,12 @@ mod tests {
         assert!(
             matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"]["b"] == json!([1, 2]))
         );
-        call(ConfigDelete { path: path() }).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                call(ConfigDelete { path: path() }).unwrap(),
+                HostOutput::Value(Value::Bool(true))
+            ));
+        }
         assert!(
             matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"].get("b").is_none())
         );

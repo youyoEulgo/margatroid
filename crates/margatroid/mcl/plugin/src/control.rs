@@ -30,6 +30,8 @@ pub(crate) fn name(action: &HostAction) -> &'static str {
         Restore { .. } => "block.restore",
         HistoryAppend(_) => "history.append",
         Record(_) => "history.record",
+        ConfigRead => "config.read",
+        ConfigUpdate { .. } => "config.update",
         ConfigGet => "config.get",
         ConfigSet { .. } => "config.set",
         ConfigDelete { .. } => "config.delete",

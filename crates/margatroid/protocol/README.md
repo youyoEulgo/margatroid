@@ -27,6 +27,9 @@
 | `agent.config.get` | 无 | 完整配置对象 |
 | `agent.config.set` | `path`、`value` | `true` |
 | `agent.config.delete` | `path` | `true` |
+| `agent.config.read` | 无 | `{content: string, revision: string}` |
+| `agent.config.update` | `content`、`revision` 字符串 | `true` |
+| `agent.wrapper.set` | `alias` 必填，非空白字符串或显式 `null` | `true` |
 | `agent.model.set` | `parameters` 对象 | `true` |
 | `agent.block.create` | `block`、`temporary?`（默认 false） | `true` |
 | `agent.block.set`、`agent.block.append` | `block`、`messages` | `true` |
@@ -38,6 +41,8 @@
 | `agent.wake` | 无 | `true` |
 | `agent.tool.import` | `alias`、`locator`（`tool:scope/name:tag`） | `true` |
 | `agent.tool.call` | `messages`、`turn?` | 工具结果消息数组 |
+
+`agent.config.read` 返回 TOML 原文及其 SHA-256（`revision` 为 64 位小写十六进制），不限制读取长度。`agent.config.update` 提交读取时的 `revision` 和替换全文；版本冲突时重新读取。允许空 TOML，更新上限为 1 MiB（按 UTF-8 字节计）。协议不解释配置字段。`agent.wrapper.set` 只切换运行时已导入的 wrapper，`null` 清除选择，不写配置。
 
 操作的 `messages` 使用标准消息数组（system、user、assistant、tool_call），不得指定 `sequence`。发送用户输入只接受非空 user 序列。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、追加历史或开始回合。例如：
 

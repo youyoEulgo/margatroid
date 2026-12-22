@@ -128,6 +128,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
         }
         ClientMessage::AgentTurnStart { message, .. }
         | ClientMessage::AgentConfigGet { message, .. }
+        | ClientMessage::AgentConfigRead { message, .. }
         | ClientMessage::AgentWake { message, .. }
         | ClientMessage::AgentTurnReq { message, .. }
         | ClientMessage::AgentTaskReq { message, .. }
@@ -174,6 +175,21 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
         ClientMessage::AgentConfigDelete { message, .. } => {
             validate_target(&message.address)?;
             validate_path(&message.path)?;
+        }
+        ClientMessage::AgentConfigUpdate { message, .. } => {
+            validate_target(&message.address)?;
+            if message.content.len() > 1024 * 1024 {
+                return Err(invalid("agent configuration exceeds budget"));
+            }
+            if !valid_revision(&message.revision) {
+                return Err(invalid("invalid agent configuration revision"));
+            }
+        }
+        ClientMessage::AgentWrapperSet { message, .. } => {
+            validate_target(&message.address)?;
+            if message.alias.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(invalid("empty wrapper alias"));
+            }
         }
         ClientMessage::AgentModelSet { message, .. } => {
             validate_target(&message.address)?;
@@ -295,6 +311,13 @@ fn validate_path(path: &str) -> Result<(), ProtocolError> {
     } else {
         Ok(())
     }
+}
+
+fn valid_revision(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn validate_target(address: &str) -> Result<(), ProtocolError> {
@@ -911,6 +934,11 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 standard_messages(data) && Vec::<AgentMessageDto>::deserialize(data).is_ok()
             }
             ConfigGet => data.is_object(),
+            ConfigRead => {
+                data.as_object().is_some_and(|fields| fields.len() == 2)
+                    && data["content"].is_string()
+                    && data["revision"].as_str().is_some_and(valid_revision)
+            }
             BlockSnapshots => data["timeline"].is_object() && data["snapshots"].is_array(),
             _ => data == true,
         };

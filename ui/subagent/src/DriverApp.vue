@@ -1290,6 +1290,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
     >
       <section
         class="dialog"
+        :class="{ 'model-dialog': settingsTab === 'models' }"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
@@ -1348,7 +1349,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
             </button>
           </div>
         </template>
-        <ModelConfigPanel v-else />
+        <ModelConfigPanel v-show="settingsTab === 'models'" />
       </section>
     </div>
   </div>

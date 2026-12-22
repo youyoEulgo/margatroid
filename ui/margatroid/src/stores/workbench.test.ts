@@ -252,6 +252,15 @@ function operationResult(id: string, data: unknown = true) {
 /* Pure helpers                                                        */
 /* ------------------------------------------------------------------ */
 
+test('removing the last route keeps models at the root alongside extra tables', () => {
+  const routes = parseModelConfig('label = "demo"\n[extra]\nkey = "value"\n[[models]]\nid = "one"\n');
+  routes.splice(0);
+  const text = serializeModelConfig(routes);
+  assert.match(text, /^models = \[\]/);
+  assert.match(text, /label = "demo"/);
+  assert.match(text, /\[extra\]\nkey = "value"/);
+});
+
 test('model config form round-trips nested provider config and preserves extras', () => {
   const source = `# comment preserved only in raw mode
 [[models]]
@@ -855,6 +864,32 @@ test('history and full records merge by real sequence and replace live generatio
   }
 });
 
+test('log page cursors stay with their Agent when the selection changes', () => {
+  const second = { ...agent, address: '/demo/second', creator: { address: workspace, task_id: 'second' } };
+  const e = setup([ws], [agent, second]);
+  try {
+    e.store.selectAgent(address, workspace);
+    e.store.loadLogHistory();
+    const first = e.sent.at(-1);
+    assert.equal(first.type, 'agent.log.req');
+    e.store.selectAgent(second.address, workspace);
+    e.receive({ type: 'agent.log.res', id: first.id, address, success: true,
+      records: [], next_before_sequence: 42, next_after_sequence: null });
+    e.store.loadLogHistory();
+    const next = e.sent.at(-1);
+    assert.deepEqual(next.message, { address: second.address, limit: 50 });
+    e.receive({ type: 'agent.log.res', id: next.id, address: second.address, success: true,
+      records: [], next_before_sequence: null, next_after_sequence: null });
+    assert.equal(e.store.agentLogHistoryLoaded, true);
+    e.store.selectAgent(address, workspace);
+    assert.equal(e.store.agentLogHistoryLoaded, false);
+    e.store.loadLogHistory();
+    assert.equal(e.sent.at(-1).message.before_sequence, 42);
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('chunk snapshots overwrite accumulated text instead of appending', () => {
   const e = setup();
   try {
@@ -1281,9 +1316,90 @@ test('abortTurn uses the current turn and ignores unrelated or stale receipts', 
   }
 });
 
+test('wrapper and config document operations send only the requested command', async () => {
+  const e = setup();
+  try {
+    const check = e.store.captureAgentTarget();
+    for (const alias of ['read_only', null]) {
+      const mark = e.sent.length;
+      const pending = e.store.setAgentWrapper(alias);
+      const wire = e.sent.at(-1)!;
+      assert.equal(wire.type, 'agent.wrapper.set');
+      assert.deepEqual(wire.message, { address, alias });
+      e.receive({ type: 'agent.wrapper.set.result', ...operationResult(wire.id) });
+      assert.equal(await pending, true);
+      assert.equal(e.sent.length, mark + 1);
+      e.receive({ type: 'agent.sync', agents: [{ ...agent, sandbox: alias }] });
+      assert.doesNotThrow(check);
+    }
+    const revision = 'ab01'.repeat(16);
+    const content = '# unchanged formatting\n';
+    const read = e.store.readAgentConfig();
+    const get = e.sent.at(-1)!;
+    assert.equal(get.type, 'agent.config.read');
+    assert.deepEqual(get.message, { address });
+    e.receive({ type: 'agent.config.read.result', ...operationResult(get.id, { content, revision }) });
+    assert.deepEqual(await read, { content, revision });
+    const update = e.store.updateAgentConfig(content, revision);
+    const put = e.sent.at(-1)!;
+    assert.equal(put.type, 'agent.config.update');
+    assert.deepEqual(put.message, { address, content, revision });
+    e.receive({ type: 'agent.config.update.result', ...operationResult(put.id) });
+    assert.equal(await update, true);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('wrapper requires alias and config document requires a bare lowercase hex revision', async () => {
+  const e = setup();
+  try {
+    const mark = e.sent.length;
+    await assert.rejects(e.store.setAgentWrapper(), /alias/);
+    const hex = 'a'.repeat(64);
+    const parse = (data: unknown) => parseServerMessage(JSON.stringify({
+      type: 'agent.config.read.result', ...operationResult('read', data),
+    }));
+    for (const revision of [hex.slice(1), hex + '0', hex.toUpperCase(), 'g'.repeat(64), `sha256:${hex}`]) {
+      assert.equal(parse({ content: '', revision }), null);
+      await assert.rejects(e.store.updateAgentConfig('', revision), /revision/);
+    }
+    assert.equal(parse({ content: null, revision: hex }), null);
+    assert.equal(parse({ content: '', revision: hex, extra: true }), null);
+    for (const type of ['agent.wrapper.set.result', 'agent.config.update.result'])
+      assert.equal(parseServerMessage(JSON.stringify({ type, ...operationResult('op', false) })), null);
+    assert.equal(e.sent.length, mark);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('captured agent rejects route round trips, instance replacement and closing', () => {
+  const e = setup();
+  try {
+    const route = e.store.captureAgentTarget();
+    e.store.selectAgent(null);
+    e.store.selectAgent(address);
+    assert.throws(route);
+    const instance = e.store.captureAgentTarget();
+    const replacement = { ...agent, creator: { ...agent.creator, task_id: 'task:replacement' } };
+    e.receive({ type: 'agent.sync', agents: [replacement] });
+    assert.throws(instance);
+    e.receive({ type: 'agent.sync', agents: [agent] });
+    assert.throws(instance);
+    const running = e.store.captureAgentTarget();
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, status: 'closing' }] });
+    assert.throws(running);
+    assert.throws(() => e.store.captureAgentTarget());
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('reconnect rejects in-flight operations and requeries usage', async () => {
   const e = setup();
   try {
+    const check = e.store.captureAgentTarget();
     const pending = e.store.sendMessage('before reconnect');
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.message.send');
@@ -1304,6 +1420,7 @@ test('reconnect rejects in-flight operations and requeries usage', async () => {
     const agentReq = after.find((x) => x.type === 'agent.req')!;
     e.receive({ type: 'agent.res', id: agentReq.id, success: true, agents: [agent] });
     assert.ok(e.sent.slice(mark).some((x) => x.type === 'agent.usage.req'));
+    assert.throws(check);
     e.receive({
       type: 'agent.message.send.result',
       id: wire.id,

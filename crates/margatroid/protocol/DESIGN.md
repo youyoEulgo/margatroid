@@ -86,6 +86,9 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentConfigGet { id: String, message: AgentTargetDto }
     AgentConfigSet { id: String, message: AgentConfigSetDto }
     AgentConfigDelete { id: String, message: AgentConfigDeleteDto }
+    AgentConfigRead { id: String, message: AgentTargetDto }
+    AgentConfigUpdate { id: String, message: AgentConfigUpdateDto }
+    AgentWrapperSet { id: String, message: AgentWrapperSetDto }
     AgentModelSet { id: String, message: AgentModelSetDto }
     AgentBlockCreate { id: String, message: AgentBlockCreateDto }
     AgentBlockSet { id: String, message: AgentBlockMessagesDto }
@@ -215,6 +218,10 @@ AgentMessagesDto { address: AddressDto, messages: Vec<AgentMessageDto> }
 AgentEvaluateDto { address: AddressDto, expression: String }
 AgentConfigSetDto { address: AddressDto, path: String, value: serde_json::Value }
 AgentConfigDeleteDto { address: AddressDto, path: String }
+AgentConfigUpdateDto { address: AddressDto, content: String, revision: String }
+    行为：parse_client_message限制content的UTF-8长度不超过1MiB，允许空串；不解析配置。valid_revision(&str) -> bool检查恰好64字节且逐字节为0-9或a-f。
+AgentWrapperSetDto { address: AddressDto, alias: Option<String> }
+    行为：required_nullable_alias要求字段存在，显式null为None；parse_client_message拒绝trim后为空的字符串，其他字符串保留原文。
 AgentModelSetDto { address: AddressDto, parameters: serde_json::Map<String, Value> }
 AgentBlockCreateDto { address: AddressDto, block: String, temporary: bool }--省略temporary取false
 AgentBlockMessagesDto { address: AddressDto, block: String, messages: Vec<AgentMessageDto> }
@@ -383,10 +390,10 @@ AgentOperationResultDto
     data: Option<serde_json::Value>
     error: Option<ProtocolErrorDto>
 AgentOperationResultKind：对应请求名追加.result
-    MessageSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ModelSet
+    MessageSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ConfigRead / ConfigUpdate / WrapperSet / ModelSet
     BlockCreate / BlockSet / BlockAppend / BlockSnapshot / BlockSnapshots / BlockRestore
     TurnStart / TurnFinish / Wake / ToolImport / ToolCall
-    行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求标准消息数组并校验AgentMessageDto与内部消息字段；ConfigGet要求对象，BlockSnapshots要求timeline对象和snapshots数组；其余要求布尔true。配置与错误详情不按消息解释。
+    行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求标准消息数组并校验AgentMessageDto与内部消息字段；ConfigGet要求对象，ConfigRead要求对象仅含不限长度的content字符串和通过valid_revision的revision字符串，BlockSnapshots要求timeline对象和snapshots数组；其余要求布尔true。配置与错误详情不按消息解释。
 ```
 
 # error

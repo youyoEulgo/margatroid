@@ -20,11 +20,13 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | --- | --- | --- |
 | 查询运行节点 | `workspace.req`、`agent.req` | Workspace与Agent状态 |
 | 启动或停止Agent | `agent.start`、`agent.stop` | Driver工具与创建任务 |
-| 消息、表达式、配置、模型、Block、回合、唤醒和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.wake`、`agent.tool.*` | `mcl_core::MessageGateway` |
+| 消息、表达式、配置、模型、沙箱、Block、回合、唤醒和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.wrapper.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.wake`、`agent.tool.*` | `mcl_core::MessageGateway` |
 | 浏览历史、日志和审计 | `agent.history.req`、`agent.log.req`、`agent.mcl.req` | Agent存储 |
 | 查找资源 | `resource.req` | 当前资源目录 |
 
 网关操作回复 `<请求名>.result`，成功 `data` 为裸结果，无返回值用 `true`，消息用数组，回合用字符串。`agent.tool.call` 只执行显式工具调用，不代为推理、写历史或管理回合。`agent.mcl.req` 暂沿原记录名查询已提交的操作审计，不是执行入口。
+
+`agent.config.read` 返回配置原文和版本，`agent.config.update` 按版本替换全文。DTO 不解释配置字段。`agent.wrapper.set` 只改变运行时选择，显式传 `alias: null` 清除选择，不更新配置文件。
 
 ## 接收状态变化
 

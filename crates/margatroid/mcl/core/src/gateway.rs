@@ -56,6 +56,11 @@ pub enum HostAction {
     },
     HistoryAppend(Message),
     Record(Value),
+    ConfigRead,
+    ConfigUpdate {
+        content: String,
+        revision: String,
+    },
     ConfigGet,
     ConfigSet {
         path: String,

@@ -107,7 +107,7 @@ control::name(action: &HostAction) -> &'static str -- 返回审计动作名，�
 control::prepare(world: &mut World, target: Entity, storage: AgentStorage, instance: String, cancel: CancellationToken, action: HostAction) -> Result<Work, MessageFailure>
     行为：Ready、Wake、StartTurn调用Agent入口。FinishTurn若有对应推理则等待wait_finished，提交Finish并等回复，否则直接agent_finish_turn。
         SetModel解析校验InferenceParameters和ModelRoutes，通过AgentInferenceConfig.set或ModelObserverFactory创建并发布当前配置。
-        SetWrapper检查已导入路径，缺失组件时经SandboxObserverFactory绑定，调用sandbox_select。导入交给import。
+        SetWrapper检查已导入路径，缺失组件时经SandboxObserverFactory绑定，调用sandbox_select。None取消选择。不访问配置文件。导入交给import。
         Send要求非空且全部为无sequence的User，转为追加pending并保留唤醒槽；其他数据操作原样交给spawn_blocking，执行前检查取消，data::execute成功后才唤醒。
 control::import(world: &World, owner: Entity, address: String, alias: String, wrapper: bool, cancel: CancellationToken) -> Result<Work, MessageFailure>
     行为：验证别名、资源类型、根和现有登记冲突；阻塞线程resolve_file后检查取消，提交ImportTool或ImportSandbox并等真实oneshot。
@@ -115,6 +115,7 @@ data::execute(storage: &AgentStorage, instance: &str, turn: Option<String>, acti
     行为：Create选择是否携带实例；Set、Append、Insert、Remove、Clear映射为ReplaceMessages，使用All、Index或Range。
         Move调用move_block_messages，Take调用take_block_message并返回零或一条消息。快照调用snapshot_block、read_block_snapshots或restore_block。
         HistoryAppend序列化标准消息并通过append_message_history取得带序号的结果；Record经validate_record限定tag或error后走同一入口。
+        ConfigRead读取原文和版本并返回{content,revision}，ConfigUpdate将完整原文及期望版本交存储校验并替换，不激活配置。
         ConfigGet读表转JSON，ConfigSet转换为TOML，ConfigDelete按路径删除；无数据成功返回true，非数据动作返回UnsupportedAction。
 evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage, instance: String) -> Future<Result<Message, MclError>>
     行为：向evaluate提供带实例的ReadMessages(All)闭包，校验返回类型并解码为Message。
@@ -177,7 +178,7 @@ Effect(Arc<[Arc<EffectStep>]>)
 MessageAction = Evaluate(Expression) | Execute(Arc<EffectStep>, Message)
 HostAction = Send(Message) | Create{block,temporary} | Set{block,messages} | Append{block,messages} | Insert{block,index,messages} | Remove{block,start,end}
     | Clear{block} | Move{from,to} | Take{block} | Snapshot{block} | Snapshots{block} | Restore{block,id} | HistoryAppend(Message) | Record(Value)
-    | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
+    | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
     | SetWrapper(Option<String>) | StartTurn | FinishTurn(String) | Ready | Wake
 HostOutput = Message(Message) | Value(Value)
 MessageCall { id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction, reply: oneshot::Sender<Result<Message, MessageFailure>> }

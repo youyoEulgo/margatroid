@@ -12,6 +12,7 @@ pub enum StorageErrorKind {
     BlockMissing,
     InvalidRange,
     ConfigInvalid,
+    ConfigConflict,
     ConfigPathInvalid,
     ConfigTypeMismatch,
     ReadFailed,

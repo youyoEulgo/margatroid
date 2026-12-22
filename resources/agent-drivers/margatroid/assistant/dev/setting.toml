@@ -30,6 +30,7 @@ workspace_write = "wrapper:margatroid/workspace-write:dev"
 read_only = "wrapper:margatroid/read-only:dev"
 
 [execution]
+# Omit wrapper to run tools directly, without a sandbox. Keep the [execution] table.
 wrapper = "workspace_write"
 
 [compaction]

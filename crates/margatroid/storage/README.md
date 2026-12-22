@@ -52,6 +52,12 @@ Agent 的 token 用量在打开管理库时从全部持久 assistant 历史重�
 
 ## 选择合适的接口
 
+读取设置值用 `ReadConfig`。编辑整个文件时，用 `ReadConfigText` 取得 `ConfigText { content, revision }`，再把新原文和读取时的版本一起交给 `UpdateConfig`。版本是原文 UTF-8 字节的 SHA-256（64 位小写十六进制），仅修改注释或换行也会改变版本。提交成功返回 `Unit`，不重新排版；再次编辑前应重新读取版本。
+
+整份更新超过 1 MiB 或 TOML 非法返回 `ConfigInvalid`；版本不符返回 `ConfigConflict`，调用方应重读并核对修改，不要直接覆盖。错误不附带文件片段。版本检查和原子替换共用进程内设置锁，不阻止外部编辑器并发写入。存储不解释任何 Driver 字段。
+
+按键修改用 `SetConfig`、`DeleteConfig`，通过 `toml_edit` 保留未修改项的注释、顺序和格式，不再把整张表重新序列化。有效路径的键或父表已不存在时，删除仍成功且不重写文件；路径非法或穿过非表值仍报错。见[设置测试](core/tests/storage.rs)。
+
 历史追加使用 `append_message_history`，返回带真实 sequence 的内部消息。
 支持system、user、assistant、tool_call、error、inject和tag七种消息。每种消息的tag为可选JSON对象；纯tag消息要求提供该对象，字段语义由Driver解释。inject.messages仅包含system、user、assistant和tool_call，并沿用各自的tag字段。标签作为元数据保存在payload中，历史、Block和快照读取时原样恢复。assistant的可选stop_reason限定为completed、tool_calls、length、content_filter，Driver过程状态由tag表达。消息映射与边界见 [消息存储实现](core/src/messages.rs) 和 [消息布局测试](core/tests/message_layout.rs)。
 `MessageSelector` 用 `block` 和 `instance` 定位 Block，`selection` 直接选择整条序列、单个位置或范围。历史关联使用消息自身的 sequence，不使用 Block 位置。

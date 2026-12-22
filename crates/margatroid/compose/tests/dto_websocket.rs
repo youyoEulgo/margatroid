@@ -821,6 +821,67 @@ fn history_larger_than_the_former_wire_limit_returns_complete_records() {
 }
 
 #[test]
+fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
+    use sandbox_resource_core::{SandboxObserverFactory, Sandboxes, SelectedSandbox};
+
+    let mut h = Harness::new();
+    let (entries, selection) = h
+        .app
+        .world()
+        .get_resource::<SandboxObserverFactory>()
+        .unwrap()
+        .for_owner(h.agent);
+    let mut wrappers = Sandboxes::new(entries);
+    wrappers.insert("demo".into(), h.root.path().join("wrapper.sh"));
+    h.app.world_mut().insert_component(h.agent, wrappers);
+    h.app
+        .world_mut()
+        .insert_component(h.agent, SelectedSandbox::new(None, selection));
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "config-client");
+    let call = |h: &mut Harness, socket: &mut Socket, kind: &str, fields: Value| {
+        h.operation(socket, kind, kind, fields);
+        let reply = h.next(socket, |v| v["id"] == kind);
+        assert_eq!(reply["type"], format!("{kind}.result"));
+        reply
+    };
+    let missing = call(&mut h, &mut socket, "agent.wrapper.set", json!({}));
+    assert_eq!(missing["error"]["code"], "InvalidRequest");
+    for alias in [Some("demo"), None] {
+        let reply = call(
+            &mut h,
+            &mut socket,
+            "agent.wrapper.set",
+            json!({"alias":alias}),
+        );
+        assert_eq!(reply["data"], true, "{reply}");
+        let selected = h
+            .app
+            .world()
+            .get_component::<SelectedSandbox>(h.agent)
+            .unwrap();
+        assert_eq!(selected.alias.as_deref(), alias);
+        assert_eq!(
+            std::fs::read_to_string(h.root.path().join("setting.toml")).unwrap(),
+            "enabled = true\n"
+        );
+    }
+    let initial = call(&mut h, &mut socket, "agent.config.read", json!({}));
+    assert_eq!(initial["data"]["content"], "enabled = true\n");
+    let update = json!({"content":"","revision":initial["data"]["revision"]});
+    let saved = call(&mut h, &mut socket, "agent.config.update", update.clone());
+    assert_eq!(saved["data"], true, "{saved}");
+    let stale = call(&mut h, &mut socket, "agent.config.update", update);
+    assert_eq!(stale["success"], false);
+    assert!(stale.get("data").is_none());
+    let current = call(&mut h, &mut socket, "agent.config.read", json!({}));
+    assert_eq!(
+        current["data"],
+        json!({"content":"","revision":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"})
+    );
+}
+
+#[test]
 fn operations_use_registered_target_and_return_unwrapped_values() {
     let mut h = Harness::new();
     let mut socket = h.connect();

@@ -903,6 +903,19 @@ fn prepare_request(
         ClientMessage::AgentConfigDelete { message: m, .. } => {
             operation!(m, Host(HostAction::ConfigDelete { path: m.path }))
         }
+        ClientMessage::AgentConfigRead { message: m, .. } => {
+            operation!(m, Host(HostAction::ConfigRead))
+        }
+        ClientMessage::AgentConfigUpdate { message: m, .. } => operation!(
+            m,
+            Host(HostAction::ConfigUpdate {
+                content: m.content,
+                revision: m.revision,
+            })
+        ),
+        ClientMessage::AgentWrapperSet { message: m, .. } => {
+            operation!(m, Host(HostAction::SetWrapper(m.alias)))
+        }
         ClientMessage::AgentModelSet { message: m, .. } => {
             operation!(m, Host(HostAction::SetModel(Value::Object(m.parameters))))
         }

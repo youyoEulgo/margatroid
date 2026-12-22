@@ -212,8 +212,7 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     release.join().unwrap();
     assert_eq!(rx.try_recv().unwrap().unwrap(), StorageValue::Unit);
     let settings = std::fs::read_to_string(cfg).unwrap();
-    assert!(settings.contains("saved = true"));
-    assert!(settings.contains("before = 1"));
+    assert_eq!(settings, "\nbefore=1\nsaved = true\n");
 }
 #[test]
 #[should_panic(expected = "already installed")]

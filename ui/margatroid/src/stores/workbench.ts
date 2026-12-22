@@ -2,6 +2,8 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
   parseServerMessage,
+  isAgentConfigDocument,
+  type AgentConfigDocument,
   isRecord,
   isAgentMessage,
   isBasicAgentMessage,
@@ -55,6 +57,9 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.message.send': 'agent.message.send.result',
   'agent.evaluate': 'agent.evaluate.result',
   'agent.config.get': 'agent.config.get.result',
+  'agent.config.read': 'agent.config.read.result',
+  'agent.config.update': 'agent.config.update.result',
+  'agent.wrapper.set': 'agent.wrapper.set.result',
   'agent.config.set': 'agent.config.set.result',
   'agent.config.delete': 'agent.config.delete.result',
   'agent.model.set': 'agent.model.set.result',
@@ -661,7 +666,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const agentUsageError = ref('');
   const agentUsageQueries = new Map<string, { address: string; identity: string }>();
   const agentInstanceEpochs = new Map<string, number>();
-  const knownAgentAddresses = new Set<string>();
   let knownAgentIdentities = new Map<string, string>();
   let requestedAgentUsageIdentity: string | null = null;
   const uiQueries = new Map<string, { address: string; identity: string | null; connection: number }>();
@@ -686,7 +690,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const workspaceNotice = ref('');
   const logs = ref<RuntimeLog[]>([]);
   const lastFailures = ref(new Map<string, { message: string }>());
-  const agentLogHistoryLoaded = ref(false);
+  const logCursors = ref(new Map<string, number | null>());
+  const agentLogHistoryLoaded = computed(() =>
+    !selectedAgent.value || logCursors.value.get(selectedAgent.value) === null,
+  );
   const modelConfigContent = ref<string | null>(null);
   const modelConfigError = ref('');
   const modelConfigLoading = ref(false);
@@ -958,18 +965,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function updateAgentInstanceEpochs(): string[] {
     const next = new Map<string, string>();
     const changed: string[] = [];
-    const live = new Set<string>();
     for (const info of activeAgentInfos.value) {
-      live.add(info.address);
-      if (!knownAgentAddresses.has(info.address))
-        agentInstanceEpochs.set(info.address, (agentInstanceEpochs.get(info.address) ?? 0) + 1);
-      const key = identityKey(info, agentInstanceEpochs.get(info.address) ?? 0);
-      next.set(info.address, key);
       const previous = knownAgentIdentities.get(info.address);
-      if (previous !== undefined && previous !== key) changed.push(info.address);
+      let epoch = agentInstanceEpochs.get(info.address) ?? 0;
+      if (previous !== identityKey(info, epoch)) {
+        agentInstanceEpochs.set(info.address, ++epoch);
+        if (previous !== undefined) changed.push(info.address);
+      }
+      next.set(info.address, identityKey(info, epoch));
     }
-    knownAgentAddresses.clear();
-    for (const address of live) knownAgentAddresses.add(address);
     knownAgentIdentities = next;
     return changed;
   }
@@ -982,6 +986,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     turnStates.value = drop(turnStates.value);
     taskStates.value = drop(taskStates.value);
     agentLogs.value = drop(agentLogs.value);
+    logCursors.value = drop(logCursors.value);
+    historyCursors.value = drop(historyCursors.value);
     mclRecords.value = drop(mclRecords.value);
     histories.value = histories.value.filter((history) => history.agent !== address);
     streams.value = new Map([...streams.value].filter(([, stream]) => stream.agent !== address));
@@ -1168,6 +1174,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     agentStateReady.value = false;
     resourcesReset();
     recordQueries.clear();
+    logCursors.value.clear();
     historyQueries.clear();
     listQueries.clear();
     uiQueries.clear();
@@ -1420,6 +1427,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
     });
   }
+  function captureAgentTarget(): () => void {
+    if (!connected()) throw new Error('Register a daemon connection first');
+    const captured = queryContext(currentTarget()!);
+    const route = routeRevision;
+    return () => {
+      const current = currentTarget(false);
+      if (!connected() || route !== routeRevision || !queryContextValid(captured) ||
+          current?.workspace !== captured.workspace || current.agent !== captured.agent)
+        throw new Error('Selected agent changed or is no longer running');
+    };
+  }
   function resourceTargetSnapshot(target: Target | null): string {
     if (!target || !connected()) return '';
     return JSON.stringify([
@@ -1472,6 +1490,32 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         target,
       ),
       'agent.evaluate',
+    );
+  }
+  async function setAgentWrapper(alias: string | null): Promise<true> {
+    if (alias !== null && typeof alias !== 'string') throw new Error('Wrapper alias must be a string or null');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request({ type: 'agent.wrapper.set', id: randomId(), message: { address: target.agent, alias } }, target),
+      'agent.wrapper.set',
+    );
+  }
+  async function readAgentConfig(): Promise<AgentConfigDocument> {
+    const target = agentOperationTarget();
+    const data = await request({ type: 'agent.config.read', id: randomId(), message: { address: target.agent } }, target);
+    if (!isAgentConfigDocument(data)) throw new Error('Invalid agent.config.read document');
+    return data;
+  }
+  async function updateAgentConfig(content: string, revision: string): Promise<true> {
+    if (!isAgentConfigDocument({ content, revision })) throw new Error('Invalid configuration content or revision');
+    const target = agentOperationTarget();
+    return requireTrue(
+      await request({
+        type: 'agent.config.update',
+        id: randomId(),
+        message: { address: target.agent, content, revision },
+      }, target),
+      'agent.config.update',
     );
   }
   async function getAgentConfig(targetOverride?: Target): Promise<Record<string, unknown>> {
@@ -1979,6 +2023,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     turnStates.value = retain(turnStates.value);
     taskStates.value = retain(taskStates.value);
     agentLogs.value = retain(agentLogs.value);
+    logCursors.value = retain(logCursors.value);
+    historyCursors.value = retain(historyCursors.value);
     mclRecords.value = retain(mclRecords.value);
     histories.value = histories.value.filter((history) => live.has(history.agent));
   }
@@ -2338,6 +2384,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         handleAgentUsageSync(event);
         break;
       case 'agent.message.send.result':
+      case 'agent.wrapper.set.result':
+      case 'agent.config.update.result':
       case 'agent.config.set.result':
       case 'agent.config.delete.result':
       case 'agent.model.set.result':
@@ -2354,6 +2402,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.evaluate.result':
       case 'agent.tool.call.result':
         settleOperation(event, expectedMessages);
+        break;
+      case 'agent.config.read.result':
+        settleOperation(event, isAgentConfigDocument);
         break;
       case 'agent.config.get.result':
         settleOperation(event, expectedObject);
@@ -2420,7 +2471,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         }
         if (event.type === 'agent.log.res') {
           mergeLogs(query, event.records);
-          agentLogHistoryLoaded.value = true;
+          logCursors.value.set(query.agent, event.next_before_sequence);
         } else mergeAudits(query, event.records);
         break;
       }
@@ -2441,7 +2492,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
   function loadLogHistory() {
-    queryRecords('log');
+    if (!selectedAgent.value) return;
+    const before = logCursors.value.get(selectedAgent.value);
+    if (before !== null) queryRecords('log', before === undefined ? {} : { before_sequence: before });
   }
   function mergeLogs(target: Pick<Target, 'agent'>, records: AgentLogRecord[]) {
     const key = targetKey(target);
@@ -2639,6 +2692,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectAgent,
     sendMessage,
     evaluateAgent,
+    captureAgentTarget,
+    setAgentWrapper,
+    readAgentConfig,
+    updateAgentConfig,
     getAgentConfig,
     setAgentConfig,
     deleteAgentConfig,

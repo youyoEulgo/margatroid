@@ -271,6 +271,10 @@ export interface AgentEvaluateRequest {
   address: string;
   expression: string;
 }
+export interface AgentConfigDocument {
+  content: string;
+  revision: string;
+}
 export interface AgentConfigSetRequest {
   address: string;
   path: string;
@@ -364,6 +368,9 @@ export type ClientMessage =
   | { type: 'agent.message.send'; id: string; message: AgentMessagesRequest }
   | { type: 'agent.evaluate'; id: string; message: AgentEvaluateRequest }
   | { type: 'agent.config.get'; id: string; message: AgentTarget }
+  | { type: 'agent.config.read'; id: string; message: AgentTarget }
+  | { type: 'agent.config.update'; id: string; message: AgentTarget & AgentConfigDocument }
+  | { type: 'agent.wrapper.set'; id: string; message: AgentTarget & { alias: string | null } }
   | { type: 'agent.config.set'; id: string; message: AgentConfigSetRequest }
   | { type: 'agent.config.delete'; id: string; message: AgentConfigDeleteRequest }
   | { type: 'agent.model.set'; id: string; message: AgentModelSetRequest }
@@ -457,6 +464,9 @@ export type ServerMessage =
   | ({ type: 'agent.message.send.result' } & OperationResult<true>)
   | ({ type: 'agent.evaluate.result' } & OperationResult<BasicAgentMessage[]>)
   | ({ type: 'agent.config.get.result' } & OperationResult<Record<string, unknown>>)
+  | ({ type: 'agent.config.read.result' } & OperationResult<AgentConfigDocument>)
+  | ({ type: 'agent.config.update.result' } & OperationResult<true>)
+  | ({ type: 'agent.wrapper.set.result' } & OperationResult<true>)
   | ({ type: 'agent.config.set.result' } & OperationResult<true>)
   | ({ type: 'agent.config.delete.result' } & OperationResult<true>)
   | ({ type: 'agent.model.set.result' } & OperationResult<true>)
@@ -856,6 +866,12 @@ const basicMessages = (data: unknown): boolean =>
   Array.isArray(data) && data.every(isBasicAgentMessage);
 const trueData = (data: unknown): boolean => data === true;
 const objectData = (data: unknown): boolean => isRecord(data);
+export const isAgentConfigDocument = (data: unknown): data is AgentConfigDocument =>
+  isRecord(data) &&
+  exactKeys(data, ['content', 'revision']) &&
+  typeof data.content === 'string' &&
+  typeof data.revision === 'string' &&
+  /^[0-9a-f]{64}$/.test(data.revision);
 const snapshotData = (data: unknown): boolean =>
   isRecord(data) && isRecord(data.timeline) && Array.isArray(data.snapshots) && data.snapshots.every(isRecord);
 const turnData = (data: unknown): boolean => identifier(data);
@@ -1056,6 +1072,11 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       case 'agent.config.get.result':
         valid = operation(objectData);
         break;
+      case 'agent.config.read.result':
+        valid = operation(isAgentConfigDocument);
+        break;
+      case 'agent.config.update.result':
+      case 'agent.wrapper.set.result':
       case 'agent.config.set.result':
       case 'agent.config.delete.result':
       case 'agent.model.set.result':

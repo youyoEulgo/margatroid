@@ -107,6 +107,18 @@ pub enum ClientMessage {
         id: String,
         message: AgentConfigDeleteDto,
     },
+    #[serde(rename = "agent.config.read")]
+    AgentConfigRead { id: String, message: AgentTargetDto },
+    #[serde(rename = "agent.config.update")]
+    AgentConfigUpdate {
+        id: String,
+        message: AgentConfigUpdateDto,
+    },
+    #[serde(rename = "agent.wrapper.set")]
+    AgentWrapperSet {
+        id: String,
+        message: AgentWrapperSetDto,
+    },
     #[serde(rename = "agent.model.set")]
     AgentModelSet {
         id: String,
@@ -182,6 +194,9 @@ impl ClientMessage {
             | Self::AgentConfigGet { id, .. }
             | Self::AgentConfigSet { id, .. }
             | Self::AgentConfigDelete { id, .. }
+            | Self::AgentConfigRead { id, .. }
+            | Self::AgentConfigUpdate { id, .. }
+            | Self::AgentWrapperSet { id, .. }
             | Self::AgentModelSet { id, .. }
             | Self::AgentBlockCreate { id, .. }
             | Self::AgentBlockSet { id, .. }
@@ -1343,6 +1358,20 @@ pub struct AgentConfigDeleteDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AgentConfigUpdateDto {
+    pub address: AddressDto,
+    pub content: String,
+    pub revision: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWrapperSetDto {
+    pub address: AddressDto,
+    #[serde(deserialize_with = "required_nullable_alias")]
+    pub alias: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentModelSetDto {
     pub address: AddressDto,
     pub parameters: serde_json::Map<String, Value>,
@@ -1771,6 +1800,12 @@ pub enum AgentOperationResultKind {
     ConfigSet,
     #[serde(rename = "agent.config.delete.result")]
     ConfigDelete,
+    #[serde(rename = "agent.config.read.result")]
+    ConfigRead,
+    #[serde(rename = "agent.config.update.result")]
+    ConfigUpdate,
+    #[serde(rename = "agent.wrapper.set.result")]
+    WrapperSet,
     #[serde(rename = "agent.model.set.result")]
     ModelSet,
     #[serde(rename = "agent.block.create.result")]

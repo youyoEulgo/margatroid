@@ -216,6 +216,7 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
         Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为Message；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
         其余请求按字段构造HostAction::Send/Create/Set/Append/Snapshot/Snapshots/Restore/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/Wake/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
+        AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。不解析配置字段，不将运行时选择转成配置写入；operation_result将HostOutput::Value原样放入data。
         一次性回复沿原oneshot交付。
         workspace.create/delete按原reply转交CreateWorkspace/DeleteWorkspace；agent.start按Existing/New构造StartWorkspaceAgent<ToolExecuteResponse, ToolError>并原样转交reply，agent.stop/archive对应StopAgent/ArchiveAgent。
         不再接收workspace.start/stop/restart/update；workspace.rename只修改展示别名，不恢复旧地址重命名语义；agent.start只发起Driver工具调用，不在网络层准备Agent持久化组件或创建实体。

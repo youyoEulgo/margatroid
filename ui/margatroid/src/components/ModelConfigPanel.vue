@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, toRaw, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Plus, Trash2 } from 'lucide-vue-next';
 import FormSelect from '@/components/FormSelect.vue';
@@ -344,6 +344,7 @@ function useServerVersion() {
 }
 
 function reload() {
+  if (dirty.value && !window.confirm('Discard unsaved model changes and reload?')) return;
   dirty.value = false;
   externalChange.value = false;
   rowError.value = null;
@@ -361,9 +362,13 @@ function reload() {
 function switchMode(next: 'form' | 'raw') {
   if (next === mode.value) return;
   if (next === 'raw') {
+    if (routes.value.some((route) => route.providerConfigJsonError)) {
+      notice.value = 'Fix invalid provider_config JSON before switching to TOML.';
+      return;
+    }
     rawDraft.value =
       dirty.value && mode.value === 'form'
-        ? serializeModelConfig(routes.value)
+        ? serializeModelConfig(toRaw(routes.value))
         : (baseContent ?? rawDraft.value);
     mode.value = 'raw';
     return;
@@ -393,7 +398,7 @@ async function save() {
       }
       ids.add(route.id);
     }
-    text = serializeModelConfig(routes.value);
+    text = serializeModelConfig(toRaw(routes.value));
   }
   if (new TextEncoder().encode(text).length > 1048576) {
     notice.value = 'Model configuration exceeds the 1 MiB UTF-8 limit.';

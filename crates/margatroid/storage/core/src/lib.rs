@@ -408,6 +408,8 @@ pub fn execute_storage(
     if matches!(
         operation,
         StorageOperation::ReadConfig
+            | StorageOperation::ReadConfigText
+            | StorageOperation::UpdateConfig { .. }
             | StorageOperation::SetConfig { .. }
             | StorageOperation::DeleteConfig { .. }
     ) {
@@ -677,8 +679,32 @@ fn read_entries(
     Ok(result)
 }
 
+fn invalid_config() -> StorageError {
+    err(K::ConfigInvalid, "invalid TOML configuration")
+}
+fn config_revision(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
 fn parse_config(text: &str) -> Result<toml::Table, StorageError> {
-    toml::from_str(text).map_err(|e| err(K::ConfigInvalid, e))
+    toml::from_str(text).map_err(|error| {
+        // The parser's Display includes the source line, which may contain credentials.
+        let Some(prefix) = error.span().and_then(|span| text.get(..span.start)) else {
+            return invalid_config();
+        };
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let column = prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
+            + 1;
+        err(
+            K::ConfigInvalid,
+            format!("invalid TOML at line {line}, column {column}"),
+        )
+    })
 }
 fn read_config(path: &Path) -> Result<toml::Table, StorageError> {
     parse_config(&fs::read_to_string(path).map_err(read_err)?)
@@ -687,13 +713,47 @@ fn config_operation(
     path: &Path,
     operation: StorageOperation,
 ) -> Result<StorageValue, StorageError> {
-    let mut table = read_config(path)?;
+    let text = fs::read_to_string(path).map_err(read_err)?;
     let (key, value) = match operation {
-        StorageOperation::ReadConfig => return Ok(StorageValue::Config(table)),
+        StorageOperation::ReadConfig => return parse_config(&text).map(StorageValue::Config),
+        StorageOperation::ReadConfigText => {
+            return Ok(StorageValue::ConfigText {
+                revision: config_revision(&text),
+                content: text,
+            });
+        }
+        StorageOperation::UpdateConfig { content, revision } => {
+            if content.len() > 1024 * 1024 {
+                return Err(err(K::ConfigInvalid, "configuration exceeds 1 MiB"));
+            }
+            if revision != config_revision(&text) {
+                return Err(err(K::ConfigConflict, "configuration revision mismatch"));
+            }
+            parse_config(&content)?;
+            atomic_write(path, content.as_bytes(), true)?;
+            return Ok(StorageValue::Unit);
+        }
         StorageOperation::SetConfig { path, value } => (path, Some(value)),
         StorageOperation::DeleteConfig { path } => (path, None),
         _ => return Err(err(K::InvalidRequest, "not a settings operation")),
     };
+    let Some(serialized) = edit_config(&text, &key, value)? else {
+        return Ok(StorageValue::Unit);
+    };
+    parse_config(&serialized)?;
+    atomic_write(path, serialized.as_bytes(), true)?;
+    Ok(StorageValue::Unit)
+}
+
+fn edit_config(
+    text: &str,
+    key: &str,
+    value: Option<toml::Value>,
+) -> Result<Option<String>, StorageError> {
+    use serde::Serialize;
+    use toml_edit::{Item, TableLike};
+
+    let doc = toml_edit::ImDocument::parse(text).map_err(|_| invalid_config())?;
     let parts: Vec<_> = key.split('.').collect();
     if parts
         .iter()
@@ -701,29 +761,68 @@ fn config_operation(
     {
         return Err(err(K::ConfigPathInvalid, key));
     }
-    let mut current = &mut table;
-    for part in &parts[..parts.len() - 1] {
+    let value = value
+        .map(|v| v.serialize(toml_edit::ser::ValueSerializer::new()))
+        .transpose()
+        .map_err(|_| invalid_config())?;
+    // Replace just the value span, retaining even mixed line endings and dotted key order.
+    let (&last, parents) = parts.split_last().expect("split always yields a key");
+    let parent = parents
+        .iter()
+        .try_fold(doc.as_item(), |item, key| item.get(*key));
+    if let Some(parent) = parent {
+        if let Some(span) = parent
+            .get(last)
+            .and_then(Item::as_value)
+            .and_then(|v| v.span())
+        {
+            let mut result = text.to_owned();
+            if let Some(value) = &value {
+                result.replace_range(span, &value.to_string());
+                return Ok(Some(result));
+            }
+            // Delete a standalone assignment, not the preceding comment block.
+            if parent.is_table() {
+                let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+                let start = start.max(if text.starts_with('\u{feff}') { 3 } else { 0 });
+                let end = text[span.end..]
+                    .find('\n')
+                    .map_or(text.len(), |i| span.end + i + 1);
+                result.replace_range(start..end, "");
+                return Ok(Some(result));
+            }
+        }
+    }
+    let mut doc = doc.into_mut();
+    let mut current: &mut dyn TableLike = doc.as_table_mut();
+    for part in parents {
         if !current.contains_key(*part) {
             if value.is_none() {
-                return Ok(StorageValue::Unit);
+                return Ok(None);
             }
-            current.insert((*part).into(), toml::Value::Table(toml::Table::new()));
+            current.insert(part, toml_edit::table());
         }
         current = current
             .get_mut(*part)
-            .and_then(toml::Value::as_table_mut)
+            .and_then(Item::as_table_like_mut)
             .ok_or_else(|| err(K::ConfigTypeMismatch, *part))?;
     }
-    let last = parts[parts.len() - 1];
     if let Some(value) = value {
-        current.insert(last.into(), value);
-    } else {
-        current.remove(last);
+        current.insert(last, Item::Value(value));
+    } else if current.remove(last).is_none() {
+        return Ok(None);
     }
-    let serialized = toml::to_string(&table).map_err(|e| err(K::ConfigInvalid, e))?;
-    parse_config(&serialized)?;
-    atomic_write(path, serialized.as_bytes(), true)?;
-    Ok(StorageValue::Unit)
+    let mut result = doc.to_string();
+    if text.starts_with('\u{feff}') {
+        result.insert(0, '\u{feff}');
+    }
+    if !text.ends_with('\n') && result.ends_with('\n') {
+        result.pop();
+    }
+    if text.contains("\r\n") {
+        result = result.replace('\n', "\r\n");
+    }
+    Ok(Some(result))
 }
 fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<(), StorageError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);

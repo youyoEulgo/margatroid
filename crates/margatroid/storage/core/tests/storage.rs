@@ -152,6 +152,82 @@ fn failed_settings_initialization_does_not_reset_database_on_retry() {
     create(&storage, "saved");
 }
 #[test]
+fn config_text_validates_bytes_and_revision_without_disclosing_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("setting.toml");
+    let original = "# 私密\r\nx=1";
+    let storage = open_storage(&dir.path().join("db"), &cfg, original).unwrap();
+    let StorageValue::ConfigText { content, revision } =
+        execute_storage(&storage, StorageOperation::ReadConfigText).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(content, original);
+    assert_eq!(
+        revision,
+        "c41badcf83c2fc1a0e9e5aece4ccc02bfa6bbbd8b1279506cdf6674bfa7daa79"
+    );
+    let update = |content| {
+        execute_storage(
+            &storage,
+            StorageOperation::UpdateConfig {
+                content,
+                revision: revision.clone(),
+            },
+        )
+    };
+    let limit = format!("#{}", "密".repeat((1024 * 1024 - 1) / 3));
+    let diagnostic = update("# header\nsecret = ] # private".into()).unwrap_err();
+    assert_eq!(diagnostic.message, "invalid TOML at line 2, column 10");
+    for bad in ["secret = 'private".into(), format!("{limit}!")] {
+        let error = update(bad).unwrap_err();
+        assert_eq!(error.kind, StorageErrorKind::ConfigInvalid);
+        assert!(!error.message.contains("private"));
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), original);
+    }
+    let external = "# 私密\nx=1";
+    fs::write(&cfg, external).unwrap();
+    let error = update("x=2".into()).unwrap_err();
+    assert_eq!(error.kind, StorageErrorKind::ConfigConflict);
+    assert!(!error.message.contains("私密"));
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), external);
+    fs::write(&cfg, original).unwrap();
+    assert_eq!(update(limit.clone()).unwrap(), StorageValue::Unit);
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), limit);
+}
+
+#[test]
+fn config_key_edits_preserve_layout_and_repeated_delete_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("setting.toml");
+    let original =
+        "# header\r\nz= 'first'\r\n[a]\r\n# keep\r\nold=1\r\n'k'  =  2 # suffix\r\ni={ x=3, y=4 }";
+    let storage = open_storage(&dir.path().join("db"), &cfg, original).unwrap();
+    for path in ["a.k", "a.i.x"] {
+        execute_storage(
+            &storage,
+            StorageOperation::SetConfig {
+                path: path.into(),
+                value: 9.into(),
+            },
+        )
+        .unwrap();
+    }
+    let expected = original.replace("old=1\r\n", "").replace(['2', '3'], "9");
+    for path in ["a.old", "a.old", "missing.key"] {
+        assert_eq!(
+            execute_storage(
+                &storage,
+                StorageOperation::DeleteConfig { path: path.into() }
+            )
+            .unwrap(),
+            StorageValue::Unit
+        );
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), expected);
+    }
+}
+
+#[test]
 fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");

@@ -700,6 +700,7 @@ onBeforeUnmount(() => {
     <div v-if="settingsOpen" class="dialog-backdrop" @click.self="settingsOpen = false">
       <section
         class="dialog"
+        :class="{ 'model-dialog': settingsTab === 'models' }"
         role="dialog"
         aria-modal="true"
         aria-labelledby="shell-settings-title"
@@ -746,7 +747,7 @@ onBeforeUnmount(() => {
             <button class="primary-button" @click="saveSettings">Connect</button>
           </div>
         </template>
-        <ModelConfigPanel v-else />
+        <ModelConfigPanel v-show="settingsTab === 'models'" />
       </section>
     </div>
   </div>

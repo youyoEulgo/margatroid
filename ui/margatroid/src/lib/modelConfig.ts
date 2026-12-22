@@ -466,7 +466,7 @@ export function serializeModelConfig(routes: ModelRoute[]): string {
   const extraLines = emitRootExtras(extras);
   if (!routes.length) {
     if (!extraLines.length) return 'models = []\n';
-    return `${[...extraLines, 'models = []'].join('\n').trim()}\n`;
+    return `${['models = []', ...extraLines].join('\n').trim()}\n`;
   }
   const lines: string[] = [...extraLines];
   for (const route of routes) {

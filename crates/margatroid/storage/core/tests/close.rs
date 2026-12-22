@@ -36,6 +36,11 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
         assert!(!closed.is_open());
         let operations = [
             StorageOperation::ReadConfig,
+            StorageOperation::ReadConfigText,
+            StorageOperation::UpdateConfig {
+                content: String::new(),
+                revision: String::new(),
+            },
             StorageOperation::SetConfig {
                 path: "answer".into(),
                 value: toml::Value::Integer(0),

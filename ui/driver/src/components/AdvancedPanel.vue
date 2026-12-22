@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import {
   isAgentMessage,
   isRecord,
   isRequestAgentMessage,
+  type AgentConfigDocument,
   type AgentMessage,
   type BasicAgentMessage,
   type RequestAgentMessage,
@@ -25,7 +26,8 @@ const emit = defineEmits<{ close: [] }>();
 const store = useWorkbenchStore();
 const { selectedAgent, selectedAgentReady, toolDefinitions } =
   storeToRefs(store);
-const tab = ref<"tools" | "session" | "initialization">("tools");
+type PanelTab = "tools" | "session" | "snapshots" | "configuration";
+const tab = ref<PanelTab>("tools");
 const busy = ref(false);
 
 const tools = computed(() =>
@@ -141,8 +143,8 @@ function validateSchemaValue(
   }
   if (
     typeof schema.type === "string" &&
-    schema.type !== typeof value &&
-    !(schema.type === "integer" && typeof value === "number")
+    schema.type !== (Array.isArray(value) ? "array" : typeof value) &&
+    !(schema.type === "integer" && Number.isInteger(value))
   ) {
     return `${path} has the wrong type`;
   }
@@ -291,7 +293,9 @@ const sessionExpression = ref(BLOCK);
 const sessionMessages = ref<BasicAgentMessage[]>([]);
 const sessionIndex = ref<number | null>(null);
 const sessionDraft = ref("");
-const sessionBlockDraft = ref("[]");
+const sessionBlockDraft = ref<string | null>(null);
+const sessionLoaded = ref(false);
+const snapshotNotice = ref("");
 const sessionNotice = ref("");
 const sessionLoading = ref(false);
 const snapshots = ref<Record<string, unknown>[]>([]);
@@ -312,10 +316,17 @@ const sessionExpressionPreview = computed(() =>
   ),
 );
 
+// Never propagate a persisted row's history identity to a new write.
+function writableCopy(message: BasicAgentMessage) {
+  const copy = { ...message };
+  delete copy.sequence;
+  return copy;
+}
+
 function setSessionIndex(index: number) {
   sessionIndex.value = index;
   const message = sessionMessages.value[index];
-  sessionDraft.value = message ? JSON.stringify(message, null, 2) : "";
+  sessionDraft.value = message ? JSON.stringify(writableCopy(message), null, 2) : "";
 }
 
 async function loadSession() {
@@ -325,18 +336,40 @@ async function loadSession() {
   try {
     const values = await store.evaluateAgent(sessionExpression.value);
     sessionMessages.value = values;
-    sessionBlockDraft.value = JSON.stringify(values, null, 2);
-    if (values.length) setSessionIndex(Math.max(0, values.length - 1));
+    sessionLoaded.value = true;
+    if (values.length) setSessionIndex(values.length - 1);
     else {
       sessionIndex.value = null;
-      sessionDraft.value = '{\n  "type": "user",\n  "content": ""\n}';
+      sessionDraft.value = JSON.stringify({ type: "user", content: "" }, null, 2);
     }
   } catch (error) {
-    sessionNotice.value =
-      error instanceof Error ? error.message : "Could not evaluate expression";
+    sessionNotice.value = error instanceof Error ? error.message : "Could not evaluate expression";
   } finally {
     sessionLoading.value = false;
   }
+}
+
+async function loadBlockDraft() {
+  if (busy.value || !selectedAgentReady.value) return;
+  if (sessionBlockDraft.value !== null && !window.confirm("Discard the replacement draft and reload conversation?")) return;
+  busy.value = true;
+  sessionNotice.value = "";
+  sessionBlockDraft.value = null;
+  try {
+    const messages = await store.evaluateAgent(BLOCK);
+    sessionBlockDraft.value = JSON.stringify(messages.map(writableCopy), null, 2);
+  } catch (error) {
+    sessionNotice.value = error instanceof Error ? error.message : "Could not read conversation";
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function refreshContext(notice: string) {
+  sessionBlockDraft.value = null;
+  sessionExpression.value = BLOCK;
+  await loadSession();
+  sessionNotice.value = [notice, sessionNotice.value].filter(Boolean).join(" ");
 }
 
 function draftMessage(): RequestAgentMessage | null {
@@ -353,6 +386,7 @@ function draftMessage(): RequestAgentMessage | null {
 
 function blockMessages(): RequestAgentMessage[] | null {
   try {
+    if (sessionBlockDraft.value === null) return null;
     const value: unknown = JSON.parse(sessionBlockDraft.value);
     if (
       !Array.isArray(value) ||
@@ -370,13 +404,13 @@ function blockMessages(): RequestAgentMessage[] | null {
 
 async function appendSession() {
   const message = draftMessage();
-  if (!message || busy.value) return;
+  if (!message || busy.value || sessionLoading.value) return;
+  if (sessionBlockDraft.value !== null && !window.confirm("Append this message and discard the replacement draft?")) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.appendAgentBlock(BLOCK, [message]);
-    sessionNotice.value = "Message appended to conversation.";
-    await loadSession();
+    await refreshContext("Message appended to conversation.");
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block append failed";
@@ -387,13 +421,13 @@ async function appendSession() {
 
 async function replaceSessionBlock() {
   const messages = blockMessages();
-  if (!messages || busy.value) return;
+  if (!messages || busy.value || sessionLoading.value) return;
+  if (!window.confirm(`Replace all of conversation with ${messages.length} messages? This overwrites any newer context. History is unchanged.`)) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, messages);
-    sessionNotice.value = "Conversation block replaced.";
-    await loadSession();
+    await refreshContext("Conversation block replaced.");
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block replacement failed";
@@ -403,13 +437,13 @@ async function replaceSessionBlock() {
 }
 
 async function clearSessionBlock() {
-  if (busy.value) return;
+  if (busy.value || sessionLoading.value) return;
+  if (!window.confirm("Clear all of conversation? The live context will be empty. History is unchanged.")) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, []);
-    sessionNotice.value = "Conversation block cleared.";
-    await loadSession();
+    await refreshContext("Conversation block cleared.");
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block clear failed";
@@ -440,7 +474,7 @@ async function loadSnapshots() {
     timeline.value = data.timeline;
     snapshots.value = data.snapshots;
   } catch (error) {
-    sessionNotice.value =
+    snapshotNotice.value =
       error instanceof Error ? error.message : "Could not load snapshots";
   } finally {
     snapshotLoading.value = false;
@@ -450,13 +484,13 @@ async function loadSnapshots() {
 async function snapshotSession() {
   if (!selectedAgentReady.value || busy.value) return;
   busy.value = true;
-  sessionNotice.value = "";
+  snapshotNotice.value = "";
   try {
     await store.snapshotAgentBlock(BLOCK);
-    sessionNotice.value = "Block snapshot created.";
+    snapshotNotice.value = "Block snapshot created.";
     await loadSnapshots();
   } catch (error) {
-    sessionNotice.value =
+    snapshotNotice.value =
       error instanceof Error ? error.message : "Snapshot failed";
   } finally {
     busy.value = false;
@@ -465,17 +499,23 @@ async function snapshotSession() {
 
 async function restoreSnapshot(item: Record<string, unknown>) {
   const id = snapshotIdOf(item);
-  if (id === null || busy.value) return;
+  if (id === null || busy.value || snapshotLoading.value) return;
+  if (!window.confirm(`Restore snapshot ${id} over conversation and discard any replacement draft? History is unchanged.`)) return;
   busy.value = true;
-  sessionNotice.value = "";
+  snapshotNotice.value = "";
   try {
     await store.restoreAgentBlock(BLOCK, id);
-    sessionNotice.value =
+    snapshotNotice.value =
       "Block restored. Persisted history is unchanged.";
     await loadSnapshots();
-    await loadSession();
+    sessionBlockDraft.value = null;
+    sessionLoaded.value = false;
+    sessionExpression.value = BLOCK;
+    sessionMessages.value = [];
+    sessionDraft.value = "";
+    sessionIndex.value = null;
   } catch (error) {
-    sessionNotice.value =
+    snapshotNotice.value =
       error instanceof Error ? error.message : "Block restore failed";
   } finally {
     busy.value = false;
@@ -494,108 +534,121 @@ const sessionPreview = computed<AgentMessage | null>(() => {
   return null;
 });
 
-interface CustomInitialization {
-  tool: string;
-  arguments: string;
-}
-const customItems = ref<CustomInitialization[]>([]);
-const initializationNotice = ref("");
+const config = ref<AgentConfigDocument | null>(null);
+const draft = ref("");
+const configStatus = ref("");
+const configError = ref("");
+const configBusy = ref(false);
+const conflict = ref(false);
+const editor = ref<HTMLTextAreaElement | null>(null);
+const scrollTop = ref(0);
+const dirty = computed(() => !!config.value && draft.value !== config.value.content);
+const lineCount = computed(() => draft.value.split("\n").length);
+const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1).join("\n"));
+const checkConfigTarget = ref<() => void>();
 
-function defaultArguments(): string {
-  return "{}";
+function requestClose() {
+  if (configBusy.value) return;
+  if (!dirty.value || window.confirm("Discard unsaved changes to setting.toml?")) emit("close");
 }
-
-async function loadInitialization() {
-  if (!selectedAgentReady.value || busy.value) return;
-  busy.value = true;
-  initializationNotice.value = "";
+function onEscape(event: KeyboardEvent) {
+  if (event.key === "Escape" && !event.isComposing) requestClose();
+}
+function setDocument(file: AgentConfigDocument) {
+  config.value = file;
+  draft.value = file.content;
+  conflict.value = false;
+}
+async function readConfig() {
+  if (configBusy.value) return;
+  if (dirty.value && !window.confirm("Discard your draft and reload setting.toml from the Agent?")) return;
+  configBusy.value = true;
+  configStatus.value = "Reading setting.toml…";
+  configError.value = "";
   try {
-    const config = await store.getAgentConfig();
-    const initialization = isRecord(config.initialization)
-      ? config.initialization
-      : {};
-    const custom = Array.isArray(initialization.custom)
-      ? initialization.custom
-      : [];
-    customItems.value = custom
-      .filter(isRecord)
-      .map((item) => ({
-        tool: typeof item.tool === "string" ? item.tool : "",
-        arguments:
-          typeof item.arguments === "string"
-            ? item.arguments
-            : JSON.stringify(item.arguments ?? {}),
-      }));
+    const check = store.captureAgentTarget();
+    const file = await store.readAgentConfig();
+    check();
+    checkConfigTarget.value = check;
+    setDocument(file);
+    scrollTop.value = 0;
+    if (editor.value) editor.value.scrollTop = 0;
   } catch (error) {
-    initializationNotice.value =
-      error instanceof Error
-        ? error.message
-        : "Could not load initialization";
+    checkConfigTarget.value = undefined;
+    configError.value = error instanceof Error ? error.message : "Cannot read setting.toml";
   } finally {
-    busy.value = false;
+    configBusy.value = false;
+    configStatus.value = "";
   }
 }
-
-function addCustom() {
-  customItems.value.push({ tool: "", arguments: defaultArguments() });
+function editConfig(event: Event) {
+  const text = (event.target as HTMLTextAreaElement).value;
+  // Textareas normalize line endings even when the original document uses CRLF.
+  draft.value = config.value?.content.includes("\r\n") ? text.replaceAll("\n", "\r\n") : text;
+  configStatus.value = "";
+  if (!conflict.value) configError.value = "";
 }
-
-function removeCustom(index: number) {
-  customItems.value.splice(index, 1);
-}
-
-async function saveInitialization() {
-  if (!selectedAgentReady.value || busy.value) return;
-  initializationNotice.value = "";
-  const items: CustomInitialization[] = [];
-  for (const [index, item] of customItems.value.entries()) {
-    if (!item.tool.trim()) {
-      initializationNotice.value = `Entry ${index + 1}: tool alias is required`;
-      return;
-    }
-    try {
-      JSON.parse(item.arguments);
-    } catch {
-      initializationNotice.value = `Entry ${index + 1}: arguments must be valid JSON text`;
-      return;
-    }
-    items.push({ tool: item.tool.trim(), arguments: item.arguments });
+async function saveConfig() {
+  if (!config.value || !checkConfigTarget.value || !dirty.value || configBusy.value || conflict.value) return;
+  const text = draft.value;
+  if (new TextEncoder().encode(text).length > 1048576) {
+    configError.value = "The configuration exceeds the 1 MiB limit.";
+    return;
   }
-  busy.value = true;
+  configBusy.value = true;
+  configStatus.value = "Validating and saving…";
+  configError.value = "";
+  let saved = false;
   try {
-    await store.setAgentConfig("initialization.custom", items);
-    initializationNotice.value =
-      "Custom initialization saved; it applies on the next Driver start.";
+    checkConfigTarget.value();
+    await store.updateAgentConfig(text, config.value.revision);
+    saved = true;
+    checkConfigTarget.value();
+    const file = await store.readAgentConfig();
+    checkConfigTarget.value();
+    if (file.content !== text) {
+      conflict.value = true;
+      throw new Error("Another writer changed the file after saving. Copy your draft before reloading.");
+    }
+    setDocument(file);
+    configStatus.value = "Saved. Active model and sandbox unchanged.";
   } catch (error) {
-    initializationNotice.value =
-      error instanceof Error
-        ? error.message
-        : "Initialization was not saved";
+    configStatus.value = "";
+    if (saved) checkConfigTarget.value = undefined;
+    if (isRecord(error) && error.code === "ConfigConflict") {
+      conflict.value = true;
+      configError.value = "The Agent configuration changed. Your draft is intact. Copy it before reloading to review the latest file.";
+    } else {
+      const detail = error instanceof Error ? error.message : "Configuration request failed";
+      configError.value = saved ? `Saved, but verification failed. Reload before saving again. ${detail}` : detail;
+    }
   } finally {
-    busy.value = false;
+    configBusy.value = false;
   }
 }
 
-async function switchTab(next: "tools" | "session" | "initialization") {
+async function switchTab(next: PanelTab) {
+  if (busy.value || sessionLoading.value || snapshotLoading.value) return;
   tab.value = next;
   if (next === "tools" && !selectedToolAlias.value && tools.value[0])
     selectedToolAlias.value = tools.value[0].alias;
-  if (next === "session") {
-    await loadSession();
+  if (next === "session" && !sessionLoaded.value) await loadSession();
+  if (next === "snapshots") {
+    snapshotNotice.value = "";
     await loadSnapshots();
   }
-  if (next === "initialization") await loadInitialization();
+  if (next === "configuration" && !config.value) await readConfig();
 }
 
+onBeforeUnmount(() => document.removeEventListener("keydown", onEscape));
 onMounted(() => {
+  document.addEventListener("keydown", onEscape);
   if (tools.value[0]) selectedToolAlias.value = tools.value[0].alias;
-  void loadSession();
-  void loadSnapshots();
 });
 </script>
 
 <template>
-  <div class="advanced-backdrop" @click.self="emit('close')">
+  <div class="advanced-backdrop" @click.self="requestClose">
     <section
       class="advanced-panel"
       role="dialog"
@@ -611,7 +664,8 @@ onMounted(() => {
           class="icon-button"
           type="button"
           title="Close"
-          @click="emit('close')"
+          :disabled="configBusy"
+          @click="requestClose"
         >
           <X :size="17" />
         </button>
@@ -621,11 +675,13 @@ onMounted(() => {
           v-for="item in [
             { id: 'tools', label: 'Tools' },
             { id: 'session', label: 'Context' },
-            { id: 'initialization', label: 'Initialization' },
+            { id: 'snapshots', label: 'Snapshots' },
+            { id: 'configuration', label: 'Configuration' },
           ] as const"
           :key="item.id"
           type="button"
           :class="{ active: tab === item.id }"
+          :disabled="busy || snapshotLoading || sessionLoading || configBusy"
           @click="switchTab(item.id)"
         >
           {{ item.label }}
@@ -642,6 +698,7 @@ onMounted(() => {
               'advanced-list-item',
               { active: tool.alias === selectedToolAlias },
             ]"
+            :disabled="busy"
             @click="selectedToolAlias = tool.alias"
           >
             <strong>{{ tool.alias }}</strong>
@@ -778,26 +835,10 @@ onMounted(() => {
             <button
               type="button"
               class="secondary-button"
-              :disabled="sessionLoading"
+              :disabled="sessionLoading || busy"
               @click="loadSession"
             >
               {{ sessionLoading ? "Evaluating…" : "Evaluate" }}
-            </button>
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="snapshotLoading"
-              @click="loadSnapshots"
-            >
-              {{ snapshotLoading ? "Loading…" : "Snapshots" }}
-            </button>
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="busy"
-              @click="snapshotSession"
-            >
-              Snapshot
             </button>
           </div>
         </div>
@@ -817,6 +858,7 @@ onMounted(() => {
           immediately. Block operations do not append history, wake the Agent
           or start inference. Only whole-block set or append are available.
         </p>
+        <p v-if="sessionNotice" role="status" class="advanced-notice">{{ sessionNotice }}</p>
         <div class="advanced-split advanced-session-split">
           <aside class="advanced-list">
             <button
@@ -886,7 +928,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="secondary-button"
-                  :disabled="busy"
+                  :disabled="busy || sessionLoading"
                   @click="appendSession"
                 >
                   Append to {{ BLOCK }}
@@ -895,7 +937,11 @@ onMounted(() => {
             </details>
             <details class="session-raw">
               <summary>Replace whole {{ BLOCK }} block</summary>
+              <button type="button" class="secondary-button" :disabled="busy || sessionLoading" @click="loadBlockDraft">
+                {{ sessionBlockDraft === null ? "Load full conversation" : "Reload full conversation" }}
+              </button>
               <textarea
+                v-if="sessionBlockDraft !== null"
                 v-model="sessionBlockDraft"
                 class="field-input schema-json advanced-session-json"
                 spellcheck="false"
@@ -905,7 +951,7 @@ onMounted(() => {
                 <button
                   type="button"
                   class="secondary-button"
-                  :disabled="busy"
+                  :disabled="busy || sessionLoading || sessionBlockDraft === null"
                   @click="replaceSessionBlock"
                 >
                   Set block
@@ -913,24 +959,42 @@ onMounted(() => {
                 <button
                   type="button"
                   class="secondary-button advanced-danger"
-                  :disabled="busy"
+                  :disabled="busy || sessionLoading"
                   @click="clearSessionBlock"
                 >
                   Clear block
                 </button>
               </div>
             </details>
-            <p v-if="sessionNotice" class="advanced-notice">
-              {{ sessionNotice }}
-            </p>
           </div>
         </div>
+      </div>
+      <div v-else-if="tab === 'snapshots'" class="advanced-session">
         <div class="advanced-section-heading">
           <div>
-            <strong>Snapshots</strong>
+            <strong>Snapshots · {{ BLOCK }}</strong>
             <span>Restore replaces the block timeline only; history is unchanged.</span>
           </div>
+          <div class="advanced-actions">
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="busy || snapshotLoading"
+              @click="switchTab('snapshots')"
+            >
+              {{ snapshotLoading ? "Loading…" : "Refresh" }}
+            </button>
+            <button
+              type="button"
+              class="secondary-button"
+              :disabled="busy || snapshotLoading"
+              @click="snapshotSession"
+            >
+              Snapshot
+            </button>
+          </div>
         </div>
+        <p v-if="snapshotNotice" role="status" class="advanced-notice">{{ snapshotNotice }}</p>
         <p v-if="timeline" class="advanced-hint">
           timeline: {{ readableField(timeline, "file_name") }} · upstream
           {{ readableField(timeline, "upstream_id") }}
@@ -964,86 +1028,69 @@ onMounted(() => {
         <p v-else class="advanced-empty">No snapshots for {{ BLOCK }}.</p>
       </div>
 
-      <div v-else class="advanced-init">
+      <div v-else class="advanced-init agent-config">
         <div class="advanced-section-heading">
           <div>
-            <strong>initialization.custom</strong>
-            <span>Tool calls run after the Driver defaults on startup</span>
+            <strong>setting.toml {{ dirty ? '· Unsaved' : '' }}</strong>
+            <span>{{ selectedAgent }} · {{ lineCount }} lines</span>
           </div>
           <div class="advanced-actions">
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="busy"
-              @click="addCustom"
-            >
-              Add entry
-            </button>
-            <button
-              type="button"
-              class="primary-button"
-              :disabled="busy"
-              @click="saveInitialization"
-            >
-              {{ busy ? "Saving…" : "Save initialization" }}
-            </button>
+            <button type="button" class="secondary-button" :disabled="configBusy" @click="readConfig">Reload</button>
+            <button type="button" class="primary-button"
+              :disabled="configBusy || !dirty || conflict || !checkConfigTarget || !selectedAgentReady"
+              @click="saveConfig">Save file</button>
           </div>
         </div>
-        <p class="advanced-hint">
-          Each entry is a tool alias and its JSON argument string. Entries run
-          after the Driver defaults on the next start.
-        </p>
-        <div class="advanced-custom-list">
-          <article
-            v-for="(item, index) in customItems"
-            :key="index"
-            class="advanced-custom-row"
-          >
-            <div class="advanced-custom-head">
-              <strong>Entry {{ index + 1 }}</strong>
-              <button
-                type="button"
-                class="advanced-remove"
-                @click="removeCustom(index)"
-              >
-                Remove
-              </button>
-            </div>
-            <div class="init-fields">
-              <label>
-                <span>Tool alias</span>
-                <input
-                  v-model="item.tool"
-                  class="field-input"
-                  placeholder="skill_register"
-                />
-              </label>
-              <label class="init-wide">
-                <span>Arguments JSON string</span>
-                <textarea
-                  v-model="item.arguments"
-                  class="field-input schema-json init-arg-json"
-                  spellcheck="false"
-                  placeholder='{"path":"/skills/example/SKILL.md"}'
-                ></textarea>
-              </label>
-            </div>
-            <pre class="init-preview">{{
-              JSON.stringify(
-                { tool: item.tool, arguments: item.arguments },
-                null,
-                2,
-              )
-            }}</pre>
-          </article>
-          <p v-if="!customItems.length" class="advanced-empty">
-            No custom initialization entries.
-          </p>
+        <p class="advanced-hint">Edits the entire Agent configuration, including startup tools. Saving does not restart the Driver. Use Resources to switch the active sandbox.</p>
+        <div v-if="config" class="config-source">
+          <div class="config-gutter" aria-hidden="true">
+            <pre :style="{ transform: `translateY(-${scrollTop}px)` }">{{ lineNumbers }}</pre>
+          </div>
+          <textarea ref="editor" aria-label="Agent configuration TOML" :value="draft"
+            :readonly="configBusy" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"
+            @input="editConfig" @scroll="scrollTop = editor?.scrollTop ?? 0" />
         </div>
-        <p v-if="initializationNotice" class="advanced-notice">
-          {{ initializationNotice }}
-        </p>
+        <p v-if="configError" class="advanced-error" role="alert">{{ configError }}</p>
+        <p v-if="configStatus" class="advanced-notice" role="status">{{ configStatus }}</p>
       </div>
     </section>
   </div>
 </template>
+
+<style scoped>
+.agent-config { gap: 12px; }
+.config-source {
+  display: grid;
+  flex: 1 0 180px;
+  grid-template-columns: auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--mg-border);
+  border-radius: 10px;
+  background: var(--mg-bg-base);
+}
+.config-source:focus-within { border-color: var(--mg-brand); }
+.config-gutter {
+  overflow: hidden;
+  background: var(--mg-bg-subtle);
+  color: var(--mg-text-tertiary);
+  text-align: right;
+  user-select: none;
+  contain: size;
+  width: 7ch;
+}
+.config-source pre, .config-source textarea {
+  margin: 0;
+  padding: 12px;
+  font: 12px/20px var(--mg-font-mono);
+}
+.config-source textarea {
+  min-height: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  color: var(--mg-text-primary);
+  background: transparent;
+  tab-size: 2;
+}
+.advanced-error { overflow-wrap: anywhere; }
+</style>

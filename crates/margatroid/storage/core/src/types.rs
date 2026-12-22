@@ -92,6 +92,11 @@ pub enum StorageOperation {
         target: MessageSelector,
     },
     ReadConfig,
+    ReadConfigText,
+    UpdateConfig {
+        content: String,
+        revision: String,
+    },
     SetConfig {
         path: String,
         value: toml::Value,
@@ -146,6 +151,7 @@ pub enum StorageValue {
     Unit,
     Messages(Vec<serde_json::Value>),
     Config(toml::Table),
+    ConfigText { content: String, revision: String },
     History(Vec<HistoryRecord>),
     HistoryEntries(Vec<StoredHistoryRecord>),
 }

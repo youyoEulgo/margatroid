@@ -48,6 +48,10 @@ close_storage(storage: &AgentStorage) -> Result<(), StorageError>
 execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<StorageValue, StorageError>
     行为：
         取得共享受理门并检查非retired且Connection存在，关闭后统一返回Closed；再按StorageOperation分派；Block操作通过共享受理门解析timeline，管理库操作使用管理库事务，设置操作使用设置文件锁
+        设置在settings_lock内调用config_operation，逐次读取UTF-8原文，持锁至操作结束；ReadConfig解析为Config，ReadConfigText不解析，返回ConfigText，revision为原文字节SHA-256的64位小写十六进制串。
+        UpdateConfig依次拒绝content超过1048576字节(ConfigInvalid)、revision与当前原文摘要不相等(ConfigConflict)、content无法解析为TOML表(ConfigInvalid)；parse_config有有效错误位置时只报告从1开始的行和字符列，不回显原文或提交内容。成功按content原字节调用atomic_write(replace=true)，返回Unit。
+        SetConfig/DeleteConfig调用edit_config，以toml_edit解析原文，按点拆分路径，拒绝空段、段首尾空白及方括号(ConfigPathInvalid)。已有值按span替换，普通表内独立赋值按所在行范围删除；其余用可编辑文档操作普通表和内联表，保留BOM、末尾换行习惯，原文含CRLF时用CRLF输出。
+        SetConfig补齐缺少的父表，DeleteConfig缺父表或末键时直接返回Unit不写文件；中间段非表返回ConfigTypeMismatch。修改结果重新校验TOML后调用atomic_write(replace=true)，返回Unit。
         Block操作交给blocks::execute；CreateBlock按instance区分TEMP和持久Block，重复创建不清空消息
         ReadMessages/ReadMessageSources固定各来源工作文件视图，读取期间阻止内部写入及回档穿过操作边界
         ReplaceMessages先读取全部来源，不按sequence查历史或比较内容；TEMP在受理门内完成范围替换，持久目标在单个写事务内读取、校验范围并替换
@@ -491,6 +495,8 @@ StorageOperation：机械存储操作，公开枚举
     DropTemporaryBlocks { instance: String }--沿原事件与变体释放该VM实例TEMP内存Block和快照；不动持久归档
     ReplaceMessages { sources: Vec<MessageSource>, target: MessageSelector }
     ReadConfig
+    ReadConfigText
+    UpdateConfig { content: String, revision: String }
     SetConfig { path: String, value: toml::Value }
     DeleteConfig { path: String }
     AppendHistory { records: Vec<HistoryRecord> }
@@ -547,6 +553,7 @@ StorageValue：存储成功值，公开枚举
     Unit
     Messages(Vec<serde_json::Value>)
     Config(toml::Table)
+    ConfigText { content: String, revision: String }
     History(Vec<HistoryRecord>)
     HistoryEntries(Vec<StoredHistoryRecord>)
 
@@ -570,7 +577,7 @@ StorageErrorKind：错误类别，公开枚举
     Closed | CloseFailed--共享来源关闭及关闭失败，可重复close收口
     OwnerMissing | Closed | InvalidRequest | InvalidRecord
     SchemaMismatch | LifecycleMismatch | BlockMissing | InvalidRange
-    ConfigInvalid | ConfigPathInvalid | ConfigTypeMismatch
+    ConfigInvalid | ConfigConflict | ConfigPathInvalid | ConfigTypeMismatch
     ReadFailed | WriteFailed | Cancelled | CommitUnknown | CleanupFailed | WorkerFailed
 ```
 
