@@ -1,0 +1,403 @@
+//! Lua values bound to one host. Only eval and run invoke asynchronous capabilities.
+use futures_util::future::BoxFuture;
+use lua_runtime_core::host::data;
+use margatroid_message::{AgentMessage, Message};
+use mcl_core::{Effect, EffectStep, Expression};
+use mlua::{
+    AnyUserData, Error, Lua, MetaMethod, MultiValue, Result, Table, UserData, UserDataMethods,
+    Value,
+};
+use serde_json::json;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub kind: String,
+    pub message: String,
+    pub retryable: bool,
+    pub details: Option<serde_json::Value>,
+}
+
+pub type Computation = BoxFuture<'static, std::result::Result<Message, Failure>>;
+
+/// Implementations own the execution identity, admission and cleanup of each operation.
+pub trait Host: Send + Sync + 'static {
+    fn evaluate(&self, expression: Expression) -> Computation;
+    fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation;
+}
+
+#[derive(Clone)]
+struct Bound<T>(Arc<dyn Host>, T);
+struct Plan(Effect);
+struct Outcome(std::result::Result<Bound<Message>, serde_json::Value>);
+
+fn failure(stage: &str, step: Option<usize>, error: Failure) -> serde_json::Value {
+    let mut value = json!({"stage":stage,"kind":error.kind,"message":error.message,"retryable":error.retryable});
+    if let Some(step) = step {
+        value["step"] = step.into();
+    }
+    if let Some(details) = error.details {
+        value["details"] = details;
+    }
+    value
+}
+
+fn args<const N: usize>(values: MultiValue) -> Result<[Value; N]> {
+    values
+        .into_vec()
+        .try_into()
+        .map_err(|_| Error::runtime(format!("expected {N} arguments")))
+}
+fn integer(value: Value) -> Result<i64> {
+    match value {
+        Value::Integer(n) => Ok(n),
+        _ => Err(Error::runtime("expected integer index")),
+    }
+}
+fn bounds(values: MultiValue) -> Result<(Option<i64>, Option<i64>)> {
+    let [a, b] = args(values)?;
+    let bound = |v| {
+        if matches!(v, Value::Nil) {
+            Ok(None)
+        } else {
+            integer(v).map(Some)
+        }
+    };
+    Ok((bound(a)?, bound(b)?))
+}
+
+impl UserData for Outcome {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("unwrap", |lua, this, values| {
+            let [] = args(values)?;
+            match &this.0 {
+                Ok(msg) => Ok((
+                    Value::UserData(lua.create_userdata(msg.clone())?),
+                    Value::Nil,
+                )),
+                Err(e) => Ok((Value::Nil, data::to_lua(lua, e.clone())?)),
+            }
+        });
+    }
+}
+impl UserData for Plan {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_function(
+            MetaMethod::Shr,
+            |_, (lhs, rhs): (AnyUserData, AnyUserData)| {
+                let left = lhs.borrow::<Self>()?.0.clone();
+                left.then(&rhs.borrow::<Self>()?.0)
+                    .map(Self)
+                    .map_err(Error::runtime)
+            },
+        );
+    }
+}
+impl UserData for Bound<Expression> {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_function(
+            MetaMethod::Add,
+            |_, (lhs, rhs): (AnyUserData, AnyUserData)| {
+                let this = lhs.borrow::<Self>()?.clone();
+                let other = rhs.borrow::<Self>()?;
+                if !Arc::ptr_eq(&this.0, &other.0) {
+                    return Err(Error::runtime("different expression targets"));
+                }
+                Ok(Self(
+                    this.0.clone(),
+                    this.1.concat(&other.1).map_err(Error::external)?,
+                ))
+            },
+        );
+        m.add_meta_method(MetaMethod::Index, |_, this, key| {
+            Ok(Self(
+                this.0.clone(),
+                this.1.index(integer(key)?).map_err(Error::external)?,
+            ))
+        });
+        m.add_method("slice", |_, this, values| {
+            let (a, b) = bounds(values)?;
+            Ok(Self(
+                this.0.clone(),
+                this.1.slice(a, b).map_err(Error::external)?,
+            ))
+        });
+        m.add_async_function(
+            "eval",
+            |_, (object, values): (AnyUserData, MultiValue)| async move {
+                let this = object.borrow::<Self>()?.clone();
+                let [] = args(values)?;
+                let result = this.0.evaluate(this.1.clone()).await;
+                Ok(Outcome(
+                    result
+                        .map(|msg| Bound(this.0.clone(), msg))
+                        .map_err(|e| failure("eval", None, e)),
+                ))
+            },
+        );
+    }
+}
+impl UserData for Bound<Message> {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_function(
+            MetaMethod::Add,
+            |_, (lhs, rhs): (AnyUserData, AnyUserData)| {
+                let this = lhs.borrow::<Self>()?.clone();
+                let other = rhs.borrow::<Self>()?;
+                if !Arc::ptr_eq(&this.0, &other.0) {
+                    return Err(Error::runtime("different message targets"));
+                }
+                if this.1.len().saturating_add(other.1.len()) > 65_536 {
+                    return Err(Error::runtime("message sequence too long"));
+                }
+                Ok(Self(this.0.clone(), this.1.concat(&other.1)))
+            },
+        );
+        m.add_meta_method(MetaMethod::Index, |_, this, key| {
+            let msg = this
+                .1
+                .index(integer(key)?)
+                .ok_or_else(|| Error::runtime("message index out of bounds"))?;
+            Ok(Self(this.0.clone(), msg))
+        });
+        m.add_method("slice", |_, this, values| {
+            let (a, b) = bounds(values)?;
+            Ok(Self(this.0.clone(), this.1.slice(a, b)))
+        });
+        m.add_async_function(
+            "run",
+            |_, (object, values): (AnyUserData, MultiValue)| async move {
+                let this = object.borrow::<Self>()?.clone();
+                let [Value::UserData(plan)] = args(values)? else {
+                    return Err(Error::runtime("expected Effect"));
+                };
+                let plan = plan.borrow::<Plan>()?.0.clone();
+                let result = plan
+                    .run(this.1.clone(), |step, msg| this.0.execute(step, msg))
+                    .await;
+                Ok(Outcome(
+                    result
+                        .map(|msg| Self(this.0.clone(), msg))
+                        .map_err(|e| failure(e.stage, Some(e.step), e.error)),
+                ))
+            },
+        );
+        m.add_method("len", |_, this, values| {
+            let [] = args(values)?;
+            Ok(this.1.len())
+        });
+        for (name, check) in [
+            ("empty", Message::empty as fn(&Message) -> bool),
+            ("has_data", Message::has_data),
+            ("has_reasoning", Message::has_reasoning),
+            ("has_tool_calls", Message::has_tool_calls),
+        ] {
+            m.add_method(name, move |_, this, values| {
+                let [] = args(values)?;
+                Ok(check(&this.1))
+            });
+        }
+        for name in ["stop_reason", "usage"] {
+            m.add_method(name, move |lua, this, values| {
+                let [] = args(values)?;
+                if let [one] = this.1.items()
+                    && let AgentMessage::Assistant {
+                        stop_reason, usage, ..
+                    } = one.as_ref()
+                {
+                    return match name {
+                        "stop_reason" if stop_reason.is_some() => {
+                            data::to_lua(lua, json!(stop_reason))
+                        }
+                        "usage" if usage.is_some() => data::to_lua(lua, json!(usage)),
+                        _ => Ok(Value::Nil),
+                    };
+                }
+                Err(Error::runtime("expected one assistant message"))
+            });
+        }
+        m.add_method("to_table", |lua, this, values| {
+            let [] = args(values)?;
+            data::to_lua(lua, serde_json::to_value(&this.1).map_err(Error::external)?)
+        });
+    }
+}
+
+pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> {
+    let target = host.clone();
+    callbacks.set(
+        "mcl_expression",
+        lua.create_function(move |_, values| {
+            let [Value::String(text)] = args(values)? else {
+                return Err(Error::runtime("expected expression text"));
+            };
+            Ok(Bound(
+                target.clone(),
+                Expression::parse(&text.to_str()?).map_err(Error::external)?,
+            ))
+        })?,
+    )?;
+    callbacks.set(
+        "mcl_effect",
+        lua.create_function(|lua, values: MultiValue| {
+            let mut values = values.into_vec();
+            let options = if values.len() == 2 {
+                let Some(Value::Table(table)) = values.pop() else {
+                    return Err(Error::runtime("expected options table"));
+                };
+                let serde_json::Value::Object(options) =
+                    data::from_lua_object(lua, Value::Table(table))?
+                else {
+                    return Err(Error::runtime("expected options object"));
+                };
+                options
+            } else {
+                Default::default()
+            };
+            let [Value::String(name)] = values.as_slice() else {
+                return Err(Error::runtime("expected effect name"));
+            };
+            Effect::new(&name.to_str()?, options)
+                .map(Plan)
+                .map_err(Error::runtime)
+        })?,
+    )?;
+    callbacks.set(
+        "message_from_table",
+        lua.create_function(move |lua, values| {
+            let [Value::Table(table)] = args(values)? else {
+                return Err(Error::runtime("expected message array"));
+            };
+            let value = data::from_lua(lua, Value::Table(table))?;
+            let rows = value
+                .as_array()
+                .ok_or_else(|| Error::runtime("expected message array"))?;
+            if rows.len() > 65_536 || rows.iter().any(|row| row.get("sequence").is_some()) {
+                return Err(Error::runtime("invalid message count or explicit sequence"));
+            }
+            Ok(Bound(
+                host.clone(),
+                serde_json::from_value::<Message>(value).map_err(Error::external)?,
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lua_runtime_core::host::{HostDefinition, HostKind, Margatroid};
+    use mcl_core::Reference;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Example(Mutex<Vec<&'static str>>);
+    impl Host for Example {
+        fn evaluate(&self, expression: Expression) -> Computation {
+            self.0.lock().unwrap().push("eval");
+            Box::pin(async move {
+                let msg =
+                    serde_json::from_value(json!([{"type":"user","content":"input"}])).unwrap();
+                expression
+                    .eval(&[(Reference::Block("ctx".into()), msg)].into())
+                    .map_err(|e| Failure {
+                        kind: "Missing".into(),
+                        message: e.to_string(),
+                        retryable: false,
+                        details: None,
+                    })
+            })
+        }
+        fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation {
+            self.0.lock().unwrap().push(step.name());
+            Box::pin(async move {
+                if let EffectStep::Inference { turn, .. } = step.as_ref() {
+                    assert_eq!(turn.as_deref(), Some("turn"));
+                    assert_eq!(input.len(), 1);
+                    Ok(serde_json::from_value(
+                        json!([{"type":"assistant","content":"answer","stop_reason":"completed"}]),
+                    )
+                    .unwrap())
+                } else {
+                    assert!(matches!(
+                        input.items()[0].as_ref(),
+                        AgentMessage::Assistant { .. }
+                    ));
+                    Err(Failure {
+                        kind: "Closed".into(),
+                        message: "closed".into(),
+                        retryable: false,
+                        details: None,
+                    })
+                }
+            })
+        }
+    }
+    fn bind(lua: &Lua, host: Arc<Example>) -> Result<()> {
+        let object = Margatroid::install(
+            lua,
+            HostDefinition {
+                kind: HostKind::Driver,
+                context: json!({}),
+                arguments: json!({}),
+            },
+        )?;
+        let callbacks = lua.create_table()?;
+        install(lua, &callbacks, host)?;
+        Margatroid::enable(&object, callbacks)
+    }
+    #[tokio::test]
+    async fn explicit_boundaries_and_short_circuit() -> Result<()> {
+        let lua = Lua::new();
+        let host = Arc::new(Example::default());
+        bind(&lua, host.clone())?;
+        lua.load(
+            r#"
+            m = margatroid.mcl
+            ctx = m:expression('ctx')
+            opts = {turn='turn'}
+            infer = m:effect('inference',opts)
+            opts.turn = 'changed'
+            pipe = infer >> m:effect('toolcall') >> infer
+            repeated = infer >> infer
+        "#,
+        )
+        .exec()?;
+        assert!(host.0.lock().unwrap().is_empty());
+        lua.load(
+            r#"
+            local result = (ctx + ctx)[-1]:eval()
+            local msg, err = result:unwrap()
+            assert(not err and msg:len()==1 and not msg:empty())
+            local t=msg:to_table()
+            t[1].content='changed'
+            assert(result:unwrap():to_table()[1].content=='input')
+            assert((msg + msg):slice(1,nil):len()==1)
+            local out, failure = msg:run(pipe):unwrap()
+            assert(not out and failure.stage=='toolcall' and failure.step==2)
+            local answer = assert(msg:run(infer):unwrap())
+            assert(answer:stop_reason()=='completed' and not answer:has_tool_calls())
+            local missing, reason = m:expression('absent'):eval():unwrap()
+            assert(missing==nil and reason.stage=='eval' and reason.step==nil)
+            assert(margatroid.message:from_table({}):empty())
+            assert(not pcall(function() return ctx + msg end))
+            assert(not pcall(function() return msg + ctx end))
+            assert(not pcall(function() msg:run() end))
+            assert(not pcall(function() msg:run(infer, infer) end))
+            assert(not pcall(function() ctx:run(infer) end))
+            assert(not pcall(function() result:run(infer) end))
+            assert(not pcall(function() m:effect('eval') end))
+        "#,
+        )
+        .exec_async()
+        .await?;
+        assert_eq!(
+            *host.0.lock().unwrap(),
+            ["eval", "inference", "toolcall", "inference", "eval"]
+        );
+        bind(&lua, Arc::new(Example::default()))?;
+        lua.load("assert(not pcall(function() return ctx + margatroid.mcl:expression('ctx') end))")
+            .exec()
+    }
+}

@@ -1299,6 +1299,7 @@ dependencies = [
  "core_plugin",
  "futures-util",
  "lua_runtime_core",
+ "margatroid_message",
  "mcl_core",
  "mlua",
  "serde_json",

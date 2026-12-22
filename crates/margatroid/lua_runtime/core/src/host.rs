@@ -100,10 +100,11 @@ enum NamespaceKind {
     Task,
     Workspace,
     Mcl,
+    Message,
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Files,
         Self::Data,
         Self::Text,
@@ -113,6 +114,7 @@ impl NamespaceKind {
         Self::Task,
         Self::Workspace,
         Self::Mcl,
+        Self::Message,
         Self::Agent,
     ];
     fn name(self) -> &'static str {
@@ -126,6 +128,7 @@ impl NamespaceKind {
             Self::Task => "task",
             Self::Workspace => "workspace",
             Self::Mcl => "mcl",
+            Self::Message => "message",
             Self::Agent => "agent",
         }
     }
@@ -136,6 +139,9 @@ struct HostNamespace {
 }
 const ROOT_METHODS: &[&str] = &["log", "wait_any", "wait"];
 const NAMESPACE_METHODS: &[(NamespaceKind, &str, &str, bool)] = &[
+    (NamespaceKind::Mcl, "expression", "mcl_expression", false),
+    (NamespaceKind::Mcl, "effect", "mcl_effect", false),
+    (NamespaceKind::Message, "from_table", "message_from_table", false),
     (NamespaceKind::Mcl, "execute", "mcl_execute", true),
     (NamespaceKind::Agent, "create", "agent_create", true),
     (NamespaceKind::Agent, "stop", "agent_stop", true),

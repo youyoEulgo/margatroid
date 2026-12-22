@@ -14,8 +14,8 @@ System区分事件、异步结果、提交任务和oneshot回复，使用Rust名
 # components  core/src/components.rs  DriverLuaVm组件
 # events      core/src/events.rs  VM启停请求及退出通知
 # system      plugin/src/system.rs  请求及异步结果路由
-# handler     plugin/src/handler.rs  VM启停、宿主注入与执行
-# types       plugin/src/types.rs；plugin/src/handler.rs  执行上下文、诊断与启停结果
+# handler     plugin/src/handler.rs；plugin/src/message.rs  VM启停、宿主注入与执行、消息回调安装
+# types       plugin/src/types.rs；plugin/src/handler.rs；plugin/src/message.rs  执行上下文、诊断、启停结果及消息userdata
 # types pub   core/src/types.rs；core/src/components.rs；core/src/environment.rs；core/src/services.rs；core/src/host.rs；core/src/host/data.rs；core/src/host/diagnostic.rs；core/src/host/files.rs；core/src/host/http.rs；core/src/host/image.rs；core/src/host/process.rs；core/src/host/text.rs  程序、执行环境、服务、宿主接口及各命名空间实现
 # error       core/src/error.rs  LuaRuntimeError
 ```
@@ -135,6 +135,18 @@ lookup_driver_turn_system(world: &mut World)
 
 ## 函数
 
+```text
+-- plugin/src/message.rs
+install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> mlua::Result<()>
+    行为：将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。仅显式调用install时启用。
+        前两者调用Expression::parse、Effect::new；后者要求消息数组，拒绝显式sequence和超过65536条的输入，再反序列化为Message。
+failure(stage: &str, step: Option<usize>, error: Failure) -> Value
+    行为：保留stage、kind、message、retryable及存在的step和details。
+args<const N: usize>(values: MultiValue) -> mlua::Result<[mlua::Value; N]>--严格检查数量
+integer(value: mlua::Value) -> mlua::Result<i64>--仅接受整数
+bounds(values: MultiValue) -> mlua::Result<(Option<i64>, Option<i64>)>--要求两个整数或nil端点
+```
+
 crate公开：
 ```text
 handle_start_driver_lua_vm(world: &mut World, request: StartDriverLuaVm)
@@ -199,6 +211,18 @@ execute_lua(context, environment, logger, processes) -> Future<Output = Result<(
 # types
 
 ## 类型
+
+```text
+-- plugin/src/message.rs
+Failure：kind: String、message: String、retryable: bool、details: Option<Value>
+Computation = BoxFuture<'static, Result<Message, Failure>>
+Host：Send + Sync + 'static
+    evaluate(&self, expression: Expression) -> Computation
+    execute(&self, step: Arc<EffectStep>, input: Message) -> Computation
+Bound<T>(Arc<dyn Host>, T)：为Expression和Message分别实现UserData；相加要求同一宿主且同类，消息合并上限65536条。
+Plan(Effect)：实现UserData的右移组合，调用Effect::then。
+Outcome(Result<Bound<Message>, Value>)：实现UserData的unwrap，重复解包不重复执行。
+```
 
 私有：
 ```text
@@ -309,7 +333,7 @@ Margatroid：共享Lua userdata
     task: 运行任务子对象--return_result、finish、append_output、replace_output、read_output、list、send、receive
 
 HostNamespace：只读子对象
-    namespace: Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Agent
+    namespace: Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Message | Agent
     callbacks: Arc<Mutex<Option<BTreeMap<String, Function>>>>--execute阶段冻结，不暴露可写表
 
 HostDefinition：两种执行环境共用的宿主定义
@@ -426,7 +450,7 @@ HttpContext::close_and_wait(&self) -> Future<Output = ()>
 ```
 
 ```text
--- 目标契约，非现行接口：margatroid.mcl替换当前文本命令入口，四种对象均为宿主userdata
+-- plugin/src/message.rs显式安装后的Lua接口；常规Driver尚未注入此组回调
 margatroid.mcl:expression(text: String) -> Expression
     行为：只构造消息表达式。引用和组合均为Expression，不将字符串自动当作已求值消息。
 margatroid.mcl:effect(name: String, options?: Table) -> Effect
@@ -450,8 +474,9 @@ Result
     构造、组合和方法调用严格检查接收者、实参数量与类型；不忽略多余参数，不隐式混合Message与Expression。
     构造语法错误和接口误用报告Lua错误；eval和run受理及执行失败经Result交付。
     仅eval、run可发起外部计算。Rust侧结果、管道中间值及传入下一次run的消息均不经Lua Table往返。
-    目标上下文分别保存真实执行来源和目标Entity；不可用地址再次解析替代原代际，不允许跨目标组合Expression。
-    宿主message:from_table显式校验并构造Message；Block写入仅接收Message，不隐式求值、不自动转换Table。
+    宿主以Arc身份区分，eval调用Host::evaluate，run通过Effect::run逐步调用Host::execute；等待前释放userdata借用。
+    宿主message:from_table显式校验并构造Message。
+-- 目标契约：实际Host分别绑定真实来源和目标代际；Block写入仅接收Message，不隐式求值、不自动转换Table。
 ```
 
 ```text

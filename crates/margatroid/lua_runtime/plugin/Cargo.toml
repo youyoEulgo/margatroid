@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+margatroid_message = { path = "../../message" }
 tool_core = { path = "../../tool/core" }
 address = { path = "../../address" }
 lua_runtime_core = { path = "../core" }

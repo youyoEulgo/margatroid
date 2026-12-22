@@ -9,6 +9,8 @@
 
 ## 围绕这些对象接入
 
+独立宿主可在 `Margatroid::enable` 前调用 [message::install](src/message.rs)，提供绑定目标的 `Host`。表达式求值和管道执行分别调用 `evaluate` 和 `execute`。内联测试使用独立宿主验证 Lua 边界，并不连接真实推理服务。当前应用的 Driver 尚未切换该入口。
+
 | 对象 | 接入与生命周期职责 |
 | --- | --- |
 | `LuaRuntimePlugin` | 配置调度与 VM 预算，安装启停、退出和日志回合查询系统 |
