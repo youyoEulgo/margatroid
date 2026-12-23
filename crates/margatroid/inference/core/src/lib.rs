@@ -36,6 +36,12 @@ impl ModelRoutes {
 }
 impl Resource for ModelRoutes {}
 
+/// Optional adapter-side preparation of an owned inference input. Does not
+/// mutate the stored message or change the public request representation.
+#[derive(Clone, Copy)]
+pub struct InputPreparation(pub fn(&mut InferenceMessage));
+impl Resource for InputPreparation {}
+
 pub use components::PublicModelInfo;
 pub type ModelChanged = std::sync::Arc<dyn Fn(Option<PublicModelInfo>) + Send + Sync>;
 #[derive(Clone)]

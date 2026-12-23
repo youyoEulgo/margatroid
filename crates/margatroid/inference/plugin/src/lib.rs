@@ -82,6 +82,8 @@ impl Plugin for InferencePlugin {
                 .insert_resource(handler::model_config_file(path));
         }
         app.world_mut().insert_resource(self.routes);
+        app.world_mut()
+            .insert_resource(inference_core::InputPreparation(types::compact_input));
         let world = std::sync::Arc::new(app.world().event_sender());
         app.world_mut()
             .insert_resource(HttpRuntime { world, client });

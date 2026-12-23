@@ -8,4 +8,6 @@
 
 三个 `has_*` 方法检查序列中是否存在非空的助手调用列表、推理文本或媒体列表。工具结果本身不算调用请求。单条助手属性由 Lua 绑定方匹配 `items()` 和 `AgentMessage::Assistant`，本 crate 不依赖 Lua 或协议实现。
 
+`try_map_loaded` 可把每批最多 16 个分页引用直接投影成目标类型，无须先保留整个输入的消息树。投影前按原始消息检查预算。
+
 工作区测试：`cargo test -p margatroid_message`。`tests/message.rs` 覆盖四变体数组往返、缺省值、非法输入、内容检查、索引切片边界与引用共享。

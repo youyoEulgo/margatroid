@@ -98,3 +98,27 @@ fn python_bounds_and_shared_items() {
     assert_eq!(empty.slice(None, None), empty);
     assert_eq!(to_value(empty).unwrap(), json!([]));
 }
+
+#[test]
+fn projection_releases_each_batch_before_loading_the_next() {
+    use std::sync::{Mutex, Weak};
+    struct Pages(Mutex<Weak<String>>);
+    impl margatroid_message::PageSource<Arc<String>> for Pages {
+        fn load(&self, indices: &[usize]) -> Result<Vec<Arc<String>>, String> {
+            assert!(indices.len() <= 16);
+            let mut previous = self.0.lock().unwrap();
+            assert!(previous.upgrade().is_none());
+            let batch: Vec<_> = indices.iter().map(|n| Arc::new(n.to_string())).collect();
+            *previous = Arc::downgrade(&batch[0]);
+            Ok(batch)
+        }
+    }
+    let seq = MessageSequence::deferred(Arc::new(Pages(Mutex::default())), 65);
+    let values = seq
+        .try_map_loaded(
+            |s| s.parse::<usize>().map_err(|e| e.to_string()),
+            std::convert::identity,
+        )
+        .unwrap();
+    assert_eq!(values, (0..65).collect::<Vec<_>>());
+}

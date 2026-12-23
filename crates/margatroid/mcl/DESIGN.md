@@ -139,15 +139,15 @@ evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits,
     行为：spawn_blocking调用expression.eval_with，求值前后及读取各来源前检查取消。Block调用闭包；Resource从roots.message解析路径后调用read_message_resource，分别映射SourceInvalid、InvalidMessage。
         仅已物化来源用serde_json::to_writer累计扣减64 MiB预算，超额返回InvalidRange；延迟序列原样传递。线程失败返回CleanupFailed。
 handler::prepare_message_effect(world: &mut World, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: MessageSequence) -> Result<BoxFuture<Result<MessageSequence, MessageFailure>>, MessageFailure>
-    行为：调用Dispatch::capture并复制请求id，返回Future。spawn_blocking中对所有输入调用input.materialize()（消息层对整次调用累计限制64 MiB），随后调用dispatch_effect。
+    行为：调用Dispatch::capture并复制请求id，返回Future。spawn_blocking中调用dispatch_effect；推理使用try_map_loaded，工具调用仅物化单条消息，按原始内容限制64 MiB。
         物化失败返回StorageFailed，线程失败返回CleanupFailed；成功取得步骤Future后在异步侧等待结果。
 handler::dispatch_effect(dispatch: Dispatch, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: MessageSequence) -> Result<BoxFuture<Result<MessageSequence, MessageFailure>>, MessageFailure>
-    行为：先检查取消。Inference逐项project_message后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；领域失败经inference_failure转换后附宿主id，回复丢失返回CleanupFailed。
+    行为：先检查取消。Inference分批逐项检查取消，经Arc::unwrap_or_clone后project_message，调用已安装的InputPreparation处理独占消息，再次检查取消后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；领域失败经inference_failure转换后附宿主id，回复丢失返回CleanupFailed。
         ToolCall要求单条Assistant，调用typed_calls、submit_tools后join_all等待全部message_tool_reply，清理错误优先，按输入顺序构造MessageSequence。
 handler::typed_calls(calls: &[ToolCall]) -> Result<Vec<(InferenceToolCall, Option<String>)>, MessageFailure>
     行为：调用id和工具名均不得为空白，id不得重复。parse_arguments解析JSON，失败时用Null占位并保留该项错误说明。
-handler::project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFailure>
-    行为：按角色投影正文和扩展，User与ToolCall的data转推理媒体；Assistant保留reasoning，typed_calls有参数解析错误即失败；ToolCall要求非空关联id并传递failed。
+handler::project_message(message: AgentMessage) -> Result<InferenceMessage, MessageFailure>
+    行为：按角色移动正文和扩展，User与ToolCall的data转推理媒体；Assistant保留reasoning，typed_calls有参数解析错误即失败；ToolCall要求非空关联id并传递failed。
 handler::inference_failure(failure: InferenceError) -> MessageFailure
     行为：保留类别、说明和details。Timeout、RequestFailed、ResponseIncomplete可重试；ResponseStatus和ProviderError取details.retryable是否为true，其余不可重试。
 handler::submit_inference(dispatch: &Dispatch, id: String, agent: Entity, turn: Option<String>, tag: Option<Value>, messages: Vec<InferenceMessage>, cancel: CancellationToken) -> Result<oneshot::Receiver<Result<InferenceResponse, InferenceError>>, MclError>
@@ -169,9 +169,9 @@ Budget(usize) -- Write按实际字节扣减剩余量，超额失败
 Batch { storage: AgentStorage, pages: MessageSequence<PageRef> } -- PageSource<Arc<AgentMessage>>
     load(&self, indices: &[usize]) -> Result<Vec<Arc<AgentMessage>>, String>
         行为：按请求顺序检查偏移并取PageRef；with_pages调用PageStore.materialize，仅返回所选消息，错误转字符串。
-Dispatch { events: RuntimeEventSender, config: Option<InferenceParameters> }
+Dispatch { prepare: Option<InputPreparation>, events: RuntimeEventSender, config: Option<InferenceParameters> }
     capture(world: &World, target: Entity) -> Self
-        行为：取World事件发送器及目标AgentInferenceConfig的可选parameters快照，不持有World借用。
+        行为：取可选InputPreparation、World事件发送器及目标AgentInferenceConfig的可选parameters快照，不持有World借用。
 Action = Message(MessageAction) | Host(HostAction)
 Reply = Message(oneshot::Sender<Result<MessageSequence, MessageFailure>>) | Host(oneshot::Sender<Outcome>)
     is_closed(&self) -> bool -- 检查相应通道

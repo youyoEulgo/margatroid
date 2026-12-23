@@ -633,7 +633,7 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
                 assert!(request
                     .messages
                     .iter()
-                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+                    .all(|item| item.extension.as_deref() == Some(&opaque)));
             }
             ApiRequest::Messages(request) => {
                 assert_eq!(
@@ -643,12 +643,12 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
                 assert!(request
                     .system
                     .iter()
-                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+                    .all(|item| item.extension.as_deref() == Some(&opaque)));
                 assert_eq!(request.messages.len(), 4);
                 assert!(request
                     .messages
                     .iter()
-                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+                    .all(|item| item.extension.as_deref() == Some(&opaque)));
             }
             ApiRequest::Responses(request) => {
                 assert_eq!(
@@ -658,7 +658,7 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
                 assert!(request
                     .input
                     .iter()
-                    .all(|item| item.extension.as_ref() == Some(&opaque)));
+                    .all(|item| item.extension.as_deref() == Some(&opaque)));
             }
             ApiRequest::GenerateContent(_)
             | ApiRequest::Converse(_)
@@ -708,10 +708,14 @@ fn responses_split_items_and_media_projection_keep_source_extensions() {
     ];
     let request = ResponsesRequest::try_from(input).unwrap();
     assert_eq!(request.input.len(), 3);
+    assert!(std::sync::Arc::ptr_eq(
+        request.input[0].extension.as_ref().unwrap(),
+        request.input[1].extension.as_ref().unwrap(),
+    ));
     assert!(request
         .input
         .iter()
-        .all(|item| item.extension.as_ref() == Some(&extension)));
+        .all(|item| item.extension.as_deref() == Some(&extension)));
 }
 
 #[test]

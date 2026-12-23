@@ -651,6 +651,72 @@ fn attached_inference(
     handle
 }
 
+// A controlled workload for comparing repeated inference projection across releases.
+// No provider credentials or network: the fixture owns and drains every reply.
+#[tokio::test]
+async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() {
+    let mut f = Fixture::new();
+    let config = f.root.path().join("projection.toml");
+    fs::write(&config, "models=[]\n").unwrap();
+    f.app
+        .add_plugin(inference_plugin::InferencePlugin::open(&config).unwrap());
+    let ranges = (0..512).map(|i| [i, 1]).collect::<Vec<_>>();
+    // SHA-256 of the empty content and 512 reasoning bytes, respectively.
+    let guard = json!({"calls":[],"content":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","reasoning":"64164443bb63e338ef1cfdb12a57117cd1212270cc935a798f6e8a665cdf4659"});
+    let extension = json!({"version":1,"provider":"openai","api":"responses","model":"m","scope":"scope","prefix":"prefix","guard":guard,
+        "items":[{"type":"reasoning","reasoning_segments":ranges,"summary_parts":{"0":{"type":"summary_text","segments":ranges}}}]});
+    let original = json!({"type":"assistant","reasoning":"x".repeat(512),"tool_calls":[],"extension":extension});
+    let page = serde_json::from_value(json!([original])).unwrap();
+    let (count, rounds) = if std::env::var_os("MARGATROID_MEMORY_STRESS").is_some() {
+        (360, 20)
+    } else {
+        (33, 2)
+    };
+    storage_core::with_pages(f.storage(), |p| {
+        p.create_block("fragmented")?;
+        for _ in 0..count {
+            p.append("fragmented", &p.save(&page)?)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let gateway = f.gateway();
+    let target = f.owner;
+    let input = drive(
+        &mut f.app,
+        gateway.call(external(), target, Default::default(), eval("fragmented")),
+    )
+    .await
+    .unwrap();
+    assert!(!input.is_materialized());
+    for _ in 0..rounds {
+        let step = Arc::new(EffectStep::Inference {
+            turn: None,
+            tag: None,
+        });
+        f.call(MessageAction::Execute(step, input.clone()))
+            .await
+            .unwrap();
+        f.drain().await.unwrap();
+        let observed = f.inference.lock().unwrap().pop().unwrap();
+        assert_eq!(observed.messages.len(), count);
+        for msg in &observed.messages {
+            let InferenceMessage::Assistant {
+                extension: Some(ext),
+                ..
+            } = msg
+            else {
+                panic!("missing assistant metadata")
+            };
+            let item = &ext["items"][0];
+            assert_eq!(item["reasoning_segments"], json!([[0, 512]]));
+            assert_eq!(item["summary_parts"]["0"]["segments"], json!([[0, 512]]));
+        }
+        f.inference_submissions.lock().unwrap().clear();
+    }
+    assert_eq!(f.read("fragmented[-1]").await, [original]);
+}
+
 #[tokio::test]
 async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     let mut f = Fixture::new();

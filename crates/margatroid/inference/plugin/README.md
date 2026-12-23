@@ -242,11 +242,13 @@ OpenRouter Responses 以 bearer 鉴权调用 `/responses`，写入 `prompt_cache
 
 OpenAI、DeepSeek 与 OpenRouter Chat 在原生边界捕获 `reasoning.text`、`reasoning.summary`、`reasoning.encrypted`，以及字符串 `reasoning_opaque`。文本与 summary 合并流片后变为单份 reasoning 的区间；加密详情保留 data。原始 `reasoning`、`reasoning_content`、`reasoning_text` 的字段选择随来源保留，`reasoning_text` 由原生 wrapper 归一后进入公共解码器。未知详情类型记录兼容警告并排除该详情，继续处理已知正文、思考和工具调用。来源匹配时，`restore_chat_message` 将详情、签名、opaque 及原始 reasoning 字段还原到具体 Chat assistant；来源失效时继续按目标正文、工具与思考能力构造请求。OpenRouter Chat 亦附上会话摘要 `x-session-id`。
 
+已有分页只在构造推理输入时按批次加载。插件在独占的输入上核对扩展版本、消息 guard 和原始 UTF-8 字节边界后压缩相邻区间；不修改存储、Lua 和网络导出值，不代替发送前的来源校验。
+
 连续的文本增量只延长同一原生项、块或 part 的末尾字节区间，不合并跨位置、跨类型或跨 part 的非连续内容。Responses、Messages、Bedrock 和 Pi 的分片显示频率不变。
 
 Responses 的原生扩展分别以 `content_parts`、`summary_parts`、`reasoning_parts` 保存数字索引与字节区间，按原类型重建正文、refusal、summary 与 reasoning 内容。相同索引的类型变化返回 `ResponseInvalid`。原生 metadata 字段按字符串类型校验；phase 保留 `commentary/final_answer`，status 保留 `in_progress/completed/incomplete`；其他字符串值记录兼容警告并排除该元数据，非字符串仍返回 `ResponseInvalid`。三种 Responses 的纯思考历史要求匹配的原生布局；三种 Messages 的纯思考历史要求匹配布局中的实际 thinking 签名，否则在发出 HTTP 前返回 `InvalidParameters`。签名历史还原采用消息扩展，Anthropic 本次生成的 thinking 选项采用模型路由配置。
 
-`InferenceMessage.extension` 对应 `ApiMessage<T>.extension`；具体请求携带通用 `session_identity`，Chat/Messages/Responses/Google 还保留来源校验后的 `session_extension` value；这些私有字段通过 `serde skip` 留在特化边界。缓存键只取稳定身份的 SHA-256 摘要，不读取可变状态。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入移除 extension 后的原始领域消息前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
+`InferenceMessage.extension` 在 Chat、Messages 和 Responses 转换时移入 `ApiMessage<T>.extension`。Responses 将同一条消息拆为多个输入项时，各项通过 Arc 共享同一份扩展，校验材料由首项持有，回放按来源索引分组校验。具体请求携带通用 `session_identity`，Chat/Messages/Responses/Google 还保留来源校验后的 `session_extension` value；这些私有字段通过 `serde skip` 留在特化边界。缓存键只取稳定身份的 SHA-256 摘要，不读取可变状态。原生响应扩展的字段为 `version/provider/api/model/scope/prefix/guard/items`。`version=1`；scope 为端点、API key 及路由 thinking/effort 配置的长度前缀 SHA-256 摘要；prefix 先计入工具定义 JSON，再计入直接按原始领域字段构造、不含顶层 extension 的消息 JSON 前缀，每项采用长度前缀编码并计算 SHA-256；guard 校验正文、思考及工具调用内容。items 保存原生身份、签名、加密材料和文本字节区间；正文与可读思考仍取自单份领域内容。处理器逐项核对来源、工具定义、前缀及 guard：OpenAI/OpenRouter Responses 还原 message/reasoning/function_call 项；Anthropic/OpenRouter Messages 还原 text/thinking/redacted_thinking/tool_use 块，并要求 thinking 的实际签名。Messages 在原生还原后合并相邻同角色内容。
 
 `handle_inference` 登记共享句柄后直接调用 `AsyncRuntimeHandle::spawn`。拒收或启动前取消时，launch guard 释放时以 `TaskPanicked` 完成原回复和待启动句柄；拒收时由提交方发送清理通知。受理后，启动端直接用交接错误或启动 panic 对应的 `TaskPanicked` 完成补偿，不投递启动结果事件。同一任务等待共享句柄确认启动失败或真实 join 后才发送 `InferenceCleanupFinished`，运行时停止受理后无需再提交等待任务。
 

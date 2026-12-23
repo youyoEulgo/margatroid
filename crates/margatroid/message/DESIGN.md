@@ -72,6 +72,7 @@ MessageSequence<T = Arc<AgentMessage>>：不可变序列，元组结构体--默�
     deferred(source: Arc<dyn PageSource<T>>, len: usize) -> Self--空序列返回Values，否则逐项绑定源和索引
     entries(&self) -> impl Iterator<Item=Entry<T>>--内存值转Inline，引用保持源身份
     is_materialized(&self) -> bool--判断Values
+    try_map_loaded<U,E>(&self, project: impl FnMut(T)->Result<U,E>, load_error: impl Fn(String)->E) -> Result<Vec<U>,E>--T: Serialize+'static。Values整批计费；Inline单条计费。连续同源Stored按最多16条读取、检查返回数量，按未投影JSON计费，续批补偿相邻方括号与逗号之差，合计64 MiB。逐条移入project并保序收集，失败不交付部分结果。
     materialize(&self) -> Result<Self,String>--T: Serialize + 'static，连续同源批量load并检查条目数，用Budget累计各批序列化字节，超过64 MiB失败；不缓存正文
     私有subsequence(&self, start: usize, end: usize) -> Self--按原表示复制范围
     from_items(Vec<T>) -> Self--T: Clone，移动有序条目到共享切片

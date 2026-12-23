@@ -244,40 +244,77 @@ impl<T: Clone> MessageSequence<T> {
     where
         T: Serialize + 'static,
     {
-        let mut budget = Budget(64 * 1024 * 1024);
-        let mut charge = |v: &[T]| serde_json::to_writer(&mut budget, v).map_err(|e| e.to_string());
-        let Repr::Pointers(entries) = &self.0 else {
-            charge(self.items())?;
+        if let Repr::Values(items) = &self.0 {
+            serde_json::to_writer(&mut Budget(64 * 1024 * 1024), items)
+                .map_err(|e| e.to_string())?;
             return Ok(self.clone());
+        }
+        self.try_map_loaded(Ok, std::convert::identity)
+            .map(Self::from_items)
+    }
+
+    /// Project bounded groups directly into the consumer's representation. Charge
+    /// the original encoded size, before projection can shrink or discard fields.
+    pub fn try_map_loaded<U, E>(
+        &self,
+        mut project: impl FnMut(T) -> Result<U, E>,
+        load_error: impl Fn(String) -> E,
+    ) -> Result<Vec<U>, E>
+    where
+        T: Serialize + 'static,
+    {
+        const BATCH: usize = 16;
+        let mut budget = Budget(64 * 1024 * 1024);
+        let mut values = Vec::with_capacity(self.len());
+        let mut charge = |v: &[T], continued: bool| {
+            // Adjacent batches from one source share the outer JSON array;
+            // two adjacent brackets are replaced by one comma.
+            if continued {
+                budget.0 += 1;
+            }
+            serde_json::to_writer(&mut budget, v).map_err(|e| load_error(e.to_string()))
         };
-        let mut values = Vec::with_capacity(entries.len());
+        let Repr::Pointers(entries) = &self.0 else {
+            charge(self.items(), false)?;
+            return self.items().iter().cloned().map(project).collect();
+        };
         let mut rest = entries.as_ref();
         while let Some(first) = rest.first() {
             match first {
                 Entry::Inline(v) => {
-                    charge(std::slice::from_ref(v))?;
-                    values.push(v.clone());
+                    charge(std::slice::from_ref(v), false)?;
+                    values.push(project(v.clone())?);
                     rest = &rest[1..];
                 }
                 Entry::Stored(source, _) => {
-                    let indices: Vec<_> = rest
-                        .iter()
-                        .map_while(|entry| match entry {
-                            Entry::Stored(other, id) if Arc::ptr_eq(source, other) => Some(*id),
-                            _ => None,
-                        })
-                        .collect();
-                    let batch = source.load(&indices)?;
-                    if batch.len() != indices.len() {
-                        return Err("page batch length mismatch".into());
+                    let mut continued = false;
+                    loop {
+                        let indices: Vec<_> = rest
+                            .iter()
+                            .take(BATCH)
+                            .map_while(|entry| match entry {
+                                Entry::Stored(other, id) if Arc::ptr_eq(source, other) => Some(*id),
+                                _ => None,
+                            })
+                            .collect();
+                        if indices.is_empty() {
+                            break;
+                        }
+                        let batch = source.load(&indices).map_err(&load_error)?;
+                        if batch.len() != indices.len() {
+                            return Err(load_error("page batch length mismatch".into()));
+                        }
+                        charge(&batch, continued)?;
+                        for item in batch {
+                            values.push(project(item)?);
+                        }
+                        rest = &rest[indices.len()..];
+                        continued = true;
                     }
-                    charge(&batch)?;
-                    values.extend(batch);
-                    rest = &rest[indices.len()..];
                 }
             }
         }
-        Ok(Self::from_items(values))
+        Ok(values)
     }
     pub fn concat(&self, other: &Self) -> Self {
         match (&self.0, &other.0) {

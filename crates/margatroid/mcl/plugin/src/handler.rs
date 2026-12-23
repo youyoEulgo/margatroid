@@ -110,6 +110,7 @@ type PendingTool = (
 );
 
 struct Dispatch {
+    prepare: Option<inference_core::InputPreparation>,
     events: RuntimeEventSender,
     config: Option<inference_core::InferenceParameters>,
 }
@@ -242,31 +243,28 @@ fn typed_calls(
         .collect()
 }
 
-fn inference_images(data: &[Media]) -> Vec<inference_core::InferenceImage> {
-    data.iter()
+fn inference_images(data: Vec<Media>) -> Vec<inference_core::InferenceImage> {
+    data.into_iter()
         .map(|image| inference_core::InferenceImage {
-            media_type: image.media_type.clone(),
-            data: image.data.clone(),
+            media_type: image.media_type,
+            data: image.data,
         })
         .collect()
 }
 
-fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFailure> {
+fn project_message(message: AgentMessage) -> Result<InferenceMessage, MessageFailure> {
     Ok(match message {
         AgentMessage::System {
             content, extension, ..
-        } => InferenceMessage::System {
-            content: content.clone(),
-            extension: extension.clone(),
-        },
+        } => InferenceMessage::System { content, extension },
         AgentMessage::User {
             content,
             extension,
             data,
             ..
         } => InferenceMessage::User {
-            content: content.clone(),
-            extension: extension.clone(),
+            content,
+            extension,
             images: inference_images(data),
         },
         AgentMessage::Assistant {
@@ -276,10 +274,10 @@ fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFa
             tool_calls,
             ..
         } => InferenceMessage::Assistant {
-            reasoning: reasoning.clone(),
-            content: content.clone(),
-            extension: extension.clone(),
-            tool_calls: typed_calls(tool_calls)?
+            reasoning,
+            content,
+            extension,
+            tool_calls: typed_calls(&tool_calls)?
                 .into_iter()
                 .map(|(call, failed)| match failed {
                     Some(message) => Err(MessageFailure::new("InvalidMessage", message)),
@@ -302,11 +300,11 @@ fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFa
                 ));
             }
             InferenceMessage::Tool {
-                call_id: tool_call_id.clone(),
-                content: content.clone(),
-                extension: extension.clone(),
+                call_id: tool_call_id,
+                content,
+                extension,
                 images: inference_images(data),
-                failed: *failed,
+                failed,
             }
         }
     })
@@ -315,6 +313,9 @@ fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFa
 impl Dispatch {
     fn capture(world: &World, target: Entity) -> Self {
         Self {
+            prepare: world
+                .get_resource::<inference_core::InputPreparation>()
+                .copied(),
             events: world.event_sender(),
             config: world
                 .get_component::<AgentInferenceConfig>(target)
@@ -337,10 +338,7 @@ pub(crate) fn prepare_message_effect(
     let id = id.to_owned();
     Ok(async move {
         let job = tokio::task::spawn_blocking(move || {
-            let messages = input
-                .materialize()
-                .map_err(|e| MessageFailure::new("StorageFailed", e))?;
-            dispatch_effect(dispatch, &id, target, cancel, step, messages)
+            dispatch_effect(dispatch, &id, target, cancel, step, input)
         })
         .await
         .map_err(|e| MessageFailure::new("CleanupFailed", e.to_string()))??;
@@ -367,11 +365,28 @@ fn dispatch_effect(
     }
     match Arc::unwrap_or_clone(step) {
         EffectStep::Inference { turn, tag } => {
-            let messages = input
-                .items()
-                .iter()
-                .map(|item| project_message(item))
-                .collect::<Result<_, _>>()?;
+            let messages = input.try_map_loaded(
+                |item| {
+                    if cancel.is_cancelled() {
+                        return Err(MessageFailure::new(
+                            "Cancelled",
+                            "inference projection cancelled",
+                        ));
+                    }
+                    let mut message = project_message(Arc::unwrap_or_clone(item))?;
+                    if let Some(prepare) = dispatch.prepare {
+                        (prepare.0)(&mut message);
+                    }
+                    Ok(message)
+                },
+                |e| MessageFailure::new("StorageFailed", e),
+            )?;
+            if cancel.is_cancelled() {
+                return Err(MessageFailure::new(
+                    "Cancelled",
+                    "inference projection cancelled",
+                ));
+            }
             let id = id.to_owned();
             let receiver = submit_inference(
                 &dispatch,
@@ -419,6 +434,21 @@ fn dispatch_effect(
             .boxed())
         }
         EffectStep::ToolCall { turn } => {
+            if input.len() != 1 {
+                return Err(MessageFailure::new(
+                    "InvalidMessage",
+                    "toolcall requires one assistant message",
+                ));
+            }
+            let input = input
+                .materialize()
+                .map_err(|e| MessageFailure::new("StorageFailed", e))?;
+            if cancel.is_cancelled() {
+                return Err(MessageFailure::new(
+                    "Cancelled",
+                    "tool projection cancelled",
+                ));
+            }
             let calls = match input.items() {
                 [item] => match item.as_ref() {
                     AgentMessage::Assistant { tool_calls, .. } => Some(tool_calls),

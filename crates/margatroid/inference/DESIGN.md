@@ -41,6 +41,7 @@ ModelRoutes：安全模型投影和model_set使用的最近校验快照，公开
         行为：内部路由替换的唯一入口，替换调用方已校验的路由集合后，对传入受影响配置调用publish_current提交安全模型投影；不增加网络reload接口，不把端点或密钥交给回调。
     impl Resource for ModelRoutes
 ModelChanged = Arc<dyn Fn(Option<PublicModelInfo>) + Send + Sync>
+InputPreparation(pub fn(&mut InferenceMessage))：core定义的可复制Resource；由插件注入，只处理调用者持有的推理输入，不改变事件结构。
 ModelObserverFactory：core定义的通用观察构造能力
     bind: Arc<dyn Fn(Entity) -> ModelChanged + Send + Sync>
     for_owner(&self, owner: Entity) -> ModelChanged
@@ -75,7 +76,7 @@ InferencePlugin：单次推理执行插件
             行为：
                 检查运行设施，拒绝重复安装；
                 schedule仅允许UPDATE或POST_UPDATE，拒绝PRE_UPDATE及无法证明顺序的自定义schedule；
-                安装ModelRoutes、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
+                安装ModelRoutes、InputPreparation(types::compact_input)、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。不通过临时握手取得Tokio Handle，不在Resource保存执行器Handle；
                 system(inference_system).on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
                 推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，查询路由和构造HTTP本身不发布。
 ```
@@ -255,8 +256,8 @@ push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
         发送发生在累积器提交之后且接受门锁外，慢连接不阻塞累积器；队列Full/Closed按既有规则关闭受影响连接，不因单帧字节数关闭连接，不截断累计文本或回退为增量。
         生成成功经push_full发送完整消息及终态，chunk不携带半成品tool_calls、usage、stop_reason或持久序号。
 
-prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_identity: String, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
-    行为：复制请求内容与通用参数，使用route.model，携带独立稳定身份与不透明会话状态快照并调用normalize。
+prepare_domain(request: &mut InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_identity: String, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
+    行为：take移出请求消息，原请求不再持有输入；复制通用参数，使用route.model，携带独立稳定身份与不透明会话状态快照并调用normalize。
 commit_session_extension(context: &InferenceContext, value: String) -> Future<Output = Result<(),InferenceError>>
     行为：用context.session_source包装响应value为SessionEnvelope字符串，来源缺失返回InvalidRequest；升级Weak提交能力，通过Reply::channel发送InferenceSessionCommit并等待实际提交回复。
 
@@ -428,6 +429,8 @@ NativeDecoder
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：公共解析调用capture.observe观察事件，再将通用分片交capture.accept。
+compact_input(message: &mut InferenceMessage) -- 仅处理Assistant中带来源字段且guard匹配的v1扩展。Responses、Messages、Converse分别按items处理正文与思考，Responses也逐个处理content_parts、reasoning_parts与summary_parts；Pi单独处理blocks中text/thinking的命名区间。仅优化推理副本，仍由适配器校验来源。
+compact_segments(array: Option<&mut Value>, text: &str, named: bool) -- 按命名offset/length对象或二元数组预检每项结构、加法、文本切片和UTF-8边界，无效则原样保留。双指针原地合并相邻区间，truncate并释放多余容量。
 append_segment(ranges: &mut Value, start: usize, length: usize) -- 仅操作解码器创建的区间数组；尾项终点等于start则累加长度，否则追加[start,length]。Responses分别处理item与每个part，Messages按块独立处理。
 check_metadata(value: &impl Serialize) -> Result<()> -- 局部Budget(usize)实现Write，to_writer按转义后字节数累计，超过4MiB即返回ResponseTooLarge，其余序列化错误为ResponseInvalid，不保存编码副本。
 NativeCapture
@@ -459,7 +462,11 @@ copy_native_fields(source: &Value, target: &mut Value, fields: &[&str])
 replay_parts(item: &Value, key: &str, text: &str) -> Option<Vec<Value>>
     行为：解析parts对象键为usize并按数字升序排列，从segments还原文本；refusal生成refusal字段，output_text生成text与annotations=[]，其余保留type/text。
 message_prefixes(messages: &[InferenceMessage], tools: &[InferenceToolDefinition]) -> (Vec<String>, String)
-    行为：先以工具定义JSON的长度及字节更新SHA-256，再逐条记录当前前缀摘要，移除消息extension后以消息JSON长度及字节继续更新；返回每条消息之前的摘要及完整输入摘要。
+    行为：先以工具定义JSON的长度及字节更新SHA-256，再逐条记录当前前缀摘要。按四种领域消息的序列化字段直接构造不含顶层extension的JSON Value，保留type、媒体键data、空值、默认字段及工具参数内部的extension；以消息JSON长度及字节继续更新，返回每条消息之前的摘要及完整输入摘要。
+take_extension(message: &mut InferenceMessage) -> Option<Arc<Map<String,Value>>>
+    行为：从本次转换持有的四种领域消息中以Option::take移出扩展。
+bind_sources<T>(messages: &mut [ApiMessage<T>], index: usize, guard: Value, reasoning: Option<String>, prefix: &str)
+    行为：对本次新增的每项设置source_index；仅首项持有source_guard、source_prefix和source_reasoning。
 message_guard(message: &InferenceMessage) -> Value
     行为：正文及思考分别计算SHA-256，缺失值采用空字符串；assistant调用保留id/name并对JSON参数计算SHA-256，形成content/reasoning/calls对象。
 selected_chat_reasoning(delta: &Map<String, Value>) -> Result<Option<(&'static str, &str)>>
@@ -482,12 +489,12 @@ ApiRequest：具体格式请求，私有枚举
     PiMessages(PiMessagesRequest)
 ApiMessage<T>：具体API消息及透明序列化的扩展包装
     message: T--serde flatten仅序列化标准消息
-    extension: Option<Map<String,Value>>--serde skip
+    extension: Option<Arc<Map<String,Value>>>--serde skip
     source_index: usize--serde skip，原始领域消息索引
     source_guard: Option<Value>--serde skip，原始内容校验
     source_prefix: String--serde skip，原始领域前缀摘要
     source_reasoning: Option<String>--serde skip，单次转换材料
-    new(message: T, extension: Option<Map<String,Value>>) -> Self
+    new(message: T, extension: Option<Arc<Map<String,Value>>>) -> Self
 ChatCompletionsRequest / MessagesRequest / ResponsesRequest：插件自有具体格式结构体
     replay_prefix: String--三种请求均serde skip，工具定义及完整输入上下文摘要
     session_identity: String--三种请求均serde skip，缓存身份唯一来源
@@ -504,6 +511,7 @@ serialize_messages<S: Serializer>(messages: &[ApiMessage<MessagesMessage>], seri
         type Error = InferenceError
         行为：
             完成第二层公共结构映射：消息、工具及公共参数转换为对应的具体API格式结构；不在此层合并厂商特化规则；
+            Chat、Messages和Responses调用take_extension转移扩展。Responses同一assistant拆出正文和多条调用时各项共享同一个不可变扩展；response_input按连续source_index分组，从组首读取扩展和校验材料。
             reasoning-only assistant是合法领域输入：reasoning非空、content缺失或为空、tool_calls为空，不得仅据此在通用准入或通用Responses转换中报错；
             通用格式结构保留该assistant项及其只有reasoning、无正文和工具的区别，供下一层有类型的厂商handler决定请求投影；不提前丢弃，也不把reasoning写进正文或伪造专有reasoning item；
             第二层结构是插件内单次转换材料，既非HTTP最终JSON，也不回写领域消息、Block或历史。
@@ -909,6 +917,7 @@ InferenceErrorKind：错误类别，公开枚举
 
 ```text
 World
+├── InputPreparation: Resource → compact_input
 ├── ModelRoutes: Resource
 └── Agent Entity
     ├── Agent（agent_core）

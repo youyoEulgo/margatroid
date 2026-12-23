@@ -2606,13 +2606,14 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
         let mut request = request();
         request.tag = tag.clone();
         let domain = prepare_domain(
-            &request,
+            &mut request,
             &route(url.clone()),
             vec![],
             "stable-test-session".into(),
             None,
         )
         .unwrap();
+        assert!(request.messages.is_empty());
         let outbound = build_request(domain, &route(url)).unwrap();
         let (fragments, receiver) = mpsc::channel(8);
         let worker = tokio::spawn(read_provider(

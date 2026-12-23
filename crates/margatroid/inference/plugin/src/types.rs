@@ -360,6 +360,132 @@ fn append_segment(ranges: &mut Value, start: usize, length: usize) {
     ranges.push(json!([start, length]));
 }
 
+// Validate each original UTF-8 boundary before merging. A malformed pair must
+// never become valid merely because its neighbour fills the rest of a scalar.
+fn compact_segments(array: Option<&mut Value>, text: &str, named: bool) {
+    let Some(ranges) = array.and_then(Value::as_array_mut) else {
+        return;
+    };
+    if ranges.len() < 2 {
+        return;
+    }
+    let bounds = |v: &Value| -> Option<(usize, usize)> {
+        let (start, size) = if named {
+            if v.as_object()?.len() != 2 {
+                return None;
+            }
+            (v.get("offset")?, v.get("length")?)
+        } else {
+            let [start, size] = v.as_array()?.as_slice() else {
+                return None;
+            };
+            (start, size)
+        };
+        let start = usize::try_from(start.as_u64()?).ok()?;
+        let end = start.checked_add(usize::try_from(size.as_u64()?).ok()?)?;
+        text.get(start..end)?;
+        Some((start, end))
+    };
+    if !ranges.iter().all(|v| bounds(v).is_some()) {
+        return;
+    }
+    let (mut base, mut end) = bounds(&ranges[0]).unwrap();
+    let mut tail = 0;
+    for i in 1..ranges.len() {
+        let (start, next) = bounds(&ranges[i]).unwrap();
+        if start == end {
+            let previous = &mut ranges[tail];
+            let size = if named {
+                &mut previous["length"]
+            } else {
+                &mut previous[1]
+            };
+            *size = Value::from(next - base);
+        } else {
+            tail += 1;
+            ranges.swap(tail, i);
+            base = start;
+        }
+        end = next;
+    }
+    ranges.truncate(tail + 1);
+    ranges.shrink_to_fit();
+}
+
+// This is an owned projection only. The immutable page, Lua values and WebSocket
+// exports retain the exact original extension. Replay still verifies its source.
+pub(crate) fn compact_input(message: &mut InferenceMessage) {
+    let InferenceMessage::Assistant {
+        extension: Some(ext),
+        ..
+    } = message
+    else {
+        return;
+    };
+    if ext.get("version").and_then(Value::as_u64) != Some(1)
+        || !["scope", "prefix", "model", "provider"]
+            .iter()
+            .all(|k| ext.get(*k).is_some_and(Value::is_string))
+    {
+        return;
+    }
+    let api = match ext.get("api").and_then(Value::as_str) {
+        Some("responses") => ApiFormat::Responses,
+        Some("messages") => ApiFormat::Messages,
+        Some("converse") => ApiFormat::Converse,
+        Some("pi_messages") => ApiFormat::PiMessages,
+        _ => return,
+    };
+    let guard = message_guard(message);
+    let InferenceMessage::Assistant {
+        extension: Some(ext),
+        content,
+        reasoning,
+        ..
+    } = message
+    else {
+        return;
+    };
+    if ext.get("guard") != Some(&guard) {
+        return;
+    }
+    let content = content.as_deref().unwrap_or_default();
+    let reasoning = reasoning.as_deref().unwrap_or_default();
+    if api == ApiFormat::PiMessages {
+        if let Some(blocks) = ext.get_mut("blocks").and_then(Value::as_array_mut) {
+            for block in blocks {
+                let text = match block.get("kind").and_then(Value::as_str) {
+                    Some("text") => content,
+                    Some("thinking") => reasoning,
+                    _ => continue,
+                };
+                compact_segments(block.get_mut("segments"), text, true);
+            }
+        }
+        return;
+    }
+    let Some(items) = ext.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items {
+        compact_segments(item.get_mut("content_segments"), content, false);
+        compact_segments(item.get_mut("reasoning_segments"), reasoning, false);
+        if api == ApiFormat::Responses {
+            for (key, text) in [
+                ("content_parts", content),
+                ("summary_parts", reasoning),
+                ("reasoning_parts", reasoning),
+            ] {
+                if let Some(parts) = item.get_mut(key).and_then(Value::as_object_mut) {
+                    for part in parts.values_mut() {
+                        compact_segments(part.get_mut("segments"), text, false);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Count encoded bytes without allocating an equally large scratch buffer.
 fn check_metadata(value: &impl Serialize) -> Result<()> {
     struct Budget(usize);
@@ -869,6 +995,49 @@ impl NativeCapture {
 mod range_tests {
     use super::*;
     #[test]
+    fn projected_ranges_preserve_gaps_utf8_and_invalid_boundaries() {
+        let mut bad = json!([[0, 1], [1, 2]]);
+        compact_segments(Some(&mut bad), "字", false);
+        assert_eq!(bad, json!([[0, 1], [1, 2]]));
+        let mut named = json!([{"offset":0,"length":3},{"offset":3,"length":1}]);
+        compact_segments(Some(&mut named), "字a", true);
+        assert_eq!(named, json!([{"offset":0,"length":4}]));
+        let mut msg = InferenceMessage::Assistant {
+            reasoning: Some("字abc".into()),
+            content: None,
+            tool_calls: vec![],
+            extension: None,
+        };
+        let source = ReplaySource {
+            provider: "openai".into(),
+            api: ApiFormat::Responses,
+            model: "m".into(),
+            scope: "s".into(),
+            prefix: "p".into(),
+        };
+        let item = json!({"type":"reasoning","reasoning_segments":[[0,3],[3,1],[5,1]],"summary_parts":{"0":{"type":"summary_text","segments":[[0,3],[3,1],[5,1]]}},"other":[[0,3],[3,1]]});
+        let ext = source.envelope(message_guard(&msg), vec![item.clone()]);
+        if let InferenceMessage::Assistant { extension, .. } = &mut msg {
+            *extension = Some(ext);
+        }
+        compact_input(&mut msg);
+        let InferenceMessage::Assistant {
+            extension: Some(ext),
+            ..
+        } = &msg
+        else {
+            panic!()
+        };
+        let reduced = &ext["items"][0];
+        assert_eq!(reduced["other"], item["other"]);
+        assert_eq!(reduced["reasoning_segments"], json!([[0, 4], [5, 1]]));
+        assert_eq!(
+            replay_parts(reduced, "summary_parts", "字abc"),
+            replay_parts(&item, "summary_parts", "字abc")
+        );
+        assert!(source.matches(ext, &message_guard(&msg)));
+    }
+    #[test]
     fn responses_fragmentation_does_not_scale_the_layout() {
         let mut d = NativeDecoder::new(
             ApiFormat::Responses,
@@ -1215,7 +1384,7 @@ pub(crate) struct ApiMessage<T> {
     #[serde(flatten)]
     pub message: T,
     #[serde(skip)]
-    pub extension: Option<serde_json::Map<String, Value>>,
+    pub extension: Option<Arc<serde_json::Map<String, Value>>>,
     #[serde(skip)]
     pub(crate) source_index: usize,
     #[serde(skip)]
@@ -1228,7 +1397,7 @@ pub(crate) struct ApiMessage<T> {
     pub(crate) source_failed: bool,
 }
 impl<T> ApiMessage<T> {
-    fn new(message: T, extension: Option<serde_json::Map<String, Value>>) -> Self {
+    fn new(message: T, extension: Option<Arc<serde_json::Map<String, Value>>>) -> Self {
         Self {
             message,
             extension,
@@ -1491,8 +1660,22 @@ pub(crate) fn message_prefixes(
     let mut prefixes = Vec::with_capacity(messages.len());
     for message in messages {
         prefixes.push(format!("{:x}", hasher.clone().finalize()));
-        let mut value = serde_json::to_value(message).expect("finite validated message");
-        value.as_object_mut().unwrap().remove("extension");
+        // Keep the same JSON Value ordering and null fields as InferenceMessage,
+        // without ever materializing the opaque extension.
+        let value = match message {
+            InferenceMessage::System { content, extension: _ } => {
+                json!({"type":"system", "content":content})
+            }
+            InferenceMessage::User { content, images, extension: _ } => {
+                json!({"type":"user", "content":content, "data":images})
+            }
+            InferenceMessage::Assistant { reasoning, content, tool_calls, extension: _ } => {
+                json!({"type":"assistant", "reasoning":reasoning, "content":content, "tool_calls":tool_calls})
+            }
+            InferenceMessage::Tool { call_id, content, images, failed, extension: _ } => {
+                json!({"type":"tool", "call_id":call_id, "content":content, "data":images, "failed":failed})
+            }
+        };
         let bytes = serde_json::to_vec(&value).expect("finite message");
         hasher.update((bytes.len() as u64).to_be_bytes());
         hasher.update(bytes);
@@ -1511,19 +1694,28 @@ pub(crate) fn message_guard(message: &InferenceMessage) -> Value {
     json!({"content":text_hash(content),"reasoning":text_hash(reasoning),"calls":calls})
 }
 
+fn take_extension(message: &mut InferenceMessage) -> Option<Arc<serde_json::Map<String, Value>>> {
+    match message {
+        InferenceMessage::System { extension, .. }
+        | InferenceMessage::User { extension, .. }
+        | InferenceMessage::Assistant { extension, .. }
+        | InferenceMessage::Tool { extension, .. } => extension.take().map(Arc::new),
+    }
+}
+
 fn bind_sources<T>(
     messages: &mut [ApiMessage<T>],
     index: usize,
-    guard: &Value,
+    guard: Value,
     reasoning: Option<String>,
     prefix: &str,
 ) {
     for message in messages.iter_mut() {
         message.source_index = index;
-        message.source_guard = Some(guard.clone());
-        message.source_prefix = prefix.to_owned();
     }
     if let Some(first) = messages.first_mut() {
+        first.source_guard = Some(guard);
+        first.source_prefix = prefix.to_owned();
         first.source_reasoning = reasoning;
     }
 }
@@ -1536,7 +1728,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
         let mut pending = HashSet::new();
         let mut image_blocks = Vec::new();
         let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
-        for (source_index, message) in request.messages.into_iter().enumerate() {
+        for (source_index, mut message) in request.messages.into_iter().enumerate() {
             let first = messages.len();
             let guard = message_guard(&message);
             let source_failed = matches!(&message, InferenceMessage::Tool { failed: true, .. });
@@ -1544,12 +1736,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                 InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
                 _ => None,
             };
-            let extension = match &message {
-                InferenceMessage::System { extension, .. }
-                | InferenceMessage::User { extension, .. }
-                | InferenceMessage::Assistant { extension, .. }
-                | InferenceMessage::Tool { extension, .. } => extension.clone(),
-            };
+            let extension = take_extension(&mut message);
             let value = match message {
                 InferenceMessage::System { content, .. } => {
                     json!({"role":"system","content":content})
@@ -1573,7 +1760,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                     bind_sources(
                         &mut messages[first..],
                         source_index,
-                        &guard,
+                        guard,
                         source_reasoning,
                         &prefixes[source_index],
                     );
@@ -1613,7 +1800,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
             bind_sources(
                 &mut messages[first..],
                 source_index,
-                &guard,
+                guard,
                 source_reasoning,
                 &prefixes[source_index],
             );
@@ -1629,7 +1816,7 @@ fn merge_message(
     messages: &mut Vec<ApiMessage<MessagesMessage>>,
     role: &str,
     blocks: Vec<Value>,
-    extension: Option<serde_json::Map<String, Value>>,
+    extension: Option<Arc<serde_json::Map<String, Value>>>,
 ) {
     if let Some(last) = messages
         .last_mut()
@@ -1662,19 +1849,14 @@ impl TryFrom<DomainRequest> for MessagesRequest {
         let mut system = Vec::new();
         let mut messages = Vec::new();
         let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
-        for (source_index, message) in request.messages.into_iter().enumerate() {
+        for (source_index, mut message) in request.messages.into_iter().enumerate() {
             let first = messages.len();
             let guard = message_guard(&message);
             let source_reasoning = match &message {
                 InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
                 _ => None,
             };
-            let extension = match &message {
-                InferenceMessage::System { extension, .. }
-                | InferenceMessage::User { extension, .. }
-                | InferenceMessage::Assistant { extension, .. }
-                | InferenceMessage::Tool { extension, .. } => extension.clone(),
-            };
+            let extension = take_extension(&mut message);
             match message {
                 InferenceMessage::System { content, .. } => {
                     if !messages.is_empty() {
@@ -1738,7 +1920,7 @@ impl TryFrom<DomainRequest> for MessagesRequest {
             bind_sources(
                 &mut messages[first..],
                 source_index,
-                &guard,
+                guard,
                 source_reasoning,
                 &prefixes[source_index],
             );
@@ -1756,19 +1938,14 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
         }
         let mut input = Vec::new();
         let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
-        for (source_index, message) in request.messages.into_iter().enumerate() {
+        for (source_index, mut message) in request.messages.into_iter().enumerate() {
             let first = input.len();
             let guard = message_guard(&message);
             let source_reasoning = match &message {
                 InferenceMessage::Assistant { reasoning, .. } => reasoning.clone(),
                 _ => None,
             };
-            let extension = match &message {
-                InferenceMessage::System { extension, .. }
-                | InferenceMessage::User { extension, .. }
-                | InferenceMessage::Assistant { extension, .. }
-                | InferenceMessage::Tool { extension, .. } => extension.clone(),
-            };
+            let extension = take_extension(&mut message);
             match message {
                 InferenceMessage::System { content, .. } => {
                     input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"system","content":content})), extension))
@@ -1784,9 +1961,10 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                 } => {
                     if content.as_ref().is_none_or(String::is_empty) && tool_calls.is_empty() {
                         input.push(ApiMessage::new(ResponsesInput::ReasoningOnly { reasoning: reasoning.unwrap_or_default(), content }, extension));
-                        bind_sources(&mut input[first..], source_index, &guard, source_reasoning, &prefixes[source_index]);
-                    continue;
+                        bind_sources(&mut input[first..], source_index, guard, source_reasoning, &prefixes[source_index]);
+                        continue;
                     }
+                    // Split items share one immutable extension. The first carries replay guards.
                     if let Some(content) = content.filter(|text|!text.is_empty()) {
                         input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"assistant","content":[{"type":"output_text","text":content}]})), extension.clone()));
                     }
@@ -1806,7 +1984,7 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
             bind_sources(
                 &mut input[first..],
                 source_index,
-                &guard,
+                guard,
                 source_reasoning,
                 &prefixes[source_index],
             );
@@ -4839,6 +5017,31 @@ mod adapter_tests;
 #[cfg(test)]
 mod opaque_assistant_tests {
     use super::*;
+
+    #[test]
+    fn prefixes_match_original_domain_json_without_top_level_extension() {
+        let messages: Vec<InferenceMessage> = serde_json::from_value(json!([
+            {"type":"system","content":"规则","extension":{}},
+            {"type":"user","content":"问","data":[{"media_type":"image/png","data":"AQ=="}]},
+            {"type":"assistant","extension":{"items":[1]},"tool_calls":[
+                {"id":"a","name":"read","arguments":{"extension":true}}
+            ]},
+            {"type":"tool","call_id":"a","content":"失败","failed":true,"extension":{"a":1}}
+        ])).unwrap();
+        let (prefixes, full) = message_prefixes(&messages, &[]);
+        let mut hash = Sha256::new();
+        hash.update(2u64.to_be_bytes());
+        hash.update(b"[]");
+        for (index, message) in messages.iter().enumerate() {
+            assert_eq!(prefixes[index], format!("{:x}", hash.clone().finalize()));
+            let mut value = serde_json::to_value(message).unwrap();
+            value.as_object_mut().unwrap().remove("extension");
+            let bytes = serde_json::to_vec(&value).unwrap();
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        assert_eq!(full, format!("{:x}", hash.finalize()));
+    }
 
     fn replay(vendor: Vendor, format: ApiFormat, items: Vec<Value>) -> Result<Value> {
         let base_url = Url::parse("http://localhost/v1").unwrap();

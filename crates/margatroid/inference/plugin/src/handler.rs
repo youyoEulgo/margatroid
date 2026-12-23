@@ -141,7 +141,7 @@ fn validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), Inferen
     Ok(())
 }
 
-pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
+pub(crate) fn handle_inference(world: &mut World, mut request: InferenceRequest) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     let Some(reply) = request
         .reply
@@ -188,11 +188,11 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             return Err(error(Kind::InferenceBusy, "an inference is already active"));
         }
         let agent = world.get_component::<Agent>(request.agent).unwrap();
-        let session_identity = agent.session_identity().to_owned();
+        let mut session_identity = agent.session_identity().to_owned();
         let model_config = world
             .get_resource::<inference_core::ModelConfigFile>()
             .cloned();
-        let tools: Vec<InferenceToolDefinition> = world
+        let mut tools: Vec<InferenceToolDefinition> = world
             .get_component::<Tools>(request.agent)
             .into_iter()
             .flat_map(Tools::iter)
@@ -202,7 +202,7 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
                 input_schema: entry.input_schema.clone(),
             })
             .collect();
-        let session_extension = world
+        let mut session_extension = world
             .get_component::<Agent>(request.agent)
             .unwrap()
             .session_extension()
@@ -216,11 +216,11 @@ pub(crate) fn handle_inference(world: &mut World, request: InferenceRequest) {
             session_source = Some(SessionSource::from_route(route));
             Some(build_request(
                 prepare_domain(
-                    &request,
+                    &mut request,
                     route,
-                    tools.clone(),
-                    session_identity.clone(),
-                    session_extension.clone(),
+                    std::mem::take(&mut tools),
+                    std::mem::take(&mut session_identity),
+                    session_extension.take(),
                 )?,
                 route,
             )?)
@@ -430,7 +430,7 @@ fn attach_supervisor(launch: &InferenceLaunchGuard) -> Result<(), InferenceError
 }
 
 fn prepare_domain(
-    request: &InferenceRequest,
+    request: &mut InferenceRequest,
     route: &ModelRoute,
     tools: Vec<InferenceToolDefinition>,
     session_identity: String,
@@ -440,7 +440,7 @@ fn prepare_domain(
     config.model = route.model.clone();
     let mut request = DomainRequest {
         session_identity,
-        messages: request.messages.clone(),
+        messages: std::mem::take(&mut request.messages),
         tools,
         config,
         session_extension,
@@ -462,7 +462,7 @@ async fn supervise_inference(mut context: InferenceContext) {
             if context.request.cancel.is_cancelled() || context.gate.lock().unwrap_or_else(|error|error.into_inner()).closed{return Ok(frozen_response(&context.gate));}
             if tokio::time::Instant::now()>=deadline{return Err(error(Kind::Timeout,"model configuration read exhausted inference deadline"));}
             let route=routes.get(&context.request.config.model).ok_or_else(||error(Kind::ModelRouteMissing,"model route not found"))?;
-            context.http_request=Some(build_request(prepare_domain(&context.request,route,std::mem::take(&mut context.tools),context.session_identity.clone(),context.session_extension.clone())?,route)?);
+            context.http_request=Some(build_request(prepare_domain(&mut context.request,route,std::mem::take(&mut context.tools),std::mem::take(&mut context.session_identity),context.session_extension.take())?,route)?);
             context.session_source=Some(SessionSource::from_route(route));
         }
         let request = context.http_request.take().expect("inference HTTP request prepared before launch");
