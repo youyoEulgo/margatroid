@@ -19,7 +19,7 @@ finish_install() {
     trap - EXIT
     if (( status != 0 )); then
         printf '\n\033[31mERROR\033[0m: Installation / update failed.\n' >&2
-        printf 'Failed stage: %s\nBuild status: %s\n' "$INSTALL_STAGE" "$BUILD_STATE" >&2
+        printf 'Failed stage: %s\nRust build status: %s\n' "$INSTALL_STAGE" "$BUILD_STATE" >&2
         if (( BINARY_UPDATED )); then
             printf 'Main executable was replaced: %s/margatroid\n' "$COMMAND_BIN_DIR" >&2
             printf 'Remaining installation steps FAILED. Installation is incomplete.\n' >&2
@@ -44,7 +44,7 @@ usage() {
 默认编译 Rust release，使用已有 UI 产物，保留已安装的同名资源。
 
   -h, --help          显示帮助并退出，不构建、不安装
-  --build-ui          用 Bun 构建工作台、主 Driver 和子 Agent UI，覆盖两个 Driver UI 入口
+  --build-ui          用 Bun 按锁文件安装共享依赖并构建三个 UI，覆盖两个 Driver UI 入口
   --skip-build        使用已有 Rust release；即使构建 UI，也不会重新嵌入工作台
   --skip-landstrip    跳过 Landstrip 检查与安装
   --update-resources  覆盖安装目录内的同名资源（包括本地修改）
@@ -53,7 +53,8 @@ usage() {
 MARGATROID_HOME 指定数据和资源目录（绝对路径，默认 $HOME/.margatroid），不改变主程序路径。
 
 示例：
-  (cd ui/margatroid && bun install --frozen-lockfile)  # 首次构建 UI 前安装依赖
+  ./install.sh                         # 使用仓库内的 UI，无需 Bun 或 Node.js
+  ./install.sh --build-ui              # 需要 Bun 和 Node.js，首次安装依赖可能联网
   ./install.sh --build-ui --update-resources
   ./install.sh --skip-build --skip-landstrip
 HELP
@@ -192,18 +193,58 @@ case "$(uname -s)" in
 esac
 reject_symlinks "$DATA_ROOT"
 check_destination "$COMMAND_BIN_DIR/margatroid"
+
+# Keep the failing command, working directory and exit status visible even if a
+# package script exits silently. Only the explicit --build-ui path needs Bun.
+ui_step() {
+    local directory="$PROJECT_ROOT/ui/$1" status command_line
+    INSTALL_STAGE="Frontend $1: $2"
+    shift 2
+    command_line=$(printf ' %q' "$@")
+    printf '%s\n  (cd %q &&%s)\n' "$INSTALL_STAGE" "$directory" "$command_line"
+    (CDPATH='' cd -- "$directory" && "$@") || {
+        status=$?
+        printf 'Failed (exit %s). Reproduce: (cd %q &&%s)\n' "$status" "$directory" "$command_line" >&2
+        case "$status" in
+            126) printf 'A command could not be executed. Check executable permissions and platform/architecture.\n' >&2 ;;
+            127) printf 'A command was not found. Check PATH and the local tools in %s/node_modules/.bin.\n' "$UI_ROOT" >&2 ;;
+            *) if [[ "$1" == env ]]; then
+                   printf 'Check registry access, cache permissions and whether package.json matches bun.lock.\n' >&2
+               fi ;;
+        esac
+        printf 'To use the prebuilt UI instead, omit --build-ui.\n' >&2
+        exit "$status"
+    }
+}
+
 if (( BUILD_UI )); then
     INSTALL_STAGE='Frontend dependency checks'
-    command -v bun >/dev/null || fail 'Install Bun to use --build-ui'
-    command -v node >/dev/null || fail 'Install Node.js to run the Driver UI build scripts'
-    for tool in run-p vue-tsc vite; do
-        [[ -x "$PROJECT_ROOT/ui/margatroid/node_modules/.bin/$tool" ]] ||
-            fail "Missing $tool. Run (cd ui/margatroid && bun install --frozen-lockfile) from the repository root."
+    command -v bun >/dev/null || fail 'Install Bun or omit --build-ui to use the prebuilt UI.'
+    command -v node >/dev/null || fail 'Install Node.js or omit --build-ui to use the prebuilt UI.'
+    UI_ROOT="$PROJECT_ROOT/ui/margatroid"
+    [[ -f "$UI_ROOT/bun.lock" && -f "$UI_ROOT/package.json" ]] || fail "Missing bun.lock or package.json in $UI_ROOT. Restore both from the same checkout."
+    bun_version=$(bun --version) || fail 'Cannot run bun --version. Check the Bun installation and PATH.'
+    node_version=$(node -p 'process.versions.node') || fail 'Cannot run Node.js. Check the Node.js installation and PATH.'
+    printf 'UI toolchain: %s/%s, Bun %s (%s), Node.js %s (%s)\n' \
+        "$PLATFORM" "$(uname -m)" "$bun_version" "$(command -v bun)" "$node_version" "$(command -v node)"
+    (CDPATH='' cd -- "$UI_ROOT" && UI_NODE_VERSION="$node_version" bun -e '
+        const required = require("./package.json").engines.node;
+        if (!Bun.semver.satisfies(process.env.UI_NODE_VERSION, required)) {
+            console.error(`Unsupported Node.js ${process.env.UI_NODE_VERSION}; ui/margatroid requires ${required}.`);
+            process.exit(1);
+        }
+    ') || fail 'Check Node.js against engines.node in ui/margatroid/package.json and use a recent Bun.'
+    ui_step margatroid 'install shared development dependencies' env NODE_ENV=development bun install --frozen-lockfile
+    INSTALL_STAGE='Frontend local tool checks'
+    for tool in vue-tsc vite; do
+        [[ -x "$UI_ROOT/node_modules/.bin/$tool" ]] ||
+            fail "Missing or non-executable $UI_ROOT/node_modules/.bin/$tool after install. Check permissions and Bun settings for skipped devDependencies or disabled bin links."
     done
-    for frontend in margatroid driver subagent; do
-        INSTALL_STAGE="Frontend build: $frontend"
-        printf 'Building %s UI...\n' "$frontend"
-        (cd -- "$PROJECT_ROOT/ui/$frontend" && bun run build)
+    # Equivalent to the two workbench build tasks without the run-p wrapper.
+    ui_step margatroid 'type check' bun run type-check
+    ui_step margatroid 'Vite build' bun run build-only
+    for frontend in driver subagent; do
+        ui_step "$frontend" 'Vite build and HTML inlining' bun run build
     done
 fi
 INSTALL_STAGE='Compilation'

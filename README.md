@@ -14,7 +14,13 @@ cd margatroid
 "$HOME/.local/bin/margatroid"
 ```
 
-安装脚本使用Bash 3及以上版本，负责编译程序、检查并部署资源和依赖。默认使用已有前端产物；传入 `--build-ui` 后，先用 Bun 在 `ui/margatroid/`、`ui/driver/`、`ui/subagent/` 依次执行 `bun run build`，成功后再编译 Rust 并安装。使用前先在 `ui/margatroid/` 执行 `bun install`。本次生成的 Driver 和 Subagent UI 文件会覆盖安装目录中的对应入口，其他已有资源仍由 `--update-resources` 控制。`--build-ui` 可与 `--skip-build` 组合：仍构建并安装 Driver/Subagent UI，但主界面嵌入旧 release 二进制，更新主界面需要重新编译 Rust。首次启动时，主程序补齐缺失目录、最简服务配置和空模型列表；已有内容继续保留。开始推理前，在模型配置中填写有效的API地址、模型与凭据。
+安装脚本使用 Bash 3 及以上版本。默认直接使用仓库中的前端构建产物，**不需要 Bun 或 Node.js**。
+
+只有修改前端并需要重新构建时，才运行 `./install.sh --build-ui`。需要 Bun 和符合 `ui/margatroid/package.json` 中 `engines.node` 的 Node.js。脚本先在 `ui/margatroid` 执行 `NODE_ENV=development bun install --frozen-lockfile` 为三个项目准备共享依赖（首次可能联网，不改锁文件），再依次运行工作台的 `bun run type-check` 和 `bun run build-only`，最后在 `ui/driver`、`ui/subagent` 各执行 `bun run build`。工作台分步执行，不依赖 `run-p` 并行调度，也不需要全局安装 `npm-run-all2`。
+
+构建失败时，查看输出中的平台、工具版本和路径、失败阶段、退出码以及 `Reproduce` 后的命令。可单独重跑该步骤定位问题。如果直接运行工作台的 `bun run build` 遇到 `run-p: command not found`，请先在仓库根目录执行 `(cd ui/margatroid && NODE_ENV=development bun install --frozen-lockfile)`，检查是否跳过了开发依赖。
+
+本次生成的 Driver 和 Subagent UI 文件会覆盖安装目录中的对应入口，其他已有资源仍由 `--update-resources` 控制。`--build-ui` 可与 `--skip-build` 组合：仍构建并安装 Driver/Subagent UI，但主界面嵌入旧 release 二进制，更新主界面需要重新编译 Rust。首次启动时，主程序补齐缺失目录、最简服务配置和空模型列表；已有内容继续保留。开始推理前，在模型配置中填写有效的API地址、模型与凭据。
 
 ### 数据目录
 
@@ -75,7 +81,7 @@ read-only资源允许读取应用bin与tools资源树，应用模型配置及Wor
 - `ui/driver/`：Driver 界面，构建输出到 Assistant 资源的 `ui/index.html`。
 - `ui/subagent/`：子代理界面，构建输出到 Assistant 资源的 `subagent-ui/index.html`。
 
-在 `ui/margatroid/` 执行 `bun install` 安装共用依赖；三个项目分别在各自目录执行 `bun run build`。Driver 和子代理通过相对路径复用主界面的源码及依赖。
+手动开发时，在 `ui/margatroid/` 执行 `bun install --frozen-lockfile` 安装共用依赖；三个项目可分别在各自目录执行 `bun run build`。Driver 和子代理通过相对路径复用主界面的源码及依赖。
 
 ## 资源与扩展
 
