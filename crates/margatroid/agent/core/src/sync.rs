@@ -23,9 +23,9 @@ impl std::fmt::Debug for AgentUpdateContext {
 impl AgentUpdateContext {
     pub fn new(
         publish: impl Fn(&mut World, Entity, AgentUpdateKind) -> Vec<AgentObservationWait>
-            + Send
-            + Sync
-            + 'static,
+        + Send
+        + Sync
+        + 'static,
         public: impl Fn(Entity, AgentPublicUpdate) + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -91,6 +91,9 @@ pub(crate) fn publish_changed(world: &mut World, owner: Entity) {
 
 #[derive(Clone, Debug)]
 pub enum AgentPublicUpdate {
+    DriverState(Option<serde_json::Value>),
+    Notification(serde_json::Value),
+    MemoryChanged(u64),
     Tools(Vec<PublicToolInfo>),
     Sandboxes(Vec<(String, std::path::PathBuf)>),
     Sandbox(Option<String>),

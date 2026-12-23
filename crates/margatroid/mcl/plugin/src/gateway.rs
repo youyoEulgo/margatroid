@@ -4,7 +4,7 @@ use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::{App, Entity, World};
 use futures_util::{FutureExt, future::BoxFuture};
-use margatroid_message::Message;
+use margatroid_message::MessageSequence;
 use mcl_core::{EffectStep, MclSource, MessageAction, MessageCall, MessageFailure, MessageGateway};
 use mcl_core::{HostAction, HostCall, HostOutput};
 use std::{
@@ -25,7 +25,7 @@ enum Action {
     Host(HostAction),
 }
 enum Reply {
-    Message(oneshot::Sender<Result<Message, MessageFailure>>),
+    Message(oneshot::Sender<Result<MessageSequence, MessageFailure>>),
     Host(oneshot::Sender<Outcome>),
 }
 impl Reply {
@@ -242,7 +242,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             continue;
         };
         let agent = world.get_component::<Agent>(target).unwrap();
-        let instance = agent.instance().to_owned();
+
         let (name, turn) = match &call.action {
             Action::Message(MessageAction::Evaluate(_)) => ("eval", agent.turn().clone()),
             Action::Host(action) => (control::name(action), agent.turn().clone()),
@@ -276,6 +276,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             );
             continue;
         };
+        let audit_source = source.clone();
         let supervise = async move {
             let Ok((prepared, reply, permit)) = rx.await else {
                 return;
@@ -299,12 +300,12 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                     ))
                 });
             let record = HistoryRecord {
-                source: Some(source.audit_identity().to_owned()),
+                source: Some(audit_source.audit_identity().to_owned()),
                 turn,
                 kind: "mcl".into(),
                 content: name.into(),
                 payload: serde_json::json!({
-                    "id":audit_id,"text":name,"operation":name,"source_instance":source.instance(),
+                    "id":audit_id,"text":name,"operation":name,"source_instance":audit_source.instance(),
                     "succeeded":outcome.is_ok(),"count":outcome.as_ref().ok().and_then(|out|if let HostOutput::Message(m)=out{Some(m.len())}else{None}),
                     "error":outcome.as_ref().err().map(|e|&e.kind)
                 }),
@@ -343,7 +344,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                 .ok_or_else(|| MessageFailure::new("SourceInvalid", "message roots missing"))
                 .map(|roots| {
                     async move {
-                        evaluate_storage(expr, roots, Default::default(), cancel, storage, instance)
+                        evaluate_storage(expr, roots, Default::default(), cancel, storage)
                             .await
                             .map(HostOutput::Message)
                             .map_err(|e| MessageFailure::new(format!("{:?}", e.kind), e.message))
@@ -351,11 +352,29 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                     .boxed()
                 }),
             Action::Host(action) => {
-                control::prepare(world, target, storage, instance, cancel, action)
+                control::prepare(world, target, storage, &source, cancel, action)
             }
             Action::Message(MessageAction::Execute(step, input)) => {
-                handler::prepare_message_effect(world, &id, target, cancel, step, input)
-                    .map(|job| async move { job.await.map(HostOutput::Message) }.boxed())
+                handler::prepare_message_effect(world, &id, target, cancel, step, input).map(
+                    |job| {
+                        async move {
+                            let result = job.await?;
+                            tokio::task::spawn_blocking(move || {
+                                crate::data::save_effect(&storage, result)
+                            })
+                            .await
+                            .map_err(|e| MessageFailure::new("CommitUnknown", e.to_string()))?
+                            .map(HostOutput::Message)
+                            .map_err(|e| {
+                                MessageFailure::new(
+                                    "CommitUnknown",
+                                    format!("effect completed but storage failed: {}", e.message),
+                                )
+                            })
+                        }
+                        .boxed()
+                    },
+                )
             }
         };
         if let Err((_, reply, permit)) = tx.send((work, reply, permit)) {

@@ -3,7 +3,9 @@ use agent_core::Agent;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::World;
 use margatroid_protocol::{ServerMessage, encode_server_message};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 use std::time::Duration;
 use storage_core::{AgentStorage, RecordRange, RecordWatermarks};
 use tokio_util::sync::CancellationToken;
@@ -174,7 +176,6 @@ pub(crate) fn stop_record_watch(
     }
 }
 struct RecordBatch {
-    messages: Vec<storage_core::StoredHistoryRecord>,
     mcl: Vec<storage_core::StoredHistoryRecord>,
     logs: Vec<storage_core::StoredAgentLog>,
 }
@@ -189,11 +190,6 @@ fn read_batch(
         limit: 50,
     };
     Ok(RecordBatch {
-        messages: if high.message > position.message {
-            storage_core::read_message_page(storage, range(position.message, high.message))?.records
-        } else {
-            vec![]
-        },
         mcl: if high.mcl > position.mcl {
             storage_core::read_mcl_page(storage, range(position.mcl, high.mcl))?.records
         } else {
@@ -212,23 +208,6 @@ fn encode_batch(
     batch: &RecordBatch,
 ) -> Result<Vec<std::sync::Arc<client_core::ClientFrame>>, DtoAsyncError> {
     let mut frames = vec![];
-    for row in &batch.messages {
-        // Generated assistant/error messages already finish on the inference channel.
-        // Persistence is available through history queries, not another full frame.
-        if matches!(
-            row.record.payload.get("type").and_then(Value::as_str),
-            Some("assistant" | "error")
-        ) && row
-            .record
-            .payload
-            .get("request_id")
-            .and_then(Value::as_str)
-            .is_some()
-        {
-            continue;
-        }
-        frames.push(json!({"type":"agent.message.full.sync","address":address,"turn":row.record.turn,"generation":null,"tag":null,"history_sequence":row.sequence,"message":row.record.payload,"error":null}));
-    }
     if !batch.mcl.is_empty() {
         frames.push(json!({"type":"agent.mcl.sync","address":address,"records":batch.mcl.iter().cloned().map(handler::mcl_record).collect::<Vec<_>>()}));
     }
@@ -299,11 +278,6 @@ async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAs
                     .clients
                     .send_scoped(&context.targets, frame, context.active.clone());
             }
-            position.message = batch
-                .messages
-                .last()
-                .map(|r| r.sequence)
-                .unwrap_or(high.message);
             position.mcl = batch.mcl.last().map(|r| r.sequence).unwrap_or(high.mcl);
             position.agent_log = batch
                 .logs
@@ -319,7 +293,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn large_compaction_audit_does_not_block_user_or_tool_completion_records() {
+    fn large_compaction_audit_is_delivered_once() {
         let dir = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
             &dir.path().join("state.sqlite"),
@@ -338,10 +312,6 @@ mod tests {
                 created_at_ms: Some(1),
             }],
         }).unwrap();
-        storage_core::append_message_history(&storage, &[
-            json!({"type":"user","content":"after compaction"}),
-            json!({"type":"tool_call","tool_call_id":"call-1","tool_name":"test","content":"done","data":[],"failed":false}),
-        ], None).unwrap();
         let high = storage_core::read_record_watermarks(&storage).unwrap();
         let batch = read_batch(&storage, position, high).unwrap();
         let frames = encode_batch("/demo/coder", &batch).unwrap();
@@ -354,17 +324,9 @@ mod tests {
                 serde_json::from_str::<Value>(text).unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(frames.len(), 3);
-        assert_eq!(frames[0]["type"], "agent.message.full.sync");
-        assert_eq!(frames[0]["message"]["type"], "user");
-        assert_eq!(frames[1]["message"]["type"], "tool_call");
-        assert_eq!(frames[1]["message"]["failed"], false);
-        for (frame, record) in frames.iter().zip(&batch.messages) {
-            assert_eq!(frame["history_sequence"], record.sequence);
-            assert_eq!(frame["message"]["sequence"], record.sequence);
-        }
-        assert_eq!(frames[2]["type"], "agent.mcl.sync");
-        assert_eq!(frames[2]["records"][0]["payload"]["arguments"][0], context);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["type"], "agent.mcl.sync");
+        assert_eq!(frames[0]["records"][0]["payload"]["arguments"][0], context);
         let empty = read_batch(&storage, high, high).unwrap();
         assert!(encode_batch("/demo/coder", &empty).unwrap().is_empty());
     }

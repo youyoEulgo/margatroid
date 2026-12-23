@@ -53,7 +53,6 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ),
         ("agent.task.req", target()),
         ("agent.usage.req", target()),
-        ("agent.history.req", target()),
         ("agent.log.req", target()),
         ("agent.mcl.req", target()),
         ("agent.config.get", target()),
@@ -91,7 +90,10 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             "agent.turn.finish",
             json!({"address":"/demo/coder","turn":"one"}),
         ),
-        ("agent.wake", target()),
+        (
+            "agent.driver.send",
+            json!({"address":"/demo/coder","value":null}),
+        ),
         (
             "agent.tool.import",
             json!({"address":"/demo/coder","alias":"demo","locator":"tool:margatroid/demo:dev"}),
@@ -102,7 +104,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ),
         (
             "agent.block.create",
-            json!({"address":"/demo/coder","block":"b","temporary":true}),
+            json!({"address":"/demo/coder","block":"b"}),
         ),
         (
             "agent.block.set",
@@ -123,18 +125,15 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ),
         (
             "agent.block.snapshot",
-            json!({"address":"/demo/coder","block":"b"}),
+            json!({"address":"/demo/coder","name":"saved"}),
         ),
-        (
-            "agent.block.snapshots",
-            json!({"address":"/demo/coder","block":"b"}),
-        ),
+        ("agent.block.snapshots", target()),
         (
             "agent.block.restore",
-            json!({"address":"/demo/coder","block":"b","id":1}),
+            json!({"address":"/demo/coder","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 43);
+    assert_eq!(cases.len(), 42);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -165,7 +164,14 @@ fn operations_require_their_own_fields_and_standard_messages() {
             "agent.block.append",
             json!({"block":"b","messages":[{"type":"tag","tag":{}}]}),
         ),
-        ("agent.block.restore", json!({"block":"b","id":-1})),
+        ("agent.history.req", json!({})),
+        ("agent.driver.send", json!({})),
+        ("agent.block.create", json!({"block":"b","temporary":false})),
+        ("agent.block.snapshot", json!({"block":"b"})),
+        ("agent.block.snapshot", json!({"name":null})),
+        ("agent.block.snapshots", json!({"block":"b"})),
+        ("agent.block.restore", json!({"block":"b","id":1})),
+        ("agent.block.restore", json!({"id":-1})),
         ("agent.turn.finish", json!({"turn":""})),
         (
             "agent.tool.import",
@@ -202,7 +208,7 @@ fn operations_require_their_own_fields_and_standard_messages() {
             "agent.message.send",
             json!({"messages":[{"type":"error","message":"x"}]}),
         ),
-        ("agent.wake", json!({"instance":"private"})),
+        ("agent.wake", json!({})),
     ] {
         fields["address"] = json!("/demo/coder");
         assert!(parse(kind, fields).is_err(), "{kind}");
@@ -329,7 +335,7 @@ fn operation_results_are_strict_and_unwrapped() {
             "agent.block.read",
             json!({"revision":"a".repeat(64),"messages":[
                 {"type":"system","content":"one"},
-                {"type":"user","content":"two","sequence":42}
+                {"type":"user","content":"two"}
             ]}),
         ),
         ("agent.block.edit", json!(true)),
@@ -345,7 +351,7 @@ fn operation_results_are_strict_and_unwrapped() {
         ("agent.wrapper.set", json!(true)),
         ("agent.model.set", json!(true)),
         ("agent.turn.finish", json!(true)),
-        ("agent.wake", json!(true)),
+        ("agent.driver.send", json!(true)),
         ("agent.tool.import", json!(true)),
     ] {
         let result = format!("{kind}.result");
@@ -432,7 +438,7 @@ fn retired_types_fields_and_invalid_envelopes_are_not_accepted() {
 
 #[test]
 fn record_queries_use_exclusive_bounds_and_positive_limits() {
-    for kind in ["agent.history.req", "agent.log.req", "agent.mcl.req"] {
+    for kind in ["agent.log.req", "agent.mcl.req"] {
         let mut request = target();
         request["after_sequence"] = json!(10);
         request["before_sequence"] = json!(21);
@@ -516,7 +522,7 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
         cases.push(json!({"type":kind,"id":"request-1","success":true}));
     }
     cases.extend([
-        json!({"type":"agent.wake.result","id":"request-1","success":true,"data":true}),
+        json!({"type":"agent.driver.send.result","id":"request-1","success":true,"data":true}),
         json!({"type":"model.config.res","id":"request-1","success":true,"content":"models=[]"}),
         json!({"type":"model.config.sync","content":null,"error":null}),
         json!({"type":"model.config.update.result","id":"request-1","success":true}),
@@ -533,16 +539,18 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
         json!({"type":"agent.task.sync","address":"/demo/coder","tasks":[]}),
         json!({"type":"agent.usage.res","id":"request-1","success":true,"address":"/demo/coder","revision":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_hit_tokens":0,"cache_reported_input_tokens":0,"inference_count":0}}),
         json!({"type":"agent.usage.sync","address":"/demo/coder","revision":i64::MAX,"usage":{"input_tokens":u64::MAX,"output_tokens":5,"cache_hit_tokens":3,"cache_reported_input_tokens":8,"inference_count":2}}),
-        json!({"type":"agent.message.chunk.sync","tag":null,"address":"/demo/coder","turn":"turn-1","generation":"gen-1","sequence":1,"content":"","reasoning":"think"}),
-        json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":null,"message":{"type":"user","content":"hello","data":[]},"error":null}),
+        json!({"type":"agent.message.chunk.sync","sequence":1,"tag":null,"address":"/demo/coder","turn":"turn-1","generation":"gen-1","content":"","reasoning":"think"}),
+        json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":"g","message":{"type":"assistant","content":"hello","tool_calls":[]}}),
+        json!({"type":"agent.driver.notify","address":"/demo/coder","value":{"type":"compact","images":true}}),
+        json!({"type":"agent.block.sync","address":"/demo/coder","revision":u64::MAX}),
     ]);
-    for kind in ["agent.history.res", "agent.log.res", "agent.mcl.res"] {
+    for kind in ["agent.log.res", "agent.mcl.res"] {
         cases.push(json!({"type":kind,"id":"request-1","success":true,"address":"/demo/coder","records":[],"next_before_sequence":null,"next_after_sequence":null}));
     }
     cases.push(json!({"type":"agent.log.sync","address":"/demo/coder","records":[{"sequence":1,"created_at_ms":0,"level":"info","source":"driver","stage":"execute","message":"ready","details_json":null,"context_json":null,"origin":null,"raw_error":null,"traceback":null}]}));
     cases.push(json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":2,"created_at_ms":0,"source":"client:1:browser","turn":null,"content":"CONFIG GET","payload":{"text":"CONFIG GET"}}]}));
     cases.push(json!({"type":"resource.res","id":"query","success":true,"resources":[]}));
-    assert_eq!(cases.len(), 33);
+    assert_eq!(cases.len(), 34);
     for raw in cases {
         let message: ServerMessage =
             serde_json::from_value(raw.clone()).unwrap_or_else(|e| panic!("{}: {e}", raw["type"]));
@@ -572,7 +580,7 @@ fn result_success_error_and_page_cursor_presence_are_strict() {
                 .unwrap();
         assert!(serde_json::to_value(failed).unwrap().get("data").is_none());
     }
-    let result = ServerMessage::AgentHistoryRes {
+    let result = ServerMessage::AgentLogRes {
         id: "r".into(),
         success: true,
         address: "/demo/coder".into(),
@@ -589,7 +597,7 @@ fn result_success_error_and_page_cursor_presence_are_strict() {
         bad.as_object_mut().unwrap().remove(key);
         assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
     }
-    let failed = ServerMessage::AgentHistoryRes {
+    let failed = ServerMessage::AgentLogRes {
         id: "r".into(),
         success: false,
         address: "/demo/coder".into(),
@@ -614,7 +622,7 @@ fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
     let workspace = workspace_snapshot();
     let message: ServerMessage = serde_json::from_value(workspace.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), workspace);
-    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","sandboxes":[],"sandbox":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":"/tools/read/main.lua","owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
+    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","sandboxes":[],"sandbox":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":"/tools/read/main.lua","owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
     let message: ServerMessage = serde_json::from_value(agent.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), agent);
     for path in [
@@ -642,8 +650,8 @@ fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
 }
 
 #[test]
-fn message_sync_uses_one_reasoning_field_and_real_history_identity() {
-    let full = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":"t","generation":"g","history_sequence":42,"message":{"type":"assistant","sequence":42,"content":"answer","reasoning":"thought","tool_calls":[]},"error":null});
+fn message_sync_uses_one_reasoning_field_and_rejects_history_identity() {
+    let full = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":"t","generation":"g","message":{"type":"assistant","content":"answer","reasoning":"thought","tool_calls":[]}});
     let parsed: ServerMessage = serde_json::from_value(full.clone()).unwrap();
     assert!(parsed.id().is_none());
     for (key, value) in [
@@ -709,8 +717,8 @@ fn media_validation_does_not_echo_payloads() {
 
 #[test]
 fn required_nullable_fields_and_type_constants_are_not_optional() {
-    let base = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":null,"message":{"type":"error","message":"safe"},"error":null});
-    for key in ["turn", "generation", "history_sequence", "error"] {
+    let base = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":"g","message":{"type":"assistant","content":"safe"}});
+    for key in ["turn", "generation"] {
         let mut bad = base.clone();
         bad.as_object_mut().unwrap().remove(key);
         assert!(
@@ -749,10 +757,18 @@ fn public_targets_reject_internal_vm_identity_fields() {
 
 #[test]
 fn agent_resources_and_public_model_fields_are_strict_and_nullable() {
-    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"sandboxes":[{"alias":"read_only","path":"/sandbox/read-only.toml"}],"sandbox":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
+    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"sandboxes":[{"alias":"read_only","path":"/sandbox/read-only.toml"}],"sandbox":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
     let message: ServerMessage = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), value);
-    for field in ["creator", "sandboxes", "sandbox", "model"] {
+    let mut state = value["agents"][0].clone();
+    state.as_object_mut().unwrap().remove("driver_state");
+    assert!(serde_json::from_value::<margatroid_protocol::AgentStateDto>(state).is_err());
+    value["agents"][0]["driver_state"] = json!({"type":"compact","images":true});
+    assert_eq!(
+        json!(serde_json::from_value::<ServerMessage>(value.clone()).unwrap()),
+        value
+    );
+    for field in ["creator", "driver_state", "sandboxes", "sandbox", "model"] {
         let mut missing = value.clone();
         missing["agents"][0].as_object_mut().unwrap().remove(field);
         assert!(serde_json::from_value::<ServerMessage>(missing).is_err());
@@ -827,7 +843,7 @@ fn driver_ui_messages_enforce_complete_resource_and_nullable_contracts() {
 
 #[test]
 fn cumulative_chunk_requires_complete_text_pair_and_rejects_delta() {
-    let base = json!({"type":"agent.message.chunk.sync","tag":null,"address":"/demo/coder","turn":"turn-1","generation":"gen-1","sequence":1,"content":"你好","reasoning":"思考"});
+    let base = json!({"type":"agent.message.chunk.sync","sequence":1,"tag":null,"address":"/demo/coder","turn":"turn-1","generation":"gen-1","content":"你好","reasoning":"思考"});
     let message: ServerMessage = serde_json::from_value(base.clone()).unwrap();
     assert!(encode_server_message(&message).is_ok());
     for field in ["content", "reasoning"] {
@@ -835,6 +851,9 @@ fn cumulative_chunk_requires_complete_text_pair_and_rejects_delta() {
         value.as_object_mut().unwrap().remove(field);
         assert!(serde_json::from_value::<ServerMessage>(value).is_err());
     }
+    let mut numbered = base.clone();
+    numbered["sequence"] = json!(0);
+    assert!(serde_json::from_value::<ServerMessage>(numbered).is_err());
     let mut old = base.clone();
     old["delta"] = json!({"content":"x"});
     assert!(serde_json::from_value::<ServerMessage>(old).is_err());
@@ -855,7 +874,7 @@ fn returned_turn_and_free_generation_chunk_preserve_explicit_optional_associatio
     });
     let value: Value = serde_json::from_str(&encode_server_message(&response).unwrap()).unwrap();
     assert_eq!(value["data"], json!("turn:one"));
-    let raw = json!({"type":"agent.message.chunk.sync","tag":null,"address":"/demo/coder","turn":null,"generation":"free-request","sequence":1,"content":"summary","reasoning":""});
+    let raw = json!({"type":"agent.message.chunk.sync","sequence":1,"tag":null,"address":"/demo/coder","turn":null,"generation":"free-request","content":"summary","reasoning":""});
     let parsed: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&encode_server_message(&parsed).unwrap()).unwrap(),
@@ -870,26 +889,7 @@ fn returned_turn_and_free_generation_chunk_preserve_explicit_optional_associatio
 }
 
 #[test]
-fn tagged_assistant_and_pure_tag_roundtrip_without_a_compact_variant() {
-    let tag = json!({"token":"summary-request","compact":{},"nested":{"type":"compact","data":[{"opaque":true}]}});
-    for message in [
-        json!({"type":"assistant","sequence":7,"tag":tag,"request_id":"summary-request","content":"summary","reasoning":"reason","tool_calls":[],"stop_reason":"completed"}),
-        json!({"type":"tag","sequence":7,"tag":tag}),
-    ] {
-        let raw = json!({"type":"agent.message.full.sync","tag":null,"address":"/demo/coder","turn":null,"generation":null,"history_sequence":7,"message":message,"error":null});
-        let parsed: ServerMessage = serde_json::from_value(raw).unwrap();
-        let wire: Value = serde_json::from_str(&encode_server_message(&parsed).unwrap()).unwrap();
-        assert_eq!(wire["message"]["tag"], tag);
-        assert_eq!(wire["message"]["sequence"], 7);
-    }
-    assert!(
-        serde_json::from_value::<AgentMessageDto>(json!({"type":"compact","content":"summary"}))
-            .is_err()
-    );
-}
-
-#[test]
-fn every_message_accepts_object_tags_and_inject_reuses_only_basic_variants() {
+fn four_messages_accept_object_tags_and_reject_removed_variants() {
     let tag = json!({"token":"group","custom":{"arbitrary":[true,null,{"type":"error","media_type":4,"data":[]}]}});
     let messages = vec![
         json!({"type":"system","content":"system","tag":tag}),
@@ -897,25 +897,16 @@ fn every_message_accepts_object_tags_and_inject_reuses_only_basic_variants() {
         json!({"type":"assistant","content":"answer","tag":tag}),
         json!({"type":"tool_call","tool_call_id":"id","tool_name":"tool","content":"result","failed":false,"tag":tag}),
     ];
-    for mut message in messages.clone() {
+    for mut message in messages {
         assert!(serde_json::from_value::<AgentMessageDto>(message.clone()).is_ok());
         message["tag"] = Value::Null;
         assert!(serde_json::from_value::<AgentMessageDto>(message).is_err());
     }
-    let valid = json!({"type":"inject","tag":tag,"messages":messages});
-    assert!(serde_json::from_value::<AgentMessageDto>(valid).is_ok());
-    for nested in [
+    for invalid in [
         json!({"type":"inject","messages":[]}),
         json!({"type":"tag","tag":{}}),
         json!({"type":"error","message":"failure"}),
         json!({"type":"compact","content":"old"}),
-    ] {
-        assert!(
-            serde_json::from_value::<AgentMessageDto>(json!({"type":"inject","messages":[nested]}))
-                .is_err()
-        );
-    }
-    for invalid in [
         json!({"type":"tag"}),
         json!({"type":"tag","tag":null}),
         json!({"type":"tag","tag":{},"content":"text"}),
@@ -928,7 +919,7 @@ fn every_message_accepts_object_tags_and_inject_reuses_only_basic_variants() {
 #[test]
 fn generation_tags_are_objects_and_full_messages_keep_the_same_tag() {
     let tag = json!({"token":"group","retry":{"attempt":1,"total":5}});
-    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":"turn","generation":"generation","history_sequence":null,"message":{"type":"error","tag":tag,"message":"failure"},"error":null});
+    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":"turn","generation":"generation","message":{"type":"assistant","tag":tag,"content":"success"}});
     assert!(serde_json::from_value::<ServerMessage>(raw.clone()).is_ok());
     let mut invalid = raw.clone();
     invalid["message"]["tag"] = json!({"token":"different"});
@@ -994,7 +985,7 @@ fn model_file_requests_and_replies_keep_content_and_do_not_accept_a_client_path(
 
 #[test]
 fn agent_creator_is_a_workspace_or_agent_address_and_a_real_task_reference() {
-    let mut raw = json!({"type":"agent.sync","agents":[{"address":"/demo/parent/child","workspace":"/demo","creator":{"address":"/demo/parent","task_id":"tool:1:2:0"},"status":"running","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
+    let mut raw = json!({"type":"agent.sync","agents":[{"address":"/demo/parent/child","workspace":"/demo","driver_state":null,"creator":{"address":"/demo/parent","task_id":"tool:1:2:0"},"status":"running","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
     let message: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), raw);
     raw["agents"][0]["creator"] = json!({"address":"/demo","task_id":"driver-task"});
@@ -1012,7 +1003,7 @@ fn agent_creator_is_a_workspace_or_agent_address_and_a_real_task_reference() {
 
 #[test]
 fn creator_cannot_be_null_or_missing() {
-    let valid = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
+    let valid = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
     assert!(serde_json::from_value::<ServerMessage>(valid.clone()).is_ok());
     let mut null = valid.clone();
     null["agents"][0]["creator"] = Value::Null;
@@ -1203,7 +1194,7 @@ fn workspace_registrations_are_strict_nullable_and_category_aware() {
 
 #[test]
 fn runtime_and_registration_states_cannot_be_confused() {
-    let base = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
+    let base = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"sandboxes":[],"sandbox":null,"model":null,"error":null}]});
     for state in ["starting", "running", "closing"] {
         let mut v = base.clone();
         v["agents"][0]["status"] = json!(state);
@@ -1363,6 +1354,34 @@ fn configuration_values_and_nested_message_tags_are_opaque() {
         .is_ok()
     );
     assert!(parse("agent.message.send",json!({"address":"/demo/coder","messages":[{"type":"user","content":"answer","tag":tag}]})).is_ok());
-    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":null,"generation":"g","history_sequence":null,"message":{"type":"assistant","content":"answer","tag":tag},"error":null});
+    let raw = json!({"type":"agent.message.full.sync","tag":tag,"address":"/demo/coder","turn":null,"generation":"g","message":{"type":"assistant","content":"answer","tag":tag}});
     assert!(serde_json::from_value::<ServerMessage>(raw).is_ok());
+}
+
+#[test]
+fn driver_values_are_opaque_and_notifications_are_not_replies() {
+    assert!(parse("agent.block.snapshot", target()).is_ok());
+    for value in [
+        Value::Null,
+        json!(1),
+        json!([false]),
+        json!({"type":"compact","images":42}),
+    ] {
+        let request = json!({"address":"/demo/coder","value":value});
+        assert!(parse("agent.driver.send", request.clone()).is_ok());
+        let mut frame = request;
+        frame["type"] = json!("agent.driver.notify");
+        let parsed: ServerMessage = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(json!(parsed), frame);
+        frame["id"] = json!("r");
+        assert!(serde_json::from_value::<ServerMessage>(frame).is_err());
+    }
+    for invalid in [
+        json!({"type":"agent.driver.notify","address":"/demo/coder"}),
+        json!({"type":"agent.block.sync","address":"/demo/coder","revision":-1}),
+        json!({"type":"agent.wake.result","id":"r","success":true,"data":true}),
+        json!({"type":"agent.history.res","id":"r","address":"/demo/coder","success":true,"records":[],"next_after_sequence":null,"next_before_sequence":null}),
+    ] {
+        assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
+    }
 }

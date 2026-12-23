@@ -406,7 +406,9 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     let value = loop {
         fixture.app.tick();
         match rx.try_recv() {
-            Ok(result) => break serde_json::to_value(result.unwrap()).unwrap(),
+            Ok(result) => {
+                break serde_json::to_value(result.unwrap().materialize().unwrap()).unwrap();
+            }
             Err(oneshot::error::TryRecvError::Empty) => {}
             Err(e) => panic!("typed request lost: {e}"),
         }
@@ -417,6 +419,9 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     assert_eq!(value[0]["tag"]["trace"], 42);
     assert_eq!(value[0]["usage"]["output_tokens"], 2);
     assert_eq!(value[0]["stop_reason"], "completed");
+    let usage = storage_core::token_usage(&storage);
+    assert_eq!(usage.inference_count, 1);
+    assert_eq!(usage.output_tokens, 2);
     let (_, _, body) = server
         .received
         .recv_timeout(Duration::from_secs(1))
@@ -584,7 +589,8 @@ fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
         );
         assert_eq!(full["message"]["content"], "ok");
         assert_eq!(full["message"]["stop_reason"], "completed");
-        assert!(full["error"].is_null());
+        assert!(full.get("error").is_none());
+        assert!(full.get("history_sequence").is_none());
         let (path, _, body) = server
             .received
             .recv_timeout(Duration::from_secs(1))
@@ -639,7 +645,7 @@ fn unknown_responses_audio_events_report_to_agent_logs_and_preserve_successful_f
         if value["type"] == "agent.message.full.sync" {
             full_count += 1;
             assert_eq!(value["message"]["content"], "ok");
-            assert!(value["error"].is_null());
+            assert!(value.get("error").is_none());
         }
     }
     assert_eq!(full_count, 1);
@@ -1041,7 +1047,7 @@ fn google_vertex_bedrock_and_pi_complete_real_http_with_their_native_wire_protoc
             if frame["type"] == "agent.message.full.sync" {
                 full = true;
                 assert_eq!(frame["message"]["content"], "ok", "{provider}");
-                assert!(frame["error"].is_null(), "{provider}");
+                assert!(frame.get("error").is_none(), "{provider}");
             }
             assert!(!text.contains("private-test-key"), "{provider}");
             assert!(!text.contains("private-bedrock-token"), "{provider}");
@@ -1248,7 +1254,7 @@ fn address_only_state_and_streams_preserve_target_through_vm_restart() {
     let server = HttpServer::new(trace);
     let mut fixture = Fixture::with_dto(&server.url);
     let storage = storage_core::open_storage(
-        &fixture.root.path().join("history.sqlite"),
+        &fixture.root.path().join("state.sqlite"),
         &fixture.root.path().join("settings.toml"),
         "",
     )
@@ -1256,7 +1262,7 @@ fn address_only_state_and_streams_preserve_target_through_vm_restart() {
     fixture
         .app
         .world_mut()
-        .insert_component(fixture.agent, storage.clone());
+        .insert_component(fixture.agent, storage);
     let updates = fixture
         .app
         .world()
@@ -1350,56 +1356,13 @@ fn address_only_state_and_streams_preserve_target_through_vm_restart() {
         assert!(content.get("delta").is_none());
         assert_eq!(content["reasoning"], "thinking");
         assert!(finished.get("sequence").is_none());
-        assert_eq!(finished["error"], Value::Null);
-        storage_core::execute_storage(
-            &storage,
-            storage_core::StorageOperation::AppendHistory {
-                records: vec![
-                    storage_core::HistoryRecord {
-                        source: None,
-                        turn: Some("turn".into()),
-                        kind: "message".into(),
-                        content: "answer".into(),
-                        payload: finished["message"].clone(),
-                        created_at_ms: None,
-                    },
-                    storage_core::HistoryRecord {
-                        source: None,
-                        turn: Some("turn".into()),
-                        kind: "message".into(),
-                        content: format!("persisted-{request_id}"),
-                        payload: json!({"type":"user","content":format!("persisted-{request_id}")}),
-                        created_at_ms: None,
-                    },
-                ],
-            },
-        )
-        .unwrap();
-        // The following user record is a same-batch synchronization barrier.
-        // A duplicate assistant full would precede it and must fail this test.
-        next_ws(&mut fixture, &runtime, &mut socket, |frame| {
-            assert!(
-                !(frame["type"] == "agent.message.full.sync" && frame["generation"] == request_id),
-                "persisting a generated assistant emitted a second full: {frame}"
-            );
-            frame["type"] == "agent.message.full.sync"
-                && frame["message"]["content"] == format!("persisted-{request_id}")
-        });
-        let rows = storage_core::read_message_page(
-            &storage,
-            storage_core::RecordRange {
-                after_sequence: None,
-                before_sequence: None,
-                limit: 50,
-            },
-        )
-        .unwrap();
-        assert!(
-            rows.records
-                .iter()
-                .any(|row| row.record.payload["request_id"] == request_id
-                    && row.record.payload["sequence"].as_u64() == Some(row.sequence))
-        );
+        assert!(finished.get("history_sequence").is_none());
+        assert!(finished.get("error").is_none());
+        assert!(finished["message"].get("sequence").is_none());
+        assert_eq!(finished["message"]["type"], "assistant");
+        assert_eq!(finished["message"]["request_id"], request_id);
+        assert_eq!(finished["message"]["content"], content["content"]);
+        assert_eq!(finished["message"]["reasoning"], content["reasoning"]);
         fixture.idle();
     }
     runtime.block_on(socket.close(None)).unwrap();
@@ -1586,13 +1549,11 @@ fn native_response_extensions_survive_storage_replay_at_source_and_do_not_cross_
             &storage,
             storage_core::StorageOperation::CreateBlock {
                 name: "conversation".into(),
-                instance: None,
             },
         )
         .unwrap();
         let selector = storage_core::MessageSelector {
             block: "conversation".into(),
-            instance: None,
             selection: storage_core::MessageSelection::All,
         };
         storage_core::execute_storage(
@@ -2159,16 +2120,12 @@ fn openai_stream_failures_keep_error_fields_after_transport_redaction() {
             Some(json!({"provider_code":"server_is_overloaded","retryable":true}))
         );
         fixture.idle();
-        let mut found = false;
         while let Ok(client_core::ClientFrame::Text(text)) = fixture.frames.try_recv() {
             assert!(!text.contains("private-test-key"));
             assert!(!text.contains("provider.invalid"));
-            if text.contains("agent.message.full.sync") {
-                assert!(text.contains("server_is_overloaded"));
-                found = true;
-            }
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(frame["type"], "agent.message.full.sync");
         }
-        assert!(found);
     }
 }
 

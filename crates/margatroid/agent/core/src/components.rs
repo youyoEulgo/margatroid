@@ -12,9 +12,12 @@ pub type AgentSessionPersistence =
 
 pub struct Agent {
     operations: crate::AgentQueue,
+    memory_revision: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) workspace: Entity,
     pub(crate) parent: Entity,
     pub(crate) task_id: String,
+    creator_execution_id: Option<String>,
+    pub(crate) driver_state: Option<serde_json::Value>,
     pub(crate) instance: String,
     pub(crate) project_root: PathBuf,
     pub(crate) state: AgentState,
@@ -29,9 +32,12 @@ impl Agent {
     pub fn new(workspace: Entity, parent: Entity, task_id: String, project_root: PathBuf) -> Self {
         Self {
             operations: crate::AgentQueue::default(),
+            memory_revision: Arc::default(),
             workspace,
             parent,
             task_id,
+            creator_execution_id: None,
+            driver_state: None,
             instance: crate::unique_id("agent"),
             project_root,
             state: AgentState::Starting,
@@ -42,6 +48,18 @@ impl Agent {
             ready: watch::channel(AgentReadyState::Pending).0,
             wake: Arc::new(Mutex::new(AgentWakeSlot::new())),
         }
+    }
+    pub fn memory_notifier(
+        &self,
+        owner: Entity,
+        context: &crate::AgentUpdateContext,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let context = context.scoped(owner);
+        let revision = self.memory_revision.clone();
+        Arc::new(move || {
+            let value = revision.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            context.update_public(owner, crate::AgentPublicUpdate::MemoryChanged(value));
+        })
     }
     pub fn operations(&self) -> &crate::AgentQueue {
         &self.operations
@@ -57,6 +75,17 @@ impl Agent {
     }
     pub fn task_owner(&self) -> (Entity, &str) {
         (self.parent, &self.task_id)
+    }
+    /// Set from the task binding handle before publishing the Agent.
+    pub fn with_creator_execution_id(mut self, execution_id: String) -> Self {
+        self.creator_execution_id = Some(execution_id);
+        self
+    }
+    pub fn creator_execution_id(&self) -> Option<&str> {
+        self.creator_execution_id.as_deref()
+    }
+    pub fn driver_state(&self) -> Option<serde_json::Value> {
+        self.driver_state.clone()
     }
     pub fn instance(&self) -> &str {
         &self.instance

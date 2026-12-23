@@ -47,9 +47,6 @@ margatroid                         - margatroid
     clear                          * margatroid.block:clear
     move                           * margatroid.block:move
     remove                         * margatroid.block:remove
-  history                          - margatroid.history
-    append                         * margatroid.history:append
-    record                         * margatroid.history:record
   config                           - margatroid.config
     get                            * margatroid.config:get
     set                            * margatroid.config:set
@@ -61,7 +58,8 @@ margatroid                         - margatroid
     finish                         * margatroid.turn:finish
   agent                            - margatroid.agent
     ready                          * margatroid.agent:ready
-    wake                           * margatroid.agent:wake
+    set_driver_state               * margatroid.agent:set_driver_state
+    notify                         * margatroid.agent:notify
     info                           * margatroid.agent:info
     create                         * margatroid.agent:create
     stop                           * margatroid.agent:stop
@@ -209,7 +207,7 @@ margatroid:log(level, message, details)
 
 ## margatroid:wait
 
-等待同一Workspace内目标Agent的wake通知。
+等待同一Workspace内目标Agent的唤醒通知。
 
 Lua -> host
 
@@ -702,9 +700,11 @@ local response = margatroid.http:request({
 
 ## 消息与宿主操作
 
-`margatroid.message:from_table(rows)` 从消息数组构造不可变 Message，不接受显式 `sequence`。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
+`margatroid.message:from_table(rows)` 从消息数组构造不可变 MessageSequence，不接受显式 `sequence`。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
 
-单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`；`msg:content()` 和 `msg:tag()` 返回正文和标签，字段不存在时返回 `nil`。多条消息请先索引，首条为 `msg[0]`。
+表达式求值保留惰性消息引用。`msg:len()`、`msg:empty()`、拼接、索引和切片不读取正文。`local rows, err = msg:to_table():unwrap()` 成功返回有序消息数组和 `nil`，转换失败返回 `nil, err`，可读取 `err.message`。修改数组不影响原消息。
+
+单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`；`msg:content()` 和 `msg:tag()` 返回正文和标签，字段不存在时返回 `nil`。多条消息请先索引，首条为 `msg[0]`。这些属性、Assistant 的 `:stop_reason()`、`:usage()` 和序列的 `:has_data()`、`:has_reasoning()`、`:has_tool_calls()` 都先异步物化，读取失败直接抛出 Lua 错误。
 
 以下操作直接返回 `value, nil`（无值成功为 `true, nil`）或 `nil, err`，不需要 `unwrap()`。`err` 包含 `stage="host"`、`kind`、`message`、`retryable` 和可选 `details`。目标由当前执行身份确定，不能通过参数改选 Agent。
 
@@ -712,22 +712,19 @@ local response = margatroid.http:request({
 local msg, err = margatroid.block:take("inbox")
 if err then error(err.message) end
 if not msg:empty() then
-    local saved, failure = margatroid.history:append(msg)
-    if failure then error(failure.message) end
-    local ok, reason = margatroid.block:append("context", saved)
+    local ok, reason = margatroid.block:append("context", msg)
     if not ok then error(reason.message) end
 end
 ```
 
 | 对象 | 调用形式与约束 |
 | --- | --- |
-| `margatroid.block` | `:create(name, {temporary = bool})`、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 Message，索引为整数。 |
-| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 Message；`:snapshot(name)`、`:snapshots(name)`、`:restore(name, id)` 创建、列出、恢复快照。 |
-| `margatroid.history` | `:append(msg)` 返回带实际 `sequence` 的 Message；`:record(table)` 只接受 `type` 为 `tag` 或 `error` 的记录。 |
+| `margatroid.block` | `:create(name)`、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 MessageSequence，索引为整数。 |
+| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 MessageSequence；`:snapshot()` 或 `:snapshot(name)` 创建快照，名称指快照而非 Block；`:snapshots()` 列出快照，`:restore(id)` 按非负整数 ID 恢复。 |
 | `margatroid.config` | `:get()`、`:set(path, value)`、`:delete(path)`，路径为字符串。 |
 | `margatroid.inference` | `:set_model(table)`，参数为对象。 |
 | `margatroid.turn` | `:start()`、`:finish(turn)`，结束时传回合字符串。 |
-| `margatroid.agent` | `:ready()`、`:wake()`。 |
+| `margatroid.agent` | `:ready()`；`:set_driver_state(table)` 设置 Driver 状态，传 `nil` 清除；`:notify(object)` 只接受 JSON 对象。后两者成功返回 `true, nil`。 |
 | `margatroid.tools` | `:import(address, alias)`、`:import_wrapper(address, alias)`、`:set_wrapper(alias)`；传 `nil` 清除选择。 |
 
 ## margatroid.agent:info

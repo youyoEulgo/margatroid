@@ -84,7 +84,10 @@ local infer = m:effect('inference', {turn='turn-1'})
 local tools = m:effect('toolcall')
 local result, failure = (history + prompt):run(infer >> tools):unwrap()
 if not result then error(failure.message) end
-if not result:empty() then local last = result[-1]:to_table() end
+if not result:empty() then
+    local last, err = result[-1]:to_table():unwrap()
+    if err then error(err.message) end
+end
 ```
 
 表达式和消息支持 `+`、从 0 开始的整数索引、负索引及左闭右开的 `slice(start, end)`，`nil` 表示开放端。`from_table` 同步校验并冻结输入，禁止显式 `sequence`，首次使用时异步上传。消息还可查询 `len`、`empty`、`has_data`、`has_reasoning`、`has_tool_calls`，单条 assistant 可读 `stop_reason` 和 `usage`。`unwrap()` 可重复调用；失败返回 `nil, error`，含 `stage`、`kind`、`message`、`retryable` 和可选 `details`；效果失败另有从 1 开始的 `step`，后续步骤不执行。
@@ -93,7 +96,7 @@ if not result:empty() then local last = result[-1]:to_table() end
 
 同一 worker 执行会话首次求值或执行时固定目标实体及 Agent 实例，之后的调用不得切换到另一个目标，地址复用也不例外。
 
-首次路由后固定目标实体及会话。`take` 与历史 `append` 在提交前预留结果额度；消息入参、结果只传句柄，单条 `kind`、`content`、`tag` 只传所查属性。
+首次路由后固定目标实体及会话。`take` 在提交前预留结果额度；消息入参、结果只传句柄，单条 `kind`、`content`、`tag` 只传所查属性。
 
 验证：`cargo test -p tool_plugin --lib message_` 和 `cargo test -p tool_plugin --test execution worker_message`。后者启动真实 worker，通过测试网关检查来源、表达式、消息操作和效果短路；Linux 监督器需要读取 `/proc/*/stat` 才能证明后代回收完成。
 [诊断测试](tests/diagnostics.rs) 展示来源关联、原始 traceback 保存与调用方错误结果。

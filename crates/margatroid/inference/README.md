@@ -90,7 +90,7 @@ Google/Vertex 和 Bedrock 将开头的 system 消息映射到独立系统字段�
 
 可运行的完整例子见 [真实 HTTP 测试](../compose/tests/inference_http.rs)，其中包含配置文件、Agent、请求、应用 tick、回复及 HTTP 捕获。
 
-`turn=None` 表示自由调用；`Some(turn)` 要求 Running Agent 与当前回合匹配。tag是Driver自定义JSON对象，受理时固定，同一generation的chunk/full顶层携带同一对象，省略时输出null；完整assistant/error消息也携带已提供的tag。token、推理或压缩等字段的语义由Driver解释，厂商请求从纯领域消息构造。
+`turn=None` 表示自由调用；`Some(turn)` 要求 Running Agent 与当前回合匹配。tag是Driver自定义JSON对象，受理时固定，同一generation的chunk/full顶层携带同一对象，省略时输出null；完整assistant消息也携带已提供的tag。仅生成成功发送full；失败返回调用方，由Driver处理通知和日志。token、推理或压缩等字段的语义由Driver解释，厂商请求从纯领域消息构造。
 
 取消先关闭接受门并冻结已接受文本，再请求 worker 退出；普通取消返回 `completed`，工具调用与 usage 为空。`wait_finished()` 对应监督任务真实 join；清理超预算返回 `CleanupFailed` 并保留监督。
 

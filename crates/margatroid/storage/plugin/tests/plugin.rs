@@ -66,10 +66,7 @@ fn oneshot_worker_persists_and_cancel_after_commit_keeps_success() {
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::CreateBlock {
-            name: "b".into(),
-            instance: None,
-        },
+        StorageOperation::CreateBlock { name: "b".into() },
         cancel.clone(),
     );
     assert_eq!(wait(&mut app, &mut rx).unwrap(), StorageValue::Unit);
@@ -82,7 +79,6 @@ fn oneshot_worker_persists_and_cancel_after_commit_keeps_success() {
             StorageOperation::ReadMessages {
                 selectors: vec![MessageSelector {
                     block: "b".into(),
-                    instance: None,
                     selection: MessageSelection::All
                 }]
             }
@@ -101,7 +97,7 @@ fn accepted_read_replies_without_another_tick_or_live_owner() {
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::ReadHistoryEntries,
+        StorageOperation::ReadMclRecords,
         CancellationToken::new(),
     );
     app.tick();
@@ -120,10 +116,7 @@ fn generation_mismatch_and_cancelled_request_never_execute() {
     app.world_mut().despawn(old);
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, storage.clone());
-    let operation = StorageOperation::CreateBlock {
-        name: "b".into(),
-        instance: None,
-    };
+    let operation = StorageOperation::CreateBlock { name: "b".into() };
     let mut rx = request(&app, old, operation.clone(), CancellationToken::new());
     assert_eq!(
         wait(&mut app, &mut rx).unwrap_err().kind,
@@ -233,11 +226,11 @@ fn worker_appends_duplicate_payloads_with_distinct_sequences_and_original_conten
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, storage);
     let record = HistoryRecord {
-        source: None,
+        source: Some("driver:test".into()),
         turn: Some("turn".into()),
-        kind: "message".into(),
+        kind: "mcl".into(),
         content: "caller supplied content".into(),
-        payload: serde_json::json!({"type":"assistant", "content":"different payload content"}),
+        payload: serde_json::json!({"text":"different payload content"}),
         created_at_ms: Some(0),
     };
     for _ in 0..2 {
@@ -254,7 +247,7 @@ fn worker_appends_duplicate_payloads_with_distinct_sequences_and_original_conten
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::ReadHistoryEntries,
+        StorageOperation::ReadMclRecords,
         CancellationToken::new(),
     );
     let StorageValue::HistoryEntries(entries) = wait(&mut app, &mut rx).unwrap() else {
@@ -262,11 +255,8 @@ fn worker_appends_duplicate_payloads_with_distinct_sequences_and_original_conten
     };
     assert_eq!(entries.len(), 2);
     for (i, entry) in entries.iter().enumerate() {
-        let mut expected = record.clone();
-        expected.content = r#"{"content":"different payload content"}"#.into();
-        expected.payload["sequence"] = serde_json::json!(i + 1);
         assert_eq!(entry.sequence, (i + 1) as u64);
-        assert_eq!(entry.record, expected);
+        assert_eq!(entry.record, record);
     }
 }
 
@@ -296,7 +286,7 @@ fn assert_submission_failure(mut app: App) {
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::ReadHistoryEntries,
+        StorageOperation::ReadMclRecords,
         CancellationToken::new(),
     );
     app.tick();

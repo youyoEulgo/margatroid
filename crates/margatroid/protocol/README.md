@@ -31,24 +31,24 @@
 | `agent.config.update` | `content`、`revision` 字符串 | `true` |
 | `agent.wrapper.set` | `alias` 必填，非空白字符串或显式 `null` | `true` |
 | `agent.model.set` | `parameters` 对象 | `true` |
-| `agent.block.create` | `block`、`temporary?`（默认 false） | `true` |
+| `agent.block.create` | `block` | `true` |
 | `agent.block.set`、`agent.block.append` | `block`、`messages` | `true` |
 | `agent.block.read` | `block` | `{messages: 标准消息数组, revision: string}` |
 | `agent.block.edit` | `block`、`index`（u64）、`revision`、`messages` | `true` |
-| `agent.block.snapshot` | `block` | `true` |
-| `agent.block.snapshots` | `block` | 含 `timeline` 和 `snapshots` 的对象 |
-| `agent.block.restore` | `block`、`id`（快照编号，非信封请求 ID） | `true` |
+| `agent.block.snapshot` | `name?` 字符串 | `true` |
+| `agent.block.snapshots` | 无 | 含 `timeline` 和 `snapshots` 的对象 |
+| `agent.block.restore` | `id`（快照编号，非信封请求 ID） | `true` |
 | `agent.turn.start` | 无 | 回合字符串 |
 | `agent.turn.finish` | `turn` | `true` |
-| `agent.wake` | 无 | `true` |
+| `agent.driver.send` | `value`（任意 JSON，包括 `null`） | `true` |
 | `agent.tool.import` | `alias`、`locator`（`tool:scope/name:tag`） | `true` |
 | `agent.tool.call` | `messages`、`turn?` | 工具结果消息数组 |
 
 `agent.config.read` 返回 TOML 原文及其 SHA-256（`revision` 为 64 位小写十六进制），不限制读取长度。`agent.config.update` 提交读取时的 `revision` 和替换全文；版本冲突时重新读取。允许空 TOML，更新上限为 1 MiB（按 UTF-8 字节计）。协议不解释配置字段。`agent.wrapper.set` 只切换运行时已导入的 wrapper，`null` 清除选择，不写配置。
 
-`agent.block.read` 返回完整数组及同一版本的 `revision`（64 位小写十六进制字符串）。消息可带真实历史 `sequence`。`agent.block.edit` 使用读取时的 `revision` 和数组的零基 `index`（不是 `sequence`）；`messages: []` 删除该行，单条消息替换该行，不接受多条。版本过期返回 `error.code: "BlockConflict"`，需重新读取并确认目标行。
+快照、列表及回档针对该 Agent 的全部 Block，不指定单个 Block。`agent.block.read` 返回完整数组及同一版本的 `revision`（64 位小写十六进制字符串）。`agent.block.edit` 使用读取时的 `revision` 和数组的零基 `index`；`messages: []` 删除该行，单条消息替换该行，不接受多条。版本过期返回 `error.code: "BlockConflict"`，需重新读取并确认目标行。
 
-请求的 `messages` 使用标准消息数组（system、user、assistant、tool_call），不得指定 `sequence`。发送用户输入只接受非空 user 序列。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、追加历史或开始回合。例如：
+请求、响应与同步中的标准消息（system、user、assistant、tool_call）均不得携带 `sequence`，即使值为 null。发送用户输入只接受非空 user 序列，整批交给 Driver。`agent.driver.send` 则交付一个不透明 JSON 值。显式工具调用只接受单条 assistant，按其 `tool_calls` 执行，省略 `turn` 表示不关联回合，不会自动推理、写入 Block 或开始回合。例如：
 
 ```json
 {"type":"agent.tool.call","id":"run-1","message":{"address":"/demo/assistant","messages":[{"type":"assistant","tool_calls":[{"id":"call-1","tool_name":"lookup","arguments":"{}"}]}]}}
@@ -80,7 +80,7 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 | --- | --- |
 | `ClientMessage` | 连接注册、配置、资源、Workspace、Agent查询与操作 |
 | `ServerMessage` | 请求响应与主动同步 |
-| `AgentMessageDto` | system、user、assistant、tool_call、inject、error和tag消息 |
+| `AgentMessageDto` | system、user、assistant、tool_call 四种消息 |
 | `WorkspaceInfoDto` | Workspace状态及持久Agent登记 |
 | `AgentTaskDto` | 活跃任务与保留输出窗口 |
 | `AgentTokenUsageDto` | Agent累计输入、输出、缓存命中、报告缓存统计的输入token数及推理次数 |
@@ -93,17 +93,19 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 
 assistant的stop_reason仅表达completed、tool_calls、length和content_filter四种标准结束原因。Driver定义的压缩、重试等过程状态保存在tag对象，tag内部字段保持不透明。
 
-## 流式生成与历史记录
+## 流式生成与记录同步
 
-`agent.usage.req` 通过 `message.address` 查询累计用量。成功的 `agent.usage.res` 和无请求ID的 `agent.usage.sync` 都携带 `address`、`revision` 和完整的 `usage`。空快照的 `revision` 和五项计数均为0；否则 `revision` 使用不超过 `i64::MAX` 的真实正序号。失败响应保留 `address` 并提供 `error`，省略 `revision` 和 `usage`，不能传null。
+`agent.usage.req` 通过 `message.address` 查询累计用量。成功的 `agent.usage.res` 和无请求ID的 `agent.usage.sync` 都携带 `address`、`revision` 和完整的 `usage`。空快照的 `revision` 和五项计数均为0；否则 `revision` 是独立的累计用量版本。失败响应保留 `address` 并提供 `error`，省略 `revision` 和 `usage`，不能传null。
 
-`agent.message.chunk.sync` 携带同一 `generation` 的累计正文和reasoning。接收方按 `sequence` 更新该生成的显示内容。`agent.message.full.sync` 交付终态，用完整消息校正生成内容。
+`agent.message.chunk.sync` 携带同一 `generation` 的累计正文和reasoning。接收方按递增的 `sequence` 用累计快照覆盖该生成的显示内容，不拼接分片。`agent.message.full.sync` 只交付成功生成的完整 assistant 消息，`generation` 必须是非空标识，不携带持久序号或错误。推理失败通过独立日志或通知报告。
 
-`turn` 表示显式回合关联，`tag` 为Driver自定义对象；各类AgentMessage可携带它，纯tag类型要求该对象。inject复用四种基础消息并保持标签。推理、压缩与重试通过资源定义的token及标签内容关联，同一generation沿用同一tag。
+`turn` 表示显式回合关联。四种消息都可带 Driver 自定义的 `tag` 对象。生成分片和完整帧的顶层 `tag` 必填可空；有标签时，完整帧中的 `message.tag` 与其一致。
 
-持久消息使用实际 `history_sequence`，并与消息的 `sequence` 对应。生成full的history_sequence为null；持久消息full的generation与顶层执行tag为null，消息自身tag保留历史内容。历史、操作审计及日志分页使用排他序号边界，结果按序号升序交付。`agent.mcl.req`、`agent.mcl.res` 和 `agent.mcl.sync` 暂沿原记录名称，表示操作审计查询、分页响应与增量通知，不能提交执行指令。
+`agent.res` 和 `agent.sync` 的每个 Agent 都有 `driver_state`，未设置时为 `null`。`agent.driver.notify {address,value}` 一次性交付不透明 JSON；`agent.block.sync {address,revision}` 仅通知记忆变更，`revision` 为 u64，不是编辑单个 Block 的字符串版本。两者不带请求 ID，不重放；读取内容使用 `agent.block.read` 或 `agent.evaluate`。
 
-完整内部压缩上下文可能超过客户端参数的100000节点预算；记录同步和查询仍须完整返回，不能因此阻塞后续用户消息或工具完成记录。`tests/envelope.rs`覆盖单条大型审计、50条累计超预算的审计页及客户端入站预算仍有效；`cargo test -p margatroid_protocol`运行协议回归。
+操作审计及日志分页使用排他序号边界，结果按序号升序交付。`agent.mcl.req`、`agent.mcl.res` 和 `agent.mcl.sync` 暂沿原记录名称，表示操作审计查询、分页响应与增量通知，不能提交执行指令。
+
+完整内部压缩上下文可能超过客户端参数的100000节点预算；记录同步和查询仍须完整返回，不能因此阻塞后续审计或日志。`tests/envelope.rs`覆盖单条大型审计、50条累计超预算的审计页及客户端入站预算仍有效；`cargo test -p margatroid_protocol`运行协议回归。
 
 ## 查阅接口
 

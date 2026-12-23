@@ -189,6 +189,12 @@ impl Fixture {
                                 .unwrap();
                             Ok(HostOutput::Value(json!(true)))
                         }
+                        HostAction::Create { .. }
+                        | HostAction::Snapshot { .. }
+                        | HostAction::Snapshots
+                        | HostAction::Restore { .. }
+                        | HostAction::SetDriverState(_)
+                        | HostAction::Notify(_) => Ok(HostOutput::Value(json!(null))),
                         HostAction::ConfigSet { .. } => Ok(HostOutput::Value(json!(true))),
                         HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
                         HostAction::Clear { .. } => {
@@ -654,6 +660,55 @@ async fn host_bridge_preserves_empty_arrays_nulls_and_rejects_mixed_sparse_cycli
 }
 
 #[tokio::test]
+async fn driver_state_notifications_and_snapshot_arguments() {
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    let instance = fixture
+        .start(
+            r#"
+        local a,b = margatroid.agent,margatroid.block
+        local function invalid(v,e) assert(v==nil and e.kind=='InvalidArguments') end
+        invalid(a:set_driver_state())
+        invalid(a:set_driver_state(42))
+        invalid(a:notify({1,2}))
+        invalid(b:create('ctx', {}))
+        invalid(b:snapshots('ctx'))
+        invalid(b:restore('ctx', 1))
+        invalid(b:restore(-1))
+        local function success(v,e) assert(v==true and e==nil) end
+        success(a:set_driver_state({step=1}))
+        success(a:set_driver_state(nil))
+        success(a:notify({}))
+        assert(b:create('ctx'))
+        assert(b:snapshot())
+        assert(b:snapshot('saved'))
+        assert(b:snapshots())
+        assert(b:restore(7))
+        assert(a:ready())
+        margatroid:wait('/test/runtime')
+    "#,
+        )
+        .await
+        .unwrap();
+    let calls = fixture.host_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 9);
+    assert!(
+        matches!(&calls[0].action, HostAction::SetDriverState(Some(v)) if *v == json!({"step":1}))
+    );
+    assert!(matches!(calls[1].action, HostAction::SetDriverState(None)));
+    assert!(matches!(&calls[2].action, HostAction::Notify(v) if *v == json!({})));
+    assert!(matches!(&calls[3].action, HostAction::Create { block } if block == "ctx"));
+    assert!(matches!(
+        calls[4].action,
+        HostAction::Snapshot { name: None }
+    ));
+    assert!(matches!(&calls[5].action, HostAction::Snapshot { name: Some(n) } if n == "saved"));
+    assert!(matches!(calls[6].action, HostAction::Snapshots));
+    assert!(matches!(calls[7].action, HostAction::Restore { id: 7 }));
+    fixture.stop(instance).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn host_passes_json_parameters_and_rejects_foreign_entity_targets() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
@@ -822,7 +877,8 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
         assert(err.kind == 'Busy' and err.message == 'try again')
         assert(err.request_id == 'host-id')
         assert(err.retryable and err.details.delay == 2)
-        assert(margatroid.message:from_table(msg:to_table()):len() == 1)
+        local rows, failure = msg:to_table():unwrap()
+        assert(not failure and margatroid.message:from_table(rows):len() == 1)
     "#,
         )
         .await
@@ -853,7 +909,7 @@ async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
             assert(not pcall(function() margatroid.message:from_table(invalid) end))
         end
         local result = assert(margatroid.mcl:expression('ctx'):eval():unwrap())
-        assert(result:to_table()[1].content == 'after error')
+        assert(result:to_table():unwrap()[1].content == 'after error')
         assert(margatroid.agent:ready())
         while true do margatroid:wait('/test/runtime') end
     "#).await.unwrap();

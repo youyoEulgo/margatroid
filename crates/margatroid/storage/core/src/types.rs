@@ -13,14 +13,14 @@ pub(crate) struct DatabaseState {
     pub(crate) record_changes: tokio::sync::watch::Sender<RecordWatermarks>,
     pub(crate) usage: tokio::sync::watch::Sender<AgentTokenUsage>,
     pub(crate) block_root: std::path::PathBuf,
-    pub(crate) temporary:
-        Mutex<std::collections::BTreeMap<(String, String), crate::blocks::MemoryBlock>>,
+    pub(crate) pages: Mutex<Option<crate::PageStore>>,
 }
 
-/// Cumulative usage from committed assistant history, independent of Block contents.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+/// Cumulative usage from successful inferences, independent of Block contents.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentTokenUsage {
-    /// Last assistant history sequence with usage, or zero.
+    /// Number of committed usage updates.
     pub revision: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -79,7 +79,6 @@ pub struct StoredAgentLog {
 pub enum StorageOperation {
     CreateBlock {
         name: String,
-        instance: Option<String>,
     },
     ReadMessages {
         selectors: Vec<MessageSelector>,
@@ -107,18 +106,11 @@ pub enum StorageOperation {
     AppendHistory {
         records: Vec<HistoryRecord>,
     },
-    ReadHistory,
-    ReadHistoryEntries,
-    ReadAgentMessages,
     ReadMclRecords,
-    DropTemporaryBlocks {
-        instance: String,
-    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageSelector {
     pub block: String,
-    pub instance: Option<String>,
     pub selection: MessageSelection,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +144,6 @@ pub enum StorageValue {
     Messages(Vec<serde_json::Value>),
     Config(toml::Table),
     ConfigText { content: String, revision: String },
-    History(Vec<HistoryRecord>),
     HistoryEntries(Vec<StoredHistoryRecord>),
 }
 
@@ -172,7 +163,6 @@ pub struct RecordPage<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordWatermarks {
-    pub message: u64,
     pub mcl: u64,
     pub agent_log: u64,
 }

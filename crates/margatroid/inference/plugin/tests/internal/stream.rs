@@ -262,9 +262,9 @@ async fn handle_cancel_preserves_shared_source_terminal_full_and_waits_for_real_
     assert_eq!(sent[1]["type"], "agent.message.full.sync");
     assert_eq!(sent[1]["message"]["content"], "accepted");
     assert_eq!(sent[1]["message"]["stop_reason"], "completed");
-    assert!(sent[1]["history_sequence"].is_null());
+    assert!(sent[1].get("history_sequence").is_none());
     assert!(sent[1]["message"].get("sequence").is_none());
-    assert!(sent[1]["error"].is_null());
+    assert!(sent[1].get("error").is_none());
     assert!(!sent
         .iter()
         .any(|v| v.to_string().contains("must-not-appear")));
@@ -312,6 +312,14 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
         source_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     };
     handle.attach_task(task).unwrap();
+    sender.send(chat("partial")).await.unwrap();
+    let chunk = tokio::time::timeout(Duration::from_secs(1), frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let chunk = frame_json(chunk);
+    assert_eq!(chunk["type"], "agent.message.chunk.sync");
+    assert_eq!(chunk["content"], "partial");
     sender.send("data: invalid-json\n\n".into()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), entered.notified())
         .await
@@ -322,17 +330,12 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
         .unwrap()
         .unwrap_err();
     assert_eq!(failed.kind, Kind::ResponseInvalid);
-    let full = frame_json(frames.recv().await.unwrap());
-    assert_eq!(full["type"], "agent.message.full.sync");
-    assert_eq!(full["error"]["code"], "ResponseInvalid");
-    assert_eq!(full["message"]["type"], "error");
-    assert_eq!(full["message"]["request_id"], "request");
-    assert!(full["history_sequence"].is_null());
+    assert!(frames.try_recv().is_err());
     assert!(
         tokio::time::timeout(Duration::from_secs(4), frames.recv())
             .await
             .is_err(),
-        "cleanup must not emit a second generation terminal frame"
+        "failed generation must not emit a terminal frame during cleanup"
     );
     assert!(gate.lock().unwrap().closed);
     assert!(
@@ -375,6 +378,7 @@ async fn provider_error_replies_before_stalled_cleanup_and_retains_active_handle
         .await
         .unwrap()
         .unwrap();
+    assert!(frames.try_recv().is_err());
     drop(sender);
     server.await.unwrap();
 }
@@ -2356,15 +2360,15 @@ async fn full_success_contains_complete_internal_assistant_without_persisted_seq
         extension: None,
         session_extension: None,
     };
-    push_full(&mut delivery, Ok(&response));
+    push_full(&mut delivery, &response);
     let full = frame_json(frames.recv().await.unwrap());
     assert_eq!(full["type"], "agent.message.full.sync");
     assert_eq!(full["address"], "agent:test/agent:dev");
     assert!(full.get("instance").is_none());
     assert_eq!(full["turn"], "turn");
     assert_eq!(full["generation"], "request");
-    assert!(full["history_sequence"].is_null());
-    assert!(full["error"].is_null());
+    assert!(full.get("history_sequence").is_none());
+    assert!(full.get("error").is_none());
     assert_eq!(
         full["message"],
         json!({"type":"assistant","request_id":"request","reasoning":"thought","content":"answer","tool_calls":[{"id":"call","tool_name":"read_file","arguments":"{\"path\":\"a\"}"}],"usage":{"input_tokens":7,"output_tokens":3,"cache_hit_tokens":2},"stop_reason":"tool_calls"})
@@ -2375,7 +2379,7 @@ async fn full_success_contains_complete_internal_assistant_without_persisted_seq
     for absent in ["sequence", "replay", "data"] {
         assert!(full["message"].get(absent).is_none());
     }
-    push_full(&mut delivery, Ok(&InferenceResponse::empty_completed()));
+    push_full(&mut delivery, &InferenceResponse::empty_completed());
     let empty = frame_json(frames.recv().await.unwrap());
     assert_eq!(
         empty["message"],
@@ -2465,7 +2469,7 @@ fn cumulative_frames_larger_than_32_mib_preserve_connection_and_terminal_deliver
         .accept(ProviderFragment::Finished(InferenceStopReason::Completed))
         .unwrap();
     let response = gate.accumulator.response().unwrap();
-    push_full(&mut delivery, Ok(&response));
+    push_full(&mut delivery, &response);
     let full = frame_json(frames.try_recv().unwrap());
     assert_eq!(full["type"], "agent.message.full.sync");
     assert_eq!(full["generation"], delivery.id);
@@ -2486,7 +2490,7 @@ fn retiring_a_source_discards_queued_terminal_frames_without_cancelling_other_ex
     let (mut delivery, mut frames) = captured_delivery();
     let mut handle = pending_handle();
     handle.source_alive = delivery.source_alive.clone();
-    push_full(&mut delivery, Ok(&InferenceResponse::empty_completed()));
+    push_full(&mut delivery, &InferenceResponse::empty_completed());
     handle.retire_source();
     assert!(!delivery
         .source_alive
@@ -2508,7 +2512,7 @@ fn empty_model_routes_support_an_unconfigured_application() {
 }
 
 #[test]
-fn upstream_request_body_limit_has_machine_readable_details_in_full() {
+fn upstream_request_body_limit_has_machine_readable_error_details() {
     let base = "[[models]]\nid='route'\nmodel='model'\nprovider='openai'\napi_type='responses'\nbase_url='https://example.com/v1'\napi_key='key'\n";
     assert!(parse_model_routes(base).is_ok());
     assert!(parse_model_routes(&format!("{base}max_request_bytes=50331648\n")).is_err());
@@ -2525,11 +2529,6 @@ fn upstream_request_body_limit_has_machine_readable_details_in_full() {
         )
     );
     assert!(failure.message.contains("length limit exceeded"));
-    let (mut delivery, mut frames) = captured_delivery();
-    push_full(&mut delivery, Err(&failure));
-    let frame = frame_json(frames.try_recv().unwrap());
-    assert_eq!(frame["message"]["code"], "RequestBodyTooLarge");
-    assert_eq!(frame["message"]["details"], failure.details.unwrap());
 }
 
 #[test]
@@ -2642,7 +2641,7 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
         worker.await.unwrap().unwrap();
         server.await.unwrap();
         let result = gate.lock().unwrap().accumulator.response().unwrap();
-        push_full(&mut delivery, Ok(&result));
+        push_full(&mut delivery, &result);
         let chunk = frame_json(frames.recv().await.unwrap());
         let full = frame_json(frames.recv().await.unwrap());
         for frame in [&chunk, &full] {
@@ -2651,14 +2650,6 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
             assert_eq!(frame["generation"], delivery.id);
         }
         assert_eq!(full["message"].get("tag"), tag.as_ref());
-        push_full(
-            &mut delivery,
-            Err(&error(Kind::RequestFailed, "safe failure")),
-        );
-        let failed = frame_json(frames.recv().await.unwrap());
-        assert_eq!(failed["tag"], json!(tag));
-        assert_eq!(failed["message"]["type"], "error");
-        assert_eq!(failed["message"].get("tag"), tag.as_ref());
     }
 }
 
@@ -3538,7 +3529,7 @@ fn response_extensions_survive_accumulation_and_full_message_without_session_lea
         Some("private-session-state")
     );
     let (mut delivery, mut frames) = captured_delivery();
-    push_full(&mut delivery, Ok(&response));
+    push_full(&mut delivery, &response);
     let full = frame_json(frames.try_recv().unwrap());
     assert_eq!(full["message"]["extension"], Value::Object(extension));
     assert!(!full.to_string().contains("private-session-state"));

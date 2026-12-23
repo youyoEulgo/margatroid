@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use margatroid_message::{AgentMessage, Message};
+use margatroid_message::{AgentMessage, MessageSequence};
 use serde_json::{from_value, json, to_value};
 
 #[test]
 fn four_variants_round_trip_as_an_array() {
     let array = json!([
-        {"type":"system","sequence":31,"tag":{"a":1},"extension":{"b":[true]},"content":"s"},
+        {"type":"system","tag":{"a":1},"extension":{"b":[true]},"content":"s"},
         {"type":"user","content":"u","data":[{"media_type":"image/png","data":"AA=="}]},
         {"type":"assistant","request_id":"r","reasoning":"why","content":"a",
          "tool_calls":[{"id":"1","tool_name":"t","arguments":"{}"}],
@@ -15,7 +15,7 @@ fn four_variants_round_trip_as_an_array() {
         {"type":"tool_call","tool_call_id":"1","tool_name":"t","content":"ok",
          "data":[{"media_type":"audio/wav","data":"AA=="}],"failed":false}
     ]);
-    let messages: Message = from_value(array.clone()).unwrap();
+    let messages: MessageSequence = from_value(array.clone()).unwrap();
     assert_eq!(to_value(&messages).unwrap(), array);
     assert!(messages.has_reasoning() && messages.has_tool_calls() && messages.has_data());
     assert!(messages.index(1).unwrap().has_data());
@@ -26,7 +26,7 @@ fn four_variants_round_trip_as_an_array() {
 
 #[test]
 fn absent_lists_default_to_empty() {
-    let messages: Message = from_value(json!([
+    let messages: MessageSequence = from_value(json!([
         {"type":"user","content":""}, {"type":"assistant","reasoning":""}
     ]))
     .unwrap();
@@ -43,6 +43,8 @@ fn absent_lists_default_to_empty() {
 #[test]
 fn rejects_unknown_types_fields_and_invalid_metadata() {
     for value in [
+        json!({"type":"user","content":"forged","sequence":1}),
+        json!({"type":"user","content":"forged","sequence":null}),
         json!({"type":"inject","messages":[]}),
         json!({"type":"error","content":"e"}),
         json!({"type":"tag","tag":{}}),
@@ -55,16 +57,18 @@ fn rejects_unknown_types_fields_and_invalid_metadata() {
         json!({"type":"assistant","tool_calls":[{"id":"1","tool_name":"t","arguments":"","x":0}]}),
         json!({"type":"user","content":"","data":[{"media_type":"m","data":"","x":0}]}),
     ] {
-        assert!(from_value::<Message>(json!([value])).is_err(), "{value}");
+        assert!(
+            from_value::<MessageSequence>(json!([value])).is_err(),
+            "{value}"
+        );
     }
 }
 
 #[test]
 fn python_bounds_and_shared_items() {
-    let messages = Message::new(
+    let messages = MessageSequence::new(
         (0..3)
             .map(|i| AgentMessage::System {
-                sequence: Some(10 + i),
                 tag: None,
                 extension: None,
                 content: i.to_string(),
@@ -89,7 +93,7 @@ fn python_bounds_and_shared_items() {
     for (a, b) in joined.items().iter().zip(messages.clone().items()) {
         assert!(Arc::ptr_eq(a, b));
     }
-    let empty = Message::new(vec![]);
+    let empty = MessageSequence::new(vec![]);
     assert!(empty.index(-1).is_none());
     assert_eq!(empty.slice(None, None), empty);
     assert_eq!(to_value(empty).unwrap(), json!([]));

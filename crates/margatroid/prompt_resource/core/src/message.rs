@@ -3,13 +3,16 @@ use std::io::Read;
 use std::path::{Component, Path};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use margatroid_message::{AgentMessage, Message};
+use margatroid_message::{AgentMessage, MessageSequence};
 use serde_json::Value;
 
 use crate::{PromptReadLimits, PromptResourceError as Error, PromptResourceErrorKind as Kind};
 
 /// Read an ordered message resource without registering it or assigning history sequences.
-pub fn read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<Message, Error> {
+pub fn read_message_resource(
+    manifest: &Path,
+    limits: &PromptReadLimits,
+) -> Result<MessageSequence, Error> {
     let invalid = |reason| Error::new(Kind::InvalidDefinition, reason).with_path(manifest);
     let name = manifest.file_name().ok_or_else(|| invalid_path(manifest))?;
     let root = manifest
@@ -100,7 +103,7 @@ pub fn read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Resu
                 .with_path(manifest)
         })?);
     }
-    Ok(Message::new(messages))
+    Ok(MessageSequence::new(messages))
 }
 
 fn json_compatible(value: &toml::Value) -> bool {

@@ -30,8 +30,6 @@ pub struct TokenUsage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentMessage {
     System {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -47,8 +45,6 @@ pub enum AgentMessage {
         content: String,
     },
     User {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -66,8 +62,6 @@ pub enum AgentMessage {
         data: Vec<Media>,
     },
     Assistant {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -98,8 +92,6 @@ pub enum AgentMessage {
         stop_reason: Option<String>,
     },
     ToolCall {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -133,29 +125,169 @@ fn assistant_stop_reason<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Strin
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Message(Arc<[Arc<AgentMessage>]>);
+/// The resolver is supplied by the host. No database or routing handle is serialized.
+pub trait PageSource<T>: std::any::Any + Send + Sync {
+    fn load(&self, indices: &[usize]) -> Result<Vec<T>, String>;
+}
 
-impl Message {
+#[derive(Clone)]
+pub enum Entry<T> {
+    Inline(T),
+    Stored(Arc<dyn PageSource<T>>, usize),
+}
+
+impl<T: PartialEq> PartialEq for Entry<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Inline(a), Self::Inline(b)) => a == b,
+            (Self::Stored(a, i), Self::Stored(b, j)) => Arc::ptr_eq(a, b) && i == j,
+            _ => false,
+        }
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for Entry<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inline(v) => v.fmt(f),
+            Self::Stored(_, i) => f.debug_tuple("Stored").field(i).finish(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Repr<T> {
+    Values(Arc<[T]>),
+    Pointers(Arc<[Entry<T>]>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageSequence<T = Arc<AgentMessage>>(Repr<T>);
+
+impl<T: Serialize> Serialize for MessageSequence<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Repr::Values(values) => values.serialize(serializer),
+            Repr::Pointers(_) => Err(serde::ser::Error::custom(
+                "materialize before serialization",
+            )),
+        }
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MessageSequence<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(d).map(|v| Self(Repr::Values(v.into())))
+    }
+}
+
+impl MessageSequence {
     pub fn new(items: Vec<AgentMessage>) -> Self {
-        Self(items.into_iter().map(Arc::new).collect())
+        Self(Repr::Values(items.into_iter().map(Arc::new).collect()))
     }
 
+    pub fn has_tool_calls(&self) -> bool {
+        self.items().iter().any(|item| {
+            matches!(item.as_ref(), AgentMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty())
+        })
+    }
+
+    pub fn has_reasoning(&self) -> bool {
+        self.items().iter().any(|item| {
+            matches!(item.as_ref(), AgentMessage::Assistant { reasoning: Some(text), .. } if !text.is_empty())
+        })
+    }
+
+    pub fn has_data(&self) -> bool {
+        self.items().iter().any(|item| {
+            matches!(item.as_ref(), AgentMessage::User { data, .. } | AgentMessage::ToolCall { data, .. } if !data.is_empty())
+        })
+    }
+}
+
+impl<T: Clone> MessageSequence<T> {
+    pub fn from_items(items: Vec<T>) -> Self {
+        Self(Repr::Values(items.into()))
+    }
+    pub fn deferred(source: Arc<dyn PageSource<T>>, len: usize) -> Self {
+        if len == 0 {
+            return Self::from_items(Vec::new());
+        }
+        Self(Repr::Pointers(
+            (0..len).map(|i| Entry::Stored(source.clone(), i)).collect(),
+        ))
+    }
     pub fn len(&self) -> usize {
-        self.0.len()
+        match &self.0 {
+            Repr::Values(v) => v.len(),
+            Repr::Pointers(v) => v.len(),
+        }
     }
-
     pub fn empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
-
-    pub fn items(&self) -> &[Arc<AgentMessage>] {
-        &self.0
+    pub fn is_materialized(&self) -> bool {
+        matches!(self.0, Repr::Values(_))
     }
-
+    /// Borrow the contents of a materialized sequence. Never performs implicit I/O.
+    pub fn items(&self) -> &[T] {
+        match &self.0 {
+            Repr::Values(v) => v,
+            Repr::Pointers(_) => panic!("materialize before accessing message bodies"),
+        }
+    }
+    pub fn entries(&self) -> impl Iterator<Item = Entry<T>> + '_ {
+        (0..self.len()).map(|i| match &self.0 {
+            Repr::Values(v) => Entry::Inline(v[i].clone()),
+            Repr::Pointers(v) => v[i].clone(),
+        })
+    }
+    pub fn materialize(&self) -> Result<Self, String>
+    where
+        T: Serialize + 'static,
+    {
+        let mut budget = Budget(64 * 1024 * 1024);
+        let mut charge = |v: &[T]| serde_json::to_writer(&mut budget, v).map_err(|e| e.to_string());
+        let Repr::Pointers(entries) = &self.0 else {
+            charge(self.items())?;
+            return Ok(self.clone());
+        };
+        let mut values = Vec::with_capacity(entries.len());
+        let mut rest = entries.as_ref();
+        while let Some(first) = rest.first() {
+            match first {
+                Entry::Inline(v) => {
+                    charge(std::slice::from_ref(v))?;
+                    values.push(v.clone());
+                    rest = &rest[1..];
+                }
+                Entry::Stored(source, _) => {
+                    let indices: Vec<_> = rest
+                        .iter()
+                        .map_while(|entry| match entry {
+                            Entry::Stored(other, id) if Arc::ptr_eq(source, other) => Some(*id),
+                            _ => None,
+                        })
+                        .collect();
+                    let batch = source.load(&indices)?;
+                    if batch.len() != indices.len() {
+                        return Err("page batch length mismatch".into());
+                    }
+                    charge(&batch)?;
+                    values.extend(batch);
+                    rest = &rest[indices.len()..];
+                }
+            }
+        }
+        Ok(Self::from_items(values))
+    }
     pub fn concat(&self, other: &Self) -> Self {
-        Self(self.0.iter().chain(other.0.iter()).cloned().collect())
+        match (&self.0, &other.0) {
+            (Repr::Values(a), Repr::Values(b)) => {
+                Self(Repr::Values(a.iter().chain(b.iter()).cloned().collect()))
+            }
+            _ => Self(Repr::Pointers(
+                self.entries().chain(other.entries()).collect(),
+            )),
+        }
     }
 
     fn offset(&self, i: i64) -> i128 {
@@ -167,32 +299,34 @@ impl Message {
     }
 
     pub fn index(&self, i: i64) -> Option<Self> {
-        let item = self.0.get(usize::try_from(self.offset(i)).ok()?)?;
-        Some(Self(Arc::from([Arc::clone(item)])))
+        let index = usize::try_from(self.offset(i)).ok()?;
+        (index < self.len()).then(|| self.subsequence(index, index + 1))
     }
 
     pub fn slice(&self, start: Option<i64>, end: Option<i64>) -> Self {
         let bound = |i| self.offset(i).clamp(0, self.len() as i128) as usize;
         let start = start.map_or(0, bound);
         let end = end.map_or(self.len(), bound);
-        Self(Arc::from(&self.0[start..end.max(start)]))
+        self.subsequence(start, end.max(start))
     }
-
-    pub fn has_tool_calls(&self) -> bool {
-        self.0.iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty())
-        })
+    fn subsequence(&self, start: usize, end: usize) -> Self {
+        match &self.0 {
+            Repr::Values(v) => Self(Repr::Values(Arc::from(&v[start..end]))),
+            Repr::Pointers(v) => Self(Repr::Pointers(Arc::from(&v[start..end]))),
+        }
     }
+}
 
-    pub fn has_reasoning(&self) -> bool {
-        self.0.iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::Assistant { reasoning: Some(text), .. } if !text.is_empty())
-        })
+struct Budget(usize);
+impl std::io::Write for Budget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(buf.len())
+            .ok_or_else(|| std::io::Error::other("message materialization exceeds 64 MiB"))?;
+        Ok(buf.len())
     }
-
-    pub fn has_data(&self) -> bool {
-        self.0.iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::User { data, .. } | AgentMessage::ToolCall { data, .. } if !data.is_empty())
-        })
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }

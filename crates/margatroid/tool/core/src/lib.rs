@@ -7,9 +7,9 @@ pub use components::ToolTasks;
 pub use error::{ToolError, ToolErrorKind};
 pub use events::{ToolExecuteReply, ToolExecuteRequest};
 pub use types::{
-    TaskChildBinding, TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry, TaskReadResult,
-    ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits, ToolImage, ToolTaskHandle,
-    ToolTaskSnapshot,
+    TaskChildBinding, TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry,
+    TaskReadResult, ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits, ToolImage,
+    ToolTaskHandle, ToolTaskInput, ToolTaskSnapshot,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};

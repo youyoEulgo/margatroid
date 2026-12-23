@@ -281,7 +281,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
         );
         let result = drive_gateway(&mut app, inference).await.unwrap();
         assert_eq!(result.len(), 1);
-        let rows = serde_json::to_value(result).unwrap();
+        let rows = serde_json::to_value(result.materialize().unwrap()).unwrap();
         assert_eq!(rows[0]["stop_reason"], "completed");
         assert!(rows[0]["content"].is_null());
         assert_eq!(rows[0]["tool_calls"], json!([]));
@@ -293,7 +293,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
         );
         let result = drive_gateway(&mut app, tools).await.unwrap();
         assert_eq!(result.len(), 1);
-        let rows = serde_json::to_value(result).unwrap();
+        let rows = serde_json::to_value(result.materialize().unwrap()).unwrap();
         assert_eq!(rows[0]["failed"], true);
         assert_eq!(rows[0]["content"], "Tool call aborted.");
         assert!(

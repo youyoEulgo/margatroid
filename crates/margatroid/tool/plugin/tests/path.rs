@@ -173,7 +173,8 @@ fn agent_fixture(world: &mut World) {
             request.parent,
             request.task_id.clone(),
             request.project_root,
-        );
+        )
+        .with_creator_execution_id(creator.execution_id().into());
         let ready = agent.ready_receiver();
         world.insert_component(entity, agent);
         let address = world.register_address(entity, &request.address).unwrap();

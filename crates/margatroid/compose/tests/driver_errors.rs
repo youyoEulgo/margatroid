@@ -21,8 +21,10 @@ const ASSISTANT: &str =
 
 #[derive(Default)]
 struct Commands {
-    pending: VecDeque<Value>,
-    history: Vec<Value>,
+    states: Vec<Value>,
+    notifications: Vec<Value>,
+    blocks: BTreeMap<String, Vec<Value>>,
+    snapshots: Vec<BTreeMap<String, Vec<Value>>>,
     calls: Vec<String>,
     fail: Option<String>,
     working: bool,
@@ -30,8 +32,6 @@ struct Commands {
     malformed_config: bool,
     initialization: Option<Value>,
     tool_failure: Option<String>,
-    conversation: Vec<Value>,
-    snapshots: Vec<Vec<Value>>,
     inference_responses: VecDeque<Value>,
     compact_prefixes: Vec<Vec<Value>>,
     inference_tags: Vec<Option<Value>>,
@@ -60,6 +60,26 @@ fn rows(value: Value) -> Vec<Value> {
 }
 
 impl Commands {
+    fn block(&self, name: &str) -> &[Value] {
+        self.blocks.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+    fn model(&self) -> Vec<Value> {
+        [
+            self.block("compact"),
+            self.block("compact_saved"),
+            self.block("recent"),
+        ]
+        .concat()
+    }
+    fn display(&self) -> Vec<Value> {
+        [
+            self.block("history"),
+            self.block("compact"),
+            self.block("recent"),
+        ]
+        .concat()
+    }
+
     fn visit(&mut self, name: &str) -> Result<(), MessageFailure> {
         self.calls.push(name.into());
         if self.fail.as_deref() == Some(name) {
@@ -93,9 +113,9 @@ impl Commands {
             }
             ConfigSet { path, .. } => self.visit(&format!("config.set {path}"))?,
             SetModel(_) => self.visit("inference.set_model")?,
-            Create { block, temporary } => {
-                assert_eq!(temporary, block == "pending");
+            Create { block } => {
                 self.visit(&format!("block.create {block}"))?;
+                self.blocks.entry(block).or_default();
             }
             ImportTool { alias, address } => {
                 assert!(address.starts_with("tool:"));
@@ -109,49 +129,33 @@ impl Commands {
                 assert_eq!(alias.as_deref(), Some("workspace_write"));
                 self.visit("tools.set_wrapper")?;
             }
-            Snapshot { block } => {
-                assert_eq!(block, "conversation");
+            Snapshot { name } => {
+                assert!(name.is_none());
                 self.visit("block.snapshot")?;
-                self.snapshots.push(self.conversation.clone());
+                self.snapshots.push(self.blocks.clone());
             }
             Set { block, messages } => {
-                assert_eq!(block, "conversation");
                 self.visit("block.set")?;
-                self.conversation = rows(json!(messages));
+                self.blocks.insert(block, rows(json!(messages)));
             }
             Append { block, messages } => {
-                assert_eq!(block, "conversation");
                 self.visit("block.append")?;
-                for row in rows(json!(messages)) {
-                    let sequence = row["sequence"].as_u64().unwrap() as usize;
-                    assert_eq!(self.history[sequence - 1], row);
-                    self.conversation.push(row);
-                }
+                self.blocks
+                    .entry(block)
+                    .or_default()
+                    .extend(rows(json!(messages)));
             }
-            Take { block } => {
-                assert_eq!(block, "pending");
-                self.visit("block.take")?;
-                let taken = self.pending.pop_front().into_iter().collect();
-                return Ok(HostOutput::Message(
-                    serde_json::from_value(Value::Array(taken)).unwrap(),
-                ));
+            SetDriverState(state) => {
+                self.visit("agent.set_driver_state")?;
+                let state = state.unwrap();
+                assert!(state["phase"].is_string() && state.get("tag").is_none());
+                self.states.push(state);
             }
-            HistoryAppend(messages) => {
-                self.visit("history.append")?;
-                let mut recorded = rows(json!(messages));
-                for row in &mut recorded {
-                    row["sequence"] = json!(self.history.len() + 1);
-                    self.history.push(row.clone());
-                }
-                return Ok(HostOutput::Message(
-                    serde_json::from_value(Value::Array(recorded)).unwrap(),
-                ));
-            }
-            Record(mut record) => {
-                self.visit("history.record")?;
-                assert!(matches!(record["type"].as_str(), Some("tag" | "error")));
-                record["sequence"] = json!(self.history.len() + 1);
-                self.history.push(record);
+            Notify(event) => {
+                self.visit("agent.notify")?;
+                assert_eq!(event["type"], "error");
+                assert!(event.get("tag").is_none());
+                self.notifications.push(event);
             }
             StartTurn => {
                 self.visit("turn.start")?;
@@ -197,18 +201,7 @@ impl Commands {
             }
             EffectStep::Inference { turn, tag } => {
                 self.visit("inference")?;
-                let tag = json!(tag);
-                assert!(tag["token"].is_string());
-                let marker = self
-                    .history
-                    .iter()
-                    .rev()
-                    .find(|row| row["type"] == "tag" && row["tag"]["token"] == tag["token"])
-                    .unwrap();
-                let label = ["retry", "compact", "inference"]
-                    .into_iter()
-                    .find(|key| marker["tag"].get(*key).is_some())
-                    .unwrap();
+                let label = self.states.last().unwrap()["phase"].as_str().unwrap();
                 assert_eq!(input[0]["content"], "soul");
                 if label == "compact" {
                     assert!(turn.is_none());
@@ -216,13 +209,14 @@ impl Commands {
                     self.compact_prefixes
                         .push(input[1..input.len() - 1].to_vec());
                 } else {
-                    assert_eq!(&input[1..], self.conversation);
+                    assert_eq!(label, "inference");
+                    assert_eq!(&input[1..], self.model());
                     assert_eq!(turn.as_deref(), Some("driver-error-turn"));
                 }
                 self.inference_turns.push(json!(turn));
                 self.inference_labels.push(Some(label.into()));
                 self.inference_times.push(Instant::now());
-                self.inference_tags.push(Some(tag.clone()));
+                self.inference_tags.push(tag.clone().map(Value::Object));
                 let mut message = self
                     .inference_responses
                     .pop_front()
@@ -236,7 +230,9 @@ impl Commands {
                         details: message.get("details").filter(|v| !v.is_null()).cloned(),
                     });
                 }
-                message["tag"] = tag;
+                if let Some(tag) = tag {
+                    message["tag"] = json!(tag);
+                }
                 Ok(json!([message]))
             }
         }
@@ -250,6 +246,7 @@ struct Fixture {
     owner: core_plugin::Entity,
     workspace: core_plugin::Entity,
     commands: Arc<Mutex<Commands>>,
+    inbox: tokio::sync::mpsc::UnboundedSender<Value>,
     exits: Arc<Mutex<Vec<DriverLuaVmExited>>>,
     output: Arc<Mutex<Vec<Value>>>,
 }
@@ -298,40 +295,41 @@ impl Fixture {
         );
         let output = Arc::new(Mutex::new(Vec::new()));
         let forwarded = output.clone();
-        let events = app.world().event_sender();
-        struct WakeQuery(async_runtime_plugin::Reply<Option<Arc<Mutex<DriverWakeSlot>>>>);
-        impl core_plugin::Event for WakeQuery {}
-        app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |w: &mut World| {
-                for query in w.event_reader::<WakeQuery>() {
-                    let _ = query.0.send(
-                        w.get_component::<DriverLuaVm>(owner)
-                            .map(|vm| vm.wake.clone()),
-                    );
+        let (inbox, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let services = LuaServices::new(move |identity, method, args| {
+            let receiver = receiver.clone();
+            let forwarded = forwarded.clone();
+            Box::pin(async move {
+                match method.as_str() {
+                    "execution_finished" | "tools_register" | "task_return_result" => Ok(json!({})),
+                    "agent_create" => Ok(json!({"address":"/unit/driver-errors"})),
+                    "task_append_output" => {
+                        forwarded.lock().unwrap().push(args);
+                        Ok(Value::Null)
+                    }
+                    "agent_info" => Ok(json!({
+                        "address":"/unit/driver-errors",
+                        "inference":{"model":"fixture"},
+                        "model":{"context_window_tokens":4096}
+                    })),
+                    "task_receive" => {
+                        let mut rx = receiver.lock().await;
+                        tokio::select! {
+                            _ = identity.cancel.cancelled() => Err(LuaRuntimeError::new(
+                                LuaRuntimeErrorKind::Cancelled, "cancelled")),
+                            item = rx.recv() => item.ok_or_else(|| LuaRuntimeError::new(
+                                LuaRuntimeErrorKind::Closed, "driver stopped")),
+                        }
+                    }
+                    _ => Err(LuaRuntimeError::new(
+                        LuaRuntimeErrorKind::InvalidRequest,
+                        format!("unknown service {method}"),
+                    )),
                 }
             })
-            .on::<WakeQuery>(),
-        );
-        app.world_mut().insert_resource(LuaServices::new(move|identity,method,args|{let events=events.clone();let forwarded=forwarded.clone();Box::pin(async move{
-            match method.as_str(){
-                "execution_finished"|"tools_register"|"task_return_result"=>Ok(json!({})),
-                "agent_create"=>Ok(json!({"address":"/unit/driver-errors"})),
-                "task_append_output"=>{forwarded.lock().unwrap().push(args);Ok(Value::Null)},
-                "agent_info"=>Ok(json!({"address":"/unit/driver-errors","inference":{"model":"fixture"},"model":{"context_window_tokens":4096}})),
-                "wait"=>{
-                    let(tx,rx)=async_runtime_plugin::Reply::channel();
-                    events.send_event(WakeQuery(tx));
-                    let slot=rx.await.unwrap().ok_or_else(||LuaRuntimeError::new(LuaRuntimeErrorKind::Closed,"driver stopped"))?;
-                    tokio::select!{
-                        _=identity.cancel.cancelled()=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::Cancelled,"cancelled")),
-                        result=DriverWakeSlot::wait(slot)=>{result?;Ok(Value::Null)}
-                    }
-                },
-                "task_receive"=>std::future::pending::<Result<Value,LuaRuntimeError>>().await,
-                _=>Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,format!("unknown service {method}"))),
-            }
-        })}));
+        });
+        app.world_mut().insert_resource(services);
         let commands = Arc::new(Mutex::new(Commands::default()));
         let state = commands.clone();
         let gateway = MessageGateway::new(move |call| {
@@ -341,8 +339,12 @@ impl Fixture {
                     let mut bindings = BTreeMap::new();
                     for reference in expr.references() {
                         let (name, rows) = match &reference {
-                            Reference::Block(name) if name == "conversation" => {
-                                ("eval conversation", json!(state.conversation))
+                            Reference::Block(name) => {
+                                assert!(matches!(
+                                    name.as_str(),
+                                    "compact" | "compact_saved" | "recent"
+                                ));
+                                ("eval block", json!(state.block(name)))
                             }
                             Reference::Resource(name)
                                 if name == "message:margatroid/assistant-soul:dev" =>
@@ -420,6 +422,7 @@ impl Fixture {
             owner,
             workspace,
             commands,
+            inbox,
             exits,
             output,
         }
@@ -478,13 +481,8 @@ impl Fixture {
             tokio::task::yield_now().await;
         }
     }
-    fn wake(&mut self, instance: &DriverLuaVmInstance) {
-        self.commands
-            .lock()
-            .unwrap()
-            .pending
-            .push_back(json!({"type":"user", "content":"next message"}));
-        self.app.world().driver_wake(instance).unwrap();
+    fn send_user(&self) {
+        self.inbox.send(current_user()).unwrap();
     }
     async fn close(mut self, instance: Option<DriverLuaVmInstance>) {
         if let Some(instance) = instance.filter(|instance| {
@@ -517,14 +515,13 @@ impl Fixture {
 async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
     for source in [ASSISTANT] {
         for stage in [
-            "block.take",
-            "history.append",
             "block.append",
             "turn.start",
-            "history.record",
+            "agent.set_driver_state",
+            "agent.notify",
             "config.get",
             "eval soul",
-            "eval conversation",
+            "eval block",
             "inference",
             "toolcall read_file",
             "turn.finish",
@@ -537,9 +534,15 @@ async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
                 state.fail = Some(stage.into());
                 if stage == "toolcall read_file" {
                     state.inference_responses.push_back(tool_request());
+                } else if stage == "agent.notify" {
+                    state.inference_responses.push_back(retry_error(
+                        "Timeout",
+                        Value::Null,
+                        "notify",
+                    ));
                 }
             }
-            fixture.wake(&instance);
+            fixture.send_user();
             let exits = fixture.exits.clone();
             fixture
                 .drive(|| (!exits.lock().unwrap().is_empty()).then_some(()))
@@ -551,7 +554,7 @@ async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
                     .commands
                     .lock()
                     .unwrap()
-                    .history
+                    .notifications
                     .iter()
                     .any(|item| item["type"] == "error")
             );
@@ -572,15 +575,14 @@ async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
                 100,
             )
             .unwrap();
-            assert_eq!(logs.len(), 1);
-            assert!(
-                logs[0]
-                    .record
+            // The original inference warning precedes an unconfirmed notification.
+            assert_eq!(logs.len(), 1 + usize::from(stage == "agent.notify"));
+            assert!(logs.iter().any(|log| {
+                log.record
                     .raw_error
                     .as_deref()
-                    .unwrap()
-                    .contains(&format!("injected {stage}"))
-            );
+                    .is_some_and(|raw| raw.contains(&format!("injected {stage}")))
+            }));
             fixture.close(Some(instance)).await;
         }
     }
@@ -597,7 +599,7 @@ async fn lua_programming_errors_are_logged_by_host_and_exit_without_script_recov
             state.malformed_config = true;
             state.inference_responses.push_back(json!({"type":"assistant","content":"done","stop_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}));
         }
-        fixture.wake(&instance);
+        fixture.send_user();
         let exits = fixture.exits.clone();
         fixture
             .drive(|| (!exits.lock().unwrap().is_empty()).then_some(()))
@@ -608,7 +610,7 @@ async fn lua_programming_errors_are_logged_by_host_and_exit_without_script_recov
                 .commands
                 .lock()
                 .unwrap()
-                .history
+                .notifications
                 .iter()
                 .any(|message| message["type"] == "error"),
             "Lua programming error was converted into conversation data"
@@ -699,7 +701,7 @@ async fn compaction_snapshots_before_replacement_and_preserves_context_on_snapsh
             ];
             {
                 let mut state = fixture.commands.lock().unwrap();
-                state.conversation = original.clone();
+                state.blocks.insert("recent".into(), original.clone());
                 if fail_snapshot {
                     state.fail = Some("block.snapshot".into());
                 }
@@ -717,14 +719,13 @@ assert(type(needed) == "boolean")
 assert(needed == ({tokens} >= 4096 * 0.8))
 assert(evaluate(conversation):len() == before)
 if needed then
-    local result, err, tag, split = compact()
+    local result, err, retained = compact()
     assert(result:kind() == "assistant" and result:content() == "done")
     assert(evaluate(conversation):len() == before)
-    assert(process_compaction(result, err, tag, split))
+    assert(process_compaction(result, err, retained))
 end
-checked(margatroid.history:append(margatroid.message:from_table({{{{type="user",content="probe-ok"}}}})))
 checked(margatroid.agent:ready())
-margatroid:wait(agent.address)
+margatroid.task:receive()
 end
 "#
             );
@@ -738,7 +739,7 @@ end
                 );
                 {
                     let state = fixture.commands.lock().unwrap();
-                    assert_eq!(state.conversation, original);
+                    assert_eq!(state.model(), original);
                     assert!(state.snapshots.is_empty());
                     assert!(!state.calls.iter().any(|call| call == "block.set"));
                 }
@@ -748,32 +749,18 @@ end
             let instance = started.unwrap();
             {
                 let state = fixture.commands.lock().unwrap();
-                let expected = if fail_snapshot {
-                    "probe-failed"
-                } else {
-                    "probe-ok"
-                };
-                assert_eq!(state.history.last().unwrap()["content"], expected);
-                if tokens == 0 || fail_snapshot {
-                    assert_eq!(state.conversation, original);
+                if tokens == 0 {
+                    assert_eq!(state.model(), original);
                     assert!(state.snapshots.is_empty());
                     assert!(!state.calls.iter().any(|c| c == "block.set"));
                 } else {
-                    assert!(
-                        state
-                            .history
-                            .iter()
-                            .any(|message| message["type"] == "assistant"
-                                && message["content"] == "done")
-                    );
-                    assert_eq!(state.snapshots, vec![original.clone()]);
+                    assert_eq!(state.snapshots.len(), 1);
+                    assert_eq!(state.snapshots[0]["recent"], original);
                     assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
-                    assert_eq!(state.conversation.len(), 3);
-                    assert_eq!(
-                        state.conversation[0]["content"],
-                        "Conversation checkpoint:\ndone"
-                    );
-                    assert_eq!(state.conversation[1..], original[2..]);
+                    assert_eq!(state.block("compact"), [completed_summary("done")]);
+                    assert_eq!(state.block("compact_saved"), &original[2..]);
+                    assert_eq!(state.block("history"), original);
+                    assert!(state.block("recent").is_empty());
                     let snap = state
                         .calls
                         .iter()
@@ -801,8 +788,7 @@ fn compaction_functions(source: &str) -> &str {
 }
 
 #[tokio::test]
-async fn compact_returns_error_or_compact_without_history_or_context_updates_until_caller_records_it()
- {
+async fn compact_returns_error_without_context_updates() {
     for source in [ASSISTANT] {
         let mut fixture = Fixture::new();
         let original = vec![
@@ -813,35 +799,33 @@ async fn compact_returns_error_or_compact_without_history_or_context_updates_unt
         ];
         {
             let mut state = fixture.commands.lock().unwrap();
-            state.conversation = original.clone();
+            state.blocks.insert("recent".into(), original.clone());
             state.inference_responses.push_back(json!({"type":"error","code":"RequestFailed","message":"provider connection refused"}));
         }
         let prefix = compaction_functions(source);
         let program = format!(
             r#"{prefix}
-local result, failed, tag=compact()
+local result, failed=compact()
 assert(not result and failed.message=="provider connection refused")
 assert(evaluate(conversation):len()==4)
-assert(not process_compaction(result, failed, tag))
+assert(not process_compaction(result, failed))
 assert(evaluate(conversation):len()==4)
 checked(margatroid.agent:ready())
-margatroid:wait(agent.address)
+margatroid.task:receive()
 end
 "#
         );
         let instance = fixture.start(&program).await.unwrap();
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.conversation, original);
+            assert_eq!(state.model(), original);
             assert!(state.snapshots.is_empty());
-            assert_eq!(state.history.len(), 3);
-            assert_eq!(state.history[0]["type"], "tag");
-            assert_eq!(state.history[1]["type"], "error");
+            assert_eq!(state.notifications.len(), 1);
+            assert_eq!(state.states.last().unwrap()["phase"], "failed");
             assert_eq!(
-                state.history[2]["tag"],
-                json!({"token":state.history[0]["tag"]["token"],"failed":{}})
+                state.notifications[0]["message"],
+                "provider connection refused"
             );
-            assert_eq!(state.history[1]["message"], "provider connection refused");
             assert_eq!(state.calls.iter().filter(|c| *c == "eval soul").count(), 1);
             let refresh = state
                 .calls
@@ -857,31 +841,26 @@ end
 }
 
 #[tokio::test]
-async fn manual_compaction_without_earlier_context_returns_and_records_error_without_inference() {
+async fn manual_compaction_without_earlier_context_notifies_without_inference() {
     for source in [ASSISTANT] {
         let mut fixture = Fixture::new();
         let prefix = compaction_functions(source);
         let program = format!(
             r#"{prefix}
-local result, err, tag=compact()
+local result, err=compact()
 assert(not result and err.message=="No earlier context to compact")
-assert(not process_compaction(result, err, tag))
+assert(not process_compaction(result, err))
 checked(margatroid.agent:ready())
-margatroid:wait(agent.address)
+margatroid.task:receive()
 end
 "#
         );
         let instance = fixture.start(&program).await.unwrap();
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.history.len(), 3);
-            assert_eq!(state.history[0]["type"], "tag");
-            assert_eq!(state.history[1]["type"], "error");
-            assert_eq!(
-                state.history[2]["tag"],
-                json!({"token":state.history[0]["tag"]["token"],"failed":{}})
-            );
-            assert!(state.conversation.is_empty());
+            assert_eq!(state.notifications.len(), 1);
+            assert_eq!(state.states.last().unwrap()["phase"], "failed");
+            assert!(state.model().is_empty());
             assert!(state.snapshots.is_empty());
             assert!(!state.calls.iter().any(|call| call == "inference"));
         }
@@ -921,8 +900,10 @@ async fn configured_initialization_imports_before_custom_and_stops_on_custom_err
             let first = find("toolcall skill_register").unwrap();
             let wrapper = find("tools.set_wrapper").unwrap();
             for op in [
-                "block.create conversation",
-                "block.create pending",
+                "block.create history",
+                "block.create compact",
+                "block.create compact_saved",
+                "block.create recent",
                 "tools.import skill_register",
                 "tools.import mcp_register",
                 "tools.import_wrapper workspace_write",
@@ -937,7 +918,7 @@ async fn configured_initialization_imports_before_custom_and_stops_on_custom_err
                 let second = find("toolcall mcp_register").unwrap();
                 assert!(first < second && second < find("agent.ready").unwrap());
             }
-            assert!(state.history.is_empty() && state.conversation.is_empty());
+            assert!(state.notifications.is_empty() && state.model().is_empty());
         }
         fixture.close(started.ok()).await;
     }
@@ -958,15 +939,12 @@ fn tool_request() -> Value {
 }
 
 #[tokio::test]
-async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_pending_user() {
+async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_queued_user() {
     let mut fixture = Fixture::new();
     let instance = fixture.start(ASSISTANT).await.unwrap();
     fixture.settle().await;
     {
         let mut state = fixture.commands.lock().unwrap();
-        state
-            .pending
-            .push_back(json!({"type":"user","content":"first"}));
         state.tool_failure = Some("file not found".into());
         state.inference_responses = VecDeque::from([
             tool_request(),
@@ -974,7 +952,11 @@ async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_pending_user() 
             completed_summary("second answer"),
         ]);
     }
-    fixture.wake(&instance);
+    fixture
+        .inbox
+        .send(json!({"type":"user","content":"first"}))
+        .unwrap();
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 2).then_some(()))
@@ -982,8 +964,15 @@ async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_pending_user() 
     {
         let state = commands.lock().unwrap();
         assert_eq!(state.inference_turns.len(), 3);
-        assert!(state.pending.is_empty());
-        let rows = &state.conversation;
+        assert_eq!(
+            state
+                .block("recent")
+                .iter()
+                .filter(|m| m["type"] == "user")
+                .count(),
+            state.finished
+        );
+        let rows = &state.model();
         assert_eq!(rows.len(), 7);
         assert_eq!(rows[0]["content"], "first");
         assert_eq!(rows[1]["tool_calls"], tool_request()["tool_calls"]);
@@ -1000,7 +989,81 @@ async fn tool_results_stay_in_the_current_turn_ahead_of_the_next_pending_user() 
 }
 
 fn current_user() -> Value {
-    json!({"type":"user","content":"next message","sequence":1})
+    json!({"type":"user","content":"next message"})
+}
+
+#[tokio::test]
+async fn queued_compactions_preserve_tool_groups_and_do_not_archive_saved_rows_twice() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    let commands = fixture.commands.clone();
+    commands.lock().unwrap().inference_responses = VecDeque::from([
+        tool_request(),
+        completed_summary("first answer"),
+        completed_summary("first summary"),
+        completed_summary("second answer"),
+        completed_summary("second summary"),
+    ]);
+    let user = json!({"type":"user","content":"first","tag":{"token":"test"},
+        "data":[{"media_type":"image/png","data":"YQ=="}]});
+    for item in [
+        json!(null),
+        json!(false),
+        json!([1, 2]),
+        json!({"type":"unknown"}),
+        json!({"type":"user","content":42}),
+        user.clone(),
+        json!({"type":"compact"}),
+        current_user(),
+        json!({"type":"compact"}),
+    ] {
+        fixture.inbox.send(item).unwrap();
+    }
+    fixture
+        .drive(|| {
+            let state = commands.lock().unwrap();
+            (state.snapshots.len() == 2 && state.states.last()?["phase"] == "idle").then_some(())
+        })
+        .await;
+    {
+        let state = commands.lock().unwrap();
+        assert_eq!(state.finished, 2);
+        assert_eq!(state.notifications.len(), 1);
+        assert_eq!(state.notifications[0]["code"], "InvalidInput");
+        let first = &state.snapshots[0]["recent"];
+        assert_eq!(first[0], user);
+        assert_eq!(first[1], tool_request());
+        assert_eq!(first[2]["tool_call_id"], "a");
+        assert_eq!(first[3]["tool_call_id"], "b");
+        assert_eq!(first[4], completed_summary("first answer"));
+        let second = &state.snapshots[1];
+        assert_eq!(second["history"], *first);
+        assert_eq!(second["compact_saved"], first[1..]);
+        assert_eq!(second["compact"], [completed_summary("first summary")]);
+        assert_eq!(state.compact_prefixes[0], [user]);
+        assert_eq!(
+            state.compact_prefixes[1],
+            [second["compact"].as_slice(), &first[1..]].concat()
+        );
+        let last_turn = vec![current_user(), completed_summary("second answer")];
+        let summary = completed_summary("second summary");
+        assert!(state.block("recent").is_empty());
+        assert_eq!(
+            state.model(),
+            [vec![summary.clone()], last_turn.clone()].concat()
+        );
+        assert_eq!(
+            state.display(),
+            [
+                first.clone(),
+                second["compact"].clone(),
+                last_turn,
+                vec![summary]
+            ]
+            .concat()
+        );
+    }
+    fixture.close(Some(instance)).await;
 }
 
 #[tokio::test]
@@ -1018,14 +1081,14 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
     ];
     {
         let mut state = fixture.commands.lock().unwrap();
-        state.conversation = original[..5].to_vec();
+        state.blocks.insert("recent".into(), original[..5].to_vec());
         state.inference_responses = VecDeque::from([
             oversized_error(),
             completed_summary("checkpoint"),
             completed_summary("resumed"),
         ]);
     }
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1033,15 +1096,17 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
     {
         let state = fixture.commands.lock().unwrap();
         assert_eq!(state.compact_prefixes, vec![original[..4].to_vec()]);
-        assert_eq!(state.snapshots, vec![original.clone()]);
+        assert_eq!(state.snapshots.len(), 1);
+        assert_eq!(state.snapshots[0]["recent"], original);
         assert_eq!(state.inference_tags[0], state.inference_tags[2]);
-        assert_ne!(state.inference_tags[0], state.inference_tags[1]);
+        assert_eq!(state.inference_tags[1], None);
+        assert_eq!(retry_states(&state).len(), 1);
         assert_eq!(
             inference_phases(&state),
             vec![
                 Some("inference".into()),
                 Some("compact".into()),
-                Some("retry".into())
+                Some("inference".into())
             ]
         );
         assert_eq!(
@@ -1052,31 +1117,24 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
                 json!("driver-error-turn")
             ]
         );
+        assert_eq!(state.block("compact"), [completed_summary("checkpoint")]);
+        assert_eq!(state.block("compact_saved"), &original[4..]);
+        assert_eq!(state.block("history"), original);
+        assert_eq!(state.block("recent"), [completed_summary("resumed")]);
         assert_eq!(
-            state.conversation[0],
-            json!({"type":"user","content":"Conversation checkpoint:\ncheckpoint"})
-        );
-        assert_eq!(&state.conversation[1..3], &original[4..]);
-        assert_eq!(state.conversation[3]["content"], "resumed");
-        assert_eq!(
-            state
-                .history
-                .iter()
-                .filter(
-                    |message| message["type"] == "assistant" && message["content"] == "checkpoint"
-                )
-                .count(),
-            1
+            state.display(),
+            [
+                original,
+                vec![
+                    completed_summary("checkpoint"),
+                    completed_summary("resumed")
+                ]
+            ]
+            .concat()
         );
         assert!(
             state
-                .history
-                .iter()
-                .any(|message| message["content"] == "resumed")
-        );
-        assert!(
-            state
-                .history
+                .notifications
                 .iter()
                 .any(|message| message["code"] == "RequestBodyTooLarge")
         );
@@ -1141,43 +1199,39 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
         ];
         {
             let mut state = fixture.commands.lock().unwrap();
-            state.conversation = original[..3].to_vec();
+            state.blocks.insert("recent".into(), original[..3].to_vec());
             state.inference_responses.push_back(oversized_error());
             state.inference_responses.push_back(summary.clone());
         }
-        fixture.wake(&instance);
+        fixture.send_user();
         let commands = fixture.commands.clone();
         fixture
             .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
             .await;
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.conversation, original);
+            assert_eq!(state.model(), original);
             assert!(state.snapshots.is_empty());
             assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
             assert_eq!(
                 inference_phases(&state),
                 vec![Some("inference".into()), Some("compact".into())]
             );
-            let failures = failed_markers(&state);
-            assert_eq!(failures.len(), 2);
-            assert_eq!(
-                failures[0]["tag"]["token"],
-                state.inference_tags[1].as_ref().unwrap()["token"]
-            );
-            assert_ne!(failures[0]["tag"]["token"], failures[1]["tag"]["token"]);
+            assert_eq!(state.notifications.len(), 2);
+            assert_eq!(failed_states(&state).len(), 1);
+            assert_eq!(state.states.last().unwrap()["phase"], "failed");
             assert!(state.inference_responses.is_empty());
             assert!(!state.working);
             assert!(
                 state
-                    .history
+                    .notifications
                     .iter()
                     .any(|message| message["code"] == "RequestBodyTooLarge")
             );
             if summary["code"] == "ResponseStatus" {
                 assert!(
                     state
-                        .history
+                        .notifications
                         .iter()
                         .any(|message| message["message"] == "summary provider failed")
                 );
@@ -1227,26 +1281,25 @@ async fn oversized_body_without_earlier_context_finishes_without_summary_or_repl
         let mut state = fixture.commands.lock().unwrap();
         state.inference_responses.push_back(oversized_error());
     }
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
         .await;
     {
         let state = fixture.commands.lock().unwrap();
-        assert_eq!(state.conversation, original);
+        assert_eq!(state.model(), original);
         assert!(state.snapshots.is_empty());
         assert!(state.compact_prefixes.is_empty());
         assert_eq!(inference_phases(&state), vec![Some("inference".into())]);
         assert!(!state.working);
-        assert_eq!(state.history.len(), 7);
-        assert_eq!(state.history[4]["message"], "No earlier context to compact");
-        assert_eq!(failed_markers(&state).len(), 2);
+        assert_eq!(state.notifications.len(), 2);
         assert_eq!(
-            state.history[5]["tag"]["token"],
-            state.history[3]["tag"]["token"]
+            state.notifications[1]["message"],
+            "No earlier context to compact"
         );
-        assert!(state.history[6]["tag"]["failed"].is_object());
+        assert_eq!(failed_states(&state).len(), 1);
+        assert_eq!(state.states.last().unwrap()["phase"], "failed");
     }
     fixture.close(Some(instance)).await;
 }
@@ -1264,26 +1317,26 @@ async fn other_errors_finish_without_compaction() {
         ];
         {
             let mut state = fixture.commands.lock().unwrap();
-            state.conversation = original[..2].to_vec();
+            state.blocks.insert("recent".into(), original[..2].to_vec());
             state
                 .inference_responses
                 .push_back(json!({"type":"error","code":code,"message":"upstream error"}));
         }
-        fixture.wake(&instance);
+        fixture.send_user();
         let commands = fixture.commands.clone();
         fixture
             .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
             .await;
         {
             let state = fixture.commands.lock().unwrap();
-            assert_eq!(state.conversation, original);
+            assert_eq!(state.model(), original);
             assert!(state.compact_prefixes.is_empty());
             assert_eq!(inference_phases(&state), vec![Some("inference".into())]);
             assert!(state.snapshots.is_empty());
             assert!(!state.working);
-            assert_eq!(state.history.len(), 4);
-            assert_eq!(state.history[2]["code"], code);
-            assert_eq!(failed_markers(&state).len(), 1);
+            assert_eq!(state.notifications.len(), 1);
+            assert_eq!(state.notifications[0]["code"], code);
+            assert_eq!(failed_states(&state).len(), 1);
         }
         fixture.close(Some(instance)).await;
     }
@@ -1303,14 +1356,14 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
     let summary = "a usable summary ".repeat(100);
     {
         let mut state = fixture.commands.lock().unwrap();
-        state.conversation = original[..3].to_vec();
+        state.blocks.insert("recent".into(), original[..3].to_vec());
         state.inference_responses = VecDeque::from([
             oversized_error(),
             completed_summary(&summary),
             completed_summary("resumed"),
         ]);
     }
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1318,21 +1371,19 @@ async fn oversized_body_uses_one_configured_prefix_without_a_second_summary_size
     {
         let state = fixture.commands.lock().unwrap();
         assert_eq!(state.compact_prefixes, vec![original[..2].to_vec()]);
-        assert_eq!(state.snapshots, vec![original.clone()]);
+        assert_eq!(state.snapshots.len(), 1);
+        assert_eq!(state.snapshots[0]["recent"], original);
         assert_eq!(
             inference_phases(&state),
             vec![
                 Some("inference".into()),
                 Some("compact".into()),
-                Some("retry".into())
+                Some("inference".into())
             ]
         );
-        assert_eq!(
-            state.conversation[0]["content"],
-            format!("Conversation checkpoint:\n{summary}")
-        );
-        assert_eq!(&state.conversation[1..3], &original[2..]);
-        assert_eq!(state.conversation[3]["content"], "resumed");
+        assert_eq!(state.model()[0]["content"], summary);
+        assert_eq!(&state.model()[1..3], &original[2..]);
+        assert_eq!(state.model()[3]["content"], "resumed");
     }
     fixture.close(Some(instance)).await;
 }
@@ -1342,9 +1393,8 @@ async fn child_reports_only_current_assistant_branch_and_not_injected_history() 
     let mut fixture = Fixture::new();
     {
         let mut state = fixture.commands.lock().unwrap();
-        let injected = json!({"type":"assistant","content":"historical assistant","sequence":1});
-        state.history.push(injected.clone());
-        state.conversation.push(injected);
+        let injected = json!({"type":"assistant","content":"historical assistant"});
+        state.blocks.insert("recent".into(), vec![injected]);
     }
     let instance = fixture
         .start_arguments(
@@ -1364,7 +1414,7 @@ async fn child_reports_only_current_assistant_branch_and_not_injected_history() 
         for content in ["historical assistant", "done"] {
             assert_eq!(
                 state
-                    .history
+                    .display()
                     .iter()
                     .filter(|item| item["content"] == content)
                     .count(),
@@ -1376,7 +1426,7 @@ async fn child_reports_only_current_assistant_branch_and_not_injected_history() 
 }
 
 #[tokio::test]
-async fn child_error_branch_records_and_forwards_each_error_once() {
+async fn child_error_branch_notifies_and_forwards_each_error_once() {
     let mut fixture = Fixture::new();
     fixture
         .commands
@@ -1404,7 +1454,7 @@ async fn child_error_branch_records_and_forwards_each_error_once() {
         let state = fixture.commands.lock().unwrap();
         assert_eq!(
             state
-                .history
+                .notifications
                 .iter()
                 .filter(|item| item["type"] == "error")
                 .count(),
@@ -1419,19 +1469,19 @@ fn retry_error(code: &str, details: Value, request_id: &str) -> Value {
     json!({"type":"error","code":code,"message":format!("failure {request_id}"),"details":details,"request_id":request_id})
 }
 
-fn failed_markers(state: &Commands) -> Vec<&Value> {
+fn failed_states(state: &Commands) -> Vec<&Value> {
     state
-        .history
+        .states
         .iter()
-        .filter(|message| message["type"] == "tag" && message["tag"].get("failed").is_some())
+        .filter(|state| state["phase"] == "failed")
         .collect()
 }
 
-fn retry_markers(state: &Commands) -> Vec<&Value> {
+fn retry_states(state: &Commands) -> Vec<&Value> {
     state
-        .history
+        .states
         .iter()
-        .filter(|message| message["type"] == "tag" && message["tag"].get("retry").is_some())
+        .filter(|state| state["phase"] == "retry")
         .collect()
 }
 
@@ -1453,7 +1503,7 @@ async fn transient_failures_wait_five_seconds_and_queue_success_with_the_origina
             completed_summary("resumed after retry"),
         ]);
     }
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1466,8 +1516,8 @@ async fn transient_failures_wait_five_seconds_and_queue_success_with_the_origina
             inference_phases(&state),
             vec![
                 Some("inference".into()),
-                Some("retry".into()),
-                Some("retry".into())
+                Some("inference".into()),
+                Some("inference".into())
             ]
         );
         assert!(
@@ -1478,19 +1528,20 @@ async fn transient_failures_wait_five_seconds_and_queue_success_with_the_origina
             state.inference_times[1].duration_since(state.inference_times[0])
                 >= Duration::from_secs(5)
         );
-        let markers = retry_markers(&state);
+        let markers = retry_states(&state);
         assert_eq!(markers.len(), 2);
-        assert!(failed_markers(&state).is_empty());
+        assert_eq!(state.block("recent")[1]["tag"], original_tag);
+        assert_eq!(state.notifications[0]["request_id"], "original");
+        assert!(failed_states(&state).is_empty());
         for (index, marker) in markers.iter().enumerate() {
-            assert_eq!(marker["tag"]["token"], original_tag["token"]);
             assert_eq!(
-                marker["tag"]["retry"],
-                json!({"attempt":index + 1,"total":5,"delay_ms":5000})
+                **marker,
+                json!({"phase":"retry","attempt":index + 1,"total":5,"delay_ms":5000})
             );
         }
         assert_eq!(
             state
-                .history
+                .notifications
                 .iter()
                 .filter(|message| message["type"] == "error")
                 .count(),
@@ -1498,13 +1549,20 @@ async fn transient_failures_wait_five_seconds_and_queue_success_with_the_origina
         );
         assert_eq!(
             state
-                .history
+                .display()
                 .iter()
                 .filter(|message| message["content"] == "resumed after retry")
                 .count(),
             1
         );
-        assert!(state.pending.is_empty());
+        assert_eq!(
+            state
+                .block("recent")
+                .iter()
+                .filter(|m| m["type"] == "user")
+                .count(),
+            state.finished
+        );
         assert_eq!(state.finished, 1);
     }
     let logs = storage_core::read_agent_logs(
@@ -1540,7 +1598,7 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
             )
         })
         .collect();
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1563,17 +1621,13 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
         for pair in state.inference_times.windows(2) {
             assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(5));
         }
-        assert_eq!(retry_markers(&state).len(), 5);
-        let failures = failed_markers(&state);
+        assert_eq!(retry_states(&state).len(), 5);
+        let failures = failed_states(&state);
         assert_eq!(failures.len(), 1);
-        assert_eq!(
-            failures[0]["tag"],
-            json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}})
-        );
-        assert_eq!(state.history.last().unwrap(), failures[0]);
+        assert_eq!(state.states.last().unwrap(), failures[0]);
         assert_eq!(
             state
-                .history
+                .notifications
                 .iter()
                 .filter(|message| message["type"] == "error")
                 .count(),
@@ -1581,7 +1635,14 @@ async fn retry_exhaustion_stops_after_five_additional_inference_attempts() {
         );
         assert!(!state.working);
         assert_eq!(state.finished, 1);
-        assert!(state.pending.is_empty());
+        assert_eq!(
+            state
+                .block("recent")
+                .iter()
+                .filter(|m| m["type"] == "user")
+                .count(),
+            state.finished
+        );
     }
     let logs = storage_core::read_agent_logs(
         fixture
@@ -1665,9 +1726,13 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
             fixture.settle().await;
             {
                 let mut state = fixture.commands.lock().unwrap();
-                state.inference_responses.push_back(retry_error(code, details.clone(), "classified-error"));
+                state.inference_responses.push_back(retry_error(
+                    code,
+                    details.clone(),
+                    "classified-error",
+                ));
             }
-            fixture.wake(&instance);
+            fixture.send_user();
             let commands = fixture.commands.clone();
             fixture
                 .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1680,26 +1745,22 @@ async fn driver_uses_retry_advice_only_for_status_and_provider_errors() {
                     "{code}: {details}"
                 );
                 assert_eq!(
-                    retry_markers(&state).len(),
+                    retry_states(&state).len(),
                     usize::from(expected_retry),
                     "{code}: {details}"
                 );
                 assert_eq!(
                     state
-                        .history
+                        .notifications
                         .iter()
                         .filter(|message| message["type"] == "error")
                         .count(),
                     1
                 );
-                let failures = failed_markers(&state);
+                let failures = failed_states(&state);
                 assert_eq!(failures.len(), usize::from(!expected_retry));
                 if !expected_retry {
-                    assert_eq!(
-                        failures[0]["tag"],
-                        json!({"token":state.inference_tags[0].as_ref().unwrap()["token"],"failed":{}})
-                    );
-                    assert_eq!(state.history.last().unwrap(), failures[0]);
+                    assert_eq!(state.states.last().unwrap(), failures[0]);
                 }
                 assert!(state.compact_prefixes.is_empty());
                 assert_eq!(state.finished, 1);
@@ -1727,7 +1788,7 @@ async fn permanent_failure_during_retry_stops_without_waiting_for_the_remaining_
             completed_summary("must remain unused"),
         ]);
     }
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
         .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
@@ -1735,17 +1796,13 @@ async fn permanent_failure_during_retry_stops_without_waiting_for_the_remaining_
     {
         let state = fixture.commands.lock().unwrap();
         assert_eq!(state.inference_tags.len(), 2);
-        assert_eq!(retry_markers(&state).len(), 1);
-        let failures = failed_markers(&state);
+        assert_eq!(retry_states(&state).len(), 1);
+        let failures = failed_states(&state);
         assert_eq!(failures.len(), 1);
-        assert_eq!(
-            failures[0]["tag"]["token"],
-            state.inference_tags[0].as_ref().unwrap()["token"]
-        );
-        assert_eq!(state.history.last().unwrap(), failures[0]);
+        assert_eq!(state.states.last().unwrap(), failures[0]);
         assert_eq!(
             state
-                .history
+                .notifications
                 .iter()
                 .filter(|message| message["type"] == "error")
                 .count(),
@@ -1768,10 +1825,10 @@ async fn cancelling_driver_during_retry_wait_reaps_timer_and_does_not_start_anot
         .unwrap()
         .inference_responses
         .push_back(retry_error("Timeout", Value::Null, "cancelled-timeout"));
-    fixture.wake(&instance);
+    fixture.send_user();
     let commands = fixture.commands.clone();
     fixture
-        .drive(|| (!retry_markers(&commands.lock().unwrap()).is_empty()).then_some(()))
+        .drive(|| (!retry_states(&commands.lock().unwrap()).is_empty()).then_some(()))
         .await;
     fixture.settle().await;
     let stopped = Instant::now();
@@ -1779,6 +1836,6 @@ async fn cancelling_driver_during_retry_wait_reaps_timer_and_does_not_start_anot
     assert!(stopped.elapsed() < Duration::from_secs(5));
     let state = commands.lock().unwrap();
     assert_eq!(state.inference_tags.len(), 1);
-    assert_eq!(retry_markers(&state).len(), 1);
+    assert_eq!(retry_states(&state).len(), 1);
     assert_eq!(state.finished, 0);
 }

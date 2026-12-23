@@ -8,7 +8,6 @@ pub enum StorageErrorKind {
     InvalidRequest,
     InvalidRecord,
     SchemaMismatch,
-    LifecycleMismatch,
     BlockMissing,
     BlockConflict,
     InvalidRange,

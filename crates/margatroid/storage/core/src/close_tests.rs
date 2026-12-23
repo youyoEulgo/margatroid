@@ -47,7 +47,7 @@ fn busy_close_keeps_connection_for_retry_and_blocks_business_access() {
 }
 
 #[test]
-fn close_waits_for_active_management_gate_and_releases_temp_data() {
+fn close_waits_for_active_management_gate_and_releases_pages() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(
         &dir.path().join("state.sqlite"),
@@ -55,14 +55,7 @@ fn close_waits_for_active_management_gate_and_releases_temp_data() {
         "",
     )
     .unwrap();
-    execute_storage(
-        &storage,
-        StorageOperation::CreateBlock {
-            name: "temporary".into(),
-            instance: Some("vm".into()),
-        },
-    )
-    .unwrap();
+    assert!(storage.database.shared.pages.lock().unwrap().is_some());
     let guard = storage.database.shared.connection.lock().unwrap();
     let closer = storage.clone();
     let (started, start) = std::sync::mpsc::channel();
@@ -80,6 +73,6 @@ fn close_waits_for_active_management_gate_and_releases_temp_data() {
     drop(guard);
     completion.recv().unwrap().unwrap();
     worker.join().unwrap();
-    assert!(storage.database.shared.temporary.lock().unwrap().is_empty());
+    assert!(storage.database.shared.pages.lock().unwrap().is_none());
     assert!(!storage.is_open());
 }

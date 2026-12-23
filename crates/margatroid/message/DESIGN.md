@@ -20,8 +20,8 @@ TypeName：中文名称，可见性类型--用途
 
 ```text
 crate margatroid_message：纯数据，仅依赖标准库、serde、serde_json。
-五个公开类型均支持Clone、Debug、PartialEq、Serialize、Deserialize。
-结构体字段公开（Message除外）；消息对象和三个嵌套结构体拒绝未知字段。
+消息值类型支持Clone、Debug、PartialEq、Serialize、Deserialize；泛型序列由条目类型决定可用的派生能力。
+结构体字段公开（MessageSequence除外）；消息对象和三个嵌套结构体拒绝未知字段。
 ```
 
 ## 类型
@@ -29,6 +29,10 @@ crate margatroid_message：纯数据，仅依赖标准库、serde、serde_json�
 公开：
 
 ```text
+PageSource<T>：Any + Send + Sync，宿主实现
+    load(&self, indices: &[usize]) -> Result<Vec<T>,String>--按请求顺序读取
+Entry<T>：Inline(T) | Stored(Arc<dyn PageSource<T>>, usize)--后者仅按源指针和偏移比较，调试只打印偏移
+Budget(usize)：私有，Write::write扣减剩余字节，不存储输出，flush直接成功
 Media：媒体，结构体
     media_type: String
     data: String
@@ -41,8 +45,7 @@ TokenUsage：单次用量，结构体
     output_tokens: u64
     cache_hit_tokens: Option<u64>--None输出null
 AgentMessage：单条消息，枚举--对象以type区分变体
-    四个变体各自先声明以下三个字段，直接位于消息对象内：
-        sequence: Option<u64>
+    四个变体各自先声明以下两个字段，直接位于消息对象内：
         tag: Option<Map<String, Value>>--出现时调用object
         extension: Option<Map<String, Value>>--出现时调用object
     System (system)
@@ -64,18 +67,25 @@ AgentMessage：单条消息，枚举--对象以type区分变体
         data: Vec<Media>
         failed: bool
     变体中Option缺省为None，None不输出；Vec缺省为空，空数组仍输出。
-Message：不可变序列，元组结构体--直接按消息数组读写
-    私有0: Arc<[Arc<AgentMessage>]>
-    new(Vec<AgentMessage>) -> Self--逐条移入Arc，按原顺序收集成共享切片
+MessageSequence<T = Arc<AgentMessage>>：不可变序列，元组结构体--默认实例按消息数组读写
+    私有0: Repr<T> = Values(Arc<[T]>) | Pointers(Arc<[Entry<T>]>)；仅Values允许序列化，反序列化只创建Values。
+    deferred(source: Arc<dyn PageSource<T>>, len: usize) -> Self--空序列返回Values，否则逐项绑定源和索引
+    entries(&self) -> impl Iterator<Item=Entry<T>>--内存值转Inline，引用保持源身份
+    is_materialized(&self) -> bool--判断Values
+    materialize(&self) -> Result<Self,String>--T: Serialize + 'static，连续同源批量load并检查条目数，用Budget累计各批序列化字节，超过64 MiB失败；不缓存正文
+    私有subsequence(&self, start: usize, end: usize) -> Self--按原表示复制范围
+    from_items(Vec<T>) -> Self--T: Clone，移动有序条目到共享切片
+    new(Vec<AgentMessage>) -> Self--仅默认实例，逐条移入Arc，按原顺序收集成共享切片
     len(&self) -> usize--切片长度
     empty(&self) -> bool--切片是否为空
-    items(&self) -> &[Arc<AgentMessage>]--借用切片
+    items(&self) -> &[T]--只借用已物化切片，不隐式读取
     concat(&self, other: &Self) -> Self--先本序列后other，克隆条目引用收集
     私有offset(&self, i: i64) -> i128--转i128，负数加长度，非负不变
     index(&self, i: i64) -> Option<Self>--offset转usize失败或越界返回None，否则克隆该引用组成单条序列
     slice(&self, start: Option<i64>, end: Option<i64>) -> Self
         起止缺省为0和长度，显式值按offset换算后截到[0,长度]。
         克隆[start,max(start,end))内的条目引用组成新序列。
+    以下三个内容检查方法仅默认实例提供：
     has_tool_calls(&self) -> bool--存在Assistant的tool_calls非空
     has_reasoning(&self) -> bool--存在Assistant的reasoning为Some且字符串非空
     has_data(&self) -> bool--存在User或ToolCall的data非空
@@ -96,8 +106,9 @@ assistant_stop_reason<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>,
 # 持有关系
 
 ```text
-Message
-└── Arc<[Arc<AgentMessage>]>
+MessageSequence<T>
+├── Pointers → Arc<[Entry<T>]> → Inline(T) 或 Stored(共享源,索引)
+└── Values → Arc<[T]>，默认T为Arc<AgentMessage>
     ├── System
     ├── User → Vec<Media>
     ├── Assistant → Vec<ToolCall>、Option<TokenUsage>

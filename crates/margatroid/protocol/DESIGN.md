@@ -31,14 +31,14 @@ valid_request_id(id: &str) -> bool
     行为：检查非空白、无控制字符及512字节上限。
 
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
-    行为：检查服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及完整消息序号关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
+    行为：检查服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及生成消息的类型与标签关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
         agent.usage.res及agent.usage.sync要求合法address。失败响应要求error，禁止出现revision和usage；成功响应和同步要求完整usage及revision。revision为0时五项计数必须全零，否则为不超过i64::MAX的真实正序号，协议层只校验范围。
         服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条审计聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
         agent.ui.res成功必须出现可空ui，失败省略ui并提供error；agent.ui.sync始终出现ui及error，error非空时ui为null。
 
 validate_value / validate_internal_message_fields / require_fields
-    行为：validate_value仅对客户端参数检查递归预算及媒体；validate_internal_message_fields检查已删除旧消息字段及真实正sequence，require_fields检查必有字段；不推断领域权限或实例受理。
+    行为：validate_value仅对客户端参数检查递归预算及媒体；validate_internal_message_fields拒绝sequence等已删除消息字段，require_fields检查必有字段；不推断领域权限或实例受理。
 
 validate_ui_bundle(value: &AgentUiBundleDto) -> Result<(), ProtocolError>
     行为：校验sha256内容摘要格式、entry=index.html、files路径唯一且升序、相对路径段、媒体类型及标准base64；不设置完整网络信封字节上限。
@@ -78,9 +78,9 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentTurnAbort { id: String, message: AgentTurnAbortDto }
     AgentTaskReq { id: String, message: AgentTargetDto }
     AgentUsageReq { id: String, message: AgentTargetDto }--agent.usage.req，校验目标地址
-    AgentHistoryReq { id: String, message: AgentRecordsQueryDto }
     AgentLogReq { id: String, message: AgentRecordsQueryDto }
     AgentMclReq { id: String, message: AgentRecordsQueryDto }
+    AgentDriverSend { id: String, message: AgentDriverSendDto }
     AgentMessageSend { id: String, message: AgentMessagesDto }
     AgentEvaluate { id: String, message: AgentEvaluateDto }
     AgentConfigGet { id: String, message: AgentTargetDto }
@@ -95,12 +95,11 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentBlockAppend { id: String, message: AgentBlockMessagesDto }
     AgentBlockRead { id: String, message: AgentBlockDto }
     AgentBlockEdit { id: String, message: AgentBlockEditDto }
-    AgentBlockSnapshot { id: String, message: AgentBlockDto }
-    AgentBlockSnapshots { id: String, message: AgentBlockDto }
+    AgentBlockSnapshot { id: String, message: AgentBlockSnapshotDto }
+    AgentBlockSnapshots { id: String, message: AgentTargetDto }
     AgentBlockRestore { id: String, message: AgentBlockRestoreDto }
     AgentTurnStart { id: String, message: AgentTargetDto }
     AgentTurnFinish { id: String, message: AgentTurnAbortDto }
-    AgentWake { id: String, message: AgentTargetDto }
     AgentToolImport { id: String, message: AgentToolImportDto }
     AgentToolCall { id: String, message: AgentToolCallDto }
 
@@ -130,13 +129,14 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     AgentTaskSync { address: AddressDto, tasks: Vec<AgentTaskDto> }
     AgentUsageRes { id: String, success: bool, address: String, revision: Option<u64>, usage: Option<AgentTokenUsageDto>, error: Option<ProtocolErrorDto> }
     AgentUsageSync { address: String, revision: u64, usage: AgentTokenUsageDto }
-    AgentHistoryRes { id: String, success: bool, address: AddressDto, records: Option<Vec<HistoryMessageDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentLogRes { id: String, success: bool, address: AddressDto, records: Option<Vec<AgentLogRecordDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentLogSync { address: AddressDto, records: Vec<AgentLogRecordDto> }
     AgentMclRes { id: String, success: bool, address: AddressDto, records: Option<Vec<AgentMclRecordDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentMclSync { address: AddressDto, records: Vec<AgentMclRecordDto> }
     AgentMessageChunkSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: String, sequence: u64, content: String, reasoning: String }
-    AgentMessageFullSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: Option<String>, history_sequence: Option<u64>, message: AgentMessageDto, error: Option<ProtocolErrorDto> }
+    AgentDriverNotify { address: AddressDto, value: Value }
+    AgentBlockSync { address: AddressDto, revision: u64 }
+    AgentMessageFullSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: String, message: AgentMessageDto }
     AgentOperationResult(AgentOperationResultDto)
 
     id(&self) -> Option<&str>
@@ -214,7 +214,7 @@ AgentRecordsQueryDto
     行为：
         双边界要求after_sequence < before_sequence，sequence不解释为offset或条数
         无下界时读取上界前最近limit条；有下界时读取区间内最早limit条；响应始终sequence升序
-        三种记录共享查询形状但各自访问所属记录域，日志序号不能用作消息或操作审计游标
+        日志与操作审计共享查询形状，各自使用独立游标
 AgentMessagesDto { address: AddressDto, messages: Vec<AgentMessageDto> }
     行为：客户端操作validate_messages要求标准消息且禁止提供sequence；发送只接受非空User序列，工具调用仅接受单条Assistant。
 AgentEvaluateDto { address: AddressDto, expression: String }
@@ -225,12 +225,14 @@ AgentConfigUpdateDto { address: AddressDto, content: String, revision: String }
 AgentWrapperSetDto { address: AddressDto, alias: Option<String> }
     行为：required_nullable_alias要求字段存在，显式null为None；parse_client_message拒绝trim后为空的字符串，其他字符串保留原文。
 AgentModelSetDto { address: AddressDto, parameters: serde_json::Map<String, Value> }
-AgentBlockCreateDto { address: AddressDto, block: String, temporary: bool }--省略temporary取false
+AgentDriverSendDto { address: AddressDto, value: Value }--必填任意JSON，仅检查结构预算
+AgentBlockCreateDto { address: AddressDto, block: String }
 AgentBlockMessagesDto { address: AddressDto, block: String, messages: Vec<AgentMessageDto> }
 AgentBlockEditDto { address: AddressDto, block: String, index: u64, revision: String, messages: Vec<AgentMessageDto> }
     行为：parse_client_message对Read和Edit调用validate_target(address)、validate_identifier(block)。Edit另要求valid_revision(revision)、messages长度不超过1，再调用validate_messages校验原始数组，禁止显式sequence（包括null）。
 AgentBlockDto { address: AddressDto, block: String }
-AgentBlockRestoreDto { address: AddressDto, block: String, id: u64 }
+AgentBlockSnapshotDto { address: AddressDto, name: Option<String> }--缺省省略，存在时present_string要求字符串
+AgentBlockRestoreDto { address: AddressDto, id: u64 }
 AgentToolImportDto { address: AddressDto, alias: String, locator: String }
 AgentToolCallDto { address: AddressDto, messages: Vec<AgentMessageDto>, turn: Option<String> }
     行为：parse_client_message检查各操作的绝对节点地址。expression非空白、不含NUL且最多16KiB；path非空白、无控制字符且最多4096字节。
@@ -256,6 +258,7 @@ WorkspaceAgentInfoDto
     previous_node_name: Option<String>
     previous_alias: Option<String>
 AgentStateDto
+    driver_state: Option<Value>--必填可空，不按消息解释
     行为：status严格为starting/running/closing，turn通过独立消息提供，不保留旧ready/working/restarting/failed枚举。
     address: AddressDto
     workspace: AddressDto
@@ -312,27 +315,21 @@ AgentTaskDto
 
 ```text
 AgentMessageDto：厂商无关消息枚举
-    System { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String }
-    User { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
-    Assistant { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
-    ToolCall { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
-    Inject { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, messages: Vec<AgentMessageDto> }
-    Error { sequence: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, message: String, request_id: Option<String>, code: Option<String>, details: Option<Value> }
-    Tag { sequence: Option<u64>, tag: Map<String,Value>, extension: Option<Map<String,Value>> }
-    行为：JSON type为system/user/assistant/tool_call/inject/error/tag；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象；Tag的tag对象必填。sequence存在时要求真实正整数形状。
-        inject_messages复用本枚举解码，再限制为System/User/Assistant/ToolCall四种；messages必填，保持原顺序及各项自有tag与extension。
-        标签对象内部按任意JSON值保存；客户端入站参数内的tag和extension受结构预算约束，服务端出站不累计此预算，载荷保持不透明。纯Tag提供type、sequence、tag及可选extension。
-        data为媒体数组，reasoning和content各保存一份；codec按sequence/role/content/data/tool_call/payload重建，payload仅保存剩余字段及各一份tag和extension。
+    System { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String }
+    User { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
+    Assistant { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
+    ToolCall { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
+    行为：JSON type为system/user/assistant/tool_call；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象。deny_unknown_fields拒绝未知字段，包括值为null的sequence。
+        标签对象内部按任意JSON值保存；客户端入站参数内的tag和extension受结构预算约束，服务端出站不累计此预算，载荷保持不透明。
+        data为媒体数组，reasoning和content各保存一份。
 assistant_stop_reason(deserializer: D) -> Result<Option<String>,D::Error>
     行为：字段存在时要求completed、tool_calls、length或content_filter字符串，返回Some；字段省略时使用None。
 message_tag(deserializer: D) -> Result<Option<Map<String,Value>>,D::Error>
     行为：字段存在时反序列化为对象并返回Some。
-inject_messages(deserializer: D) -> Result<Vec<AgentMessageDto>,D::Error>
-    行为：解码消息数组后核对四种基础类型，其余类型返回解码错误。
 validate_agent_message_metadata(value: &Value) -> Result<(),ProtocolError>
-    行为：校验tag及extension对象、纯Tag字段与inject基础消息范围，Assistant的stop_reason要求四种标准值；完整tag与extension载荷保持各自不透明语义。
+    行为：校验tag及extension对象，Assistant的stop_reason要求四种标准值；完整tag与extension载荷保持各自不透明语义。
 validate_value(value: &Value, depth: usize, nodes: &mut usize, inspect_images: bool) -> Result<(),ProtocolError>
-    行为：validate_messages先按standard_messages限定操作消息数组为system/user/assistant/tool_call，再按原始JSON检查消息元数据、序号、媒体与累计结构预算（深度64、节点100000）。配置value、模型parameters、消息tag与extension内容只作结构预算检查。
+    行为：validate_messages先按standard_messages限定操作消息数组为system/user/assistant/tool_call，再按原始JSON检查消息元数据、已删除字段、媒体与累计结构预算（深度64、节点100000）。配置value、模型parameters、消息tag与extension内容只作结构预算检查。
 
 UserImageDto
     media_type: String
@@ -351,13 +348,6 @@ TokenUsageDto
     input_tokens: u64
     output_tokens: u64
     cache_hit_tokens: Option<u64>
-HistoryMessageDto
-    sequence: u64
-    turn: Option<String>
-    kind: String
-    content: String
-    payload: AgentMessageDto
-    created_at_ms: u64
 AgentLogRecordDto
     sequence: u64
     created_at_ms: u64
@@ -382,10 +372,8 @@ AgentMclRecordDto
 AgentMessageChunkSync累计文本约束
     content、reasoning必须同时存在且为字符串；未收到对应内容时为""，不省略、不使用null。
     chunk及full顶层tag是必填nullable对象，None序列化为null，Some保持Driver自定义对象。
-    同次生成冻结tag并附到成功assistant及失败error；生成full的message.tag与顶层tag相同，空标签时消息省略tag。
-    generation=null的持久full顶层tag为null，message.tag继续保留落库标签。纯tag历史和带标签消息使用真实sequence。
-    每条表示同一generation截至sequence的完整已接受文本，至少一侧非空；未知delta字段严格拒绝，不提供旧格式别名。
-    sequence用于丢弃同generation迟到或重复快照，跳号不需要补拼前缀；不冒充持久消息sequence。
+    同次生成冻结tag并附到成功assistant；生成full的message.tag与顶层tag相同，空标签时消息省略tag。
+    每条表示同一generation截至sequence的完整已接受文本，至少一侧非空；按正整数sequence丢弃重复或迟到快照，严格拒绝delta。
     chunk不承载工具参数增量、usage或stop_reason，完整生成结果仍由原AgentMessageFullSync交付。
 AgentOperationResultDto
     kind: AgentOperationResultKind--wire名type，ServerWire最后一个variant直接使用该结构，不另加标签
@@ -394,12 +382,12 @@ AgentOperationResultDto
     data: Option<serde_json::Value>
     error: Option<ProtocolErrorDto>
 AgentOperationResultKind：对应请求名追加.result
-    MessageSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ConfigRead / ConfigUpdate / WrapperSet / ModelSet
+    MessageSend / DriverSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ConfigRead / ConfigUpdate / WrapperSet / ModelSet
     BlockCreate / BlockSet / BlockAppend / BlockRead / BlockEdit / BlockSnapshot / BlockSnapshots / BlockRestore
-    TurnStart / TurnFinish / Wake / ToolImport / ToolCall
+    TurnStart / TurnFinish / ToolImport / ToolCall
     行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求valid_message_result(data)；BlockRead要求对象仅含通过valid_revision的revision字符串和通过valid_message_result的messages。ConfigGet要求对象，ConfigRead要求对象仅含不限长度的content字符串和通过valid_revision的revision字符串，BlockSnapshots要求timeline对象和snapshots数组；其余含BlockEdit要求布尔true。配置与错误详情不按消息解释。
 valid_message_result(value: &Value) -> Result<bool, ProtocolError>
-    行为：先validate_internal_message_fields，允许合法历史sequence；再要求standard_messages且可解码为Vec<AgentMessageDto>。
+    行为：先validate_internal_message_fields，拒绝消息携带sequence；再要求standard_messages且可解码为Vec<AgentMessageDto>。
 ```
 
 # error
@@ -436,6 +424,6 @@ agent.turn.abort使用address、turn精确选择原目标，agent.turn.abort.res
 agent.task.req/res/sync使用address；res和sync均提供全部活跃任务和完整输出窗口，不分块、不带removed补丁。
 任务查询和同步不调用脚本task_read、不推进其共享游标、不清除replaced标记、不触发finish。
 finish真实清理后移除任务，集合不提供completed=true条目或完成缓存；后续read/send/finish返回TaskMissing。
-agent.message.chunk.sync与agent.message.full.sync是生成内容通知；full携带完整消息和可选持久序号，不恢复独立finished消息。
-full.history_sequence非null时必须等于message.sequence；null不伪造序号，生成失败或落库失败通过full.error表达。
+agent.message.chunk.sync与agent.message.full.sync是生成内容通知；full仅携带成功生成的完整assistant，generation是合法请求标识，turn必填可空，message不带sequence。
+推理失败通过独立日志或通知报告。agent.driver.notify的value为任意JSON，agent.block.sync的revision为u64变更号；两者均无请求id。
 ```

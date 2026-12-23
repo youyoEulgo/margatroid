@@ -154,6 +154,14 @@ impl Drop for AgentViews {
     }
 }
 
+fn replace_changed<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    if *slot == value {
+        return false;
+    }
+    *slot = value;
+    true
+}
+
 pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
     let targets = crate::sync_selectors();
     let view = Arc::new(Mutex::new((0, Vec::<AgentStateDto>::new())));
@@ -269,10 +277,25 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
             let Some(row) = view.1.iter_mut().find(|row| row.address == address) else {
                 return;
             };
-            let before = row.clone();
-            match value {
-                agent_core::AgentPublicUpdate::Tools(tools) => {
-                    row.tools = tools
+            let notify = |message| match encoded(message) {
+                Ok(frame) => public.clients.send_ordered(&public.targets, frame),
+                Err(_) => tracing::warn!("failed to encode Agent notification"),
+            };
+            let changed = match value {
+                agent_core::AgentPublicUpdate::DriverState(value) => {
+                    replace_changed(&mut row.driver_state, value)
+                }
+                agent_core::AgentPublicUpdate::Notification(value) => {
+                    drop(view);
+                    return notify(ServerMessage::AgentDriverNotify { address, value });
+                }
+                agent_core::AgentPublicUpdate::MemoryChanged(revision) => {
+                    drop(view);
+                    return notify(ServerMessage::AgentBlockSync { address, revision });
+                }
+                agent_core::AgentPublicUpdate::Tools(tools) => replace_changed(
+                    &mut row.tools,
+                    tools
                         .into_iter()
                         .map(|tool| AgentToolDto {
                             alias: tool.alias,
@@ -282,20 +305,24 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                             owner_task_id: tool.owner_task_id,
                             binding: tool.binding,
                         })
-                        .collect()
-                }
-                agent_core::AgentPublicUpdate::Sandboxes(values) => {
-                    row.sandboxes = values
+                        .collect(),
+                ),
+                agent_core::AgentPublicUpdate::Sandboxes(values) => replace_changed(
+                    &mut row.sandboxes,
+                    values
                         .into_iter()
                         .map(|(alias, path)| AgentSandboxDto {
                             alias,
                             path: path.to_string_lossy().into_owned(),
                         })
-                        .collect()
+                        .collect(),
+                ),
+                agent_core::AgentPublicUpdate::Sandbox(value) => {
+                    replace_changed(&mut row.sandbox, value)
                 }
-                agent_core::AgentPublicUpdate::Sandbox(value) => row.sandbox = value,
-                agent_core::AgentPublicUpdate::Model(value) => {
-                    row.model = value.map(|model| AgentModelDto {
+                agent_core::AgentPublicUpdate::Model(value) => replace_changed(
+                    &mut row.model,
+                    value.map(|model| AgentModelDto {
                         id: model.id,
                         model: model.model,
                         provider: model.provider,
@@ -303,10 +330,10 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                         context_window_tokens: model.context_window_tokens,
                         thinking: model.thinking,
                         reasoning_effort: model.reasoning_effort,
-                    })
-                }
-            }
-            if *row == before {
+                    }),
+                ),
+            };
+            if !changed {
                 return;
             }
             view.0 += 1;

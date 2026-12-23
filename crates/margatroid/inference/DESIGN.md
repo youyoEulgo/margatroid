@@ -202,7 +202,7 @@ supervise_inference(context: InferenceContext) -> Future<Output = ()>
         已确认的provider或流错误立即通过原reply交付一次；
         后台继续等待worker真实join，不提前释放ActiveInference。
         用户中止且清理成功返回冻结内容的Completed结果；
-        清理预算耗尽及时返回CleanupFailed并发送完整error同步，原监督继续真实清理；若先前已交付终态则只记录CleanupFailed诊断并继续真实清理，不再次回复oneshot或发送第二条full。
+        清理预算耗尽及时返回CleanupFailed，不发送full，原监督继续真实清理；若先前已交付终态则只记录CleanupFailed诊断并继续真实清理，不再次回复oneshot或发送第二条full。
         不写历史、不执行工具、不重试推理。
 
 notify_cleanup(handle: InferenceHandle, events: RuntimeEventSender, cleanup: InferenceCleanupFinished) -> Future<Output = ()>
@@ -253,7 +253,7 @@ push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
         不发送delta，不按reasoning布尔值选择某一侧单独追加；任一侧变化时两侧都随快照交付。
         address/turn/tag/generation保持本次执行身份，sequence为同一生成的文本快照序号，不是历史序号，也不是上游SSE数量。
         发送发生在累积器提交之后且接受门锁外，慢连接不阻塞累积器；队列Full/Closed按既有规则关闭受影响连接，不因单帧字节数关闭连接，不截断累计文本或回退为增量。
-        生成结束仍经push_full发送原完整消息及终态，chunk不携带半成品tool_calls、usage、stop_reason或持久序号。
+        生成成功经push_full发送完整消息及终态，chunk不携带半成品tool_calls、usage、stop_reason或持久序号。
 
 prepare_domain(request: &InferenceRequest, route: &ModelRoute, tools: Vec<InferenceToolDefinition>, session_identity: String, session_extension: Option<String>) -> Result<DomainRequest,InferenceError>
     行为：复制请求内容与通用参数，使用route.model，携带独立稳定身份与不透明会话状态快照并调用normalize。
@@ -263,14 +263,13 @@ commit_session_extension(context: &InferenceContext, value: String) -> Future<Ou
 handle_session_commit(world: &mut World, commit: InferenceSessionCommit)
     行为：验证cancel/source、Agent实际实例及非Closing、当前ActiveInference请求id、同一来源Arc及句柄未取消后调用WorldAgentExt::agent_set_session_extension；Agent插件回调负责数据库先于内存更新。旧来源拒绝写回，通过reply.send返回结果。
 finish_inference(context: &mut InferenceContext, result: Result<InferenceResponse, InferenceError>)
-    行为：关闭接受门，认领唯一reply时先调用push_full投影本次完整结果，再通过原oneshot发送result；不写历史或确认持久化。
+    行为：关闭接受门，认领唯一reply时只对Ok调用push_full，再通过原oneshot发送result；Err原样返回供调用方处理，不生成错误消息或full。
 
-push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &InferenceError>)
+push_full(delivery: &mut StreamDelivery, response: &InferenceResponse)
     行为：
-        生成agent.message.full.sync，携带address、turn、tag、generation及history_sequence=null，不输出消息sequence。
+        生成agent.message.full.sync，携带address、turn、tag、generation及message，不输出history_sequence、error或消息sequence。
         成功转换为完整内部assistant，提供extension时附入消息，会话扩展只提交World：reasoning/content、tool_calls、usage、stop_reason及request_id；工具name映射tool_name、arguments JSON值编码成字符串，空可选字段省略。
-        失败转换内部error消息并保留request_id、稳定code及可选details，full.error含code/message；不制造assistant正文或持久序号，不带replay/data。
-        tag存在时将其克隆到完整assistant/error消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
+        tag存在时将其克隆到完整assistant消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
 
 push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value)
     行为：编码一次具体有序帧，调用Clients.send_scoped直接选择当次webui投递；Full/Closed取消对应慢连接，不丢弃单个chunk后继续冒充完整流，不等待网络或改变领域推理结果。
@@ -324,7 +323,7 @@ StreamDelivery：前端出口，私有类型
     id: String--生成关联，wire中为generation，不是前端请求id
     agent: String--wire中为address
     turn: Option<String>
-    tag: Option<serde_json::Value>--请求受理时克隆固定，chunk/full顶层始终出现，None输出null；完整assistant/error消息在Some时携带同一对象
+    tag: Option<serde_json::Value>--请求受理时克隆固定，chunk/full顶层始终出现，None输出null；完整assistant消息在Some时携带同一对象
     clients: Clients
     diagnostic_storage: Option<AgentStorage>--受理时从同一Agent捕获的既有存储，供HTTP worker报告，不进入Client载荷
     source_alive: Arc<AtomicBool>--本次InferenceHandle持有的来源租约，不来自Agent字段；Agent关闭或实际来源替换时显式退休；普通取消与回合中止保留租约，允许同generation终态full

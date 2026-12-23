@@ -93,68 +93,18 @@ pub(crate) fn page<T>(
     })
 }
 
-pub fn read_message_page(
-    storage: &AgentStorage,
-    query: RecordRange,
-) -> Result<RecordPage<StoredHistoryRecord>, StorageError> {
-    read(storage, |db| {
-        page(db, "agent_messages", query, |db, id| {
-            let (row, turn, time) = db
-                .query_row(
-                    &format!(
-                        "SELECT {},turn,created_at_ms FROM agent_messages WHERE sequence=?1",
-                        messages::COLUMNS
-                    ),
-                    [id],
-                    |r| {
-                        Ok((
-                            messages::from_row(r, 0)?,
-                            r.get::<_, Option<String>>(6)?,
-                            r.get::<_, i64>(7)?,
-                        ))
-                    },
-                )
-                .map_err(read_err)?;
-            let content = row
-                .content
-                .clone()
-                .ok_or_else(|| schema_err("missing message content"))?;
-            let payload = messages::join(row, true)?;
-            Ok(StoredHistoryRecord {
-                sequence: u64::try_from(id).map_err(schema_err)?,
-                record: HistoryRecord {
-                    source: None,
-                    turn,
-                    kind: "message".into(),
-                    content,
-                    payload,
-                    created_at_ms: Some(u64::try_from(time).map_err(schema_err)?),
-                },
-            })
-        })
-    })
-}
-
 pub fn read_mcl_page(
     storage: &AgentStorage,
     query: RecordRange,
 ) -> Result<RecordPage<StoredHistoryRecord>, StorageError> {
     read(storage, |db| {
         page(db, "mcl_records", query, |db, id| {
-            let (source,turn,content,payload,time) = db.query_row("SELECT source,turn,content,payload,created_at_ms FROM mcl_records WHERE sequence=?1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)?))).map_err(read_err)?;
-            let payload = serde_json::from_str(&payload).map_err(schema_err)?;
-            validate_payload("mcl", &payload).map_err(schema_err)?;
-            Ok(StoredHistoryRecord {
-                sequence: u64::try_from(id).map_err(schema_err)?,
-                record: HistoryRecord {
-                    source: Some(source),
-                    turn,
-                    kind: "mcl".into(),
-                    content,
-                    payload,
-                    created_at_ms: Some(u64::try_from(time).map_err(schema_err)?),
-                },
-            })
+            db.query_row(
+                "SELECT sequence,source,turn,content,payload,created_at_ms FROM mcl_records WHERE sequence=?1",
+                [id],
+                |row| Ok(mcl_record(row)),
+            )
+            .map_err(read_err)?
         })
     })
 }
@@ -188,7 +138,6 @@ pub(crate) fn record_watermarks(db: &Connection) -> Result<RecordWatermarks, Sto
         .and_then(|n| u64::try_from(n).map_err(schema_err))
     };
     Ok(RecordWatermarks {
-        message: max("agent_messages")?,
         mcl: max("mcl_records")?,
         agent_log: max("agent_logs")?,
     })
@@ -203,11 +152,11 @@ mod tests {
     #[test]
     fn actual_range_queries_use_primary_key_search_for_all_directions() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE agent_messages(sequence INTEGER PRIMARY KEY)")
+        db.execute_batch("CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY)")
             .unwrap();
         for order in ["ASC", "DESC"] {
             for upper in ["<", "<="] {
-                let sql = page_sql("agent_messages", order, upper);
+                let sql = page_sql("mcl_records", order, upper);
                 let plan = db
                     .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                     .unwrap()

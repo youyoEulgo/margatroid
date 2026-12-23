@@ -241,7 +241,7 @@ async fn shutdown(app: &mut App) {
 }
 
 #[tokio::test]
-async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_history_but_not_temp() {
+async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot() {
     let (root, mut app, workspace) = fixture().await;
     let (first, record, source) = mount(&mut app, workspace, "coder", "driver-one").await;
     let entity = first.entity();
@@ -270,30 +270,41 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         .unwrap()
         .clone();
     let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
-    let message = json!({"type":"user","content":"persistent content","extension":{"opaque":"message-state"},"data":[]});
+    let message = json!({"type":"user","content":"persistent content","tag":{"token":"first"},"extension":{"opaque":"message-state"},"data":[]});
+    let note = json!({"type":"system","content":"snapshot content"});
     let saved = serde_json::from_value(json!([message])).unwrap();
     for action in [
         HostAction::Create {
             block: "saved".into(),
-            temporary: false,
         },
         HostAction::Append {
             block: "saved".into(),
             messages: saved,
         },
-        HostAction::HistoryAppend(serde_json::from_value(json!([message])).unwrap()),
         HostAction::Create {
-            block: "scratch".into(),
-            temporary: true,
+            block: "notes".into(),
         },
         HostAction::Append {
-            block: "scratch".into(),
-            messages: serde_json::from_value(json!([{"type":"user","content":"temporary"}]))
-                .unwrap(),
+            block: "notes".into(),
+            messages: serde_json::from_value(json!([note])).unwrap(),
         },
+        HostAction::Snapshot {
+            name: Some("checkpoint".into()),
+        },
+        HostAction::Clear {
+            block: "notes".into(),
+        },
+        HostAction::SetDriverState(Some(json!({"stage":"before-restart"}))),
     ] {
         drive_gateway(&mut app, host(action)).await.unwrap();
     }
+    assert_eq!(
+        app.world()
+            .get_component::<Agent>(entity)
+            .unwrap()
+            .driver_state(),
+        Some(json!({"stage":"before-restart"}))
+    );
     let old_storage = app
         .world()
         .get_component::<AgentStorage>(entity)
@@ -302,11 +313,8 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
     stop(&mut app, "/demo/coder").await;
     assert!(!old_storage.is_open());
     assert!(
-        storage_core::execute_storage(
-            &old_storage,
-            storage_core::StorageOperation::ReadAgentMessages
-        )
-        .is_err()
+        storage_core::execute_storage(&old_storage, storage_core::StorageOperation::ReadMclRecords)
+            .is_err()
     );
     let (second, reused, source) = mount(&mut app, workspace, "coder", "driver-two").await;
     assert_eq!(record.id, reused.id);
@@ -319,9 +327,15 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
             .instance()
     );
     let restored_agent = app.world().get_component::<Agent>(second.entity()).unwrap();
+    assert_eq!(restored_agent.driver_state(), None);
     assert_eq!(restored_agent.session_identity(), session_identity);
     assert_eq!(restored_agent.session_extension(), Some(extension.as_str()));
-    let storage_session = storage_core::read_session_state(app.world().get_component::<AgentStorage>(second.entity()).unwrap()).unwrap();
+    let storage_session = storage_core::read_session_state(
+        app.world()
+            .get_component::<AgentStorage>(second.entity())
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(storage_session.identity, session_identity);
     assert_eq!(
         storage_session.extension.as_deref(),
@@ -341,28 +355,46 @@ async fn close_and_reopen_keeps_registered_identity_persistent_blocks_and_histor
         )
     };
     let restored = drive_gateway(&mut app, evaluate("saved")).await.unwrap();
-    assert_eq!(serde_json::to_value(restored).unwrap(), json!([message]));
-    assert!(drive_gateway(&mut app, evaluate("scratch")).await.is_err());
-    let new_storage = app
-        .world()
-        .get_component::<AgentStorage>(second.entity())
-        .unwrap();
-    let storage_core::StorageValue::HistoryEntries(messages) = storage_core::execute_storage(
-        new_storage,
-        storage_core::StorageOperation::ReadAgentMessages,
-    )
-    .unwrap() else {
-        panic!("history expected")
+    assert_eq!(
+        serde_json::to_value(restored.materialize().unwrap()).unwrap(),
+        json!([message])
+    );
+    assert!(
+        drive_gateway(&mut app, evaluate("notes"))
+            .await
+            .unwrap()
+            .empty()
+    );
+    let entity = second.entity();
+    let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
+    let mcl_core::HostOutput::Value(list) = drive_gateway(&mut app, host(HostAction::Snapshots))
+        .await
+        .unwrap()
+    else {
+        panic!("snapshot listing expected")
     };
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].record.payload["content"], "persistent content");
-    assert_eq!(messages[0].record.payload["extension"], json!({"opaque":"message-state"}));
+    let checkpoint = &list["snapshots"][0];
+    assert_eq!(checkpoint["name"], "checkpoint");
+    let id = checkpoint["snapshot_id"].as_u64().unwrap();
+    let clear = HostAction::Clear {
+        block: "saved".into(),
+    };
+    drive_gateway(&mut app, host(clear)).await.unwrap();
+    drive_gateway(&mut app, host(HostAction::Restore { id }))
+        .await
+        .unwrap();
+    for (block, expected) in [("saved", message), ("notes", note)] {
+        let rows = drive_gateway(&mut app, evaluate(block)).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(rows.materialize().unwrap()).unwrap(),
+            json!([expected])
+        );
+    }
     shutdown(&mut app).await;
     let database = root
         .path()
         .join("workspaces/demo/agents/normal/coder/state.sqlite");
     assert!(database.is_file());
-    assert!(!database.parent().unwrap().join("scratch").exists());
     let reopened =
         WorkspaceDatabase::open(root.path().join("workspaces/demo/workspace.sqlite")).unwrap();
     assert_eq!(reopened.agent_by_node("coder").unwrap().id, record.id);

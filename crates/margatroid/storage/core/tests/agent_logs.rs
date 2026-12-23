@@ -36,25 +36,25 @@ fn logs_preserve_full_record_and_context_without_entering_history() {
     expected.created_at_ms = saved.record.created_at_ms;
     assert_eq!(saved.record, expected);
     assert_eq!(
-        execute_storage(&storage, StorageOperation::ReadHistoryEntries).unwrap(),
+        execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap(),
         StorageValue::HistoryEntries(vec![])
     );
     execute_storage(
         &storage,
         StorageOperation::AppendHistory {
             records: vec![HistoryRecord {
-                source: None,
+                source: Some("driver:test".into()),
                 turn: Some("turn-1".into()),
-                kind: "message".into(),
+                kind: "mcl".into(),
                 content: "user".into(),
-                payload: json!({"type":"user","content":"history"}),
+                payload: json!({"text":"audit"}),
                 created_at_ms: Some(0),
             }],
         },
     )
     .unwrap();
     let StorageValue::HistoryEntries(history) =
-        execute_storage(&storage, StorageOperation::ReadHistoryEntries).unwrap()
+        execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap()
     else {
         panic!()
     };

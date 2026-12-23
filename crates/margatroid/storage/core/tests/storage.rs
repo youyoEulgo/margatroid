@@ -38,7 +38,6 @@ fn multi_selector_read_has_one_snapshot_during_concurrent_storage_writes() {
 fn selector(block: &str) -> MessageSelector {
     MessageSelector {
         block: block.into(),
-        instance: None,
         selection: MessageSelection::All,
     }
 }
@@ -46,10 +45,7 @@ fn create(storage: &AgentStorage, block: &str) {
     assert_eq!(
         execute_storage(
             storage,
-            StorageOperation::CreateBlock {
-                name: block.into(),
-                instance: None
-            }
+            StorageOperation::CreateBlock { name: block.into() }
         )
         .unwrap(),
         StorageValue::Unit
@@ -80,17 +76,17 @@ fn read(storage: &AgentStorage, block: &str) -> Vec<Value> {
 }
 fn record(_label: &str) -> HistoryRecord {
     HistoryRecord {
-        source: None,
+        source: Some("driver:test".into()),
         turn: Some("turn".into()),
-        kind: "message".into(),
+        kind: "mcl".into(),
         content: "正文".into(),
-        payload: json!({"type":"assistant","content":"正文","nested":[1,true,null]}),
+        payload: json!({"text":"正文","nested":[1,true,null]}),
         created_at_ms: None,
     }
 }
 fn history(storage: &AgentStorage) -> Vec<HistoryRecord> {
-    match execute_storage(storage, StorageOperation::ReadHistory).unwrap() {
-        StorageValue::History(v) => v,
+    match execute_storage(storage, StorageOperation::ReadMclRecords).unwrap() {
+        StorageValue::HistoryEntries(v) => v.into_iter().map(|entry| entry.record).collect(),
         _ => panic!(),
     }
 }
@@ -100,7 +96,7 @@ fn persistent_reopen_retains_messages_and_history_and_create_only_opens() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("agent/db.sqlite");
     let settings = dir.path().join("agent/settings.toml");
-    let message = json!({"type":"assistant","tool_calls":[{"id":"x","arguments":{"a":1}}],"content":"你好","data":[null,"你好"]});
+    let message = json!({"type":"assistant","tool_calls":[{"id":"x","tool_name":"tool","arguments":"{}"}],"content":"你好","tag":{"label":"你好"}});
     {
         let storage = open_storage(&db, &settings, "model='initial'\n").unwrap();
         create(&storage, "conversation");
@@ -373,10 +369,8 @@ fn self_reference_sources_snapshot_range_and_sql_failure_preserve_messages() {
         .kind,
         StorageErrorKind::BlockMissing
     );
-    let mapping = read_block_snapshots(&storage, "b", None).unwrap();
-    let file = std::path::PathBuf::from(format!("{}.blocks", db.display()))
-        .join(mapping["timeline"]["file_name"].as_str().unwrap());
-    Connection::open(file).unwrap().execute_batch("CREATE TRIGGER fail_update BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,'failure'); END;").unwrap();
+    let file = dir.path().join("snapshots/@.sqlite");
+    Connection::open(file).unwrap().execute_batch("CREATE TRIGGER fail_update BEFORE DELETE ON block_1 BEGIN SELECT RAISE(ABORT,'failure'); END;").unwrap();
     assert_eq!(
         execute_storage(
             &storage,
@@ -433,53 +427,6 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
     );
 }
 #[test]
-fn temporary_namespaces_isolate_and_conflicting_lifecycle_does_not_recreate() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
-    for instance in ["process-a-vm", "process-b-vm"] {
-        execute_storage(
-            &storage,
-            StorageOperation::CreateBlock {
-                name: "temp".into(),
-                instance: Some(instance.into()),
-            },
-        )
-        .unwrap();
-    }
-    let mut a = selector("temp");
-    a.instance = Some("process-a-vm".into());
-    execute_storage(
-        &storage,
-        StorageOperation::ReplaceMessages {
-            sources: vec![MessageSource::Literal(vec![message(json!(1))])],
-            target: a.clone(),
-        },
-    )
-    .unwrap();
-    let mut b = a;
-    b.instance = Some("process-b-vm".into());
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::ReadMessages { selectors: vec![b] }
-        )
-        .unwrap(),
-        StorageValue::Messages(vec![])
-    );
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::CreateBlock {
-                name: "temp".into(),
-                instance: None
-            }
-        )
-        .unwrap_err()
-        .kind,
-        StorageErrorKind::LifecycleMismatch
-    );
-}
-#[test]
 fn history_batches_append_duplicates_and_rollback_invalid_records() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
@@ -528,164 +475,7 @@ fn history_batches_append_duplicates_and_rollback_invalid_records() {
         },
     )
     .unwrap();
-    epoch.content = r#"{"content":"正文"}"#.into();
-    epoch.payload["sequence"] = json!(3);
     assert_eq!(history(&storage)[2], epoch);
-}
-
-#[test]
-fn temporary_blocks_drop_per_instance_and_never_grow_persistent_database_across_restarts() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("db");
-    let cfg = dir.path().join("cfg");
-    let storage = open_storage(&path, &cfg, "").unwrap();
-    create(&storage, "persistent");
-    replace(
-        &storage,
-        "persistent",
-        vec![json!({"type":"user","content":"keep","data":[1,null]})],
-    );
-    let database = Connection::open(&path).unwrap();
-    let pages: i64 = database
-        .query_row("PRAGMA page_count", [], |r| r.get(0))
-        .unwrap();
-    let size = fs::metadata(&path).unwrap().len();
-    let mut old = selector("temporary");
-    for n in 0..100 {
-        let instance = format!("vm-{n}");
-        execute_storage(
-            &storage,
-            StorageOperation::CreateBlock {
-                name: "temporary".into(),
-                instance: Some(instance.clone()),
-            },
-        )
-        .unwrap();
-        let mut current = selector("temporary");
-        current.instance = Some(instance.clone());
-        execute_storage(
-            &storage,
-            StorageOperation::ReplaceMessages {
-                sources: vec![MessageSource::Literal(vec![message(json!(n))])],
-                target: current.clone(),
-            },
-        )
-        .unwrap();
-        if n > 0 {
-            assert_eq!(
-                execute_storage(
-                    &storage,
-                    StorageOperation::ReadMessages {
-                        selectors: vec![old]
-                    }
-                )
-                .unwrap_err()
-                .kind,
-                StorageErrorKind::BlockMissing
-            );
-        }
-        execute_storage(&storage, StorageOperation::DropTemporaryBlocks { instance }).unwrap();
-        old = current;
-        assert_eq!(
-            database
-                .query_row("SELECT count(*) FROM block_snapshots", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            database
-                .query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            pages
-        );
-        assert_eq!(fs::metadata(&path).unwrap().len(), size);
-    }
-    assert_eq!(
-        read(&storage, "persistent"),
-        vec![json!({"type":"user","content":"keep","data":[1,null]})]
-    );
-    execute_storage(
-        &storage,
-        StorageOperation::CreateBlock {
-            name: "orphan".into(),
-            instance: Some("crashed".into()),
-        },
-    )
-    .unwrap();
-    let mut orphan = selector("orphan");
-    orphan.instance = Some("crashed".into());
-    drop(storage);
-    let storage = open_storage(&path, &cfg, "").unwrap();
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::ReadMessages {
-                selectors: vec![orphan]
-            }
-        )
-        .unwrap_err()
-        .kind,
-        StorageErrorKind::BlockMissing
-    );
-}
-
-#[test]
-fn dropping_one_temp_instance_preserves_other_instances_and_persistent_blocks() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
-    create(&storage, "persistent");
-    for instance in ["a", "b"] {
-        execute_storage(
-            &storage,
-            StorageOperation::CreateBlock {
-                name: "temporary".into(),
-                instance: Some(instance.into()),
-            },
-        )
-        .unwrap();
-    }
-    execute_storage(
-        &storage,
-        StorageOperation::DropTemporaryBlocks {
-            instance: "a".into(),
-        },
-    )
-    .unwrap();
-    let mut a = selector("temporary");
-    a.instance = Some("a".into());
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::ReadMessages { selectors: vec![a] }
-        )
-        .unwrap_err()
-        .kind,
-        StorageErrorKind::BlockMissing
-    );
-    let mut b = selector("temporary");
-    b.instance = Some("b".into());
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::ReadMessages {
-                selectors: vec![b, selector("persistent")]
-            }
-        )
-        .unwrap(),
-        StorageValue::Messages(vec![])
-    );
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::DropTemporaryBlocks {
-                instance: "".into()
-            }
-        )
-        .unwrap_err()
-        .kind,
-        StorageErrorKind::InvalidRequest
-    );
 }
 
 fn message(value: Value) -> Value {

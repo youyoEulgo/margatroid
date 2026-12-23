@@ -1,6 +1,6 @@
 # Prompt Resource
 
-`prompt_resource_core` 同步读取消息资源，按清单顺序返回 `margatroid_message::Message`。调用方负责定位清单，读取器不登记路径、不分配历史序号。
+`prompt_resource_core` 同步读取消息资源，按清单顺序返回 `margatroid_message::MessageSequence`。调用方负责定位清单，读取器不登记路径、不分配历史序号。
 
 ## 核心对象与文件结构
 

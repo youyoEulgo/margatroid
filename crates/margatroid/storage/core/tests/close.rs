@@ -1,4 +1,4 @@
-use serde_json::json;
+use margatroid_message::TokenUsage;
 use storage_core::*;
 
 fn page() -> RecordRange {
@@ -24,11 +24,16 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
         &storage,
         StorageOperation::CreateBlock {
             name: "memory".into(),
-            instance: None,
         },
     )
     .unwrap();
-    append_message_history(&storage, &[json!({"type":"user","content":"kept"})], None).unwrap();
+    let usage = TokenUsage {
+        input_tokens: 1,
+        output_tokens: 2,
+        cache_hit_tokens: None,
+    };
+    record_usage(&storage, &usage).unwrap();
+    let totals = subscribe_usage(&storage);
     let changes = subscribe_record_changes(&storage);
     let watermark = *changes.borrow();
     close_storage(&storage).unwrap();
@@ -48,13 +53,9 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
             StorageOperation::DeleteConfig {
                 path: "answer".into(),
             },
-            StorageOperation::ReadHistory,
+            StorageOperation::ReadMclRecords,
             StorageOperation::CreateBlock {
                 name: "after-close".into(),
-                instance: Some("vm".into()),
-            },
-            StorageOperation::DropTemporaryBlocks {
-                instance: "vm".into(),
             },
         ];
         for operation in operations {
@@ -64,11 +65,11 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
             );
         }
         assert_eq!(
-            append_message_history(closed, &[], None).unwrap_err().kind,
+            record_usage(closed, &usage).unwrap_err().kind,
             StorageErrorKind::Closed
         );
         assert_eq!(
-            read_message_page(closed, page()).unwrap_err().kind,
+            with_pages(closed, |_| Ok(())).unwrap_err().kind,
             StorageErrorKind::Closed
         );
         assert_eq!(
@@ -88,17 +89,15 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
             StorageErrorKind::Closed
         );
         assert_eq!(
-            snapshot_block(closed, "memory", None).unwrap_err().kind,
+            snapshot_block(closed, None).unwrap_err().kind,
             StorageErrorKind::Closed
         );
         assert_eq!(
-            restore_block(closed, "memory", None, 1).unwrap_err().kind,
+            restore_block(closed, 1).unwrap_err().kind,
             StorageErrorKind::Closed
         );
         assert_eq!(
-            read_block_snapshots(closed, "memory", None)
-                .unwrap_err()
-                .kind,
+            read_block_snapshots(closed).unwrap_err().kind,
             StorageErrorKind::Closed
         );
     }
@@ -111,6 +110,7 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
     assert!(new.is_open());
     assert!(!new.same_database(&storage));
     assert!(!clone.is_open());
-    assert_eq!(read_message_page(&new, page()).unwrap().records.len(), 1);
+    assert_eq!(token_usage(&new).inference_count, 1);
+    assert!(!totals.has_changed().unwrap());
     close_storage(&new).unwrap();
 }

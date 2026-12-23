@@ -219,7 +219,7 @@ fn syntax_loading_configuration_and_execution_errors_keep_raw_diagnostics_out_of
                     .world()
                     .get_component::<AgentStorage>(f.agent)
                     .unwrap(),
-                storage_core::StorageOperation::ReadHistoryEntries
+                storage_core::StorageOperation::ReadMclRecords
             )
             .unwrap(),
             storage_core::StorageValue::HistoryEntries(vec![])

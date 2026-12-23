@@ -4,9 +4,10 @@ use crate::types::{HostFrame, RunnerFrame, SharedBridge, ToolExecutionContext};
 use app_runtime_plugin::RuntimeEventSender;
 use core_plugin::Entity;
 use lua_runtime_core::host::{
-    args, bounds, data, host_value, install_operations, integer, message_failure, HostOperation,
+    args, bounds, data, host_value, install_operations, integer, message_failure, table_outcome,
+    HostOperation,
 };
-use margatroid_message::{AgentMessage, Message};
+use margatroid_message::{AgentMessage, MessageSequence};
 use mcl_core::{Effect, Expression, MessageAction, MessageFailure};
 use mcl_core::{HostAction, HostOutput};
 use mlua::{
@@ -93,19 +94,19 @@ fn expression(tokens: Vec<Token>) -> Result<Expression, ToolError> {
     stack.pop().ok_or_else(missing)
 }
 
-fn from_table(value: &Value) -> Result<Message, ToolError> {
+fn from_table(value: &Value) -> Result<MessageSequence, ToolError> {
     let rows = value
         .as_array()
         .ok_or_else(|| invalid("expected message array"))?;
     if rows.len() > MAX_ITEMS || rows.iter().any(|row| row.get("sequence").is_some()) {
         return Err(invalid("invalid message count or explicit sequence"));
     }
-    Message::deserialize(value).map_err(invalid)
+    MessageSequence::deserialize(value).map_err(invalid)
 }
 
 #[derive(Default)]
 struct Handles {
-    live: HashMap<Id, Message>,
+    live: HashMap<Id, MessageSequence>,
     pending: HashMap<Id, usize>,
 }
 
@@ -115,19 +116,19 @@ impl Handles {
             self.live.remove(&id);
         }
     }
-    fn get(&self, id: Id) -> Result<Message, ToolError> {
+    fn get(&self, id: Id) -> Result<MessageSequence, ToolError> {
         self.live
             .get(&id)
             .cloned()
             .ok_or_else(|| invalid("unknown message handle"))
     }
 
-    // Reserve before a destructive take or a committed history append. The
+    // Reserve before a destructive take. The
     // pending id is neither readable nor releasable by a concurrent request.
     fn allocate(&self, count: usize) -> Result<Id, ToolError> {
         if self.live.len() + self.pending.len() >= MAX_HANDLES
             || count > MAX_ITEMS
-            || self.live.values().map(Message::len).sum::<usize>()
+            || self.live.values().map(MessageSequence::len).sum::<usize>()
                 + self.pending.values().sum::<usize>()
                 + count
                 > 16 * MAX_ITEMS
@@ -142,7 +143,7 @@ impl Handles {
         Ok(id)
     }
 
-    fn insert(&mut self, msg: Message) -> Result<Id, ToolError> {
+    fn insert(&mut self, msg: MessageSequence) -> Result<Id, ToolError> {
         let id = self.allocate(msg.len())?;
         self.live.insert(id, msg);
         Ok(id)
@@ -203,7 +204,7 @@ impl Session {
         Ok((gateway, source, target, session))
     }
 
-    async fn call(&self, action: MessageAction) -> Result<Message, MessageFailure> {
+    async fn call(&self, action: MessageAction) -> Result<MessageSequence, MessageFailure> {
         let (gateway, source, target, _) = self.route().await?;
         gateway
             .call(source, target, self.cancel.clone(), action)
@@ -220,7 +221,6 @@ impl Session {
         let (gateway, source, target, _) = self.route().await?;
         let count = match &action {
             HostAction::Take { .. } => Some(1),
-            HostAction::HistoryAppend(msg) => Some(msg.len()),
             _ => None,
         };
         let unavailable = |e: ToolError| MessageFailure::new("Unavailable", e.to_string());
@@ -254,7 +254,7 @@ impl Session {
         }
     }
 
-    fn get(&self, id: Id) -> Result<Message, ToolError> {
+    fn get(&self, id: Id) -> Result<MessageSequence, ToolError> {
         self.handles.lock().unwrap().get(id)
     }
 
@@ -280,7 +280,7 @@ impl Session {
                 return serde_json::to_value(reply).map_err(invalid);
             }
             Op::FromTable(value) => from_table(&value)?,
-            Op::Inspect(id, method) => return inspect(self.get(id)?, &method),
+            Op::Inspect(id, method) => return inspect(self.get(id)?, &method).await,
             Op::Index(id, i) => self
                 .get(id)?
                 .index(i)
@@ -339,10 +339,19 @@ fn failure(stage: &str, step: Option<usize>, e: MessageFailure) -> Value {
     )
 }
 
-fn inspect(msg: Message, method: &str) -> Result<Value, ToolError> {
+async fn inspect(msg: MessageSequence, method: &str) -> Result<Value, ToolError> {
+    match method {
+        "len" => return Ok(json!(msg.len())),
+        "empty" => return Ok(json!(msg.empty())),
+        "has_data" | "has_reasoning" | "has_tool_calls" | "to_table" | "kind" | "content"
+        | "tag" | "stop_reason" | "usage" => (),
+        _ => return Err(invalid("unknown message method")),
+    }
+    let msg = tokio::task::spawn_blocking(move || msg.materialize())
+        .await
+        .map_err(invalid)?
+        .map_err(invalid)?;
     Ok(match method {
-        "len" => json!(msg.len()),
-        "empty" => json!(msg.empty()),
         "has_data" => json!(msg.has_data()),
         "has_reasoning" => json!(msg.has_reasoning()),
         "has_tool_calls" => json!(msg.has_tool_calls()),
@@ -573,6 +582,17 @@ impl UserData for Remote {
                 .outcome(Op::Run(this.id().await?, steps))
                 .await
         });
+        m.add_async_method("to_table", |lua, this, values| async move {
+            let [] = args(values)?;
+            let result = async {
+                this.0
+                    .client
+                    .request(Op::Inspect(this.id().await?, "to_table".into()))
+                    .await
+            }
+            .await;
+            table_outcome(&lua, result)
+        });
         for name in [
             "len",
             "empty",
@@ -584,7 +604,6 @@ impl UserData for Remote {
             "tag",
             "stop_reason",
             "usage",
-            "to_table",
         ] {
             m.add_async_method(name, move |lua, this, values| async move {
                 let [] = args(values)?;

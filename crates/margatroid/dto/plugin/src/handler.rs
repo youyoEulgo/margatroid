@@ -194,8 +194,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
         let mut value = frame(&response, &ticket.id, result);
         if matches!(
             response.as_str(),
-            "agent.history.res"
-                | "agent.log.res"
+            "agent.log.res"
                 | "agent.mcl.res"
                 | "agent.task.res"
                 | "agent.usage.res"
@@ -239,10 +238,6 @@ fn clean_internal(value: &mut Value) {
             fields.remove(key);
         }
     }
-}
-pub(crate) fn history_record(v: storage_core::StoredHistoryRecord) -> Value {
-    let row = v.record;
-    json!({"sequence":v.sequence,"turn":row.turn,"kind":"message","content":row.content,"payload":row.payload,"created_at_ms":row.created_at_ms.unwrap_or(0)})
 }
 pub(crate) fn mcl_record(v: storage_core::StoredHistoryRecord) -> Value {
     let mut row = json!({"sequence":v.sequence,"turn":v.record.turn,"source":v.record.source.unwrap_or_default(),"content":v.record.content,"payload":v.record.payload,"created_at_ms":v.record.created_at_ms.unwrap_or(0)});
@@ -312,7 +307,6 @@ fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
         ModelConfigUpdate(r) => model_config(state, r, |source, input| async move {
             source.replace(input.content).await
         }),
-        AgentHistoryReq(r) => records(state, r, storage_core::read_message_page),
         AgentMclReq(r) => records(state, r, storage_core::read_mcl_page),
         AgentLogReq(r) => records(state, r, storage_core::read_agent_log_page),
     }
@@ -478,17 +472,23 @@ fn agent_operation(state: &DtoState, r: AgentOperation) {
         let _guard = guard;
         let id = request_id(&r.ticket);
         let result = match r.input.1 {
-            GatewayAction::Host(action) => {
-                gateway
-                    .host_with_id(id, source, target, cancel, action)
-                    .await
-            }
-            GatewayAction::Message(action) => gateway
+            GatewayAction::Host(action) => gateway
+                .host_with_id(id, source, target, cancel, action)
+                .await
+                .map_err(operation_error),
+            GatewayAction::Message(action) => match gateway
                 .call_with_id(id, source, target, cancel, action)
                 .await
-                .map(HostOutput::Message),
+            {
+                Ok(msg) => tokio::task::spawn_blocking(move || msg.materialize())
+                    .await
+                    .map_err(|e| error("ExecutionFailed", &e.to_string()))
+                    .and_then(|result| result.map_err(|e| error("ExecutionFailed", &e)))
+                    .map(HostOutput::Message),
+                Err(failure) => Err(operation_error(failure)),
+            },
         };
-        deliver(&r.reply, result.map_err(operation_error));
+        deliver(&r.reply, result);
     });
 }
 fn query<T: Send + 'static, R: Send + 'static>(
@@ -883,6 +883,9 @@ fn prepare_request(
                 minimal
             )
         }
+        ClientMessage::AgentDriverSend { message: m, .. } => {
+            operation!(m, Host(HostAction::DriverSend(m.value)))
+        }
         ClientMessage::AgentMessageSend { message: m, .. } => {
             operation!(m, Host(HostAction::Send(messages(m.messages)?)))
         }
@@ -919,13 +922,9 @@ fn prepare_request(
         ClientMessage::AgentModelSet { message: m, .. } => {
             operation!(m, Host(HostAction::SetModel(Value::Object(m.parameters))))
         }
-        ClientMessage::AgentBlockCreate { message: m, .. } => operation!(
-            m,
-            Host(HostAction::Create {
-                block: m.block,
-                temporary: m.temporary
-            })
-        ),
+        ClientMessage::AgentBlockCreate { message: m, .. } => {
+            operation!(m, Host(HostAction::Create { block: m.block }))
+        }
         ClientMessage::AgentBlockSet { message: m, .. } => operation!(
             m,
             Host(HostAction::Set {
@@ -953,25 +952,20 @@ fn prepare_request(
             })
         ),
         ClientMessage::AgentBlockSnapshot { message: m, .. } => {
-            operation!(m, Host(HostAction::Snapshot { block: m.block }))
+            operation!(m, Host(HostAction::Snapshot { name: m.name }))
         }
         ClientMessage::AgentBlockSnapshots { message: m, .. } => {
-            operation!(m, Host(HostAction::Snapshots { block: m.block }))
+            operation!(m, Host(HostAction::Snapshots))
         }
-        ClientMessage::AgentBlockRestore { message: m, .. } => operation!(
-            m,
-            Host(HostAction::Restore {
-                block: m.block,
-                id: m.id
-            })
-        ),
+        ClientMessage::AgentBlockRestore { message: m, .. } => {
+            operation!(m, Host(HostAction::Restore { id: m.id }))
+        }
         ClientMessage::AgentTurnStart { message: m, .. } => {
             operation!(m, Host(HostAction::StartTurn))
         }
         ClientMessage::AgentTurnFinish { message: m, .. } => {
             operation!(m, Host(HostAction::FinishTurn(m.turn)))
         }
-        ClientMessage::AgentWake { message: m, .. } => operation!(m, Host(HostAction::Wake)),
         ClientMessage::AgentToolImport { message: m, .. } => operation!(
             m,
             Host(HostAction::ImportTool {
@@ -1039,16 +1033,6 @@ fn prepare_request(
                 request: Arc::new(Mutex::new(Some(req))),
             });
             Ok(future)
-        }
-        ClientMessage::AgentHistoryReq { message, .. } => {
-            let address = message.address.clone();
-            build!(
-                AgentHistoryReq,
-                message,
-                storage_core::RecordPage<storage_core::StoredHistoryRecord>,
-                storage_core::StorageError,
-                move |v| Ok(page_fields(address, v, history_record))
-            )
         }
         ClientMessage::AgentMclReq { message, .. } => {
             let address = message.address.clone();
@@ -1401,7 +1385,6 @@ fn invalid_reply(text: &str) -> Option<Value> {
             | "agent.usage.req"
             | "agent.turn.abort"
             | "agent.task.req"
-            | "agent.history.req"
             | "agent.log.req"
             | "agent.mcl.req"
     ) && serde_json::from_value::<AgentOperationResultKind>(json!(format!("{kind}.result")))
@@ -1421,12 +1404,7 @@ fn invalid_reply(text: &str) -> Option<Value> {
     );
     if matches!(
         response.as_str(),
-        "agent.task.res"
-            | "agent.usage.res"
-            | "agent.history.res"
-            | "agent.log.res"
-            | "agent.mcl.res"
-            | "agent.ui.res"
+        "agent.task.res" | "agent.usage.res" | "agent.log.res" | "agent.mcl.res" | "agent.ui.res"
     ) {
         result["address"] = json!(raw["message"]["address"].as_str().unwrap_or_default());
     }

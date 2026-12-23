@@ -1,4 +1,4 @@
-use margatroid_message::Message;
+use margatroid_message::MessageSequence;
 use serde_json::{Map, Value};
 use std::{future::Future, sync::Arc};
 
@@ -69,14 +69,14 @@ impl Effect {
         Ok(Self(self.0.iter().chain(next.0.iter()).cloned().collect()))
     }
 
-    pub async fn run<E, F, Fut>(
+    pub async fn run<T, E, F, Fut>(
         &self,
-        mut input: Message,
+        mut input: MessageSequence<T>,
         mut execute: F,
-    ) -> Result<Message, EffectFailure<E>>
+    ) -> Result<MessageSequence<T>, EffectFailure<E>>
     where
-        F: FnMut(Arc<EffectStep>, Message) -> Fut,
-        Fut: Future<Output = Result<Message, E>>,
+        F: FnMut(Arc<EffectStep>, MessageSequence<T>) -> Fut,
+        Fut: Future<Output = Result<MessageSequence<T>, E>>,
     {
         for (index, step) in self.0.iter().enumerate() {
             input = execute(step.clone(), input)
@@ -121,7 +121,7 @@ mod tests {
         for _ in 0..2 {
             let mut calls = Vec::new();
             let failure = pipe
-                .run(Message::new(vec![]), |step, message| {
+                .run(MessageSequence::new(vec![]), |step, message| {
                     calls.push(step.name());
                     std::future::ready(if step.name() == "toolcall" {
                         Err("closed")

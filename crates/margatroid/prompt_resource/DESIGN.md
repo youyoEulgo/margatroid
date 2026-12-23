@@ -10,7 +10,7 @@ System区分请求事件、结果事件、任务提交与oneshot回复，使用R
 # 设计范围
 
 ```text
-prompt_resource_core：按清单路径同步读取有序消息资源，返回margatroid_message::Message。
+prompt_resource_core：按清单路径同步读取有序消息资源，返回margatroid_message::MessageSequence。
     每次读取清单及引用文件；不缓存、不登记路径、不分配历史序号。任一步失败返回错误，不返回部分序列。
 ```
 
@@ -39,7 +39,7 @@ None
 
 公开，定义于core/src/message.rs，由core/src/lib.rs导出：
 ```text
-read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<Message, PromptResourceError>
+read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<MessageSequence, PromptResourceError>
     取清单文件名，缺失报InvalidPath；以父目录（缺失或空时为当前目录）为根，Unix打开根目录句柄。
     read闭包调用open_relative、read_bytes；按manifest_bytes读取清单，utf8解码，解析为toml::Value。
     json_compatible检查后转serde_json::Value；根表仅含非空messages数组，按原序逐表处理：
@@ -48,7 +48,7 @@ read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<Mess
         若有content，接受字符串或仅含字符串file的表；后者读取并以utf8文本替换。扣除文本字节，余额不足报TooLarge。
         若有data，逐项要求仅含字符串media_type、file；读取并扣除原始字节，以标准Base64编码的data替换file。
         serde_json::from_value::<AgentMessage>校验并加入序列，失败标明messages下标。清单解析和定义错误报InvalidDefinition。
-    全部成功返回Message::new(messages)。
+    全部成功返回MessageSequence::new(messages)。
 ```
 
 私有，定义于core/src/message.rs：
@@ -135,5 +135,5 @@ PromptResourceErrorKind：Clone + Copy + Debug + PartialEq + Eq
 read_message_resource本次调用
 ├── 借用清单路径和PromptReadLimits
 ├── 根目录句柄（Unix）或路径（非Unix）
-└── Vec<AgentMessage>（成功时交给Message::new）
+└── Vec<AgentMessage>（成功时交给MessageSequence::new）
 ```

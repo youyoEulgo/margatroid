@@ -67,7 +67,6 @@ pub(crate) enum DtoPayload {
     AgentTaskReq(Prepared<AgentTargetDto, AgentTaskStateDto>),
     ModelConfigReq(Prepared<(), String>),
     ModelConfigUpdate(Prepared<ModelConfigUpdateDto, ()>),
-    AgentHistoryReq(RecordRequest<storage_core::StoredHistoryRecord>),
     AgentLogReq(RecordRequest<storage_core::StoredAgentLog>),
     AgentMclReq(RecordRequest<storage_core::StoredHistoryRecord>),
 }

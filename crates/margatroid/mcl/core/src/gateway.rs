@@ -1,20 +1,22 @@
 use crate::{EffectStep, Expression, MclSource};
 use core_plugin::{Entity, Resource};
-use margatroid_message::Message;
+use margatroid_message::MessageSequence;
 use serde_json::Value;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub enum HostAction {
-    Send(Message),
+    Send(MessageSequence),
+    DriverSend(Value),
+    SetDriverState(Option<Value>),
+    Notify(Value),
     Create {
         block: String,
-        temporary: bool,
     },
     BlockRead {
         block: String,
@@ -23,20 +25,20 @@ pub enum HostAction {
         block: String,
         index: u64,
         revision: String,
-        messages: Message,
+        messages: MessageSequence,
     },
     Set {
         block: String,
-        messages: Message,
+        messages: MessageSequence,
     },
     Append {
         block: String,
-        messages: Message,
+        messages: MessageSequence,
     },
     Insert {
         block: String,
         index: i64,
-        messages: Message,
+        messages: MessageSequence,
     },
     Remove {
         block: String,
@@ -54,17 +56,12 @@ pub enum HostAction {
         block: String,
     },
     Snapshot {
-        block: String,
+        name: Option<String>,
     },
-    Snapshots {
-        block: String,
-    },
+    Snapshots,
     Restore {
-        block: String,
         id: u64,
     },
-    HistoryAppend(Message),
-    Record(Value),
     ConfigRead,
     ConfigUpdate {
         content: String,
@@ -91,11 +88,10 @@ pub enum HostAction {
     StartTurn,
     FinishTurn(String),
     Ready,
-    Wake,
 }
 #[derive(Clone, Debug)]
 pub enum HostOutput {
-    Message(Message),
+    Message(MessageSequence),
     Value(Value),
 }
 pub struct HostCall {
@@ -117,7 +113,7 @@ fn next_id() -> String {
 
 pub enum MessageAction {
     Evaluate(Expression),
-    Execute(Arc<EffectStep>, Message),
+    Execute(Arc<EffectStep>, MessageSequence),
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MessageFailure {
@@ -145,7 +141,7 @@ pub struct MessageCall {
     pub target: Entity,
     pub cancel: CancellationToken,
     pub action: MessageAction,
-    pub reply: oneshot::Sender<Result<Message, MessageFailure>>,
+    pub reply: oneshot::Sender<Result<MessageSequence, MessageFailure>>,
 }
 
 #[derive(Clone)]
@@ -207,7 +203,7 @@ impl MessageGateway {
         target: Entity,
         cancel: CancellationToken,
         action: MessageAction,
-    ) -> Result<Message, MessageFailure> {
+    ) -> Result<MessageSequence, MessageFailure> {
         self.call_with_id(next_id(), source, target, cancel, action)
             .await
     }
@@ -218,7 +214,7 @@ impl MessageGateway {
         target: Entity,
         cancel: CancellationToken,
         action: MessageAction,
-    ) -> Result<Message, MessageFailure> {
+    ) -> Result<MessageSequence, MessageFailure> {
         if cancel.is_cancelled() {
             return Err(MessageFailure::new("Cancelled", "operation cancelled"));
         }

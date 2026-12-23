@@ -10,8 +10,11 @@
 
 [入口](src/gateway.rs) 在受理与出队时校验执行实例、Workspace、目标和取消状态。按目标 FIFO 取出请求，求值和一般宿主操作占串行位；效果及结束回合不阻塞后续操作。只有新输入、串行位释放且有等待者、或确实完成推理等待才触发相应处理。
 
-- [求值](src/evaluate.rs) 在阻塞线程读取本次去重来源。每次最多 65536 条、序列化预算 64 MiB；同一表达式可再次读取新内容。
-- [效果](src/handler.rs) 提交推理或工具批次；工具结果按调用顺序返回，基础设施失败仍等齐已提交的回复。
-- [控制](src/control.rs) 交接模型、包装器、导入与回合操作。[数据](src/data.rs) 调用目标 Agent 的存储入口，不直接改同步视图。
+- [求值](src/evaluate.rs)：`evaluate_storage` 在一次 `with_pages` 中预读去重后的全部 Block 页指针，解锁后将按名取值的闭包交给 `evaluate`。消息资源在锁外解析。去重输入总计最多 65,536 条；只有已物化来源计入求值阶段的 64 MiB JSON 预算。
+- [延迟读取](src/data.rs)：`Batch` 持有存储句柄和固定的页引用，`load` 只读取指定偏移。`MessageSequence.materialize()` 对一次调用中的所有批次及内联项累计限制 64 MiB，存储关闭后读取页会失败。写 Block 时直接复用同库引用，内联项按 `Arc` 身份去重保存，拒绝外库引用。
+- [效果](src/handler.rs)：先取得事件发送器和推理配置快照，所有输入都在阻塞线程调用 `materialize()` 后再分派。工具批次即使出错也等齐回复，按调用顺序返回。每步成功后 `save_effect` 对带用量的单条 Assistant 先记录用量，再保存结果页并返回延迟序列。
+- [控制](src/control.rs)：`Send` 和 `DriverSend` 通过 Running 目标的创建任务句柄投递批次；发布状态或通知还要核对来源是否为创建者。模型、包装器、导入和回合交给相应领域。数据操作成功且 `changed` 为真时调用已绑定的内存更新通知；快照及恢复覆盖 Agent 的全部 Block。
 
-取消向下游传递，不以丢弃工作代替完成。审计只写动作名、身份、请求 ID、结果计数或错误类别，不复制输入消息、配置和媒体。审计无法确认时返回 CommitUnknown。运行 `cargo test --locked -p mcl_plugin` 以及 `cargo test --locked -p compose --test mcl_commands` 检查实际行为。
+分派前先提交监督任务。调用者或来源取消时，监督任务取消操作令牌并继续等待工作结束。审计记录来源及执行实例、回合、请求 ID、动作名、成功标志、消息条数或错误类别，不复制消息、配置和媒体。效果已完成但保存失败，或审计无法确认，均返回 `CommitUnknown`，不能据此重试整个效果链。
+
+运行 `cargo test --locked -p mcl_plugin` 以及 `cargo test --locked -p compose --test mcl_commands` 检查插件与集成行为。

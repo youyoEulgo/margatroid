@@ -398,27 +398,6 @@ impl Harness {
             std::thread::yield_now();
         }
     }
-    fn append(&self, content: &str, timestamp: u64) {
-        let storage = self
-            .app
-            .world()
-            .get_component::<AgentStorage>(self.agent)
-            .unwrap();
-        execute_storage(
-            storage,
-            StorageOperation::AppendHistory {
-                records: vec![HistoryRecord {
-                    source: None,
-                    turn: None,
-                    kind: "message".into(),
-                    content: content.into(),
-                    payload: json!({"type": "user", "content": content}),
-                    created_at_ms: Some(timestamp),
-                }],
-            },
-        )
-        .unwrap();
-    }
 }
 
 #[test]
@@ -479,43 +458,13 @@ fn websocket_registration_operation_reply_and_audit_use_original_network_identit
             && entry["source"] == format!("client:{}:browser", connection.get())
             && entry.get("key").is_none()
     }));
-    harness.request(
-        &mut socket,
-        "agent.history.req",
-        "messages",
-        harness.target(),
-    );
-    let messages = harness.next(&mut socket, |value| value["id"] == "messages");
-    assert_eq!(messages["type"], "agent.history.res");
-    assert_eq!(messages["records"], json!([]));
 }
 
 #[test]
-fn persisted_history_is_independent_from_classified_state_and_preserves_real_sequences() {
+fn classified_state_has_explicit_driver_state_without_embedded_history() {
     let mut harness = Harness::new();
-    harness.append("first", 1234);
-    harness.append("second", 5678);
-    let connection = rusqlite::Connection::open(harness.root.path().join("state.sqlite")).unwrap();
-    connection
-        .execute("DELETE FROM agent_messages WHERE sequence=1", [])
-        .unwrap();
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "browser");
-    harness.request(
-        &mut socket,
-        "agent.history.req",
-        "persisted",
-        harness.target(),
-    );
-    let history = harness.next(&mut socket, |value| value["id"] == "persisted");
-    assert_eq!(history["type"], "agent.history.res");
-    assert_eq!(history["success"], true);
-    assert_eq!(history["records"][0]["sequence"], 2);
-    assert_eq!(history["records"][0]["payload"]["sequence"], 2);
-    assert_eq!(history["records"][0]["payload"]["type"], "user");
-    assert!(history["records"][0].get("source").is_none());
-    assert!(history["records"][0].get("key").is_none());
-    assert_eq!(history["records"][0]["created_at_ms"], 5678);
     harness.request(&mut socket, "workspace.req", "workspace", json!({}));
     let workspace = harness.next(&mut socket, |value| value["id"] == "workspace");
     assert!(workspace.get("histories").is_none() && workspace.get("agents").is_none());
@@ -533,13 +482,7 @@ fn persisted_history_is_independent_from_classified_state_and_preserves_real_seq
         value["type"] == "agent.sync" && value["agents"][0]["status"] == "closing"
     });
     assert!(state.get("histories").is_none());
-    connection.execute("DROP TABLE agent_messages", []).unwrap();
-    harness.request(&mut socket, "agent.history.req", "broken", harness.target());
-    let failure = harness.next(&mut socket, |value| value["id"] == "broken");
-    assert_eq!(failure["type"], "agent.history.res");
-    assert_eq!(failure["success"], false);
-    assert!(failure.get("records").is_none());
-    assert!(!failure.to_string().contains("agent_messages"));
+    assert_eq!(state["agents"][0].get("driver_state"), Some(&Value::Null));
 }
 
 #[test]
@@ -768,7 +711,7 @@ fn abort_control_runs_next_frame_freezes_inference_and_only_cancels_unreturned_t
 }
 
 #[test]
-fn history_larger_than_the_former_wire_limit_returns_complete_records() {
+fn audit_larger_than_the_former_wire_limit_returns_complete_records() {
     let mut harness = Harness::new();
     let storage = harness
         .app
@@ -779,11 +722,11 @@ fn history_larger_than_the_former_wire_limit_returns_complete_records() {
         storage,
         StorageOperation::AppendHistory {
             records: vec![HistoryRecord {
-                source: None,
+                source: Some("/demo/coder".into()),
                 turn: None,
-                kind: "message".into(),
-                content: "x".repeat(33 * 1024 * 1024),
-                payload: json!({"type": "user", "content": "x".repeat(33 * 1024 * 1024)}),
+                kind: "mcl".into(),
+                content: "block.set".into(),
+                payload: json!({"text":"block.set", "arguments":["x".repeat(33 * 1024 * 1024)]}),
                 created_at_ms: Some(123),
             }],
         },
@@ -793,20 +736,23 @@ fn history_larger_than_the_former_wire_limit_returns_complete_records() {
     harness.register(&mut socket, "webui", "browser");
     harness.request(
         &mut socket,
-        "agent.history.req",
-        "large-history",
+        "agent.mcl.req",
+        "large-audit",
         harness.target(),
     );
     let reply = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
-        value["id"] == "large-history"
+        value["id"] == "large-audit"
     });
-    assert_eq!(reply["type"], "agent.history.res");
+    assert_eq!(reply["type"], "agent.mcl.res");
     assert_eq!(reply["success"], true);
     assert!(reply.get("error").is_none());
     let records = reply["records"].as_array().unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(
-        records[0]["payload"]["content"].as_str().unwrap().len(),
+        records[0]["payload"]["arguments"][0]
+            .as_str()
+            .unwrap()
+            .len(),
         33 * 1024 * 1024
     );
     harness.request(&mut socket, "agent.req", "small-agents", json!({}));
@@ -937,17 +883,51 @@ fn block_edit_replaces_or_deletes_one_row_and_rejects_stale_reads() {
 #[test]
 fn operations_use_registered_target_and_return_unwrapped_values() {
     let mut h = Harness::new();
+    let tasks = h
+        .app
+        .world()
+        .get_component::<ToolTasks>(h.workspace)
+        .unwrap()
+        .clone();
+    let (reply, _response) = oneshot::channel();
+    let (driver, mut input) = ToolTaskHandle::new(
+        &ToolExecutionLimits::default(),
+        "creator".into(),
+        "driver".into(),
+        reply,
+        tasks.update_context(),
+        None,
+        finish_in(tasks.clone()),
+    )
+    .unwrap();
+    let agent = h
+        .app
+        .world_mut()
+        .remove_component::<Agent>(h.agent)
+        .unwrap();
+    tasks
+        .register(agent.task_id().into(), driver.clone())
+        .unwrap();
+    h.app.world_mut().insert_component(
+        h.agent,
+        agent.with_creator_execution_id(driver.execution_id().into()),
+    );
     let mut socket = h.connect();
-    h.request(&mut socket, "agent.wake", "early", h.target());
+    h.operation(
+        &mut socket,
+        "agent.driver.send",
+        "early",
+        json!({"value":null}),
+    );
     let rejected = h.next(&mut socket, |v| v["id"] == "early");
     assert_eq!(rejected["error"]["code"], "Unregistered");
     assert!(rejected.get("data").is_none());
     h.register(&mut socket, "webui", "operation-client");
     h.request(
         &mut socket,
-        "agent.wake",
+        "agent.driver.send",
         "workspace",
-        json!({"address":"/demo"}),
+        json!({"address":"/demo","value":null}),
     );
     assert_eq!(
         h.next(&mut socket, |v| v["id"] == "workspace")["error"]["code"],
@@ -969,47 +949,69 @@ fn operations_use_registered_target_and_return_unwrapped_values() {
     assert_eq!(call("agent.config.delete", json!({"path":"number"})), true);
     assert_eq!(call("agent.config.get", json!({})), json!({"enabled":true}));
     assert_eq!(
-        call(
-            "agent.block.create",
-            json!({"block":"pending","temporary":true})
-        ),
+        call("agent.block.create", json!({"block":"conversation"})),
         true
     );
     let messages =
         json!([{"type":"user","content":"first","data":[],"tag":{"a":1},"extension":{"key":true}}]);
     assert_eq!(
-        call("agent.message.send", json!({"messages":messages})),
-        true
-    );
-    assert_eq!(
-        call("agent.block.snapshot", json!({"block":"pending"})),
-        true
-    );
-    let snapshots = call("agent.block.snapshots", json!({"block":"pending"}));
-    let id = snapshots["snapshots"][0]["snapshot_id"].as_u64().unwrap();
-    assert_eq!(
         call(
-            "agent.block.append",
-            json!({"block":"pending","messages":messages})
+            "agent.message.send",
+            json!({"messages":[messages[0],{"type":"user","content":"second"}]})
         ),
         true
     );
     assert_eq!(
-        call("agent.evaluate", json!({"expression":"pending"}))
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        call("agent.block.restore", json!({"block":"pending","id":id})),
+        call(
+            "agent.driver.send",
+            json!({"value":{"type":"custom","data":[1,null]}})
+        ),
         true
     );
+    assert_eq!(input.try_recv().unwrap(), messages[0]);
+    assert_eq!(input.try_recv().unwrap()["content"], "second");
     assert_eq!(
-        call("agent.evaluate", json!({"expression":"pending"})),
+        input.try_recv().unwrap(),
+        json!({"type":"custom","data":[1,null]})
+    );
+    assert!(input.try_recv().is_err());
+    assert_eq!(
+        call(
+            "agent.block.set",
+            json!({"block":"conversation","messages":messages})
+        ),
+        true
+    );
+    assert_eq!(call("agent.block.create", json!({"block":"other"})), true);
+    assert_eq!(
+        call("agent.block.snapshot", json!({"name":"checkpoint"})),
+        true
+    );
+    let snapshots = call("agent.block.snapshots", json!({}));
+    assert_eq!(snapshots["snapshots"][0]["name"], "checkpoint");
+    let id = snapshots["snapshots"][0]["snapshot_id"].as_u64().unwrap();
+    for block in ["conversation", "other"] {
+        assert_eq!(
+            call(
+                "agent.block.append",
+                json!({"block":block,"messages":messages})
+            ),
+            true
+        );
+    }
+    assert_eq!(
+        call("agent.evaluate", json!({"expression":"conversation"})),
+        json!([messages[0], messages[0]])
+    );
+    assert_eq!(call("agent.block.restore", json!({"id":id})), true);
+    assert_eq!(
+        call("agent.evaluate", json!({"expression":"conversation"})),
         messages
     );
-    assert_eq!(call("agent.wake", json!({})), true);
+    assert_eq!(
+        call("agent.evaluate", json!({"expression":"other"})),
+        json!([])
+    );
     assert!(h.inference.lock().unwrap().is_empty());
 }
 
@@ -1074,13 +1076,13 @@ fn full_session_block_larger_than_32_mib_can_be_set_and_evaluated() {
     harness.operation(
         &mut socket,
         "agent.block.set",
-        "inject-large-session",
+        "set-large-session",
         json!({"block":"conversation","messages":[{"type":"user","content":content}]}),
     );
-    let injected = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
-        value["id"] == "inject-large-session"
+    let written = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
+        value["id"] == "set-large-session"
     });
-    assert_eq!(injected["success"], true);
+    assert_eq!(written["success"], true);
 
     harness.operation(
         &mut socket,
@@ -1106,19 +1108,7 @@ fn full_session_block_larger_than_32_mib_can_be_set_and_evaluated() {
         .world()
         .get_component::<AgentStorage>(harness.agent)
         .unwrap();
-    let storage_core::StorageValue::Messages(stored) = execute_storage(
-        storage,
-        StorageOperation::ReadMessages {
-            selectors: vec![storage_core::MessageSelector {
-                block: "conversation".into(),
-                instance: None,
-                selection: storage_core::MessageSelection::All,
-            }],
-        },
-    )
-    .unwrap() else {
-        panic!("expected stored session messages");
-    };
+    let (stored, _) = storage_core::read_block_versioned(storage, "conversation").unwrap();
     assert_eq!(stored.len(), 1);
     assert!(stored[0]["content"].as_str().unwrap() == content);
 }
@@ -1185,16 +1175,6 @@ fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_sec
     assert_eq!(response["data"][0]["content"], "old-private-result");
     assert_eq!(response["data"][0]["tool_call_id"], "one");
     assert!(harness.inference.lock().unwrap().is_empty());
-    harness.request(
-        &mut socket,
-        "agent.history.req",
-        "no-implicit-history",
-        harness.target(),
-    );
-    assert_eq!(
-        harness.next(&mut socket, |v| v["id"] == "no-implicit-history")["records"],
-        json!([])
-    );
     harness.operation(
         &mut socket,
         "agent.turn.finish",
@@ -1219,7 +1199,7 @@ fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_sec
     assert!(!bad.to_string().contains(secret));
     harness.request(
         &mut socket,
-        "agent.history.req",
+        "agent.mcl.req",
         "invalid",
         json!({"address": "not-an-agent"}),
     );
@@ -1488,7 +1468,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
 }
 
 #[test]
-fn usage_snapshot_is_independent_of_history_pages_and_only_syncs_real_changes() {
+fn usage_snapshot_only_syncs_real_changes() {
     let mut h = Harness::new();
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "usage-test");
@@ -1502,40 +1482,27 @@ fn usage_snapshot_is_independent_of_history_pages_and_only_syncs_real_changes() 
     let empty = h.next(&mut socket, |v| v["id"] == "empty");
     assert_eq!(empty["revision"], 0);
     assert_eq!(empty["usage"]["inference_count"], 0);
-    storage_core::append_message_history(&storage,&[
-        json!({"type":"assistant","content":"one","usage":{"input_tokens":100,"output_tokens":3,"cache_hit_tokens":80}}),
-        json!({"type":"assistant","content":"two","usage":{"input_tokens":200,"output_tokens":4}}),
-        json!({"type":"assistant","content":"three","usage":{"input_tokens":50,"output_tokens":1,"cache_hit_tokens":0}}),
-        json!({"type":"user","content":"latest"}),
-    ],None).unwrap();
+    for (input, output, hits) in [(100, 3, Some(80)), (200, 4, None), (50, 1, Some(0))] {
+        let usage = serde_json::from_value(
+            json!({"input_tokens":input,"output_tokens":output,"cache_hit_tokens":hits}),
+        )
+        .unwrap();
+        storage_core::record_usage(&storage, &usage).unwrap();
+    }
     // Registration can still deliver the initial snapshot after the query reply.
     let sync = h.next(&mut socket, |v| {
-        v["type"] == "agent.usage.sync" && v["revision"] != 0
+        v["type"] == "agent.usage.sync" && v["revision"] == 3
     });
     assert_eq!(
         sync,
         json!({"type":"agent.usage.sync","address":"/demo/coder","revision":3,
         "usage":{"input_tokens":350,"output_tokens":8,"cache_hit_tokens":80,"cache_reported_input_tokens":150,"inference_count":3}})
     );
-    h.request(
-        &mut socket,
-        "agent.history.req",
-        "page",
-        json!({"address":"/demo/coder","limit":1}),
-    );
-    let page = h.next(&mut socket, |v| v["id"] == "page");
-    assert_eq!(page["records"][0]["sequence"], 4);
     h.request(&mut socket, "agent.usage.req", "total", h.target());
     let total = h.next(&mut socket, |v| v["id"] == "total");
     assert_eq!(total["type"], "agent.usage.res");
     assert_eq!(total["usage"], sync["usage"]);
     assert_eq!(total["revision"], 3);
-    storage_core::append_message_history(
-        &storage,
-        &[json!({"type":"user","content":"no usage"})],
-        None,
-    )
-    .unwrap();
     assert!(
         h.collect(&mut socket, 15)
             .iter()
@@ -1554,11 +1521,8 @@ fn usage_snapshot_is_independent_of_history_pages_and_only_syncs_real_changes() 
 }
 
 #[test]
-fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
+fn log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
     let mut harness = Harness::new();
-    for (index, content) in [(1, "first"), (2, "second"), (3, "third")] {
-        harness.append(content, index);
-    }
     let storage = harness
         .app
         .world()
@@ -1593,17 +1557,6 @@ fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() 
             .iter()
             .all(|v| v["type"] != "agent.log.sync" && v["type"] != "agent.mcl.sync")
     );
-    let mut range = harness.target();
-    range["after_sequence"] = json!(1);
-    range["before_sequence"] = json!(3);
-    range["limit"] = json!(1);
-    harness.request(&mut socket, "agent.history.req", "range", range);
-    let page = harness.next(&mut socket, |v| v["id"] == "range");
-    assert_eq!(page["type"], "agent.history.res");
-    assert_eq!(page["records"].as_array().unwrap().len(), 1);
-    assert_eq!(page["records"][0]["sequence"], 2);
-    assert_eq!(page["records"][0]["payload"]["content"], "second");
-    assert!(page["next_before_sequence"].is_null() && page["next_after_sequence"].is_null());
     harness.request(&mut socket, "agent.log.req", "old-log", harness.target());
     let old = harness.next(&mut socket, |v| v["id"] == "old-log");
     assert_eq!(old["records"].as_array().unwrap().len(), 1);
@@ -1655,12 +1608,11 @@ fn message_log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() 
             .iter()
             .all(|v| v["type"] != "agent.log.sync" && v["type"] != "agent.mcl.sync")
     );
-    // Existing cursor is unaffected by a new newest message.
-    harness.append("newest", 20);
+    append_log("newest");
     let mut older = harness.target();
     older["before_sequence"] = json!(3);
     older["limit"] = json!(50);
-    harness.request(&mut socket, "agent.history.req", "older", older);
+    harness.request(&mut socket, "agent.log.req", "older", older);
     let old = harness.next(&mut socket, |v| v["id"] == "older");
     assert_eq!(
         old["records"]
@@ -2010,10 +1962,18 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
         let _finish = Finish(stopping, runtime);
         std::thread::sleep(Duration::from_millis(150));
         let idle = observed.load(Ordering::Acquire);
-        storage_core::append_message_history(
+        execute_storage(
             &storage,
-            &[json!({"type":"user","content":"one actual update"})],
-            None,
+            StorageOperation::AppendHistory {
+                records: vec![HistoryRecord {
+                    source: Some("/demo/coder".into()),
+                    turn: None,
+                    kind: "mcl".into(),
+                    content: "one actual update".into(),
+                    payload: json!({"text":"one actual update"}),
+                    created_at_ms: Some(1),
+                }],
+            },
         )
         .unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -2031,10 +1991,8 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
     );
     assert_eq!(after, settled, "record completion kept the loop running");
     assert_eq!(outbound.load(Ordering::Acquire), 0);
-    let value = harness.next(&mut socket, |value| {
-        value["type"] == "agent.message.full.sync"
-    });
-    assert_eq!(value["message"]["content"], "one actual update");
+    let value = harness.next(&mut socket, |value| value["type"] == "agent.mcl.sync");
+    assert_eq!(value["records"][0]["content"], "one actual update");
     let server = harness
         .app
         .world()
@@ -2146,6 +2104,9 @@ fn fake_finish(h: &Harness) -> tool_core::TaskFinish {
         .get_component::<ToolTasks>(h.agent)
         .unwrap()
         .clone();
+    finish_in(tasks)
+}
+fn finish_in(tasks: ToolTasks) -> tool_core::TaskFinish {
     Arc::new(move |handle| {
         let tasks = tasks.clone();
         Box::pin(async move {
@@ -2724,58 +2685,79 @@ fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
 }
 
 #[test]
-fn generated_error_history_is_queryable_without_a_second_full_and_independent_errors_still_sync() {
+fn driver_state_is_replayable_but_notifications_and_memory_revisions_are_transient() {
     let mut h = Harness::new();
     let mut socket = h.connect();
-    h.register(&mut socket, "webui", "error-once");
-    let storage = h
-        .app
-        .world()
-        .get_component::<AgentStorage>(h.agent)
-        .unwrap()
-        .clone();
-    let messages = json!([{"type":"error","message":"provider refused","request_id":"inference-failed"},{"type":"error","message":"independent error"},{"type":"tag","tag":{"token":"summary-token","compact":{}}},{"type":"assistant","tag":{"token":"summary-token"},"request_id":"summary-success","content":"summary"}]);
-    let saved =
-        storage_core::append_message_history(&storage, messages.as_array().unwrap(), None).unwrap();
-    let mut frames = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !frames.iter().any(|v: &Value| {
-        v["message"]["type"] == "tag" && v["message"]["tag"]["token"] == "summary-token"
-    }) {
-        frames.extend(h.collect(&mut socket, 1));
-        assert!(Instant::now() < deadline);
+    h.register(&mut socket, "webui", "driver-state");
+    let state = json!({"type":"compact","data":true});
+    h.app
+        .world_mut()
+        .agent_set_driver_state(h.agent, Some(state.clone()))
+        .unwrap();
+    h.next(&mut socket, |frame| {
+        frame["type"] == "agent.sync" && frame["agents"][0]["driver_state"] == state
+    });
+    let notification = json!({"type":"error","message":"provider refused"});
+    for _ in 0..2 {
+        h.app
+            .world_mut()
+            .agent_notify(h.agent, notification.clone())
+            .unwrap();
     }
-    frames.extend(h.collect(&mut socket, 10));
-    assert!(
-        !frames.iter().any(|v| v["type"] == "agent.message.full.sync"
-            && v["message"]["request_id"] == "inference-failed")
+    let mut frames = Vec::new();
+    for (kind, fields, revision) in [
+        ("agent.block.create", json!({"block":"chat"}), 1),
+        (
+            "agent.block.append",
+            json!({"block":"chat","messages":[{"type":"user","content":"hello"}]}),
+            2,
+        ),
+    ] {
+        h.operation(&mut socket, kind, kind, fields);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sync = json!({"type":"agent.block.sync","address":"/demo/coder","revision":revision});
+        while !frames.contains(&sync)
+            || !frames
+                .iter()
+                .any(|v: &Value| v["id"] == kind && v["success"] == true)
+        {
+            frames.extend(h.collect(&mut socket, 1));
+            assert!(Instant::now() < deadline, "{frames:?}");
+        }
+    }
+    let notify = json!({"type":"agent.driver.notify","address":"/demo/coder","value":notification});
+    assert_eq!(frames.iter().filter(|v| **v == notify).count(), 2);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|v| v["type"] == "agent.block.sync")
+            .count(),
+        2
     );
     assert!(
         frames
             .iter()
-            .any(|v| v["message"]["message"] == "independent error")
+            .all(|v| v["type"] != "agent.message.full.sync" && v["type"] != "agent.sync")
     );
+    let mut late = h.connect();
+    h.register(&mut late, "webui", "late");
+    let initial = h.collect(&mut late, 10);
     assert!(
-        frames
+        initial
             .iter()
-            .any(|v| v["message"]["type"] == "tag"
-                && v["message"]["tag"]["token"] == "summary-token")
+            .all(|v| v["type"] != "agent.driver.notify" && v["type"] != "agent.block.sync")
     );
-    assert!(
-        !frames
-            .iter()
-            .any(|v| v["message"]["request_id"] == "summary-success")
+    h.request(&mut late, "agent.req", "state", json!({}));
+    assert_eq!(
+        h.next(&mut late, |v| v["id"] == "state")["agents"][0]["driver_state"],
+        state
     );
-    h.request(&mut socket, "agent.history.req", "history", h.target());
-    let history = h.next(&mut socket, |v| v["id"] == "history");
-    assert!(
-        history["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["payload"]["request_id"] == "inference-failed"
-                && row["sequence"] == saved[0]["sequence"])
-    );
+    h.app
+        .world_mut()
+        .agent_set_driver_state(h.agent, None)
+        .unwrap();
+    let cleared = h.next(&mut socket, |v| v["type"] == "agent.sync");
+    assert_eq!(cleared["agents"][0].get("driver_state"), Some(&Value::Null));
 }
 
 fn workspace_database(h: &Harness) -> WorkspaceDatabase {
@@ -2840,7 +2822,7 @@ fn server_queries_share_live_sources_without_advancing_world() {
         ("agent.turn.req", h.target()),
         ("agent.task.req", h.target()),
         ("agent.usage.req", h.target()),
-        ("agent.history.req", h.target()),
+        ("agent.mcl.req", h.target()),
     ] {
         h.request(&mut socket, kind, kind, message);
         let reply = h.runtime.block_on(async {
@@ -3782,7 +3764,7 @@ fn alias_requests_reject_missing_records_invalid_aliases_old_agent_addresses_and
 }
 
 #[test]
-fn large_internal_compaction_audit_keeps_later_user_and_tool_messages_live() {
+fn large_internal_compaction_audit_syncs_without_message_full() {
     let mut harness = Harness::new();
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "large-audit");
@@ -3803,42 +3785,11 @@ fn large_internal_compaction_audit_keeps_later_user_and_tool_messages_live() {
             created_at_ms:Some(1),
         }],
     }).unwrap();
-    let mut received_audit = false;
-    for round in 0..2 {
-        let user = format!("user-after-compaction-{round}");
-        let call_id = format!("completed-call-{round}");
-        storage_core::append_message_history(&storage, &[
-            json!({"type":"user","content":user}),
-            json!({"type":"tool_call","tool_call_id":call_id,"tool_name":"test","content":"done","data":[],"failed":false}),
-        ], None).unwrap();
-        let mut received_user = false;
-        let mut received_tool = false;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !received_audit || !received_user || !received_tool {
-            for frame in harness.collect(&mut socket, 1) {
-                if frame["type"] == "agent.mcl.sync" {
-                    assert_eq!(frame["records"][0]["payload"]["arguments"][0], context);
-                    received_audit = true;
-                }
-                if frame["type"] == "agent.message.full.sync" {
-                    assert_eq!(frame["history_sequence"], frame["message"]["sequence"]);
-                    if frame["message"]["type"] == "user" && frame["message"]["content"] == user {
-                        received_user = true;
-                    }
-                    if frame["message"]["type"] == "tool_call"
-                        && frame["message"]["tool_call_id"] == call_id
-                    {
-                        assert_eq!(frame["message"]["failed"], false);
-                        received_tool = true;
-                    }
-                }
-            }
-            assert!(
-                Instant::now() < deadline,
-                "record synchronization stalled in round {round}"
-            );
-        }
-    }
+    let audit = harness.next(&mut socket, |frame| {
+        assert_ne!(frame["type"], "agent.message.full.sync");
+        frame["type"] == "agent.mcl.sync"
+    });
+    assert_eq!(audit["records"][0]["payload"]["arguments"][0], context);
     harness.request(
         &mut socket,
         "agent.mcl.req",

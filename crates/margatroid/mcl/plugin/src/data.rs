@@ -1,10 +1,9 @@
-use margatroid_message::{AgentMessage, Message};
+use margatroid_message::{AgentMessage, MessageSequence};
 use mcl_core::{HostAction, HostOutput, MessageFailure};
 use serde_json::Value;
 use storage_core::{
-    AgentStorage, MessageSelection, MessageSelector, MessageSource, StorageError, StorageOperation,
-    StorageValue, append_message_history, execute_storage, move_block_messages,
-    read_block_snapshots, restore_block, snapshot_block, take_block_message,
+    AgentStorage, StorageError, StorageOperation, StorageValue, execute_storage,
+    read_block_snapshots, restore_block, snapshot_block,
 };
 
 fn failed(error: StorageError) -> MessageFailure {
@@ -15,7 +14,7 @@ fn invalid(error: serde_json::Error) -> MessageFailure {
     MessageFailure::new("InvalidMessage", error.to_string())
 }
 
-fn rows(messages: Message) -> Result<Vec<Value>, MessageFailure> {
+fn rows(messages: MessageSequence) -> Result<Vec<Value>, MessageFailure> {
     messages
         .items()
         .iter()
@@ -24,71 +23,136 @@ fn rows(messages: Message) -> Result<Vec<Value>, MessageFailure> {
         .map_err(invalid)
 }
 
-fn validate_record(value: &Value) -> Result<(), MessageFailure> {
-    // Storage checks tag/extension objects and the required tag or error message.
-    let valid = match value.get("type").and_then(Value::as_str) {
-        Some("tag") => value.get("sequence").is_none(),
-        Some("error") => value.as_object().is_some_and(|fields| {
-            fields.iter().all(|(key, field)| match key.as_str() {
-                "type" | "message" | "request_id" | "code" | "kind" => field.is_string(),
-                "retryable" => field.is_boolean(),
-                "details" | "tag" | "extension" => true,
-                _ => false,
+struct Batch {
+    storage: AgentStorage,
+    pages: MessageSequence<storage_core::PageRef>,
+}
+impl margatroid_message::PageSource<std::sync::Arc<AgentMessage>> for Batch {
+    fn load(&self, indices: &[usize]) -> Result<Vec<std::sync::Arc<AgentMessage>>, String> {
+        let refs = indices
+            .iter()
+            .map(|&i| {
+                self.pages
+                    .items()
+                    .get(i)
+                    .copied()
+                    .ok_or("invalid page offset")
             })
-        }),
-        _ => false,
-    };
-    if !valid {
-        return Err(MessageFailure::new(
-            "InvalidRecord",
-            "expected a tag or error record",
-        ));
+            .collect::<Result<Vec<_>, _>>()?;
+        storage_core::with_pages(&self.storage, |pages| {
+            pages.materialize(&MessageSequence::from_items(refs))
+        })
+        .map(|msg| msg.items().to_vec())
+        .map_err(|e| e.to_string())
     }
-    Ok(())
+}
+pub(crate) fn deferred(
+    storage: &AgentStorage,
+    pages: MessageSequence<storage_core::PageRef>,
+) -> MessageSequence {
+    let len = pages.len();
+    MessageSequence::deferred(
+        std::sync::Arc::new(Batch {
+            storage: storage.clone(),
+            pages,
+        }),
+        len,
+    )
+}
+
+// Resolve a mixture of already persisted rows and temporary resource/inline messages.
+// The caller owns the Agent storage gate. Never re-enter it via materialize here.
+fn pointers(
+    storage: &AgentStorage,
+    pages: &storage_core::PageStore,
+    messages: MessageSequence,
+) -> Result<MessageSequence<storage_core::PageRef>, StorageError> {
+    use margatroid_message::Entry;
+    let invalid = || {
+        StorageError::new(
+            storage_core::StorageErrorKind::InvalidRequest,
+            "foreign message source",
+        )
+    };
+    let mut fresh = Vec::new();
+    let mut indices = std::collections::HashMap::new();
+    let mut order = Vec::with_capacity(messages.len());
+    for entry in messages.entries() {
+        match entry {
+            Entry::Inline(item) => {
+                let index = *indices
+                    .entry(std::sync::Arc::as_ptr(&item))
+                    .or_insert_with(|| {
+                        fresh.push(item);
+                        fresh.len() - 1
+                    });
+                order.push(Err(index));
+            }
+            Entry::Stored(source, i) => {
+                let batch = (&*source as &dyn std::any::Any)
+                    .downcast_ref::<Batch>()
+                    .ok_or_else(invalid)?;
+                if !storage.same_database(&batch.storage) {
+                    return Err(invalid());
+                }
+                order.push(Ok(*batch.pages.items().get(i).ok_or_else(invalid)?));
+            }
+        }
+    }
+    let saved = if fresh.is_empty() {
+        MessageSequence::from_items(Vec::new())
+    } else {
+        pages.save(&MessageSequence::from_items(fresh))?
+    };
+    Ok(MessageSequence::from_items(
+        order
+            .into_iter()
+            .map(|v| v.unwrap_or_else(|i| saved.items()[i]))
+            .collect(),
+    ))
+}
+
+pub(crate) fn save_effect(
+    storage: &AgentStorage,
+    result: MessageSequence,
+) -> Result<MessageSequence, MessageFailure> {
+    if let [one] = result.items()
+        && let AgentMessage::Assistant {
+            usage: Some(usage), ..
+        } = one.as_ref()
+    {
+        storage_core::record_usage(storage, usage).map_err(failed)?;
+    }
+    let pages = storage_core::with_pages(storage, |p| p.save(&result)).map_err(failed)?;
+    Ok(deferred(storage, pages))
 }
 
 pub(crate) fn execute(
     storage: &AgentStorage,
-    instance: &str,
-    turn: Option<String>,
     action: HostAction,
+    changed: &mut bool,
 ) -> Result<HostOutput, MessageFailure> {
     use HostAction::*;
-    use MessageSelection::{All, Index, Range};
-    let replace = |block, selection, values| -> Result<(), MessageFailure> {
-        execute_storage(
-            storage,
-            StorageOperation::ReplaceMessages {
-                target: MessageSelector {
-                    block,
-                    instance: Some(instance.to_owned()),
-                    selection,
-                },
-                sources: vec![MessageSource::Literal(values)],
-            },
-        )
-        .map_err(failed)?;
-        Ok(())
-    };
+    *changed = matches!(action, BlockEdit { .. } | Snapshot { .. } | Restore { .. });
+    fn write<T>(
+        storage: &AgentStorage,
+        changed: &mut bool,
+        f: impl FnOnce(&storage_core::PageStore) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        storage_core::with_pages(storage, |p| {
+            let before = p.index_changes()?;
+            let output = f(p)?;
+            *changed = p.index_changes().ok() != Some(before);
+            Ok(output)
+        })
+    }
     match action {
-        Create { block, temporary } => {
-            execute_storage(
-                storage,
-                StorageOperation::CreateBlock {
-                    name: block,
-                    instance: temporary.then(|| instance.to_owned()),
-                },
-            )
-            .map_err(failed)?;
-        }
+        Create { block } => write(storage, changed, |p| p.create_block(&block)).map_err(failed)?,
         BlockRead { block } => {
             let (messages, revision) =
-                storage_core::read_block_versioned(storage, &block, Some(instance))
-                    .map_err(failed)?;
-            let messages: Message =
-                serde_json::from_value(Value::Array(messages)).map_err(invalid)?;
+                storage_core::read_block_versioned(storage, &block).map_err(failed)?;
             return Ok(HostOutput::Value(
-                serde_json::json!({"messages": messages, "revision": revision}),
+                serde_json::json!({"messages":messages,"revision":revision}),
             ));
         }
         BlockEdit {
@@ -97,60 +161,63 @@ pub(crate) fn execute(
             revision,
             messages,
         } => {
-            if messages.len() > 1 {
+            if !messages.is_materialized() || messages.len() > 1 {
                 return Err(MessageFailure::new(
                     "InvalidMessage",
-                    "expected zero or one message",
+                    "expected zero or one new message",
                 ));
             }
             storage_core::edit_block_message(
                 storage,
                 &block,
-                Some(instance),
                 &revision,
                 index,
                 rows(messages)?.pop(),
             )
             .map_err(failed)?;
         }
-        Set { block, messages } => replace(block, All, rows(messages)?)?,
-        Append { block, messages } => replace(block, Index(-1), rows(messages)?)?,
+        Set { block, messages } => write(storage, changed, |p| {
+            p.set(&block, &pointers(storage, p, messages)?)
+        })
+        .map_err(failed)?,
+        Append { block, messages } => write(storage, changed, |p| {
+            p.append(&block, &pointers(storage, p, messages)?)
+        })
+        .map_err(failed)?,
         Insert {
             block,
             index,
             messages,
-        } => replace(block, Index(index), rows(messages)?)?,
-        Remove { block, start, end } => replace(block, Range(start, end), vec![])?,
-        Clear { block } => replace(block, All, vec![])?,
-        Move { from, to } => {
-            move_block_messages::<AgentMessage>(storage, &from, &to, instance).map_err(failed)?;
+        } => write(storage, changed, |p| {
+            p.insert(&block, index, &pointers(storage, p, messages)?)
+        })
+        .map_err(failed)?,
+        Remove { block, start, end } => {
+            write(storage, changed, |p| p.remove(&block, start, end)).map_err(failed)?
         }
+        Clear { block } => write(storage, changed, |p| {
+            p.set(&block, &MessageSequence::from_items(vec![]))
+        })
+        .map_err(failed)?,
+        Move { from, to } => write(storage, changed, |p| p.move_all(&from, &to)).map_err(failed)?,
         Take { block } => {
-            let item = take_block_message(storage, &block, Some(instance)).map_err(failed)?;
-            return Ok(HostOutput::Message(Message::new(
-                item.into_iter().collect(),
-            )));
+            let refs = write(storage, changed, |p| {
+                let Some(head) = p.read(&block)?.index(0) else {
+                    return Ok(MessageSequence::from_items(vec![]));
+                };
+                p.edit(&block, 0, None)?;
+                Ok(head)
+            })
+            .map_err(failed)?;
+            return Ok(HostOutput::Message(deferred(storage, refs)));
         }
-        Snapshot { block } => snapshot_block(storage, &block, Some(instance)).map_err(failed)?,
-        Snapshots { block } => {
-            return read_block_snapshots(storage, &block, Some(instance))
+        Snapshot { name } => snapshot_block(storage, name.as_deref()).map_err(failed)?,
+        Snapshots => {
+            return read_block_snapshots(storage)
                 .map(HostOutput::Value)
                 .map_err(failed);
         }
-        Restore { block, id } => {
-            restore_block(storage, &block, Some(instance), id).map_err(failed)?
-        }
-        HistoryAppend(messages) => {
-            let saved = append_message_history(storage, &rows(messages)?, turn.as_deref())
-                .map_err(failed)?;
-            return serde_json::from_value(Value::Array(saved))
-                .map(HostOutput::Message)
-                .map_err(invalid);
-        }
-        Record(record) => {
-            validate_record(&record)?;
-            append_message_history(storage, &[record], turn.as_deref()).map_err(failed)?;
-        }
+        Restore { id } => restore_block(storage, id).map_err(failed)?,
         ConfigRead => {
             let StorageValue::ConfigText { content, revision } =
                 execute_storage(storage, StorageOperation::ReadConfigText).map_err(failed)?
@@ -207,6 +274,39 @@ mod tests {
     use HostAction::*;
     use serde_json::json;
 
+    fn execute(storage: &AgentStorage, action: HostAction) -> Result<HostOutput, MessageFailure> {
+        super::execute(storage, action, &mut false)
+    }
+    #[test]
+    fn empty_writes_do_not_announce_new_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        for (op, expect) in [
+            (Create { block: "b".into() }, true),
+            (Create { block: "b".into() }, false),
+            (Clear { block: "b".into() }, false),
+            (Take { block: "b".into() }, false),
+            (
+                Append {
+                    block: "b".into(),
+                    messages: message("ok"),
+                },
+                true,
+            ),
+            (
+                Remove {
+                    block: "b".into(),
+                    start: 0,
+                    end: 0,
+                },
+                false,
+            ),
+        ] {
+            let mut changed = false;
+            super::execute(&db, op, &mut changed).unwrap();
+            assert_eq!(changed, expect);
+        }
+    }
     fn open(dir: &tempfile::TempDir) -> AgentStorage {
         storage_core::open_storage(
             &dir.path().join("state.sqlite"),
@@ -216,202 +316,75 @@ mod tests {
         .unwrap()
     }
 
-    fn message(text: &str) -> Message {
+    fn message(text: &str) -> MessageSequence {
         serde_json::from_value(json!([{"type":"user","content":text}])).unwrap()
     }
 
-    fn output(result: HostOutput) -> Message {
+    fn output(result: HostOutput) -> MessageSequence {
         let HostOutput::Message(messages) = result else {
-            panic!("expected Message")
+            panic!("expected MessageSequence")
         };
         messages
     }
 
     #[test]
-    fn edits_move_snapshot_and_take_preserve_order_and_scope() {
+    fn pointer_moves_reuse_the_same_page_and_snapshots_restore_all_blocks() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(&dir);
-        let call = |action| execute(&storage, "vm", None, action);
-        let block = || "queue".to_owned();
-        for action in [
-            Create {
-                block: block(),
-                temporary: true,
-            },
-            Create {
-                block: "out".into(),
-                temporary: false,
-            },
-            Set {
-                block: block(),
-                messages: message("a"),
-            },
-            Append {
-                block: block(),
-                messages: message("c"),
-            },
-            Insert {
-                block: block(),
-                index: 1,
-                messages: message("b"),
-            },
-            Remove {
-                block: block(),
-                start: 2,
-                end: 3,
-            },
-            Snapshot { block: block() },
-            Clear { block: block() },
-            Restore {
-                block: block(),
-                id: 1,
-            },
-        ] {
-            assert!(matches!(
-                call(action).unwrap(),
-                HostOutput::Value(Value::Bool(true))
-            ));
+        let call = |action| execute(&storage, action).unwrap();
+        let read = |name: &str| storage_core::with_pages(&storage, |p| p.read(name)).unwrap();
+        for block in ["a", "b"] {
+            call(Create {
+                block: block.into(),
+            });
         }
-        assert!(
-            matches!(call(Snapshots { block: block() }).unwrap(), HostOutput::Value(v) if v["timeline"]["upstream_id"] == 1)
-        );
-        assert!(
-            call(Remove {
-                block: block(),
-                start: 0,
-                end: 3
-            })
-            .is_err()
-        );
-        assert!(execute(&storage, "other", None, Take { block: block() }).is_err());
+        let msg = message("a");
+        call(Set {
+            block: "a".into(),
+            messages: msg.concat(&msg),
+        });
+        let refs = read("a");
+        assert_eq!(refs.items()[0], refs.items()[1]);
+        call(Snapshot {
+            name: Some("one".into()),
+        });
+        let head = output(call(Take { block: "a".into() }));
+        assert_eq!(head.materialize().unwrap(), msg);
+        call(Append {
+            block: "b".into(),
+            messages: head.clone(),
+        });
         call(Move {
-            from: block(),
-            to: "out".into(),
-        })
-        .unwrap();
-        assert!(output(call(Take { block: block() }).unwrap()).empty());
-        let take = || {
-            output(
-                call(Take {
-                    block: "out".into(),
-                })
-                .unwrap(),
-            )
-        };
-        assert_eq!(take(), message("a"));
-        assert_eq!(take(), message("b"));
-        assert!(take().empty());
-        assert!(!dir.path().join("state.sqlite.blocks/queue").exists());
-    }
-
-    #[test]
-    fn history_uses_committed_sequences_and_only_accepts_records_outside_message() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = open(&dir);
-        let call = |action| execute(&storage, "vm", Some("turn".into()), action);
-        for bad in [
-            json!({"type":"user","content":"not a record"}),
-            json!({"type":"tag","tag":null}),
-            json!({"type":"error","message":false}),
-            json!({"type":"error","message":"x","content":"duplicate"}),
-        ] {
-            assert!(call(Record(bad)).is_err());
-        }
-        call(Record(json!({"type":"tag","tag":{"step":1}}))).unwrap();
-        call(Record(
-            json!({"type":"error","message":"x","code":"failed","request_id":"request"}),
-        ))
-        .unwrap();
-        let saved = output(call(HistoryAppend(message("a").concat(&message("b")))).unwrap());
-        let values = rows(saved).unwrap();
-        assert_eq!(values[0]["sequence"], 3);
-        assert_eq!(values[1]["sequence"], 4);
-        let StorageValue::HistoryEntries(entries) =
-            execute_storage(&storage, StorageOperation::ReadAgentMessages).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(entries.len(), 4);
+            from: "a".into(),
+            to: "b".into(),
+        });
+        assert_eq!(read("b"), refs);
+        call(Restore { id: 1 });
+        assert_eq!(read("a"), refs);
+        assert!(read("b").empty());
+        assert_eq!(head.materialize().unwrap(), msg);
+        let other = tempfile::tempdir().unwrap();
+        let dst = open(&other);
+        execute(&dst, Create { block: "a".into() }).unwrap();
         assert!(
-            entries
-                .iter()
-                .all(|e| e.record.turn.as_deref() == Some("turn"))
-        );
-        assert_eq!(entries[3].record.payload, values[1]);
-    }
-
-    #[test]
-    fn failed_decode_and_invalid_temp_write_leave_queue_intact() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = open(&dir);
-        let call = |action| execute(&storage, "vm", None, action);
-        let target = MessageSelector {
-            block: "q".into(),
-            instance: Some("vm".into()),
-            selection: MessageSelection::All,
-        };
-        call(Create {
-            block: "q".into(),
-            temporary: true,
-        })
-        .unwrap();
-        let record = json!({"type":"tag","tag":{}});
-        execute_storage(
-            &storage,
-            StorageOperation::ReplaceMessages {
-                target: target.clone(),
-                sources: vec![MessageSource::Literal(vec![record.clone()])],
-            },
-        )
-        .unwrap();
-        assert!(call(Take { block: "q".into() }).is_err());
-        call(Create {
-            block: "out".into(),
-            temporary: false,
-        })
-        .unwrap();
-        assert!(
-            call(Move {
-                from: "q".into(),
-                to: "out".into()
-            })
-            .is_err()
-        );
-        assert!(
-            output(
-                call(Take {
-                    block: "out".into()
-                })
-                .unwrap()
-            )
-            .empty()
-        );
-        let invalid =
-            serde_json::from_value(json!([{"type":"user","content":"x","sequence":0}])).unwrap();
-        assert!(
-            call(Set {
-                block: "q".into(),
-                messages: invalid
-            })
-            .is_err()
-        );
-        assert_eq!(
-            execute_storage(
-                &storage,
-                StorageOperation::ReadMessages {
-                    selectors: vec![target]
+            execute(
+                &dst,
+                Append {
+                    block: "a".into(),
+                    messages: head.clone()
                 }
             )
-            .unwrap(),
-            StorageValue::Messages(vec![record])
+            .is_err()
         );
+        storage_core::close_storage(&storage).unwrap();
+        assert!(head.materialize().is_err());
     }
 
     #[test]
     fn config_text_roundtrip_and_stale_update() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(&dir);
-        let call = |action| execute(&storage, "vm", None, action);
+        let call = |action| execute(&storage, action);
         let HostOutput::Value(initial) = call(ConfigRead).unwrap() else {
             panic!()
         };
@@ -447,7 +420,7 @@ mod tests {
     fn config_roundtrip_and_unhandled_actions() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(&dir);
-        let call = |action| execute(&storage, "vm", None, action);
+        let call = |action| execute(&storage, action);
         let path = || "a.b".to_owned();
         call(ConfigSet {
             path: path(),
@@ -480,6 +453,6 @@ mod tests {
         assert!(
             matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"].get("b").is_none())
         );
-        assert_eq!(call(Wake).unwrap_err().kind, "UnsupportedAction");
+        assert_eq!(call(Ready).unwrap_err().kind, "UnsupportedAction");
     }
 }

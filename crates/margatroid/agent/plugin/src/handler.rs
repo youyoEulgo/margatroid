@@ -154,6 +154,7 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         request.task_id,
         request.project_root,
     )
+    .with_creator_execution_id(parent_task.execution_id().to_owned())
     .with_session_state(session.identity, session.extension, {
         let storage = request.persistence.clone();
         Arc::new(move |value| {

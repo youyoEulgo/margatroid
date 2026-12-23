@@ -1,5 +1,5 @@
-use crate::{invalid, validate_identifier, MclError, MclErrorKind};
-use margatroid_message::Message;
+use crate::{MclError, MclErrorKind, invalid, validate_identifier};
+use margatroid_message::MessageSequence;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -100,18 +100,36 @@ impl Expression {
         }
     }
 
-    pub fn eval(&self, inputs: &BTreeMap<Reference, Message>) -> Result<Message, MclError> {
+    /// Resolve each distinct source once. Composition never inspects an item.
+    pub fn eval_with<T: Clone>(
+        &self,
+        mut read: impl FnMut(&Reference) -> Result<MessageSequence<T>, MclError>,
+    ) -> Result<MessageSequence<T>, MclError> {
+        let mut inputs = BTreeMap::new();
+        let mut remaining = MAX_ITEMS;
+        for key in self.references() {
+            let sequence = read(&key)?;
+            charge(&mut remaining, sequence.len())?;
+            inputs.insert(key, sequence);
+        }
+        self.eval(&inputs)
+    }
+
+    pub fn eval<T: Clone>(
+        &self,
+        inputs: &BTreeMap<Reference, MessageSequence<T>>,
+    ) -> Result<MessageSequence<T>, MclError> {
         let mut remaining = MAX_WORK;
         self.evaluate(inputs, &mut remaining)
     }
 
-    fn evaluate(
+    fn evaluate<T: Clone>(
         &self,
-        inputs: &BTreeMap<Reference, Message>,
+        inputs: &BTreeMap<Reference, MessageSequence<T>>,
         remaining: &mut usize,
-    ) -> Result<Message, MclError> {
+    ) -> Result<MessageSequence<T>, MclError> {
         match self.node.as_ref() {
-            Node::Empty => Ok(Message::new(Vec::new())),
+            Node::Empty => Ok(MessageSequence::from_items(Vec::new())),
             Node::Read(key) => {
                 let value = inputs.get(key).ok_or_else(|| {
                     MclError::new(
@@ -264,12 +282,11 @@ mod tests {
     use super::*;
     use margatroid_message::AgentMessage;
 
-    fn messages(text: &str) -> Message {
-        Message::new(
+    fn messages(text: &str) -> MessageSequence {
+        MessageSequence::new(
             text.chars()
                 .map(|c| AgentMessage::System {
                     content: c.to_string(),
-                    sequence: None,
                     tag: None,
                     extension: None,
                 })
@@ -362,12 +379,14 @@ mod tests {
     #[test]
     fn construction_limits_also_apply_to_shared_subtrees() {
         assert!(Expression::parse(&"a".repeat(MAX_BYTES + 1)).is_err());
-        assert!(Expression::parse(&format!(
-            "{}a{}",
-            "(".repeat(MAX_DEPTH + 1),
-            ")".repeat(MAX_DEPTH + 1)
-        ))
-        .is_err());
+        assert!(
+            Expression::parse(&format!(
+                "{}a{}",
+                "(".repeat(MAX_DEPTH + 1),
+                ")".repeat(MAX_DEPTH + 1)
+            ))
+            .is_err()
+        );
         let long = Expression::parse(&"a".repeat(MAX_BYTES)).unwrap();
         assert!(long.concat(&long).is_err());
         let mut deep = Expression::parse("a").unwrap();
@@ -390,10 +409,12 @@ mod tests {
         }
         let inputs = BTreeMap::from([(Reference::Block("a".into()), value)]);
         assert!(Expression::parse("a").unwrap().eval(&inputs).is_ok());
-        assert!(Expression::parse("(a+a)[0]")
-            .unwrap()
-            .eval(&inputs)
-            .is_err());
+        assert!(
+            Expression::parse("(a+a)[0]")
+                .unwrap()
+                .eval(&inputs)
+                .is_err()
+        );
         let repeated = format!("a{}", "[:]".repeat(MAX_WORK / MAX_ITEMS));
         assert!(Expression::parse(&repeated).unwrap().eval(&inputs).is_err());
     }

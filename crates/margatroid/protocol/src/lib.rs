@@ -129,7 +129,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
         ClientMessage::AgentTurnStart { message, .. }
         | ClientMessage::AgentConfigGet { message, .. }
         | ClientMessage::AgentConfigRead { message, .. }
-        | ClientMessage::AgentWake { message, .. }
+        | ClientMessage::AgentBlockSnapshots { message, .. }
         | ClientMessage::AgentTurnReq { message, .. }
         | ClientMessage::AgentTaskReq { message, .. }
         | ClientMessage::AgentUsageReq { message, .. }
@@ -141,9 +141,7 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
                 return Err(invalid("invalid turn"));
             }
         }
-        ClientMessage::AgentHistoryReq { message, .. }
-        | ClientMessage::AgentLogReq { message, .. }
-        | ClientMessage::AgentMclReq { message, .. } => {
+        ClientMessage::AgentLogReq { message, .. } | ClientMessage::AgentMclReq { message, .. } => {
             validate_target(&message.address)?;
             if message.before_sequence.is_some_and(|v| v > i64::MAX as u64)
                 || message.after_sequence.is_some_and(|v| v > i64::MAX as u64)
@@ -214,15 +212,15 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
             validate_target(&message.address)?;
             validate_identifier(&message.block)?;
         }
-        ClientMessage::AgentBlockRead { message, .. }
-        | ClientMessage::AgentBlockSnapshot { message, .. }
-        | ClientMessage::AgentBlockSnapshots { message, .. } => {
+        ClientMessage::AgentBlockRead { message, .. } => {
             validate_target(&message.address)?;
             validate_identifier(&message.block)?;
         }
-        ClientMessage::AgentBlockRestore { message, .. } => {
+        ClientMessage::AgentBlockSnapshot { message, .. } => validate_target(&message.address)?,
+        ClientMessage::AgentBlockRestore { message, .. } => validate_target(&message.address)?,
+        ClientMessage::AgentDriverSend { message, .. } => {
             validate_target(&message.address)?;
-            validate_identifier(&message.block)?;
+            validate_value(&message.value, 0, &mut 0, false)?;
         }
         ClientMessage::AgentBlockEdit { message, .. } => {
             validate_target(&message.address)?;
@@ -390,12 +388,6 @@ fn validate_messages(value: &Value) -> Result<(), ProtocolError> {
     if !standard_messages(value) {
         return Err(invalid("expected standard messages"));
     }
-    if value
-        .as_array()
-        .is_some_and(|items| items.iter().any(|row| row.get("sequence").is_some()))
-    {
-        return Err(invalid("history sequence is assigned by storage"));
-    }
     validate_value(value, 0, &mut 0, true)
 }
 
@@ -420,25 +412,18 @@ fn validate_value(
                 return Err(invalid("compact message type has been removed"));
             }
             if inspect_images
-                && values.get("type").and_then(Value::as_str).is_some_and(|t| {
-                    matches!(
-                        t,
-                        "system" | "user" | "assistant" | "tag" | "tool_call" | "inject" | "error"
-                    )
-                })
+                && values
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| matches!(t, "system" | "user" | "assistant" | "tool_call"))
             {
                 validate_agent_message_metadata(value)?;
-                if values.contains_key("replay")
+                if values.contains_key("sequence")
+                    || values.contains_key("replay")
                     || values.contains_key("images")
                     || values.contains_key("api_format")
                 {
                     return Err(invalid("removed message field"));
-                }
-                if values
-                    .get("sequence")
-                    .is_some_and(|v| v.as_u64().is_none_or(|n| n == 0 || n > i64::MAX as u64))
-                {
-                    return Err(invalid("invalid message sequence"));
                 }
             }
             if inspect_images && values.contains_key("media_type") && values.contains_key("data") {
@@ -515,6 +500,8 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             | "agent.turn.sync"
             | "agent.task.sync"
             | "agent.usage.sync"
+            | "agent.driver.notify"
+            | "agent.block.sync"
             | "agent.log.sync"
             | "agent.mcl.sync"
             | "agent.message.chunk.sync"
@@ -544,7 +531,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 | "agent.turn.abort.result"
                 | "agent.task.res"
                 | "agent.usage.res"
-                | "agent.history.res"
                 | "agent.log.res"
                 | "agent.mcl.res"
         );
@@ -580,7 +566,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             "agent.ui.res" => Some("ui"),
             "agent.turn.res" => Some("state"),
             "agent.task.res" => Some("tasks"),
-            "agent.history.res" | "agent.log.res" | "agent.mcl.res" => Some("records"),
+            "agent.log.res" | "agent.mcl.res" => Some("records"),
             _ => None,
         };
         if let Some(key) = payload
@@ -592,10 +578,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         if !success && value.get("data").is_some() {
             return Err(invalid("failed command cannot contain data"));
         }
-        if matches!(
-            kind,
-            "agent.history.res" | "agent.log.res" | "agent.mcl.res"
-        ) {
+        if matches!(kind, "agent.log.res" | "agent.mcl.res") {
             for key in ["next_before_sequence", "next_after_sequence"] {
                 if success {
                     let cursor = value
@@ -822,7 +805,17 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                         }
                     }
                 } else {
-                    require_fields(item, &["creator", "sandboxes", "sandbox", "model", "error"])?;
+                    require_fields(
+                        item,
+                        &[
+                            "creator",
+                            "driver_state",
+                            "sandboxes",
+                            "sandbox",
+                            "model",
+                            "error",
+                        ],
+                    )?;
                     validate_target(
                         item["address"]
                             .as_str()
@@ -916,11 +909,14 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         }
     }
     if kind == "agent.message.full.sync" {
-        require_fields(value, &["turn", "generation", "history_sequence", "error"])?;
-        if value["generation"].is_null() && !value["tag"].is_null() {
-            return Err(invalid(
-                "nongenerated full message cannot carry a generation tag",
-            ));
+        require_fields(value, &["turn", "generation"])?;
+        let message = &value["message"];
+        if !value["generation"].as_str().is_some_and(valid_request_id)
+            || (!value["turn"].is_null() && !value["turn"].as_str().is_some_and(valid_request_id))
+            || message["type"] != "assistant"
+            || message["tag"] != value["tag"]
+        {
+            return Err(invalid("invalid generated assistant message"));
         }
     }
     if kind == "model.config.sync" {
@@ -984,22 +980,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             return Err(invalid("empty cumulative text snapshot"));
         }
     }
-    if kind == "agent.message.full.sync" {
-        let message = value
-            .get("message")
-            .ok_or_else(|| invalid("missing full message"))?;
-        if !value["generation"].is_null() {
-            let message_tag = message.get("tag").unwrap_or(&Value::Null);
-            if message_tag != &value["tag"] {
-                return Err(invalid("generated message tag mismatch"));
-            }
-        }
-        if value.get("history_sequence").and_then(Value::as_u64)
-            != message.get("sequence").and_then(Value::as_u64)
-        {
-            return Err(invalid("full history sequence mismatch"));
-        }
-    }
     if let Some(records) = value.get("records").and_then(Value::as_array) {
         let mut previous = 0;
         for record in records {
@@ -1028,16 +1008,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                     return Err(invalid("invalid agent log source or level"));
                 }
             }
-            if kind == "agent.history.res"
-                && (record.get("kind").and_then(Value::as_str) != Some("message")
-                    || record
-                        .get("payload")
-                        .and_then(|p| p.get("sequence"))
-                        .and_then(Value::as_u64)
-                        != Some(sequence))
-            {
-                return Err(invalid("history sequence or kind mismatch"));
-            }
         }
         if matches!(kind, "agent.log.sync" | "agent.mcl.sync") && records.is_empty() {
             return Err(invalid("record sync requires new entries"));
@@ -1048,7 +1018,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     // Server records can contain complete internally assembled Block contexts.
     // The client argument budget must not reject persisted data or whole pages
     // and stall the record monitor behind an otherwise valid audit entry.
-    if !kind.starts_with("agent.log.") && operation.is_none() {
+    if kind != "agent.driver.notify" && !kind.starts_with("agent.log.") && operation.is_none() {
         validate_internal_message_fields(value)?;
     }
     Ok(())
@@ -1066,43 +1036,15 @@ fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
     {
         return Err(invalid("message extension must be an object"));
     }
-    match fields.get("type").and_then(Value::as_str) {
-        Some("assistant") => {
-            if fields.get("stop_reason").is_some_and(|reason| {
-                !matches!(
-                    reason.as_str(),
-                    Some("completed" | "tool_calls" | "length" | "content_filter")
-                )
-            }) {
-                return Err(invalid("invalid assistant stop reason"));
-            }
-        }
-        Some("tag") => {
-            if !fields.get("tag").is_some_and(Value::is_object)
-                || fields
-                    .keys()
-                    .any(|key| !matches!(key.as_str(), "type" | "sequence" | "tag" | "extension"))
-            {
-                return Err(invalid("pure tag message requires only tag metadata"));
-            }
-        }
-        Some("inject") => {
-            let messages = fields
-                .get("messages")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("inject messages must be an array"))?;
-            for message in messages {
-                if !matches!(
-                    message.get("type").and_then(Value::as_str),
-                    Some("system" | "user" | "assistant" | "tool_call")
-                ) {
-                    return Err(invalid("inject accepts only basic AgentMessage types"));
-                }
-                serde_json::from_value::<types::AgentMessageDto>(message.clone())
-                    .map_err(|_| invalid("invalid basic inject message"))?;
-            }
-        }
-        _ => (),
+    if fields.get("type").and_then(Value::as_str) == Some("assistant")
+        && fields.get("stop_reason").is_some_and(|reason| {
+            !matches!(
+                reason.as_str(),
+                Some("completed" | "tool_calls" | "length" | "content_filter")
+            )
+        })
+    {
+        return Err(invalid("invalid assistant stop reason"));
     }
     Ok(())
 }
@@ -1122,30 +1064,29 @@ fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> 
             if fields.get("type").and_then(Value::as_str) == Some("compact") {
                 return Err(invalid("compact message type has been removed"));
             }
-            if fields.get("type").and_then(Value::as_str).is_some_and(|t| {
-                matches!(
-                    t,
-                    "system" | "user" | "assistant" | "tag" | "tool_call" | "inject" | "error"
-                )
-            }) {
+            if fields
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| matches!(t, "system" | "user" | "assistant" | "tool_call"))
+            {
                 validate_agent_message_metadata(value)?;
-                if fields.contains_key("replay")
+                if fields.contains_key("sequence")
+                    || fields.contains_key("replay")
                     || fields.contains_key("api_format")
                     || fields.contains_key("images")
                 {
                     return Err(invalid("removed internal message field"));
                 }
-                if fields
-                    .get("sequence")
-                    .is_some_and(|v| !v.as_u64().is_some_and(|n| n > 0 && n <= i64::MAX as u64))
-                {
-                    return Err(invalid("invalid persisted sequence"));
-                }
             }
             for (key, item) in fields {
                 if !matches!(
                     key.as_str(),
-                    "tool_arguments" | "input_schema" | "binding" | "tag" | "extension"
+                    "driver_state"
+                        | "tool_arguments"
+                        | "input_schema"
+                        | "binding"
+                        | "tag"
+                        | "extension"
                 ) {
                     validate_internal_message_fields(item)?;
                 }

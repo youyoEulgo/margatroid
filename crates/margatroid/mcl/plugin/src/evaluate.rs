@@ -1,8 +1,7 @@
 use address::{ResourceRoots, resolve_file};
-use margatroid_message::Message;
+use margatroid_message::MessageSequence;
 use mcl_core::{Expression, MclError, MclErrorKind, Reference};
 use prompt_resource_core::{PromptReadLimits, read_message_resource};
-use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 /// Read from a previously authorized Agent instance without borrowing its World.
@@ -12,29 +11,31 @@ pub async fn evaluate_storage(
     limits: PromptReadLimits,
     cancel: CancellationToken,
     storage: storage_core::AgentStorage,
-    instance: String,
-) -> Result<Message, MclError> {
-    use storage_core::{
-        MessageSelection, MessageSelector, StorageOperation, StorageValue, execute_storage,
-    };
+) -> Result<MessageSequence, MclError> {
+    let names = expression.references();
+    let token = cancel.clone();
+    let mut blocks = tokio::task::spawn_blocking(move || {
+        storage_core::with_pages(&storage, |pages| {
+            let mut result = std::collections::BTreeMap::new();
+            for key in names {
+                if token.is_cancelled() {
+                    break;
+                }
+                if let Reference::Block(name) = key {
+                    let refs = pages.read(&name)?;
+                    result.insert(name, crate::data::deferred(&storage, refs));
+                }
+            }
+            Ok(result)
+        })
+    })
+    .await
+    .map_err(|e| MclError::new(MclErrorKind::CleanupFailed, e.to_string()))?
+    .map_err(|e| MclError::new(MclErrorKind::StorageFailed, e.to_string()))?;
     evaluate(expression, roots, limits, cancel, move |name| {
-        let operation = StorageOperation::ReadMessages {
-            selectors: vec![MessageSelector {
-                block: name.to_owned(),
-                instance: Some(instance.clone()),
-                selection: MessageSelection::All,
-            }],
-        };
-        let StorageValue::Messages(rows) = execute_storage(&storage, operation)
-            .map_err(|e| MclError::new(MclErrorKind::StorageFailed, e.to_string()))?
-        else {
-            return Err(MclError::new(
-                MclErrorKind::StorageFailed,
-                "expected messages",
-            ));
-        };
-        serde_json::from_value(serde_json::Value::Array(rows))
-            .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))
+        blocks
+            .remove(name)
+            .ok_or_else(|| MclError::new(MclErrorKind::StorageFailed, "missing Block"))
     })
     .await
 }
@@ -46,8 +47,8 @@ pub async fn evaluate(
     roots: ResourceRoots,
     limits: PromptReadLimits,
     cancel: CancellationToken,
-    mut read_block: impl FnMut(&str) -> Result<Message, MclError> + Send + 'static,
-) -> Result<Message, MclError> {
+    mut read_block: impl FnMut(&str) -> Result<MessageSequence, MclError> + Send + 'static,
+) -> Result<MessageSequence, MclError> {
     tokio::task::spawn_blocking(move || {
         let check = || {
             if cancel.is_cancelled() {
@@ -58,12 +59,11 @@ pub async fn evaluate(
             }
             Ok(())
         };
-        let mut inputs = BTreeMap::new();
-        let mut remaining = 65_536usize;
         let mut bytes = 64 * 1024 * 1024usize;
-        for key in expression.references() {
+        check()?;
+        let result = expression.eval_with(|key| {
             check()?;
-            let value = match &key {
+            let value = match key {
                 Reference::Block(name) => read_block(name)?,
                 Reference::Resource(address) => {
                     let path = resolve_file(&roots.message, address)
@@ -72,18 +72,18 @@ pub async fn evaluate(
                         .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))?
                 }
             };
-            remaining = remaining.checked_sub(value.len()).ok_or_else(|| {
-                MclError::new(MclErrorKind::InvalidRange, "too many input messages")
-            })?;
+            if !value.is_materialized() {
+                return Ok(value);
+            }
             let mut budget = Budget(bytes);
             serde_json::to_writer(&mut budget, &value).map_err(|_| {
                 MclError::new(MclErrorKind::InvalidRange, "input message budget exceeded")
             })?;
             bytes = budget.0;
-            inputs.insert(key, value);
-        }
+            Ok(value)
+        })?;
         check()?;
-        expression.eval(&inputs)
+        Ok(result)
     })
     .await
     .map_err(|e| MclError::new(MclErrorKind::CleanupFailed, e.to_string()))?
@@ -107,62 +107,46 @@ impl std::io::Write for Budget {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn eval_combines_temp_and_persistent_blocks_and_survives_close() {
-        use storage_core::{
-            MessageSelection, MessageSelector, MessageSource, StorageOperation, execute_storage,
-        };
+    async fn eval_freezes_page_identity_and_reports_closed_pool() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let db = storage_core::open_storage(
-            &root.join("state.sqlite"),
-            &root.join("setting.toml"),
-            "x=1",
-        )
-        .unwrap();
-        for (name, instance) in [("pending", Some("vm".to_owned())), ("conversation", None)] {
-            execute_storage(
-                &db,
-                StorageOperation::CreateBlock {
-                    name: name.into(),
-                    instance: instance.clone(),
-                },
-            )
-            .unwrap();
-            execute_storage(
-                &db,
-                StorageOperation::ReplaceMessages {
-                    sources: vec![MessageSource::Literal(vec![
-                        serde_json::json!({"type":"user","content":name}),
-                    ])],
-                    target: MessageSelector {
-                        block: name.into(),
-                        instance,
-                        selection: MessageSelection::All,
-                    },
-                },
-            )
-            .unwrap();
-        }
-        let read = |vm: &str| {
+        let db =
+            storage_core::open_storage(&root.join("state.sqlite"), &root.join("setting.toml"), "")
+                .unwrap();
+        let set = |text: &str| {
+            storage_core::with_pages(&db, |p| {
+                p.create_block("recent")?;
+                let msg =
+                    serde_json::from_value(serde_json::json!([{"type":"user","content":text}]))
+                        .unwrap();
+                p.set("recent", &p.save(&msg)?)
+            })
+            .unwrap()
+        };
+        set("first");
+        let read = || {
             evaluate_storage(
-                Expression::parse("conversation + pending[-1]").unwrap(),
+                Expression::parse("recent + recent[-1]").unwrap(),
                 ResourceRoots::new(root),
                 Default::default(),
                 CancellationToken::new(),
                 db.clone(),
-                vm.to_owned(),
             )
         };
-        let result = read("vm").await.unwrap();
-        assert!(read("other").await.is_err());
-        storage_core::close_storage(&db).unwrap();
+        let old = read().await.unwrap();
+        assert!(!old.is_materialized());
+        set("new");
         assert_eq!(
-            read("vm").await.unwrap_err().kind,
-            MclErrorKind::StorageFailed
+            serde_json::to_value(old.materialize().unwrap()).unwrap()[0]["content"],
+            "first"
         );
-        let values = serde_json::to_value(result).unwrap();
-        assert_eq!(values[0]["content"], "conversation");
-        assert_eq!(values[1]["content"], "pending");
+        assert_eq!(
+            serde_json::to_value(read().await.unwrap().materialize().unwrap()).unwrap()[0]["content"],
+            "new"
+        );
+        storage_core::close_storage(&db).unwrap();
+        assert!(old.materialize().is_err());
+        assert_eq!(read().await.unwrap_err().kind, MclErrorKind::StorageFailed);
     }
     use std::sync::{
         Arc,
@@ -195,7 +179,7 @@ mod tests {
                 move |name| {
                     assert_eq!(name, "ctx");
                     calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(Message::new(vec![]))
+                    Ok(MessageSequence::new(vec![]))
                 },
             )
         };

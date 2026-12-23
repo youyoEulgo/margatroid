@@ -403,7 +403,22 @@ frame({'type': 'stopped', 'result': {'Ok': None}, 'cleanup_proven': True})
 
 #[test]
 fn worker_message_handles_and_effect_pipeline() {
-    use mcl_core::{EffectStep, MclSource, MessageAction, MessageFailure, MessageGateway, Reference};
+    use margatroid_message::{AgentMessage, MessageSequence, PageSource};
+    use mcl_core::{
+        EffectStep, HostAction, HostOutput, MclSource, MessageAction, MessageFailure,
+        MessageGateway, Reference,
+    };
+    struct Pages;
+    impl PageSource<Arc<AgentMessage>> for Pages {
+        fn load(&self, indices: &[usize]) -> Result<Vec<Arc<AgentMessage>>, String> {
+            if indices != [0] {
+                return Err("missing page".into());
+            }
+            Ok(vec![Arc::new(
+                serde_json::from_value(json!({"type":"user","content":"input"})).unwrap(),
+            )])
+        }
+    }
     let mut fixture = Fixture::new();
     let owner = fixture.agent;
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -415,8 +430,8 @@ fn worker_message_handles_and_effect_pipeline() {
         let result = match call.action {
             MessageAction::Evaluate(expr) => {
                 calls.push("eval");
-                let input = serde_json::from_value(json!([{"type":"user","content":"input"}])).unwrap();
-                expr.eval(&[(Reference::Block("ctx".into()),input)].into()).map_err(|e| MessageFailure::new("Missing",e.to_string()))
+                let input = MessageSequence::deferred(Arc::new(Pages), 2);
+                expr.eval(&[(Reference::Block("ctx".into()),input.index(0).unwrap()), (Reference::Block("broken".into()), input)].into()).map_err(|e| MessageFailure::new("Missing",e.to_string()))
             }
             MessageAction::Execute(step,msg) => {
                 calls.push(step.name());
@@ -424,6 +439,7 @@ fn worker_message_handles_and_effect_pipeline() {
                     EffectStep::Inference{turn,..} => {
                         assert_eq!(turn.as_deref(),Some("turn"));
                         assert_eq!(msg.len(),1);
+                        assert!(!msg.is_materialized());
                         Ok(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap())
                     }
                     EffectStep::ToolCall{..} => {
@@ -434,6 +450,16 @@ fn worker_message_handles_and_effect_pipeline() {
             }
         };
         call.reply.send(result).unwrap();
+    }).with_host(move |call| {
+        assert_eq!(call.target, owner);
+        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
+        match call.action {
+            HostAction::Notify(v) => assert_eq!(v, json!({"done":true})),
+            HostAction::SetDriverState(Some(v)) => assert_eq!(v, json!([1,2])),
+            HostAction::SetDriverState(None) => (),
+            other => panic!("unexpected action {other:?}"),
+        }
+        call.reply.send(Ok(HostOutput::Value(Value::Null))).unwrap();
     }));
     fixture.tool("messages",r#"
         function execute()
@@ -446,11 +472,17 @@ fn worker_message_handles_and_effect_pipeline() {
             local result = (ctx+ctx):slice(1,nil)[-1]:eval()
             local msg, err = result:unwrap()
             assert(not err and msg:len()==1 and not msg:empty())
-            local t=msg:to_table()
+            local t, failure=msg:to_table():unwrap()
+            assert(not failure and msg:kind()=='user' and msg:content()=='input')
+            assert(not msg:has_data() and not msg:has_reasoning())
+            local function success(v,e) assert(v==true and e==nil) end
+            success(margatroid.agent:set_driver_state({1,2}))
+            success(margatroid.agent:set_driver_state(nil))
+            success(margatroid.agent:notify({done=true}))
             local imported=margatroid.message:from_table(t)
             t[1].content='changed'
-            assert(result:unwrap():to_table()[1].content=='input')
-            assert((msg+imported):slice(1,nil)[0]:to_table()[1].content=='input')
+            assert(result:unwrap():to_table():unwrap()[1].content=='input')
+            assert((msg+imported):slice(1,nil)[0]:to_table():unwrap()[1].content=='input')
             for i=1,1100 do local temporary = msg[0] end
             assert(not pcall(function() return msg[1] end))
             assert(not pcall(function() return msg+ctx end))
@@ -461,6 +493,12 @@ fn worker_message_handles_and_effect_pipeline() {
             assert(failure.request_id=='host-id')
             local answer=assert(msg:run(infer):unwrap())
             assert(answer:stop_reason()=='completed' and not answer:has_tool_calls() and answer:usage()==nil)
+            local broken=assert(m:expression('broken'):eval():unwrap())
+            assert(broken:len()==2 and not broken:empty())
+            local rows, reason=broken[1]:to_table():unwrap()
+            assert(not rows and reason.message:find('missing page'))
+            assert(not pcall(function() return broken[1]:content() end))
+            assert(not pcall(function() return broken:has_data() end))
             local missing, e=m:expression('absent'):eval():unwrap()
             assert(not missing and e.stage=='eval' and e.kind=='Missing' and e.step==nil)
             margatroid.task:return_result('ok')
@@ -471,7 +509,7 @@ fn worker_message_handles_and_effect_pipeline() {
     fixture.removed("msg");
     assert_eq!(
         *calls.lock().unwrap(),
-        ["eval", "inference", "toolcall", "inference", "eval"]
+        ["eval", "inference", "toolcall", "inference", "eval", "eval"]
     );
 }
 

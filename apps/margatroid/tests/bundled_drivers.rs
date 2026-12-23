@@ -29,14 +29,24 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
         )
         .unwrap();
         assert!(settings["inference"].as_object().unwrap().is_empty());
-        assert!(settings["initialization"]["custom"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-        assert_eq!(settings["blocks"]["conversation"], "persistent");
-        assert_eq!(settings["blocks"]["pending"], "temporary");
-        assert_eq!(settings["messages"]["soul"], "message:margatroid/assistant-soul:dev");
-        assert_eq!(settings["messages"]["compact"], "message:margatroid/compact:dev");
+        assert!(
+            settings["initialization"]["custom"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            settings["blocks"],
+            serde_json::json!(["history", "compact", "compact_saved", "recent"])
+        );
+        assert_eq!(
+            settings["messages"]["soul"],
+            "message:margatroid/assistant-soul:dev"
+        );
+        assert_eq!(
+            settings["messages"]["compact"],
+            "message:margatroid/compact:dev"
+        );
         assert_eq!(settings["execution"]["wrapper"], "workspace_write");
         assert!(settings["wrappers"]["workspace_write"].is_string());
         for kind in ["tool", "message", "wrapper"] {
@@ -50,11 +60,15 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
                 match kind {
                     "tool" => {
                         let tool = tool_resource_core::read_tool(&path).unwrap();
-                        mlua::Lua::new().load(&tool.program).into_function().unwrap();
+                        mlua::Lua::new()
+                            .load(&tool.program)
+                            .into_function()
+                            .unwrap();
                     }
                     "message" => {
                         assert!(path.ends_with("message.toml"));
-                        prompt_resource_core::read_message_resource(&path, &Default::default()).unwrap();
+                        prompt_resource_core::read_message_resource(&path, &Default::default())
+                            .unwrap();
                     }
                     "wrapper" => {
                         assert!(path.ends_with("main.sh"));
@@ -71,12 +85,12 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
 mod mailbox_compaction {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::{
         io::{Read, Write},
         sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         },
         time::Duration,
     };
@@ -130,10 +144,32 @@ mod mailbox_compaction {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {kind} ({id}); last frame: {:?}", seen.last()))
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for {kind} ({id}); last frame: {:?}",
+                seen.last()
+            )
+        })
     }
+    async fn evaluate(
+        socket: &mut Socket,
+        seen: &mut Vec<Value>,
+        address: &str,
+        expression: &str,
+    ) -> Value {
+        request(
+            socket,
+            "agent.evaluate",
+            expression,
+            json!({"address":address,"expression":expression}),
+            seen,
+        )
+        .await["data"]
+            .take()
+    }
+
     #[tokio::test]
-    async fn task_send_triggers_shipped_driver_compaction_without_agent_wake_or_turn() {
+    async fn driver_send_compacts_without_a_turn_and_preserves_subagent_lifecycle() {
         let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../resources")
             .canonicalize()
@@ -200,12 +236,32 @@ mod mailbox_compaction {
                     socket.read_exact(&mut body).unwrap();
                     let body: Value = serde_json::from_slice(&body).unwrap();
                     let attempt = observed_attempts.fetch_add(1, Ordering::AcqRel);
-                    if attempt == 0 {
+                    let messages = body["messages"].as_array().unwrap();
+                    let last = messages.last().unwrap();
+                    if last["content"] == "spawn subagent" {
+                        let context: Vec<_> = messages
+                            .iter()
+                            .filter(|m| m["role"] != "system")
+                            .map(|m| m["content"].as_str().unwrap())
+                            .collect();
+                        assert_eq!(
+                            context,
+                            [
+                                "manual summary",
+                                "recent question",
+                                "recent answer",
+                                "spawn subagent"
+                            ]
+                        );
+                    }
+                    // A manual compact fails once; the first normal turn retries the same status.
+                    if attempt == 0 || attempt == 2 {
+                        if attempt == 2 {
+                            assert_eq!(last["content"], "spawn subagent");
+                        }
                         socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
                         continue;
                     }
-                    let messages = body["messages"].as_array().unwrap();
-                    let last = messages.last().unwrap();
                     let is_parent = body["tools"]
                         .as_array()
                         .unwrap()
@@ -285,12 +341,13 @@ mod mailbox_compaction {
                 .unwrap();
             }
             let settings_file = driver.join("setting.toml");
-            let template = resources.join(format!("agent-drivers/margatroid/{name}/dev/setting.toml"));
-            let mut settings: Value = toml::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+            let template =
+                resources.join(format!("agent-drivers/margatroid/{name}/dev/setting.toml"));
+            let mut settings: Value =
+                toml::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
             settings["execution"] = json!({});
             settings["compaction"] = json!({"threshold":0.8,"keep_messages":2});
             settings["tools"]["init_exec"] = json!("tool:margatroid/bash-exec:dev");
-            settings["blocks"]["user_setup"] = json!("temporary");
             settings["initialization"]["custom"] = json!([{
                 "tool":"init_exec",
                 "arguments":json!({"cmd":"printf initialized > initialization-result.txt"}).to_string()
@@ -368,19 +425,62 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(unbound_agent["status"], "running");
+            assert_eq!(unbound_agent["driver_state"]["phase"], "idle");
             assert_eq!(unbound_agent["sandbox"], Value::Null);
-            let raw = request(&mut socket, "agent.config.read", "read-settings", json!({"address":address}), &mut seen).await;
+            let raw = request(
+                &mut socket,
+                "agent.config.read",
+                "read-settings",
+                json!({"address":address}),
+                &mut seen,
+            )
+            .await;
             let original_settings = raw["data"]["content"].as_str().unwrap();
             let annotated = format!("# keep this comment\n{original_settings}");
-            request(&mut socket, "agent.config.update", "edit-settings", json!({
-                "address":address, "revision":raw["data"]["revision"], "content":annotated
-            }), &mut seen).await;
+            request(
+                &mut socket,
+                "agent.config.update",
+                "edit-settings",
+                json!({
+                    "address":address, "revision":raw["data"]["revision"], "content":annotated
+                }),
+                &mut seen,
+            )
+            .await;
             for (step, alias) in [("restricted", Some("read_only")), ("direct", None)] {
-                let file = request(&mut socket, "agent.config.read", &format!("before-{step}"), json!({"address":address}), &mut seen).await;
-                request(&mut socket, "agent.wrapper.set", &format!("switch-{step}"), json!({"address":address,"alias":alias}), &mut seen).await;
-                let current = request(&mut socket, "agent.req", &format!("state-{step}"), json!({}), &mut seen).await;
+                let file = request(
+                    &mut socket,
+                    "agent.config.read",
+                    &format!("before-{step}"),
+                    json!({"address":address}),
+                    &mut seen,
+                )
+                .await;
+                request(
+                    &mut socket,
+                    "agent.wrapper.set",
+                    &format!("switch-{step}"),
+                    json!({"address":address,"alias":alias}),
+                    &mut seen,
+                )
+                .await;
+                let current = request(
+                    &mut socket,
+                    "agent.req",
+                    &format!("state-{step}"),
+                    json!({}),
+                    &mut seen,
+                )
+                .await;
                 assert_eq!(current["agents"][0]["sandbox"], json!(alias));
-                let unchanged = request(&mut socket, "agent.config.read", &format!("after-{step}"), json!({"address":address}), &mut seen).await;
+                let unchanged = request(
+                    &mut socket,
+                    "agent.config.read",
+                    &format!("after-{step}"),
+                    json!({"address":address}),
+                    &mut seen,
+                )
+                .await;
                 assert_eq!(file["data"], unchanged["data"]);
                 let mut change = json!({"address":address,"path":"execution.wrapper"});
                 let operation = if let Some(name) = alias {
@@ -389,8 +489,22 @@ mod mailbox_compaction {
                 } else {
                     "agent.config.delete"
                 };
-                request(&mut socket, operation, &format!("persist-{step}"), change, &mut seen).await;
-                let saved = request(&mut socket, "agent.config.read", &format!("saved-{step}"), json!({"address":address}), &mut seen).await;
+                request(
+                    &mut socket,
+                    operation,
+                    &format!("persist-{step}"),
+                    change,
+                    &mut seen,
+                )
+                .await;
+                let saved = request(
+                    &mut socket,
+                    "agent.config.read",
+                    &format!("saved-{step}"),
+                    json!({"address":address}),
+                    &mut seen,
+                )
+                .await;
                 let text = saved["data"]["content"].as_str().unwrap();
                 assert!(text.starts_with("# keep this comment\n"));
                 let parsed: Value = toml::from_str(text).unwrap();
@@ -400,7 +514,14 @@ mod mailbox_compaction {
                 unbound_agent["model"].is_null(),
                 "main Driver starts ready before frontend model selection: {unbound}"
             );
-            let initial_selected = request(&mut socket,"agent.model.set","initial-frontend-model-selection",json!({"address":address,"parameters":{"model":"offline"}}),&mut seen).await;
+            let initial_selected = request(
+                &mut socket,
+                "agent.model.set",
+                "initial-frontend-model-selection",
+                json!({"address":address,"parameters":{"model":"offline"}}),
+                &mut seen,
+            )
+            .await;
             assert_eq!(initial_selected["success"], true, "{initial_selected}");
             assert_eq!(initial_selected["data"], true);
             let soul = request(
@@ -409,8 +530,30 @@ mod mailbox_compaction {
                 &mut seen,
             ).await;
             assert!(!soul["data"].as_array().unwrap().is_empty());
-            request(&mut socket,"agent.block.append","setup",json!({"address":address,"block":"user_setup","messages":soul["data"]}),&mut seen).await;
-            let setup = request(&mut socket,"agent.evaluate","read-setup",json!({"address":address,"expression":"user_setup"}),&mut seen).await;
+            request(
+                &mut socket,
+                "agent.block.create",
+                "create-setup",
+                json!({"address":address,"block":"user_setup"}),
+                &mut seen,
+            )
+            .await;
+            request(
+                &mut socket,
+                "agent.block.append",
+                "setup",
+                json!({"address":address,"block":"user_setup","messages":soul["data"]}),
+                &mut seen,
+            )
+            .await;
+            let setup = request(
+                &mut socket,
+                "agent.evaluate",
+                "read-setup",
+                json!({"address":address,"expression":"user_setup"}),
+                &mut seen,
+            )
+            .await;
             assert!(!setup["data"].as_array().unwrap().is_empty());
             let catalog = request(
                 &mut socket,
@@ -440,7 +583,19 @@ mod mailbox_compaction {
 
             let persistent_setup=request(&mut socket,"agent.tool.import","persistent-import",json!({"address":address,"locator":"tool:margatroid/bash:dev","alias":"restart_probe"}),&mut seen).await;
             assert_eq!(persistent_setup["success"], true);
-            let started=request(&mut socket,"agent.tool.call","persistent-start",tool_call(&address,"persistent-before-restart","restart_probe",json!({})),&mut seen).await;
+            let started = request(
+                &mut socket,
+                "agent.tool.call",
+                "persistent-start",
+                tool_call(
+                    &address,
+                    "persistent-before-restart",
+                    "restart_probe",
+                    json!({}),
+                ),
+                &mut seen,
+            )
+            .await;
             assert_eq!(started["success"], true);
             let tasks = request(
                 &mut socket,
@@ -570,11 +725,13 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            assert!(after["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|task| task["task_id"] != old_task));
+            assert!(
+                after["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|task| task["task_id"] != old_task)
+            );
             let config = request(
                 &mut socket,
                 "agent.config.get",
@@ -591,14 +748,15 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            assert_eq!(custom["data"], json!([]), "temporary block is fresh after restart");
+            assert_eq!(
+                custom["data"], setup["data"],
+                "created block survives restart"
+            );
             assert_eq!(
                 std::fs::read_to_string(project.join("initialization-result.txt")).unwrap(),
                 "initialized"
             );
-            let target = config["data"]["driver_task"].clone();
-            assert!(target["agent"] == "/probe");
-            assert!(!target["task_id"].as_str().unwrap().is_empty());
+            assert!(config["data"].get("driver_task").is_none());
             let unbound_after_restart = request(
                 &mut socket,
                 "agent.req",
@@ -623,36 +781,46 @@ mod mailbox_compaction {
                 config["data"]["inference"],
                 json!({"model":"offline","temperature":0.4})
             );
-            let model_selected = request(&mut socket,"agent.model.set","frontend-model-selection",json!({"address":address,"parameters":{"model":"offline"}}),&mut seen).await;
-            assert_eq!(model_selected["success"], true, "{model_selected}");
-            assert_eq!(model_selected["data"], true);
-            let original = json!([{"type":"user","content":"old question"},{"type":"assistant","content":"old answer"},{"type":"user","content":"recent question"},{"type":"assistant","content":"recent answer"}]);
-            request(&mut socket,"agent.block.append","context",json!({"address":address,"block":"conversation","messages":original}),&mut seen).await;
-            let baseline = request(
+            let model_selected = request(
                 &mut socket,
-                "agent.evaluate",
-                "baseline-context",
-                json!({"address":address,"expression":"conversation"}),
+                "agent.model.set",
+                "frontend-model-selection",
+                json!({"address":address,"parameters":{"model":"offline"}}),
                 &mut seen,
             )
             .await;
-            let delivered = request(&mut socket,"agent.tool.call","trigger",tool_call(&address,"compact-send","task_send",json!({"task_id":target,"value":{"type":"compact"}})),&mut seen).await;
-            assert!(
-                delivered["data"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|value| value["failed"] == false),
-                "{delivered}"
-            );
+            assert_eq!(model_selected["success"], true, "{model_selected}");
+            assert_eq!(model_selected["data"], true);
+            let original = json!([{"type":"user","content":"old question"},{"type":"assistant","content":"old answer"},{"type":"user","content":"recent question"},{"type":"assistant","content":"recent answer"}]);
+            const MODEL: &str = "compact + compact_saved + recent";
+            const DISPLAY: &str = "history + compact + recent";
+            request(
+                &mut socket,
+                "agent.block.append",
+                "context",
+                json!({"address":address,"block":"recent","messages":original}),
+                &mut seen,
+            )
+            .await;
+            let baseline = evaluate(&mut socket, &mut seen, &address, MODEL).await;
+            let trigger = json!({"address":address,"value":{"type":"compact"}});
+            let delivered = request(
+                &mut socket,
+                "agent.driver.send",
+                "trigger",
+                trigger.clone(),
+                &mut seen,
+            )
+            .await;
+            assert_eq!(delivered["data"], true);
             let failed = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     if let Some(value) = seen.iter().find(|value| {
-                        value["type"] == "agent.message.full.sync"
-                            && value["message"]["type"] == "error"
-                            && value["generation"].as_str().is_some()
+                        value["type"] == "agent.driver.notify"
+                            && value["address"] == address
+                            && value["value"]["type"] == "error"
                     }) {
-                        break value.clone();
+                        break value["value"].clone();
                     }
                     let frame = socket.next().await.unwrap().unwrap();
                     if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
@@ -668,24 +836,24 @@ mod mailbox_compaction {
                     std::fs::read_to_string(&daemon_log).unwrap_or_default()
                 )
             });
-            assert!(failed["message"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("503"));
+            assert!(failed["request_id"].is_string());
+            assert!(failed["message"].as_str().unwrap().contains("503"));
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
-                    let history = request(
+                    let logs = request(
                         &mut socket,
-                        "agent.history.req",
-                        "failed-history",
+                        "agent.log.req",
+                        "failed-logs",
                         json!({"address":address}),
                         &mut seen,
                     )
                     .await;
-                    if history["records"].as_array().unwrap().iter().any(|row| {
-                        row["payload"]["type"] == "error"
-                            && row["payload"]["request_id"] == failed["message"]["request_id"]
-                    }) {
+                    if logs["records"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["message"] == failed["message"])
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -693,20 +861,26 @@ mod mailbox_compaction {
             })
             .await
             .unwrap();
-            let unchanged = request(
+            for expression in [MODEL, DISPLAY] {
+                assert_eq!(
+                    evaluate(&mut socket, &mut seen, &address, expression).await,
+                    baseline
+                );
+            }
+            let snapshots = request(
                 &mut socket,
-                "agent.evaluate",
-                "failed-context",
-                json!({"address":address,"expression":"conversation"}),
+                "agent.block.snapshots",
+                "failed-snapshots",
+                json!({"address":address}),
                 &mut seen,
             )
             .await;
-            assert_eq!(unchanged["data"], baseline["data"]);
-            let snapshots=request(&mut socket,"agent.block.snapshots","failed-snapshots",json!({"address":address,"block":"conversation"}),&mut seen).await;
-            assert!(snapshots["data"]["snapshots"]
-                .as_array()
-                .unwrap()
-                .is_empty());
+            assert!(
+                snapshots["data"]["snapshots"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
             let agents = request(
                 &mut socket,
                 "agent.req",
@@ -721,14 +895,23 @@ mod mailbox_compaction {
                 1,
                 "failed compaction must not retry itself"
             );
-            request(&mut socket,"agent.tool.call","second-trigger",tool_call(&address,"compact-send-again","task_send",json!({"task_id":target,"value":{"type":"compact"}})),&mut seen).await;
+            let before_compact = seen.len();
+            let delivered = request(
+                &mut socket,
+                "agent.driver.send",
+                "second-trigger",
+                trigger,
+                &mut seen,
+            )
+            .await;
+            assert_eq!(delivered["data"], true);
             let compact = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     if let Some(value) = seen.iter().find(|value| {
                         value["type"] == "agent.message.full.sync"
                             && value["message"]["type"] == "assistant"
                             && value["message"]["content"] == "manual summary"
-                            && value["message"]["tag"]["token"].is_string()
+                            && value["address"] == address
                     }) {
                         break value.clone();
                     }
@@ -741,21 +924,52 @@ mod mailbox_compaction {
             .await
             .unwrap();
             assert_eq!(compact["message"]["content"], "manual summary");
-            assert!(seen.iter().any(|value| value["message"]["type"] == "tag"
-                && value["message"]["tag"]["compact"].is_object()
-                && value["message"]["tag"]["token"] == compact["message"]["tag"]["token"]));
             assert!(compact["generation"].is_string());
-            assert_eq!(compact["tag"], compact["message"]["tag"]);
+            assert!(compact["turn"].is_null());
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
-                    let context = request(&mut socket, "agent.evaluate", "result-context",
-                        json!({"address":address,"expression":"conversation"}), &mut seen).await;
-                    if context["data"][0]["content"] == "Conversation checkpoint:\nmanual summary" {
+                    let agents = request(
+                        &mut socket,
+                        "agent.req",
+                        "compact-state",
+                        json!({}),
+                        &mut seen,
+                    )
+                    .await;
+                    if agents["agents"][0]["driver_state"]["phase"] == "idle" {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(
+                seen[before_compact..]
+                    .iter()
+                    .any(|frame| frame["type"] == "agent.block.sync"
+                        && frame["address"] == address
+                        && frame["revision"].is_u64())
+            );
+            let summary = evaluate(&mut socket, &mut seen, &address, "compact").await;
+            assert_eq!(summary.as_array().unwrap().len(), 1);
+            assert_eq!(summary[0]["type"], "assistant");
+            assert_eq!(summary[0]["content"], "manual summary");
+            assert_eq!(
+                evaluate(&mut socket, &mut seen, &address, "recent").await,
+                json!([])
+            );
+            let model_context = json!([summary[0], baseline[2], baseline[3]]);
+            assert_eq!(
+                evaluate(&mut socket, &mut seen, &address, MODEL).await,
+                model_context
+            );
+            let mut display = baseline.clone();
+            display.as_array_mut().unwrap().push(summary[0].clone());
+            assert_eq!(
+                evaluate(&mut socket, &mut seen, &address, DISPLAY).await,
+                display
+            );
             let state = request(
                 &mut socket,
                 "agent.turn.req",
@@ -765,12 +979,65 @@ mod mailbox_compaction {
             )
             .await;
             assert!(state["state"]["turn"].is_null());
-            request(&mut socket,"agent.block.append","normal-inject",json!({"address":address,"block":"conversation","messages":[{"type":"user","content":"after-mailbox"}]}),&mut seen).await;
-            let context = request(&mut socket,"agent.evaluate","post-mailbox-context",json!({"address":address,"expression":"conversation"}),&mut seen).await;
-            assert_eq!(context["data"].as_array().unwrap().last().unwrap()["content"], "after-mailbox");
-            request(&mut socket,"agent.config.set","inherited-config",json!({"address":address,"path":"inheritance_marker","value":"from-parent"}),&mut seen).await;
+            // The Driver saved the pre-compact pointer set. Save the new one and
+            // round-trip both views without restoring individual Blocks.
+            request(
+                &mut socket,
+                "agent.block.snapshot",
+                "save-compact",
+                json!({"address":address,"name":"after-compact"}),
+                &mut seen,
+            )
+            .await;
+            let catalog = request(
+                &mut socket,
+                "agent.block.snapshots",
+                "list-compact",
+                json!({"address":address}),
+                &mut seen,
+            )
+            .await;
+            let snapshots = catalog["data"]["snapshots"].as_array().unwrap();
+            assert_eq!(snapshots.len(), 2);
+            assert_eq!(snapshots[1]["name"], "after-compact");
+            for (snapshot, expected_model, expected_display) in [
+                (&snapshots[0], &baseline, &baseline),
+                (&snapshots[1], &model_context, &display),
+            ] {
+                request(
+                    &mut socket,
+                    "agent.block.restore",
+                    "restore-context",
+                    json!({"address":address,"id":snapshot["snapshot_id"]}),
+                    &mut seen,
+                )
+                .await;
+                assert_eq!(
+                    &evaluate(&mut socket, &mut seen, &address, MODEL).await,
+                    expected_model
+                );
+                assert_eq!(
+                    &evaluate(&mut socket, &mut seen, &address, DISPLAY).await,
+                    expected_display
+                );
+            }
+            request(
+                &mut socket,
+                "agent.config.set",
+                "inherited-config",
+                json!({"address":address,"path":"inheritance_marker","value":"from-parent"}),
+                &mut seen,
+            )
+            .await;
             let parent_inference = json!({"model":"offline","temperature":0.65,"top_p":0.85,"max_output_tokens":321,"stop":["CHILD_STOP"]});
-            let configured = request(&mut socket,"agent.model.set","parent-inference-active",json!({"address":address,"parameters":parent_inference}),&mut seen).await;
+            let configured = request(
+                &mut socket,
+                "agent.model.set",
+                "parent-inference-active",
+                json!({"address":address,"parameters":parent_inference}),
+                &mut seen,
+            )
+            .await;
             assert_eq!(configured["success"], true);
             assert_eq!(configured["data"], true);
             let persisted = request(
@@ -791,7 +1058,7 @@ mod mailbox_compaction {
                 &mut socket,
                 "agent.message.send",
                 "spawn-user",
-                json!({"address":address,"messages":[{"type":"user","content":"spawn subagent"}]}),
+                json!({"address":address,"messages":[{"type":"user","content":"spawn subagent","tag":{"token":"delegate"},"extension":{"meta":1}}]}),
                 &mut seen,
             )
             .await;
@@ -864,10 +1131,12 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == child_agent)
                 .unwrap();
             assert_eq!(child_state["creator"]["address"], address);
-            assert!(child_state["creator"]["task_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("tool:"));
+            assert!(
+                child_state["creator"]["task_id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("tool:")
+            );
             let parent_state = agents["agents"]
                 .as_array()
                 .unwrap()
@@ -875,10 +1144,12 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(parent_state["creator"]["address"], "/probe");
-            assert!(parent_state["creator"]["task_id"]
-                .as_str()
-                .unwrap()
-                .starts_with("tool-path:"));
+            assert!(
+                parent_state["creator"]["task_id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("tool-path:")
+            );
             let child_name = child_agent
                 .rsplit('/')
                 .next()
@@ -910,21 +1181,21 @@ mod mailbox_compaction {
                         < 0.000001
                 );
             }
-            let history = request(
-                &mut socket,
-                "agent.history.req",
-                "child-history",
-                json!({"address":child_agent}),
-                &mut seen,
-            )
-            .await;
-            let child_history = history["records"].as_array().unwrap();
-            assert_eq!(child_history.len(), 2);
-            assert_eq!(child_history[1]["payload"]["type"], "tag");
-            assert!(child_history[1]["payload"]["tag"]["inference"].is_object());
-            assert_eq!(child_history[0]["payload"]["type"], "user");
-            assert_eq!(child_history[0]["payload"]["content"], "child objective");
-            assert!(child_history[0]["sequence"].as_u64().is_some());
+            assert_eq!(child_state["driver_state"]["phase"], "inference");
+            assert!(seen.iter().any(|frame| frame["type"] == "agent.sync"
+                && frame["agents"].as_array().unwrap().iter().any(|agent| {
+                    agent["address"] == address
+                        && agent["driver_state"]["phase"] == "retry"
+                        && agent["driver_state"]["attempt"] == 1
+                })));
+            let parent_recent = evaluate(&mut socket, &mut seen, &address, "recent").await;
+            assert_eq!(parent_recent[0]["content"], "spawn subagent");
+            assert_eq!(parent_recent[0]["extension"], json!({"meta":1}));
+            assert_eq!(parent_recent[0]["tag"], json!({"token":"delegate"}));
+            let child_context = evaluate(&mut socket, &mut seen, &child_agent, DISPLAY).await;
+            assert_eq!(child_context.as_array().unwrap().len(), 1);
+            assert_eq!(child_context[0]["type"], "user");
+            assert_eq!(child_context[0]["content"], "child objective");
             child_release.store(true, Ordering::Release);
             let child_task_id = child_state["creator"]["task_id"].clone();
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -965,7 +1236,19 @@ mod mailbox_compaction {
             })
             .await
             .unwrap();
-            let read=request(&mut socket,"agent.tool.call","read-completed-child",tool_call(&address,"read-child-output","task_read",json!({"task_id":child_task_id})),&mut seen).await;
+            let read = request(
+                &mut socket,
+                "agent.tool.call",
+                "read-completed-child",
+                tool_call(
+                    &address,
+                    "read-child-output",
+                    "task_read",
+                    json!({"task_id":child_task_id}),
+                ),
+                &mut seen,
+            )
+            .await;
             assert_eq!(read["data"][0]["failed"], false, "{read}");
             assert!(
                 read["data"][0]["content"]
@@ -974,7 +1257,19 @@ mod mailbox_compaction {
                     .contains("child completed"),
                 "{read}"
             );
-            let finish=request(&mut socket,"agent.tool.call","finish-completed-child",tool_call(&address,"finish-child","task_finish",json!({"task_id":child_task_id})),&mut seen).await;
+            let finish = request(
+                &mut socket,
+                "agent.tool.call",
+                "finish-completed-child",
+                tool_call(
+                    &address,
+                    "finish-child",
+                    "task_finish",
+                    json!({"task_id":child_task_id}),
+                ),
+                &mut seen,
+            )
+            .await;
             assert_eq!(finish["data"][0]["failed"], false, "{finish}");
             let agents = request(
                 &mut socket,
@@ -984,11 +1279,13 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            assert!(agents["agents"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|agent| agent["address"] != child_agent));
+            assert!(
+                agents["agents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|agent| agent["address"] != child_agent)
+            );
             let tasks = request(
                 &mut socket,
                 "agent.task.req",
@@ -997,12 +1294,14 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
-            assert!(tasks["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|task| task["task_id"] != child_task_id));
-            assert!(attempts.load(Ordering::Acquire) >= 4);
+            assert!(
+                tasks["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|task| task["task_id"] != child_task_id)
+            );
+            assert!(attempts.load(Ordering::Acquire) >= 6);
             request(
                 &mut socket,
                 "agent.message.send",
@@ -1039,13 +1338,39 @@ mod mailbox_compaction {
             .await
             .unwrap();
             assert_eq!(child_failures.load(Ordering::Acquire), 1);
-            let read=request(&mut socket,"agent.tool.call","read-failed-child",tool_call(&address,"read-child-error","task_read",json!({"task_id":failed_child_id})),&mut seen).await;
+            let read = request(
+                &mut socket,
+                "agent.tool.call",
+                "read-failed-child",
+                tool_call(
+                    &address,
+                    "read-child-error",
+                    "task_read",
+                    json!({"task_id":failed_child_id}),
+                ),
+                &mut seen,
+            )
+            .await;
             assert_eq!(read["data"][0]["failed"], false, "{read}");
-            assert!(read["data"][0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("[subagent error]"));
-            let finish=request(&mut socket,"agent.tool.call","finish-failed-child",tool_call(&address,"finish-child-error","task_finish",json!({"task_id":failed_child_id})),&mut seen).await;
+            assert!(
+                read["data"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[subagent error]")
+            );
+            let finish = request(
+                &mut socket,
+                "agent.tool.call",
+                "finish-failed-child",
+                tool_call(
+                    &address,
+                    "finish-child-error",
+                    "task_finish",
+                    json!({"task_id":failed_child_id}),
+                ),
+                &mut seen,
+            )
+            .await;
             assert_eq!(finish["data"][0]["failed"], false, "{finish}");
             let skill_dir = project.join("persisted-skill");
             std::fs::create_dir(&skill_dir).unwrap();
@@ -1056,7 +1381,19 @@ mod mailbox_compaction {
             .unwrap();
             let register_arguments = json!({"path":skill_dir.join("SKILL.md")});
             for iteration in 0..2 {
-                let registered=request(&mut socket,"agent.tool.call",&format!("persist-skill-{iteration}"),tool_call(&address,&format!("register-{iteration}"),"skill_register",register_arguments.clone()),&mut seen).await;
+                let registered = request(
+                    &mut socket,
+                    "agent.tool.call",
+                    &format!("persist-skill-{iteration}"),
+                    tool_call(
+                        &address,
+                        &format!("register-{iteration}"),
+                        "skill_register",
+                        register_arguments.clone(),
+                    ),
+                    &mut seen,
+                )
+                .await;
                 assert_eq!(
                     registered["data"][0]["failed"],
                     iteration == 1,
@@ -1117,11 +1454,13 @@ mod mailbox_compaction {
                 .iter()
                 .find(|agent| agent["address"] == address)
                 .unwrap();
-            assert!(restored["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["alias"] == "persisted-skill"));
+            assert!(
+                restored["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["alias"] == "persisted-skill")
+            );
             let after_config: Value =
                 toml::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
             let before_config: Value = toml::from_str(&before_restart).unwrap();
@@ -1166,13 +1505,23 @@ mod mailbox_compaction {
             assert!(project.join("initialization-result.txt").is_file());
             assert_eq!(
                 seen.iter()
-                    .filter(|value| value["type"] == "agent.message.full.sync"
-                        && value["message"]["type"] == "error"
-                        && value["message"]["request_id"] == failed["message"]["request_id"])
+                    .filter(|value| value["type"] == "agent.driver.notify"
+                        && value["address"] == address
+                        && value["value"]["type"] == "error"
+                        && value["value"]["request_id"] == failed["request_id"])
                     .count(),
                 1,
-                "one failed inference must deliver exactly one error full"
+                "one failed inference must deliver exactly one driver notification"
             );
+            for frame in seen
+                .iter()
+                .filter(|frame| frame["type"] == "agent.message.full.sync")
+            {
+                assert!(frame["generation"].is_string());
+                assert_ne!(frame["generation"], failed["request_id"]);
+                assert_eq!(frame["message"]["type"], "assistant");
+                assert!(frame.get("history_sequence").is_none());
+            }
             socket.close(None).await.unwrap();
             child.0.kill().unwrap();
             child.0.wait().unwrap();
@@ -1356,10 +1705,11 @@ end
         .eval::<mlua::Value>()
         .unwrap();
         lua.load("argument.path='../outside'").exec().unwrap();
-        assert!(lua
-            .load("return execute(argument,nil)")
-            .eval::<mlua::Value>()
-            .is_err());
+        assert!(
+            lua.load("return execute(argument,nil)")
+                .eval::<mlua::Value>()
+                .is_err()
+        );
     }
 }
 
@@ -1414,7 +1764,8 @@ margatroid={{data={{null={{}}}},files={{read=function()error('resource fallback 
  assert(address=='/demo/parent')
  return {{inference={{model='parent-route',temperature=0.35}},model={{context_window_tokens=4096}}}}
 end}}}}
-margatroid.config={{get=function() return config end,set=ok}}
+margatroid.config={{get=function() return config end,set=function(_,path) assert(path=='inference') return true end}}
+margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=ok}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias==nil) return true end}}
 margatroid.agent.ready=ok
@@ -1440,11 +1791,10 @@ local function child_config()
  return {{inference={{model='resource-default'}},blocks={{}},tools={{}},wrappers={{}},execution={{wrapper='child-policy'}},child_marker='keep'}}
 end
 local function set(_,path,value)
- if path=='inference' then
-  assert(calls[#calls]=='parent-read')
-  calls[#calls+1]='child-copy'
-  child.inference=value
- else assert(path=='driver_task' and value.task_id=='child-task') end
+ assert(path=='inference')
+ assert(calls[#calls]=='parent-read')
+ calls[#calls+1]='child-copy'
+ child.inference=value
  return true
 end
 local function set_model(_,model)
@@ -1463,6 +1813,7 @@ margatroid={{data={{null={{}}}},files={{read=function()error('unexpected resourc
  return parent
 end}}}}
 margatroid.config={{get=function() return child end,set=set}}
+margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=set_model}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias=='child-policy') return true end}}
 margatroid.agent.ready=function() return true end
@@ -1511,7 +1862,7 @@ fn main_driver_initialization_applies_only_nonempty_inference_configuration() {
 local subdriver=false
 local agent={{address='/demo/assistant'}}
 local context={{resource_dir='/driver',workspace={{address='/demo'}},task_id='driver'}}
-local config={{inference={inference},blocks={{}},tools={{}},wrappers={{}},execution={{}},initialization={{custom={{}}}}}}
+local config={{inference={inference},blocks={{'history','compact','compact_saved','recent'}},tools={{}},wrappers={{}},execution={{}},initialization={{custom={{}}}}}}
 local ready=false
 local registered=false
 local model_calls=0
@@ -1526,14 +1877,21 @@ margatroid={{tools={{register=function(_,request)
  assert(request.tools[1].script_path=='/driver/main.lua')
  registered=true
 end}},agent={{info=function()error('main initialization does not query a parent')end}}}}
-margatroid.config={{get=function() return config end,set=function(_,path) assert(path=='driver_task') return true end}}
+margatroid.config={{get=function() return config end}}
+local created=0
+margatroid.block={{create=function(_,name,...)
+ created=created+1
+ assert(name==config.blocks[created] and select('#',...)==0)
+ return true
+end}}
+margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle' and not ready) return true end
 margatroid.inference={{set_model=set_model}}
 margatroid.tools.set_wrapper=function(_,alias) assert(alias==nil) return true end
 margatroid.agent.ready=function() ready=true return true end
 {initialize}
 local ok,message=pcall(initialize)
 assert(ok,tostring(message))
-assert(ready and registered and model_calls=={expected})
+assert(ready and registered and model_calls=={expected} and created==4)
 config.inference={{model='missing-route'}}
 ready=false
 registered=false

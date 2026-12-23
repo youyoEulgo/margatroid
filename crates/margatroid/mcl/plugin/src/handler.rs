@@ -1,13 +1,13 @@
 use address::Address;
 use agent_core::{Agent, AgentState};
-use app_runtime_plugin::WorldEventExt;
+use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use core_plugin::{Entity, World};
 use futures_util::FutureExt;
 use inference_core::{
     AgentInferenceConfig, InferenceMessage, InferenceRequest, InferenceResponse, InferenceToolCall,
 };
 use lua_runtime_core::DriverLuaVm;
-use margatroid_message::{AgentMessage, Media, Message, TokenUsage, ToolCall};
+use margatroid_message::{AgentMessage, Media, MessageSequence, TokenUsage, ToolCall};
 use mcl_core::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -109,8 +109,12 @@ type PendingTool = (
     Option<String>,
 );
 
+struct Dispatch {
+    events: RuntimeEventSender,
+    config: Option<inference_core::InferenceParameters>,
+}
 fn submit_inference(
-    world: &World,
+    dispatch: &Dispatch,
     id: String,
     agent: Entity,
     turn: Option<String>,
@@ -119,18 +123,14 @@ fn submit_inference(
     cancel: CancellationToken,
 ) -> Result<oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>, MclError>
 {
-    let config = world
-        .get_component::<AgentInferenceConfig>(agent)
-        .ok_or_else(|| {
-            error(
-                MclErrorKind::EffectFailed,
-                "Agent inference configuration is missing",
-            )
-        })?
-        .parameters
-        .clone();
+    let config = dispatch.config.clone().ok_or_else(|| {
+        error(
+            MclErrorKind::EffectFailed,
+            "Agent inference configuration is missing",
+        )
+    })?;
     let (sender, receiver) = oneshot::channel();
-    world.send_event(InferenceRequest {
+    dispatch.events.send_event(InferenceRequest {
         id,
         agent,
         turn,
@@ -144,7 +144,7 @@ fn submit_inference(
 }
 
 fn submit_tools(
-    world: &World,
+    dispatch: &Dispatch,
     agent: Entity,
     turn: Option<String>,
     task_prefix: String,
@@ -157,7 +157,7 @@ fn submit_tools(
             continue;
         }
         let (sender, receiver) = oneshot::channel();
-        world.send_event(ToolExecuteRequest::Registered {
+        dispatch.events.send_event(ToolExecuteRequest::Registered {
             id: format!("tool:{task_prefix}:{index}"),
             agent,
             turn: turn.clone(),
@@ -312,15 +312,59 @@ fn project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFa
     })
 }
 
+impl Dispatch {
+    fn capture(world: &World, target: Entity) -> Self {
+        Self {
+            events: world.event_sender(),
+            config: world
+                .get_component::<AgentInferenceConfig>(target)
+                .map(|c| c.parameters.clone()),
+        }
+    }
+}
 pub(crate) fn prepare_message_effect(
     world: &mut World,
     id: &str,
     target: Entity,
     cancel: CancellationToken,
     step: Arc<EffectStep>,
-    input: Message,
-) -> Result<futures_util::future::BoxFuture<'static, Result<Message, MessageFailure>>, MessageFailure>
-{
+    input: MessageSequence,
+) -> Result<
+    futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
+    MessageFailure,
+> {
+    let dispatch = Dispatch::capture(world, target);
+    let id = id.to_owned();
+    Ok(async move {
+        let job = tokio::task::spawn_blocking(move || {
+            let messages = input
+                .materialize()
+                .map_err(|e| MessageFailure::new("StorageFailed", e))?;
+            dispatch_effect(dispatch, &id, target, cancel, step, messages)
+        })
+        .await
+        .map_err(|e| MessageFailure::new("CleanupFailed", e.to_string()))??;
+        job.await
+    }
+    .boxed())
+}
+fn dispatch_effect(
+    dispatch: Dispatch,
+    id: &str,
+    target: Entity,
+    cancel: CancellationToken,
+    step: Arc<EffectStep>,
+    input: MessageSequence,
+) -> Result<
+    futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
+    MessageFailure,
+> {
+    if cancel.is_cancelled() {
+        return Err(MessageFailure::new(
+            "Cancelled",
+            "effect cancelled before dispatch",
+        ));
+    }
     match Arc::unwrap_or_clone(step) {
         EffectStep::Inference { turn, tag } => {
             let messages = input
@@ -330,7 +374,7 @@ pub(crate) fn prepare_message_effect(
                 .collect::<Result<_, _>>()?;
             let id = id.to_owned();
             let receiver = submit_inference(
-                world,
+                &dispatch,
                 id.clone(),
                 target,
                 turn,
@@ -357,8 +401,7 @@ pub(crate) fn prepare_message_effect(
                         arguments: call.arguments.to_string(),
                     })
                     .collect();
-                Ok(Message::new(vec![AgentMessage::Assistant {
-                    sequence: None,
+                Ok(MessageSequence::new(vec![AgentMessage::Assistant {
                     tag,
                     extension: response.extension,
                     request_id: Some(id),
@@ -387,7 +430,7 @@ pub(crate) fn prepare_message_effect(
                 MessageFailure::new("InvalidMessage", "toolcall requires one assistant message")
             })?;
             let pending = submit_tools(
-                world,
+                &dispatch,
                 target,
                 turn,
                 tool_batch_prefix(),
@@ -409,7 +452,7 @@ pub(crate) fn prepare_message_effect(
                 results
                     .into_iter()
                     .collect::<Result<_, _>>()
-                    .map(Message::new)
+                    .map(MessageSequence::new)
             }
             .boxed())
         }
@@ -456,7 +499,6 @@ async fn message_tool_reply(
         _ => unreachable!("each tool has either a receiver or a local failure"),
     };
     Ok(AgentMessage::ToolCall {
-        sequence: None,
         tag: None,
         extension: None,
         tool_call_id: call.id,
@@ -492,15 +534,34 @@ mod message_effect_tests {
     use core_plugin::App;
     use tool_core::{ToolError, ToolErrorKind, ToolExecuteResponse};
 
+    fn prepare_dispatch(
+        world: &mut World,
+        id: &str,
+        target: Entity,
+        cancel: CancellationToken,
+        step: Arc<EffectStep>,
+        input: MessageSequence,
+    ) -> Result<
+        futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
+        MessageFailure,
+    > {
+        dispatch_effect(
+            Dispatch::capture(world, target),
+            id,
+            target,
+            cancel,
+            step,
+            input,
+        )
+    }
     fn app() -> App {
         let mut app = App::new();
         app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
         app
     }
 
-    fn assistant(calls: &[(&str, &str)]) -> Message {
-        Message::new(vec![AgentMessage::Assistant {
-            sequence: None,
+    fn assistant(calls: &[(&str, &str)]) -> MessageSequence {
+        MessageSequence::new(vec![AgentMessage::Assistant {
             request_id: None,
             reasoning: None,
             tag: None,
@@ -538,8 +599,7 @@ mod message_effect_tests {
             ),
         );
         let tag = serde_json::Map::from_iter([("token".into(), json!(1))]);
-        let input = Message::new(vec![AgentMessage::User {
-            sequence: Some(42),
+        let input = MessageSequence::new(vec![AgentMessage::User {
             tag: None,
             extension: Some(tag.clone()),
             content: "question".into(),
@@ -548,7 +608,7 @@ mod message_effect_tests {
                 data: "abc".into(),
             }],
         }]);
-        let work = prepare_message_effect(
+        let work = prepare_dispatch(
             world,
             "req",
             target,
@@ -646,7 +706,7 @@ mod message_effect_tests {
             turn: Some("turn".into()),
         });
         let mut prepare = |input| {
-            prepare_message_effect(
+            prepare_dispatch(
                 world,
                 "req",
                 target,
@@ -656,7 +716,7 @@ mod message_effect_tests {
             )
         };
         for input in [
-            Message::new(vec![]),
+            MessageSequence::new(vec![]),
             assistant(&[]).concat(&assistant(&[])),
             assistant(&[("a", "{}"), ("a", "{}")]),
             assistant(&[("a", "{}"), (" ", "{}")]),
@@ -718,7 +778,7 @@ mod message_effect_tests {
         let mut app = app();
         let world = app.world_mut();
         let target = world.spawn();
-        let mut work = prepare_message_effect(
+        let mut work = prepare_dispatch(
             world,
             "req",
             target,

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+margatroid_message = { path = "../../message" }
 core_plugin = { path = "../../../mecs/core_plugin" }
 rusqlite = { version = "0.31", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }

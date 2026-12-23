@@ -16,14 +16,12 @@ fn messages(
     h: &Harness,
     agent: core_plugin::Entity,
     block: &str,
-    instance: Option<String>,
 ) -> Result<StorageValue, storage_core::StorageError> {
     storage_core::execute_storage(
         h.app.world().get_component::<AgentStorage>(agent).unwrap(),
         StorageOperation::ReadMessages {
             selectors: vec![MessageSelector {
                 block: block.into(),
-                instance,
                 selection: MessageSelection::All,
             }],
         },
@@ -41,13 +39,13 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
         " assert(margatroid.agent:ready())",
         r#"
  local mcl = margatroid.mcl
- local expr = mcl:expression('@message:probe/sys:dev + transient')
+ local expr = mcl:expression('@message:probe/sys:dev + visits')
  local snapshot, err = expr:eval():unwrap()
  assert(not err and snapshot:len() == 2)
- assert(margatroid.block:set('transient', margatroid.message:from_table({})))
- assert(snapshot[-1]:to_table()[1].content == 'temporary')
+ assert(margatroid.block:set('visits', margatroid.message:from_table({})))
+ assert(snapshot[-1]:to_table():unwrap()[1].content == '1')
  local edited = assert(expr:eval():unwrap())
- assert(edited:len() == 1 and edited:to_table()[1].content == 'fixture system')
+ assert(edited:len() == 1 and edited:to_table():unwrap()[1].content == 'fixture system')
  local missing, failure = mcl:expression('absent'):eval():unwrap()
  assert(not missing and failure.stage == 'eval')
  local answer = margatroid.message:from_table({{type='assistant', content='done'}})
@@ -97,7 +95,7 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
 }
 
 #[test]
-fn real_driver_reuses_persistent_blocks_but_allocates_fresh_runtime_and_temp_namespace() {
+fn real_driver_reuses_persistent_blocks_but_allocates_fresh_runtime() {
     let mut h = Harness::open();
     let driver = h.driver("storage", DRIVER);
     let first = h.start(
@@ -118,13 +116,11 @@ fn real_driver_reuses_persistent_blocks_but_allocates_fresh_runtime_and_temp_nam
         .get_component::<AgentStorage>(first)
         .unwrap()
         .clone();
-    let StorageValue::Messages(items) = messages(&h, first, "saved", None).unwrap() else {
+    let StorageValue::Messages(items) = messages(&h, first, "saved").unwrap() else {
         panic!("messages expected")
     };
     assert_eq!(items.len(), 1);
-    let StorageValue::Messages(items) =
-        messages(&h, first, "transient", Some(instance.clone())).unwrap()
-    else {
+    let StorageValue::Messages(items) = messages(&h, first, "visits").unwrap() else {
         panic!("messages expected")
     };
     assert_eq!(items.len(), 1);
@@ -140,18 +136,17 @@ fn real_driver_reuses_persistent_blocks_but_allocates_fresh_runtime_and_temp_nam
         .to_owned();
     assert_ne!(instance, next_instance);
     assert_ne!(first, second);
-    let StorageValue::Messages(items) = messages(&h, second, "saved", None).unwrap() else {
+    let StorageValue::Messages(items) = messages(&h, second, "saved").unwrap() else {
         panic!("messages expected")
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["content"], "first");
-    let StorageValue::Messages(items) =
-        messages(&h, second, "transient", Some(next_instance)).unwrap()
-    else {
+    let StorageValue::Messages(items) = messages(&h, second, "visits").unwrap() else {
         panic!("messages expected")
     };
-    assert_eq!(items.len(), 1);
-    assert!(messages(&h, second, "transient", Some(instance)).is_err());
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["content"], "1");
+    assert_eq!(items[1]["content"], "2");
     h.close();
 }
 #[test]

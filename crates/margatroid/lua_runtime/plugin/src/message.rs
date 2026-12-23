@@ -1,9 +1,9 @@
 //! Lua message values and operations bound to one host.
 use futures_util::future::BoxFuture;
 use lua_runtime_core::host::{
-    args, bounds, data, host_value, install_operations, integer, message_failure,
+    args, bounds, data, host_value, install_operations, integer, message_failure, table_outcome,
 };
-use margatroid_message::{AgentMessage, Message};
+use margatroid_message::{AgentMessage, MessageSequence};
 use mcl_core::{Effect, EffectStep, Expression, MclSource, MessageAction, MessageGateway};
 use mcl_core::{HostAction, HostOutput};
 use mlua::{
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub use mcl_core::MessageFailure as Failure;
 
-pub type Computation = BoxFuture<'static, std::result::Result<Message, Failure>>;
+pub type Computation = BoxFuture<'static, std::result::Result<MessageSequence, Failure>>;
 
 /// Implementations own the execution identity, admission and cleanup of each operation.
 pub trait Host: Send + Sync + 'static {
@@ -26,7 +26,7 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(Failure::new("Unavailable", "host operation unavailable")) })
     }
     fn evaluate(&self, expression: Expression) -> Computation;
-    fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation;
+    fn execute(&self, step: Arc<EffectStep>, input: MessageSequence) -> Computation;
 }
 
 pub(crate) struct GatewayHost {
@@ -67,7 +67,7 @@ impl Host for GatewayHost {
         self.call(MessageAction::Evaluate(expression))
     }
 
-    fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation {
+    fn execute(&self, step: Arc<EffectStep>, input: MessageSequence) -> Computation {
         self.call(MessageAction::Execute(step, input))
     }
 }
@@ -75,7 +75,7 @@ impl Host for GatewayHost {
 #[derive(Clone)]
 struct Bound<T>(Arc<dyn Host>, T);
 struct Plan(Effect);
-struct Outcome(std::result::Result<Bound<Message>, serde_json::Value>);
+struct Outcome(std::result::Result<Bound<MessageSequence>, serde_json::Value>);
 
 fn failure(stage: &str, step: Option<usize>, e: Failure) -> serde_json::Value {
     message_failure(
@@ -160,7 +160,14 @@ impl UserData for Bound<Expression> {
         );
     }
 }
-impl UserData for Bound<Message> {
+async fn materialize(msg: MessageSequence) -> Result<MessageSequence> {
+    tokio::task::spawn_blocking(move || msg.materialize())
+        .await
+        .map_err(Error::external)?
+        .map_err(Error::runtime)
+}
+
+impl UserData for Bound<MessageSequence> {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_meta_function(
             MetaMethod::Add,
@@ -209,53 +216,64 @@ impl UserData for Bound<Message> {
             let [] = args(values)?;
             Ok(this.1.len())
         });
+        m.add_method("empty", |_, this, values| {
+            let [] = args(values)?;
+            Ok(this.1.empty())
+        });
         for (name, check) in [
-            ("empty", Message::empty as fn(&Message) -> bool),
-            ("has_data", Message::has_data),
-            ("has_reasoning", Message::has_reasoning),
-            ("has_tool_calls", Message::has_tool_calls),
+            (
+                "has_data",
+                MessageSequence::has_data as fn(&MessageSequence) -> bool,
+            ),
+            ("has_reasoning", MessageSequence::has_reasoning),
+            ("has_tool_calls", MessageSequence::has_tool_calls),
         ] {
-            m.add_method(name, move |_, this, values| {
+            m.add_async_method(name, move |_, this, values| async move {
                 let [] = args(values)?;
-                Ok(check(&this.1))
+                Ok(check(&materialize(this.1.clone()).await?))
             });
         }
         for name in ["kind", "content", "tag"] {
-            m.add_method(name, move |lua, this, values| {
+            m.add_async_method(name, move |lua, this, values| async move {
                 let [] = args(values)?;
-                let [one] = this.1.items() else {
+                let msg = materialize(this.1.clone()).await?;
+                let [one] = msg.items() else {
                     return Err(Error::runtime("expected one message"));
                 };
                 let value = lua_runtime_core::message_property!(one.as_ref(), name, AgentMessage);
                 if value.is_null() {
                     Ok(Value::Nil)
                 } else {
-                    data::to_lua(lua, value)
+                    data::to_lua(&lua, value)
                 }
             });
         }
         for name in ["stop_reason", "usage"] {
-            m.add_method(name, move |lua, this, values| {
+            m.add_async_method(name, move |lua, this, values| async move {
                 let [] = args(values)?;
-                if let [one] = this.1.items()
+                let msg = materialize(this.1.clone()).await?;
+                if let [one] = msg.items()
                     && let AgentMessage::Assistant {
                         stop_reason, usage, ..
                     } = one.as_ref()
                 {
                     return match name {
                         "stop_reason" if stop_reason.is_some() => {
-                            data::to_lua(lua, json!(stop_reason))
+                            data::to_lua(&lua, json!(stop_reason))
                         }
-                        "usage" if usage.is_some() => data::to_lua(lua, json!(usage)),
+                        "usage" if usage.is_some() => data::to_lua(&lua, json!(usage)),
                         _ => Ok(Value::Nil),
                     };
                 }
                 Err(Error::runtime("expected one assistant message"))
             });
         }
-        m.add_method("to_table", |lua, this, values| {
+        m.add_async_method("to_table", |lua, this, values| async move {
             let [] = args(values)?;
-            data::to_lua(lua, serde_json::to_value(&this.1).map_err(Error::external)?)
+            let result = materialize(this.1.clone())
+                .await
+                .and_then(|msg| serde_json::to_value(msg).map_err(Error::external));
+            table_outcome(&lua, result)
         });
     }
 }
@@ -267,7 +285,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
         async move {
             let message = input
                 .map(|object| {
-                    let bound = object.borrow::<Bound<Message>>()?;
+                    let bound = object.borrow::<Bound<MessageSequence>>()?;
                     if !Arc::ptr_eq(&target, &bound.0) {
                         return Err(Error::runtime("different message targets"));
                     }
@@ -338,7 +356,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
             }
             Ok(Bound(
                 host.clone(),
-                serde_json::from_value::<Message>(value).map_err(Error::external)?,
+                serde_json::from_value::<MessageSequence>(value).map_err(Error::external)?,
             ))
         })?,
     )?;
@@ -371,7 +389,7 @@ mod tests {
                     })
             })
         }
-        fn execute(&self, step: Arc<EffectStep>, input: Message) -> Computation {
+        fn execute(&self, step: Arc<EffectStep>, input: MessageSequence) -> Computation {
             self.0.lock().unwrap().push(step.name());
             Box::pin(async move {
                 if let EffectStep::Inference { turn, .. } = step.as_ref() {
@@ -383,7 +401,7 @@ mod tests {
                     .unwrap())
                 } else {
                     assert!(matches!(
-                        input.items()[0].as_ref(),
+                        materialize(input).await.unwrap().items()[0].as_ref(),
                         AgentMessage::Assistant { .. }
                     ));
                     Err(Failure {
@@ -410,6 +428,43 @@ mod tests {
         Margatroid::enable(&object, callbacks)
     }
     #[tokio::test]
+    async fn deferred_reads_are_blocking_pool_only_and_report_failures() -> Result<()> {
+        struct Pages(std::thread::ThreadId, Mutex<Vec<Vec<usize>>>);
+        impl margatroid_message::PageSource<Arc<AgentMessage>> for Pages {
+            fn load(
+                &self,
+                indices: &[usize],
+            ) -> std::result::Result<Vec<Arc<AgentMessage>>, String> {
+                assert_ne!(self.0, std::thread::current().id());
+                self.1.lock().unwrap().push(indices.to_vec());
+                Err("missing page".into())
+            }
+        }
+        let pages = Arc::new(Pages(std::thread::current().id(), Mutex::default()));
+        let lua = Lua::new();
+        let msg = MessageSequence::deferred(pages.clone(), 2);
+        lua.globals()
+            .set("msg", Bound(Arc::new(Example::default()), msg))?;
+        lua.load(
+            r#"
+            assert(msg:len()==2 and not msg:empty())
+            local one = (msg+msg):slice(1,3)[0]
+            assert(one:len()==1)
+            local rows,err = one:to_table():unwrap()
+            assert(not rows and err.message:find('missing page'))
+            for _,name in ipairs({'has_data','content','usage'}) do
+                local ok,e = pcall(function() return one[name](one) end)
+                assert(not ok and tostring(e):find('missing page'))
+            end
+        "#,
+        )
+        .exec_async()
+        .await?;
+        assert_eq!(*pages.1.lock().unwrap(), vec![vec![1]; 4]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn explicit_boundaries_and_short_circuit() -> Result<()> {
         let lua = Lua::new();
         let host = Arc::new(Example::default());
@@ -432,9 +487,11 @@ mod tests {
             local result = (ctx + ctx)[-1]:eval()
             local msg, err = result:unwrap()
             assert(not err and msg:len()==1 and not msg:empty())
-            local t=msg:to_table()
+            local t, conversion_error=msg:to_table():unwrap()
+            assert(not conversion_error and msg:kind()=='user' and msg:content()=='input')
+            assert(not msg:has_data() and not msg:has_reasoning())
             t[1].content='changed'
-            assert(result:unwrap():to_table()[1].content=='input')
+            assert(result:unwrap():to_table():unwrap()[1].content=='input')
             assert((msg + msg):slice(1,nil):len()==1)
             local out, failure = msg:run(pipe):unwrap()
             assert(not out and failure.stage=='toolcall' and failure.step==2)

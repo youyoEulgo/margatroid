@@ -1,137 +1,174 @@
+//! Publish complete, closed rollback-journal databases. A durable intent owns
+//! the staging path; unregistered destinations are never truncated or removed.
 use super::*;
+use rusqlite::OpenFlags;
+use std::fs::{self, File, OpenOptions};
 
-fn marker_path(root: &Path, mapping: &Mapping) -> PathBuf {
-    root.join(format!(
-        "publish_{}_{}_{}.json",
-        hex(&mapping.instance),
-        hex(&mapping.name),
-        mapping.id
-    ))
+pub(super) fn root_dir(root: &Path, create: bool) -> Result<(), StorageError> {
+    match fs::symlink_metadata(root) {
+        Ok(m) if m.is_dir() => Ok(()),
+        Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(root).map_err(write_err)?;
+            sync(parent(root))
+        }
+        _ => Err(schema_err("missing or unsafe snapshots directory")),
+    }
 }
 
-pub(super) fn begin(root: &Path, mapping: &Mapping) -> Result<(), StorageError> {
-    let destination = block_path(root, mapping)?;
-    if destination.exists() {
-        return Err(write_err("Block publication destination already exists"));
-    }
-    fs::create_dir_all(root).map_err(write_err)?;
-    let marker = marker_path(root, mapping);
-    let pending = marker.with_extension("pending");
-    let prepare = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&pending)
-            .map_err(write_err)?;
-        file.write_all(&serde_json::to_vec(mapping).map_err(write_err)?)
-            .map_err(write_err)?;
-        file.sync_all().map_err(write_err)?;
-        if marker.exists() {
-            return Err(write_err("Block publication marker exists"));
-        }
-        fs::rename(&pending, &marker).map_err(write_err)?;
-        sync_directory(root)
-    })();
-    if prepare.is_err() {
-        if pending.exists() {
-            remove_owned_file(&pending)?;
-        }
-        return prepare;
-    }
-    fs::create_dir_all(parent(&destination)).map_err(write_err)?;
-    // Persist every newly created directory before publishing a file inside it.
-    let mut directory = parent(&destination);
-    while directory.starts_with(root) {
-        sync_directory(directory)?;
-        if directory == root {
-            break;
-        }
-        directory = parent(directory);
-    }
-    Ok(())
-}
-
-pub(super) fn finish(root: &Path, mapping: &Mapping) -> Result<(), StorageError> {
-    let marker = marker_path(root, mapping);
-    fs::remove_file(marker).map_err(|e| err(K::CommitUnknown, e))?;
-    sync_directory(root)
-}
-
-fn remove_owned_file(path: &Path) -> Result<(), StorageError> {
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(schema_err("invalid unpublished Block file"));
-        }
-        fs::remove_file(path).map_err(|e| err(K::CleanupFailed, e))?;
-    }
-    Ok(())
-}
-
-pub(super) fn remove_database(path: &Path) -> Result<(), StorageError> {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        remove_owned_file(Path::new(&name))?;
-    }
-    Ok(())
-}
-
-pub(super) fn abandon(root: &Path, mapping: &Mapping) -> Result<(), StorageError> {
-    let path = block_path(root, mapping)?;
-    // Only paths proven owned by this durable publication record are eligible.
-    remove_database(&path)?;
-    finish(root, mapping)
-}
-
-pub(super) fn recover(db: &Connection, root: &Path) -> Result<(), StorageError> {
-    if !root.exists() {
-        return Ok(());
-    }
-    if fs::symlink_metadata(root)
-        .map_err(read_err)?
-        .file_type()
-        .is_symlink()
-    {
-        return Err(schema_err("symlink Block root"));
-    }
-    for entry in fs::read_dir(root).map_err(read_err)? {
-        let entry = entry.map_err(read_err)?;
-        let filename = entry.file_name();
-        let Some(filename) = filename.to_str() else {
-            continue;
-        };
-        if filename.starts_with("publish_") && filename.ends_with(".pending") {
-            remove_owned_file(&entry.path())?;
-            sync_directory(root)?;
-            continue;
-        }
-        if !filename.starts_with("publish_") || !filename.ends_with(".json") {
-            continue;
-        }
-        let metadata = entry.file_type().map_err(read_err)?;
-        if !metadata.is_file() || metadata.is_symlink() {
-            return Err(schema_err("invalid Block publication marker"));
-        }
-        let mapping: Mapping = serde_json::from_slice(&fs::read(entry.path()).map_err(read_err)?)
-            .map_err(schema_err)?;
-        valid_name(&mapping.name)?;
-        block_path(root, &mapping)?;
-        if mapping.id < 0 || mapping.intent.is_some() || marker_path(root, &mapping) != entry.path()
-        {
-            return Err(schema_err("invalid publication identity"));
-        }
-        if let Some(stored) = mappings(db)?.into_iter().find(|m| {
-            m.name == mapping.name && m.instance == mapping.instance && m.id == mapping.id
-        }) {
-            if stored.file != mapping.file {
-                return Err(schema_err("publication mapping conflict"));
+pub(super) fn exists(path: &Path) -> Result<bool, StorageError> {
+    root_dir(parent(path), false)?;
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => {
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::nlink(&m) != 1 {
+                return Err(schema_err("hard-linked snapshot file"));
             }
-            // Commit happened: preserve the published file and remove only its stale marker.
-            validate_file(&block_path(root, &stored)?)?;
-            finish(root, &mapping)?;
-        } else {
-            abandon(root, &mapping)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(schema_err("unsafe snapshot file")),
+    }
+}
+
+fn sidecars(path: &Path, allow_journal: bool) -> Result<(), StorageError> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if exists(Path::new(&file))? && !(allow_journal && suffix == "-journal") {
+            return Err(schema_err("unexpected pointer database sidecar"));
         }
     }
     Ok(())
+}
+
+pub(super) fn vacant(path: &Path) -> Result<(), StorageError> {
+    if exists(path)? {
+        return Err(write_err("snapshot destination already exists"));
+    }
+    sidecars(path, false)
+}
+
+pub(super) fn connection(path: &Path, writable: bool) -> Result<Connection, StorageError> {
+    if !exists(path)? {
+        return Err(schema_err("missing pointer database"));
+    }
+    sidecars(path, writable)?;
+    let access = if writable {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(schema_err)?;
+    let mode: String = db
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(schema_err)?;
+    if mode != "delete" {
+        return Err(schema_err("pointer database must use DELETE journaling"));
+    }
+    let check: String = db
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(schema_err)?;
+    if check != "ok" {
+        return Err(schema_err(check));
+    }
+    Ok(db)
+}
+
+pub(super) fn validate(pool: &Connection, path: &Path) -> Result<(), StorageError> {
+    let index = connection(path, false)?;
+    PageStore::validate_index(pool, &index)?;
+    index.close().map_err(|(_, e)| err(K::CloseFailed, e))
+}
+
+fn sync(path: &Path) -> Result<(), StorageError> {
+    File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| err(K::CommitUnknown, e))
+}
+
+pub(super) fn rename(source: &Path, dest: &Path) -> Result<(), StorageError> {
+    vacant(dest)?;
+    fs::rename(source, dest).map_err(write_err)?;
+    sync(parent(dest))
+}
+
+pub(super) fn staging(pool: &Connection, root: &Path) -> Result<PathBuf, StorageError> {
+    // The bootstrap intent is created before we can inspect the directory.
+    // A fixed scratch name could accidentally claim another store's file.
+    let identity: String = pool
+        .query_row(
+            "SELECT hex(identity) FROM page_pool WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(schema_err)?;
+    Ok(root.join(format!(".{identity}.pending")))
+}
+
+pub(super) fn publish(
+    pool: &Connection,
+    source: Option<&Path>,
+    dest: &Path,
+) -> Result<(), StorageError> {
+    let temp = staging(pool, parent(dest))?;
+    // Only a committed intent can reach this point. If the final rename
+    // succeeded before the crash, verify it rather than publishing twice.
+    if exists(dest)? {
+        vacant(&temp)?;
+        validate(pool, dest)?;
+        if let Some(source) = source {
+            if !same_contents(source, dest)? {
+                return Err(schema_err("unexpected snapshot destination"));
+            }
+        }
+        return sync(parent(dest));
+    }
+    vacant(dest)?;
+    sidecars(&temp, source.is_none())?;
+    if source.is_none() {
+        let journal = temp.with_extension("pending-journal");
+        if exists(&journal)? {
+            fs::remove_file(journal).map_err(write_err)?;
+        }
+    }
+    if exists(&temp)? {
+        fs::remove_file(&temp).map_err(write_err)?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(write_err)?;
+    if let Some(source) = source {
+        std::io::copy(&mut File::open(source).map_err(read_err)?, &mut file).map_err(write_err)?;
+    } else {
+        let index = connection(&temp, true)?;
+        PageStore::init_index(pool, &index)?;
+        index.close().map_err(|(_, e)| err(K::CloseFailed, e))?;
+    }
+    file.sync_all().map_err(write_err)?;
+    drop(file);
+    validate(pool, &temp)?;
+    rename(&temp, dest)
+}
+
+fn same_contents(a: &Path, b: &Path) -> Result<bool, StorageError> {
+    use std::io::Read;
+    let mut a = File::open(a).map_err(read_err)?;
+    let mut b = File::open(b).map_err(read_err)?;
+    if a.metadata().map_err(read_err)?.len() != b.metadata().map_err(read_err)?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = ([0; 16384], [0; 16384]);
+    loop {
+        let n = a.read(&mut x).map_err(read_err)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n]).map_err(read_err)?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
 }

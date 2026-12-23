@@ -4,13 +4,11 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tool_core::{ToolError, ToolErrorKind, ToolExecutionLimits, ToolTaskHandle, ToolTasks};
 
-fn handle() -> (ToolTaskHandle, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+fn handle() -> (ToolTaskHandle, tool_core::ToolTaskInput) {
     with_limits(&ToolExecutionLimits::default())
 }
 
-fn with_limits(
-    limits: &ToolExecutionLimits,
-) -> (ToolTaskHandle, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+fn with_limits(limits: &ToolExecutionLimits) -> (ToolTaskHandle, tool_core::ToolTaskInput) {
     let (reply, _) = oneshot::channel();
     ToolTaskHandle::new(
         limits,
@@ -226,6 +224,111 @@ async fn input_queue_preserves_all_pending_values_and_reports_closed() {
         task.send(json!(3)).unwrap_err().kind,
         ToolErrorKind::InputClosed
     );
+}
+
+#[tokio::test]
+async fn input_batch_charges_each_unread_value_and_rejects_without_a_prefix() {
+    let (task, mut input) = handle();
+    task.send_batch(vec![]).unwrap();
+    task.send_batch(vec![Value::Null; 1024]).unwrap();
+    assert_eq!(
+        task.send(json!(0)).unwrap_err().kind,
+        ToolErrorKind::InputFull
+    );
+    assert_eq!(input.recv().await, Some(Value::Null));
+    assert_eq!(
+        task.send_batch(vec![json!(1), json!(2)]).unwrap_err().kind,
+        ToolErrorKind::InputFull
+    );
+    task.send(json!(3)).unwrap();
+    for _ in 1..1024 {
+        assert_eq!(input.try_recv().unwrap(), Value::Null);
+    }
+    assert_eq!(input.recv().await, Some(json!(3)));
+    drop(task);
+    assert_eq!(input.recv().await, None);
+}
+
+#[test]
+fn racing_one_receive_with_batch_admission_never_commits_a_prefix() {
+    for _ in 0..32 {
+        let (task, mut input) = handle();
+        task.send_batch(vec![Value::Null; 1023]).unwrap();
+        let ready = Arc::new(Barrier::new(2));
+        let start = ready.clone();
+        let sender = std::thread::spawn(move || {
+            start.wait();
+            task.send_batch(vec![json!(1), json!(2)])
+        });
+        ready.wait();
+        assert_eq!(input.try_recv().unwrap(), Value::Null);
+        let result = sender.join().unwrap();
+        for _ in 1..1023 {
+            assert_eq!(input.try_recv().unwrap(), Value::Null);
+        }
+        match result {
+            Ok(()) => {
+                assert_eq!(input.try_recv().unwrap(), json!(1));
+                assert_eq!(input.try_recv().unwrap(), json!(2));
+            }
+            Err(error) => assert_eq!(error.kind, ToolErrorKind::InputFull),
+        }
+        assert_eq!(
+            input.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+}
+
+#[test]
+fn input_bytes_use_encoded_json_and_are_reusable() {
+    let (task, mut input) = handle();
+    // String quotes cost two bytes; leave four for an escaped newline.
+    let len = 64 * 1024 * 1024 - 6;
+    task.send(Value::String("a".repeat(len))).unwrap();
+    assert_eq!(
+        task.send_batch(vec![json!(1), json!("\n")])
+            .unwrap_err()
+            .kind,
+        ToolErrorKind::InputFull
+    );
+    task.send(json!("\n")).unwrap();
+    assert_eq!(
+        task.send(json!(0)).unwrap_err().kind,
+        ToolErrorKind::InputFull
+    );
+    assert_eq!(input.try_recv().unwrap().as_str().unwrap().len(), len);
+    task.send(Value::Null).unwrap();
+    assert_eq!(input.try_recv().unwrap(), json!("\n"));
+    assert_eq!(input.try_recv().unwrap(), Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_input_batches_stay_contiguous_while_draining() {
+    let (task, mut input) = handle();
+    let mut senders = Vec::new();
+    for id in 0..16 {
+        let task = task.clone();
+        senders.push(tokio::spawn(async move {
+            task.send_batch((0..64).map(|n| json!([id, n])).collect())
+                .unwrap();
+        }));
+    }
+    drop(task);
+    let mut ids = Vec::new();
+    while let Some(first) = input.recv().await {
+        let id = first[0].as_u64().unwrap();
+        ids.push(id);
+        assert_eq!(first[1], 0);
+        for n in 1..64 {
+            assert_eq!(input.recv().await, Some(json!([id, n])));
+        }
+    }
+    for sender in senders {
+        sender.await.unwrap();
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, (0..16).collect::<Vec<_>>());
 }
 
 fn response() -> tool_core::ToolExecuteResponse {
@@ -606,7 +709,7 @@ fn test_finish() -> tool_core::TaskFinish {
     std::sync::Arc::new(|handle| Box::pin(async move { handle.wait_finished().await }))
 }
 
-fn handle_for(tasks: &ToolTasks) -> (ToolTaskHandle, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+fn handle_for(tasks: &ToolTasks) -> (ToolTaskHandle, tool_core::ToolTaskInput) {
     let (reply, _) = oneshot::channel();
     ToolTaskHandle::new(
         &ToolExecutionLimits::default(),

@@ -78,7 +78,7 @@ enum ServiceRequest {
     },
     TaskInput {
         identity: LuaExecutionIdentity,
-        reply: ServiceReply<Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>>>,
+        reply: ServiceReply<Arc<tokio::sync::Mutex<tool_core::ToolTaskInput>>>,
     },
     ResolveTask {
         identity: LuaExecutionIdentity,
@@ -373,7 +373,7 @@ fn handle_list_tasks(
 fn handle_task_input(
     world: &World,
     identity: LuaExecutionIdentity,
-) -> Result<Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>>, LuaRuntimeError> {
+) -> Result<Arc<tokio::sync::Mutex<tool_core::ToolTaskInput>>, LuaRuntimeError> {
     validate_execution(world, &identity)?;
     Ok(world
         .get_component::<tool_core::LuaExecutionTask>(identity.source)
@@ -676,7 +676,11 @@ fn handle_bind_agent(
     let agent = world
         .get_component::<agent_core::Agent>(entity)
         .ok_or_else(|| failure("created Agent missing"))?;
-    if agent.parent() != parent || agent.task_id() != task_id {
+    if agent.parent() != parent
+        || agent.task_id() != task_id
+        || agent.creator_execution_id() != Some(expected_task.execution_id())
+        || expected_task.execution_id() != execution
+    {
         return Err(failure("created Agent binding mismatch"));
     }
     let storage = world
@@ -976,6 +980,7 @@ fn agent_info(
         "task_id": agent.task_id(),
         "project_root": agent.project_root(),
         "state": state,
+        "driver_state": agent.driver_state(),
         "turn": agent.turn(),
         "inference": parameters,
         "model": model,

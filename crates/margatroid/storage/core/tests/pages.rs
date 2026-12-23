@@ -33,61 +33,49 @@ fn ranges_stay_stable_after_appends_and_keep_records_separate() {
         "",
     )
     .unwrap();
-    for n in 0..5 {
-        append_message_history(
-            &storage,
-            &[json!({"type":"user","content":n.to_string()})],
-            None,
-        )
-        .unwrap();
+    for _ in 0..5 {
         append_mcl(&storage);
     }
-    let latest = read_message_page(&storage, query(None, None, 2)).unwrap();
+    let latest = read_mcl_page(&storage, query(None, None, 2)).unwrap();
     assert_eq!(
         latest
             .records
             .iter()
             .map(|r| r.sequence)
             .collect::<Vec<_>>(),
-        [7, 9]
+        [4, 5]
     );
-    assert_eq!(latest.next_before_sequence, Some(7));
+    assert_eq!(latest.next_before_sequence, Some(4));
     assert_eq!(latest.next_after_sequence, None);
-    append_message_history(
-        &storage,
-        &[json!({"type":"assistant","reasoning":"thought","content":"new"})],
-        None,
-    )
-    .unwrap();
-    let older = read_message_page(&storage, query(Some(7), None, 2)).unwrap();
+    append_mcl(&storage);
+    let older = read_mcl_page(&storage, query(Some(4), None, 2)).unwrap();
     assert_eq!(
         older.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
-        [3, 5]
+        [2, 3]
     );
-    assert_eq!(older.next_before_sequence, Some(3));
+    assert_eq!(older.next_before_sequence, Some(2));
     assert_eq!(older.next_after_sequence, None);
-    let range = read_message_page(&storage, query(Some(10), Some(1), 2)).unwrap();
+    let range = read_mcl_page(&storage, query(Some(5), Some(1), 2)).unwrap();
     assert_eq!(
         range.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
-        [3, 5]
+        [2, 3]
     );
-    assert_eq!(range.next_after_sequence, Some(5));
+    assert_eq!(range.next_after_sequence, Some(3));
     assert_eq!(range.next_before_sequence, None);
     for row in &range.records {
-        assert_eq!(row.record.payload["sequence"], row.sequence);
-        assert_eq!(row.record.kind, "message");
+        assert_eq!(row.record.payload["text"], "GET x");
+        assert_eq!(row.record.kind, "mcl");
     }
     let audit = read_mcl_page(&storage, query(None, None, 2)).unwrap();
     assert_eq!(
         audit.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
-        [8, 10]
+        [5, 6]
     );
     assert!(audit.records.iter().all(|r| r.record.kind == "mcl"));
     assert_eq!(
         read_record_watermarks(&storage).unwrap(),
         RecordWatermarks {
-            message: 11,
-            mcl: 10,
+            mcl: 6,
             agent_log: 0
         }
     );
@@ -118,8 +106,7 @@ fn ranges_stay_stable_after_appends_and_keep_records_separate() {
     assert_eq!(
         read_record_watermarks(&storage).unwrap(),
         RecordWatermarks {
-            message: 11,
-            mcl: 10,
+            mcl: 6,
             agent_log: 3
         }
     );
@@ -151,10 +138,6 @@ fn ranges_validate_boundaries_and_empty_pages() {
         query(None, Some(u64::MAX), 1),
     ] {
         assert_eq!(
-            read_message_page(&storage, range).unwrap_err().kind,
-            StorageErrorKind::InvalidRange
-        );
-        assert_eq!(
             read_mcl_page(&storage, range).unwrap_err().kind,
             StorageErrorKind::InvalidRange
         );
@@ -163,7 +146,7 @@ fn ranges_validate_boundaries_and_empty_pages() {
             StorageErrorKind::InvalidRange
         );
     }
-    let page = read_message_page(&storage, query(Some(1), Some(0), 10)).unwrap();
+    let page = read_mcl_page(&storage, query(Some(1), Some(0), 10)).unwrap();
     assert!(page.records.is_empty());
     assert_eq!(page.next_before_sequence, None);
     assert_eq!(page.next_after_sequence, None);
@@ -180,17 +163,12 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
     .unwrap();
     let mut changes = subscribe_record_changes(&storage);
     assert!(!changes.has_changed().unwrap());
-    let messages = append_message_history(
-        &storage,
-        &[json!({"type":"user","content":"committed"})],
-        None,
-    )
-    .unwrap();
+    append_mcl(&storage);
     assert!(changes.has_changed().unwrap());
-    assert_eq!(changes.borrow_and_update().message, 1);
-    append_message_history(&storage, &messages, None).unwrap();
-    assert_eq!(changes.borrow_and_update().message, 2);
-    read_message_page(&storage, query(None, None, 50)).unwrap();
+    assert_eq!(changes.borrow_and_update().mcl, 1);
+    append_mcl(&storage);
+    assert_eq!(changes.borrow_and_update().mcl, 2);
+    read_mcl_page(&storage, query(None, None, 50)).unwrap();
     read_record_watermarks(&storage).unwrap();
     execute_storage(
         &storage,
@@ -207,7 +185,7 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
                     turn: None,
                     kind: "mcl".into(),
                     content: "rolled-back".into(),
-                    payload: json!({}),
+                    payload: json!({"text":"ok"}),
                     created_at_ms: Some(0),
                 },
                 HistoryRecord {
@@ -215,7 +193,7 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
                     turn: None,
                     kind: "invalid".into(),
                     content: String::new(),
-                    payload: json!({}),
+                    payload: json!({"text":"ok"}),
                     created_at_ms: Some(0),
                 },
             ],
@@ -223,7 +201,7 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
     );
     assert!(failure.is_err());
     assert!(!changes.has_changed().unwrap());
-    assert_eq!(read_record_watermarks(&storage).unwrap().mcl, 0);
+    assert_eq!(read_record_watermarks(&storage).unwrap().mcl, 2);
     append_mcl(&storage);
     assert_eq!(changes.borrow_and_update().mcl, 3);
     append_agent_log(

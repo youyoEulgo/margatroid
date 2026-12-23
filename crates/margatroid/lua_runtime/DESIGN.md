@@ -139,7 +139,7 @@ lookup_driver_turn_system(world: &mut World)
 -- plugin/src/message.rs
 install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> mlua::Result<()>
     行为：调用install_operations安装异步操作，并将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。execute_lua在当前实例具备MessageGateway时安装GatewayHost。
-        前两者调用Expression::parse、Effect::new；后者要求消息数组，拒绝显式sequence和超过65536条的输入，再反序列化为Message。
+        前两者调用Expression::parse、Effect::new；后者要求消息数组，拒绝显式sequence和超过65536条的输入，再反序列化为MessageSequence。
 failure(stage: &str, step: Option<usize>, error: Failure) -> Value
     行为：调用core/src/host.rs的message_failure，保留stage、kind、message、retryable及存在的step、request_id和details。
 message_failure(stage: &str, step: Option<usize>, kind: &str, message: &str, retryable: bool, details: Option<Value>, request_id: Option<String>) -> Value
@@ -224,14 +224,14 @@ GatewayHost：gateway: MessageGateway、identity: LuaExecutionIdentity
     host(action: HostAction)--同一来源、目标与子令牌规则，等待MessageGateway::host
     call(&self, action: MessageAction) -> Computation--固定当前VM的owner、地址及实例，以owner为目标并传入实例取消子令牌。
     impl Host--evaluate提交Evaluate，execute提交Execute，不经文本命令转换。
-Computation = BoxFuture<'static, Result<Message, Failure>>
+Computation = BoxFuture<'static, Result<MessageSequence, Failure>>
 Host：Send + Sync + 'static
     evaluate(&self, expression: Expression) -> Computation
     host(&self, action: HostAction) -> BoxFuture<'static, Result<HostOutput, Failure>>--未提供实现时报Unavailable
-    execute(&self, step: Arc<EffectStep>, input: Message) -> Computation
-Bound<T>(Arc<dyn Host>, T)：为Expression和Message分别实现UserData；相加要求同一宿主且同类，消息合并上限65536条。
+    execute(&self, step: Arc<EffectStep>, input: MessageSequence) -> Computation
+Bound<T>(Arc<dyn Host>, T)：为Expression和MessageSequence分别实现UserData；相加要求同一宿主且同类，消息合并上限65536条。
 Plan(Effect)：实现UserData的右移组合，调用Effect::then。
-Outcome(Result<Bound<Message>, Value>)：实现UserData的unwrap，重复解包不重复执行。
+Outcome(Result<Bound<MessageSequence>, Value>)：实现UserData的unwrap，重复解包不重复执行。
 ```
 
 私有：
@@ -339,18 +339,17 @@ Margatroid：共享Lua userdata
     mcl: expression、effect
     message: from_table
     block: create、set、append、insert、remove、clear、move、take、snapshot、snapshots、restore
-    history: append、record
     config: get、set、delete
     inference: set_model
     turn: start、finish
-    agent: create、stop、info、data_dir、ready、wake
+    agent: create、stop、info、data_dir、ready、set_driver_state、notify
     workspace: agents--实时成员
     wait(agent_address: String)--根对象异步方法
     tools: 工具定义子对象--register、import、import_wrapper、set_wrapper
     task: 运行任务子对象--return_result、finish、append_output、replace_output、read_output、list、send、receive
 
 HostNamespace：只读子对象
-    namespace: Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Block | History | Config | Inference | Turn | Message | Agent
+    namespace: Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Block | Config | Inference | Turn | Message | Agent
     callbacks: Arc<Mutex<Option<BTreeMap<String, Function>>>>--execute阶段冻结，不暴露可写表
 
 HostDefinition：两种执行环境共用的宿主定义
@@ -397,7 +396,7 @@ Margatroid::install(lua: &Lua, definition: HostDefinition) -> Result<AnyUserData
     行为：
         两种运行时复用同一userdata、字段getter和值转换，不在plugin间互相调用
         拒绝非对象以及包含argument、arguments或binding的宿主元数据；强制context.kind匹配宿主身份，getter每次返回独立副本
-        files、data、text、process、http、mcl、message、block、history、config、inference、turn、agent、workspace、tools、task均为不可替换子对象，未enable时方法均明确拒绝
+        files、data、text、process、http、mcl、message、block、config、inference、turn、agent、workspace、tools、task均为不可替换子对象，未enable时方法均明确拒绝
         data.null保留空值身份，根对象不再提供version、arguments或null字段
         不保留旧全局mcl、wait、agent_info、顶层文件编解码方法或tool命名空间作为兼容入口
 
@@ -476,37 +475,40 @@ margatroid.mcl:effect(name: String, options?: Table) -> Effect
     行为：仅构造inference或toolcall；前者选项为turn、tag，后者为turn；选项不持有可变Lua表引用。
 Expression
     同类相加、索引、slice(start, end) -> Expression
-    eval() -> Result--等待宿主完成本次求值；不能run或直接访问消息内容
+    eval() -> Result--等待宿主完成本次求值，保留返回序列的惰性引用；不能run或直接访问消息内容
 Effect
     右移组合(Effect) -> Effect--按书写顺序连接行为，不执行；无run方法
-Message
-    同类相加、索引、slice(start, end) -> Message
+MessageSequence
+    同类相加、索引、slice(start, end) -> MessageSequence
     run(effect: Effect) -> Result--只接受一个行为，等待宿主执行；无eval方法
     len() -> Integer--实际条数
     empty() -> Boolean--条数是否为零
-    has_tool_calls()、has_reasoning()、has_data() -> Boolean--只检查已有消息
+    len、empty、拼接、索引和切片不物化。以下属性和to_table在VM的materialize或worker宿主的inspect中await spawn_blocking执行msg.materialize()；属性失败直接抛Lua错误。
+    has_tool_calls()、has_reasoning()、has_data() -> Boolean--只检查物化结果
     kind()、content()、tag()--message_property!只读取单条对应字段，kind为system/user/assistant/tool_call，缺失字段返回nil
     stop_reason()、usage()--只接受单条Assistant，其他形状报告调用错误
-    to_table() -> Table--显式转换为有序Lua消息数组，修改数组不改变原Message
+    to_table() -> Result--物化后序列化；worker仅此转换显式传回完整数组，其他操作继续使用会话句柄或属性值。
+    table_outcome(lua, result) -> AnyUserData--共享TableOutcome保存success，数组或stage=to_table的错误表放入Lua user_value，修改数组不改变原MessageSequence。
 Result
-    unwrap() -> (Message, nil) | (nil, Error)--唯一公开方法，无run、隐式解包或自动传播
+    unwrap() -> (MessageSequence或Table, nil) | (nil, Error)--唯一公开方法，无run、隐式解包或自动传播
 调用边界
-    构造、组合和方法调用严格检查接收者、实参数量与类型；不忽略多余参数，不隐式混合Message与Expression。
+    构造、组合和方法调用严格检查接收者、实参数量与类型；不忽略多余参数，不隐式混合MessageSequence与Expression。
     构造语法错误和接口误用报告Lua错误；eval和run受理及执行失败经Result交付。
     Rust侧结果、管道中间值及传入下一次run的消息均不经Lua Table往返。
     宿主以Arc身份区分，eval调用Host::evaluate，run通过Effect::run逐步调用Host::execute；等待前释放userdata借用。
-    宿主message:from_table显式校验并构造Message。
--- 实际Host分别绑定真实来源和目标代际；Block写入仅接收Message，不隐式求值、不自动转换Table。
+    宿主message:from_table显式校验并构造MessageSequence。
+-- 实际Host分别绑定真实来源和目标代际；Block写入仅接收MessageSequence，不隐式求值、不自动转换Table。
 ```
 
 ```text
 -- 现行接口
 namespace_methods()--连接NAMESPACE_METHODS与OPERATIONS，供方法注册、接收者检查与回调冻结。
 args、integer、bounds--两种消息实现共用定长参数、整数索引、可空切片边界检查；message_failure统一构造错误对象。
-HostOperation--可序列化的小参数枚举；各变体对应上列block/history/config/inference/turn操作和tools导入、选择及agent就绪、唤醒，不含消息、来源或目标。
+HostOperation--可序列化的小参数枚举；各变体对应上列block/config/inference/turn操作和tools导入、选择及agent就绪、状态、通知，不含消息、来源或目标。
 install_operations(lua, callbacks, call)--按OPERATIONS注册异步回调。operation严格解析参数，分离可选消息userdata；返回(value,nil)或(nil,error)。参数错误为InvalidArguments。
-    create读取temporary布尔值，未给字段为false；restore要求非负整数；record、set_model要求对象；set_wrapper接受字符串或nil。
-    Driver要求Bound<Message>与目标Arc相同；decode_host_action!匹配操作与可选消息，record仅接受type为tag或error，构造HostAction后调用Host::host。
+    block.create仅一个字符串→Create{block}；snapshot无参、nil或字符串→Snapshot{name: Option<String>}；snapshots无参→Snapshots；restore仅一个非负整数→Restore{id: u64}。
+    agent.set_driver_state仅一个table或nil→SetDriverState(Option<Value>)；notify仅一个JSON对象→Notify(Value)；两者成功返回(true,nil)。set_model要求对象；set_wrapper接受字符串或nil。
+    Driver要求Bound<MessageSequence>与目标Arc相同；decode_host_action!匹配操作与可选消息，复核状态为数组、对象或无值且通知为对象，构造HostAction后调用Host::host。
     HostOutput::Message重新绑定同一宿主；host_value将空值转true，其他值由data::to_lua转换。失败保留kind、message、retryable和可选details，stage为host。
 margatroid.agent:stop(target: String) -> Future<Value>
     行为：同工具bin公共注入服务，不走MCL，提交原StopAgent并外部监督，不拥有或终止创建者VM。

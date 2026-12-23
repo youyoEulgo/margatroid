@@ -9,6 +9,7 @@ pub use components::{Agent, AgentSessionPersistence};
 use core_plugin::{Entity, World};
 pub use error::{AgentError, AgentErrorKind};
 pub use events::{AgentOperationReply, StartAgent, StopAgent};
+use serde_json::Value;
 pub use sync::{
     remove_agent, AgentObservationWait, AgentPublicUpdate, AgentUpdateContext, PublicModelInfo,
     PublicToolInfo,
@@ -34,6 +35,13 @@ pub(crate) fn unique_id(prefix: &str) -> String {
     )
 }
 pub trait WorldAgentExt {
+    /// The caller must first authenticate the creator task execution in this World borrow.
+    fn agent_set_driver_state(
+        &mut self,
+        entity: Entity,
+        state: Option<Value>,
+    ) -> Result<(), AgentError>;
+    fn agent_notify(&mut self, entity: Entity, value: Value) -> Result<(), AgentError>;
     fn agent_state(&self, entity: Entity) -> Result<&AgentState, AgentError>;
     fn agent_ready(&mut self, entity: Entity) -> Result<(), AgentError>;
     fn agent_start_turn(&mut self, entity: Entity) -> Result<String, AgentError>;
@@ -51,7 +59,76 @@ pub trait WorldAgentExt {
 fn missing() -> AgentError {
     AgentError::new(AgentErrorKind::AgentMissing, "Agent entity missing")
 }
+fn validate_public_json(value: &Value) -> Result<(), AgentError> {
+    fn fits(value: &Value, remaining: usize) -> bool {
+        match value {
+            Value::Array(a) => remaining > 0 && a.iter().all(|v| fits(v, remaining - 1)),
+            Value::Object(o) => remaining > 0 && o.values().all(|v| fits(v, remaining - 1)),
+            _ => true,
+        }
+    }
+    if !fits(value, 32) {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidRequest,
+            "Agent JSON exceeds 32 nesting levels",
+        ));
+    }
+    // Count escaped UTF-8 bytes without allocating a second copy of an oversized value.
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(64 * 1024), value)
+        .map_err(|_| AgentError::new(AgentErrorKind::InvalidRequest, "Agent JSON exceeds 64 KiB"))
+}
+
+fn public_context(world: &World, entity: Entity) -> Result<AgentUpdateContext, AgentError> {
+    if *world.agent_state(entity)? == AgentState::Closing {
+        return Err(AgentError::new(
+            AgentErrorKind::StateRejected,
+            "Agent is closing",
+        ));
+    }
+    let context = world.get_resource::<AgentUpdateContext>();
+    context.cloned().ok_or_else(|| {
+        AgentError::new(AgentErrorKind::StateRejected, "update context missing")
+    })
+}
+
 impl WorldAgentExt for World {
+    fn agent_set_driver_state(
+        &mut self,
+        entity: Entity,
+        state: Option<Value>,
+    ) -> Result<(), AgentError> {
+        let context = public_context(self, entity)?;
+        if let Some(value) = &state {
+            validate_public_json(value)?;
+        }
+        let agent = self
+            .get_component_mut::<Agent>(entity)
+            .ok_or_else(missing)?;
+        if agent.driver_state != state {
+            agent.driver_state = state.clone();
+            context.update_public(entity, AgentPublicUpdate::DriverState(state));
+        }
+        Ok(())
+    }
+    fn agent_notify(&mut self, entity: Entity, value: Value) -> Result<(), AgentError> {
+        let context = public_context(self, entity)?;
+        validate_public_json(&value)?;
+        context.update_public(entity, AgentPublicUpdate::Notification(value));
+        Ok(())
+    }
     fn agent_set_session_extension(
         &mut self,
         e: Entity,

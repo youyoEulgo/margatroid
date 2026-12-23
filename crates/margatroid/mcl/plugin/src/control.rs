@@ -16,6 +16,9 @@ use tool_resource_core::{ImportTool, Tools};
 pub(crate) fn name(action: &HostAction) -> &'static str {
     use HostAction::*;
     match action {
+        DriverSend(_) => "agent.driver.send",
+        SetDriverState(_) => "agent.driver.state",
+        Notify(_) => "agent.driver.notify",
         Send(_) => "agent.message.send",
         Create { .. } => "block.create",
         BlockRead { .. } => "block.read",
@@ -28,10 +31,8 @@ pub(crate) fn name(action: &HostAction) -> &'static str {
         Move { .. } => "block.move",
         Take { .. } => "block.take",
         Snapshot { .. } => "block.snapshot",
-        Snapshots { .. } => "block.snapshots",
+        Snapshots => "block.snapshots",
         Restore { .. } => "block.restore",
-        HistoryAppend(_) => "history.append",
-        Record(_) => "history.record",
         ConfigRead => "config.read",
         ConfigUpdate { .. } => "config.update",
         ConfigGet => "config.get",
@@ -44,7 +45,6 @@ pub(crate) fn name(action: &HostAction) -> &'static str {
         StartTurn => "turn.start",
         FinishTurn(_) => "turn.finish",
         Ready => "agent.ready",
-        Wake => "agent.wake",
     }
 }
 
@@ -88,14 +88,41 @@ pub(crate) fn prepare(
     world: &mut World,
     target: Entity,
     storage: AgentStorage,
-    instance: String,
+    source: &mcl_core::MclSource,
     cancel: CancellationToken,
     action: HostAction,
 ) -> Result<Work, Failure> {
     let agent = world
         .get_component::<Agent>(target)
         .ok_or_else(|| failed("Agent missing"))?;
-    let turn = agent.turn().clone();
+    let creator = || {
+        let (parent, task) = agent.task_owner();
+        let handle = world
+            .get_component::<tool_core::ToolTasks>(parent)
+            .ok_or_else(|| failed("creator tasks missing"))?
+            .get(task)
+            .map_err(failed)?;
+        if agent.creator_execution_id() != Some(handle.execution_id())
+            || handle.cancel_token().is_cancelled()
+            || handle.is_cleanup_complete()
+        {
+            return Err(failed("creator task is stale"));
+        }
+        Ok(handle)
+    };
+    if matches!(
+        action,
+        HostAction::SetDriverState(_) | HostAction::Notify(_)
+    ) {
+        let handle = creator()?;
+        if !matches!(source, mcl_core::MclSource::Entity{entity,instance:Some(id),..} if *entity==agent.parent() && id==handle.execution_id())
+        {
+            return Err(Failure::new(
+                "SourceInvalid",
+                "only the creating Driver may publish state",
+            ));
+        }
+    }
     match action {
         HostAction::Ready => world.agent_ready(target).map_err(failed)?,
         HostAction::StartTurn => {
@@ -103,12 +130,53 @@ pub(crate) fn prepare(
                 world.agent_start_turn(target).map_err(failed)?.into(),
             )));
         }
-        HostAction::Wake => agent
-            .wake_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wake()
+        HostAction::SetDriverState(state) => world
+            .agent_set_driver_state(target, state)
             .map_err(failed)?,
+        HostAction::Notify(value) => world.agent_notify(target, value).map_err(failed)?,
+        action @ (HostAction::Send(_) | HostAction::DriverSend(_)) => {
+            if !matches!(agent.state(), agent_core::AgentState::Running) {
+                return Err(failed("Driver is not running"));
+            }
+            let handle = creator()?;
+            return Ok(async move {
+                tokio::task::spawn_blocking(move || {
+                    let batch = match action {
+                        HostAction::DriverSend(value) => vec![value],
+                        HostAction::Send(messages) => {
+                            if !messages.is_materialized()
+                                || messages.empty()
+                                || !messages.items().iter().all(|m| {
+                                    matches!(
+                                        m.as_ref(),
+                                        margatroid_message::AgentMessage::User { .. }
+                                    )
+                                })
+                            {
+                                return Err(failed("expected user messages"));
+                            }
+                            messages
+                                .items()
+                                .iter()
+                                .map(serde_json::to_value)
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(failed)?
+                        }
+                        _ => unreachable!(),
+                    };
+                    if cancel.is_cancelled() {
+                        return Err(Failure::new("Cancelled", "input cancelled"));
+                    }
+                    handle
+                        .send_batch(batch)
+                        .map_err(|e| Failure::new(format!("{:?}", e.kind), e.message))?;
+                    Ok(ok())
+                })
+                .await
+                .map_err(|e| Failure::new("CommitUnknown", e.to_string()))?
+            }
+            .boxed());
+        }
         HostAction::FinishTurn(expected) => {
             if let Some(handle) = world
                 .get_component::<ActiveInference>(target)
@@ -187,42 +255,22 @@ pub(crate) fn prepare(
             return import(world, target, address, alias, true, cancel);
         }
         action => {
-            let (action, wake) = match action {
-                HostAction::Send(messages) => {
-                    if messages.empty()
-                        || !messages.items().iter().all(|m| {
-                            matches!(
-                                m.as_ref(),
-                                margatroid_message::AgentMessage::User { sequence: None, .. }
-                            )
-                        })
-                    {
-                        return Err(failed("expected user messages"));
-                    }
-                    (
-                        HostAction::Append {
-                            block: "pending".into(),
-                            messages,
-                        },
-                        Some(agent.wake_slot()),
-                    )
-                }
-                action => (action, None),
-            };
+            let notify = world
+                .get_resource::<agent_core::AgentUpdateContext>()
+                .map(|context| agent.memory_notifier(target, context));
             return Ok(async move {
-                let output = tokio::task::spawn_blocking(move || {
+                let (output, changed) = tokio::task::spawn_blocking(move || {
                     if cancel.is_cancelled() {
                         return Err(Failure::new("Cancelled", "operation cancelled"));
                     }
-                    crate::data::execute(&storage, &instance, turn, action)
+                    let mut changed = false;
+                    let output = crate::data::execute(&storage, action, &mut changed)?;
+                    Ok((output, changed))
                 })
                 .await
                 .map_err(|e| Failure::new("CommitUnknown", e.to_string()))??;
-                if let Some(slot) = wake {
-                    slot.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .wake()
-                        .map_err(failed)?;
+                if changed && let Some(publish) = notify {
+                    publish();
                 }
                 Ok(output)
             }

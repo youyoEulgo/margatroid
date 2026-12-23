@@ -1,0 +1,654 @@
+//! Immutable message data and a separately snapshot-able index. No file discovery,
+//! schema upgrade or lifecycle policy: the owner supplies both connections.
+use super::*;
+use margatroid_message::{AgentMessage, MessageSequence};
+use rusqlite::{
+    OptionalExtension,
+    backup::{Backup, StepResult},
+};
+
+pub(crate) const POOL: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
+CREATE TABLE pages(page_id INTEGER PRIMARY KEY CHECK(page_id>0),role TEXT NOT NULL CHECK(role IN ('system','user','assistant','tool_call')),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'));
+CREATE TRIGGER immutable_update BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT,'immutable page'); END;
+CREATE TRIGGER immutable_delete BEFORE DELETE ON pages BEGIN SELECT RAISE(ABORT,'immutable page'); END;";
+const INDEX: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
+CREATE TABLE blocks(inode INTEGER PRIMARY KEY CHECK(inode>0),name TEXT NOT NULL UNIQUE);";
+
+fn block_sql(inode: i64) -> String {
+    format!(
+        "CREATE TABLE block_{inode}(position INTEGER PRIMARY KEY,page_id INTEGER NOT NULL CHECK(page_id>0));"
+    )
+}
+
+/// Deliberately not serializable: callers cannot construct pointers from wire data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageRef {
+    pool: [u8; 16],
+    id: i64,
+}
+
+pub struct PageStore {
+    pool: Connection,
+    index: Connection,
+    identity: [u8; 16],
+    retired: AtomicBool,
+}
+
+fn pool_identity(db: &Connection) -> Result<[u8; 16], StorageError> {
+    db.query_row("SELECT identity FROM page_pool WHERE id=1", [], |row| {
+        row.get(0)
+    })
+    .map_err(schema_err)
+}
+
+impl PageStore {
+    /// Initialize only brand-new databases. Never interpret an Agent database as an empty pool.
+    pub fn create(pool: Connection, index: Connection) -> Result<Self, StorageError> {
+        for db in [&pool, &index] {
+            if !db.is_autocommit() || !schema(db)?.is_empty() {
+                return Err(schema_err("expected an empty database"));
+            }
+        }
+        pool.execute_batch(&format!(
+            "BEGIN IMMEDIATE;{POOL}INSERT INTO page_pool VALUES(1,randomblob(16));COMMIT;"
+        ))
+        .map_err(write_err)?;
+        Self::init_index(&pool, &index)?;
+        Self::open(pool, index)
+    }
+
+    pub(crate) fn init_index(pool: &Connection, index: &Connection) -> Result<(), StorageError> {
+        let id = pool_identity(pool)?;
+        index
+            .execute_batch(&format!("BEGIN IMMEDIATE;{INDEX}"))
+            .map_err(write_err)?;
+        index
+            .execute("INSERT INTO page_pool VALUES(1,?1)", [id])
+            .map_err(write_err)?;
+        index.execute_batch("COMMIT").map_err(write_err)?;
+        Ok(())
+    }
+
+    pub fn open(pool: Connection, index: Connection) -> Result<Self, StorageError> {
+        let actual = schema(&pool)?;
+        if !pool.is_autocommit()
+            || !index.is_autocommit()
+            || expected(POOL)?
+                .iter()
+                .any(|(key, sql)| actual.get(key) != Some(sql))
+        {
+            return Err(schema_err("invalid page database"));
+        }
+        let identity = pool_identity(&pool)?;
+        Self::validate_index(&pool, &index)?;
+        Ok(Self {
+            pool,
+            index,
+            identity,
+            retired: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn validate_index(
+        pool: &Connection,
+        index: &Connection,
+    ) -> Result<(), StorageError> {
+        if pool_identity(index)? != pool_identity(pool)? {
+            return Err(schema_err("snapshot belongs to another page pool"));
+        }
+        let mut ddl = INDEX.to_owned();
+        let mut inodes = Vec::new();
+        let mut blocks = index
+            .prepare("SELECT inode,name FROM blocks")
+            .map_err(schema_err)?;
+        let entries = blocks
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(schema_err)?;
+        for entry in entries {
+            let (inode, name) = entry.map_err(schema_err)?;
+            blocks::valid_name(&name).map_err(schema_err)?;
+            if inode <= 0 {
+                return Err(schema_err("invalid inode"));
+            }
+            inodes.push(inode);
+            ddl.push_str(&block_sql(inode));
+        }
+        drop(blocks);
+        if schema(index)? != expected(&ddl)? {
+            return Err(schema_err("invalid pointer database"));
+        }
+        // IDs are contiguous: the pool only inserts automatically numbered rows.
+        let (count, last): (i64, i64) = pool
+            .query_row(
+                "SELECT (SELECT count(*) FROM pages),coalesce((SELECT max(page_id) FROM pages),0)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(schema_err)?;
+        if count != last {
+            return Err(schema_err("missing data page"));
+        }
+        for inode in inodes {
+            let invalid: bool = index.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM block_{inode} WHERE page_id NOT BETWEEN 1 AND ?1 OR typeof(page_id)!='integer')"),
+                [last], |r|r.get(0)).map_err(schema_err)?;
+            if invalid {
+                return Err(schema_err("dangling page reference"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn close(self) -> Result<(), StorageError> {
+        let index = self.index.close();
+        let pool = self.pool.close();
+        index.and(pool).map_err(|(_, e)| err(K::CloseFailed, e))
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    fn check(&self) -> Result<(), StorageError> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(err(K::Closed, "store retired"));
+        }
+        Ok(())
+    }
+
+    fn check_refs(&self, refs: &MessageSequence<PageRef>) -> Result<(), StorageError> {
+        self.check()?;
+        if !refs.is_materialized() || refs.items().iter().any(|page| page.pool != self.identity) {
+            return Err(err(K::InvalidRequest, "foreign page reference"));
+        }
+        Ok(())
+    }
+
+    fn write<T>(
+        &self,
+        db: &Connection,
+        op: impl FnOnce() -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.check()?;
+        db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
+        let result = finish_transaction(db, &self.retired, op());
+        if matches!(&result, Err(e) if e.kind == K::CommitUnknown) {
+            self.retired.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    /// Publish IDs only after the entire page batch has committed.
+    pub fn save(
+        &self,
+        messages: &MessageSequence,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        if !messages.is_materialized() {
+            return Err(err(K::InvalidRequest, "cannot save deferred messages"));
+        }
+        self.save_batch(
+            messages
+                .items()
+                .iter()
+                .map(|item| serde_json::to_value(item).map_err(write_err)),
+        )
+    }
+
+    pub(crate) fn save_values(
+        &self,
+        values: Vec<serde_json::Value>,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        use serde::Deserialize;
+        self.save_batch(values.into_iter().map(|value| {
+            AgentMessage::deserialize(&value).map_err(|e| err(K::InvalidRecord, e))?;
+            Ok(value)
+        }))
+    }
+
+    fn save_batch(
+        &self,
+        messages: impl ExactSizeIterator<Item = Result<serde_json::Value, StorageError>>,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        self.write(&self.pool, || {
+            let mut insert = self
+                .pool
+                .prepare(
+                    "INSERT INTO pages(role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5)",
+                )
+                .map_err(write_err)?;
+            let mut refs = Vec::with_capacity(messages.len());
+            for item in messages {
+                let value = item?;
+                let row = messages::split(&value)?;
+                let id = insert
+                    .insert(params![
+                        row.role,
+                        row.content,
+                        row.data,
+                        row.tool_call,
+                        row.payload
+                    ])
+                    .map_err(write_err)?;
+                refs.push(PageRef {
+                    pool: self.identity,
+                    id,
+                });
+            }
+            Ok(MessageSequence::from_items(refs))
+        })
+    }
+
+    /// Resolve each distinct ID once per call; the store retains no materialized data.
+    pub fn materialize(
+        &self,
+        refs: &MessageSequence<PageRef>,
+    ) -> Result<MessageSequence, StorageError> {
+        self.resolve(refs, |value| {
+            serde_json::from_value(value).map_err(schema_err)
+        })
+    }
+
+    pub(crate) fn values(
+        &self,
+        refs: &MessageSequence<PageRef>,
+    ) -> Result<Vec<serde_json::Value>, StorageError> {
+        Ok(self
+            .resolve(refs, Ok)?
+            .items()
+            .iter()
+            .map(|v| (**v).clone())
+            .collect())
+    }
+
+    fn resolve<T>(
+        &self,
+        refs: &MessageSequence<PageRef>,
+        decode: impl Fn(serde_json::Value) -> Result<T, StorageError>,
+    ) -> Result<MessageSequence<Arc<T>>, StorageError> {
+        self.check_refs(refs)?;
+        let mut read = self
+            .pool
+            .prepare("SELECT role,content,data,tool_call,payload FROM pages WHERE page_id=?1")
+            .map_err(read_err)?;
+        let mut cache = HashMap::<i64, (Arc<T>, usize)>::new();
+        let mut remaining = 64 * 1024 * 1024usize;
+        let mut items = Vec::with_capacity(refs.len());
+        for page in refs.items() {
+            if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(page.id) {
+                let row = read
+                    .query_row([page.id], |r| messages::from_row(r))
+                    .map_err(read_err)?;
+                let value = messages::join(row)?;
+                let bytes = serde_json::to_vec(&value).map_err(read_err)?.len();
+                slot.insert((Arc::new(decode(value)?), bytes));
+            }
+            let (item, bytes) = &cache[&page.id];
+            remaining = remaining
+                .checked_sub(*bytes)
+                .ok_or_else(|| err(K::InvalidRange, "page read exceeds 64 MiB"))?;
+            items.push(item.clone());
+        }
+        Ok(MessageSequence::from_items(items))
+    }
+
+    fn inode(&self, name: &str) -> Result<i64, StorageError> {
+        self.check()?;
+        blocks::valid_name(name)?;
+        self.index
+            .query_row("SELECT inode FROM blocks WHERE name=?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(read_err)?
+            .ok_or_else(|| err(K::BlockMissing, name))
+    }
+
+    /// Compare only across a successful operation on this connection, under the storage gate.
+    pub fn index_changes(&self) -> Result<u64, StorageError> {
+        self.index
+            .query_row("SELECT total_changes()", [], |r| r.get(0))
+            .map_err(read_err)
+    }
+
+    pub fn create_block(&self, name: &str) -> Result<(), StorageError> {
+        blocks::valid_name(name)?;
+        self.write(&self.index, || {
+            if self
+                .index
+                .execute(
+                    "INSERT INTO blocks(name) VALUES(?1) ON CONFLICT(name) DO NOTHING",
+                    [name],
+                )
+                .map_err(write_err)?
+                == 1
+            {
+                self.index
+                    .execute_batch(&block_sql(self.index.last_insert_rowid()))
+                    .map_err(write_err)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError> {
+        let inode = self.inode(name)?;
+        let mut stmt = self
+            .index
+            .prepare(&format!(
+                "SELECT page_id FROM block_{inode} ORDER BY position"
+            ))
+            .map_err(read_err)?;
+        let refs = stmt
+            .query_map([], |r| {
+                Ok(PageRef {
+                    pool: self.identity,
+                    id: r.get(0)?,
+                })
+            })
+            .map_err(read_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(read_err)?;
+        Ok(MessageSequence::from_items(refs))
+    }
+
+    pub fn append(&self, name: &str, refs: &MessageSequence<PageRef>) -> Result<(), StorageError> {
+        self.put(name, refs, false)
+    }
+
+    pub fn insert(
+        &self,
+        name: &str,
+        index: i64,
+        refs: &MessageSequence<PageRef>,
+    ) -> Result<(), StorageError> {
+        self.splice(name, MessageSelection::Index(index), refs)
+    }
+
+    pub fn remove(&self, name: &str, start: i64, end: i64) -> Result<(), StorageError> {
+        self.splice(
+            name,
+            MessageSelection::Range(start, end),
+            &MessageSequence::from_items(vec![]),
+        )
+    }
+
+    pub(crate) fn splice(
+        &self,
+        name: &str,
+        selection: MessageSelection,
+        refs: &MessageSequence<PageRef>,
+    ) -> Result<(), StorageError> {
+        self.check_refs(refs)?;
+        self.write(&self.index, || {
+            let old = self.read(name)?;
+            let (a, b) = range(selection, old.len(), true)?;
+            if &old.items()[a..b] == refs.items() {
+                return Ok(());
+            }
+            let mut items = old.items().to_vec();
+            items.splice(a..b, refs.items().iter().copied());
+            self.put_rows(name, &items, true)
+        })
+    }
+
+    pub fn move_all(&self, from: &str, to: &str) -> Result<(), StorageError> {
+        self.write(&self.index, || {
+            let src = self.inode(from)?;
+            let dst = self.inode(to)?;
+            if src == dst {
+                return Err(err(K::InvalidRequest, "cannot move a Block to itself"));
+            }
+            self.index
+                .execute_batch(&format!(
+                "INSERT INTO block_{dst}(page_id) SELECT page_id FROM block_{src} ORDER BY position;
+                 DELETE FROM block_{src};"
+            ))
+                .map_err(write_err)
+        })
+    }
+
+    pub fn set(&self, name: &str, refs: &MessageSequence<PageRef>) -> Result<(), StorageError> {
+        self.put(name, refs, true)
+    }
+
+    fn put(
+        &self,
+        name: &str,
+        refs: &MessageSequence<PageRef>,
+        replace: bool,
+    ) -> Result<(), StorageError> {
+        self.check_refs(refs)?;
+        self.write(&self.index, || {
+            if replace && !refs.empty() && self.read(name)?.items() == refs.items() {
+                return Ok(());
+            }
+            self.put_rows(name, refs.items(), replace)
+        })
+    }
+
+    fn put_rows(&self, name: &str, refs: &[PageRef], replace: bool) -> Result<(), StorageError> {
+        let inode = self.inode(name)?;
+        if replace {
+            self.index
+                .execute(&format!("DELETE FROM block_{inode}"), [])
+                .map_err(write_err)?;
+        }
+        let mut stmt = self
+            .index
+            .prepare(&format!("INSERT INTO block_{inode}(page_id) VALUES(?1)"))
+            .map_err(write_err)?;
+        for page in refs {
+            stmt.execute([page.id]).map_err(write_err)?;
+        }
+        Ok(())
+    }
+
+    /// SQL positions may contain gaps. Logical indices always count visible entries from zero.
+    pub fn edit(
+        &self,
+        name: &str,
+        index: usize,
+        replacement: Option<PageRef>,
+    ) -> Result<(), StorageError> {
+        if replacement.is_some_and(|p| p.pool != self.identity) {
+            return Err(err(K::InvalidRequest, "foreign page reference"));
+        }
+        self.write(&self.index, || {
+            let inode = self.inode(name)?;
+            let position: i64 = self
+                .index
+                .query_row(
+                    &format!(
+                        "SELECT position FROM block_{inode} ORDER BY position LIMIT 1 OFFSET ?1"
+                    ),
+                    [index],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(read_err)?
+                .ok_or_else(|| err(K::InvalidRange, "message index outside Block"))?;
+            let changed = match replacement {
+                Some(page) => self.index.execute(
+                    &format!("UPDATE block_{inode} SET page_id=?1 WHERE position=?2"),
+                    params![page.id, position],
+                ),
+                None => self.index.execute(
+                    &format!("DELETE FROM block_{inode} WHERE position=?1"),
+                    [position],
+                ),
+            }
+            .map_err(write_err)?;
+            if changed != 1 {
+                return Err(write_err("expected one pointer change"));
+            }
+            Ok(())
+        })
+    }
+
+    /// The destination must be fresh. The caller owns file publication and naming.
+    pub fn copy_index(&self, destination: &mut Connection) -> Result<(), StorageError> {
+        self.check()?;
+        if !destination.is_autocommit() || !schema(destination)?.is_empty() {
+            return Err(err(K::InvalidRequest, "snapshot destination not empty"));
+        }
+        let backup = Backup::new(&self.index, destination).map_err(write_err)?;
+        loop {
+            match backup.step(128).map_err(write_err)? {
+                StepResult::Done => return Ok(()),
+                StepResult::More => continue,
+                _ => return Err(write_err("snapshot copy blocked")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn memory() -> Connection {
+        Connection::open_in_memory().unwrap()
+    }
+    fn store() -> PageStore {
+        PageStore::create(memory(), memory()).unwrap()
+    }
+    fn messages(value: Value) -> MessageSequence {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn snapshot_only_copies_pointers_and_old_values_survive_edits_and_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |name: &str| Connection::open(dir.path().join(name)).unwrap();
+        let pool = PageStore::create(open("state.sqlite"), open("@.sqlite")).unwrap();
+        let original = messages(json!([
+            {"type":"system","content":"s"},
+            {"type":"user","content":"u","tag":{"step":2},"data":[{"media_type":"image/png","data":"A".repeat(1024*1024)}]},
+            {"type":"assistant","content":"a","reasoning":"r","tool_calls":[{"id":"1","tool_name":"test","arguments":"{}"}]},
+            {"type":"tool_call","content":"ok","tool_call_id":"1","tool_name":"test","failed":false}
+        ]));
+        let pages = pool.save(&original).unwrap();
+        pool.create_block("recent").unwrap();
+        pool.create_block("history").unwrap();
+        pool.append("recent", &pages).unwrap();
+        pool.copy_index(&mut open("before.sqlite")).unwrap();
+        assert!(dir.path().join("before.sqlite").metadata().unwrap().len() < 1024 * 1024);
+        let changed = pool
+            .save(&messages(json!([{"type":"user","content":"changed"}])))
+            .unwrap();
+        pool.edit("recent", 1, Some(changed.items()[0])).unwrap();
+        pool.edit("recent", 0, None).unwrap();
+        pool.edit("recent", 1, None).unwrap();
+        pool.append("recent", &changed).unwrap();
+        assert_eq!(
+            pool.read("recent").unwrap(),
+            changed.concat(&pages.index(-1).unwrap()).concat(&changed)
+        );
+        pool.set("recent", &MessageSequence::from_items(vec![]))
+            .unwrap();
+        assert_eq!(pool.materialize(&pages).unwrap(), original);
+        assert_eq!(pool.materialize(&changed).unwrap().len(), 1);
+        assert!(
+            pool.pool
+                .execute("UPDATE pages SET content='x'", [])
+                .is_err()
+        );
+        assert!(pool.pool.execute("DELETE FROM pages", []).is_err());
+        drop(pool);
+        let restored = PageStore::open(open("state.sqlite"), open("before.sqlite")).unwrap();
+        assert_eq!(restored.read("recent").unwrap(), pages);
+        assert_eq!(restored.materialize(&pages).unwrap(), original);
+        assert_eq!(
+            restored
+                .pool
+                .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            5
+        );
+        assert!(!schema(&restored.index).unwrap().contains_key("pages"));
+    }
+
+    #[test]
+    fn references_are_pool_scoped_and_content_equality_is_not_identity() {
+        let a = store();
+        let b = store();
+        let input = messages(json!([{"type":"user","content":"same"}]));
+        let first = a.save(&input).unwrap();
+        let second = a.save(&input).unwrap();
+        let foreign = b.save(&input).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, foreign);
+        a.create_block("recent").unwrap();
+        a.append("recent", &first).unwrap();
+        assert!(a.set("recent", &second.concat(&foreign)).is_err());
+        assert!(a.edit("recent", 0, Some(foreign.items()[0])).is_err());
+        assert!(a.edit("recent", 1, None).is_err());
+        assert!(a.materialize(&foreign).is_err());
+        assert_eq!(a.read("recent").unwrap(), first);
+        assert!(PageStore::open(a.pool, b.index).is_err());
+    }
+
+    #[test]
+    fn insert_remove_and_move_reuse_pointers_across_position_gaps() {
+        let store = store();
+        let pages = store
+            .save(&messages(json!([
+                {"type":"user","content":"a"},
+                {"type":"user","content":"b"},
+                {"type":"user","content":"c"}
+            ])))
+            .unwrap();
+        for name in ["a", "b"] {
+            store.create_block(name).unwrap();
+        }
+        store.insert("a", -1, &pages).unwrap();
+        store.edit("a", 1, None).unwrap();
+        store.insert("a", -2, &pages.index(1).unwrap()).unwrap();
+        assert_eq!(store.read("a").unwrap(), pages);
+        assert!(store.insert("a", i64::MAX, &pages).is_err());
+        assert!(store.remove("a", -2, 2).is_err());
+        assert!(store.remove("a", -1, -2).is_err());
+        assert_eq!(store.read("a").unwrap(), pages);
+        store.remove("a", -3, -1).unwrap();
+        store.insert("b", 0, &pages).unwrap();
+        store.move_all("a", "b").unwrap();
+        assert_eq!(
+            store.read("b").unwrap(),
+            pages.concat(&pages.index(0).unwrap())
+        );
+        assert!(store.read("a").unwrap().empty());
+        assert_eq!(
+            store
+                .pool
+                .query_row("SELECT COUNT(*) FROM pages", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn errors_roll_back_batches_and_no_page_body_is_needed_to_move_pointers() {
+        let p = store();
+        let good = json!({"type":"user","content":"fine"});
+        let bad = json!({"type":"user","sequence":1,"content":"bad"});
+        assert!(p.save_values(vec![good.clone(), bad]).is_err());
+        let one = p.save(&messages(json!([good]))).unwrap();
+        assert_eq!(one.items()[0].id, 1);
+        for name in ["recent", "archive"] {
+            p.create_block(name).unwrap();
+        }
+        p.append("recent", &one).unwrap();
+        let two = one.concat(&one);
+        let values = p.materialize(&two).unwrap();
+        assert!(Arc::ptr_eq(&values.items()[0], &values.items()[1]));
+        // Fault injection: a read of the payload table must now fail.
+        p.pool.execute_batch("DROP TABLE pages").unwrap();
+        let refs = p.read("recent").unwrap();
+        p.set("archive", &refs.concat(&refs)).unwrap();
+        assert_eq!(p.read("archive").unwrap(), two);
+        assert!(p.materialize(&refs).is_err());
+    }
+}

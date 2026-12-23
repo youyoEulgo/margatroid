@@ -625,7 +625,9 @@ fn finish_inference(
         .unwrap_or_else(|error| error.into_inner())
         .close();
     if let Some(reply) = context.reply.take() {
-        push_full(&mut context.delivery, result.as_ref());
+        if let Ok(response) = &result {
+            push_full(&mut context.delivery, response);
+        }
         let _ = reply.send(result);
     }
 }
@@ -1124,39 +1126,23 @@ fn push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot) {
     push_frame(delivery, frame);
 }
 
-fn push_full(delivery: &mut StreamDelivery, result: Result<&InferenceResponse, &InferenceError>) {
-    let (mut message, failure) = match result {
-        Ok(response) => {
-            let calls = response.tool_calls.iter().map(|call| {
-                json!({"id":call.id,"tool_name":call.name,"arguments":call.arguments.to_string()})
-            }).collect::<Vec<_>>();
-            let mut message = json!({"type":"assistant","request_id":delivery.id,"reasoning":response.reasoning,"content":response.content,"tool_calls":calls,"usage":response.usage,"stop_reason":response.stop_reason.as_str()});
-            message
-                .as_object_mut()
-                .expect("message object")
-                .retain(|_, value| !value.is_null());
-            (message, None)
-        }
-        Err(failure) => {
-            let mut message = json!({"type":"error","message":failure.to_string(),"request_id":delivery.id,"code":format!("{:?}",failure.kind)});
-            if let Some(details) = &failure.details {
-                message["details"] = details.clone();
-            }
-            (
-                message,
-                Some(json!({"code":format!("{:?}",failure.kind),"message":failure.message})),
-            )
-        }
-    };
-    if let Ok(response) = result {
-        if let Some(extension) = &response.extension {
-            message["extension"] = serde_json::Value::Object(extension.clone());
-        }
-    }
+fn push_full(delivery: &mut StreamDelivery, response: &InferenceResponse) {
+    let calls = response.tool_calls.iter().map(|call| {
+        json!({"id":call.id,"tool_name":call.name,"arguments":call.arguments.to_string()})
+    }).collect::<Vec<_>>();
+    let mut message = json!({
+        "type":"assistant", "request_id":delivery.id, "reasoning":response.reasoning,
+        "content":response.content, "tool_calls":calls, "usage":response.usage,
+        "stop_reason":response.stop_reason.as_str(), "extension":response.extension
+    });
+    message
+        .as_object_mut()
+        .expect("message object")
+        .retain(|_, value| !value.is_null());
     if let Some(tag) = &delivery.tag {
         message["tag"] = tag.clone();
     }
-    let frame = json!({"type":"agent.message.full.sync","address":delivery.agent,"turn":delivery.turn,"tag":delivery.tag,"generation":delivery.id,"history_sequence":null,"message":message,"error":failure});
+    let frame = json!({"type":"agent.message.full.sync","address":delivery.agent,"turn":delivery.turn,"tag":delivery.tag,"generation":delivery.id,"message":message});
     push_frame(delivery, frame);
 }
 

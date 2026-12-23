@@ -13,6 +13,10 @@
 - `AgentHandle` 将实体引用、ready 通知和异步关闭函数交给创建任务。
 - `AgentUpdateContext` 管理来源安装/关闭通知与公共信息更新，`scoped` 产生实例作用域。
 
+`WorldAgentExt::agent_set_driver_state(entity, state)` 是调用方验证创建任务身份后的写入口。`Agent::new` 本身没有创建任务执行 ID，不能把缺失身份当作验证通过。`Some(Value::Null)` 与清除用的 `None` 不同，`driver_state()` 返回副本，仅实际变化发布 `DriverState`。`agent_notify(entity, value)` 每次调用发布 `Notification`，相同内容也不合并，不写入 Agent。
+
+两个入口都要求 Starting 或 Running 且已安装 `AgentUpdateContext`。JSON 最多嵌套 32 层对象或数组，紧凑序列化后最多 64 KiB（含引号、转义和 UTF-8 字节）。超限返回 `InvalidRequest`，不改变状态、不投递。边界、去重和关闭拒绝见 `tests/turns.rs`。
+
 ## 操作一个 Agent 的回合
 
 下面的内存示例展示状态与 turn 的最小调用；完整运行实体由 agent_plugin 安装。

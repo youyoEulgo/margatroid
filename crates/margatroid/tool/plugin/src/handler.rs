@@ -2251,7 +2251,7 @@ impl WorkerBridge {
 async fn worker_host_input<R: AsyncBufRead + Unpin>(
     mut reader: R,
     bridge: SharedBridge,
-    input: mpsc::UnboundedSender<Value>,
+    input: mpsc::Sender<Value>,
 ) {
     let result = async {
         while let Some(frame) = read_json::<HostWire, _>(&mut reader).await? {
@@ -2265,9 +2265,13 @@ async fn worker_host_input<R: AsyncBufRead + Unpin>(
                         "duplicate configuration acknowledgement",
                     ));
                 }
-                HostFrame::Input { value } => input
-                    .send(value)
-                    .map_err(|_| error(Kind::RunnerProtocolFailed, "Lua input closed"))?,
+                HostFrame::Input { value } => input.try_send(value).map_err(|err| {
+                    let message = match err {
+                        mpsc::error::TrySendError::Closed(_) => "Lua input closed",
+                        mpsc::error::TrySendError::Full(_) => "previous Lua input not consumed",
+                    };
+                    error(Kind::RunnerProtocolFailed, message)
+                })?,
                 HostFrame::Response { request_id, result } => {
                     if let Some(reply) = bridge
                         .pending
@@ -2425,7 +2429,8 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
         .lock()
         .unwrap_or_else(|failure| failure.into_inner()) = execution_deadline;
     lua_runtime_core::enable_execution(&lua, execution_globals).map_err(lua_failure)?;
-    let (sender, receiver) = mpsc::unbounded_channel();
+    // The host waits for InputConsumed before forwarding another value.
+    let (sender, receiver) = mpsc::channel(1);
     let finish = CancellationToken::new();
     let bridge = Arc::new(WorkerBridge {
         output: tokio::sync::Mutex::new(tokio::io::stdout()),

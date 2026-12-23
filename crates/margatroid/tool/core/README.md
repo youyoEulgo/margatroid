@@ -47,7 +47,7 @@ assert!(tasks.snapshot().is_empty());
 
 `write` 追加值，`replace` 替换窗口并重置游标；`read` 推进共享游标并消费替换标记。
 读取时相邻字符串拼接，结构化值保留顺序；窗口超限时滚出旧值，超长字符串保留合法 UTF-8 尾部。
-`send` 将值写入输入队列，接收协议由实际执行程序解释。
+`send` 写入一条输入，`ToolTaskHandle::send_batch` 将一批值按顺序一次入队，失败不会留下前缀。每任务最多暂存 1024 条、合计 64 MiB（各值紧凑 JSON 编码字节之和），满时立即返回 `InputFull`，不丢弃旧消息。`ToolTaskInput::recv` 和 `try_recv` 每次取一条并归还对应额度。返回调用结果不会关闭邮箱；入队成功不代表执行程序已处理。
 `list` 取得活动句柄；`list_returned` 取得已回复活动任务摘要，并保留缓存正文、游标与替换标记。
 `snapshot` 返回完整保留窗口的纯值，适合任务展示；`snapshot_source` 为观察者提供版本与投影。
 清理完成后，按原任务 id 执行读取、发送及结束请求返回 `TaskMissing`。

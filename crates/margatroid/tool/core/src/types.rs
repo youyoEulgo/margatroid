@@ -182,6 +182,54 @@ impl std::fmt::Debug for TaskChildren {
     }
 }
 
+const INPUT_MESSAGES: usize = 1024;
+const INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+type InputBatch = std::vec::IntoIter<(Value, usize)>;
+
+#[derive(Default)]
+struct InputUsage {
+    messages: usize,
+    bytes: usize,
+}
+
+/// Single consumer. A partially read batch still counts against both limits.
+pub struct ToolTaskInput {
+    batches: mpsc::Receiver<InputBatch>,
+    current: InputBatch,
+    usage: Arc<Mutex<InputUsage>>,
+}
+
+impl std::fmt::Debug for ToolTaskInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolTaskInput").finish_non_exhaustive()
+    }
+}
+
+impl ToolTaskInput {
+    fn take_next(&mut self) -> Value {
+        let (value, bytes) = self.current.next().expect("nonempty input batch");
+        let mut usage = lock(&self.usage);
+        usage.messages -= 1;
+        usage.bytes -= bytes;
+        value
+    }
+
+    pub async fn recv(&mut self) -> Option<Value> {
+        if self.current.len() == 0 {
+            self.current = self.batches.recv().await?;
+        }
+        Some(self.take_next())
+    }
+
+    pub fn try_recv(&mut self) -> Result<Value, mpsc::error::TryRecvError> {
+        if self.current.len() == 0 {
+            self.current = self.batches.try_recv()?;
+        }
+        Ok(self.take_next())
+    }
+}
+
 struct ToolTaskShared {
     execution_id: String,
     turn: Option<String>,
@@ -195,7 +243,8 @@ struct ToolTaskShared {
     task_attached: AtomicBool,
     supervisor_ended: AtomicBool,
     shared: Mutex<ToolTaskData>,
-    input: mpsc::UnboundedSender<Value>,
+    input: mpsc::Sender<InputBatch>,
+    input_usage: Arc<Mutex<InputUsage>>,
     changed: Notify,
     cache_bytes: usize,
 }
@@ -228,7 +277,7 @@ impl ToolTaskHandle {
         updates: crate::TaskUpdateContext,
         turn: Option<String>,
         finish: TaskFinish,
-    ) -> Result<(Self, mpsc::UnboundedReceiver<Value>), ToolError> {
+    ) -> Result<(Self, ToolTaskInput), ToolError> {
         if let Err(error) = limits.validate() {
             let _ = reply.send(Err(error.clone()));
             return Err(error);
@@ -239,7 +288,12 @@ impl ToolTaskHandle {
             std::process::id(),
             NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed)
         );
-        let (input, receiver) = mpsc::unbounded_channel();
+        let (input, batches) = mpsc::channel(INPUT_MESSAGES);
+        let receiver = ToolTaskInput {
+            batches,
+            current: Default::default(),
+            usage: Default::default(),
+        };
         Ok((
             Self {
                 updates,
@@ -272,6 +326,7 @@ impl ToolTaskHandle {
                         error: None,
                     }),
                     input,
+                    input_usage: receiver.usage.clone(),
                     changed: Notify::new(),
                     cache_bytes: limits.cache_bytes,
                 }),
@@ -475,12 +530,46 @@ impl ToolTaskHandle {
     }
 
     pub fn send(&self, value: Value) -> Result<(), ToolError> {
+        self.send_batch(vec![value])
+    }
+
+    /// Commit the entire batch as one channel item, without waiting for space.
+    pub fn send_batch(&self, values: Vec<Value>) -> Result<(), ToolError> {
+        let full = || ToolError::new(ToolErrorKind::InputFull, "tool input is full");
+        let closed = || ToolError::new(ToolErrorKind::InputClosed, "tool input is closed");
+        let count = values.len();
+        if count > INPUT_MESSAGES {
+            return Err(full());
+        }
+        let mut bytes = 0;
+        let mut batch = Vec::with_capacity(count);
+        for value in values {
+            let size = encoded_len(&value, INPUT_BYTES - bytes).map_err(|_| full())?;
+            bytes += size;
+            batch.push((value, size));
+        }
         let state = lock(&self.inner.shared);
         ensure_open(&state)?;
+        if self.inner.input.is_closed() || self.inner.cancel.is_cancelled() {
+            return Err(closed());
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let mut usage = lock(&self.inner.input_usage);
+        if count > INPUT_MESSAGES - usage.messages || bytes > INPUT_BYTES - usage.bytes {
+            return Err(full());
+        }
         self.inner
             .input
-            .send(value)
-            .map_err(|_| ToolError::new(ToolErrorKind::InputClosed, "tool input is closed"))
+            .try_send(batch.into_iter())
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Closed(_) => closed(),
+                mpsc::error::TrySendError::Full(_) => full(),
+            })?;
+        usage.messages += count;
+        usage.bytes += bytes;
+        Ok(())
     }
 
     pub fn set_error(&self, error: ToolError) {

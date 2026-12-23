@@ -13,6 +13,98 @@ fn agent(world: &mut World) -> core_plugin::Entity {
 }
 
 #[test]
+fn driver_state_is_deduplicated_but_notifications_are_transient_and_repeatable() {
+    use agent_core::{AgentPublicUpdate::*, AgentUpdateContext};
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+
+    let mut world = World::new();
+    let owner = world.spawn();
+    let entity = world.spawn();
+    let component = Agent::new(owner, owner, "driver".into(), "/project".into());
+    assert_eq!(component.creator_execution_id(), None);
+    world.insert_component(entity, component);
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let captured = updates.clone();
+    world.insert_resource(AgentUpdateContext::new(
+        |_, _, _| vec![],
+        move |target, update| {
+            assert_eq!(target, entity);
+            captured.lock().unwrap().push(update);
+        },
+    ));
+    let state = json!({"progress": [1, 2]});
+    for _ in 0..2 {
+        world
+            .agent_set_driver_state(entity, Some(state.clone()))
+            .unwrap();
+        world.agent_notify(entity, json!("ping")).unwrap();
+    }
+    assert_eq!(
+        world.get_component::<Agent>(entity).unwrap().driver_state(),
+        Some(state.clone())
+    );
+    world
+        .agent_set_driver_state(entity, Some(Value::Null))
+        .unwrap();
+    world.agent_set_driver_state(entity, None).unwrap();
+    world.agent_set_driver_state(entity, None).unwrap();
+    assert_eq!(
+        world.get_component::<Agent>(entity).unwrap().driver_state(),
+        None
+    );
+    world.agent_begin_close(entity).unwrap();
+    assert!(world.agent_notify(entity, Value::Null).is_err());
+    assert!(world
+        .agent_set_driver_state(entity, Some(Value::Null))
+        .is_err());
+    assert!(matches!(updates.lock().unwrap().as_slice(), [
+        DriverState(Some(s)), Notification(a), Notification(b),
+        DriverState(Some(Value::Null)), DriverState(None)
+    ] if *s == state && a == "ping" && b == "ping"));
+}
+
+#[test]
+fn public_json_limits_apply_before_mutation_or_publication() {
+    use serde_json::Value;
+    use std::sync::{Arc, Mutex};
+
+    let mut world = World::new();
+    let entity = agent(&mut world);
+    let count = Arc::new(Mutex::new(0));
+    let captured = count.clone();
+    world.insert_resource(agent_core::AgentUpdateContext::new(
+        |_, _, _| panic!("public updates must not emit Changed"),
+        move |_, _| *captured.lock().unwrap() += 1,
+    ));
+    let nested = (0..32).fold(Value::Null, |v, _| Value::Array(vec![v]));
+    world
+        .agent_set_driver_state(entity, Some(nested.clone()))
+        .unwrap();
+    world
+        .agent_notify(entity, Value::String("\n".repeat(32767)))
+        .unwrap();
+    for value in [
+        Value::Array(vec![nested.clone()]),
+        Value::String("\n".repeat(32768)),
+    ] {
+        let err = world
+            .agent_set_driver_state(entity, Some(value.clone()))
+            .unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::InvalidRequest);
+        assert_eq!(
+            world.agent_notify(entity, value).unwrap_err().kind,
+            err.kind
+        );
+    }
+    assert_eq!(
+        world.get_component::<Agent>(entity).unwrap().driver_state(),
+        Some(nested)
+    );
+    assert_eq!(*count.lock().unwrap(), 2);
+}
+
+#[test]
 fn turn_admission_changes_state_synchronously_and_never_overwrites() {
     let mut world = World::new();
     let entity = agent(&mut world);

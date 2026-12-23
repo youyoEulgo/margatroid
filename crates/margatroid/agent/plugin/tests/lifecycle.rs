@@ -184,6 +184,8 @@ fn creates_all_components_synchronously_and_closes_storage_without_finishing_cre
     let world = f.app.world();
     let agent = world.get_component::<Agent>(entity).unwrap();
     assert_eq!(agent.task_owner(), (f.workspace, "driver"));
+    assert_eq!(agent.creator_execution_id(), Some(f.task.execution_id()));
+    assert_eq!(agent.driver_state(), None);
     assert_eq!(agent.state(), AgentState::Starting);
     assert!(world.contains_component::<Address>(entity));
     assert_eq!(agent.operations().pending(), 0);

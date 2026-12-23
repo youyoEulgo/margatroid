@@ -40,12 +40,16 @@ AgentUpdateContext：组件变化和实际来源生命周期探针，公开Resou
     scoped(&self, owner: Entity) -> Self
         行为：共享publish/public，为当前Entity取得独立存活scope；SourcesClosing和Removed时退休该scope。
     update_public(&self, owner: Entity, value: AgentPublicUpdate)
-        行为：scope仍存活才执行public回调，工具、沙箱和模型通过此入口提交纯公共值，不借用World。
+        行为：scope仍存活才执行public回调，工具、沙箱、模型、Driver状态和通知通过此入口提交纯公共值，不借用World。
     notify(&self, world: &mut World, owner: Entity, kind: AgentUpdateKind) -> Vec<AgentObservationWait>
         行为：调用装配方注入的回调，core不引用客户端或其他core；普通Changed及Removed不产生异步清理等待。
     impl Resource + Clone
 
 WorldAgentExt：Agent状态和回合的统一更新入口
+    agent_set_driver_state(&mut self, entity: Entity, state: Option<Value>) -> Result<(), AgentError>
+        行为：调用方须先验证真实创建任务执行身份。取public_context，Some值经validate_public_json；仅新旧Option不等时克隆到Agent.driver_state，再调用context.update_public(entity, DriverState(state))，不发Changed。None清除。
+    agent_notify(&mut self, entity: Entity, value: Value) -> Result<(), AgentError>
+        行为：取public_context并validate_public_json，每次成功均调用context.update_public(entity, Notification(value))，不保存、不发Changed。
     agent_ready(&mut self, entity: Entity) -> Result<(), AgentError>
         行为：调用Agent.mark_ready()，实际变化后释放组件借用并调用AgentUpdateContext::notify(Changed)。
     agent_start_turn(&mut self, entity: Entity) -> Result<String, AgentError>
@@ -62,6 +66,12 @@ WorldAgentExt：Agent状态和回合的统一更新入口
     agent_begin_close(&mut self, entity: Entity) -> Result<(), AgentError>
         行为：调用Agent.begin_close，状态实际改变后notify(Changed)，同步关闭ready/wake并清turn。
     impl WorldAgentExt for World
+
+-- 私有，定义于agent_core
+public_context(world: &World, entity: Entity) -> Result<AgentUpdateContext, AgentError>
+    行为：通过agent_state确认Agent存在，否则AgentMissing；Closing或缺上下文返回StateRejected，否则克隆World中的AgentUpdateContext。
+validate_public_json(value: &Value) -> Result<(), AgentError>
+    行为：fits递归检查对象值及数组元素，每进入容器消耗一层，最多32层；再以serde_json::to_writer写入Budget(64 * 1024)，每次write按字节数checked_sub，超额报WriteZero，flush直接成功。超深或写入失败返回InvalidRequest。
 
 -- 公开，定义于agent_plugin
 AgentPlugin：Agent启动插件
@@ -85,12 +95,17 @@ AgentPlugin：Agent启动插件
 ```text
 -- 公开，定义于agent_core
 Agent：Agent自身运行组件
+    memory_revision: Arc<AtomicU64>--实例内从0开始
+    memory_notifier(&self, owner: Entity, context: &AgentUpdateContext) -> Arc<dyn Fn()+Send+Sync>
+        行为：捕获scoped(owner)和共享计数器。指针变更提交后递增，发布MemoryChanged，不重取正文。
     operations: AgentQueue--每个Agent独立创建，begin_close和Drop调用close
     operations(&self) -> &AgentQueue--借用当前实例队列
     workspace: Entity--所属Workspace实体
     parent: Entity--实际创建者，Workspace或Agent实体；完整Entity包含generation
     task_id: String--创建者parent的ToolTasks中实际启动任务id，不是模型call_id
-    instance: String--本次Agent运行的唯一身份，用于TEMP命名空间及迟到结果校验
+    creator_execution_id: Option<String>--new时None，仅创建时从绑定任务取得
+    driver_state: Option<Value>--new时None，仅当前运行实例持有
+    instance: String--本次Agent运行的唯一身份，用于迟到结果校验
     project_root: PathBuf--Driver传入并经校验的完整实际工作目录
     state: AgentState--启动、运行、关闭
     turn: Option<String>--当前回合，仅约束显式携带turn的调用
@@ -109,6 +124,9 @@ Agent：Agent自身运行组件
     session_extension(&self) -> Option<&str>--读取会话的不透明扩展
     task_owner(&self) -> (Entity, &str)
         行为：返回parent及task_id，只定位真实创建任务，不从地址字符串猜测任务归属。
+    with_creator_execution_id(mut self, execution_id: String) -> Self--写入Some(execution_id)并返回自身
+    creator_execution_id(&self) -> Option<&str>--借用已记录执行身份
+    driver_state(&self) -> Option<Value>--克隆当前状态
     mark_ready(&mut self) -> Result<bool, AgentError>--crate私有
         行为：Starting转为Running并将ready槽位置为Ready；Running重复调用成功；Closing拒绝。公开修改经WorldAgentExt调用，在释放组件借用后通知探针。
     begin_close(&mut self) -> bool--crate私有
@@ -166,7 +184,7 @@ start_agent_system(world: &mut World)
         核对parent的ToolTasks中task_id存在、未取消且仍允许绑定子Agent；在本System回复前绑定，事件不可伪造跨Workspace任务归属。
         校验address的父节点对应完整parent，并检查地址未占用；检查event.persistence是已打开的存储，不在本System打开数据库。
         调用storage_core::read_session_state(&event.persistence)，失败以StartFailed回复且不创建或发布实体。
-        同步建立实体，调用register_address，失败则销毁新实体并回复StateRejected。使用Agent::new(workspace, parent, task_id, project_root).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载返回的Address及已恢复的Agent。
+        同步建立实体，调用register_address，失败则销毁新实体并回复StateRejected。使用Agent::new(workspace, parent, task_id, project_root).with_creator_execution_id(parent_task.execution_id().to_owned()).with_session_state加载identity、extension，安装持有存储克隆的回调；回调调用storage_core::write_session_extension，失败转StateRejected。挂载返回的Address及已恢复的Agent。
         同步挂载Tools::new()、ToolTasks::new()、inference_core::ActiveInference::default()以及event.persistence。
         在plugin构造AgentHandle；通过tool_core::ToolTaskHandle::bind_child登记关闭回调，将返回的TaskChildBinding挂载到新实体，再发布和回复；parent任务已关闭时立即安排关闭新实体，不返回可用Agent。
         组件全部就绪后依次notify(Installed)和notify(SourcesInstalled { ui_path: Some(event.ui_path) })，对象观察通过注入回调建立。
@@ -297,7 +315,7 @@ AgentReadyState：Clone + Copy
     Pending | Ready | Closed
 
 AgentPublicUpdate
-    Tools(Vec<PublicToolInfo>) | Sandboxes(Vec<(String, PathBuf)>) | Sandbox(Option<String>) | Model(Option<PublicModelInfo>)
+    DriverState(Option<Value>) | Notification(Value) | MemoryChanged(u64) | Tools(Vec<PublicToolInfo>) | Sandboxes(Vec<(String, PathBuf)>) | Sandbox(Option<String>) | Model(Option<PublicModelInfo>)
 PublicToolInfo
     alias: String
     script_path: PathBuf
@@ -377,6 +395,9 @@ World
     ├── Agent（agent_core）
     │   ├── workspace、parent: Entity
     │   ├── task_id、instance、session_identity: String
+    │   ├── creator_execution_id: Option<String>
+    │   ├── memory_revision: Arc<AtomicU64>
+    │   ├── driver_state: Option<Value>
     │   ├── session_extension: Option<String>
     │   ├── session_persistence: Option<AgentSessionPersistence> → AgentStorage克隆（plugin注入）
     │   ├── project_root: PathBuf

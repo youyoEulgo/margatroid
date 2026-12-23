@@ -1,6 +1,4 @@
-[blocks]
-conversation = "persistent"
-pending = "temporary"
+blocks = ["history", "compact", "compact_saved", "recent"]
 
 [messages]
 soul = "message:margatroid/assistant-soul:dev"

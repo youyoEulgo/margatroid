@@ -271,6 +271,7 @@ run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, sandbox_s
         直接启动可信supervisor，传递执行材料及可选规范沙箱脚本路径；--sandbox后只跟脚本路径。
         不建立内存cgroup、systemd scope或全局MemoryPool，不设置外部进程内存额度。
         独立writer任务串行写RunnerRequest和HostFrame，diagnostic_drain独立读取stderr；主select循环持续读取stdout及任务输入。
+        仅配置通过且input_ready时从ToolTaskInput取一条发HostFrame::Input，置input_ready=false；收到RunnerFrame::InputConsumed才重新开放。worker_host_input用容量1的通道try_send，不阻塞其他响应；worker的task_receive取一条后异步回执。邮箱外至多一条在途输入。
         RunnerFrame::Host的message请求进入独立pending_messages，最多1024个；其他调用进入pending_hosts。响应完成后经writer发送；不在stdout读取分支串行await Host调用。退出交换时先取消Session并等全部在途消息请求结束，再丢弃句柄表。
         主循环同时受cancel及lifetime_expired驱动；pending Host调用的等待取消不会取消create_agent已独立spawn的创建监督，任务finish_task仍等真实创建watch。
         取消或超时向supervisor发送终止请求，继续等待真实后代回收证明、supervisor退出和两端管道收口。
@@ -581,7 +582,7 @@ Request：release: Vec<Id>、op: Op，拒绝未知字段
 Op：FromTable(Value) | Inspect(Id,String) | Add(Id,Id) | Index(Id,i64) | Slice(Id,Option<i64>,Option<i64>) | Eval(Vec<Token>) | Run(Id,Vec<Step>) | Host(HostOperation,Option<Id>)
 HostReply：Message(Id) | Value(Value) | Failure(Value)
 Token：Text(String) | Add | Index(i64) | Slice(Option<i64>,Option<i64>)
-Handles：live: HashMap<Id,Message>、pending: HashMap<Id,usize>
+Handles：live: HashMap<Id,MessageSequence>、pending: HashMap<Id,usize>
     get(id)--只克隆本会话的消息，未知句柄失败
     release(ids)--移除指定句柄
     allocate(count)--合计live和pending，上限1024个句柄、单序列65536项、总计1048576项；getrandom生成id，碰撞拒绝
@@ -590,8 +591,8 @@ Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: W
     dispatch(request)--先释放旧句柄；本地内存操作直接执行；Eval按后缀栈重建Expression，Run严格解析全部行为并顺序执行，失败附阶段和步骤，成功登记结果。
     route()--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续不一致拒绝。
     call(action)--按route向MessageGateway::call提交求值或效果步骤。
-    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用MessageGateway::host。Take按一项、HistoryAppend按输入长度预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
-    inspect--kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
+    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用MessageGateway::host。仅Take按一项预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
+    inspect(msg: MessageSequence, method: &str) -> Future<Result<Value,ToolError>>--len/empty只看指针，其他合法属性与to_table走spawn_blocking物化，kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
     close()--取消本次会话令牌
 Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
     request(op)--每256次非观察请求触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄
@@ -599,6 +600,7 @@ Remote(Arc<Lease>)：共享消息凭证；id()首次使用时异步上传本地�
 Lease：client: Arc<Client>、state: tokio::sync::Mutex<State>；Drop将已上传的句柄加入released
 State：Local(Value) | Handle(Id)
 Outcome(Result<Remote,Value>)：unwrap返回消息与nil或nil与错误
+table_outcome：将to_table导出请求封装为可unwrap的结果，成功交付Lua表，失败交付错误。
 Plan(Vec<Step>)：右移按序组合
 Expr(Arc<Client>,Expression,Vec<Token>)：本地解析和组合，eval时才发送后缀序列
 -- plugin/src/services.rs
@@ -637,7 +639,7 @@ ToolExecutionContext：plugin内部owned材料
     configuration: Option<ToolConfiguration>
     handle: ToolTaskHandle
     tasks: ToolTasks
-    input: mpsc::UnboundedReceiver<Value>
+    input: ToolTaskInput
 TaskFinish注入闭包：每次执行的独立清理能力
     cleanup: Arc<tokio::sync::Mutex<()>>--串行化显式finish重试
     cleanup_proven: Arc<AtomicBool>
@@ -684,7 +686,7 @@ LuaExecutionTask（tool_core公开组件）
     workspace: Entity
     handle: ToolTaskHandle
     tasks: ToolTasks
-    input: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>
+    input: Arc<tokio::sync::Mutex<ToolTaskInput>>
     resource_dir: PathBuf--自动任务的真实Lua入口路径
     行为：复用原任务scope/输入/输出/Return能力，创建的Agent通过同一任务scope登记清理责任；对象与网络同步由plugin绑定，不在core构造时要求Agent身份。
 LuaServices安装（plugin/src/services.rs）
@@ -699,7 +701,7 @@ LuaServices安装（plugin/src/services.rs）
         RegistrationTask{checked} -> ToolTaskHandle--核对DriverLuaVm实例
         PublishOutput{identity, output: TaskOutput} -> Value--Return成功另调用acknowledge_execution
         ListTasks{identity} -> Value--序列化list_returned()
-        TaskInput{identity} -> Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>
+        TaskInput{identity} -> Arc<tokio::sync::Mutex<ToolTaskInput>>--独立VM的task_receive在系统外等待单条recv，与执行取消竞争
         ResolveTask{identity, target: TaskReference, finishing} -> ToolTaskHandle--指定Agent时用Address::validate校验后调用world.entity_by_address，否则使用source；核对同Workspace，结束自身则取消任务与执行并返回错误
         LogTargets{identity} -> Vec<(AgentStorage, Value)>
         AgentInfo{identity, target} | AgentDataDir{identity, target} -> Value
@@ -797,7 +799,13 @@ LuaServices安装（plugin/src/services.rs）
 ```text
 ToolTaskHandle：可克隆的任务共享句柄，公开类型
     turn(&self) -> Option<&str>--读取任务不可变回合关联；None不归属于任何用户回合
-    new(limits: &ToolExecutionLimits, call_id: String, alias: String, reply: oneshot::Sender<Result<ToolExecuteResponse, ToolError>>, updates: TaskUpdateContext, turn: Option<String>, finish: TaskFinish) -> Result<(Self, mpsc::UnboundedReceiver<Value>), ToolError>
+    new(limits: &ToolExecutionLimits, call_id: String, alias: String, reply: oneshot::Sender<Result<ToolExecuteResponse, ToolError>>, updates: TaskUpdateContext, turn: Option<String>, finish: TaskFinish) -> Result<(Self, ToolTaskInput), ToolError>
+    send(&self, value: Value) -> Result<(), ToolError>--调用send_batch(vec![value])
+    send_batch(&self, values: Vec<Value>) -> Result<(), ToolError>
+        行为：锁外检查单批最多1024条，用encoded_len按剩余预算逐条累计紧凑JSON字节，合计最多64 MiB，超限InputFull。
+            持shared锁检查清理完成返回TaskMissing，接收端关闭或取消返回InputClosed；开放时空批成功且不投递。
+            再持input_usage锁检查未读条数及字节加本批不超上述两限；整批作为一个通道项try_send，成功才累计两项。满返回InputFull、关闭返回InputClosed，失败不入队任何前缀。
+            return_result不关闭邮箱，成功只代表排队；额度按未读量而非任务累计流量计算。
     execution_id(&self) -> &str--每个实际任务唯一，MCL来源不使用可重用业务id
     inner: Arc<ToolTaskShared>
     updates: TaskUpdateContext--来源于同一ToolTasks；plugin的快照读取能力只捕获集合Weak，避免强引用环
@@ -854,7 +862,15 @@ ToolTaskShared：任务持有数据
     cancel: CancellationToken--存活任务取消能力；回合中止只触发原子裁决仍未return的任务，不取消已return后台任务
     task: Mutex<Option<JoinHandle<()>>>--监督任务句柄，取消时不直接abort
     shared: Mutex<ToolTaskData>--私有；只允许update_task修改同步可见字段，returned与唯一reply同锁裁决
-    input: mpsc::UnboundedSender<serde_json::Value>
+    input: mpsc::Sender<InputBatch>--容量1024批，InputBatch为非空Vec<(Value, usize)>::IntoIter，逐值携带编码字节数
+    input_usage: Arc<Mutex<InputUsage>>--messages、bytes，初始均0
+
+ToolTaskInput：唯一接收端
+    batches: mpsc::Receiver<InputBatch>
+    current: InputBatch--初始空
+    usage: Arc<Mutex<InputUsage>>--同发送端
+    recv(&mut self) -> Future<Output = Option<Value>> / try_recv(&mut self) -> Result<Value, mpsc::error::TryRecvError>
+        行为：current耗尽才调用通道recv等待或try_recv立即取下一批，空或断开沿用通道语义。take_next按序取一个值并在usage锁内只扣这一条及其字节，其余仍占额度；等待不持锁，无转发任务。
 
 ToolTaskData：任务查询数据
     output: Vec<serde_json::Value>
@@ -901,7 +917,7 @@ ToolExecutionLimits：宿主资源配置
     validate(&self) -> Result<(), ToolError>
         行为：
             要求两项均大于零，由compose将tools.lua_vm_memory_limit和tools.task_output_buffer_window覆盖工具默认值后注入
-            宿主不设置输入输出、图片、深度、指令数和队列数量配额
+            本配置不设置输入输出、图片、深度、指令数和队列数量配额；任务输入独立受邮箱条数与字节上限约束
             通过Lua::set_memory_limit限制同一个工具Lua状态，覆盖顶层加载、configure及execute
             helper、Rust缓冲和外部进程不受本配置限额；输出窗口按cache_bytes独立滚动
 

@@ -1,15 +1,16 @@
 mod pages;
-pub use pages::{read_agent_log_page, read_mcl_page, read_message_page, read_record_watermarks};
+pub use pages::{read_agent_log_page, read_mcl_page, read_record_watermarks};
 mod blocks;
 mod logs;
 mod messages;
+mod page_store;
+pub use page_store::{PageRef, PageStore};
 
 pub use blocks::{
     edit_block_message, move_block_messages, read_block_snapshots, read_block_versioned,
-    restore_block, snapshot_block, take_block_message,
+    restore_block, snapshot_block, take_block_message, with_pages,
 };
 pub use logs::{append_agent_log, read_agent_logs};
-pub use messages::append_message_history;
 pub mod components;
 pub mod error;
 pub mod events;
@@ -34,10 +35,11 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 const AGENT_SESSION: &str = "CREATE TABLE agent_session(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0),extension TEXT CHECK(extension IS NULL OR typeof(extension)='text'));";
 const AGENT_LOGS: &str = "CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY CHECK(sequence>0),created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>=0),level TEXT NOT NULL CHECK(typeof(level)='text' AND level IN ('debug','info','warn','error')),source TEXT NOT NULL CHECK(typeof(source)='text' AND source IN ('driver','tool','host')),stage TEXT NOT NULL CHECK(typeof(stage)='text'),message TEXT NOT NULL CHECK(typeof(message)='text'),details_json TEXT CHECK(details_json IS NULL OR (typeof(details_json)='text' AND json_valid(details_json) AND json_type(details_json)='object')),context_json TEXT CHECK(context_json IS NULL OR (typeof(context_json)='text' AND json_valid(context_json) AND json_type(context_json)='object')),origin TEXT CHECK(origin IS NULL OR typeof(origin)='text'),raw_error TEXT CHECK(raw_error IS NULL OR typeof(raw_error)='text'),traceback TEXT CHECK(traceback IS NULL OR typeof(traceback)='text'));";
-const HISTORY: &str = "CREATE TABLE agent_messages(sequence INTEGER PRIMARY KEY CHECK(sequence>0),turn TEXT,role TEXT NOT NULL CHECK(length(role)>0),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'),created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY,source TEXT NOT NULL CHECK(length(source)>0),turn TEXT,content TEXT NOT NULL,payload TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));";
+const AGENT_USAGE: &str = "CREATE TABLE agent_usage(id INTEGER PRIMARY KEY CHECK(id=1),totals TEXT NOT NULL CHECK(json_valid(totals) AND json_type(totals)='object'));";
+const MCL_RECORDS: &str = "CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY CHECK(sequence>0),source TEXT NOT NULL CHECK(length(source)>0),turn TEXT,content TEXT NOT NULL,payload TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));";
 
 fn err(kind: K, message: impl std::fmt::Display) -> StorageError {
     StorageError::new(kind, message)
@@ -131,7 +133,9 @@ pub fn open_storage(
             if guard.is_none() {
                 None
             } else {
-                session_state(open_connection(&shared, &guard)?)?;
+                let db = open_connection(&shared, &guard)?;
+                session_state(db)?;
+                load_usage(db)?;
                 drop(guard);
                 Some(shared)
             }
@@ -141,40 +145,27 @@ pub fn open_storage(
     let shared = if let Some(shared) = existing {
         shared
     } else {
-        let mut connection = Connection::open(&db_path).map_err(write_err)?;
+        let connection = Connection::open(&db_path).map_err(write_err)?;
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(write_err)?;
         connection
             .execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(write_err)?;
-        initialize(&mut connection)?;
+        let (new_db, usage) = initialize(&connection)?;
+        let block_root = parent(&db_path).join("snapshots");
+        let pages = blocks::initialize(&connection, &block_root, &db_path, new_db)?;
         let (record_changes, _) =
             tokio::sync::watch::channel(pages::record_watermarks(&connection)?);
         let shared = Arc::new(types::DatabaseState {
-            usage: tokio::sync::watch::channel(messages::load_usage(&connection)?).0,
+            usage: tokio::sync::watch::channel(usage).0,
             record_changes,
-            block_root: {
-                let mut path = db_path.as_os_str().to_os_string();
-                path.push(".blocks");
-                PathBuf::from(path)
-            },
+            block_root,
+            pages: Mutex::new(Some(pages)),
             connection: Mutex::new(Some(connection)),
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
-            temporary: Mutex::new(BTreeMap::new()),
         });
-        {
-            let db = shared
-                .connection
-                .lock()
-                .map_err(|_| err(K::Closed, "database lock poisoned"))?;
-            blocks::initialize(
-                open_connection(&shared, &db)?,
-                &shared.block_root,
-                &shared.retired,
-            )?;
-        }
         registry.insert(db_path, Arc::downgrade(&shared));
         shared
     };
@@ -245,52 +236,118 @@ pub fn close_storage(storage: &AgentStorage) -> Result<(), StorageError> {
         .map_err(|_| err(K::CloseFailed, "database lock poisoned"))?;
     state.closing.store(true, Ordering::Release);
     state.retired.store(true, Ordering::Release);
-    // Persistent Block connections are scoped to operations under this same lock.
-    // Acquiring it proves that their reads, backups and writes have all returned.
+    let mut pages = state
+        .pages
+        .lock()
+        .map_err(|_| err(K::CloseFailed, "page store lock poisoned"))?;
+    if let Some(store) = pages.take() {
+        store.close()?;
+    }
     if let Some(connection) = guard.take() {
         if let Err((connection, error)) = connection.close() {
             *guard = Some(connection);
             return Err(err(K::CloseFailed, error));
         }
     }
-    state
-        .temporary
-        .lock()
-        .map_err(|_| err(K::CloseFailed, "TEMP lock poisoned"))?
-        .clear();
     Ok(())
 }
 
-fn initialize(db: &mut Connection) -> Result<(), StorageError> {
-    let mapping = blocks::SCHEMA;
+fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
+    let ddl = format!(
+        "{MCL_RECORDS}{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{}{}",
+        page_store::POOL,
+        blocks::SCHEMA
+    );
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
     let outcome = (|| {
         let actual = schema(db)?;
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(schema_err)?;
-        if actual.is_empty() && version == 0 {
-            db.execute_batch(&format!(
-                "{HISTORY}{mapping}{AGENT_LOGS}{AGENT_SESSION}PRAGMA user_version={SCHEMA_VERSION};"
-            ))
+        let new_db = actual.is_empty() && version == 0;
+        if new_db {
+            db.execute_batch(&format!("{ddl}PRAGMA user_version={SCHEMA_VERSION};"))
+                .map_err(write_err)?;
+            db.execute("INSERT INTO page_pool VALUES(1,randomblob(16))", [])
+                .map_err(write_err)?;
+            db.execute(
+                "INSERT INTO agent_usage VALUES(1,?1)",
+                [serde_json::to_string(&AgentTokenUsage::default()).map_err(write_err)?],
+            )
             .map_err(write_err)?;
             db.execute(
                 "INSERT INTO agent_session(id,identity,extension) VALUES(1,lower(hex(randomblob(32))),NULL)",
                 [],
             )
             .map_err(write_err)?;
-        } else if version != SCHEMA_VERSION
-            || actual != expected(&format!("{HISTORY}{mapping}{AGENT_LOGS}{AGENT_SESSION}"))?
-        {
+        } else if version != SCHEMA_VERSION || actual != expected(&ddl)? {
             return Err(schema_err(format!(
-                "database does not match the current five-table schema (version {SCHEMA_VERSION})"
+                "database does not match AgentStorage schema version {SCHEMA_VERSION}"
             )));
         }
         session_state(db)?;
-        Ok(())
+        Ok((new_db, load_usage(db)?))
     })();
-    finish_transaction(db, &AtomicBool::new(false), outcome)?;
+    finish_transaction(db, &AtomicBool::new(false), outcome)
+}
 
+fn load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError> {
+    let totals: String = db
+        .query_row(
+            "SELECT totals FROM agent_usage WHERE id=1 AND (SELECT count(*) FROM agent_usage)=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(schema_err)?;
+    let usage: AgentTokenUsage = serde_json::from_str(&totals).map_err(schema_err)?;
+    if usage.revision != usage.inference_count
+        || usage.cache_reported_input_tokens > usage.input_tokens
+    {
+        return Err(schema_err("invalid cumulative usage"));
+    }
+    Ok(usage)
+}
+
+/// Record one successful inference. Only committed totals are published.
+pub fn record_usage(
+    storage: &AgentStorage,
+    usage: &margatroid_message::TokenUsage,
+) -> Result<(), StorageError> {
+    let state = &storage.database.shared;
+    let guard = state
+        .connection
+        .lock()
+        .map_err(|_| err(K::Closed, "database lock poisoned"))?;
+    let db = open_connection(state, &guard)?;
+    db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
+    let outcome = (|| {
+        let mut total = load_usage(db)?;
+        total.revision = total
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| write_err("usage revision exhausted"))?;
+        total.inference_count = total.revision;
+        total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
+        total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+        if let Some(hits) = usage.cache_hit_tokens {
+            total.cache_hit_tokens = total.cache_hit_tokens.saturating_add(hits);
+            total.cache_reported_input_tokens = total
+                .cache_reported_input_tokens
+                .saturating_add(usage.input_tokens);
+        }
+        let changed = db
+            .execute(
+                "UPDATE agent_usage SET totals=?1 WHERE id=1",
+                [serde_json::to_string(&total).map_err(write_err)?],
+            )
+            .map_err(write_err)?;
+        if changed != 1 {
+            return Err(write_err("usage totals were not updated"));
+        }
+        Ok(total)
+    })();
+    let committed = finish_transaction(db, &state.retired, outcome)?;
+    publish_usage(state, committed);
     Ok(())
 }
 
@@ -399,6 +456,9 @@ pub fn execute_storage(
     storage: &AgentStorage,
     operation: StorageOperation,
 ) -> Result<StorageValue, StorageError> {
+    if blocks::is_operation(&operation) {
+        return with_pages(storage, |pages| blocks::execute(pages, operation));
+    }
     let guard = storage
         .database
         .shared
@@ -420,29 +480,7 @@ pub fn execute_storage(
             .map_err(|_| err(K::Closed, "settings lock poisoned"))?;
         return config_operation(&storage.settings_path, operation);
     }
-    if blocks::is_operation(&operation) {
-        return blocks::execute(
-            connection,
-            &storage.database.shared.block_root,
-            &storage.database.shared.retired,
-            &mut *storage
-                .database
-                .shared
-                .temporary
-                .lock()
-                .map_err(|_| err(K::Closed, "TEMP lock poisoned"))?,
-            operation,
-        );
-    }
-    let read_only = matches!(
-        operation,
-        StorageOperation::ReadMessages { .. }
-            | StorageOperation::ReadMessageSources { .. }
-            | StorageOperation::ReadHistory
-            | StorageOperation::ReadHistoryEntries
-            | StorageOperation::ReadAgentMessages
-            | StorageOperation::ReadMclRecords
-    );
+    let read_only = matches!(operation, StorageOperation::ReadMclRecords);
     connection
         .execute_batch(if read_only {
             "BEGIN DEFERRED"
@@ -451,8 +489,7 @@ pub fn execute_storage(
         })
         .map_err(write_err)?;
     let records = matches!(operation, StorageOperation::AppendHistory { .. });
-    let mut usage = token_usage(storage);
-    let outcome = database_operation(connection, operation, &mut usage).and_then(|value| {
+    let outcome = database_operation(connection, operation).and_then(|value| {
         Ok((
             value,
             if records {
@@ -465,7 +502,6 @@ pub fn execute_storage(
     let (value, committed) =
         finish_transaction(connection, &storage.database.shared.retired, outcome)?;
     if let Some(committed) = committed {
-        publish_usage(&storage.database.shared, usage);
         publish_record_changes(&storage.database.shared, committed);
     }
     Ok(value)
@@ -515,17 +551,18 @@ fn range(
 fn database_operation(
     db: &Connection,
     operation: StorageOperation,
-    usage: &mut AgentTokenUsage,
 ) -> Result<StorageValue, StorageError> {
     match operation {
         StorageOperation::AppendHistory { records } => {
             for record in records {
-                history_table(&record.kind)?;
-                validate_payload(&record.kind, &record.payload)?;
-                if record.kind == "mcl"
-                    && record.source.as_deref().is_none_or(|source| {
-                        source.is_empty() || source.chars().any(char::is_control)
-                    })
+                if record.kind != "mcl" {
+                    return Err(err(K::InvalidRecord, "expected MCL audit record"));
+                }
+                validate_payload(&record.payload)?;
+                if record
+                    .source
+                    .as_deref()
+                    .is_none_or(|source| source.is_empty() || source.chars().any(char::is_control))
                 {
                     return Err(err(
                         K::InvalidRecord,
@@ -544,140 +581,59 @@ fn database_operation(
                         .map_err(write_err)?,
                 );
                 let timestamp = i64::try_from(timestamp).map_err(|e| err(K::InvalidRecord, e))?;
-                if record.kind == "message" {
-                    messages::append(
-                        db,
-                        &record.payload,
-                        record.turn.as_deref(),
-                        timestamp,
-                        usage,
-                    )?;
-                } else {
-                    let sequence = messages::next_sequence(db)?;
-                    db.execute("INSERT INTO mcl_records(sequence,turn,source,content,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",params![sequence,record.turn,record.source,record.content,serde_json::to_string(&record.payload).map_err(write_err)?,timestamp]).map_err(write_err)?;
+                let changed = db.execute(
+                    "INSERT INTO mcl_records(sequence,turn,source,content,payload,created_at_ms)
+                     VALUES((SELECT coalesce(max(sequence),0)+1 FROM mcl_records),?1,?2,?3,?4,?5)",
+                    params![record.turn, record.source, record.content,
+                        serde_json::to_string(&record.payload).map_err(write_err)?, timestamp],
+                ).map_err(write_err)?;
+                if changed != 1 {
+                    return Err(write_err("MCL audit record was not inserted"));
                 }
             }
             Ok(StorageValue::Unit)
         }
-        StorageOperation::ReadHistoryEntries => {
-            Ok(StorageValue::HistoryEntries(read_entries(db, None)?))
-        }
-        StorageOperation::ReadAgentMessages => Ok(StorageValue::HistoryEntries(read_entries(
-            db,
-            Some("message"),
-        )?)),
         StorageOperation::ReadMclRecords => {
-            Ok(StorageValue::HistoryEntries(read_entries(db, Some("mcl"))?))
+            let mut query = db.prepare(
+                "SELECT sequence,source,turn,content,payload,created_at_ms FROM mcl_records ORDER BY sequence",
+            ).map_err(read_err)?;
+            let mut rows = query.query([]).map_err(read_err)?;
+            let mut records = Vec::new();
+            while let Some(row) = rows.next().map_err(read_err)? {
+                records.push(mcl_record(row)?);
+            }
+            Ok(StorageValue::HistoryEntries(records))
         }
-        StorageOperation::ReadHistory => Ok(StorageValue::History(
-            read_entries(db, None)?
-                .into_iter()
-                .map(|e| e.record)
-                .collect(),
-        )),
         _ => Err(err(K::InvalidRequest, "not a database operation")),
     }
 }
-fn history_table(kind: &str) -> Result<&'static str, StorageError> {
-    match kind {
-        "message" => Ok("agent_messages"),
-        "mcl" => Ok("mcl_records"),
-        _ => Err(err(K::InvalidRecord, "unsupported history kind")),
-    }
-}
-fn validate_payload(kind: &str, payload: &serde_json::Value) -> Result<(), StorageError> {
-    let valid = payload.is_object()
-        && match kind {
-            "message" => payload
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.is_empty()),
-            "mcl" => payload
-                .get("text")
-                .is_some_and(serde_json::Value::is_string),
-            _ => false,
-        };
-    if valid {
+
+fn validate_payload(payload: &serde_json::Value) -> Result<(), StorageError> {
+    if payload
+        .get("text")
+        .is_some_and(serde_json::Value::is_string)
+    {
         Ok(())
     } else {
-        Err(err(K::InvalidRecord, "invalid history payload shape"))
+        Err(err(K::InvalidRecord, "invalid MCL audit payload"))
     }
 }
-fn read_entries(
-    db: &Connection,
-    kind: Option<&str>,
-) -> Result<Vec<StoredHistoryRecord>, StorageError> {
-    let mut result = Vec::new();
-    if kind.is_none() || kind == Some("message") {
-        let mut query = db
-            .prepare(&format!(
-                "SELECT {},turn,created_at_ms FROM agent_messages ORDER BY sequence",
-                messages::COLUMNS
-            ))
-            .map_err(read_err)?;
-        let rows = query
-            .query_map([], |r| {
-                Ok((
-                    messages::from_row(r, 0)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, i64>(7)?,
-                ))
-            })
-            .map_err(read_err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(read_err)?;
-        for (row, turn, timestamp) in rows {
-            let sequence =
-                row.sequence
-                    .ok_or_else(|| schema_err("missing history sequence"))? as u64;
-            let content = row.content.clone().unwrap_or_default();
-            result.push(StoredHistoryRecord {
-                sequence,
-                record: HistoryRecord {
-                    source: None,
-                    turn,
-                    kind: "message".into(),
-                    content,
-                    payload: messages::join(row, true)?,
-                    created_at_ms: Some(timestamp as u64),
-                },
-            });
-        }
-    }
-    if kind.is_none() || kind == Some("mcl") {
-        let mut query=db.prepare("SELECT sequence,source,turn,content,payload,created_at_ms FROM mcl_records ORDER BY sequence").map_err(read_err)?;
-        let rows = query
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(read_err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(read_err)?;
-        for (sequence, source, turn, content, payload, timestamp) in rows {
-            let payload = serde_json::from_str(&payload).map_err(schema_err)?;
-            validate_payload("mcl", &payload).map_err(schema_err)?;
-            result.push(StoredHistoryRecord {
-                sequence: sequence as u64,
-                record: HistoryRecord {
-                    source: Some(source),
-                    turn,
-                    kind: "mcl".into(),
-                    content,
-                    payload,
-                    created_at_ms: Some(timestamp as u64),
-                },
-            });
-        }
-    }
-    result.sort_by_key(|r| r.sequence);
-    Ok(result)
+
+fn mcl_record(row: &rusqlite::Row<'_>) -> Result<StoredHistoryRecord, StorageError> {
+    let text: String = row.get(4).map_err(schema_err)?;
+    let payload = serde_json::from_str(&text).map_err(schema_err)?;
+    validate_payload(&payload).map_err(schema_err)?;
+    Ok(StoredHistoryRecord {
+        sequence: row.get(0).map_err(schema_err)?,
+        record: HistoryRecord {
+            source: Some(row.get(1).map_err(schema_err)?),
+            turn: row.get(2).map_err(schema_err)?,
+            kind: "mcl".into(),
+            content: row.get(3).map_err(schema_err)?,
+            payload,
+            created_at_ms: Some(row.get(5).map_err(schema_err)?),
+        },
+    })
 }
 
 fn invalid_config() -> StorageError {

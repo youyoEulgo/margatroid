@@ -24,7 +24,7 @@ method(args) -> xxx
 # events      plugin/src/gateway.rs；plugin/src/control.rs  请求、解锁和回合完成
 # system      plugin/src/system.rs；plugin/src/control.rs  定向调度和结束回合
 # handler     plugin/src/gateway.rs；plugin/src/control.rs；plugin/src/data.rs；plugin/src/evaluate.rs；plugin/src/handler.rs  受理、控制、存储、求值与领域交接
-# types       core/src/expression.rs；plugin/src/gateway.rs；plugin/src/evaluate.rs；plugin/src/handler.rs  私有节点、监督载荷、预算、工具回复
+# types       core/src/expression.rs；plugin/src/gateway.rs；plugin/src/data.rs；plugin/src/evaluate.rs；plugin/src/handler.rs  私有节点、监督载荷、页来源、预算、领域分派与工具回复
 # types pub   core/src/types.rs；core/src/expression.rs；core/src/effect.rs；core/src/gateway.rs  来源、读取计划、效果与调用边界
 # error       core/src/error.rs；core/src/gateway.rs；core/src/effect.rs  解析、执行和阶段错误
 ```
@@ -65,7 +65,7 @@ Pending { call: Call, permit: OperationPermit, _identity: Arc<()> }
 
 ```text
 Incoming(Mutex<Option<Call>>) -- MessageGateway投递，accept取一次
-QueueUnlocked(Entity) -- 队首等待许可的唤醒闭包投递
+QueueUnlocked(Entity) -- 队首许可的解锁回调投递，仅重试指定目标
 Finish { target: Entity, turn: String, cancel: CancellationToken, reply: async_runtime_plugin::Reply<Outcome> }
     -- 在等待所关联ActiveInference结束后投递
 ```
@@ -96,41 +96,66 @@ gateway::validate(world: &World, call: &Call) -> Result<CancellationToken, Messa
 gateway::accept(world: &mut World, targets: &mut BTreeSet<Entity>)
     行为：逐个取Incoming，validate后以id和独立身份向Agent.operations().admit申请许可，失败直接回复，成功推入目标Waiting并记录目标。
 gateway::dispatch(world: &mut World, target: Entity)
-    行为：只对队首try_start，Execute与FinishTurn用Concurrent，其余Serial；不能启动则登记QueueUnlocked唤醒并返回。
-        取出已启动载荷，重验来源、许可令牌和AgentStorage；取当前实例、动作名及回合，预先向AsyncRuntimeHandle提交监督Future，入队失败不启动领域工作。
-        Evaluate捕获ResourceRoots并调用evaluate_storage，Execute调用prepare_message_effect，Host调用control::prepare。经oneshot交给监督者并继续尝试队首。
+    行为：只对队首try_start，Execute与FinishTurn用Concurrent，其余Serial；不能启动则登记QueueUnlocked回调并返回。
+        取出已启动载荷，重验来源、许可令牌和AgentStorage；取动作名，Execute取步骤回合，其余取Agent当前回合。预先向AsyncRuntimeHandle提交监督Future，提交失败不启动领域工作。
+        Evaluate捕获ResourceRoots并用默认读取限制调用evaluate_storage；Host将来源交control::prepare。
+        Execute调用handler::prepare_message_effect，步骤成功后spawn_blocking调用data::save_effect，保存或线程失败均返回CommitUnknown。
+        经oneshot把准备结果、回复端及许可交给监督者并继续尝试队首；交接失败以CleanupFailed调用settle。
         Future等待准备结果；调用者或来源取消时取消操作令牌并继续等原工作，捕获panic为CleanupFailed。
-        spawn_blocking调用execute_storage追加mcl审计：来源、回合、id、操作名、实例、成功标志、消息数或错误类别。无法确认则CommitUnknown。调用settle。
+        spawn_blocking调用execute_storage(AppendHistory)追加mcl审计：来源、回合、id、操作名、来源执行实例、成功标志、消息数或错误类别。无法确认则CommitUnknown。调用settle。
 gateway::settle(reply: Reply, permit: OperationPermit, outcome: Outcome)
     行为：交付对应类型回执，finish许可；CleanupFailed或CommitUnknown记为Agent清理失败。
 control::name(action: &HostAction) -> &'static str -- 返回审计动作名，不带参数
-control::prepare(world: &mut World, target: Entity, storage: AgentStorage, instance: String, cancel: CancellationToken, action: HostAction) -> Result<Work, MessageFailure>
-    行为：Ready、Wake、StartTurn调用Agent入口。FinishTurn若有对应推理则等待wait_finished，提交Finish并等回复，否则直接agent_finish_turn。
+control::prepare(world: &mut World, target: Entity, storage: AgentStorage, source: &MclSource, cancel: CancellationToken, action: HostAction) -> Result<Work, MessageFailure>
+    行为：取目标Agent。Ready、StartTurn调用Agent入口。FinishTurn若有对应推理则等待wait_finished，提交Finish并等回复，否则直接agent_finish_turn。
+        creator闭包按task_owner取ToolTasks句柄，核对creator_execution_id且任务未取消、未清理完毕。
+        SetDriverState、Notify要求creator有效且来源实体为agent.parent()、执行实例与句柄一致，否则拒绝；分别调用agent_set_driver_state、agent_notify。
+        Send、DriverSend要求目标为Running，取得creator句柄后在阻塞线程构造批次。Send要求已物化、非空且全为User，逐条转JSON；DriverSend将单个Value装入批次。
+        检查取消后调用句柄send_batch，保留投递错误类别；线程失败返回CommitUnknown。
         SetModel解析校验InferenceParameters和ModelRoutes，通过AgentInferenceConfig.set或ModelObserverFactory创建并发布当前配置。
         SetWrapper检查已导入路径，缺失组件时经SandboxObserverFactory绑定，调用sandbox_select。None取消选择。不访问配置文件。导入交给import。
-        Send要求非空且全部为无sequence的User，转为追加pending并保留唤醒槽；其他数据操作原样交给spawn_blocking，执行前检查取消，data::execute成功后才唤醒。
+        其余动作在有AgentUpdateContext时取得memory_notifier。spawn_blocking检查取消后调用data::execute并带回输出和changed；仅成功且changed时调用已有通知闭包。线程失败返回CommitUnknown。
 control::import(world: &World, owner: Entity, address: String, alias: String, wrapper: bool, cancel: CancellationToken) -> Result<Work, MessageFailure>
     行为：验证别名、资源类型、根和现有登记冲突；阻塞线程resolve_file后检查取消，提交ImportTool或ImportSandbox并等真实oneshot。
-data::execute(storage: &AgentStorage, instance: &str, turn: Option<String>, action: HostAction) -> Result<HostOutput, MessageFailure>
-    行为：Create选择是否携带实例；Set、Append、Insert、Remove、Clear映射为ReplaceMessages，使用All、Index或Range。
-        BlockRead调用read_block_versioned，解码标准消息，交付{messages, revision}；BlockEdit拒绝多条输入，调用edit_block_message按版本与零基下标替换单条或删除（空序列）。
-        Move调用move_block_messages，Take调用take_block_message并返回零或一条消息。快照调用snapshot_block、read_block_snapshots或restore_block。
-        HistoryAppend序列化标准消息并通过append_message_history取得带序号的结果；Record经validate_record限定tag或error后走同一入口。
+data::deferred(storage: &AgentStorage, pages: MessageSequence<PageRef>) -> MessageSequence
+    行为：克隆存储句柄，将页引用序列装入Arc<Batch>，按长度调用MessageSequence::deferred，不读取正文。
+data::pointers(storage: &AgentStorage, pages: &PageStore, messages: MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
+    行为：在调用方的with_pages内遍历entries。Stored来源必须可下转为Batch、same_database成立且偏移有效，直接取PageRef，否则InvalidRequest。
+        Inline按Arc::as_ptr去重并记录新项下标；有新项才批量pages.save。按原次序合并已有引用和新页引用，保留重复位置，不重入存储锁。
+data::save_effect(storage: &AgentStorage, result: MessageSequence) -> Result<MessageSequence, MessageFailure>
+    行为：若结果为带usage的单条Assistant，先调用record_usage；再经with_pages调用save，返回deferred封装的结果。
+data::execute(storage: &AgentStorage, action: HostAction, changed: &mut bool) -> Result<HostOutput, MessageFailure>
+    行为：changed初值仅BlockEdit、Snapshot、Restore为真。局部write在一次with_pages内先读index_changes，失败则不执行操作；操作成功后再次读取，计数改变或复读失败时设置changed为真，否则为假。
+        Create、Set、Append、Insert、Remove、Clear、Move、Take经write执行。Create调用create_block；Set、Append、Insert先用pointers取得引用，再调用set、append、insert。
+        Remove调用remove，Clear用空引用序列set，Move调用move_all。Take在一次with_pages内read后取index(0)，有首项才edit删除，返回deferred封装的零或一条消息。
+        BlockRead调用read_block_versioned(storage, block)，交付{messages, revision}；BlockEdit只接受已物化的零或一条消息，经rows转JSON，调用edit_block_message按版本与零基下标替换或删除。
+        Snapshot传可选名称给snapshot_block；Snapshots返回read_block_snapshots的值；Restore按id调用restore_block。范围均为目标Agent的全部Block。
         ConfigRead读取原文和版本并返回{content,revision}，ConfigUpdate将完整原文及期望版本交存储校验并替换，不激活配置。
         ConfigGet读表转JSON，ConfigSet转换为TOML，ConfigDelete按路径删除；无数据成功返回true，非数据动作返回UnsupportedAction。
-evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage, instance: String) -> Future<Result<Message, MclError>>
-    行为：向evaluate提供带实例的ReadMessages(All)闭包，校验返回类型并解码为Message。
-evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, read_block: FnMut(&str) -> Result<Message, MclError>) -> Future<Result<Message, MclError>>
-    行为：spawn_blocking按references逐个检查取消；Block调用闭包，Resource从roots.message解析后read_message_resource；合计65536条、64MiB序列化预算，最后检查取消再eval。
-handler::prepare_message_effect(world: &mut World, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: Message) -> Result<BoxFuture<Result<Message, MessageFailure>>, MessageFailure>
-    行为：Inference逐项project_message后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；失败经inference_failure附宿主id。
-        ToolCall要求单条Assistant，typed_calls校验非空唯一调用id和工具名，参数解析失败保留原位置错误；submit_tools后join_all等待全部message_tool_reply，清理错误优先，按输入顺序构造Message。
-handler::submit_inference(world: &World, id: String, agent: Entity, turn: Option<String>, tag: Option<Value>, messages: Vec<InferenceMessage>, cancel: CancellationToken) -> Result<oneshot::Receiver<Result<InferenceResponse, InferenceError>>, MclError>
-    行为：读取AgentInferenceConfig.parameters快照并发送InferenceRequest，回传接收端。
-handler::submit_tools(world: &World, agent: Entity, turn: Option<String>, task_prefix: String, calls: Vec<(InferenceToolCall, Option<String>)>) -> Vec<PendingTool>
+evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage) -> Future<Result<MessageSequence, MclError>>
+    行为：取expression.references()，spawn_blocking在一次with_pages内遍历去重来源，遇取消停止预读。仅对Block调用pages.read，按名称将data::deferred结果存入BTreeMap。
+        解锁后调用evaluate，读Block的闭包按名remove预读值。缺项或存储错误返回StorageFailed，线程失败返回CleanupFailed。
+evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, read_block: FnMut(&str) -> Result<MessageSequence, MclError> + Send + 'static) -> Future<Result<MessageSequence, MclError>>
+    行为：spawn_blocking调用expression.eval_with，求值前后及读取各来源前检查取消。Block调用闭包；Resource从roots.message解析路径后调用read_message_resource，分别映射SourceInvalid、InvalidMessage。
+        仅已物化来源用serde_json::to_writer累计扣减64 MiB预算，超额返回InvalidRange；延迟序列原样传递。线程失败返回CleanupFailed。
+handler::prepare_message_effect(world: &mut World, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: MessageSequence) -> Result<BoxFuture<Result<MessageSequence, MessageFailure>>, MessageFailure>
+    行为：调用Dispatch::capture并复制请求id，返回Future。spawn_blocking中对所有输入调用input.materialize()（消息层对整次调用累计限制64 MiB），随后调用dispatch_effect。
+        物化失败返回StorageFailed，线程失败返回CleanupFailed；成功取得步骤Future后在异步侧等待结果。
+handler::dispatch_effect(dispatch: Dispatch, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: MessageSequence) -> Result<BoxFuture<Result<MessageSequence, MessageFailure>>, MessageFailure>
+    行为：先检查取消。Inference逐项project_message后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；领域失败经inference_failure转换后附宿主id，回复丢失返回CleanupFailed。
+        ToolCall要求单条Assistant，调用typed_calls、submit_tools后join_all等待全部message_tool_reply，清理错误优先，按输入顺序构造MessageSequence。
+handler::typed_calls(calls: &[ToolCall]) -> Result<Vec<(InferenceToolCall, Option<String>)>, MessageFailure>
+    行为：调用id和工具名均不得为空白，id不得重复。parse_arguments解析JSON，失败时用Null占位并保留该项错误说明。
+handler::project_message(message: &AgentMessage) -> Result<InferenceMessage, MessageFailure>
+    行为：按角色投影正文和扩展，User与ToolCall的data转推理媒体；Assistant保留reasoning，typed_calls有参数解析错误即失败；ToolCall要求非空关联id并传递failed。
+handler::inference_failure(failure: InferenceError) -> MessageFailure
+    行为：保留类别、说明和details。Timeout、RequestFailed、ResponseIncomplete可重试；ResponseStatus和ProviderError取details.retryable是否为true，其余不可重试。
+handler::submit_inference(dispatch: &Dispatch, id: String, agent: Entity, turn: Option<String>, tag: Option<Value>, messages: Vec<InferenceMessage>, cancel: CancellationToken) -> Result<oneshot::Receiver<Result<InferenceResponse, InferenceError>>, MclError>
+    行为：缺少dispatch.config返回EffectFailed；否则携配置快照、取消令牌及回复端发送InferenceRequest，回传接收端。
+handler::submit_tools(dispatch: &Dispatch, agent: Entity, turn: Option<String>, task_prefix: String, calls: Vec<(InferenceToolCall, Option<String>)>) -> Vec<PendingTool>
     行为：跳过本地失败项，其余按前缀和序号生成任务id，发送ToolExecuteRequest::Registered，保留关联和接收端。
-handler::message_tool_reply(pending: PendingTool) -> Future<Result<AgentMessage, MessageFailure>>
-    行为：核验回复的调用id和别名；AliasMissing、InvalidArguments、InvalidDefinition、ExecutionFailed、OutputTooLarge、Timeout、MissingReturn、AlreadyReturned形成failed结果，媒体映射为data；其余领域错误返回失败，丢失回执返回CleanupFailed。
+handler::message_tool_reply((call, receiver, fallback): PendingTool) -> Future<Result<AgentMessage, MessageFailure>>
+    行为：核验回复中非空的调用id和别名，不符则EffectFailed；本地参数错误及AliasMissing、InvalidArguments、InvalidDefinition、ExecutionFailed、OutputTooLarge、Timeout、MissingReturn、AlreadyReturned形成failed结果，媒体映射为data；其余领域错误返回失败，丢失回执返回CleanupFailed。
 ```
 
 # types
@@ -141,8 +166,14 @@ handler::message_tool_reply(pending: PendingTool) -> Future<Result<AgentMessage,
 Parser<'a>(&'a str) -- sum、term、reference、bound递归解析并消费输入，take与expect匹配分隔符
 Node = Empty | Read(Reference) | Concat(Expression, Expression) | Index(Expression, i64) | Slice(Expression, Option<i64>, Option<i64>)
 Budget(usize) -- Write按实际字节扣减剩余量，超额失败
+Batch { storage: AgentStorage, pages: MessageSequence<PageRef> } -- PageSource<Arc<AgentMessage>>
+    load(&self, indices: &[usize]) -> Result<Vec<Arc<AgentMessage>>, String>
+        行为：按请求顺序检查偏移并取PageRef；with_pages调用PageStore.materialize，仅返回所选消息，错误转字符串。
+Dispatch { events: RuntimeEventSender, config: Option<InferenceParameters> }
+    capture(world: &World, target: Entity) -> Self
+        行为：取World事件发送器及目标AgentInferenceConfig的可选parameters快照，不持有World借用。
 Action = Message(MessageAction) | Host(HostAction)
-Reply = Message(oneshot::Sender<Result<Message, MessageFailure>>) | Host(oneshot::Sender<Outcome>)
+Reply = Message(oneshot::Sender<Result<MessageSequence, MessageFailure>>) | Host(oneshot::Sender<Outcome>)
     is_closed(&self) -> bool -- 检查相应通道
     send(self, result: Outcome) -- 消息回复仅接受HostOutput::Message，宿主回复原样交付
 Call { id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: Action, reply: Reply }
@@ -167,31 +198,35 @@ Expression { node: Arc<Node>, depth: usize, nodes: usize, bytes: usize }
     slice(&self, start: Option<i64>, end: Option<i64>) -> Result<Self, MclError>
         行为：构造共享子树并经build检查总预算，不持有消息。
     references(&self) -> Vec<Reference> -- BTreeSet收集去重来源
-    eval(&self, inputs: &BTreeMap<Reference, Message>) -> Result<Message, MclError>
-        行为：递归读取、组合和选择；检查来源缺失、索引越界、中间长度65536和累计工作量16倍上限。
+    eval_with<T: Clone>(&self, read: FnMut(&Reference) -> Result<MessageSequence<T>, MclError>) -> Result<MessageSequence<T>, MclError>
+        行为：按references去重，检查全部来源合计不超过65536条，再交eval；不要求T可序列化。
+    eval<T: Clone>(&self, inputs: &BTreeMap<Reference, MessageSequence<T>>) -> Result<MessageSequence<T>, MclError>
+        行为：仅操作序列，不读取消息体。缺来源返回SourceInvalid，索引越界或超预算返回InvalidRange。
+            Read按来源长度、Concat按两侧总长、Index按1、Slice按切片前长度计费；单次最多65536，累计最多其16倍。
 EffectStep = Inference { turn: Option<String>, tag: Option<Map<String, Value>> } | ToolCall { turn: Option<String> }
     name(&self) -> &'static str -- 返回阶段名
 Effect(Arc<[Arc<EffectStep>]>)
-    new(name: &str, options: Map<String, Value>) -> Result<Self, &'static str> -- 校验名称、非空回合、对象tag，拒绝多余选项
+    new(name: &str, options: Map<String, Value>) -> Result<Self, &'static str> -- 仅inference、toolcall；可选turn非空白、至多512字节且无控制字符，仅inference接受对象tag，拒绝多余选项
     then(&self, next: &Self) -> Result<Self, &'static str> -- 合并步骤，最多256步
-    run(&self, input: Message, execute: FnMut(Arc<EffectStep>, Message) -> Future<Result<Message,E>>) -> Future<Result<Message, EffectFailure<E>>>
+    run<T,E,F,Fut>(&self, input: MessageSequence<T>, execute: F) -> Future<Result<MessageSequence<T>, EffectFailure<E>>> -- F: FnMut(Arc<EffectStep>, MessageSequence<T>) -> Fut，Fut: Future<Result<MessageSequence<T>,E>>
         行为：顺序传递每步返回值；首个错误携带阶段名与从1开始的序号返回。
-MessageAction = Evaluate(Expression) | Execute(Arc<EffectStep>, Message)
-HostAction = Send(Message) | Create{block,temporary} | Set{block,messages} | Append{block,messages} | Insert{block,index,messages} | Remove{block,start,end}
-    | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:Message}
-    | Clear{block} | Move{from,to} | Take{block} | Snapshot{block} | Snapshots{block} | Restore{block,id} | HistoryAppend(Message) | Record(Value)
+MessageAction = Evaluate(Expression) | Execute(Arc<EffectStep>, MessageSequence)
+HostAction = Send(MessageSequence) | DriverSend(Value) | SetDriverState(Option<Value>) | Notify(Value)
+    | Create{block:String} | Set{block,messages} | Append{block,messages} | Insert{block,index:i64,messages} | Remove{block,start:i64,end:i64}
+    | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:MessageSequence}
+    | Clear{block} | Move{from,to} | Take{block} | Snapshot{name:Option<String>} | Snapshots | Restore{id:u64}
     | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
-    | SetWrapper(Option<String>) | StartTurn | FinishTurn(String) | Ready | Wake
-HostOutput = Message(Message) | Value(Value)
-MessageCall { id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction, reply: oneshot::Sender<Result<Message, MessageFailure>> }
+    | SetWrapper(Option<String>) | StartTurn | FinishTurn(String) | Ready
+HostOutput = Message(MessageSequence) | Value(Value)
+MessageCall { id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction, reply: oneshot::Sender<Result<MessageSequence, MessageFailure>> }
 HostCall { id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: HostAction, reply: oneshot::Sender<Result<HostOutput, MessageFailure>> }
 MessageGateway(Arc<Fn(MessageCall)>, Option<Arc<Fn(HostCall)>>) -- Resource
     new(send: Fn(MessageCall)) -> Self -- 安装消息发送器
     with_host(self, send: Fn(HostCall)) -> Self -- 设置宿主发送器
-    call(&self, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction) -> Future<Result<Message, MessageFailure>>
+    call(&self, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction) -> Future<Result<MessageSequence, MessageFailure>>
     host(&self, source: MclSource, target: Entity, cancel: CancellationToken, action: HostAction) -> Future<Result<HostOutput, MessageFailure>>
         行为：next_id以进程号及原子计数生成id并委托对应带id方法。
-    call_with_id(&self, id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction) -> Future<Result<Message, MessageFailure>>
+    call_with_id(&self, id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: MessageAction) -> Future<Result<MessageSequence, MessageFailure>>
     host_with_id(&self, id: String, source: MclSource, target: Entity, cancel: CancellationToken, action: HostAction) -> Future<Result<HostOutput, MessageFailure>>
         行为：拒绝缺失的宿主回调及已取消请求；创建oneshot、子令牌及drop_guard，投递并等待回执，通道断开返回CleanupFailed。
 ```
@@ -219,8 +254,10 @@ World
 │   ├── Waiting → Pending → Call、OperationPermit、身份Arc
 │   └── AgentStorage及各领域组件
 └── AsyncRuntimeHandle → 监督Future → OperationPermit、Reply、Work、审计用AgentStorage
-    ├── 求值 → Expression → Arc<Node>；单次输入表 → Message
-    ├── 效果 → 推理回复或PendingTool序列
-    └── 宿主 → 存储worker、导入回复或推理等待与Finish回复
+    ├── 求值 → Expression → Arc<Node>；Block预读表、单次输入表 → MessageSequence
+    ├── 效果 → Dispatch → 事件发送器、可选配置快照；推理回复或PendingTool序列
+    └── 宿主 → 创建任务句柄、存储worker、导入回复或推理等待与Finish回复
+MessageSequence → 已物化消息或内联项与存储项的组合
+└── 存储项 → 来源Arc<Batch>、偏移；Batch → AgentStorage、MessageSequence<PageRef>
 Effect → Arc步骤序列 → Arc<EffectStep>
 ```

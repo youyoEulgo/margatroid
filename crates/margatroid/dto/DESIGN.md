@@ -40,9 +40,12 @@ sync_bindings(clients: Clients) -> DtoSyncBindings
 task_sync_binding(clients: Clients) -> TaskObserverBinder
     行为：捕获Arc<Mutex<BTreeMap<Entity, (TaskUpdateContext, SyncContext<AgentTaskSnapshot>)>>>；same_collection去重，替换旧来源时close，snapshot_source仅持集合Weak。
         observe的changed/retired回调发布或关闭来源；retired回调只持来源表Weak，实体编号复用不移除新的集合来源。
+replace_changed<T: PartialEq>(slot: &mut T, value: T) -> bool
+    行为：只比较目标字段，不同才写入并返回true。
 agent_sync_context(clients: Clients) -> AgentUpdateContext
     行为：创建AgentViews；AgentUpdateContext::new的World发布回调与public纯值回调共享同一AgentViews Arc。
         World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录/设置监控，SourcesClosing/Removed停止监控并返回完成等待。
+        public回调由owner定位地址和当前行。DriverState、Tools、Sandboxes、Sandbox与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，不入状态快照，编码失败记录诊断。
 resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactory
     工具公开投影字段为alias、description、input_schema、script_path、owner_task_id及binding；入口字段script_path取ToolEntry的实际脚本路径。
     行为：for_owner取得context.scoped(owner)，将ToolEntry映射为AgentPublicUpdate::Tools交给同一public回调。
@@ -116,7 +119,7 @@ projection::address(world: &World, entity: Entity) -> Option<String>
 projection::workspace(world: &World, entity: Entity) -> Option<(WorkspaceInfoDto, u64)>
     行为：一次borrow数据库提交快照，投影metadata.alias与agents并返回同一revision；地址、project_root和运行state由同一实体组件读取，不执行SQL。
 projection::agents(world: &World) -> Vec<AgentStateDto>
-    行为：读取当前Agent组件的workspace/state/turn及已挂载的Tools、ToolTasks、推理公共信息；状态来自Starting/Running/Closing，不从目录类别或任务returned推断运行状态。turn独立发布，creator取Agent.parent地址和task_id，运行会话取Agent.instance，不依赖旧任务绑定组件；error仅从parent任务的公开错误投影，Agent自身不新增fault字段。
+    行为：读取当前Agent组件的workspace/state/driver_state()及已挂载的Tools、ToolTasks、推理公共信息；状态来自Starting/Running/Closing，不从目录类别或任务returned推断运行状态。turn独立发布，creator取Agent.parent地址和task_id，运行会话取Agent.instance，不依赖旧任务绑定组件；error仅从parent任务的公开错误投影，Agent自身不新增fault字段。
 projection::turn(world: &World, entity: Entity) -> Option<AgentTurnStateDto>
 projection::tasks(address: String, tasks: Vec<ToolTaskSnapshot>) -> AgentTaskStateDto
     行为：仅服务req的非破坏性只读查询，从所属领域共享状态取得完整快照；不创建观察、不推进脚本cursor、不触发sync或IO调查。
@@ -151,12 +154,12 @@ run_ui_watch(context: UiMonitorContext) -> Future<Output = Result<(), DtoAsyncEr
         稳定变化由blocking worker读取完整UI集合，更新版本化UiDelivery并经同一SyncContext直投StateKey，重复revision或相同错误不发布。
         只监控本次实际UI目录，不复制或回退旧来源；取消后仍等待当前文件worker和monitor真实结束，再完成MonitorCompletion。
 run_record_watch(context: RecordMonitorContext) -> Future<Output = Result<(), DtoAsyncError>>
-    行为：先取得record_changes接收端和当前真实高水位作为初始position，不自动重放旧历史；等待实际COMMIT的watch高水位，只对新增sequence执行有界索引查询。
+    行为：先取得record_changes接收端和当前真实高水位作为初始position，不自动重放旧记录；等待实际COMMIT的watch高水位，只对新增sequence执行有界索引查询。
         通知合并时持续按真实sequence追齐，所有批次保持升序；encode_batch生成有序帧，经同一Clients.send_scoped直接选择当前接收者，追齐后等待，不产出ECS同步事件。
         取消时停止新读取，等待在途blocking读取结束后完成monitor；来源替换使用独立active标记，旧批次不能投递到新实例。
 read_batch(storage: &AgentStorage, position: RecordWatermarks, high: RecordWatermarks) -> Result<RecordBatch, StorageError>
 encode_batch(address: &str, batch: &RecordBatch) -> Result<Vec<Arc<ClientFrame>>, DtoAsyncError>
-    行为：每类最多50条，当前高水位限定排他范围；有request_id的assistant/error由推理通道完成，记录监控跳过其网络投影但照常推进游标；纯tag和其余持久消息按原消息对象交付，message.tag保留Driver定义对象；非生成消息full保留真实持久序号、generation=null、外层tag=null。执行tag仅来自Inference本次请求，MCL和日志过滤内部VM信息；服务端完整记录不套用客户端参数节点/深度预算，完整编码/协议校验失败进入重试诊断并保留游标。
+    行为：只读取操作审计与日志，各最多50条，当前高水位限定排他范围；不生成消息full。MCL投影过滤内部VM信息；服务端完整记录不套用客户端参数节点/深度预算，完整编码/协议校验失败进入重试诊断并保留游标。
 install_model_config_monitor(world: &mut World)
     行为：取得实际ModelConfigFile；无来源时不创建伪监控。使用同一Clients及固定webui目标建立model.config.sync的state_source，来源view与SyncContext同归ModelConfigSource；直接调用AsyncRuntimeHandle::spawn提交持AxumWorkGuard的任务，await watch_model_config的任务结果及join错误并以tracing报告。提交被拒则移除ModelConfigView并记录诊断。
 watch_model_config(source: ModelConfigView) -> Future<Output=Result<(),String>>
@@ -214,8 +217,8 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。serve_connection传入的original仅保留type、id和message.address，等待回复时不另存完整Block内容。
         普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
-        Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为Message；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
-        其余请求按字段构造HostAction::Send/Create/Set/Append/Snapshot/Snapshots/Restore/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/Wake/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
+        Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均无sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
+        其余请求按字段构造HostAction::Send(非空User批次)/DriverSend(value)/Create { block }/Set/Append/Snapshot { name }/Snapshots/Restore { id }/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
         AgentBlockRead、AgentBlockEdit经operation!将address与GatewayAction::Host配对，分别构造HostAction::BlockRead { block }、BlockEdit { block, index, revision, messages: messages(m.messages)? }。沿用消息转换，保留空数组或单条替换；不在DTO比较版本。网关返回的BlockConflict经operation_error保留同名code。
         AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。不解析配置字段，不将运行时选择转成配置写入；operation_result将HostOutput::Value原样放入data。
         一次性回复沿原oneshot交付。
@@ -256,12 +259,11 @@ invalid_reply(text: &str) -> Option<Value>
 frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
 agent_operation(state: &DtoState, r: AgentOperation)
     行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节拒绝。
-        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Message结果映射为HostOutput::Message；真实回复后deliver原oneshot，不以断开或取消代替收口。
+        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Message成功结果经spawn_blocking(move || msg.materialize())并await后映射为HostOutput::Message，worker或物化失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
 operation_error(failure: MessageFailure) -> ProtocolErrorDto
     行为：kind转code，摘要限512字节，完整失败对象保留在details。
 operation_result(output: HostOutput) -> Result<Value, ProtocolErrorDto>
     行为：Message数组或Value直接放入data，沿原请求type追加.result并保留原id。invalid_reply识别相同AgentOperationResultKind，已知请求的非法入参回复InvalidRequest。
-history_record(value: StoredHistoryRecord) -> Value
 mcl_record(value: StoredHistoryRecord) -> Value
     行为：agent.mcl.req/res/sync沿用记录名称查询与同步操作审计，保留来源、turn、内容、payload、时间戳及真实序号，移除payload顶层内部标识。
 log_record(value: StoredAgentLog) -> Value
@@ -342,7 +344,7 @@ ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
 RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
 GatewayAction：Host(mcl_core::HostAction) / Message(mcl_core::MessageAction)
 AgentOperation = Prepared<(String, GatewayAction), mcl_core::HostOutput>
-DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；历史、操作审计和日志分页使用RecordRequest。
+DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；操作审计和日志分页使用RecordRequest。
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
     impl Event + Clone
@@ -409,7 +411,6 @@ RecordMonitorContext
     cancel: CancellationToken
     lifetime: AxumLifetime
 RecordBatch
-    messages: Vec<StoredHistoryRecord>
     mcl: Vec<StoredHistoryRecord>
     logs: Vec<StoredAgentLog>
 UiDelivery

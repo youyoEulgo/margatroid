@@ -7,7 +7,6 @@ use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, Entity, World};
 use inference_core::*;
 use lua_runtime_core::*;
-use lua_runtime_plugin::LuaRuntimePlugin;
 use mcl_core::{
     Effect, EffectStep, Expression, HostAction as Host, HostOutput, MclSource, MessageAction,
     MessageFailure, MessageGateway,
@@ -196,7 +195,9 @@ impl Fixture {
                         reply,
                     } = request
                     else {
-                        panic!("MCL must submit registered tools");
+                        // The bundled driver itself is a path task, handled by ToolPlugin.
+                        assert!(world.contains_resource::<tool_plugin::ToolPlugin>());
+                        continue;
                     };
                     let request = RecordedToolRequest {
                         id,
@@ -452,17 +453,17 @@ impl Fixture {
             gateway.call(external(), self.owner, Default::default(), action),
         )
         .await?;
-        Ok(result.items().iter().map(|m| json!(m)).collect())
+        let messages = result.materialize().unwrap();
+        Ok(messages.items().iter().map(|m| json!(m)).collect())
     }
 
     async fn read(&mut self, text: &str) -> Vec<Value> {
         self.call(eval(text)).await.unwrap()
     }
 
-    async fn create(&mut self, block: &str, temporary: bool) {
+    async fn create(&mut self, block: &str) {
         self.value(Host::Create {
             block: block.into(),
-            temporary,
         })
         .await;
     }
@@ -475,26 +476,19 @@ impl Fixture {
         .await;
     }
 
-    async fn snapshots(&mut self, block: &str) -> Value {
-        self.value(Host::Snapshots {
-            block: block.into(),
-        })
-        .await
+    async fn snapshots(&mut self) -> Value {
+        self.value(Host::Snapshots).await
     }
 
-    async fn snapshot(&mut self, block: &str) {
+    async fn snapshot(&mut self, name: Option<&str>) {
         self.value(Host::Snapshot {
-            block: block.into(),
+            name: name.map(str::to_owned),
         })
         .await;
     }
 
-    async fn restore(&mut self, block: &str, id: u64) {
-        self.value(Host::Restore {
-            block: block.into(),
-            id,
-        })
-        .await;
+    async fn restore(&mut self, id: u64) {
+        self.value(Host::Restore { id }).await;
     }
 
     fn restart_agent(&mut self) {
@@ -549,11 +543,32 @@ impl Fixture {
             .unwrap();
     }
 
-    fn history(&self) -> Vec<storage_core::HistoryRecord> {
-        match execute_storage(self.storage(), StorageOperation::ReadHistory).unwrap() {
-            StorageValue::History(records) => records,
-            _ => panic!("history"),
-        }
+    fn bind_creator(&mut self) -> tool_core::ToolTaskInput {
+        let tasks = ToolTasks::new();
+        let (sender, _reply) = oneshot::channel();
+        let (task, input) = ToolTaskHandle::new(
+            &ToolExecutionLimits::default(),
+            "create".into(),
+            "assistant".into(),
+            sender,
+            tasks.update_context(),
+            None,
+            test_finish(),
+        )
+        .unwrap();
+        let old = self.agent();
+        let parent = old.parent();
+        let agent = Agent::new(
+            old.workspace(),
+            parent,
+            old.task_id().to_owned(),
+            old.project_root().to_owned(),
+        )
+        .with_creator_execution_id(task.execution_id().to_owned());
+        tasks.register(agent.task_id().to_owned(), task).unwrap();
+        self.app.world_mut().insert_component(parent, tasks);
+        self.app.world_mut().insert_component(self.owner, agent);
+        input
     }
 }
 
@@ -639,7 +654,7 @@ fn attached_inference(
 #[tokio::test]
 async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     let mut f = Fixture::new();
-    f.create("typed", false).await;
+    f.create("typed").await;
     f.set("typed", json!([user("private input")])).await;
     let gateway = f.gateway();
     let target = f.owner;
@@ -700,26 +715,14 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
 
 #[tokio::test]
 async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletion() {
-    for temporary in [false, true] {
+    for snapshot_name in [None, Some("before_edit")] {
         let mut f = Fixture::new();
-        f.create("conversation", temporary).await;
+        f.create("conversation").await;
         let block = || "conversation".to_owned();
         let read = || Host::BlockRead { block: block() };
-        let input = json!([user("a"), user("b"), user("c")]);
-        let saved = f
-            .host(Host::HistoryAppend(serde_json::from_value(input).unwrap()))
-            .await
-            .unwrap();
-        let HostOutput::Message(messages) = saved else {
-            panic!()
-        };
-        let original = json!(messages);
-        f.value(Host::Set {
-            block: block(),
-            messages,
-        })
-        .await;
-        f.snapshot("conversation").await;
+        let original = json!([user("a"), user("b"), user("c")]);
+        f.set("conversation", original.clone()).await;
+        f.snapshot(snapshot_name).await;
         let before = f.value(read()).await;
         assert_eq!(before["messages"], original);
         let edit = |doc: &Value, rows: Value| Host::BlockEdit {
@@ -744,12 +747,10 @@ async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletio
             f.value(read()).await["messages"],
             json!([original[0], original[2]])
         );
-        let snapshots = f.snapshots("conversation").await;
-        f.restore(
-            "conversation",
-            snapshots["snapshots"][0]["snapshot_id"].as_u64().unwrap(),
-        )
-        .await;
+        let snapshots = f.snapshots().await;
+        let snapshot = &snapshots["snapshots"][0];
+        assert_eq!(snapshot["name"], snapshot_name.unwrap_or("snapshot_1"));
+        f.restore(snapshot["snapshot_id"].as_u64().unwrap()).await;
         assert_eq!(f.value(read()).await["messages"], original);
     }
 }
@@ -758,9 +759,9 @@ async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletio
 async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_atomic() {
     let mut f = Fixture::new();
     let block = String::from("session");
-    f.create(&block, false).await;
+    f.create(&block).await;
     f.set(&block, json!([user("a"), user("c")])).await;
-    f.create(&block, false).await;
+    f.create(&block).await;
     f.value(Host::Insert {
         block: block.clone(),
         index: 1,
@@ -828,7 +829,7 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
         "InvalidRange"
     );
     assert_eq!(f.read("session").await, [user("a"), user("b"), user("c")]);
-    f.create("pending", true).await;
+    f.create("pending").await;
     f.set("pending", json!([user("first")])).await;
     f.value(Host::Move {
         from: block,
@@ -845,79 +846,33 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
     else {
         panic!("take")
     };
-    assert_eq!(json!(first), json!([user("first")]));
+    assert_eq!(json!(first.materialize().unwrap()), json!([user("first")]));
     assert_eq!(f.read("pending").await, [user("a"), user("b"), user("c")]);
     f.value(Host::Clear {
         block: "pending".into(),
     })
     .await;
     assert!(f.read("pending").await.is_empty());
-    assert!(f.history().iter().all(|r| r.kind == "mcl"));
+    assert!(f.audits().iter().any(|r| r.payload["succeeded"] == false));
 }
 
 #[tokio::test]
-async fn temporary_blocks_and_snapshots_are_scoped_to_the_live_agent_instance() {
+async fn blocks_and_snapshots_survive_agent_replacement() {
     let mut f = Fixture::new();
-    f.create("session", false).await;
+    f.create("session").await;
     f.set("session", json!([user("disk")])).await;
-    f.snapshot("session").await;
-    let permanent = f.snapshots("session").await;
+    f.snapshot(None).await;
+    let permanent = f.snapshots().await;
     for id in ["first", "second", "first"] {
         let previous = f.agent().instance().to_owned();
         let _ready = f.vm(id);
         assert_ne!(f.agent().instance(), previous);
         assert_eq!(f.read("session").await, [user("disk")]);
-        assert_eq!(f.snapshots("session").await, permanent);
-        assert_eq!(
-            f.host(Host::Create {
-                block: "session".into(),
-                temporary: true
-            })
-            .await
-            .unwrap_err()
-            .kind,
-            "LifecycleMismatch"
-        );
-        assert_eq!(
-            f.call(eval("scratch")).await.unwrap_err().kind,
-            "StorageFailed"
-        );
-        assert!(
-            f.host(Host::Snapshots {
-                block: "scratch".into()
-            })
-            .await
-            .is_err()
-        );
-        f.create("scratch", true).await;
-        assert!(f.read("scratch").await.is_empty());
-        assert_eq!(f.snapshots("scratch").await["snapshots"], json!([]));
-        f.set("scratch", json!([user(id)])).await;
-        assert!(
-            f.host(Host::Restore {
-                block: "scratch".into(),
-                id: 1
-            })
-            .await
-            .is_err()
-        );
-        assert_eq!(f.read("scratch").await, [user(id)]);
-        f.snapshot("scratch").await;
-        let temporary = f.snapshots("scratch").await;
-        assert!(temporary["timeline"]["file_name"].is_null());
-        assert!(temporary["snapshots"][0]["file_name"].is_null());
-        assert_eq!(temporary["snapshots"][0]["snapshot_id"], 1);
-        f.set("scratch", json!([])).await;
-        f.restore("scratch", 1).await;
-        assert_eq!(f.read("scratch").await, [user(id)]);
-        assert_eq!(
-            f.snapshots("scratch").await["snapshots"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(f.snapshots().await, permanent);
     }
+    f.set("session", json!([])).await;
+    f.restore(1).await;
+    assert_eq!(f.read("session").await, [user("disk")]);
 }
 
 async fn snapshot_write(f: &mut Fixture, block: &str, content: &str) {
@@ -928,11 +883,11 @@ async fn snapshot_assert_message(f: &mut Fixture, block: &str, content: &str) {
 }
 
 #[tokio::test]
-async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
+async fn restore_rewinds_all_blocks_and_preserves_branch_ancestry() {
     let mut fixture = Fixture::new();
-    fixture.create("session", false).await;
-    fixture.create("summary", false).await;
-    let initial = fixture.snapshots("session").await;
+    fixture.create("session").await;
+    fixture.create("summary").await;
+    let initial = fixture.snapshots().await;
     assert_eq!(initial["snapshots"], json!([]));
     assert!(initial["timeline"]["upstream_id"].is_null());
     let timeline_file = initial["timeline"]["file_name"]
@@ -944,8 +899,8 @@ async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     for (index, label) in [(1, "original"), (2, "second")] {
         snapshot_write(&mut fixture, "session", &format!("{label} conversation")).await;
         snapshot_write(&mut fixture, "summary", &format!("{label} summary")).await;
-        fixture.snapshot("session").await;
-        let map = fixture.snapshots("session").await;
+        fixture.snapshot(Some(label)).await;
+        let map = fixture.snapshots().await;
         assert_eq!(map["timeline"]["file_name"], timeline_file);
         assert_eq!(map["timeline"]["upstream_id"], index);
         assert_eq!(map["snapshots"].as_array().unwrap().len(), index as usize);
@@ -953,10 +908,10 @@ async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     }
     snapshot_write(&mut fixture, "session", "departing conversation").await;
     snapshot_write(&mut fixture, "summary", "departing summary").await;
-    fixture.restore("session", 1).await;
+    fixture.restore(1).await;
     snapshot_assert_message(&mut fixture, "session", "original conversation").await;
-    snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
-    let restored = fixture.snapshots("session").await;
+    snapshot_assert_message(&mut fixture, "summary", "original summary").await;
+    let restored = fixture.snapshots().await;
     assert_eq!(restored["timeline"]["file_name"], timeline_file);
     assert_eq!(restored["timeline"]["upstream_id"], 1);
     let snapshots = restored["snapshots"].as_array().unwrap();
@@ -977,8 +932,8 @@ async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     assert_eq!(files.len(), 3);
     assert!(!files.contains(timeline_file.as_str()));
 
-    fixture.snapshot("session").await;
-    let branched = fixture.snapshots("session").await;
+    fixture.snapshot(None).await;
+    let branched = fixture.snapshots().await;
     assert_eq!(branched["snapshots"][3]["snapshot_id"], 4);
     assert_eq!(branched["snapshots"][3]["upstream_id"], 1);
     assert_eq!(branched["timeline"]["upstream_id"], 4);
@@ -988,117 +943,69 @@ async fn block_restore_preserves_other_blocks_and_branch_ancestry() {
     );
 
     // Restoring the departure snapshot proves it saved the live sequence, not the target.
-    fixture.restore("session", 3).await;
+    fixture.restore(3).await;
     snapshot_assert_message(&mut fixture, "session", "departing conversation").await;
     snapshot_assert_message(&mut fixture, "summary", "departing summary").await;
     assert_eq!(
-        fixture.snapshots("session").await["timeline"]["file_name"],
+        fixture.snapshots().await["timeline"]["file_name"],
         timeline_file
     );
 }
 
 #[tokio::test]
-async fn block_snapshot_identifiers_and_restore_targets_are_block_local() {
+async fn snapshots_capture_block_membership_and_invalid_restore_is_atomic() {
     let mut fixture = Fixture::new();
     for block in ["session", "notes"] {
-        fixture.create(block, false).await;
+        fixture.create(block).await;
         snapshot_write(&mut fixture, block, block).await;
-        fixture.snapshot(block).await;
+        fixture.snapshot(Some(block)).await;
     }
-    fixture.snapshot("session").await;
-    let session = fixture.snapshots("session").await;
-    let notes = fixture.snapshots("notes").await;
-    assert_eq!(session["timeline"]["upstream_id"], 2);
-    assert_eq!(notes["timeline"]["upstream_id"], 1);
-    assert_eq!(notes["snapshots"].as_array().unwrap().len(), 1);
-    assert_eq!(notes["snapshots"][0]["snapshot_id"], 1);
-    assert_ne!(
-        session["snapshots"][0]["file_name"],
-        notes["snapshots"][0]["file_name"]
-    );
-
-    for block in ["missing", "../session", "session.invalid"] {
-        assert!(
-            fixture
-                .host(Host::Snapshot {
-                    block: block.into()
-                })
-                .await
-                .is_err()
-        );
+    let before = fixture.snapshots().await;
+    assert_eq!(before["snapshots"].as_array().unwrap().len(), 2);
+    for name in ["session", "@", "../session", ""] {
+        let action = Host::Snapshot {
+            name: Some(name.into()),
+        };
+        assert!(fixture.host(action).await.is_err());
+        assert_eq!(fixture.snapshots().await, before);
     }
-    // ID 2 exists for session, but must not resolve while restoring notes.
-    for id in [0, 2, u64::MAX] {
-        assert!(
-            fixture
-                .host(Host::Restore {
-                    block: "notes".into(),
-                    id
-                })
-                .await
-                .is_err()
-        );
+    for id in [0, 3, u64::MAX] {
+        assert!(fixture.host(Host::Restore { id }).await.is_err());
+        assert_eq!(fixture.snapshots().await, before);
     }
-    assert_eq!(fixture.snapshots("notes").await, notes);
-    assert_eq!(fixture.snapshots("session").await, session);
     snapshot_assert_message(&mut fixture, "notes", "notes").await;
+    fixture.restore(1).await;
+    assert!(fixture.call(eval("notes")).await.is_err());
     snapshot_assert_message(&mut fixture, "session", "session").await;
+    fixture.restore(2).await;
+    snapshot_assert_message(&mut fixture, "notes", "notes").await;
 }
 
 #[tokio::test]
-async fn history_sequence_survives_restore_and_edits_do_not_rewrite_history() {
+async fn restore_recovers_original_page_refs_and_edits_do_not_rewrite_pages() {
     let mut f = Fixture::new();
-    f.create("session", false).await;
-    let HostOutput::Message(recorded) = f
-        .host(Host::HistoryAppend(
-            serde_json::from_value(json!([user("original"), user("two")])).unwrap(),
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("recorded messages")
-    };
-    let first = json!(recorded);
-    let seq = first[0]["sequence"].as_u64().unwrap();
-    assert!(first[1]["sequence"].as_u64().unwrap() > seq);
-    f.value(Host::Set {
-        block: "session".into(),
-        messages: recorded,
-    })
-    .await;
-    f.snapshot("session").await;
+    f.create("session").await;
+    let first = json!([user("original"), user("two")]);
+    f.set("session", first.clone()).await;
+    let storage = f.storage().clone();
+    let refs = || storage_core::with_pages(&storage, |pages| pages.read("session")).unwrap();
+    let original = refs();
+    assert_ne!(original.items()[0], original.items()[1]);
+    f.snapshot(None).await;
     let mut edited = first.clone();
     edited[0]["content"] = json!("changed");
     f.set("session", edited.clone()).await;
     assert_eq!(json!(f.read("session").await), edited);
-    f.restore("session", 1).await;
-    let restored = f.read("session").await;
-    assert_eq!(json!(restored), first);
-    let history = f.history();
-    let rows: Vec<_> = history.iter().filter(|r| r.kind == "message").collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].content, "original");
-    assert_eq!(rows[0].payload["sequence"], seq);
-    assert!(rows[0].source.is_none());
-    assert_eq!(rows[1].content, "two");
-    let HostOutput::Message(again) = f
-        .host(Host::HistoryAppend(
-            serde_json::from_value(json!(restored)).unwrap(),
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("recorded messages")
-    };
-    assert_ne!(json!(again)[0]["sequence"], seq);
-    assert_eq!(
-        f.history().iter().filter(|r| r.kind == "message").count(),
-        4
-    );
+    assert_ne!(refs(), original);
+    let old = storage_core::with_pages(&storage, |pages| pages.materialize(&original)).unwrap();
+    assert_eq!(json!(old), first);
+    f.restore(1).await;
+    assert_eq!(refs(), original);
+    assert_eq!(json!(f.read("session").await), first);
 }
 
 #[tokio::test]
-async fn inference_converts_supported_message_shapes_and_preserves_history() {
+async fn inference_converts_supported_message_shapes_and_preserves_tool_bindings() {
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
     let turn = fixture.start().await;
@@ -1205,7 +1112,7 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
     )
     .await
     .unwrap();
-    let message = &json!(reply)[0];
+    let message = &json!(reply.materialize().unwrap())[0];
     assert_eq!(message["stop_reason"], "tool_calls");
     assert_eq!(message["type"], "assistant");
     assert_eq!(message["tool_calls"][0]["id"], "unknown-call");
@@ -1232,7 +1139,7 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
 }
 
 #[tokio::test]
-async fn tags_and_extensions_roundtrip_history_but_only_extensions_reach_projection() {
+async fn tags_and_extensions_roundtrip_pages_but_only_extensions_reach_projection() {
     let mut fixture = Fixture::new();
     fixture.auto_inference.store(false, Ordering::Release);
     let opaque = json!({"nested":{"data":[1,null]},"marker":"opaque"});
@@ -1242,20 +1149,26 @@ async fn tags_and_extensions_roundtrip_history_but_only_extensions_reach_project
         {"type":"assistant","content":"answer","tool_calls":[{"id":"extension-call","tool_name":"visible","arguments":"{}"}],"tag":{"token":"summary","compact":{}},"extension":opaque},
         {"type":"tool_call","tool_call_id":"extension-call","tool_name":"visible","content":"result","failed":false,"tag":{"display":4},"extension":opaque}
     ]);
-    let HostOutput::Message(stored) = fixture
-        .host(Host::HistoryAppend(serde_json::from_value(input).unwrap()))
-        .await
-        .unwrap()
-    else {
-        panic!("history")
-    };
-    for m in json!(stored).as_array().unwrap() {
+    fixture.create("recent").await;
+    fixture.set("recent", input).await;
+    let gateway = fixture.gateway();
+    let stored = drive(
+        &mut fixture.app,
+        gateway.call(
+            external(),
+            fixture.owner,
+            Default::default(),
+            eval("recent"),
+        ),
+    )
+    .await
+    .unwrap();
+    for m in json!(stored.materialize().unwrap()).as_array().unwrap() {
         assert_eq!(m["extension"], opaque);
-        assert!(m["sequence"].is_u64());
+        assert!(m.get("sequence").is_none());
         assert!(m["tag"].is_object());
     }
     let tag = json!({"token":"extension-group"});
-    let gateway = fixture.gateway();
     let mut pending = std::pin::pin!(gateway.call(
         external(),
         fixture.owner,
@@ -1297,24 +1210,21 @@ async fn tags_and_extensions_roundtrip_history_but_only_extensions_reach_project
         .send(Ok(reply))
         .unwrap();
     let result = drive(&mut fixture.app, &mut pending).await.unwrap();
-    let message = &json!(result)[0];
+    let message = &json!(result.materialize().unwrap())[0];
     assert_eq!(message["extension"], output_extension);
     assert_eq!(message["tag"], tag);
     assert!(message.get("session_extension").is_none());
 
-    let HostOutput::Message(saved) = fixture.host(Host::HistoryAppend(result)).await.unwrap()
-    else {
-        panic!("history")
-    };
-    assert_eq!(json!(saved)[0]["extension"], output_extension);
-    let history = fixture.history();
-    assert_eq!(
-        history
-            .iter()
-            .filter(|r| r.kind == "message" && r.payload["extension"] == opaque)
-            .count(),
-        4
-    );
+    fixture
+        .value(Host::Append {
+            block: "recent".into(),
+            messages: result,
+        })
+        .await;
+    let saved = fixture.read("recent").await;
+    assert_eq!(saved.len(), 5);
+    assert!(saved[..4].iter().all(|m| m["extension"] == opaque));
+    assert_eq!(&saved[4], message);
 }
 
 #[test]
@@ -1335,7 +1245,7 @@ fn invalid_messages_fail_at_typed_input_boundary() {
     ) {
         assert!(
             serde_json::from_value(json!([bad]))
-                .map(Host::HistoryAppend)
+                .map(Host::Send)
                 .is_err(),
             "{bad}"
         );
@@ -1489,7 +1399,8 @@ async fn batch_collects_forced_abort_and_returned_background_replies_without_los
         .unwrap();
     assert_eq!(tasks.abort_unreturned(&turn), 1);
     let reply = drive(&mut fixture.app, pending_reply).await.unwrap();
-    let results = json!(reply);
+    assert!(!reply.is_materialized());
+    let results = json!(reply.materialize().unwrap());
     let results = results.as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["tool_call_id"], "pending");
@@ -1546,7 +1457,7 @@ async fn malformed_identifiable_arguments_fail_locally_but_ambiguous_batches_nev
         );
     }
     assert_eq!(f.tool_submissions.lock().unwrap().len(), 2);
-    assert!(f.history().iter().all(|r| r.kind != "message"));
+    assert_eq!(storage_core::token_usage(f.storage()).inference_count, 0);
     assert_eq!(f.audits().last().unwrap().payload["succeeded"], false);
 }
 
@@ -1722,7 +1633,7 @@ async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation(
     .unwrap();
     let file = dir.join("content.md");
     fs::write(&file, "original").unwrap();
-    f.create("session", false).await;
+    f.create("session").await;
     f.set("session", json!([user("stored")])).await;
     let action = "session + @message:scope/name:dev + session";
     let first = f.read(action).await;
@@ -1990,7 +1901,7 @@ async fn source_validation_precedes_writes_and_audits_use_real_driver_identity()
         .unwrap_err();
         assert_eq!(error.kind, "SourceInvalid");
     }
-    assert!(f.history().is_empty());
+    assert!(f.audits().is_empty());
     let reply = drive(
         &mut f.app,
         g.host_with_id(
@@ -2028,22 +1939,18 @@ async fn audit_failure_after_execution_reports_commit_unknown_and_fails_drain() 
 }
 
 #[tokio::test]
-async fn ready_wake_and_send_use_the_agent_wait_slot_without_a_vm() {
+async fn ready_and_send_use_the_bound_creator_mailbox_without_a_vm() {
     let mut f = Fixture::new();
-    f.restart_agent();
+    let compact = || Host::DriverSend(json!({"type":"compact"}));
+    assert!(f.host(compact()).await.is_err());
+    let mut input = f.bind_creator();
     f.value(Host::Ready).await;
     assert_eq!(f.agent().state(), AgentState::Running);
     assert!(!f.app.world().contains_component::<DriverLuaVm>(f.owner));
-    f.value(Host::Wake).await;
-    let slot = f.agent().wake_slot();
-    drive(&mut f.app, agent_core::AgentWakeSlot::wait(slot))
-        .await
-        .unwrap();
-    f.create("pending", true).await;
     for invalid in [
         json!([]),
         json!([{"type":"assistant"}]),
-        json!([{"type":"user","content":"forged","sequence":1}]),
+        json!([user("partial"), {"type":"assistant"}]),
     ] {
         assert!(
             f.host(Host::Send(serde_json::from_value(invalid).unwrap()))
@@ -2051,14 +1958,76 @@ async fn ready_wake_and_send_use_the_agent_wait_slot_without_a_vm() {
                 .is_err()
         );
     }
-    let mut wait = std::pin::pin!(agent_core::AgentWakeSlot::wait(f.agent().wake_slot()));
-    assert!(futures_util::poll!(&mut wait).is_pending());
+    assert!(input.try_recv().is_err());
     f.value(Host::Send(
-        serde_json::from_value(json!([user("hello")])).unwrap(),
+        serde_json::from_value(json!([user("hello"), user("again")])).unwrap(),
     ))
     .await;
-    drive(&mut f.app, wait).await.unwrap();
-    assert_eq!(f.read("pending").await, [user("hello")]);
+    f.value(compact()).await;
+    assert_eq!(input.try_recv().unwrap(), user("hello"));
+    assert_eq!(input.try_recv().unwrap(), user("again"));
+    assert_eq!(input.try_recv().unwrap(), json!({"type":"compact"}));
+    assert!(input.try_recv().is_err());
+    drop(input);
+    assert!(f.host(compact()).await.is_err());
+}
+
+#[tokio::test]
+async fn only_the_creator_can_publish_state_and_notifications_without_auditing_payloads() {
+    let mut f = Fixture::new();
+    let _input = f.bind_creator();
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let observed = updates.clone();
+    f.app
+        .world_mut()
+        .insert_resource(agent_core::AgentUpdateContext::new(
+            |_, _, _| vec![],
+            move |_, value| observed.lock().unwrap().push(value),
+        ));
+    f.value(Host::Ready).await;
+    let state = json!({"phase":"private state"});
+    let event = json!({"type":"error","message":"private failure"});
+    let gateway = f.gateway();
+    let source = MclSource::Entity {
+        entity: f.agent().parent(),
+        address: "/unit".into(),
+        instance: Some(f.agent().creator_execution_id().unwrap().into()),
+    };
+    let owner = f.owner;
+    let publish = |action| gateway.host(source.clone(), owner, Default::default(), action);
+    for action in [
+        Host::SetDriverState(Some(state.clone())),
+        Host::Notify(event.clone()),
+    ] {
+        assert_eq!(
+            f.host(action.clone()).await.unwrap_err().kind,
+            "SourceInvalid"
+        );
+        drive(&mut f.app, publish(action)).await.unwrap();
+    }
+    assert_eq!(f.agent().driver_state(), Some(state.clone()));
+    drive(&mut f.app, publish(Host::SetDriverState(None)))
+        .await
+        .unwrap();
+    assert!(f.agent().driver_state().is_none());
+    use agent_core::AgentPublicUpdate::{DriverState, Notification};
+    assert!(matches!(
+        updates.lock().unwrap().as_slice(),
+        [DriverState(Some(value)), Notification(notice), DriverState(None)]
+            if value == &state && notice == &event
+    ));
+    let audits = f.audits();
+    assert!(
+        audits
+            .iter()
+            .all(|r| !r.payload.to_string().contains("private"))
+    );
+    let outcomes: Vec<_> = audits
+        .iter()
+        .filter(|r| r.content.starts_with("agent.driver."))
+        .map(|r| r.payload["succeeded"].as_bool().unwrap())
+        .collect();
+    assert_eq!(outcomes, [false, true, false, true, true]);
 }
 
 #[tokio::test]
@@ -2439,9 +2408,18 @@ fn workspace_database(root: &std::path::Path) -> workspace_core::WorkspaceDataba
 }
 
 #[tokio::test]
-async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_cleanup() {
-    let source =
-        include_str!("../../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
+async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cleanup() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .unwrap();
+    let runner = std::env::var_os("MARGATROID_TEST_RUNNER")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target/debug/margatroid"));
+    assert!(
+        runner.is_file(),
+        "build the runner with cargo build -p margatroid"
+    );
     for kind in [
         InferenceErrorKind::ResponseStatus,
         InferenceErrorKind::CleanupFailed,
@@ -2452,54 +2430,24 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
         fixture
             .app
             .world_mut()
-            .remove_component::<AgentInferenceConfig>(fixture.owner);
-        fixture
-            .app
-            .world_mut()
             .insert_resource(inference_core::ModelObserverFactory::new(|_| {
                 Arc::new(|_| {})
             }));
         fixture.auto_inference.store(false, Ordering::Release);
-        fixture.app.add_plugin(LuaRuntimePlugin::new());
-        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let signal = exited.clone();
-        fixture.app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut core_plugin::World| {
-                if world
-                    .event_reader::<lua_runtime_core::DriverLuaVmExited>()
-                    .into_iter()
-                    .next()
-                    .is_some()
-                {
-                    signal.store(true, Ordering::Release);
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let events = notifications.clone();
+        let sync = agent_core::AgentUpdateContext::new(
+            |_, _, _| vec![],
+            move |owner, update| {
+                if let agent_core::AgentPublicUpdate::Notification(value) = update {
+                    events.lock().unwrap().push((owner, value));
                 }
-            })
-            .on::<lua_runtime_core::DriverLuaVmExited>(),
-        );
-
-        tool_plugin::install_lua_services(&mut fixture.app);
-        let services = fixture
-            .app
-            .world()
-            .get_resource::<LuaServices>()
-            .unwrap()
-            .clone();
-        fixture.app.world_mut().insert_resource(LuaServices::new(
-            move |identity, method, arguments| {
-                let services = services.clone();
-                Box::pin(async move {
-                    match method.as_str() {
-                        "agent_create" => Ok(json!({"address":"/unit/test"})),
-                        "task_return_result" | "tools_register" => Ok(json!({})),
-                        "task_receive" => {
-                            std::future::pending::<Result<Value, LuaRuntimeError>>().await
-                        }
-                        _ => services.call(identity, method, arguments).await,
-                    }
-                })
             },
-        ));
+        );
+        fixture
+            .app
+            .add_plugin(tool_plugin::ToolPlugin::new().with_runner_path(&runner))
+            .add_plugin(agent_plugin::AgentPlugin::new(sync));
         fixture
             .app
             .world_mut()
@@ -2532,50 +2480,48 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
                 workspace_database(fixture.root.path()),
             ),
         );
-        // Run the bundled initialization list; fake only resource imports and inference.
-        let initial: Value = toml::from_str(include_str!(
-            "../../../../resources/agent-drivers/margatroid/assistant/dev/setting.toml"
-        ))
-        .unwrap();
-        for (key, v) in initial.as_object().unwrap() {
-            fixture.value(config(key, v.clone())).await;
-        }
-        let resources =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources");
+        fixture
+            .app
+            .world_mut()
+            .insert_component(workspace, ToolTasks::new());
+        let resources = root.join("resources");
+        let path = resources.join("agent-drivers/margatroid/assistant/dev/main.lua");
         fixture
             .app
             .world_mut()
             .insert_resource(address::ResourceRoots::new(resources));
-        fixture.restart_agent();
-        let context = LuaValue::from_json(json!({"workspace": {"address":"/unit"}})).unwrap();
-        let argument =
-            LuaValue::from_json(json!({"node_name":"test", "alias":"Bundled fixture", "path":"."}))
-                .unwrap();
-        let environment = LuaEnvironment {
-            globals: std::collections::BTreeMap::from([
-                ("execution_context".into(), LuaBinding::Value(context)),
-                ("argument".into(), LuaBinding::Value(argument)),
-            ]),
-            modules: Default::default(),
-        };
-        let (sender, mut started) = oneshot::channel();
-        fixture.app.world().send_event(StartDriverLuaVm {
-            owner: fixture.owner,
-            workspace,
-            program: LuaProgram {
-                source: source.to_owned(),
-                origin: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../resources/agent-drivers/margatroid")
-                    .join("assistant")
-                    .join("dev/main.lua"),
-            },
-            environment,
+        let (sender, started) = oneshot::channel();
+        fixture.app.world().send_event(ToolExecuteRequest::Path {
+            initiator: workspace,
+            path,
+            arguments: json!({"node_name":"bundled", "alias":"Bundled fixture", "path":"."}),
             reply: Arc::new(Mutex::new(Some(sender))),
         });
-        let instance = drive(&mut fixture.app, &mut started)
-            .await
-            .unwrap()
+        let response = drive(&mut fixture.app, started).await.unwrap().unwrap();
+        assert!(!response.failed, "{response:?}");
+        fixture.owner = fixture
+            .app
+            .world()
+            .entity_by_address("/unit/bundled")
             .unwrap();
+        let task = fixture
+            .app
+            .world()
+            .get_component::<ToolTasks>(workspace)
+            .unwrap()
+            .get(fixture.agent().task_id())
+            .unwrap();
+        assert_eq!(
+            fixture.agent().creator_execution_id(),
+            Some(task.execution_id())
+        );
+        assert_eq!(
+            fixture.agent().driver_state(),
+            Some(json!({"phase":"idle"}))
+        );
+        for name in ["recent", "compact", "history", "compact_saved"] {
+            assert!(fixture.read(name).await.is_empty());
+        }
         // Model selection belongs to the caller after the main Driver is ready.
         assert!(
             fixture
@@ -2588,13 +2534,6 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
         fixture
             .value(Host::SetModel(json!({"model":"test/model"})))
             .await;
-        let waiting = fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .wake_slot();
-        tick_until(&mut fixture.app, || waiting.lock().unwrap().is_waiting()).await;
         fixture
             .value(Host::Send(
                 serde_json::from_value(json!([user("hello")])).unwrap(),
@@ -2603,7 +2542,12 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
         let recorded = fixture.inference.clone();
         tick_until(&mut fixture.app, || !recorded.lock().unwrap().is_empty()).await;
         let request = recorded.lock().unwrap()[0].clone();
-        assert!(request.tag.as_ref().unwrap()["token"].is_string());
+        assert!(request.tag.is_none());
+        assert_eq!(
+            fixture.agent().driver_state(),
+            Some(json!({"phase":"inference"}))
+        );
+        assert_eq!(fixture.read("recent").await, [user("hello")]);
         let (active, release) = attach_worker(&mut fixture, &request);
         request
             .reply
@@ -2613,162 +2557,147 @@ async fn bundled_driver_records_recoverable_errors_but_stops_on_unconfirmed_clea
             .unwrap()
             .send(Err(InferenceError::new(kind, "safe inference failure")))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
         if kind == InferenceErrorKind::CleanupFailed {
-            // Fatal failures must not trigger further history writes or a retry. The
-            // runtime joins an exited Driver itself before removing the VM component.
-            while fixture
-                .app
-                .world()
-                .contains_component::<DriverLuaVm>(fixture.owner)
-            {
-                fixture.app.tick();
-                assert!(Instant::now() < deadline, "Driver cleanup did not settle");
-                tokio::task::yield_now().await;
-            }
-            assert!(exited.load(Ordering::Acquire));
+            // Closing the creator must still wait for the actual inference worker.
+            tick_until(&mut fixture.app, || active.cancel.is_cancelled()).await;
+            assert!(!active.is_finished());
             assert_eq!(recorded.lock().unwrap().len(), 1);
             let audits = fixture.audits();
             let last = audits.last().unwrap();
             assert_eq!(last.payload["operation"], "inference");
             assert_eq!(last.payload["id"], request.id);
             assert_eq!(last.payload["error"], "CleanupFailed");
-            assert!(
-                !fixture
-                    .history()
-                    .iter()
-                    .any(|r| r.payload["type"] == "error")
-            );
+            assert!(notifications.lock().unwrap().is_empty());
             let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
-            assert!(logs.iter().any(|log| log.record.stage == "execute"
-                && log.record.message.contains("safe inference failure")));
+            assert!(
+                logs.iter()
+                    .any(|log| log.record.message.contains("safe inference failure"))
+            );
             release.send(()).unwrap();
             active.wait_finished().await.unwrap();
             assert!(fixture.drain().await.is_err());
+            let failure = drive(&mut fixture.app, task.finish()).await.unwrap_err();
+            assert_eq!(failure.kind, tool_core::ToolErrorKind::CleanupFailed);
             continue;
         }
-        loop {
-            fixture.app.tick();
-            if fixture
-                .history()
-                .iter()
-                .any(|record| record.kind == "message" && record.payload["type"] == "error")
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Driver did not record inference error"
-            );
-            tokio::task::yield_now().await;
-        }
-        assert!(!exited.load(Ordering::Acquire));
-        assert_eq!(
-            fixture
-                .app
-                .world()
-                .get_component::<Agent>(fixture.owner)
-                .unwrap()
-                .state(),
-            AgentState::Running
-        );
+        tick_until(&mut fixture.app, || {
+            !notifications.lock().unwrap().is_empty()
+        })
+        .await;
+        assert!(!task.cancel_token().is_cancelled());
+        assert_eq!(fixture.agent().state(), AgentState::Running);
         assert_eq!(fixture.agent().turn(), &request.turn);
-        let history = fixture.history();
-        let error = history
-            .iter()
-            .find(|r| r.kind == "message" && r.payload["type"] == "error")
-            .unwrap();
-        assert_eq!(error.payload["code"], format!("{kind:?}"));
-        assert_eq!(error.payload["request_id"], request.id);
-        assert_eq!(
-            error.payload["tag"]["token"],
-            request.tag.as_ref().unwrap()["token"]
-        );
-        assert_eq!(error.payload["message"], "safe inference failure");
+        let (owner, error) = notifications.lock().unwrap()[0].clone();
+        assert_eq!(owner, fixture.owner);
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], format!("{kind:?}"));
+        assert_eq!(error["request_id"], request.id);
+        assert_eq!(error["message"], "safe inference failure");
         assert!(!active.cancel.is_cancelled());
         assert!(!active.is_finished());
         release.send(()).unwrap();
         active.wait_finished().await.unwrap();
         fixture.auto_inference.store(true, Ordering::Release);
+        let retry = matches!(
+            kind,
+            InferenceErrorKind::RequestFailed | InferenceErrorKind::Timeout
+        );
+        let phase = if retry { "idle" } else { "failed" };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .turn()
-            .is_some()
+        while fixture.agent().turn().is_some()
+            || fixture.agent().driver_state() != Some(json!({"phase":phase}))
         {
             fixture.app.tick();
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let retry = matches!(
-            kind,
-            InferenceErrorKind::RequestFailed | InferenceErrorKind::Timeout
-        );
         assert_eq!(recorded.lock().unwrap().len(), if retry { 2 } else { 1 });
+        assert_eq!(notifications.lock().unwrap().len(), 1);
+        assert!(fixture.read("history").await.is_empty());
+        assert_eq!(
+            fixture.read("recent").await.len(),
+            if retry { 2 } else { 1 }
+        );
+        assert!(
+            fixture
+                .audits()
+                .iter()
+                .all(|r| !r.payload.to_string().contains("safe inference failure"))
+        );
         let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
         assert!(
             logs.iter()
                 .any(|log| log.record.message == "safe inference failure"
-                    && log.record.stage == "script")
+                    && log.record.stage == "execute"
+                    && log.record.level == storage_core::AgentLogLevel::Warn)
         );
-        assert!(!exited.load(Ordering::Acquire));
-        let (sender, mut stopped) = oneshot::channel();
-        fixture.app.world().send_event(StopDriverLuaVm {
-            instance,
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        drive(&mut fixture.app, &mut stopped)
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(!task.cancel_token().is_cancelled());
+        drive(&mut fixture.app, task.finish()).await.unwrap();
+        assert!(task.is_cleanup_complete());
     }
 }
 
 #[tokio::test]
-async fn history_records_are_distinct_from_messages_and_invalid_records_do_not_append() {
+async fn cumulative_usage_is_committed_once_per_inference_and_survives_restore() {
     let mut f = Fixture::new();
-    let turn = f.start().await;
-    for entry in [
-        json!({"type":"tag","tag":{"token":"group"}}),
-        json!({"type":"error","code":"Timeout","message":"private failure","tag":{"token":"group"}}),
-    ] {
-        f.value(Host::Record(entry)).await;
+    f.auto_inference.store(false, Ordering::Release);
+    f.create("recent").await;
+    f.snapshot(None).await;
+    let mut usage = storage_core::subscribe_usage(f.storage());
+    let gateway = f.gateway();
+    let requests = f.inference.clone();
+    for index in 0..2 {
+        let mut job = std::pin::pin!(gateway.call(
+            external(),
+            f.owner,
+            Default::default(),
+            infer(json!([user("private input")]), None)
+        ));
+        assert!(futures_util::poll!(&mut job).is_pending());
+        tick_until(&mut f.app, || requests.lock().unwrap().len() > index).await;
+        let request = requests.lock().unwrap()[index].clone();
+        let mut reply = response();
+        reply.usage = Some(InferenceUsage {
+            input_tokens: 10,
+            output_tokens: 3,
+            cache_hit_tokens: (index == 0).then_some(4),
+        });
+        request
+            .reply
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send(Ok(reply))
+            .unwrap();
+        let result = drive(&mut f.app, job).await.unwrap();
+        assert!(!result.is_materialized());
+        assert!(usage.has_changed().unwrap());
+        assert_eq!(usage.borrow_and_update().inference_count, index as u64 + 1);
+        for _ in 0..2 {
+            f.value(Host::Append {
+                block: "recent".into(),
+                messages: result.clone(),
+            })
+            .await;
+        }
+        assert!(!usage.has_changed().unwrap());
     }
-    for invalid in [
-        user("not a diagnostic"),
-        json!({"type":"tag","sequence":1,"tag":{}}),
-        json!({"type":"error","message":false}),
-    ] {
-        assert_eq!(
-            f.host(Host::Record(invalid)).await.unwrap_err().kind,
-            "InvalidRecord"
-        );
-    }
-    let records: Vec<_> = f
-        .history()
-        .into_iter()
-        .filter(|r| r.kind == "message")
-        .collect();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].payload["type"], "tag");
-    assert_eq!(records[1].payload["type"], "error");
-    for r in records {
-        assert_eq!(r.turn.as_ref(), Some(&turn));
-        assert_eq!(r.payload["tag"]["token"], "group");
-    }
-    let audits: Vec<_> = f
-        .audits()
-        .into_iter()
-        .filter(|r| r.payload["operation"] == "history.record")
-        .collect();
-    assert_eq!(audits.len(), 5);
-    for (i, r) in audits.iter().enumerate() {
-        assert_eq!(r.payload["succeeded"], i < 2);
-        assert!(!r.payload.to_string().contains("private failure"));
-    }
+    let total = *usage.borrow();
+    assert_eq!((total.input_tokens, total.output_tokens), (20, 6));
+    assert_eq!(
+        (total.cache_hit_tokens, total.cache_reported_input_tokens),
+        (4, 10)
+    );
+    assert_eq!(f.read("recent").await.len(), 4);
+    let refs = storage_core::with_pages(f.storage(), |pages| pages.read("recent")).unwrap();
+    assert_eq!(refs.items()[0], refs.items()[1]);
+    assert_eq!(refs.items()[2], refs.items()[3]);
+    assert_ne!(refs.items()[0], refs.items()[2]);
+    f.restore(1).await;
+    assert!(f.read("recent").await.is_empty());
+    assert_eq!(storage_core::token_usage(f.storage()), total);
+    assert!(!usage.has_changed().unwrap());
 }
 
 #[tokio::test]

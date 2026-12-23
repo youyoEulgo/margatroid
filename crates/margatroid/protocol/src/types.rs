@@ -70,11 +70,6 @@ pub enum ClientMessage {
     AgentTaskReq { id: String, message: AgentTargetDto },
     #[serde(rename = "agent.usage.req")]
     AgentUsageReq { id: String, message: AgentTargetDto },
-    #[serde(rename = "agent.history.req")]
-    AgentHistoryReq {
-        id: String,
-        message: AgentRecordsQueryDto,
-    },
     #[serde(rename = "agent.log.req")]
     AgentLogReq {
         id: String,
@@ -84,6 +79,11 @@ pub enum ClientMessage {
     AgentMclReq {
         id: String,
         message: AgentRecordsQueryDto,
+    },
+    #[serde(rename = "agent.driver.send")]
+    AgentDriverSend {
+        id: String,
+        message: AgentDriverSendDto,
     },
     #[serde(rename = "agent.message.send")]
     AgentMessageSend {
@@ -147,9 +147,12 @@ pub enum ClientMessage {
         message: AgentBlockEditDto,
     },
     #[serde(rename = "agent.block.snapshot")]
-    AgentBlockSnapshot { id: String, message: AgentBlockDto },
+    AgentBlockSnapshot {
+        id: String,
+        message: AgentBlockSnapshotDto,
+    },
     #[serde(rename = "agent.block.snapshots")]
-    AgentBlockSnapshots { id: String, message: AgentBlockDto },
+    AgentBlockSnapshots { id: String, message: AgentTargetDto },
     #[serde(rename = "agent.block.restore")]
     AgentBlockRestore {
         id: String,
@@ -162,8 +165,6 @@ pub enum ClientMessage {
         id: String,
         message: AgentTurnAbortDto,
     },
-    #[serde(rename = "agent.wake")]
-    AgentWake { id: String, message: AgentTargetDto },
     #[serde(rename = "agent.tool.import")]
     AgentToolImport {
         id: String,
@@ -193,10 +194,10 @@ impl ClientMessage {
             Self::AgentTurnAbort { id, .. } => id,
             Self::AgentTaskReq { id, .. } => id,
             Self::AgentUsageReq { id, .. } => id,
-            Self::AgentHistoryReq { id, .. } => id,
             Self::AgentLogReq { id, .. } => id,
             Self::AgentMclReq { id, .. } => id,
-            Self::AgentMessageSend { id, .. }
+            Self::AgentDriverSend { id, .. }
+            | Self::AgentMessageSend { id, .. }
             | Self::AgentEvaluate { id, .. }
             | Self::AgentConfigGet { id, .. }
             | Self::AgentConfigSet { id, .. }
@@ -215,7 +216,6 @@ impl ClientMessage {
             | Self::AgentBlockRestore { id, .. }
             | Self::AgentTurnStart { id, .. }
             | Self::AgentTurnFinish { id, .. }
-            | Self::AgentWake { id, .. }
             | Self::AgentToolImport { id, .. }
             | Self::AgentToolCall { id, .. } => id,
         }
@@ -359,15 +359,13 @@ pub enum ServerMessage {
         revision: u64,
         usage: AgentTokenUsageDto,
     },
-    AgentHistoryRes {
-        id: String,
-        success: bool,
+    AgentDriverNotify {
         address: AddressDto,
-
-        records: Option<Vec<HistoryMessageDto>>,
-        next_before_sequence: Option<u64>,
-        next_after_sequence: Option<u64>,
-        error: Option<ProtocolErrorDto>,
+        value: Value,
+    },
+    AgentBlockSync {
+        address: AddressDto,
+        revision: u64,
     },
     AgentLogRes {
         id: String,
@@ -401,7 +399,6 @@ pub enum ServerMessage {
     },
     AgentMessageChunkSync {
         address: AddressDto,
-
         turn: Option<String>,
         tag: Option<Value>,
         generation: String,
@@ -414,10 +411,8 @@ pub enum ServerMessage {
 
         turn: Option<String>,
         tag: Option<Value>,
-        generation: Option<String>,
-        history_sequence: Option<u64>,
+        generation: String,
         message: AgentMessageDto,
-        error: Option<ProtocolErrorDto>,
     },
     AgentOperationResult(AgentOperationResultDto),
 }
@@ -609,21 +604,10 @@ pub(crate) enum ServerWire {
         revision: u64,
         usage: AgentTokenUsageDto,
     },
-    #[serde(rename = "agent.history.res")]
-    AgentHistoryRes {
-        id: String,
-        success: bool,
-        address: AddressDto,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        records: Option<Vec<HistoryMessageDto>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_before_sequence: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_after_sequence: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<ProtocolErrorDto>,
-    },
+    #[serde(rename = "agent.driver.notify")]
+    AgentDriverNotify { address: AddressDto, value: Value },
+    #[serde(rename = "agent.block.sync")]
+    AgentBlockSync { address: AddressDto, revision: u64 },
     #[serde(rename = "agent.log.res")]
     AgentLogRes {
         id: String,
@@ -669,7 +653,6 @@ pub(crate) enum ServerWire {
     #[serde(rename = "agent.message.chunk.sync")]
     AgentMessageChunkSync {
         address: AddressDto,
-
         turn: Option<String>,
         tag: Option<Value>,
         generation: String,
@@ -683,10 +666,8 @@ pub(crate) enum ServerWire {
 
         turn: Option<String>,
         tag: Option<Value>,
-        generation: Option<String>,
-        history_sequence: Option<u64>,
+        generation: String,
         message: AgentMessageDto,
-        error: Option<ProtocolErrorDto>,
     },
     #[serde(untagged)]
     AgentOperationResult(AgentOperationResultDto),
@@ -851,25 +832,12 @@ impl From<ServerMessage> for ServerWire {
                 revision,
                 usage,
             },
-            ServerMessage::AgentHistoryRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            } => Self::AgentHistoryRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            },
+            ServerMessage::AgentDriverNotify { address, value } => {
+                Self::AgentDriverNotify { address, value }
+            }
+            ServerMessage::AgentBlockSync { address, revision } => {
+                Self::AgentBlockSync { address, revision }
+            }
             ServerMessage::AgentLogRes {
                 id,
                 success,
@@ -916,7 +884,6 @@ impl From<ServerMessage> for ServerWire {
             }
             ServerMessage::AgentMessageChunkSync {
                 address,
-
                 turn,
                 tag,
                 generation,
@@ -925,7 +892,6 @@ impl From<ServerMessage> for ServerWire {
                 reasoning,
             } => Self::AgentMessageChunkSync {
                 address,
-
                 turn,
                 tag,
                 generation,
@@ -939,18 +905,14 @@ impl From<ServerMessage> for ServerWire {
                 turn,
                 tag,
                 generation,
-                history_sequence,
                 message,
-                error,
             } => Self::AgentMessageFullSync {
                 address,
 
                 turn,
                 tag,
                 generation,
-                history_sequence,
                 message,
-                error,
             },
             ServerMessage::AgentOperationResult(v) => Self::AgentOperationResult(v),
         }
@@ -1114,25 +1076,12 @@ impl From<ServerWire> for ServerMessage {
                 revision,
                 usage,
             },
-            ServerWire::AgentHistoryRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            } => Self::AgentHistoryRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            },
+            ServerWire::AgentDriverNotify { address, value } => {
+                Self::AgentDriverNotify { address, value }
+            }
+            ServerWire::AgentBlockSync { address, revision } => {
+                Self::AgentBlockSync { address, revision }
+            }
             ServerWire::AgentLogRes {
                 id,
                 success,
@@ -1179,7 +1128,6 @@ impl From<ServerWire> for ServerMessage {
             }
             ServerWire::AgentMessageChunkSync {
                 address,
-
                 turn,
                 tag,
                 generation,
@@ -1188,7 +1136,6 @@ impl From<ServerWire> for ServerMessage {
                 reasoning,
             } => Self::AgentMessageChunkSync {
                 address,
-
                 turn,
                 tag,
                 generation,
@@ -1202,18 +1149,14 @@ impl From<ServerWire> for ServerMessage {
                 turn,
                 tag,
                 generation,
-                history_sequence,
                 message,
-                error,
             } => Self::AgentMessageFullSync {
                 address,
 
                 turn,
                 tag,
                 generation,
-                history_sequence,
                 message,
-                error,
             },
             ServerWire::AgentOperationResult(v) => Self::AgentOperationResult(v),
         }
@@ -1226,7 +1169,7 @@ impl Serialize for ServerMessage {
         if value.get("success") == Some(&Value::Bool(true))
             && matches!(
                 value["type"].as_str(),
-                Some("agent.history.res" | "agent.log.res" | "agent.mcl.res")
+                Some("agent.log.res" | "agent.mcl.res")
             )
         {
             for key in ["next_before_sequence", "next_after_sequence"] {
@@ -1284,13 +1227,14 @@ impl ServerMessage {
             Self::AgentTaskSync { .. } => None,
             Self::AgentUsageRes { id, .. } => Some(id),
             Self::AgentUsageSync { .. } => None,
-            Self::AgentHistoryRes { id, .. } => Some(id),
             Self::AgentLogRes { id, .. } => Some(id),
             Self::AgentLogSync { .. } => None,
             Self::AgentMclRes { id, .. } => Some(id),
             Self::AgentMclSync { .. } => None,
             Self::AgentMessageChunkSync { .. } => None,
-            Self::AgentMessageFullSync { .. } => None,
+            Self::AgentDriverNotify { .. }
+            | Self::AgentBlockSync { .. }
+            | Self::AgentMessageFullSync { .. } => None,
             Self::AgentOperationResult(v) => Some(&v.id),
         }
     }
@@ -1390,8 +1334,12 @@ pub struct AgentModelSetDto {
 pub struct AgentBlockCreateDto {
     pub address: AddressDto,
     pub block: String,
-    #[serde(default)]
-    pub temporary: bool,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDriverSendDto {
+    pub address: AddressDto,
+    pub value: Value,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1417,9 +1365,19 @@ pub struct AgentBlockDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AgentBlockSnapshotDto {
+    pub address: AddressDto,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_string"
+    )]
+    pub name: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentBlockRestoreDto {
     pub address: AddressDto,
-    pub block: String,
     pub id: u64,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1466,6 +1424,8 @@ pub struct WorkspaceAgentInfoDto {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStateDto {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub driver_state: Option<Value>,
     pub address: AddressDto,
     pub workspace: AddressDto,
 
@@ -1559,16 +1519,6 @@ pub struct TokenUsageDto {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HistoryMessageDto {
-    pub sequence: u64,
-    pub turn: Option<String>,
-    pub kind: String,
-    pub content: String,
-    pub payload: AgentMessageDto,
-    pub created_at_ms: u64,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentLogRecordDto {
     pub sequence: u64,
     pub created_at_ms: u64,
@@ -1596,8 +1546,6 @@ pub struct AgentMclRecordDto {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentMessageDto {
     System {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1614,8 +1562,6 @@ pub enum AgentMessageDto {
         content: String,
     },
     User {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1634,8 +1580,6 @@ pub enum AgentMessageDto {
         data: Vec<UserImageDto>,
     },
     Assistant {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1667,8 +1611,6 @@ pub enum AgentMessageDto {
         stop_reason: Option<String>,
     },
     ToolCall {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1689,60 +1631,6 @@ pub enum AgentMessageDto {
         data: Vec<UserImageDto>,
         failed: bool,
     },
-    Inject {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "message_tag"
-        )]
-        tag: Option<serde_json::Map<String, Value>>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "message_tag"
-        )]
-        extension: Option<serde_json::Map<String, Value>>,
-
-        #[serde(deserialize_with = "inject_messages")]
-        messages: Vec<AgentMessageDto>,
-    },
-    Error {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "message_tag"
-        )]
-        tag: Option<serde_json::Map<String, Value>>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "message_tag"
-        )]
-        extension: Option<serde_json::Map<String, Value>>,
-
-        message: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        details: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_id: Option<String>,
-    },
-    Tag {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence: Option<u64>,
-        tag: serde_json::Map<String, Value>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "message_tag"
-        )]
-        extension: Option<serde_json::Map<String, Value>>,
-    },
 }
 fn assistant_stop_reason<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -1762,37 +1650,6 @@ fn message_tag<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
     serde::Deserialize::deserialize(deserializer).map(Some)
 }
-fn inject_messages<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<AgentMessageDto>, D::Error> {
-    let messages = Vec::<AgentMessageDto>::deserialize(deserializer)?;
-    if messages.iter().any(|message| {
-        !matches!(
-            message,
-            AgentMessageDto::System { .. }
-                | AgentMessageDto::User { .. }
-                | AgentMessageDto::Assistant { .. }
-                | AgentMessageDto::ToolCall { .. }
-        )
-    }) {
-        return Err(serde::de::Error::custom(
-            "inject messages require a basic AgentMessage",
-        ));
-    }
-    Ok(messages)
-}
-impl AgentMessageDto {
-    pub fn sequence(&self) -> Option<u64> {
-        match self {
-            Self::System { sequence, .. } => *sequence,
-            Self::User { sequence, .. } => *sequence,
-            Self::Assistant { sequence, .. } => *sequence,
-            Self::ToolCall { sequence, .. } => *sequence,
-            Self::Inject { sequence, .. } => *sequence,
-            Self::Error { sequence, .. } | Self::Tag { sequence, .. } => *sequence,
-        }
-    }
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentOperationResultDto {
@@ -1810,6 +1667,8 @@ pub struct AgentOperationResultDto {
 pub enum AgentOperationResultKind {
     #[serde(rename = "agent.message.send.result")]
     MessageSend,
+    #[serde(rename = "agent.driver.send.result")]
+    DriverSend,
     #[serde(rename = "agent.evaluate.result")]
     Evaluate,
     #[serde(rename = "agent.config.get.result")]
@@ -1846,8 +1705,6 @@ pub enum AgentOperationResultKind {
     TurnStart,
     #[serde(rename = "agent.turn.finish.result")]
     TurnFinish,
-    #[serde(rename = "agent.wake.result")]
-    Wake,
     #[serde(rename = "agent.tool.import.result")]
     ToolImport,
     #[serde(rename = "agent.tool.call.result")]

@@ -1,6 +1,6 @@
 # prompt_resource_core
 
-本 crate 同步读取 `message.toml` 和引用文件，返回有序的 `margatroid_message::Message`。
+本 crate 同步读取 `message.toml` 和引用文件，返回有序的 `margatroid_message::MessageSequence`。
 
 ## 主要对象
 
@@ -16,10 +16,10 @@
 
 ```rust
 use std::path::Path;
-use margatroid_message::Message;
+use margatroid_message::MessageSequence;
 use prompt_resource_core::{read_message_resource, PromptReadLimits, PromptResourceError};
 
-fn load(entry: &Path) -> Result<Message, PromptResourceError> {
+fn load(entry: &Path) -> Result<MessageSequence, PromptResourceError> {
     read_message_resource(entry, &PromptReadLimits::default())
 }
 ```
@@ -30,7 +30,7 @@ fn load(entry: &Path) -> Result<Message, PromptResourceError> {
 
 ## 消息资源元数据
 
-`read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<margatroid_message::Message, PromptResourceError>`
+`read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<margatroid_message::MessageSequence, PromptResourceError>`
 直接接收清单文件路径。`message.toml` 根表只含非空 `messages` 数组，例如：
 
 ```toml
@@ -58,7 +58,7 @@ data = [{ media_type = "image/png", file = "assets/view.png" }]
 
 `content` 可直接写字符串，或只提供 `file` 读取 UTF-8 原文。`data` 每项严格为字符串 `media_type`、`file`，
 读取后保留 `media_type`，以标准 Base64 字符串 `data` 替换 `file`。按原序交给 `AgentMessage` 反序列化校验，
-全部成功才构造 `Message`；失败返回可用 `Display` 显示的错误，不交付部分结果。
+全部成功才构造 `MessageSequence`；失败返回可用 `Display` 显示的错误，不交付部分结果。
 
 清单和载荷均须为普通文件。引用以清单父目录为根，使用相对路径，不允许绝对路径、`..`、反斜杠、冒号或符号链接。
 `manifest_bytes` 限制清单原始字节；`content_bytes` 是整组消息共享的额度，累计内联及外部正文的 UTF-8 字节和编码前的媒体字节，重复引用重复计费。

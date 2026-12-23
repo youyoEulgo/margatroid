@@ -41,7 +41,7 @@ pub(crate) struct ToolExecutionContext {
     pub configuration: Option<ToolConfiguration>,
     pub handle: ToolTaskHandle,
     pub tasks: ToolTasks,
-    pub input: mpsc::UnboundedReceiver<Value>,
+    pub input: tool_core::ToolTaskInput,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -202,7 +202,7 @@ pub(crate) type PendingResponse = oneshot::Sender<Result<Value, ToolError>>;
 pub(crate) struct WorkerBridge {
     pub output: tokio::sync::Mutex<tokio::io::Stdout>,
     pub pending: Mutex<BTreeMap<String, PendingResponse>>,
-    pub input: tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>,
+    pub input: tokio::sync::Mutex<mpsc::Receiver<Value>>,
     pub sequence: AtomicU64,
     pub finish: CancellationToken,
 }

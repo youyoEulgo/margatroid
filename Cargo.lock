@@ -2445,6 +2445,7 @@ name = "storage_core"
 version = "0.1.0"
 dependencies = [
  "core_plugin",
+ "margatroid_message",
  "rusqlite",
  "serde",
  "serde_json",

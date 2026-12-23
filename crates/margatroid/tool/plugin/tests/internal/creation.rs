@@ -51,10 +51,11 @@ fn message_route_requires_unique_live_binding_for_workspace_task() {
         world.insert_component(child, address);
         world.insert_component(
             child,
-            agent_core::Agent::new(owner, owner, "creator".into(), root.path().into()),
+            agent_core::Agent::new(owner, owner, "creator".into(), root.path().into())
+                .with_creator_execution_id(task.execution_id().into()),
         );
         let storage = storage_core::open_storage(
-            &root.path().join(format!("state{i}.sqlite")),
+            &root.path().join(format!("node{i}/state.sqlite")),
             &root.path().join(format!("setting{i}.toml")),
             "[custom]\nvalue=1\n",
         )

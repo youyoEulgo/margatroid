@@ -18,6 +18,28 @@ fn host(kind: HostKind) -> (Lua, AnyUserData) {
 }
 
 #[test]
+fn table_result_unwrap_is_explicit_and_repeatable() {
+    let lua = Lua::new();
+    let good = host::table_outcome(&lua, Ok(json!([{"content":"ok"}]))).unwrap();
+    let bad = host::table_outcome(&lua, Err(mlua::Error::runtime("missing page"))).unwrap();
+    lua.globals().set("good", good).unwrap();
+    lua.globals().set("bad", bad).unwrap();
+    lua.load(
+        r#"
+        for i=1,2 do
+            local rows,err=good:unwrap()
+            assert(rows[1].content=='ok' and err==nil)
+            local v,e=bad:unwrap()
+            assert(v==nil and e.stage=='to_table' and e.message:find('missing page'))
+        end
+        assert(not pcall(function() good:unwrap(1) end))
+    "#,
+    )
+    .exec()
+    .unwrap();
+}
+
+#[test]
 fn entry_inputs_are_fresh_and_cannot_be_host_metadata() {
     let (lua, _) = host(HostKind::Tool);
     let argument = json!({"object":{}, "array":[], "nested":{"value":42},"null":null});
@@ -72,7 +94,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(margatroid.context.argument==nil and margatroid.context.arguments==nil and margatroid.context.binding==nil)
         assert(margatroid.context.kind=='tool' and margatroid.context.identity=='trusted')
         assert(margatroid.context.null == margatroid.data.null)
-        for _,field in ipairs({'context','files','data','text','process','mcl','message','block','history','config','turn','inference','agent','workspace','tools','task'}) do
+        for _,field in ipairs({'context','files','data','text','process','mcl','message','block','config','turn','inference','agent','workspace','tools','task'}) do
             assert(not pcall(function() margatroid[field]={} end))
         end
         assert(not pcall(function() margatroid() end))
@@ -80,14 +102,15 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(task_write==nil and process_open==nil and args==nil and context==nil)
         assert(margatroid.data.null ~= nil)
         assert(not pcall(function() margatroid.data.null = 'changed' end))
-        for _, old in ipairs({'version','arguments','null','tool','process_open','await_any',
+        for _, old in ipairs({'history','version','arguments','null','tool','process_open','await_any',
             'read_file','write_file','read_dir','metadata','canonicalize','json_encode',
             'json_decode','yaml_encode','yaml_decode','toml_encode','toml_decode',
             'base64_encode','base64_decode'}) do
             local ok, value = pcall(function() return margatroid[old] end)
             assert(not ok or value == nil, old)
         end
-        for _, name in ipairs({'files','data','text','process','mcl','message','block','history','config','turn','inference','agent','workspace','tools','task'}) do
+        assert(not pcall(function() margatroid.agent:wake() end))
+        for _, name in ipairs({'files','data','text','process','mcl','message','block','config','turn','inference','agent','workspace','tools','task'}) do
             assert(type(margatroid[name]) == 'userdata')
             assert(margatroid[name] == margatroid[name])
             assert(not pcall(function() margatroid[name].extra = true end))
@@ -207,13 +230,20 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
                 "restore",
             ],
         ),
-        ("history", &["append", "record"]),
         ("config", &["get", "set", "delete"]),
         ("inference", &["set_model"]),
         ("turn", &["start", "finish"]),
         (
             "agent",
-            &["create", "stop", "data_dir", "info", "ready", "wake"],
+            &[
+                "create",
+                "stop",
+                "data_dir",
+                "info",
+                "ready",
+                "set_driver_state",
+                "notify",
+            ],
         ),
         ("workspace", &["agents"]),
         (
@@ -234,13 +264,13 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
             ],
         ),
     ];
-    assert_eq!(groups.len(), 16);
+    assert_eq!(groups.len(), 15);
     assert_eq!(
         groups
             .iter()
             .map(|(_, methods)| methods.len())
             .sum::<usize>(),
-        53
+        52
     );
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, object) = host(kind);

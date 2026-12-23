@@ -114,7 +114,6 @@ enum NamespaceKind {
     Workspace,
     Mcl,
     Block,
-    History,
     Config,
     Inference,
     Turn,
@@ -122,7 +121,7 @@ enum NamespaceKind {
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 15] = [
         Self::Files,
         Self::Data,
         Self::Text,
@@ -133,7 +132,6 @@ impl NamespaceKind {
         Self::Workspace,
         Self::Mcl,
         Self::Block,
-        Self::History,
         Self::Config,
         Self::Inference,
         Self::Turn,
@@ -152,7 +150,6 @@ impl NamespaceKind {
             Self::Workspace => "workspace",
             Self::Mcl => "mcl",
             Self::Block => "block",
-            Self::History => "history",
             Self::Config => "config",
             Self::Inference => "inference",
             Self::Turn => "turn",
@@ -179,8 +176,6 @@ const OPERATIONS: &[Method] = &[
     (NamespaceKind::Block, "snapshot", "block_snapshot", true),
     (NamespaceKind::Block, "snapshots", "block_snapshots", true),
     (NamespaceKind::Block, "restore", "block_restore", true),
-    (NamespaceKind::History, "append", "history_append", true),
-    (NamespaceKind::History, "record", "history_record", true),
     (NamespaceKind::Config, "get", "config_get", true),
     (NamespaceKind::Config, "set", "config_set", true),
     (NamespaceKind::Config, "delete", "config_delete", true),
@@ -206,7 +201,13 @@ const OPERATIONS: &[Method] = &[
     (NamespaceKind::Turn, "start", "turn_start", true),
     (NamespaceKind::Turn, "finish", "turn_finish", true),
     (NamespaceKind::Agent, "ready", "agent_ready", true),
-    (NamespaceKind::Agent, "wake", "agent_wake", true),
+    (
+        NamespaceKind::Agent,
+        "set_driver_state",
+        "agent_set_driver_state",
+        true,
+    ),
+    (NamespaceKind::Agent, "notify", "agent_notify", true),
 ];
 const NAMESPACE_METHODS: &[Method] = &[
     (NamespaceKind::Mcl, "expression", "mcl_expression", false),
@@ -278,7 +279,7 @@ fn namespace_methods() -> impl Iterator<Item = &'static Method> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum HostOperation {
-    Create(String, bool),
+    Create(String),
     Set(String),
     Append(String),
     Insert(String, i64),
@@ -286,11 +287,9 @@ pub enum HostOperation {
     Clear(String),
     Move(String, String),
     Take(String),
-    Snapshot(String),
-    Snapshots(String),
-    Restore(String, u64),
-    HistoryAppend,
-    Record(Value),
+    Snapshot(Option<String>),
+    Snapshots,
+    Restore(u64),
     ConfigGet,
     ConfigSet(String, Value),
     ConfigDelete(String),
@@ -301,14 +300,8 @@ pub enum HostOperation {
     StartTurn,
     FinishTurn(String),
     Ready,
-    Wake,
-}
-
-pub fn is_history_record(value: &Value) -> bool {
-    matches!(
-        value.get("type").and_then(Value::as_str),
-        Some("tag" | "error")
-    )
+    SetDriverState(Option<Value>),
+    Notify(Value),
 }
 
 fn operation(
@@ -322,16 +315,7 @@ fn operation(
     let text = |s: &mlua::String| s.to_str().map(|s| s.to_string());
     let mut message = None;
     let op = match (key, args.into_vec().as_slice()) {
-        ("block_create", [Text(b), Table(t)]) => {
-            let mut temporary = false;
-            for pair in t.clone().pairs::<mlua::Value, mlua::Value>() {
-                match pair? {
-                    (Text(k), mlua::Value::Boolean(v)) if k == "temporary" => temporary = v,
-                    _ => return Err(invalid()),
-                }
-            }
-            Create(text(b)?, temporary)
-        }
+        ("block_create", [Text(b)]) => Create(text(b)?),
         ("block_set" | "block_append", [Text(b), UserData(m)]) => {
             message = Some(m.clone());
             if key == "block_set" {
@@ -348,22 +332,10 @@ fn operation(
         ("block_clear", [Text(b)]) => Clear(text(b)?),
         ("block_move", [Text(a), Text(b)]) => Move(text(a)?, text(b)?),
         ("block_take", [Text(b)]) => Take(text(b)?),
-        ("block_snapshot", [Text(b)]) => Snapshot(text(b)?),
-        ("block_snapshots", [Text(b)]) => Snapshots(text(b)?),
-        ("block_restore", [Text(b), Integer(id)]) => {
-            Restore(text(b)?, (*id).try_into().map_err(|_| invalid())?)
-        }
-        ("history_append", [UserData(m)]) => {
-            message = Some(m.clone());
-            HistoryAppend
-        }
-        ("history_record", [v @ Table(_)]) => {
-            let record = data::from_lua_object(lua, v.clone())?;
-            if !is_history_record(&record) {
-                return Err(mlua::Error::runtime("expected a tag or error record"));
-            }
-            Record(record)
-        }
+        ("block_snapshot", [] | [Nil]) => Snapshot(None),
+        ("block_snapshot", [Text(name)]) => Snapshot(Some(text(name)?)),
+        ("block_snapshots", []) => Snapshots,
+        ("block_restore", [Integer(id)]) => Restore((*id).try_into().map_err(|_| invalid())?),
         ("config_get", []) => ConfigGet,
         ("config_set", [Text(p), v]) => ConfigSet(text(p)?, data::from_lua(lua, v.clone())?),
         ("config_delete", [Text(p)]) => ConfigDelete(text(p)?),
@@ -375,7 +347,11 @@ fn operation(
         ("turn_start", []) => StartTurn,
         ("turn_finish", [Text(t)]) => FinishTurn(text(t)?),
         ("agent_ready", []) => Ready,
-        ("agent_wake", []) => Wake,
+        ("agent_set_driver_state", [Nil]) => SetDriverState(None),
+        ("agent_set_driver_state", [v @ Table(_)]) => {
+            SetDriverState(Some(data::from_lua(lua, v.clone())?))
+        }
+        ("agent_notify", [v @ Table(_)]) => Notify(data::from_lua_object(lua, v.clone())?),
         _ => return Err(invalid()),
     };
     Ok((op, message))
@@ -404,6 +380,9 @@ where
                     Err(e) => Err(e),
                 };
                 let error = match result {
+                    Ok(Ok(_)) if matches!(key, "agent_set_driver_state" | "agent_notify") => {
+                        return Ok((mlua::Value::Boolean(true), mlua::Value::Nil));
+                    }
                     Ok(Ok(value)) => return Ok((value, mlua::Value::Nil)),
                     Ok(Err(error)) => error,
                     Err(e) => message_failure(
@@ -430,7 +409,7 @@ macro_rules! decode_host_action {
     ($op:expr,$message:expr,$action:ident) => {{
         use $crate::host::HostOperation::*;
         match ($op, $message) {
-            (Create(block, temporary), None) => Some($action::Create { block, temporary }),
+            (Create(block), None) => Some($action::Create { block }),
             (Set(block), Some(messages)) => Some($action::Set { block, messages }),
             (Append(block), Some(messages)) => Some($action::Append { block, messages }),
             (Insert(block, index), Some(messages)) => Some($action::Insert {
@@ -442,11 +421,9 @@ macro_rules! decode_host_action {
             (Clear(block), None) => Some($action::Clear { block }),
             (Move(from, to), None) => Some($action::Move { from, to }),
             (Take(block), None) => Some($action::Take { block }),
-            (Snapshot(block), None) => Some($action::Snapshot { block }),
-            (Snapshots(block), None) => Some($action::Snapshots { block }),
-            (Restore(block, id), None) => Some($action::Restore { block, id }),
-            (HistoryAppend, Some(messages)) => Some($action::HistoryAppend(messages)),
-            (Record(v), None) if $crate::host::is_history_record(&v) => Some($action::Record(v)),
+            (Snapshot(name), None) => Some($action::Snapshot { name }),
+            (Snapshots, None) => Some($action::Snapshots),
+            (Restore(id), None) => Some($action::Restore { id }),
             (ConfigGet, None) => Some($action::ConfigGet),
             (ConfigSet(path, value), None) => Some($action::ConfigSet { path, value }),
             (ConfigDelete(path), None) => Some($action::ConfigDelete { path }),
@@ -459,7 +436,12 @@ macro_rules! decode_host_action {
             (StartTurn, None) => Some($action::StartTurn),
             (FinishTurn(turn), None) => Some($action::FinishTurn(turn)),
             (Ready, None) => Some($action::Ready),
-            (Wake, None) => Some($action::Wake),
+            (SetDriverState(state), None)
+                if state.as_ref().is_none_or(|v| v.is_object() || v.is_array()) =>
+            {
+                Some($action::SetDriverState(state))
+            }
+            (Notify(value), None) if value.is_object() => Some($action::Notify(value)),
             _ => None,
         }
     }};
@@ -481,6 +463,53 @@ macro_rules! message_property {
             _ => unreachable!(),
         }
     }};
+}
+
+// Keep the converted table in Lua's GC and memory budget, not in a Rust-side JSON cache.
+struct TableOutcome {
+    success: bool,
+}
+
+impl UserData for TableOutcome {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_function(
+            "unwrap",
+            |_, (object, values): (AnyUserData, MultiValue)| {
+                let [] = args(values)?;
+                let success = object.borrow::<Self>()?.success;
+                let value = object.user_value::<mlua::Value>()?;
+                Ok(if success {
+                    (value, mlua::Value::Nil)
+                } else {
+                    (mlua::Value::Nil, value)
+                })
+            },
+        );
+    }
+}
+
+pub fn table_outcome(lua: &Lua, result: mlua::Result<Value>) -> mlua::Result<AnyUserData> {
+    let result = result.and_then(|value| data::to_lua(lua, value));
+    let object = lua.create_userdata(TableOutcome {
+        success: result.is_ok(),
+    })?;
+    let value = match result {
+        Ok(table) => table,
+        Err(e) => data::to_lua(
+            lua,
+            message_failure(
+                "to_table",
+                None,
+                "MaterializationFailed",
+                &e.to_string(),
+                false,
+                None,
+                None,
+            ),
+        )?,
+    };
+    object.set_user_value(value)?;
+    Ok(object)
 }
 
 pub fn message_failure(
