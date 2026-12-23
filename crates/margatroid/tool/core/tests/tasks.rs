@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tool_core::{ToolError, ToolErrorKind, ToolExecutionLimits, ToolTaskHandle, ToolTasks};
+use tool_core::{
+    TaskSource, ToolError, ToolErrorKind, ToolExecutionLimits, ToolTaskHandle, ToolTasks,
+};
 
 fn handle() -> (ToolTaskHandle, tool_core::ToolTaskInput) {
     with_limits(&ToolExecutionLimits::default())
@@ -280,6 +282,59 @@ fn racing_one_receive_with_batch_admission_never_commits_a_prefix() {
     }
 }
 
+fn source() -> TaskSource {
+    TaskSource {
+        agent: "发送者\n".into(),
+        task_id: "same".into(),
+        execution_id: "instance:1".into(),
+    }
+}
+
+#[tokio::test]
+async fn mixed_input_preserves_source_order_and_value_only_reads() {
+    let (task, mut input) = handle();
+    let sender = source();
+    assert_eq!(
+        serde_json::from_value::<TaskSource>(json!(sender)).unwrap(),
+        sender
+    );
+    task.send_batch(vec![json!(1), json!(2)]).unwrap();
+    task.send_from(json!(3), sender.clone()).unwrap();
+    task.send(json!(4)).unwrap();
+    task.send_from(json!(5), sender.clone()).unwrap();
+    task.send_from(json!(6), sender.clone()).unwrap();
+    drop(task);
+    assert_eq!(input.try_recv().unwrap(), json!(1));
+    assert_eq!(input.recv_from().await, Some((json!(2), None)));
+    assert_eq!(input.recv_from().await, Some((json!(3), Some(sender))));
+    assert_eq!(input.recv_from().await, Some((json!(4), None)));
+    assert_eq!(input.recv().await, Some(json!(5)));
+    assert_eq!(input.try_recv().unwrap(), json!(6));
+    assert_eq!(input.recv_from().await, None);
+}
+
+#[tokio::test]
+async fn source_json_counts_against_the_same_reusable_byte_limit() {
+    let (task, mut input) = handle();
+    let cost = serde_json::to_vec(&source()).unwrap().len() + 1;
+    task.send_from(json!(0), source()).unwrap();
+    let len = 64 * 1024 * 1024 - cost - 2;
+    task.send(Value::String("a".repeat(len))).unwrap();
+    assert_eq!(
+        task.send(json!(0)).unwrap_err().kind,
+        ToolErrorKind::InputFull
+    );
+    assert_eq!(input.recv_from().await, Some((json!(0), Some(source()))));
+    task.send(json!(1)).unwrap();
+    assert_eq!(
+        task.send_from(json!(2), source()).unwrap_err().kind,
+        ToolErrorKind::InputFull
+    );
+    assert_eq!(input.try_recv().unwrap().as_str().unwrap().len(), len);
+    assert_eq!(input.recv_from().await, Some((json!(1), None)));
+    assert!(input.try_recv().is_err());
+}
+
 #[test]
 fn input_bytes_use_encoded_json_and_are_reusable() {
     let (task, mut input) = handle();
@@ -451,6 +506,80 @@ async fn abort_is_immediate_and_does_not_touch_returned_tasks() {
     tasks.send("returned", json!(5)).unwrap();
     assert_eq!(input.recv().await, Some(json!(5)));
     assert_eq!(tasks.list().len(), 2);
+}
+
+fn assert_pending(future: std::pin::Pin<&mut impl Future>) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(future.poll(&mut cx).is_pending());
+}
+
+#[tokio::test]
+async fn wait_closed_ignores_return_and_unrelated_changes_but_observes_scope_and_token() {
+    for cancel in [false, true] {
+        let (task, _input) = handle();
+        let closed = task.wait_closed();
+        tokio::pin!(closed);
+        assert_pending(closed.as_mut());
+        task.return_result(Ok(response())).unwrap();
+        task.configure_lifetime(0).unwrap();
+        assert_pending(closed.as_mut());
+        assert!(!task.cancel_token().is_cancelled());
+        if cancel {
+            task.cancel_token().cancel();
+        } else {
+            task.registration_scope().close();
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            closed.await;
+            task.wait_closed().await;
+        })
+        .await
+        .unwrap();
+        assert!(!task.is_cleanup_complete());
+    }
+}
+
+#[tokio::test]
+async fn closed_waiters_share_late_supervisor_exit_without_reply_or_cleanup() {
+    let (task, _input) = handle();
+    let mut first = Box::pin(task.wait_closed());
+    assert_pending(first.as_mut());
+    let (release, start) = oneshot::channel();
+    task.attach_task(tokio::spawn(async move { start.await.unwrap() }))
+        .unwrap();
+    let observer = task.clone();
+    let others = tokio::spawn(async move {
+        tokio::join!(observer.wait_closed(), observer.wait_closed());
+    });
+    tokio::task::yield_now().await;
+    assert!(!others.is_finished());
+    // A dormant observer and a dropped one must not steal the join wakeup.
+    assert_pending(first.as_mut());
+    assert_pending(Box::pin(task.wait_closed()).as_mut());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        others.await.unwrap();
+        first.await;
+        task.wait_execution_ended().await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(!task.has_returned());
+    assert!(!task.cancel_token().is_cancelled());
+}
+
+#[tokio::test]
+async fn observing_closure_does_not_consume_supervisor_failure() {
+    let (task, _input) = handle();
+    task.attach_task(tokio::spawn(async { panic!("supervisor failed") }))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task.wait_closed())
+        .await
+        .unwrap();
+    assert_eq!(
+        task.wait_execution_ended().await.unwrap_err().kind,
+        ToolErrorKind::TaskPanicked
+    );
 }
 
 #[tokio::test]

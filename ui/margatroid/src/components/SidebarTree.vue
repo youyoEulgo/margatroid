@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
               :title="
                 [
                   agent.id || `${agent.name}: not running`,
-                  agent.category ?? '',
+                  agent.category === 'temporary' ? 'Temporary' : (agent.category ?? ''),
                   agent.creator?.task_id ? `task ${agent.creator.task_id}` : '',
                 ]
                   .filter(Boolean)
@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
               <Bot class="tree-icon" :size="15" />
               <span class="tree-name">{{ agent.name }}</span>
               <span v-if="agent.category === 'archived'" class="tree-flag">archived</span>
-              <span v-else-if="agent.category === 'temporary'" class="tree-flag">temporary</span>
+              <span v-else-if="agent.category === 'temporary'" class="tree-flag">tmp</span>
             </button>
             <div class="tree-actions agent-actions" @click.stop>
               <button

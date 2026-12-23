@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, markRaw, nextTick } from 'vue';
 import SidebarTree from '../components/SidebarTree.vue';
+import DriverAlerts from '../components/DriverAlerts.vue';
+import InfoPanel from '../shell/InfoPanel.vue';
 import { workspaceFileUrl } from '../lib/workspaceUrl';
 import {
   parseModelConfig,
@@ -30,7 +32,12 @@ import {
   type WorkspaceSnapshot,
 } from '../types/protocol';
 import { followsScroll, readingAnchor } from '../lib/transcript';
-import { conversationStatus, driverStateLabel } from '../lib/driverState';
+import {
+  conversationStatus,
+  driverErrorAlerts,
+  driverErrorNotice,
+  driverStateLabel,
+} from '../lib/driverState';
 import { formatToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
@@ -983,6 +990,13 @@ test('Processing yields its transcript slot to thinking, text, tools and compact
     assert.equal(label('inference'), 'Processing');
     assert.equal(label('compact', false), 'Compacting');
     assert.equal(label('failed'), '');
+    assert.equal(conversationStatus({ phase: 'inference' }, false), '');
+    assert.equal(conversationStatus({ phase: 'toolcall' }, false), '');
+    assert.equal(
+      conversationStatus({ phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 }, false),
+      'Retrying 2/5',
+    );
+    assert.equal(conversationStatus({ phase: 'compact' }, false), 'Compacting');
   } finally {
     e.cleanup();
   }
@@ -1736,6 +1750,595 @@ test('log page cursors stay with their Agent when the selection changes', async 
   }
 });
 
+test('driver error notices preserve concrete provider metadata and detect quota failures', () => {
+  const quota = driverErrorNotice({
+    type: 'error',
+    code: 'ProviderError',
+    message: 'provider reported stream failure (error): insufficient_balance_error',
+    request_id: 'up-1',
+    details: {
+      provider_code: 'insufficient_balance_error',
+      provider_type: 'upstream_error',
+      http_status: 402,
+      retryable: false,
+      request_id: 'up-1',
+    },
+  });
+  assert.ok(quota);
+  assert.equal(quota.quota, true);
+  assert.equal(quota.title, 'Insufficient balance / quota exhausted');
+  assert.equal(quota.provider_code, 'insufficient_balance_error');
+  assert.equal(quota.provider_type, 'upstream_error');
+  assert.equal(quota.http_status, 402);
+  assert.equal(quota.retryable, false);
+  assert.equal(quota.request_id, 'up-1');
+  assert.equal(quota.provider_request_id, 'up-1');
+  assert.equal(quota.message, 'provider reported stream failure (error): insufficient_balance_error');
+  assert.equal(quota.code, 'ProviderError');
+  assert.ok(
+    quota.meta.some(
+      (item) => item.label === 'Provider code' && item.value === 'insufficient_balance_error',
+    ),
+  );
+  assert.ok(quota.meta.some((item) => item.label === 'HTTP status' && item.value === '402'));
+  assert.ok(quota.meta.some((item) => item.label === 'Retryable' && item.value === 'false'));
+  assert.ok(quota.meta.some((item) => item.label === 'Request ID' && item.value === 'up-1'));
+  const hosted = driverErrorNotice({
+    type: 'error',
+    code: 'ResponseStatus',
+    message: 'upstream failed',
+    request_id: 'host-inference-7',
+    details: { request_id: 'provider-request-9', provider_code: 'insufficient_quota' },
+  });
+  assert.equal(hosted?.request_id, 'host-inference-7');
+  assert.equal(hosted?.provider_request_id, 'provider-request-9');
+  assert.ok(
+    hosted?.meta.some((item) => item.label === 'Request ID' && item.value === 'host-inference-7'),
+  );
+  assert.ok(
+    hosted?.meta.some(
+      (item) => item.label === 'Provider request ID' && item.value === 'provider-request-9',
+    ),
+  );
+  const providerOnly = driverErrorNotice({
+    type: 'error',
+    code: 'ResponseStatus',
+    message: 'upstream failed',
+    details: { request_id: 'provider-only' },
+  });
+  assert.equal(providerOnly?.request_id, null);
+  assert.equal(providerOnly?.provider_request_id, 'provider-only');
+  const deepseek = driverErrorNotice({
+    type: 'error',
+    code: 'ResponseStatus',
+    message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+    details: { http_status: 402 },
+  });
+  assert.equal(deepseek?.quota, true);
+  const ordinary = driverErrorNotice({ type: 'error', code: 'RequestFailed', message: 'HTTP 500' });
+  assert.equal(ordinary?.quota, false);
+  assert.equal(ordinary?.title, 'RequestFailed');
+  assert.equal(ordinary?.details, null);
+  assert.equal(driverErrorNotice({ type: 'info', message: 'not an error' }), null);
+  assert.equal(driverErrorNotice(null), null);
+  assert.equal(driverErrorNotice({ type: 'error' })?.message, 'The Driver reported an error without a message.');
+});
+
+test('driver alerts render quota details and explicit dismissal', async () => {
+  class Host {
+    parent: Host | null = null;
+    children: Host[] = [];
+    props: Record<string, unknown> = {};
+    text = '';
+    constructor(public type: unknown) {
+      markRaw(this);
+    }
+  }
+  const descendants = (node: Host): Host[] =>
+    node.children.flatMap((child) => [child, ...descendants(child)]);
+  const text = (node: Host): string => node.text + node.children.map(text).join(' ');
+  const renderer = createRenderer<Host, Host>({
+    createElement: (type) => new Host(type),
+    createText: (value) => Object.assign(new Host('text'), { text: value }),
+    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
+    setText: (node, value) => {
+      node.text = value;
+    },
+    setElementText: (node, value) => {
+      node.text = value;
+      node.children = [];
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+    patchProp: (node, key, _old, value) => {
+      node.props[key] = value;
+    },
+    insert: (node, parent, anchor) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = parent;
+      const index = anchor ? parent.children.indexOf(anchor) : -1;
+      if (index < 0) parent.children.push(node);
+      else parent.children.splice(index, 0, node);
+    },
+    remove: (node) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = null;
+    },
+  });
+  const alerts = driverErrorAlerts([
+    {
+      id: 'notice-1',
+      timestamp: 1,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+        request_id: 'up-1',
+        details: {
+          http_status: 402,
+          provider_code: 'insufficient_balance_error',
+          provider_type: 'upstream_error',
+          retryable: false,
+          extra: { upstream: 'billing' },
+        },
+      },
+    },
+  ]);
+  const events: string[] = [];
+  const root = new Host('root');
+  const app = renderer.createApp({
+    render: () =>
+      h(DriverAlerts, {
+        alerts,
+        contextError: 'Context refresh failed',
+        onDismiss: (id: string) => events.push(id),
+      }),
+  });
+  try {
+    app.mount(root);
+    await nextTick();
+    const rendered = text(root);
+    assert.match(rendered, /Insufficient balance \/ quota exhausted/);
+    assert.match(rendered, /Insufficient Balance/);
+    assert.match(rendered, /insufficient_balance_error/);
+    assert.match(rendered, /HTTP 402/);
+    assert.match(rendered, /402/);
+    assert.match(rendered, /Context refresh failed/);
+    assert.match(rendered, /"upstream": "billing"/);
+    const dismiss = descendants(root).find(
+      (node) =>
+        node.type === 'button' &&
+        String(node.props['aria-label'] ?? '').startsWith('Dismiss '),
+    );
+    assert.ok(dismiss);
+    (dismiss.props.onClick as () => void)();
+    assert.deepEqual(events, ['notice-1']);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('workbench InfoPanel surfaces the same one-time quota alert', async () => {
+  class Host {
+    parent: Host | null = null;
+    children: Host[] = [];
+    props: Record<string, unknown> = {};
+    text = '';
+    scrollTop = 0;
+    scrollHeight = 0;
+    constructor(public type: unknown) {
+      markRaw(this);
+    }
+  }
+  const descendants = (node: Host): Host[] =>
+    node.children.flatMap((child) => [child, ...descendants(child)]);
+  const text = (node: Host): string => node.text + node.children.map(text).join(' ');
+  const renderer = createRenderer<Host, Host>({
+    createElement: (type) => new Host(type),
+    createText: (value) => Object.assign(new Host('text'), { text: value }),
+    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
+    setText: (node, value) => {
+      node.text = value;
+    },
+    setElementText: (node, value) => {
+      node.text = value;
+      node.children = [];
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+    patchProp: (node, key, _old, value) => {
+      node.props[key] = value;
+    },
+    insert: (node, parent, anchor) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = parent;
+      const index = anchor ? parent.children.indexOf(anchor) : -1;
+      if (index < 0) parent.children.push(node);
+      else parent.children.splice(index, 0, node);
+    },
+    remove: (node) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = null;
+    },
+  });
+  const e = await setup();
+  try {
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+        details: { http_status: 402, provider_code: 'insufficient_balance_error' },
+      },
+    });
+    const root = new Host('root');
+    const app = renderer.createApp({ render: () => h(InfoPanel) });
+    try {
+      app.mount(root);
+      await nextTick();
+      await nextTick();
+      const rendered = text(root);
+      assert.match(rendered, /Insufficient balance \/ quota exhausted/);
+      assert.match(rendered, /Insufficient Balance/);
+      assert.match(rendered, /insufficient_balance_error/);
+      const dismiss = descendants(root).find(
+        (node) =>
+          node.type === 'button' &&
+          String(node.props['aria-label'] ?? '').startsWith('Dismiss '),
+      );
+      assert.ok(dismiss);
+      (dismiss.props.onClick as () => void)();
+      await nextTick();
+      assert.equal(e.store.selectedDriverAlerts.length, 0);
+    } finally {
+      app.unmount();
+    }
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('driver notifications stay independent and render once per delivery', async () => {
+  class Host {
+    parent: Host | null = null;
+    children: Host[] = [];
+    props: Record<string, unknown> = {};
+    text = '';
+    scrollTop = 0;
+    scrollHeight = 0;
+    constructor(public type: unknown) {
+      markRaw(this);
+    }
+  }
+  const descendants = (node: Host): Host[] =>
+    node.children.flatMap((child) => [child, ...descendants(child)]);
+  const renderer = createRenderer<Host, Host>({
+    createElement: (type) => new Host(type),
+    createText: (value) => Object.assign(new Host('text'), { text: value }),
+    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
+    setText: (node, value) => {
+      node.text = value;
+    },
+    setElementText: (node, value) => {
+      node.text = value;
+      node.children = [];
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+    patchProp: (node, key, _old, value) => {
+      node.props[key] = value;
+    },
+    insert: (node, parent, anchor) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = parent;
+      const index = anchor ? parent.children.indexOf(anchor) : -1;
+      if (index < 0) parent.children.push(node);
+      else parent.children.splice(index, 0, node);
+    },
+    remove: (node) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = null;
+    },
+  });
+  const e = await setup();
+  try {
+    const sameError = { type: 'error', code: 'CompactFailed', message: 'manual compact failed' };
+    e.receive({ type: 'agent.driver.notify', address, value: sameError });
+    e.receive({ type: 'agent.driver.notify', address, value: sameError });
+    assert.equal(e.store.selectedDriverAlerts.length, 2);
+    assert.notEqual(e.store.selectedDriverAlerts[0]!.id, e.store.selectedDriverAlerts[1]!.id);
+
+    // Different host inference ids are distinct generations/deliveries too.
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'same provider message',
+        request_id: 'host-a',
+        details: { provider_code: 'insufficient_quota' },
+      },
+    });
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'same provider message',
+        request_id: 'host-b',
+        details: { provider_code: 'insufficient_quota' },
+      },
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 4);
+    assert.deepEqual(
+      e.store.selectedDriverAlerts.slice(-2).map((alert) => alert.request_id),
+      ['host-a', 'host-b'],
+    );
+
+    // Ordinary notifications are not merged either.
+    e.receive({ type: 'agent.driver.notify', address, value: { type: 'info', message: 'same info' } });
+    e.receive({ type: 'agent.driver.notify', address, value: { type: 'info', message: 'same info' } });
+    const infos = e.store.selectedDriverNotifications.filter(
+      (notice) => (notice.value as { type?: string }).type === 'info',
+    );
+    assert.equal(infos.length, 2);
+    assert.equal(e.store.selectedDriverAlerts.length, 4);
+
+    const root = new Host('root');
+    const app = renderer.createApp({ render: () => h(InfoPanel) });
+    const alertRows = () =>
+      descendants(root).filter(
+        (node) =>
+          node.type === 'article' &&
+          String(node.props.class ?? '').includes('driver-alert'),
+      );
+    try {
+      app.mount(root);
+      await nextTick();
+      await nextTick();
+      assert.equal(alertRows().length, 4);
+      // A re-render keeps one row per delivery.
+      e.receive({ type: 'agent.sync', agents: [{ ...agent }] });
+      await nextTick();
+      await nextTick();
+      assert.equal(alertRows().length, 4);
+    } finally {
+      app.unmount();
+    }
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('error notifications clear only the stream for their host request_id', async () => {
+  const e = await setup();
+  try {
+    e.receive(chunk(1, '', 'old reasoning', 'gen-old'));
+    e.receive(chunk(1, '', 'new reasoning', 'gen-new'));
+    assert.equal(e.store.visibleMessages.length, 2);
+
+    // A late error for the old generation must not clear the new turn's stream.
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+        request_id: 'gen-old',
+        details: { http_status: 402, provider_code: 'insufficient_quota' },
+      },
+    });
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.visibleMessages[0]?.thinking, 'new reasoning');
+
+    // details.request_id is a provider id, not the host generation id.
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'provider error',
+        details: { request_id: 'gen-new', provider_code: 'insufficient_quota' },
+      },
+    });
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.visibleMessages[0]?.thinking, 'new reasoning');
+
+    // A notification without a host request_id (for example manual compaction)
+    // must not clear an unrelated in-progress stream.
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: { type: 'error', code: 'CompactFailed', message: 'manual compact failed' },
+    });
+    assert.equal(e.store.visibleMessages.length, 1);
+
+    // The failed generation stays retired, while the new generation continues.
+    e.receive(chunk(2, 'old late', '', 'gen-old'));
+    e.receive(chunk(2, 'new text', 'new reasoning', 'gen-new'));
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.visibleMessages[0]?.content, 'new text');
+    assert.equal(e.store.selectedDriverAlerts.length, 3);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('one-time quota error stays visible across failed/idle, stream end, refresh and duplicate delivery', async () => {
+  const second = {
+    ...agent,
+    address: '/demo/second',
+    creator: { address: workspace, task_id: 'second-task' },
+  };
+  const e = await setup([ws], [agent, second]);
+  try {
+    e.store.selectAgent(address, workspace);
+    const initial = [...e.sent].reverse().find((wire) => wire.type === 'agent.evaluate');
+    if (initial) e.receive(evaluateReply(initial.id, []));
+    await e.tick();
+    const error = {
+      type: 'error',
+      code: 'ResponseStatus',
+      message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+      request_id: 'up-1',
+      details: {
+        http_status: 402,
+        provider_code: 'insufficient_balance_error',
+        provider_type: 'upstream_error',
+        retryable: false,
+      },
+    };
+    const before = e.sent.length;
+    e.receive({ type: 'agent.driver.notify', address, value: error });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverAlerts[0]?.quota, true);
+    assert.equal(e.store.selectedDriverAlerts[0]?.provider_code, 'insufficient_balance_error');
+    assert.equal(e.store.selectedDriverAlerts[0]?.http_status, 402);
+    assert.match(e.store.selectedDriverAlerts[0]?.message ?? '', /Insufficient Balance/);
+    // The notification never sends a session write or retries a request.
+    assert.equal(e.sent.length, before);
+    // Later lifecycle syncs, failed/idle phases and refresh do not clear it.
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'failed' } }, second],
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'idle' } }, second],
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }, second] });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    const beforeRefresh = e.sent.filter((wire) => wire.type === 'agent.evaluate').length;
+    const refresh = e.store.refreshAgentView();
+    const evaluate = e.sent.filter((wire) => wire.type === 'agent.evaluate').at(-1)!;
+    assert.equal(e.sent.filter((wire) => wire.type === 'agent.evaluate').length, beforeRefresh + 1);
+    e.receive(evaluateReply(evaluate.id, [user('question')]));
+    await refresh;
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    // A stream ending does not cover the notification either.
+    e.receive(chunk(1, 'answer', '', 'gen-ok'));
+    e.receive(full('gen-ok', 'answer'));
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    // Notifications are scoped to the selected agent.
+    e.store.selectAgent(second.address, workspace);
+    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    e.receive({
+      type: 'agent.driver.notify',
+      address: second.address,
+      value: { type: 'error', message: 'second failed' },
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverAlerts[0]?.message, 'second failed');
+    e.store.selectAgent(address, workspace);
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.match(e.store.selectedDriverAlerts[0]?.message ?? '', /Insufficient Balance/);
+    // Dismissal is explicit. A later identical event is shown again.
+    const alertId = e.store.selectedDriverAlerts[0]!.id;
+    e.store.dismissDriverNotification(alertId);
+    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    e.receive({ type: 'agent.driver.notify', address, value: error });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('failed generations drop temporary streams and never leave a Processing placeholder', async () => {
+  const e = await setup();
+  try {
+    e.receive(chunk(1, '', 'partial reasoning', 'gen-failed'));
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.visibleMessages[0]?.thinking, 'partial reasoning');
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+        request_id: 'gen-failed',
+        details: { http_status: 402 },
+      },
+    });
+    assert.equal(e.store.visibleMessages.length, 0);
+    assert.equal(
+      conversationStatus(
+        e.store.selectedDriverState,
+        e.store.selectedAgentWorking,
+        e.store.visibleMessages.at(-1),
+      ),
+      '',
+    );
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(
+      conversationStatus(
+        e.store.selectedDriverState,
+        e.store.selectedAgentWorking,
+        e.store.visibleMessages.at(-1),
+      ),
+      '',
+    );
+    // A late chunk from the failed generation must not resurrect the row.
+    e.receive(chunk(2, 'late text', '', 'gen-failed'));
+    assert.equal(e.store.visibleMessages.length, 0);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('one-time error notifications are cleared and not replayed after reconnect', async () => {
+  const e = await setup();
+  try {
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: { type: 'error', code: 'ResponseStatus', message: 'Insufficient Balance' },
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    const mark = e.sent.length;
+    e.sockets[0]!.onclose?.();
+    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    e.store.connect();
+    e.sockets.at(-1)!.onopen?.();
+    e.receive({
+      type: 'connection.register.result',
+      id: e.sent.at(mark)!.id,
+      success: true,
+      client: { name: 'webui-test', client_type: 'webui' },
+    });
+    e.receive({
+      type: 'workspace.res',
+      id: e.sent.slice(mark).find((wire) => wire.type === 'workspace.req')!.id,
+      success: true,
+      workspaces: [ws],
+    });
+    e.receive({
+      type: 'agent.res',
+      id: e.sent.slice(mark).find((wire) => wire.type === 'agent.req')!.id,
+      success: true,
+      agents: [agent],
+    });
+    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    assert.ok(
+      !e.sent.slice(mark).some((wire) => wire.type === 'agent.message.send' || wire.type.startsWith('agent.block.')),
+    );
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('driver state and one-off notifications stay separate and clear on reconnect', async () => {
   const e = await setup();
   try {
@@ -1982,6 +2585,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
   }
   const descendants = (node: Host): Host[] =>
     node.children.flatMap((child) => [child, ...descendants(child)]);
+  const text = (node: Host): string => node.text + node.children.map(text).join('');
   const renderer = createRenderer<Host, Host>({
     createElement: (type) => new Host(type),
     createText: (text) => Object.assign(new Host('text'), { text }),
@@ -2023,7 +2627,46 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     error: null,
     driver_state: null,
   };
-  const model = buildWorkspaceSidebar([ws], [state], workspace, address);
+  const temporaryAddress = '/demo/temp-1';
+  const temporaryWorkspace: WorkspaceSnapshot = {
+    ...ws,
+    agents: [
+      ...ws.agents,
+      {
+        id: 'temp-1',
+        parent_node: workspace,
+        node_name: null,
+        alias: 'Subagent',
+        category: 'temporary',
+        tool_path: '/tools/subagent/main.lua',
+        tool_arguments: {},
+        previous_node_name: null,
+        previous_alias: null,
+      },
+      {
+        id: 'archived-1',
+        parent_node: workspace,
+        node_name: null,
+        alias: 'Archived Agent',
+        category: 'archived',
+        tool_path: '/tools/archive/main.lua',
+        tool_arguments: {},
+        previous_node_name: null,
+        previous_alias: null,
+      },
+    ],
+  };
+  const temporaryState: AgentState = {
+    ...state,
+    agent: temporaryAddress,
+    creator: { address: workspace, task_id: 'task:subagent-1' },
+  };
+  const model = buildWorkspaceSidebar(
+    [temporaryWorkspace],
+    [state, temporaryState],
+    workspace,
+    address,
+  );
   const events: unknown[][] = [];
   const root = new Host('root');
   const app = renderer.createApp({
@@ -2049,12 +2692,38 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     )!;
     (button.props.onClick as () => void)();
     assert.deepEqual(events[0], [address, workspace]);
+    assert.match(String(button.props.title), / · normal · /);
     const actions = nodes.filter(
       (node) => node.type === 'button' && String(node.props.class).includes('tree-action'),
     );
     assert.ok(actions.some((action) => action.props.title === 'Stop agent'));
-    const text = (node: Host): string => node.text + node.children.map(text).join('');
     assert.ok(!/New workspace|New session|Rename|Delete|Refresh/.test(text(root)));
+    // Archived registrations are not part of the normal sidebar.
+    assert.equal(
+      model.workspaces[0]?.agents.some((agent) => agent.registrationId === 'archived-1'),
+      false,
+    );
+    assert.ok(!text(root).includes('Archived Agent'));
+    // The visible Temporary marker is exactly the neutral lowercase `tmp`.
+    const flags = nodes.filter((node) => String(node.props.class).includes('tree-flag'));
+    assert.deepEqual(flags.map(text), ['tmp']);
+    const temporaryFlag = flags[0]!;
+    assert.equal(text(temporaryFlag), 'tmp');
+    assert.ok(!/error|danger/.test(String(temporaryFlag.props.class)));
+    const temporaryButton = nodes.find(
+      (node) =>
+        node.type === 'button' &&
+        String(node.props.class).includes('tree-main--agent') &&
+        String(node.props.title).includes('Temporary'),
+    )!;
+    assert.ok(temporaryButton);
+    const temporaryActions = descendants(temporaryButton.parent!).filter(
+      (node) => node.type === 'button' && String(node.props.class).includes('tree-action'),
+    );
+    assert.ok(temporaryActions.some((action) => action.props.title === 'Stop agent'));
+    assert.ok(temporaryActions.some((action) => action.props.title === 'Agent actions'));
+    (temporaryButton.props.onClick as () => void)();
+    assert.deepEqual(events[1], [temporaryAddress, workspace]);
   } finally {
     app.unmount();
   }

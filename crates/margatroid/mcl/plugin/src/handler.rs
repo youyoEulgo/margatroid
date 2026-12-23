@@ -508,11 +508,17 @@ async fn message_tool_reply(
                 (response.content, response.images, response.failed)
             }
             Ok(Err(failure)) => match failure.kind {
+                TaskMissing if failure.is_missing_target() => {
+                    (failure.to_string(), Vec::new(), true)
+                }
                 AliasMissing | InvalidArguments | InvalidDefinition | ExecutionFailed
                 | OutputTooLarge | Timeout | MissingReturn | AlreadyReturned => {
                     (failure.to_string(), Vec::new(), true)
                 }
-                _ => {
+                InvalidRequest | AgentMissing | TaskMissing | DuplicateTask | ReadFailed
+                | Closed | SubmitFailed | SandboxUnavailable | RunnerStartFailed
+                | RunnerProtocolFailed | Cancelled | TaskPanicked | CleanupFailed | InputClosed
+                | InputFull | LogFailed => {
                     return Err(MessageFailure::new(
                         format!("{:?}", failure.kind),
                         failure.message,

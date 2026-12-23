@@ -7,6 +7,7 @@ import { isRecord } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
 import { cacheHitRate, formatTokenCount } from '@/lib/usage';
 import { driverStateLabel } from '@/lib/driverState';
+import DriverAlerts from '@/components/DriverAlerts.vue';
 
 const store = useWorkbenchStore();
 const {
@@ -22,6 +23,7 @@ const {
   sandboxOptions,
   selectedAgentUsage,
   selectedAgentUsageError,
+  selectedDriverAlerts,
 } = storeToRefs(store);
 
 const historyList = ref<HTMLElement | null>(null);
@@ -173,7 +175,13 @@ onMounted(async () => {
       <strong>No agent selected</strong>
       <span>Select an Agent to inspect its resources.</span>
     </div>
-    <div v-else class="info-scroll">
+    <template v-else>
+      <DriverAlerts
+        :alerts="selectedDriverAlerts"
+        :context-error="selectedMemoryError"
+        @dismiss="store.dismissDriverNotification"
+      />
+      <div class="info-scroll">
       <section class="info-hero">
         <div>
           <span class="eyebrow">Agent</span>
@@ -320,9 +328,6 @@ onMounted(async () => {
           <History :size="14" /> Context <span>{{ history.length }}</span>
           <span v-if="olderPending" class="info-loading">loading…</span>
         </h3>
-        <p v-if="selectedMemoryError" class="info-error">
-          Context error · {{ selectedMemoryError }}
-        </p>
         <div
           ref="historyList"
           class="info-history"
@@ -344,6 +349,7 @@ onMounted(async () => {
           <p v-if="!history.length" class="info-empty">No context messages.</p>
         </div>
       </section>
-    </div>
+      </div>
+    </template>
   </div>
 </template>

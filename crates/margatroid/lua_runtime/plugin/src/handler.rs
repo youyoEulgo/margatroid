@@ -1003,6 +1003,19 @@ async fn execute_lua(
         crate::message::install(&lua, &callbacks, Arc::new(host)).map_err(lua_error)?;
     }
     if let Some(services) = context.services.clone() {
+        let peer_services = services.clone();
+        let identity = logger.identity.clone();
+        host::install_peer_operations(&lua, &callbacks, move |method, args| {
+            let services = peer_services.clone();
+            let identity = identity.clone();
+            async move {
+                services
+                    .call(identity, method.to_owned(), args)
+                    .await
+                    .map_err(mlua::Error::external)
+            }
+        })
+        .map_err(lua_error)?;
         for method in [
             "agent_create",
             "agent_stop",
@@ -1027,27 +1040,38 @@ async fn execute_lua(
                     let services = services.clone();
                     let identity = identity.clone();
                     async move {
-                        let values = args
-                            .into_iter()
-                            .map(|value| host::data::from_lua(&lua, value))
-                            .collect::<mlua::Result<Vec<_>>>()?;
                         let arguments = match method {
-                            "task_list" if !values.is_empty() => {
+                            "task_list" | "task_receive" if !args.is_empty() => {
                                 return Err(mlua::Error::external(failure(
                                     LuaRuntimeErrorKind::InvalidRequest,
-                                    "task.list takes no arguments",
+                                    format!("{method} takes no arguments"),
                                 )));
                             }
-                            "task_send" => {
-                                serde_json::json!({"target":values.first(),"value":values.get(1)})
-                            }
-                            _ => values.into_iter().next().unwrap_or(serde_json::Value::Null),
+                            "task_send" => host::send_arguments(&lua, args)?,
+                            _ => args
+                                .into_iter()
+                                .map(|value| host::data::from_lua(&lua, value))
+                                .collect::<mlua::Result<Vec<_>>>()?
+                                .into_iter()
+                                .next()
+                                .unwrap_or(serde_json::Value::Null),
                         };
-                        let value = services
+                        let mut value = services
                             .call(identity, method.to_owned(), arguments)
                             .await
                             .map_err(mlua::Error::external)?;
-                        host::data::to_lua(&lua, value)
+                        if method == "task_receive" {
+                            if value.get("value").is_none() || value.get("source").is_none() {
+                                return Err(mlua::Error::runtime("invalid task_receive reply"));
+                            }
+                            return Ok(mlua::MultiValue::from_vec(vec![
+                                host::data::to_lua(&lua, value["value"].take())?,
+                                host::peer_value(&lua, value["source"].take())?,
+                            ]));
+                        }
+                        Ok(mlua::MultiValue::from_vec(vec![host::data::to_lua(
+                            &lua, value,
+                        )?]))
                     }
                 })
                 .map_err(lua_error)?;

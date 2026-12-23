@@ -18,6 +18,82 @@ fn host(kind: HostKind) -> (Lua, AnyUserData) {
 }
 
 #[test]
+fn task_send_requires_explicit_source_and_pins_only_trusted_peers() {
+    let (lua, _) = host(HostKind::Tool);
+    let peer = |execution| json!({"agent":"/a","task_id":"t","execution_id":execution});
+    for (name, id) in [("first", "1"), ("same", "1"), ("next_peer", "2")] {
+        lua.globals()
+            .set(name, host::peer_value(&lua, peer(id)).unwrap())
+            .unwrap();
+    }
+    assert!(host::peer_value(&lua, json!(["/a", "t", "1"])).is_err());
+    assert!(host::peer_value(&lua, json!({"agent":"/a","task_id":"t"})).is_err());
+    lua.load(r#"
+        assert(first == same and first ~= next_peer and first ~= margatroid.task.self)
+        assert(first.agent=='/a' and first.task_id=='t')
+        assert(not pcall(function() return first.execution_id end))
+        assert(not pcall(function() first.agent='/b' end))
+        assert(type(margatroid.task.self)=='userdata' and margatroid.task.self==margatroid.task.self)
+        assert(not pcall(function() return margatroid.agent.self end))
+    "#).exec().unwrap();
+    let send = |source: &str| host::send_arguments(&lua, lua.load(source).eval().unwrap());
+    assert_eq!(send("return first, {margatroid.data.null,margatroid.context.object,margatroid.context.array}, margatroid.task.self").unwrap(),
+        json!({"target":{"agent":"/a","task_id":"t"},"value":[null,{},[]],"with_source":true,"expected":"1"}));
+    assert_eq!(
+        send("return 't', nil, nil").unwrap(),
+        json!({"target":"t","value":null,"with_source":false,"expected":null})
+    );
+    assert_eq!(
+        send("return {agent='/a',task_id='t'}, false, nil").unwrap(),
+        json!({"target":{"agent":"/a","task_id":"t"},"value":false,"with_source":false,"expected":null})
+    );
+    for invalid in [
+        "'t',1",
+        "'t',1,nil,nil",
+        "'t',1,false",
+        "'t',1,first",
+        "'t',first,nil",
+        "margatroid.task.self,1,nil",
+        "{agent='/a',task_id='t',execution_id='1'},1,nil",
+        "{task_id=1},1,nil",
+        "{agent=false,task_id='t'},1,nil",
+        "1,1,nil",
+    ] {
+        assert!(send(&format!("return {invalid}")).is_err(), "{invalid}");
+    }
+}
+
+#[tokio::test]
+async fn peer_methods_reject_bad_inputs_before_dispatch() {
+    let (lua, object) = host(HostKind::Tool);
+    let callbacks = lua.create_table().unwrap();
+    host::install_peer_operations(&lua, &callbacks, |_, _| async {
+        panic!("invalid call reached service")
+    })
+    .unwrap();
+    Margatroid::enable(&object, callbacks).unwrap();
+    lua.load(
+        r#"
+        local a,t = margatroid.agent,margatroid.task
+        assert(not pcall(a.creator,a,42))
+        assert(not pcall(a.creator,a,'/a',nil))
+        assert(not pcall(t.wait_closed,t,{agent='/a',task_id='t',execution_id='1'}))
+        assert(not pcall(t.wait_closed,t,t.self))
+        assert(not pcall(a.get_data,a,'x',{agent=42}))
+        assert(not pcall(a.list_data,a,{unknown='bad'}))
+        assert(not pcall(a.set_data,a,'x'))
+        assert(not pcall(a.set_data,a,{'x'}))
+        assert(not pcall(a.set_data,a,{x=true},{visibility='bad'}))
+        assert(not pcall(a.set_data,a,'x',true,{agent='/b'}))
+        assert(not pcall(a.delete_data,a,'x',{}))
+    "#,
+    )
+    .exec_async()
+    .await
+    .unwrap();
+}
+
+#[test]
 fn table_result_unwrap_is_explicit_and_repeatable() {
     let lua = Lua::new();
     let good = host::table_outcome(&lua, Ok(json!([{"content":"ok"}]))).unwrap();

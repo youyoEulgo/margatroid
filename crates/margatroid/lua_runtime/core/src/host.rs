@@ -3,7 +3,7 @@ use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields,
     UserDataMethods,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 pub mod data;
 pub mod diagnostic;
@@ -161,6 +161,7 @@ impl NamespaceKind {
 struct HostNamespace {
     kind: NamespaceKind,
     callbacks: Callbacks,
+    task_self: Option<AnyUserData>,
 }
 const ROOT_METHODS: &[&str] = &["log", "wait_any", "wait"];
 type Method = (NamespaceKind, &'static str, &'static str, bool);
@@ -270,8 +271,214 @@ const NAMESPACE_METHODS: &[Method] = &[
     (NamespaceKind::Task, "send", "task_send", true),
     (NamespaceKind::Task, "receive", "task_receive", true),
 ];
+const PEER_METHODS: &[Method] = &[
+    (NamespaceKind::Agent, "creator", "agent_creator", true),
+    (NamespaceKind::Agent, "get_data", "agent_get_data", true),
+    (NamespaceKind::Agent, "list_data", "agent_list_data", true),
+    (NamespaceKind::Agent, "set_data", "agent_set_data", true),
+    (
+        NamespaceKind::Agent,
+        "delete_data",
+        "agent_delete_data",
+        true,
+    ),
+    (NamespaceKind::Task, "wait_closed", "task_wait_closed", true),
+];
 fn namespace_methods() -> impl Iterator<Item = &'static Method> {
-    NAMESPACE_METHODS.iter().chain(OPERATIONS)
+    NAMESPACE_METHODS
+        .iter()
+        .chain(PEER_METHODS)
+        .chain(OPERATIONS)
+}
+
+struct TaskSelf;
+impl UserData for TaskSelf {}
+
+#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Peer {
+    agent: String,
+    task_id: String,
+    execution_id: String,
+}
+impl UserData for Peer {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("agent", |_, peer| Ok(peer.agent.clone()));
+        fields.add_field_method_get("task_id", |_, peer| Ok(peer.task_id.clone()));
+    }
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(mlua::MetaMethod::Eq, |_, peer, other: mlua::Value| {
+            Ok(matches!(other, mlua::Value::UserData(ref u) if u.borrow::<Peer>().is_ok_and(|rhs| peer == &*rhs)))
+        });
+    }
+}
+
+fn invalid_args(method: &str) -> mlua::Error {
+    mlua::Error::external(SharedHostError::new(
+        SharedHostErrorKind::InvalidArguments,
+        format!("invalid arguments for {method}"),
+    ))
+}
+fn nonempty(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
+/// Only host replies can mint a peer. Ordinary Lua tables are never peers.
+pub fn peer_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
+    if value.is_null() {
+        return Ok(mlua::Value::Nil);
+    }
+    if !value.is_object() {
+        return Err(mlua::Error::runtime("expected peer object"));
+    }
+    let peer: Peer = serde_json::from_value(value).map_err(mlua::Error::external)?;
+    if !nonempty(&peer.agent) || !nonempty(&peer.task_id) || !nonempty(&peer.execution_id) {
+        return Err(mlua::Error::runtime("invalid peer identity"));
+    }
+    Ok(mlua::Value::UserData(lua.create_userdata(peer)?))
+}
+
+/// Encode the source opt-in and the target execution pin outside the message.
+pub fn send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
+    use mlua::Value as V;
+    let invalid = || invalid_args("task_send");
+    let args = args.into_vec();
+    let [target, message, source] = args.as_slice() else {
+        return Err(invalid());
+    };
+    let with_source = match source {
+        V::Nil => false,
+        V::UserData(u) if u.is::<TaskSelf>() => true,
+        _ => return Err(invalid()),
+    };
+    let (target, expected) = match target {
+        V::String(id) if nonempty(&id.to_str()?) => (Value::String(id.to_str()?.to_string()), None),
+        V::Table(_) => {
+            let target = data::from_lua_object(lua, target.clone())?;
+            let fields = target.as_object().unwrap();
+            if !target["task_id"].as_str().is_some_and(nonempty)
+                || fields.keys().any(|key| key != "agent" && key != "task_id")
+                || fields
+                    .get("agent")
+                    .is_some_and(|v| !v.as_str().is_some_and(nonempty))
+            {
+                return Err(invalid());
+            }
+            (target, None)
+        }
+        V::UserData(u) => {
+            let peer = u.borrow::<Peer>()?;
+            (
+                json!({"agent":peer.agent,"task_id":peer.task_id}),
+                Some(peer.execution_id.clone()),
+            )
+        }
+        _ => return Err(invalid()),
+    };
+    let value = data::from_lua(lua, message.clone())?;
+    Ok(json!({"target":target,"value":value,"with_source":with_source,"expected":expected}))
+}
+
+fn peer_arguments(lua: &Lua, method: &str, args: MultiValue) -> mlua::Result<Value> {
+    use mlua::Value as V;
+    let invalid = || invalid_args(method);
+    let text = |s: &mlua::String| {
+        let s = s.to_str()?.to_string();
+        nonempty(&s).then_some(s).ok_or_else(invalid)
+    };
+    let option = |args: &[V], name: &str| -> mlua::Result<Option<String>> {
+        if args.is_empty() {
+            return Ok(None);
+        }
+        let [v @ V::Table(_)] = args else {
+            return Err(invalid());
+        };
+        let options = data::from_lua_object(lua, v.clone())?;
+        let fields = options.as_object().unwrap();
+        if fields.keys().any(|key| key != name) {
+            return Err(invalid());
+        }
+        fields
+            .get(name)
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| nonempty(s))
+                    .map(String::from)
+                    .ok_or_else(invalid)
+            })
+            .transpose()
+    };
+    let set = |entries: Value, options: &[V]| {
+        let visibility = option(options, "visibility")?.unwrap_or_else(|| "private".into());
+        if !matches!(visibility.as_str(), "workspace" | "private") {
+            return Err(invalid());
+        }
+        Ok(json!({"entries":entries,"visibility":visibility}))
+    };
+    match (method, args.into_vec().as_slice()) {
+        ("agent_creator" | "agent_delete_data", [V::String(key)]) => Ok(Value::String(text(key)?)),
+        ("task_wait_closed", [V::UserData(u)]) => Ok(json!(&*u.borrow::<Peer>()?)),
+        ("agent_get_data", [V::String(key), options @ ..]) => {
+            Ok(json!({"key":text(key)?,"agent":option(options,"agent")?}))
+        }
+        ("agent_list_data", options) => Ok(json!({"agent":option(options,"agent")?})),
+        ("agent_set_data", [V::String(key), value, options @ ..]) => set(
+            json!({(text(key)?):data::from_lua(lua,value.clone())?}),
+            options,
+        ),
+        ("agent_set_data", [v @ V::Table(_), options @ ..]) => {
+            let entries = data::from_lua_object(lua, v.clone())?;
+            let fields = entries.as_object().unwrap();
+            if fields.is_empty() || fields.keys().any(|key| !nonempty(key)) {
+                return Err(invalid());
+            }
+            set(entries, options)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub fn install_peer_operations<F, Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
+where
+    F: Fn(&'static str, Value) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = mlua::Result<Value>> + Send + 'static,
+{
+    for &(_, _, method, _) in PEER_METHODS {
+        let call = call.clone();
+        callbacks.set(
+            method,
+            lua.create_async_function(move |lua, args: MultiValue| {
+                let call = call.clone();
+                async move {
+                    let args = peer_arguments(&lua, method, args)?;
+                    let mut reply = call(method, args).await?;
+                    match method {
+                        "agent_creator" => peer_value(&lua, reply),
+                        "agent_get_data" if reply.as_object().is_some_and(|o| o.is_empty()) => {
+                            Ok(mlua::Value::Nil)
+                        }
+                        "agent_get_data" if reply.get("value").is_some() => {
+                            data::to_lua(&lua, reply["value"].take())
+                        }
+                        "agent_list_data"
+                            if reply
+                                .as_array()
+                                .is_some_and(|keys| keys.iter().all(Value::is_string)) =>
+                        {
+                            data::to_lua(&lua, reply)
+                        }
+                        "agent_set_data" | "agent_delete_data" | "task_wait_closed"
+                            if reply == true =>
+                        {
+                            Ok(mlua::Value::Boolean(true))
+                        }
+                        _ => Err(mlua::Error::runtime(format!("invalid reply for {method}"))),
+                    }
+                }
+            })?,
+        )?;
+    }
+    Ok(())
 }
 
 /// Small host arguments only. A message, when required, travels separately as
@@ -607,6 +814,9 @@ impl Margatroid {
                 lua.create_userdata(HostNamespace {
                     kind,
                     callbacks: callbacks.clone(),
+                    task_self: (kind == NamespaceKind::Task)
+                        .then(|| lua.create_userdata(TaskSelf))
+                        .transpose()?,
                 })
             })
             .collect::<mlua::Result<Vec<_>>>()?;
@@ -667,6 +877,9 @@ impl UserData for Margatroid {
 }
 impl UserData for HostNamespace {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("self", |_, host| {
+            host.task_self.clone().ok_or_else(invalid_context)
+        });
         fields.add_field_method_get("null", |lua, host| {
             if host.kind != NamespaceKind::Data {
                 return Err(invalid_context());

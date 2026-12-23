@@ -10,6 +10,7 @@
 | --- | --- |
 | `ToolTasks` | 执行宿主持有的共享组件，登记和查询活动任务 |
 | `ToolTaskHandle` | 每次执行创建的共享控制句柄，持有回复、缓存、输入与取消能力 |
+| `TaskSource` | 消息发送方的 `agent/task_id/execution_id` 字符串快照，不持有任务句柄 |
 | `TaskReadResult` | 消费式读取返回的 `replaced/output/error` |
 | `TaskListEntry` | 已回复活动任务的 `task_id/tool_name/has_unread_output/error` |
 | `ToolTaskSnapshot` | 任务身份、回复状态及完整保留输出窗口的纯值投影 |
@@ -47,12 +48,18 @@ assert!(tasks.snapshot().is_empty());
 
 `write` 追加值，`replace` 替换窗口并重置游标；`read` 推进共享游标并消费替换标记。
 读取时相邻字符串拼接，结构化值保留顺序；窗口超限时滚出旧值，超长字符串保留合法 UTF-8 尾部。
-`send` 写入一条输入，`ToolTaskHandle::send_batch` 将一批值按顺序一次入队，失败不会留下前缀。每任务最多暂存 1024 条、合计 64 MiB（各值紧凑 JSON 编码字节之和），满时立即返回 `InputFull`，不丢弃旧消息。`ToolTaskInput::recv` 和 `try_recv` 每次取一条并归还对应额度。返回调用结果不会关闭邮箱；入队成功不代表执行程序已处理。
+
+`ToolTaskHandle::send_from(value, source)` 发送一条带来源的输入；`send` 和 `send_batch` 不附来源。三者共用同一 FIFO 邮箱，一批值一次入队，失败不会留下前缀。`ToolTaskInput::recv_from().await` 依次返回 `Some((值, 可选来源))`，无来源时内层为 `None`，通道断开且读尽后外层为 `None`。`recv` 和 `try_recv` 仍只返回值，忽略来源。
+
+每任务最多暂存 1024 条、合计 64 MiB。每条按值的紧凑 JSON 字节数计费，有来源时再加上 `TaskSource` 的紧凑 JSON 字节数。满时立即返回 `InputFull`，不丢弃旧消息；三种读取方式都按条归还完整额度。返回调用结果不会关闭邮箱；入队成功不代表执行程序已处理。
+
 `list` 取得活动句柄；`list_returned` 取得已回复活动任务摘要，并保留缓存正文、游标与替换标记。
 `snapshot` 返回完整保留窗口的纯值，适合任务展示；`snapshot_source` 为观察者提供版本与投影。
 清理完成后，按原任务 id 执行读取、发送及结束请求返回 `TaskMissing`。
 
 ## 回复和生命周期接口
+
+`ToolTaskHandle::wait_closed().await` 在任务作用域关闭、取消令牌触发或执行监督器退出时返回，已关闭时可直接等待。它不发起取消、不等待调用回复，也不把 `return_result` 当作关闭。多个等待者可并发等待或中途退出。该通知不证明资源清理完成；需要等待清理结果时使用 `finish`。
 
 `abort_unreturned(turn)` 为匹配回合且等待回复的调用交付中止结果，并请求取消；已回复任务继续按自身生命周期运行。
 正常回复与中止回复通过共享状态裁决唯一交付，重复回复产生 `AlreadyReturned`。

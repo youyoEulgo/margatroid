@@ -56,7 +56,6 @@ pub(crate) struct RunnerRequest {
 }
 
 impl RunnerRequest {
-    // Only the launch envelope changed; subsequent host/worker frames are unchanged.
     pub(crate) const VERSION: u32 = 2;
 }
 
@@ -151,6 +150,8 @@ pub(crate) enum RunnerFrame {
         request_id: String,
         target: TaskReference,
         value: Value,
+        with_source: bool,
+        expected: Option<String>,
     },
     Finish {
         request_id: String,
@@ -190,6 +191,7 @@ pub(crate) enum HostFrame {
     Configured,
     Input {
         value: Value,
+        source: Option<tool_core::TaskSource>,
     },
     Response {
         request_id: String,
@@ -202,7 +204,7 @@ pub(crate) type PendingResponse = oneshot::Sender<Result<Value, ToolError>>;
 pub(crate) struct WorkerBridge {
     pub output: tokio::sync::Mutex<tokio::io::Stdout>,
     pub pending: Mutex<BTreeMap<String, PendingResponse>>,
-    pub input: tokio::sync::Mutex<mpsc::Receiver<Value>>,
+    pub input: tokio::sync::Mutex<mpsc::Receiver<(Value, Option<tool_core::TaskSource>)>>,
     pub sequence: AtomicU64,
     pub finish: CancellationToken,
 }

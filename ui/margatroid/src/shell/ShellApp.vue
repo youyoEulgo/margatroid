@@ -16,6 +16,7 @@ import {
 import SidebarTree from '@/components/SidebarTree.vue';
 import FormSelect from '@/components/FormSelect.vue';
 import ModelConfigPanel from '@/components/ModelConfigPanel.vue';
+import DriverAlerts from '@/components/DriverAlerts.vue';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { buildDriverDocument } from '@/lib/driverUi';
 import InfoPanel from './InfoPanel.vue';
@@ -42,6 +43,8 @@ const {
   agentLogHistoryLoaded,
   selectedSessionLogs,
   selectedMclEntries,
+  selectedDriverAlerts,
+  selectedMemoryError,
 } = storeToRefs(store);
 
 const sidebarOpen = ref(false);
@@ -443,6 +446,12 @@ onBeforeUnmount(() => {
           <InfoPanel />
         </template>
         <template v-else>
+          <DriverAlerts
+            v-if="!driverDocument"
+            :alerts="selectedDriverAlerts"
+            :context-error="selectedMemoryError"
+            @dismiss="store.dismissDriverNotification"
+          />
           <div v-if="connectionError" class="inline-error shell-error">
             <span>{{ connectionError }}</span>
             <button class="text-button" @click="openSettings">Configure</button>

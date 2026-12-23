@@ -61,12 +61,18 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 
 工具记录保存description与input_schema值及script_path。Registered按登记的schema快照校验，每次执行读取script_path；Path按main.lua定位同目录description.md与input.schema.json。margatroid.context.resource_dir取实际脚本父目录，source_origin为实际脚本路径。
 
+Worker 的 `Send` 帧携带显式来源选择及可选目标代际，`Input` 帧把宿主来源和值分别传输。来源使用当前实际任务所属地址，可能是 Workspace 或父 Agent。`agent:creator` 只返回同 Workspace 运行中 Agent 的有效创建任务，不能由用户消息指定执行代际。独立 VM 的 `task_receive` 也返回值和只读引用。`wait_closed` 只观察，不发起清理。
+
+Agent 数据服务复用执行绑定核对自身和目标，只有自身可以写入，跨 Agent 仅可读取同 Workspace 的公开键。阻塞存储操作由运行时监督，不占用 World 调度。构建测试 runner 后，`cargo test -p compose --test mcl_commands real_driver_` 覆盖真实工具批次、委托回执、目标退出、私有数据与跨 Workspace 拒绝；`cargo test -p tool_plugin --test execution task_source` 覆盖旧代际与伪造来源。
+
 动态注册要求显式script_path。描述支持description字符串或description_path文件，schema支持input_schema值或schema_path文件，每对来源选择一项。异步worker读取并校验材料，World阶段复核执行身份、目标及lifetime，再原子发布整批值快照。
 自动任务和工具 worker 转发的共享服务调用都携带 `LuaExecutionIdentity`。需要访问 World 时，`request!` 将具名 `ServiceRequest` 和对应类型的 oneshot 回复端封装为 `ServiceEvent`。`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。`with_schedule` 不改变服务系统的调度。
 
 工具宿主用 `Address::validate` 校验地址格式，用 `world.entity_by_address` 定位实体，再核对组件和 Workspace。测试夹具先调用 `world.register_address(entity, path)`，再把返回的 `Address` 挂到同一实体；更换地址前先移除旧组件。
 
 服务回复与业务完成可能是两个步骤。`agent_stop` 先用 `AsyncRuntimeHandle::spawn` 安排独立等待，再发送 `StopAgent`；Lua 得到的是提交确认。调用任务被取消不影响等待，停止失败或回复丢失由 tracing 记录。
+任务控制先验证当前调用实体和执行实例，再查目标。只有目标实体或任务不存在、已清理或执行实例已替换时，才给 `TaskMissing` 加内部来源标记；Tool 回复仍是原错误。调用者失效、任务集合缺失、注册生命周期和清理错误不会由此降级。`cargo test -p tool_plugin --test bundled task_control_tools_pass` 覆盖真实 worker 往返。
+
 动态注册项通过实际 `TaskScope` 绑定生命周期；作用域结束撤销工具定义，已受理调用继续独立收口。
 Agent 创建的存储、启动回复与子 Agent 关闭由同一次任务监督，入口见 [services](src/services.rs)。
 任务创建 Agent 前，普通工具日志归发起 Agent；Workspace 没有 AgentStorage，此时按实际级别输出 tracing。创建成功后，Driver 主动日志与 Lua 异常按执行绑定写入目标 Agent 的 `agent_logs`，来源为 `driver`，宿主故障保持 `host`。同任务创建多个 Agent 时，每个有效实例各收到一条，使用自己的地址与当前回合；失效绑定不会回写父 Agent。未绑定输出包含调用、任务、阶段及可用的重试次数、等待时间和请求 ID，不展开整个 details 对象。

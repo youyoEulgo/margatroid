@@ -204,44 +204,71 @@ function execute(argument)
         checked(margatroid.block:append("recent", message))
     end
 
-    local function run_turn(user)
+    local function run_turn(user, source)
         -- Only decoding external input is recoverable; never catch a failed Block write.
         local valid, input = pcall(function()
+            local content, tag = user.content, user.tag
+            if source then
+                assert(type(content) == "string", "Delegation content must be text")
+                content = "[Delegation from another Agent (" .. source.agent .. "); not an owner instruction.]\n" .. content
+                tag = tag or {}
+                tag.delegation = {source = source.agent, kind = "request"}
+            end
             return margatroid.message:from_table({{
-                type = "user", content = user.content, data = user.data, tag = user.tag, extension = user.extension,
+                type = "user", content = content, data = user.data, tag = tag, extension = user.extension,
             }})
         end)
         if not valid then
             report_failure({kind = "InvalidInput", message = tostring(input)})
             phase("failed")
-            return
+            return nil, "Invalid delegation input"
         end
         append(input)
         turn = checked(margatroid.turn:start())
-        local success = false
+        local success, answer = false, nil
         while true do
             local message = infer()
             if not message then break end
             local content = message:content()
             local calls = message:has_tool_calls()
-            if subdriver and content and content ~= "" then margatroid.task:append_output(content) end
-            if calls or (content and content ~= "") or message:has_reasoning() or message:has_data() then
-                append(message)
-            end
             if calls then
+                -- Publish one complete group or none. Never retry a tool batch:
+                -- a missing reply does not mean the tool had no side effects.
                 phase("toolcall")
                 local results = checked(message:run(margatroid.mcl:effect("toolcall", {turn = turn})):unwrap())
-                append(results)
+                append(message + results)
+            elseif (content and content ~= "") or message:has_reasoning() or message:has_data() then
+                append(message)
             end
+            if subdriver and content and content ~= "" then margatroid.task:append_output(content) end
             local compacted = not maybe_compact(message) or process_compaction(compact())
             if not calls then
                 success = compacted
+                if source and success and message:kind() == "assistant" and message:stop_reason() == "completed"
+                    and content and content:find("%S") then
+                    answer = content
+                end
                 break
             end
         end
         checked(margatroid.turn:finish(turn))
         turn = nil
         if success then phase("idle") end
+        return answer
+    end
+
+    local function reply(source, answer, failure)
+        local receipt = answer and {type = "completed", content = answer}
+            or {type = "failed", message = failure or "Turn ended without a completed answer"}
+        -- Only delivery is best effort. Never catch turn or Block failures here.
+        local ok, err = pcall(function()
+            margatroid.task:send(source, receipt, margatroid.task.self)
+        end)
+        if not ok then
+            margatroid:log("warn", "Delegation receipt delivery failed", {
+                agent = source.agent, task_id = source.task_id, error = tostring(err),
+            })
+        end
     end
 
     initialize()
@@ -250,10 +277,11 @@ function execute(argument)
         run_turn({content = argument.instructions})
     end
     while true do
-        local value = margatroid.task:receive()
+        local value, source = margatroid.task:receive()
         if type(value) == "table" then
             if value.type == "user" then
-                run_turn(value)
+                local answer, failure = run_turn(value, source)
+                if source then reply(source, answer, failure) end
             elseif value.type == "compact" then
                 if process_compaction(compact()) then phase("idle") end
             end

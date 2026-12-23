@@ -1,6 +1,6 @@
 # Storage
 
-Storage 管理单个 Agent 的消息页、累计推理用量、MCL 审计、运行日志、推理会话状态、消息 Block 和 TOML 设置。
+Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用量、MCL 审计、运行日志、推理会话状态、消息 Block 和 TOML 设置。
 首次接入可先阅读 [storage_core](core/README.md) 的同步调用示例；
 使用 ECS 请求调度时，再阅读 [storage_plugin](plugin/README.md)。
 结构、持有关系和函数行为见 [DESIGN](DESIGN.md)。
@@ -13,6 +13,7 @@ Storage 管理单个 Agent 的消息页、累计推理用量、MCL 审计、运�
 | --- | --- | --- |
 | AgentStorage | Agent Entity 上的共享存储句柄 | [组件](core/src/components.rs) |
 | MCL 审计 | 只追加操作记录，独立递增 sequence | [审计操作](core/src/lib.rs) |
+| Agent 数据 | 按键保存 JSON 值及 `private` 或 `workspace` 可见性 | [同步读写](core/README.md#按任务查接口) |
 | 推理会话 | 固定缓存身份及 opaque provider 会话扩展 | [会话读写](core/src/lib.rs) |
 | Agent 日志 | 使用独立 sequence 的诊断记录 | [日志](core/src/logs.rs) |
 | 消息 Block | 每个 Block 保存一条有序消息序列，支持选择、替换和快照 | [Block](core/src/blocks.rs) |
@@ -30,7 +31,9 @@ Storage 管理单个 Agent 的消息页、累计推理用量、MCL 审计、运�
     <快照名>.sqlite
 ```
 
-管理库 `state.sqlite` 为 schema v8，包含 `page_pool`、`pages`、快照映射及意图、MCL 审计、日志、累计用量和会话状态。结构不符明确失败，不迁移、不修复。每个 Agent 独占目录。`@.sqlite` 是全部 Block 共用的指针工作库；每份快照保存一份完整的指针库，引用同一页池。
+管理库 `state.sqlite` 为 schema v9，包含 `agent_data`、 `page_pool`、`pages`、快照映射及意图、MCL 审计、日志、累计用量和会话状态。v8 等旧版本或结构不符明确失败，不迁移、不修复。每个 Agent 独占目录。`@.sqlite` 是全部 Block 共用的指针工作库；每份快照保存一份完整的指针库，引用同一页池。
+
+`agent_data` 只保存在所属 Agent 的管理库，不进入 Block 快照，回档不改变其内容。读取其他 Agent 对工作区开放的数据时，调用方须传 `public_only=true`；私有键既不返回值，也不出现在键列表中。写入不产生同步状态或记录水位通知。
 
 ## 一次存储调用的路径
 

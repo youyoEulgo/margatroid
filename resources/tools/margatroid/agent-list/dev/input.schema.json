@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "address": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact Agent address in this Workspace. Omit to list all Agents."
+    }
+  },
+  "additionalProperties": false
+}

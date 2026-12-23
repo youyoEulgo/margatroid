@@ -47,7 +47,9 @@ end
 
 `append_output` 追加结构化值，`replace_output` 用新值替换窗口并重置读取游标。
 `read_output` 消费当前游标后的值并返回 `replaced/output/error`；相邻字符串在本次读取中拼接。
-`send` 向目标 Lua 输入通道投递值，`receive` 等待当前任务输入；成功投递表示消息已经入队。
+`task:send(target, value, source)` 的第三参必填，显式传 `nil` 或 `margatroid.task.self`。`task:receive()` 返回值与可选的宿主来源；成功投递只表示入队。来源引用可直接回复，绑定执行代际，不能用同名新任务替换。`task:wait_closed(peer)` 只观察关闭，不代替 `finish`。
+
+内置 `agent_introduce` 一次发布简介与指南，`agent_list` 按地址列出同 Workspace 的简介，指定地址再读取指南。`agent_delegate` 向目标创建任务发送带来源的用户输入，入队后返回任务 ID，等待真实目标回执或关闭，向发起方 Driver 转发无来源的结果，然后只结束委托任务。`task_send` 不附带来源，消息正文和 tag 不能选择回执目标。
 `finish` 等待目标清理，自身 finish 交由外层监督器结束执行。
 `list` 返回调用 Agent 中已回复且仍活动的任务摘要，保留输出游标与替换标记。
 `task-list` 资源把该摘要作为普通工具结果交付，示例见 [资源集成测试](plugin/tests/bundled.rs)。

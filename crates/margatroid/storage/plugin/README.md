@@ -67,5 +67,6 @@ Handler 保留 `Arc<PendingReply>` 到提交完成。句柄缺失、运行时停
 
 Agent 的创建、存储打开和显式关闭由所属生命周期组织。
 关闭流程先等待请求、日志和文件 worker 收口，再在 blocking worker 调用 core 的 `close_storage`。
-日志、分页和快照调用使用 [core API](../core/README.md)，
+Agent 数据的 `get_agent_data`、`list_agent_data`、`set_agent_data`、`delete_agent_data` 不经 `StorageRequest`，也不产生同步事件。
+这些同步函数与日志、分页和快照调用一样使用 [core API](../core/README.md)，
 各调用方持有句柄并等待其实际执行结果。

@@ -271,7 +271,7 @@ run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, sandbox_s
         直接启动可信supervisor，传递执行材料及可选规范沙箱脚本路径；--sandbox后只跟脚本路径。
         不建立内存cgroup、systemd scope或全局MemoryPool，不设置外部进程内存额度。
         独立writer任务串行写RunnerRequest和HostFrame，diagnostic_drain独立读取stderr；主select循环持续读取stdout及任务输入。
-        仅配置通过且input_ready时从ToolTaskInput取一条发HostFrame::Input，置input_ready=false；收到RunnerFrame::InputConsumed才重新开放。worker_host_input用容量1的通道try_send，不阻塞其他响应；worker的task_receive取一条后异步回执。邮箱外至多一条在途输入。
+        仅配置通过且input_ready时从ToolTaskInput.recv_from取一条发HostFrame::Input{value,source}，置input_ready=false；收到RunnerFrame::InputConsumed才重新开放。worker_host_input用容量1的通道try_send，不阻塞其他响应；worker的task_receive取一条后异步回执。邮箱外至多一条在途输入。
         RunnerFrame::Host的message请求进入独立pending_messages，最多1024个；其他调用进入pending_hosts。响应完成后经writer发送；不在stdout读取分支串行await Host调用。退出交换时先取消Session并等全部在途消息请求结束，再丢弃句柄表。
         主循环同时受cancel及lifetime_expired驱动；pending Host调用的等待取消不会取消create_agent已独立spawn的创建监督，任务finish_task仍等真实创建watch。
         取消或超时向supervisor发送终止请求，继续等待真实后代回收证明、supervisor退出和两端管道收口。
@@ -501,11 +501,14 @@ cleanup_owner(context: &ToolExecutionContext) -> Future<Output = Result<(), Tool
     行为：handle.cancel关闭注册作用域并请求执行取消；在同一World队列提交屏障并等待，不扫描Tools。
 resolve_agent(world: &World, source: Entity, address: Option<&str>) -> Result<Entity, ToolError>
     行为：先取得source的Workspace；有address时用Address::validate校验，再用world.entity_by_address定位当前Entity，无address使用source；核对目标为同Workspace且非Closing的Agent。
-resolve_task_entity(world: &World, source: Entity, address: Option<&str>) -> Result<Entity, ToolError>
-    行为：有address时用Address::validate校验并用world.entity_by_address定位，无address使用source；要求目标有ToolTasks，目标不同于source时核对同Workspace。
+resolve_task_entity(world: &World, source: Entity, address: Option<&str>, operation_target: bool) -> Result<Entity, ToolError>
+    行为：有address时用Address::validate校验并用world.entity_by_address定位，无address使用source；仅operation_target时标记目标地址查无实体的TaskMissing；要求目标有ToolTasks，目标不同于source时核对同Workspace。
 ensure_invocation(world: &World, agent: Entity, task_id: &str, expected: &ToolTaskHandle) -> Result<(), ToolError>
     行为：核对任务表实际句柄same_task且未取消/未清理，防止旧worker借同名新任务执行操作。
 task_target(world: &World, source: Entity, target: &TaskReference) -> Result<ToolTaskHandle, ToolError>
+    行为：调用者通过检查后，Target、Read、Send以operation_target=true解析；仅标记集合内目标get失败的TaskMissing，Read另标记read时已清理；不标记集合缺失、注册生命周期或finish清理错误。
+send_input(handle: &ToolTaskHandle, expected: Option<&str>, value: Value, source: Option<TaskSource>) -> Result<Value, ToolError>
+    行为：expected若存在须匹配execution_id；按source选择send_from或send，目标已替换或已清理时标记TaskMissing，成功返回Null。
 workspace_agents(context: &ToolExecutionContext) -> Future<Output = Result<Value, ToolError>>
     行为：通过HostRequest::Agents请求获取当前成员，不创建独立监控。
 task_reference(lua: &Lua, value: LuaValue) -> mlua::Result<TaskReference>
@@ -542,15 +545,17 @@ margatroid.task:finish(target: TaskReference | String) -> Future<Output = ()>
         自身以控制退出结束Lua，由监督者真实清理；不等待自己的JoinHandle
         其他任务在真实清理并移除后才返回成功，已finish目标返回TaskMissing
 
-margatroid.task:send(target: TaskReference | String, value: LuaValue) -> Future<Output = ()>
+margatroid.task:send(target: TaskReference | String | Peer, value: LuaValue, source: nil | TaskSelf) -> Future<Output = ()>
     行为：
         仅execute阶段可用，通过真实TaskReference定位同Workspace任务并向其输入通道投递结构化值；省略Agent使用当前执行任务集合
-        成功仅表示已入队，不表示目标已经处理
+        host::send_arguments校验三参，HostRequest::Send核对Caller，按with_source用实际调用者地址、任务id与execution_id构造TaskSource；send_input核验expected并投递。成功仅表示已入队，不表示目标已经处理
 
-margatroid.task:receive() -> Future<Output = LuaValue>
+margatroid.task:receive() -> Future<Output = (LuaValue, Option<Peer>)>
     行为：
         仅execute阶段可用，等待当前任务的一条输入，不持缓存锁
-        消息协议由Lua工具解释，等待服从当前任务取消及timeout
+        消息协议由Lua工具解释，等待服从当前任务取消及timeout；host::peer_value还原来源。
+margatroid.task:wait_closed(peer: Peer) -> Future<Output = bool>
+    行为：invoke拒绝当前任务，ResolveTask定位后比对execution_id；调用方取消返回错误，目标wait_closed返回true。
 
 ProcessSession：原始子进程userdata
     write(bytes: LuaString) -> Future<Output = ()>
@@ -605,8 +610,16 @@ Plan(Vec<Step>)：右移按序组合
 Expr(Arc<Client>,Expression,Vec<Token>)：本地解析和组合，eval时才发送后缀序列
 -- plugin/src/services.rs
 MessageRoute = (MessageGateway,MclSource,Entity,String)
+creator_reference(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>
+    行为：校验执行身份，定位同Workspace运行中Agent，按task_owner定位同Workspace创建者，核对creator_execution_id及未取消未清理状态，返回任务所属地址、id、执行代际。
+bound_target(world: &World, identity: &LuaExecutionIdentity) -> Result<Entity,LuaRuntimeError>
+    行为：验证来源地址、Workspace、调用实例与会话，绑定唯一时核验实际Agent实例、父任务与存储身份，否则无绑定使用来源Agent，多绑定拒绝。
+data_target(world: &World, identity: &LuaExecutionIdentity, address: Option<&str>) -> Result<(AgentStorage,bool),LuaRuntimeError>
+    行为：bound_target确定自身，按可选地址查同Workspace非Closing目标，返回目标存储与target!=own。
+start_data(world: &World, identity: LuaExecutionIdentity, query: DataQuery, reply: ServiceReply<Value>)
+    行为：data_target后由AsyncRuntimeHandle.spawn监督spawn_blocking；执行前检查取消，调用query.execute等待存储结果并回复；拒绝提交记录警告，回复关闭向调用方报错。
 message_route(world: &World, identity: LuaExecutionIdentity) -> Result<MessageRoute,LuaRuntimeError>
-    行为：验证执行身份、地址及Workspace状态，已有唯一绑定则核对Agent实例、parent和存储，未绑定使用来源Agent，多绑定拒绝；返回来源及实际目标。
+    行为：调用bound_target取得实际目标，构造MessageGateway及来源路由。
 ```
 
 私有：
@@ -680,6 +693,8 @@ ToolLaunchGuard
     fail(&mut self, failure: ToolError)
         行为：先置armed=false；能取出context则通过原reply返回错误、置cleanup_proven=true并complete_cleanup；已被监督器取走则只return_result/set_error/cancel，保留实际监督。
     impl Drop：仅armed时调用self.fail(SubmitFailed)。
+RunnerFrame::Send { request_id: String, target: TaskReference, value: Value, with_source: bool, expected: Option<String> }
+HostFrame::Input { value: Value, source: Option<TaskSource> }
 RunnerFrame::Host { request_id: String, method: String, arguments: Value }
     行为：工具bin复用公共Lua宿主服务协议，宿主自动绑定实际任务身份，不接受脚本伪造source。
 LuaExecutionTask（tool_core公开组件）
@@ -696,12 +711,18 @@ LuaServices安装（plugin/src/services.rs）
     ServiceEvent(Mutex<Option<ServiceRequest>>)：plugin私有Event
     ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>
     TaskOutput = Return(Value) | Append(Value) | Replace(Value)
+    DataQuery = Get(GetData{key,agent?}) | List(ListData{agent?}) | Set(SetData{entries: BTreeMap<String,Value>,visibility}) | Delete(String)
+        target(&self) -> Option<&str>--仅Get和List可指向其他Agent
+        execute(self, storage: &AgentStorage, public_only: bool) -> Result<Value,LuaRuntimeError>--Get返回{}或{value}，List返回键数组；只许自身非空Set或Delete，调用storage_core对应agent_data函数。
     ServiceRequest：私有枚举，每项另持reply: ServiceReply<T>，箭头右侧为T
         WorkspaceAgents{identity} -> Value--同Workspace的Agent地址与小写状态
+        Creator{identity,target} -> Value--creator_reference
+        OwnTask{checked} -> TaskSource--validate_execution后按creator_task获取实际身份
+        AgentData{identity,query} -> Value--start_data
         RegistrationTask{checked} -> ToolTaskHandle--核对DriverLuaVm实例
         PublishOutput{identity, output: TaskOutput} -> Value--Return成功另调用acknowledge_execution
         ListTasks{identity} -> Value--序列化list_returned()
-        TaskInput{identity} -> Arc<tokio::sync::Mutex<ToolTaskInput>>--独立VM的task_receive在系统外等待单条recv，与执行取消竞争
+        TaskInput{identity} -> Arc<tokio::sync::Mutex<ToolTaskInput>>--独立VM的task_receive在系统外等待单条recv_from，返回{value,source}，与执行取消竞争
         ResolveTask{identity, target: TaskReference, finishing} -> ToolTaskHandle--指定Agent时用Address::validate校验后调用world.entity_by_address，否则使用source；核对同Workspace，结束自身则取消任务与执行并返回错误
         LogTargets{identity} -> Vec<(AgentStorage, Value)>
         AgentInfo{identity, target} | AgentDataDir{identity, target} -> Value
@@ -797,12 +818,19 @@ LuaServices安装（plugin/src/services.rs）
 
 公开：
 ```text
+TaskSource：公开纯值，derive Debug + Clone + Serialize + Deserialize + PartialEq + Eq
+    pub agent: String
+    pub task_id: String
+    pub execution_id: String
+
 ToolTaskHandle：可克隆的任务共享句柄，公开类型
     turn(&self) -> Option<&str>--读取任务不可变回合关联；None不归属于任何用户回合
     new(limits: &ToolExecutionLimits, call_id: String, alias: String, reply: oneshot::Sender<Result<ToolExecuteResponse, ToolError>>, updates: TaskUpdateContext, turn: Option<String>, finish: TaskFinish) -> Result<(Self, ToolTaskInput), ToolError>
     send(&self, value: Value) -> Result<(), ToolError>--调用send_batch(vec![value])
-    send_batch(&self, values: Vec<Value>) -> Result<(), ToolError>
-        行为：锁外检查单批最多1024条，用encoded_len按剩余预算逐条累计紧凑JSON字节，合计最多64 MiB，超限InputFull。
+    send_from(&self, value: Value, source: TaskSource) -> Result<(), ToolError>--调用enqueue，单条带Some(source)
+    send_batch(&self, values: Vec<Value>) -> Result<(), ToolError>--调用enqueue，每条来源None
+    enqueue(&self, values: impl ExactSizeIterator<Item = (Value, Option<TaskSource>)>) -> Result<(), ToolError>
+        行为：锁外检查单批最多1024条，encoded_len(value: &impl serde::Serialize, limit: usize)用BoundedCounter按剩余预算累计紧凑JSON字节；逐条先计值，再计存在的TaskSource，合计最多64 MiB，超限InputFull。
             持shared锁检查清理完成返回TaskMissing，接收端关闭或取消返回InputClosed；开放时空批成功且不投递。
             再持input_usage锁检查未读条数及字节加本批不超上述两限；整批作为一个通道项try_send，成功才累计两项。满返回InputFull、关闭返回InputClosed，失败不入队任何前缀。
             return_result不关闭邮箱，成功只代表排队；额度按未读量而非任务累计流量计算。
@@ -814,6 +842,17 @@ ToolTaskHandle：可克隆的任务共享句柄，公开类型
     finish(&self) -> Future<Output = Result<(), ToolError>>
         行为：立即请求取消，由plugin注入的独立清理监督执行；调用者Future只等待，不持有清理执行权。并发finish通过plugin清理异步锁串行复核实际完成结果，失败可再次显式finish重试未完成清理，已退出Lua/进程不重跑。
             等待创建监督、finish_children及所有资源收口后才CompleteCleanup；父任务完成必须晚于全部子Agent关闭。该能力在register前已安装，不存在已登记而无人监督的任务。
+    wait_closed(&self) -> Future<Output = ()>
+        行为：用TaskScope.bind绑定一次性通知，已关闭直接返回；同时等待该通知、cancel.cancelled和observe_exit，任一完成即返回，丢弃绑定即解绑。不请求取消、不依赖回复或清理回执。
+    attach_task(&self, task: JoinHandle<()>) -> Result<(), ToolError>
+        行为：持task锁仅允许Unattached转Running，通知changed，否则InvalidRequest。
+    observe_exit(&self) -> Future<Output = ()>
+        行为：先启用changed通知再查清理完成，已完成则返回。
+            持task短锁，Ended直接返回，非自身Running用共享Waker构造Context检查JoinHandle，结束时记录Ended及可选TaskPanicked，释放锁通知changed并返回；未挂接、自身或未结束则锁外等待changed后复查。
+    wait_execution_ended(&self) -> Future<Output = Result<(), ToolError>>
+        行为：is_supervisor检查自身则InvalidRequest，否则observe_exit后take_join_failure取走一次监督错误，无错误成功。
+    wait_finished(&self) -> Future<Output = Result<(), ToolError>>
+        行为：拒绝监督器自身，否则cancel；先登记changed再查清理完成或CleanupFailed，等待通知复查或observe_exit完成；后者取走监督错误并用set_error记录，已清理成功，否则返回finish_error。
     is_cleanup_complete(&self) -> bool
         行为：
             仅内部清理等待者查询清理是否完成，不提供对外completed状态或完成缓存。
@@ -855,22 +894,26 @@ ToolTaskShared：任务持有数据
     children: Mutex<TaskChildren>--同时保存子Agent与可重试补偿
     child_cleanup: tokio::sync::Mutex<()>
     retry_cleanup: tokio::sync::Mutex<()>
-    task_attached: AtomicBool
-    supervisor_ended: AtomicBool
-    changed: Notify
+    changed: Arc<Notify>
     cache_bytes: usize
     cancel: CancellationToken--存活任务取消能力；回合中止只触发原子裁决仍未return的任务，不取消已return后台任务
-    task: Mutex<Option<JoinHandle<()>>>--监督任务句柄，取消时不直接abort
+    task: Mutex<Supervisor>--初始Unattached，Running(JoinHandle<()>, Waker)，Ended(Option<ToolError>)；取消时不直接abort
     shared: Mutex<ToolTaskData>--私有；只允许update_task修改同步可见字段，returned与唯一reply同锁裁决
-    input: mpsc::Sender<InputBatch>--容量1024批，InputBatch为非空Vec<(Value, usize)>::IntoIter，逐值携带编码字节数
+    input: mpsc::Sender<InputBatch>--容量1024批，InputBatch为非空Vec<(Value, Option<TaskSource>, usize)>::IntoIter，逐条携带值、可选来源和两者总编码字节数
     input_usage: Arc<Mutex<InputUsage>>--messages、bytes，初始均0
+
+SupervisorWake(Arc<Notify>)：attach_task用changed构造共享Waker，Wake::wake调用notify_waiters唤醒所有观察者，不持有任务。
 
 ToolTaskInput：唯一接收端
     batches: mpsc::Receiver<InputBatch>
     current: InputBatch--初始空
     usage: Arc<Mutex<InputUsage>>--同发送端
-    recv(&mut self) -> Future<Output = Option<Value>> / try_recv(&mut self) -> Result<Value, mpsc::error::TryRecvError>
-        行为：current耗尽才调用通道recv等待或try_recv立即取下一批，空或断开沿用通道语义。take_next按序取一个值并在usage锁内只扣这一条及其字节，其余仍占额度；等待不持锁，无转发任务。
+    recv_from(&mut self) -> Future<Output = Option<(Value, Option<TaskSource>)>>
+        行为：current耗尽才调用通道recv等待下一批，断开且读尽返回None，否则返回Some(take_next())。
+    recv(&mut self) -> Future<Output = Option<Value>>--等待recv_from后仅取值
+    try_recv(&mut self) -> Result<Value, mpsc::error::TryRecvError>--current耗尽才调用通道try_recv取下一批，沿用通道错误；成功从take_next仅取值
+    take_next(&mut self) -> (Value, Option<TaskSource>)
+        行为：按序取一条并在usage锁内扣减一条及其值与来源的总字节，其余仍占额度；返回值和可选来源。
 
 ToolTaskData：任务查询数据
     output: Vec<serde_json::Value>
@@ -1000,7 +1043,10 @@ ToolTaskHandle
 ToolError：工具执行错误
     kind: ToolErrorKind
     message: String
-    details: Option<serde_json::Value>--创建失败的phase及registered事实；网络边界筛选，不复制内部句柄
+    target_missing: bool--私有，new默认false；worker传输保留，false省略
+    at_task_target(self) -> Self--仅kind为TaskMissing置真
+    is_missing_target(&self) -> bool--同时检查kind和来源
+    for_snapshot(self) -> Self--任务读取、列表及快照去除内部来源
     impl Clone + Display + std::error::Error
 
 ToolErrorKind：错误类别，公开枚举，Clone

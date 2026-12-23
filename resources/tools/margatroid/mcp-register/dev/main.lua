@@ -17,7 +17,7 @@ local function failure(message)
 end
 
 local function send_reply(task_id, response)
-    local ok, err = pcall(function() return margatroid.task:send(task_id, response) end)
+    local ok, err = pcall(function() return margatroid.task:send(task_id, response, nil) end)
     -- Only an already removed B may be forgotten; all other errors are fatal.
     if not ok and not tostring(err):find("TaskMissing:", 1, true) then error(err) end
 end
@@ -92,7 +92,7 @@ local function call_remote(arguments, context, binding)
     margatroid.task:send({agent=binding.agent,task_id=binding.task_id}, {
         operation = "call", id = context.task_id, reply_to = context.task_id,
         tool = binding.remote_tool, arguments = arguments,
-    })
+    }, nil)
     while true do
         local response = margatroid.task:receive()
         if type(response) == "table" and response.id == context.task_id then

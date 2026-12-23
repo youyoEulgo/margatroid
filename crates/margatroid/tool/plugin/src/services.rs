@@ -59,6 +59,16 @@ enum TaskOutput {
     Replace(Value),
 }
 enum ServiceRequest {
+    AgentData {
+        identity: LuaExecutionIdentity,
+        query: DataQuery,
+        reply: ServiceReply<Value>,
+    },
+    Creator {
+        identity: LuaExecutionIdentity,
+        target: String,
+        reply: ServiceReply<Value>,
+    },
     WorkspaceAgents {
         identity: LuaExecutionIdentity,
         reply: ServiceReply<Value>,
@@ -155,6 +165,10 @@ enum ServiceRequest {
         execution: String,
         reply: ServiceReply<()>,
     },
+    OwnTask {
+        checked: LuaExecutionIdentity,
+        reply: ServiceReply<tool_core::TaskSource>,
+    },
     ExecutionOwner {
         checked: LuaExecutionIdentity,
         reply: ServiceReply<ToolTaskHandle>,
@@ -177,6 +191,20 @@ fn service_system(world: &mut World) {
             continue;
         };
         match request {
+            ServiceRequest::AgentData {
+                identity,
+                query,
+                reply,
+            } => {
+                start_data(world, identity, query, reply);
+            }
+            ServiceRequest::Creator {
+                identity,
+                target,
+                reply,
+            } => {
+                let _ = reply.send(creator_reference(world, &identity, &target));
+            }
             ServiceRequest::WorkspaceAgents { identity, reply } => {
                 let _ = reply.send(handle_workspace_agents(world, identity));
             }
@@ -305,6 +333,16 @@ fn service_system(world: &mut World) {
             ServiceRequest::RemoveBindings { execution, reply } => {
                 let _ = reply.send(handle_remove_bindings(world, execution));
             }
+            ServiceRequest::OwnTask { checked, reply } => {
+                let result = validate_execution(world, &checked)
+                    .and_then(|_| creator_task(world, checked.source, &checked.instance))
+                    .map(|(task_id, handle)| tool_core::TaskSource {
+                        agent: checked.address,
+                        task_id,
+                        execution_id: handle.execution_id().into(),
+                    });
+                let _ = reply.send(result);
+            }
             ServiceRequest::ExecutionOwner { checked, reply } => {
                 let _ = reply.send(handle_execution_owner(world, checked));
             }
@@ -380,6 +418,188 @@ fn handle_task_input(
         .ok_or_else(|| failure("execution task missing"))?
         .input
         .clone())
+}
+
+pub(crate) fn task_reference(
+    value: Value,
+) -> Result<tool_resource_core::TaskReference, LuaRuntimeError> {
+    match value {
+        Value::String(task_id) => Ok(tool_resource_core::TaskReference {
+            agent: None,
+            task_id,
+        }),
+        value => serde_json::from_value(value).map_err(failure),
+    }
+}
+
+fn creator_reference(
+    world: &World,
+    identity: &LuaExecutionIdentity,
+    target: &str,
+) -> Result<Value, LuaRuntimeError> {
+    validate_execution(world, identity)?;
+    let entity = world.entity_by_address(target).map_err(failure)?;
+    let agent = world
+        .get_component::<agent_core::Agent>(entity)
+        .filter(|a| {
+            a.workspace() == identity.workspace && a.state() == agent_core::AgentState::Running
+        })
+        .ok_or_else(|| failure("target Agent is not running in this Workspace"))?;
+    let (owner, task_id) = agent.task_owner();
+    if super::handler::workspace_of(world, owner).map_err(failure)? != identity.workspace {
+        return Err(failure("creator outside Workspace"));
+    }
+    let handle = world
+        .get_component::<tool_core::ToolTasks>(owner)
+        .ok_or_else(|| failure("creator missing"))?
+        .get(task_id)
+        .map_err(failure)?;
+    if agent.creator_execution_id() != Some(handle.execution_id())
+        || handle.cancel_token().is_cancelled()
+        || handle.is_cleanup_complete()
+    {
+        return Err(failure("creator task closed or replaced"));
+    }
+    let address = world
+        .get_component::<address::Address>(owner)
+        .ok_or_else(|| failure("creator address missing"))?;
+    serde_json::to_value(tool_core::TaskSource {
+        agent: address.as_str().into(),
+        task_id: task_id.into(),
+        execution_id: handle.execution_id().into(),
+    })
+    .map_err(failure)
+}
+
+// Parse only the operation's own fields. No write operation accepts an address.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetData {
+    key: String,
+    agent: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListData {
+    agent: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetData {
+    entries: BTreeMap<String, Value>,
+    visibility: String,
+}
+enum DataQuery {
+    Get(GetData),
+    List(ListData),
+    Set(SetData),
+    Delete(String),
+}
+impl DataQuery {
+    fn target(&self) -> Option<&str> {
+        match self {
+            Self::Get(q) => q.agent.as_deref(),
+            Self::List(q) => q.agent.as_deref(),
+            _ => None,
+        }
+    }
+    fn execute(
+        self,
+        storage: &storage_core::AgentStorage,
+        public_only: bool,
+    ) -> Result<Value, LuaRuntimeError> {
+        match self {
+            Self::Get(q) => {
+                let mut fields = serde_json::Map::new();
+                if let Some(value) =
+                    storage_core::get_agent_data(storage, &q.key, public_only).map_err(failure)?
+                {
+                    fields.insert("value".into(), value);
+                }
+                Ok(Value::Object(fields))
+            }
+            Self::List(_) => serde_json::to_value(
+                storage_core::list_agent_data(storage, public_only).map_err(failure)?,
+            )
+            .map_err(failure),
+            Self::Set(q) if !public_only => {
+                let visible = match q.visibility.as_str() {
+                    "private" => false,
+                    "workspace" => true,
+                    _ => return Err(failure("invalid Agent data visibility")),
+                };
+                if q.entries.is_empty() {
+                    return Err(failure("empty Agent data batch"));
+                }
+                storage_core::set_agent_data(
+                    storage,
+                    q.entries
+                        .into_iter()
+                        .map(|(k, v)| (k, v, visible))
+                        .collect(),
+                )
+                .map_err(failure)?;
+                Ok(Value::Bool(true))
+            }
+            Self::Delete(key) if !public_only => {
+                storage_core::delete_agent_data(storage, &key).map_err(failure)?;
+                Ok(Value::Bool(true))
+            }
+            _ => Err(failure("cannot write another Agent's data")),
+        }
+    }
+}
+fn data_target(
+    world: &World,
+    identity: &LuaExecutionIdentity,
+    address: Option<&str>,
+) -> Result<(storage_core::AgentStorage, bool), LuaRuntimeError> {
+    let own = bound_target(world, identity)?;
+    let target = match address {
+        None => own,
+        Some(a) => world.entity_by_address(a).map_err(failure)?,
+    };
+    let agent = world
+        .get_component::<agent_core::Agent>(target)
+        .ok_or_else(|| failure("Agent data unavailable"))?;
+    if agent.workspace() != identity.workspace || agent.state() == agent_core::AgentState::Closing {
+        return Err(failure("Agent unavailable in this Workspace"));
+    }
+    let storage = world
+        .get_component::<storage_core::AgentStorage>(target)
+        .ok_or_else(|| failure("Agent storage missing"))?;
+    Ok((storage.clone(), target != own))
+}
+fn start_data(
+    world: &World,
+    identity: LuaExecutionIdentity,
+    query: DataQuery,
+    reply: ServiceReply<Value>,
+) {
+    let (storage, public_only) = match data_target(world, &identity, query.target()) {
+        Ok(target) => target,
+        Err(e) => {
+            let _ = reply.send(Err(e));
+            return;
+        }
+    };
+    // A cancelled Lua waiter must not orphan an already submitted SQLite write.
+    let runtime = world
+        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .expect("AsyncRuntime missing");
+    if let Err(err) = runtime.spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            if identity.cancel.is_cancelled() {
+                return Err(failure("execution cancelled"));
+            }
+            query.execute(&storage, public_only)
+        })
+        .await
+        .unwrap_or_else(|e| Err(failure(format!("Agent data operation unconfirmed: {e}"))));
+        let _ = reply.send(result);
+    }) {
+        tracing::warn!(error=%err,"Agent data worker unavailable");
+    }
 }
 
 fn handle_resolve_task(
@@ -755,6 +975,49 @@ async fn invoke(
     }
     match method.as_str() {
         "workspace_agents" => request!(sender, WorkspaceAgents { identity }),
+        "agent_creator" => {
+            let target = serde_json::from_value(arguments).map_err(failure)?;
+            request!(sender, Creator { identity, target })
+        }
+        "agent_get_data" | "agent_list_data" | "agent_set_data" | "agent_delete_data" => {
+            let query = match method.as_str() {
+                "agent_get_data" => {
+                    DataQuery::Get(serde_json::from_value(arguments).map_err(failure)?)
+                }
+                "agent_list_data" => {
+                    DataQuery::List(serde_json::from_value(arguments).map_err(failure)?)
+                }
+                "agent_set_data" => {
+                    DataQuery::Set(serde_json::from_value(arguments).map_err(failure)?)
+                }
+                _ => DataQuery::Delete(serde_json::from_value(arguments).map_err(failure)?),
+            };
+            request!(sender, AgentData { identity, query })
+        }
+        "task_wait_closed" => {
+            let peer: tool_core::TaskSource = serde_json::from_value(arguments).map_err(failure)?;
+            if peer.execution_id == identity.instance {
+                return Err(failure("cannot wait for the current task"));
+            }
+            let cancel = identity.cancel.clone();
+            let target = tool_resource_core::TaskReference {
+                agent: Some(peer.agent),
+                task_id: peer.task_id,
+            };
+            let finishing = false;
+            let handle = request!(
+                sender,
+                ResolveTask {
+                    identity,
+                    target,
+                    finishing
+                }
+            )?;
+            if handle.execution_id() != peer.execution_id {
+                return Err(failure("target task was replaced"));
+            }
+            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),_=handle.wait_closed()=>Ok(Value::Bool(true))}
+        }
         "tools_register" => {
             let registration: tool_resource_core::RegisterToolsRequest =
                 serde_json::from_value(arguments).map_err(failure)?;
@@ -790,26 +1053,24 @@ async fn invoke(
         "task_receive" => {
             let cancel = identity.cancel.clone();
             let input = request!(sender, TaskInput { identity })?;
-            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),value=async{input.lock().await.recv().await}=>value.ok_or_else(||failure("execution mailbox closed"))}
+            tokio::select! {biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),value=async{input.lock().await.recv_from().await}=>value.map(|(value,source)|json!({"value":value,"source":source})).ok_or_else(||failure("execution mailbox closed"))}
         }
         "task_read_output" | "task_send" | "task_finish" => {
             let caller_cancel = identity.cancel.clone();
-            let value = if method == "task_send" {
-                arguments
-                    .get("target")
-                    .cloned()
-                    .ok_or_else(|| failure("task target missing"))?
-            } else {
-                arguments.clone()
-            };
-            let target = if let Some(id) = value.as_str() {
-                tool_resource_core::TaskReference {
-                    agent: None,
-                    task_id: id.into(),
+            let mut arguments = arguments;
+            let mut source = None;
+            let target = if method == "task_send" {
+                let include = arguments
+                    .get("with_source")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| failure("missing task source selection"))?;
+                if include {
+                    let checked = identity.clone();
+                    source = Some(request!(sender, OwnTask { checked })?);
                 }
+                task_reference(arguments["target"].take())?
             } else {
-                serde_json::from_value::<tool_resource_core::TaskReference>(value)
-                    .map_err(failure)?
+                task_reference(arguments.take())?
             };
             let finishing = method == "task_finish";
             let target_handle = request!(
@@ -825,10 +1086,15 @@ async fn invoke(
                     serde_json::to_value(target_handle.read().map_err(failure)?).map_err(failure)
                 }
                 "task_send" => {
-                    target_handle
-                        .send(arguments.get("value").cloned().unwrap_or(Value::Null))
-                        .map_err(failure)?;
-                    Ok(Value::Null)
+                    let expected: Option<String> =
+                        serde_json::from_value(arguments["expected"].take()).map_err(failure)?;
+                    super::handler::send_input(
+                        &target_handle,
+                        expected.as_deref(),
+                        arguments["value"].take(),
+                        source,
+                    )
+                    .map_err(failure)
                 }
                 _ => {
                     let finished = target_handle.finish();
@@ -1076,8 +1342,27 @@ pub(crate) fn message_route(
     world: &World,
     identity: LuaExecutionIdentity,
 ) -> Result<MessageRoute, LuaRuntimeError> {
+    let target = bound_target(world, &identity)?;
+    let agent = world
+        .get_component::<agent_core::Agent>(target)
+        .ok_or_else(|| failure("Agent missing"))?;
+    let source = mcl_core::MclSource::Entity {
+        entity: identity.source,
+        address: identity.address,
+        instance: Some(identity.instance),
+    };
+    let gateway = world
+        .get_resource::<mcl_core::MessageGateway>()
+        .cloned()
+        .ok_or_else(|| failure("message gateway unavailable"))?;
+    Ok((gateway, source, target, agent.instance().into()))
+}
+fn bound_target(
+    world: &World,
+    identity: &LuaExecutionIdentity,
+) -> Result<core_plugin::Entity, LuaRuntimeError> {
     use agent_core::{Agent, AgentState};
-    validate_execution(world, &identity)?;
+    validate_execution(world, identity)?;
     let owner = identity.source;
     if world.entity_by_address(&identity.address).ok() != Some(owner)
         || !world.is_alive(identity.workspace)
@@ -1131,16 +1416,7 @@ pub(crate) fn message_route(
             return Err(failure("bound Agent is closed or replaced"));
         }
     }
-    let source = mcl_core::MclSource::Entity {
-        entity: owner,
-        address: identity.address,
-        instance: Some(identity.instance),
-    };
-    let gateway = world
-        .get_resource::<mcl_core::MessageGateway>()
-        .cloned()
-        .ok_or_else(|| failure("message gateway unavailable"))?;
-    Ok((gateway, source, target, agent.instance().into()))
+    Ok(target)
 }
 pub(crate) fn register_invocation(
     world: &World,

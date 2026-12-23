@@ -65,7 +65,16 @@ PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageErro
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
 
-        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时校验会话及用量并沿用当前watch值。
+        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非9版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
+
+get_agent_data(storage: &AgentStorage, key: &str, public_only: bool) -> Result<Option<serde_json::Value>, StorageError>
+    行为：validate_agent_data_key后调用agent_data_transaction(storage,false,...)，按key精确查询value；public_only时SQL仅匹配visibility='workspace'。无匹配返回None，否则将文本反序列化为Some(value)，含JSON null；查询或解码失败返回ReadFailed。
+list_agent_data(storage: &AgentStorage, public_only: bool) -> Result<Vec<String>, StorageError>
+    行为：agent_data_transaction(storage,false,...)只查key，public_only时SQL仅匹配workspace，按key升序收集，查询失败返回ReadFailed。
+set_agent_data(storage: &AgentStorage, entries: Vec<(String, serde_json::Value, bool)>) -> Result<(), StorageError>
+    行为：最多64项；逐项validate_agent_data_key，HashSet拒绝重复键，serde_json::to_string编码单值至多65536字节；超限或重复返回InvalidRequest。true映射workspace，false映射private。全部准备好后agent_data_transaction(storage,true,...)复用同一INSERT语句，ON CONFLICT(key)更新value和visibility，每项须写入一行，否则整批失败。
+delete_agent_data(storage: &AgentStorage, key: &str) -> Result<(), StorageError>
+    行为：validate_agent_data_key后调用agent_data_transaction(storage,true,...)按key删除，未命中也成功。
 
 read_session_state(storage: &AgentStorage) -> Result<AgentSessionState, StorageError>
     行为：取得同一管理连接受理锁，检查retired及Connection；DEFERRED事务中调用session_state校验并读取唯一会话行，经finish_transaction确认完成后返回；不缓存当前状态，不发事件。异步调用方使用blocking worker并等待真实join。
@@ -152,7 +161,7 @@ snapshot_block(storage: &AgentStorage, name: Option<&str>) -> Result<(), Storage
 read_block_snapshots(storage: &AgentStorage) -> Result<serde_json::Value, StorageError>
     行为：locked中读catalog并核对文件存在，返回timeline与按ID升序的snapshots，每项包含snapshot_id、name、file_name、upstream_id。
 restore_block(storage: &AgentStorage, id: u64) -> Result<(), StorageError>
-    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，不修改页池、用量、审计、日志、会话或设置。
+    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，不修改agent_data、页池、用量、审计、日志、会话或设置。
 ```
 
 私有，定义于storage_core：
@@ -161,11 +170,18 @@ range(selection: MessageSelection, len: usize, write: bool) -> Result<(usize, us
     行为：返回半开区间；非负端点取原值，负端点换算为len+1+n。All取0..len，Range要求两端同号或均非负；溢出、逆序或越界返回InvalidRange。
         Index写入取端点处空区间以插入；读取非负索引取从端点开始的一条，负索引取端点前一条，空序列读取Index(0)返回空区间。
 
+validate_agent_data_key(key: &str) -> Result<(), StorageError>
+    行为：UTF-8超过128字节、trim后为空或含char::is_control字符返回InvalidRequest，不修改原键。
+agent_data_transaction<T>(storage: &AgentStorage, write: bool, operation: impl FnOnce(&Connection) -> Result<T, StorageError>) -> Result<T, StorageError>
+    行为：持管理连接锁并经open_connection检查开放状态，写用IMMEDIATE事务，读用DEFERRED事务，执行闭包后交finish_transaction提交或回滚，不更新同步状态、记录水位或用量。
+schema_version(db: &Connection) -> Result<i64, StorageError>
+    行为：读取PRAGMA user_version，查询失败返回SchemaMismatch。
+
 session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
 
 initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError>
-    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行MCL_RECORDS、AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、page_store::POOL与blocks::SCHEMA，版本置8，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
+    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行MCL_RECORDS、AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置9，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
 load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
     行为：要求agent_usage仅一行并读取id=1的totals，反序列化完整汇总，要求revision等于inference_count、已报告缓存的输入不超过总输入，错误返回SchemaMismatch。
 
@@ -241,6 +257,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 
 数据库结构
     Agent管理库：保留原数据库路径
+        main.agent_data：key TEXT PRIMARY KEY NOT NULL、value TEXT NOT NULL CHECK(json_valid(value))、visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','workspace'))
         main.agent_session：id INTEGER PRIMARY KEY CHECK(id=1)、identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0)、extension TEXT CHECK(extension IS NULL OR typeof(extension)='text')
             创建时插入唯一id=1行，identity为SQLite randomblob(32)的64字符小写十六进制值，独立于provider会话扩展；只更新extension，不参与Block快照和回档
         main.agent_usage：id INTEGER PRIMARY KEY CHECK(id=1)、totals TEXT NOT NULL，JSON对象仅保存AgentTokenUsage汇总
@@ -252,7 +269,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         main.snapshot_intent：singleton=1、snapshot_id、name、target_id可空外键；新库插入(1,0,'@',NULL)，回档意图有目标ID
     指针库：管理库同级snapshots/@.sqlite及snapshots/<快照名>.sqlite
         page_pool与管理库同身份，blocks(inode,name)登记全部Block，block_N(position,page_id)按位置存有序页指针，不复制正文
-    行为：管理库user_version=8，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
+    行为：管理库user_version=9，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
 ```
 
 ## 类型
@@ -522,6 +539,7 @@ Agent Entity
     │   ├── 共享串行受理门及不可用标记
     │   ├── Agent管理库连接
     │   │   ├── main.pages及page_pool--不可变消息页及池身份
+    │   │   ├── main.agent_data--按键存储JSON值和可见性，不进入指针库
     │   │   ├── main.agent_usage--累计用量
     │   │   ├── main.mcl_records--纯MCL审计
     │   │   ├── main.agent_session--固定缓存身份及opaque推理扩展

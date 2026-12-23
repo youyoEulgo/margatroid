@@ -37,7 +37,12 @@ import {
 } from '@/types/protocol';
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
-import { driverErrorNotice, driverPhase } from '@/lib/driverState';
+import {
+  driverErrorAlerts,
+  driverErrorNotice,
+  driverPhase,
+  type DriverAlert,
+} from '@/lib/driverState';
 
 function normalizeTag(value: unknown): AgentTag | null {
   return isRecord(value) ? (value as AgentTag) : null;
@@ -775,6 +780,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const address = selectedAgent.value;
     return address ? (driverNotifications.value.get(address) ?? []) : [];
   });
+  const selectedDriverAlerts = computed<DriverAlert[]>(() =>
+    driverErrorAlerts(selectedDriverNotifications.value),
+  );
   const selectedMemoryView = computed(() => {
     const address = selectedAgent.value;
     const view = address ? memoryViews.value.get(address) : null;
@@ -2042,6 +2050,19 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       } else if (!state || state.turn !== guard.turn) abortGuards.value.delete(id);
     }
   }
+  function discardIncompleteStreams(address: string) {
+    let changed = false;
+    const next = new Map(streams.value);
+    for (const [key, stream] of next) {
+      if (stream.agent !== address || stream.completed) continue;
+      // A failed generation never receives full; ignore any late chunk and
+      // remove its temporary row so it cannot look like it is still thinking.
+      remember(completedStreams, key);
+      next.delete(key);
+      changed = true;
+    }
+    if (changed) streams.value = next;
+  }
   function handleChunk(event: Extract<ServerMessage, { type: 'agent.message.chunk.sync' }>) {
     const state = agentStates.value.find((candidate) => candidate.agent === event.address);
     if (!state) return;
@@ -2213,6 +2234,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           const target = currentTarget(false);
           if (target?.agent === info.address) void refreshMemoryView(target);
         }
+        if (
+          hadPrevious &&
+          previous !== phase &&
+          (phase === 'failed' || phase === 'retry' || phase === 'idle')
+        )
+          discardIncompleteStreams(info.address);
       }
     }
     const selected = selectedAgent.value;
@@ -2571,17 +2598,35 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         break;
     }
   }
+  function dropStreamGeneration(address: string, generation: string) {
+    const key = `${address}:${generation}`;
+    // Mark even a not-yet-seen generation so a late chunk cannot open a row.
+    remember(completedStreams, key);
+    const stream = streams.value.get(key);
+    if (!stream || stream.completed) return;
+    const next = new Map(streams.value);
+    next.delete(key);
+    streams.value = next;
+  }
+
   function handleDriverNotification(
     event: Extract<ServerMessage, { type: 'agent.driver.notify' }>,
   ) {
     if (!matchesTarget({ agent: event.address })) return;
-    const list = [
-      ...(driverNotifications.value.get(event.address) ?? []),
-      { id: randomId(), timestamp: Date.now(), value: event.value },
-    ].slice(-MAX_NOTIFICATIONS);
+    const existing = driverNotifications.value.get(event.address) ?? [];
+    // Notifications have no envelope id and identical content can be an
+    // independent delivery (for example manual compaction). Store every event
+    // once; rendering keys by the local id so re-renders do not duplicate rows.
+    const list = [...existing, { id: randomId(), timestamp: Date.now(), value: event.value }].slice(
+      -MAX_NOTIFICATIONS,
+    );
     driverNotifications.value = new Map(driverNotifications.value).set(event.address, list);
     const notice = driverErrorNotice(event.value);
     if (notice) {
+      // A Driver notification does not by itself prove that a turn or an
+      // unrelated generation ended. Only the host request_id identifies the
+      // generation that produced this inference error.
+      if (notice.request_id) dropStreamGeneration(event.address, notice.request_id);
       addLog(
         'ERROR',
         `${notice.code ?? 'Driver error'}: ${notice.message}`,
@@ -2792,6 +2837,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectedAgentWorking,
     selectedDriverState,
     selectedDriverNotifications,
+    selectedDriverAlerts,
     dismissDriverNotification,
     abortPending,
     canAbortTurn,

@@ -179,6 +179,11 @@ impl Fixture {
         app.add_system(
             RuntimePlugin::UPDATE,
             core_plugin::system(move |world: &mut World| {
+                // A real ToolPlugin must own the original reply, including Registered
+                // calls made by the bundled Driver, not just its Path launch.
+                if world.contains_resource::<tool_plugin::ToolPlugin>() {
+                    return;
+                }
                 let requests = world
                     .event_reader::<ToolExecuteRequest>()
                     .into_iter()
@@ -195,9 +200,7 @@ impl Fixture {
                         reply,
                     } = request
                     else {
-                        // The bundled driver itself is a path task, handled by ToolPlugin.
-                        assert!(world.contains_resource::<tool_plugin::ToolPlugin>());
-                        continue;
+                        panic!("path calls require the real ToolPlugin");
                     };
                     let request = RecordedToolRequest {
                         id,
@@ -1528,6 +1531,26 @@ async fn malformed_identifiable_arguments_fail_locally_but_ambiguous_batches_nev
 }
 
 #[tokio::test]
+async fn target_origin_not_tool_alias_or_error_text_controls_recovery() {
+    let mut f = Fixture::new();
+    f.add_tool("unrelated_alias");
+    let calls = json!([{"type":"assistant","tool_calls":[{"id":"x","tool_name":"unrelated_alias","arguments":"{}"}]}]);
+    let missing =
+        tool_core::ToolError::new(tool_core::ToolErrorKind::TaskMissing, "tool task not found");
+    *f.tool_error.lock().unwrap() = Some(missing.clone());
+    assert_eq!(
+        f.call(tools(calls.clone(), None)).await.unwrap_err().kind,
+        "TaskMissing"
+    );
+    *f.tool_error.lock().unwrap() = Some(missing.clone().at_task_target());
+    let rows = f.call(tools(calls, None)).await.unwrap();
+    assert_eq!(rows[0]["failed"], true);
+    assert_eq!(rows[0]["content"], missing.to_string());
+    assert_eq!(rows[0]["tool_call_id"], "x");
+    assert_eq!(rows[0]["tool_name"], "unrelated_alias");
+}
+
+#[tokio::test]
 async fn tool_failures_distinguish_failed_messages_from_dispatch_and_cleanup_errors() {
     use tool_core::ToolErrorKind::*;
     for kind in [
@@ -1562,7 +1585,11 @@ async fn tool_failures_distinguish_failed_messages_from_dispatch_and_cleanup_err
         let turn = fixture.start().await;
         *fixture.tool_error.lock().unwrap() = Some(tool_core::ToolError::new(
             kind,
-            "shell failed after cleanup",
+            if kind == TaskMissing {
+                "tool task not found"
+            } else {
+                "shell failed after cleanup"
+            },
         ));
         let calls = json!([{"type":"assistant","tool_calls":[{"id":"sleep-call","tool_name":"bash_exec","arguments":"{\"cmd\":\"sleep 11\"}"}]}]);
 
@@ -2473,8 +2500,8 @@ fn workspace_database(root: &std::path::Path) -> workspace_core::WorkspaceDataba
     .unwrap()
 }
 
-#[tokio::test]
-async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cleanup() {
+type Notifications = Arc<Mutex<Vec<(Entity, Value)>>>;
+async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)
@@ -2486,120 +2513,562 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
         runner.is_file(),
         "build the runner with cargo build -p margatroid"
     );
+    let mut fixture = Fixture::new();
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(inference_core::ModelObserverFactory::new(|_| {
+            Arc::new(|_| {})
+        }));
+    fixture.auto_inference.store(false, Ordering::Release);
+    let notifications = Arc::new(Mutex::new(Vec::new()));
+    let events = notifications.clone();
+    let sync = agent_core::AgentUpdateContext::new(
+        |_, _, _| vec![],
+        move |owner, update| {
+            if let agent_core::AgentPublicUpdate::Notification(value) = update {
+                events.lock().unwrap().push((owner, value));
+            }
+        },
+    );
+    fixture
+        .app
+        .add_plugin(tool_plugin::ToolPlugin::new().with_runner_path(&runner))
+        .add_plugin(agent_plugin::AgentPlugin::new(sync));
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(inference_core::ModelRoutes::new(
+            std::collections::BTreeMap::from([(
+                "test/model".into(),
+                ModelRoute {
+                    model: "test".into(),
+                    provider: "test".into(),
+                    api_type: "chat_completions".into(),
+                    base_url: "http://unused".into(),
+                    api_key: String::new(),
+                    provider_config: None,
+                    context_window_tokens: 4096,
+                    thinking: None,
+                    reasoning_effort: None,
+                },
+            )]),
+        ));
+    let workspace = fixture
+        .app
+        .world()
+        .get_component::<Agent>(fixture.owner)
+        .unwrap()
+        .workspace();
+    fixture.app.world_mut().insert_component(
+        workspace,
+        workspace_core::Workspace::new(
+            fixture.root.path().to_owned(),
+            workspace_database(fixture.root.path()),
+        ),
+    );
+    fixture
+        .app
+        .world_mut()
+        .insert_component(workspace, ToolTasks::new());
+    let resources = root.join("resources");
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(address::ResourceRoots::new(resources));
+    let task = launch_driver(&mut fixture, "bundled").await;
+    (fixture, task, notifications)
+}
+
+async fn launch_driver(fixture: &mut Fixture, name: &str) -> ToolTaskHandle {
+    let workspace = fixture.agent().workspace();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("resources/agent-drivers/margatroid/assistant/dev/main.lua");
+    let (sender, started) = oneshot::channel();
+    fixture.app.world().send_event(ToolExecuteRequest::Path {
+        initiator: workspace,
+        path,
+        arguments: json!({"node_name":name, "alias":"Bundled fixture", "path":"."}),
+        reply: Arc::new(Mutex::new(Some(sender))),
+    });
+    let response = drive(&mut fixture.app, started).await.unwrap().unwrap();
+    assert!(!response.failed, "{response:?}");
+    fixture.owner = fixture
+        .app
+        .world()
+        .entity_by_address(&format!("/unit/{name}"))
+        .unwrap();
+    let task = fixture
+        .app
+        .world()
+        .get_component::<ToolTasks>(workspace)
+        .unwrap()
+        .get(fixture.agent().task_id())
+        .unwrap();
+    assert_eq!(
+        fixture.agent().creator_execution_id(),
+        Some(task.execution_id())
+    );
+    assert_eq!(
+        fixture.agent().driver_state(),
+        Some(json!({"phase":"idle"}))
+    );
+    for name in ["recent", "compact", "history", "compact_saved"] {
+        assert!(fixture.read(name).await.is_empty());
+    }
+    // Model selection belongs to the caller after the main Driver is ready.
+    assert!(
+        fixture
+            .app
+            .world()
+            .get_component::<AgentInferenceConfig>(fixture.owner)
+            .is_none()
+    );
+    assert_eq!(fixture.agent().state(), AgentState::Running);
+    fixture
+        .value(Host::SetModel(json!({"model":"test/model"})))
+        .await;
+    fixture.value(Host::SetWrapper(None)).await;
+    task
+}
+
+async fn real_call(f: &mut Fixture, alias: &str, arguments: Value) -> Value {
+    let rows=f.call(tools(json!([{"type":"assistant","tool_calls":[{"id":"test","tool_name":alias,"arguments":arguments.to_string()}]}]),None)).await.unwrap();
+    assert_eq!(rows[0]["failed"], false, "{rows:?}");
+    serde_json::from_str(rows[0]["content"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn real_driver_agent_data_is_private_by_default_and_scoped_to_workspace() {
+    let (mut f, driver, _) = real_driver().await;
+    let owner = f.owner;
+    let peer = launch_driver(&mut f, "peer").await;
+    let config = fs::read(f.storage().settings_path()).unwrap();
+    let script = r#"function configure() return {timeout_ms=30000} end
+    function execute(args)
+        local a=margatroid.agent
+        if args.write then
+            assert(a:set_data('secret','internal'))
+            assert(a:set_data({shared=margatroid.data.null,temp=true},{visibility='workspace'}))
+            assert(a:get_data('secret')=='internal')
+            assert(a:delete_data('temp'))
+            assert(not pcall(a.set_data,a,{secret='changed',oversize=string.rep('a',65537)}))
+            assert(a:get_data('secret')=='internal')
+        else
+            local scope={agent='/unit/peer'}
+            assert(a:get_data('secret',scope)==nil)
+            assert(a:get_data('shared',scope)==margatroid.data.null)
+            local keys=a:list_data(scope)
+            assert(#keys==1 and keys[1]=='shared')
+            assert(not pcall(a.set_data,a,'secret','overwrite',scope))
+            assert(not pcall(a.delete_data,a,'secret',scope))
+            assert(not pcall(a.get_data,a,'shared',{agent='/foreign/other'}))
+            assert(not pcall(a.list_data,a,{agent='/foreign/other'}))
+        end
+        margatroid.task:return_result(true)
+    end"#;
+    let foreign = f.app.world_mut().spawn();
+    let other = f.app.world_mut().spawn();
+    let address = f
+        .app
+        .world_mut()
+        .register_address(other, "/foreign/other")
+        .unwrap();
+    f.app.world_mut().insert_component(other, address);
+    f.app.world_mut().insert_component(
+        other,
+        Agent::new(
+            foreign,
+            foreign,
+            "foreign-task".into(),
+            f.root.path().to_owned(),
+        ),
+    );
+    f.app.world_mut().agent_ready(other).unwrap();
+    let other_dir = f.root.path().join("foreign");
+    fs::create_dir_all(&other_dir).unwrap();
+    let storage = open_storage(
+        &other_dir.join("state.sqlite"),
+        &other_dir.join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    storage_core::set_agent_data(&storage, vec![("shared".into(), json!(true), true)]).unwrap();
+    f.app.world_mut().insert_component(other, storage);
+    for (alias, write) in [("publish", true), ("inspect", false)] {
+        f.add_tool(alias);
+        fs::write(
+            f.root
+                .path()
+                .join("fixture-tool")
+                .join(alias)
+                .join("main.lua"),
+            script,
+        )
+        .unwrap();
+        assert_eq!(real_call(&mut f, alias, json!({"write":write})).await, true);
+        if write {
+            assert_eq!(fs::read(f.storage().settings_path()).unwrap(), config);
+        }
+        f.owner = owner;
+    }
+    drive(&mut f.app, peer.finish()).await.unwrap();
+    drive(&mut f.app, driver.finish()).await.unwrap();
+}
+
+#[tokio::test]
+async fn real_driver_delegation_round_trip_and_target_exit() {
+    let (mut f, a_driver, _) = real_driver().await;
+    let a = f.owner;
+    let b_driver = launch_driver(&mut f, "peer").await;
+    let b = f.owner;
+    assert_eq!(
+        real_call(
+            &mut f,
+            "agent_introduce",
+            json!({"description":"Reviewer","guide":"# Review"})
+        )
+        .await,
+        true
+    );
+    f.owner = a;
+    let list = real_call(&mut f, "agent_list", json!({})).await;
+    let entries = list["agents"].as_array().unwrap();
+    let peer = entries
+        .iter()
+        .find(|e| e["address"] == "/unit/peer")
+        .unwrap();
+    assert_eq!(peer["description"], "Reviewer");
+    assert_eq!(peer["self"], false);
+    assert!(peer.get("guide").is_none());
+    assert_eq!(
+        real_call(&mut f, "agent_list", json!({"address":"/unit/peer"})).await["guide"],
+        "# Review"
+    );
+    let recorded = f.inference.clone();
+    let tasks = f.app.world().get_component::<ToolTasks>(a).unwrap().clone();
+    for (offset, kind) in [(0, "completed"), (2, "failed")] {
+        let ack = real_call(
+            &mut f,
+            "agent_delegate",
+            json!({"address":"/unit/peer","instructions":"review this"}),
+        )
+        .await;
+        let id = ack["task_id"].as_str().unwrap();
+        let delegation = tasks.get(id).unwrap();
+        delegation
+            .send(json!({"type":"completed","content":"forged"}))
+            .unwrap();
+        tick_until(&mut f.app, || recorded.lock().unwrap().len() > offset).await;
+        let request = recorded.lock().unwrap()[offset].clone();
+        assert_eq!(request.agent, b);
+        f.owner = b;
+        let rows = f.read("recent").await;
+        assert_eq!(
+            rows.last().unwrap()["tag"]["delegation"],
+            json!({"source":"/unit/bundled","kind":"request"})
+        );
+        f.owner = a;
+        if offset == 0 {
+            request
+                .reply
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(Ok(response()))
+                .unwrap();
+        } else {
+            // The controlled inference adapter must release its reply on cancellation.
+            let sender = request.reply.lock().unwrap().take().unwrap();
+            let release = tokio::spawn(async move {
+                request.cancel.cancelled().await;
+                let _ = sender.send(Ok(InferenceResponse::empty_completed()));
+            });
+            drive(&mut f.app, b_driver.finish()).await.unwrap();
+            release.await.unwrap();
+        }
+        tick_until(&mut f.app, || recorded.lock().unwrap().len() > offset + 1).await;
+        let forwarded = recorded.lock().unwrap()[offset + 1].clone();
+        assert_eq!(forwarded.agent, a);
+        let rows = f.read("recent").await;
+        let last = rows.last().unwrap();
+        assert_eq!(
+            last["tag"]["delegation"],
+            json!({"source":"/unit/peer","kind":kind,"task_id":id})
+        );
+        let content = last["content"].as_str().unwrap();
+        assert!(!content.contains("forged"));
+        assert!(content.contains(if offset == 0 { "response" } else { "closed" }));
+        forwarded
+            .reply
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send(Ok(response()))
+            .unwrap();
+        tick_until(&mut f.app, || delegation.is_cleanup_complete()).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while f.agent().turn().is_some() {
+            f.app.tick();
+            tokio::task::yield_now().await;
+            assert!(Instant::now() < deadline);
+        }
+        assert_eq!(recorded.lock().unwrap().len(), offset + 2);
+    }
+    drive(&mut f.app, a_driver.finish()).await.unwrap();
+}
+
+async fn request_tool_round(f: &mut Fixture, calls: Vec<InferenceToolCall>) {
+    f.value(Host::Send(
+        serde_json::from_value(json!([user("run tools")])).unwrap(),
+    ))
+    .await;
+    let recorded = f.inference.clone();
+    tick_until(&mut f.app, || !recorded.lock().unwrap().is_empty()).await;
+    let request = recorded.lock().unwrap()[0].clone();
+    request
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(InferenceResponse {
+            content: None,
+            reasoning: None,
+            tool_calls: calls,
+            stop_reason: InferenceStopReason::ToolCalls,
+            ..response()
+        }))
+        .unwrap();
+}
+fn tool_request(id: &str, name: &str, arguments: Value) -> InferenceToolCall {
+    InferenceToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+    }
+}
+
+#[tokio::test]
+async fn real_driver_recovers_missing_and_cleaned_targets_in_a_mixed_batch() {
+    let (mut f, driver, _) = real_driver().await;
+    let tasks = f
+        .app
+        .world()
+        .get_component::<ToolTasks>(f.owner)
+        .unwrap()
+        .clone();
+    let (tx, rx) = oneshot::channel();
+    f.app.world().send_event(ToolExecuteRequest::Registered {
+        id: "cleaned".into(),
+        agent: f.owner,
+        turn: None,
+        alias: "task_list".into(),
+        call_id: "before".into(),
+        arguments: json!({}),
+        reply: Arc::new(Mutex::new(Some(tx))),
+    });
+    assert!(!drive(&mut f.app, rx).await.unwrap().unwrap().failed);
+    tick_until(&mut f.app, || tasks.get("cleaned").is_err()).await;
+    let calls = vec![
+        tool_request("r", "task_read", json!({"task_id":"missing"})),
+        tool_request("ok", "task_list", json!({})),
+        tool_request("s", "task_send", json!({"task_id":"missing","value":true})),
+        tool_request("f", "task_finish", json!({"task_id":"missing"})),
+        tool_request("late", "task_read", json!({"task_id":"cleaned"})),
+    ];
+    request_tool_round(&mut f, calls.clone()).await;
+    let requests = f.inference.clone();
+    tick_until(&mut f.app, || requests.lock().unwrap().len() == 2).await;
+    let second = requests.lock().unwrap()[1].clone();
+    let rows = f.read("recent").await;
+    assert_eq!(rows.len(), 2 + calls.len());
+    assert_eq!(rows[1]["tool_calls"].as_array().unwrap().len(), calls.len());
+    for (i, call) in calls.iter().enumerate() {
+        let row = &rows[2 + i];
+        assert_eq!(row["type"], "tool_call");
+        assert_eq!(row["tool_call_id"], call.id);
+        assert_eq!(row["tool_name"], call.name);
+        assert_eq!(row["failed"], i != 1);
+        if i == 1 {
+            assert!(
+                serde_json::from_str::<Value>(row["content"].as_str().unwrap()).unwrap()["tasks"]
+                    .is_array()
+            );
+        } else {
+            assert_eq!(row["content"], "TaskMissing: tool task not found");
+        }
+        let InferenceMessage::Tool {
+            call_id,
+            content,
+            failed,
+            ..
+        } = &second.messages[second.messages.len() - calls.len() + i]
+        else {
+            panic!("not a tool result")
+        };
+        assert_eq!(call_id, &call.id);
+        assert_eq!(content, row["content"].as_str().unwrap());
+        assert_eq!(*failed, i != 1);
+    }
+    assert_eq!(
+        f.audits()
+            .iter()
+            .filter(|a| a.content == "block.append")
+            .count(),
+        2
+    );
+    assert!(f.tool_submissions.lock().unwrap().is_empty());
+    second
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.agent().turn().is_some() || f.agent().driver_state() != Some(json!({"phase":"idle"})) {
+        f.app.tick();
+        tokio::task::yield_now().await;
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(
+        f.read("recent").await.last().unwrap()["content"],
+        "response"
+    );
+    assert!(!driver.cancel_token().is_cancelled());
+    drive(&mut f.app, driver.finish()).await.unwrap();
+}
+
+#[tokio::test]
+async fn real_driver_does_not_publish_partial_groups_on_missing_task_collection() {
+    let (mut f, driver, _) = real_driver().await;
+    let dir = f.storage().data_dir().to_path_buf();
+    // The address exists, but the host has no task collection there. This is
+    // not a failed lookup of a task ID in a valid collection.
+    let broken = f.app.world_mut().spawn();
+    let addr = f
+        .app
+        .world_mut()
+        .register_address(broken, "/unit/broken")
+        .unwrap();
+    f.app.world_mut().insert_component(broken, addr);
+    request_tool_round(
+        &mut f,
+        vec![
+            tool_request(
+                "ok",
+                "write_file",
+                json!({"path":"real-effect.txt","content":"already ran"}),
+            ),
+            tool_request(
+                "missing",
+                "task_send",
+                json!({"task_id":{"agent":"/unit/broken","task_id":"x"},"value":true}),
+            ),
+        ],
+    )
+    .await;
+    tick_until(&mut f.app, || driver.is_cleanup_complete()).await;
+    assert_eq!(f.inference.lock().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("real-effect.txt")).unwrap(),
+        "already ran"
+    );
+    let db = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
+    let rows = storage_core::read_block_versioned(&db, "recent").unwrap().0;
+    assert_eq!(rows, vec![user("run tools")]);
+    let StorageValue::HistoryEntries(records) =
+        execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
+    else {
+        unreachable!()
+    };
+    let effects = records
+        .iter()
+        .filter(|r| r.record.content == "toolcall")
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].record.payload["error"], "TaskMissing");
+    assert!(
+        storage_core::read_agent_logs(&db, None, 100)
+            .unwrap()
+            .iter()
+            .any(|r| r.record.message.contains("target task collection missing"))
+    );
+    storage_core::close_storage(&db).unwrap();
+}
+
+#[tokio::test]
+async fn real_driver_group_append_rolls_back_if_a_result_pointer_cannot_be_inserted() {
+    let (mut f, driver, _) = real_driver().await;
+    let dir = f.storage().data_dir().to_owned();
+    // Fail on the first result pointer, after user and assistant inserts.
+    // Only the fixture's disposable index is touched, never a live user store.
+    let index = rusqlite::Connection::open(dir.join("snapshots/@.sqlite")).unwrap();
+    let inode: i64 = index
+        .query_row("SELECT inode FROM blocks WHERE name='recent'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    index.execute_batch(&format!("CREATE TRIGGER fail_result BEFORE INSERT ON block_{inode} WHEN (SELECT count(*) FROM block_{inode})=2 BEGIN SELECT RAISE(ABORT,'injected result insertion failure'); END;")).unwrap();
+    request_tool_round(
+        &mut f,
+        vec![
+            tool_request("one", "task_list", json!({})),
+            tool_request("two", "task_read", json!({"task_id":"absent"})),
+        ],
+    )
+    .await;
+    tick_until(&mut f.app, || driver.is_cleanup_complete()).await;
+    assert_eq!(f.inference.lock().unwrap().len(), 1);
+    index.execute_batch("DROP TRIGGER fail_result").unwrap();
+    drop(index);
+    let db = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
+    assert_eq!(
+        storage_core::read_block_versioned(&db, "recent").unwrap().0,
+        vec![user("run tools")]
+    );
+    let StorageValue::HistoryEntries(records) =
+        execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.record.content == "toolcall")
+            .count(),
+        1
+    );
+    let append = records
+        .iter()
+        .rev()
+        .find(|r| r.record.content == "block.append")
+        .unwrap();
+    assert_eq!(append.record.payload["succeeded"], false);
+    assert!(
+        !storage_core::read_agent_logs(&db, None, 100)
+            .unwrap()
+            .is_empty()
+    );
+    storage_core::close_storage(&db).unwrap();
+}
+
+#[tokio::test]
+async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cleanup() {
     for kind in [
         InferenceErrorKind::ResponseStatus,
         InferenceErrorKind::CleanupFailed,
         InferenceErrorKind::RequestFailed,
         InferenceErrorKind::Timeout,
     ] {
-        let mut fixture = Fixture::new();
-        fixture
-            .app
-            .world_mut()
-            .insert_resource(inference_core::ModelObserverFactory::new(|_| {
-                Arc::new(|_| {})
-            }));
-        fixture.auto_inference.store(false, Ordering::Release);
-        let notifications = Arc::new(Mutex::new(Vec::new()));
-        let events = notifications.clone();
-        let sync = agent_core::AgentUpdateContext::new(
-            |_, _, _| vec![],
-            move |owner, update| {
-                if let agent_core::AgentPublicUpdate::Notification(value) = update {
-                    events.lock().unwrap().push((owner, value));
-                }
-            },
-        );
-        fixture
-            .app
-            .add_plugin(tool_plugin::ToolPlugin::new().with_runner_path(&runner))
-            .add_plugin(agent_plugin::AgentPlugin::new(sync));
-        fixture
-            .app
-            .world_mut()
-            .insert_resource(inference_core::ModelRoutes::new(
-                std::collections::BTreeMap::from([(
-                    "test/model".into(),
-                    ModelRoute {
-                        model: "test".into(),
-                        provider: "test".into(),
-                        api_type: "chat_completions".into(),
-                        base_url: "http://unused".into(),
-                        api_key: String::new(),
-                        provider_config: None,
-                        context_window_tokens: 4096,
-                        thinking: None,
-                        reasoning_effort: None,
-                    },
-                )]),
-            ));
-        let workspace = fixture
-            .app
-            .world()
-            .get_component::<Agent>(fixture.owner)
-            .unwrap()
-            .workspace();
-        fixture.app.world_mut().insert_component(
-            workspace,
-            workspace_core::Workspace::new(
-                fixture.root.path().to_owned(),
-                workspace_database(fixture.root.path()),
-            ),
-        );
-        fixture
-            .app
-            .world_mut()
-            .insert_component(workspace, ToolTasks::new());
-        let resources = root.join("resources");
-        let path = resources.join("agent-drivers/margatroid/assistant/dev/main.lua");
-        fixture
-            .app
-            .world_mut()
-            .insert_resource(address::ResourceRoots::new(resources));
-        let (sender, started) = oneshot::channel();
-        fixture.app.world().send_event(ToolExecuteRequest::Path {
-            initiator: workspace,
-            path,
-            arguments: json!({"node_name":"bundled", "alias":"Bundled fixture", "path":"."}),
-            reply: Arc::new(Mutex::new(Some(sender))),
-        });
-        let response = drive(&mut fixture.app, started).await.unwrap().unwrap();
-        assert!(!response.failed, "{response:?}");
-        fixture.owner = fixture
-            .app
-            .world()
-            .entity_by_address("/unit/bundled")
-            .unwrap();
-        let task = fixture
-            .app
-            .world()
-            .get_component::<ToolTasks>(workspace)
-            .unwrap()
-            .get(fixture.agent().task_id())
-            .unwrap();
-        assert_eq!(
-            fixture.agent().creator_execution_id(),
-            Some(task.execution_id())
-        );
-        assert_eq!(
-            fixture.agent().driver_state(),
-            Some(json!({"phase":"idle"}))
-        );
-        for name in ["recent", "compact", "history", "compact_saved"] {
-            assert!(fixture.read(name).await.is_empty());
-        }
-        // Model selection belongs to the caller after the main Driver is ready.
-        assert!(
-            fixture
-                .app
-                .world()
-                .get_component::<AgentInferenceConfig>(fixture.owner)
-                .is_none()
-        );
-        assert_eq!(fixture.agent().state(), AgentState::Running);
-        fixture
-            .value(Host::SetModel(json!({"model":"test/model"})))
-            .await;
+        let (mut fixture, task, notifications) = real_driver().await;
         fixture
             .value(Host::Send(
                 serde_json::from_value(json!([user("hello")])).unwrap(),

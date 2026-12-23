@@ -21,8 +21,8 @@ use core_plugin::{App, Entity};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tool_core::{
-    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest,
-    ToolExecuteResponse, ToolExecutionLimits, ToolTasks,
+    ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest, ToolExecuteResponse,
+    ToolExecutionLimits, ToolTasks,
 };
 use tool_plugin::ToolPlugin;
 use tool_resource_core::{read_tool, ToolEntry, Tools};
@@ -617,7 +617,7 @@ fn lua_can_send_receive_and_read_another_same_agent_task() {
         margatroid.task:return_result('ready')
         local input=margatroid.task:receive()
         margatroid.task:append_output(input.value)
-        margatroid.task:send(input.reply_to, {ready=true})
+        margatroid.task:send(input.reply_to, {ready=true}, nil)
         margatroid.task:receive()
     end"#,
     );
@@ -626,7 +626,7 @@ fn lua_can_send_receive_and_read_another_same_agent_task() {
     fixture.tool(
         "reader",
         r#"function execute(args, binding)
-        margatroid.task:send(args.target, {value={1,true,margatroid.data.null}, reply_to=margatroid.context.task_id})
+        margatroid.task:send(args.target, {value={1,true,margatroid.data.null}, reply_to=margatroid.context.task_id}, nil)
         margatroid.task:receive()
         local result=margatroid.task:read_output(args.target)
         margatroid.task:finish(args.target)
@@ -641,6 +641,118 @@ fn lua_can_send_receive_and_read_another_same_agent_task() {
     assert!(result.get("completed").is_none());
     fixture.removed("reader-task");
     fixture.removed("echo-task");
+}
+
+#[test]
+fn task_sources_are_explicit_readonly_and_support_cross_agent_replies() {
+    let mut f = Fixture::new();
+    let caller = f.agent;
+    let workspace = f
+        .app
+        .world()
+        .get_component::<agent_core::Agent>(caller)
+        .unwrap()
+        .workspace();
+    let peer = sibling_agent(&mut f, "peer", workspace);
+    f.agent = peer;
+    f.tool(
+        "server",
+        r#"function execute()
+        local task = margatroid.task
+        task:append_output('ready')
+        local function anonymous(...)
+            assert(select('#', ...) == 2)
+            local value, source = ...
+            assert(value == 'anonymous' and source == nil)
+        end
+        anonymous(task:receive())
+        local value, source = task:receive()
+        assert(type(source) == 'userdata')
+        assert(source.agent == value.agent and source.task_id == 'client')
+        assert(not pcall(function() source.agent = 'forged' end))
+        assert(not pcall(function() source.task_id = 'forged' end))
+        local next_value, same = task:receive()
+        assert(next_value == 'again' and same == source)
+        assert(not pcall(function() task:send(source, 'forged', source) end))
+        task:send(source, 'reply', margatroid.task.self)
+        task:wait_closed(source)
+        task:return_result('client closed')
+    end"#,
+    );
+    let mut server = f.execute("server", "server", json!({}));
+    assert_eq!(f.output("server").output, vec![json!("ready")]);
+    f.agent = caller;
+    f.tool(
+        "client",
+        r#"function execute()
+        local task = margatroid.task
+        local target = {agent='/agents/peer', task_id='server'}
+        local identity = {agent=margatroid.context.agent_info.address, task_id='client'}
+        assert(not pcall(function() task:send(target, 'missing') end))
+        assert(not pcall(function() task:send(target, 'forged', identity) end))
+        task:send(target, 'anonymous', nil)
+        task:send(target, identity, margatroid.task.self)
+        task:send(target, 'again', margatroid.task.self)
+        local reply, source = task:receive()
+        assert(type(source) == 'userdata' and source.agent == target.agent)
+        assert(source.task_id == target.task_id)
+        task:return_result(reply)
+        task:receive()
+    end"#,
+    );
+    let client = f.execute("client", "client", json!({}));
+    assert_eq!(f.response(client).unwrap().content, "reply");
+    assert!(matches!(
+        server.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    finish_task(&mut f, "client");
+    f.agent = peer;
+    assert_eq!(f.response(server).unwrap().content, "client closed");
+    f.removed("server");
+}
+
+#[test]
+fn task_source_rejects_stale_replies_after_same_address_and_id_are_reused() {
+    let mut f = Fixture::new();
+    f.tool(
+        "server",
+        r#"function execute()
+        local task = margatroid.task
+        task:append_output('ready')
+        local first, old = task:receive()
+        assert(first == 'first')
+        task:send(old, 'first reply', margatroid.task.self)
+        local second, current = task:receive()
+        assert(second == 'second')
+        assert(old.agent == current.agent and old.task_id == current.task_id)
+        assert(old ~= current)
+        local accepted = pcall(function() task:send(old, 'stale', margatroid.task.self) end)
+        task:send(current, 'second reply', margatroid.task.self)
+        assert(not accepted)
+        task:return_result('stale reply rejected')
+    end"#,
+    );
+    f.tool(
+        "client",
+        r#"function execute(args)
+        margatroid.task:send('server', args.message, margatroid.task.self)
+        local reply = margatroid.task:receive()
+        margatroid.task:return_result(reply)
+    end"#,
+    );
+    let server = f.execute("server", "server", json!({}));
+    assert_eq!(f.output("server").output, vec![json!("ready")]);
+    for message in ["first", "second"] {
+        let client = f.execute("client", "client", json!({"message":message}));
+        assert_eq!(
+            f.response(client).unwrap().content,
+            format!("{message} reply")
+        );
+        f.removed("client");
+    }
+    assert_eq!(f.response(server).unwrap().content, "stale reply rejected");
+    f.removed("server");
 }
 
 #[test]
@@ -1605,7 +1717,7 @@ function execute(args, binding)
                 if #pending == 2 then
                     for i=2,1,-1 do
                         local item=pending[i]
-                        margatroid.task:send(item.reply_to,{request_id=item.request_id,value=item.value,alias=item.alias,resource_dir=margatroid.context.resource_dir})
+                        margatroid.task:send(item.reply_to,{request_id=item.request_id,value=item.value,alias=item.alias,resource_dir=margatroid.context.resource_dir}, nil)
                         margatroid.task:append_output({responded=item.request_id})
                     end
                     pending={}
@@ -1619,7 +1731,7 @@ function execute(args, binding)
             margatroid.task:return_result({alive=margatroid.context.task_id})
             while true do margatroid.task:append_output(margatroid.task:receive()) end
         end
-        margatroid.task:send(margatroid.context.owner_task_id,{reply_to=margatroid.context.task_id,request_id=margatroid.context.call_id,value=args.text or args.number,alias=margatroid.context.alias,hold=args.hold})
+        margatroid.task:send(margatroid.context.owner_task_id,{reply_to=margatroid.context.task_id,request_id=margatroid.context.call_id,value=args.text or args.number,alias=margatroid.context.alias,hold=args.hold}, nil)
         local response=margatroid.task:receive()
         assert(response.request_id == margatroid.context.call_id)
         assert(response.resource_dir == margatroid.context.resource_dir)
@@ -1982,7 +2094,7 @@ fn cross_agent_registration_uses_third_agent_lifetime_and_preserves_accepted_cal
     let owner_address = address(&f, owner_agent);
     f.agent = owner_agent;
     f.tool("owner",r#"function configure() return {timeout_ms=0} end
- function execute() margatroid.task:append_output('owner-ready');margatroid.task:return_result('ready');while true do local request=margatroid.task:receive();margatroid.task:send(request.reply_to,{answer='cross-agent'}) end end"#);
+ function execute() margatroid.task:append_output('owner-ready');margatroid.task:return_result('ready');while true do local request=margatroid.task:receive();margatroid.task:send(request.reply_to,{answer='cross-agent'}, nil) end end"#);
     let reply = f.execute("lifetime", "owner", json!({}));
     assert_eq!(f.response(reply).unwrap().content, "ready");
     let owner = f.tasks().get("lifetime").unwrap();
@@ -1994,7 +2106,7 @@ fn cross_agent_registration_uses_third_agent_lifetime_and_preserves_accepted_cal
   if binding then
    local output=margatroid.task:read_output({agent=ctx.owner_agent,task_id=ctx.owner_task_id})
    assert(output.output[1]=='owner-ready')
-   margatroid.task:send({agent=ctx.owner_agent,task_id=ctx.owner_task_id},{reply_to={agent=ctx.agent_info.address,task_id=ctx.task_id}})
+   margatroid.task:send({agent=ctx.owner_agent,task_id=ctx.owner_task_id},{reply_to={agent=ctx.agent_info.address,task_id=ctx.task_id}}, nil)
    local result=margatroid.task:receive();margatroid.task:return_result(result.answer);margatroid.task:receive()
   else
    local agents=margatroid.workspace:agents();assert(#agents==3,margatroid.data:encode("json",agents))

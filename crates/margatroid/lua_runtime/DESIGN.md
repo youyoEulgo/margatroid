@@ -342,15 +342,27 @@ Margatroid：共享Lua userdata
     config: get、set、delete
     inference: set_model
     turn: start、finish
-    agent: create、stop、info、data_dir、ready、set_driver_state、notify
+    agent: create、stop、info、data_dir、creator、get_data、list_data、set_data、delete_data、ready、set_driver_state、notify
     workspace: agents--实时成员
     wait(agent_address: String)--根对象异步方法
     tools: 工具定义子对象--register、import、import_wrapper、set_wrapper
-    task: 运行任务子对象--return_result、finish、append_output、replace_output、read_output、list、send、receive
+    task: 运行任务子对象--return_result、finish、append_output、replace_output、read_output、list、send、receive、self、wait_closed
 
 HostNamespace：只读子对象
-    namespace: Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Block | Config | Inference | Turn | Message | Agent
+    task_self: Option<AnyUserData>--仅Task持有固定TaskSelf，不接受普通表
+    kind: NamespaceKind = Files | Data | Text | Process | Http | Tools | Task | Workspace | Mcl | Block | Config | Inference | Turn | Message | Agent
     callbacks: Arc<Mutex<Option<BTreeMap<String, Function>>>>--execute阶段冻结，不暴露可写表
+
+TaskSelf：无字段userdata，send第三参显式选择实际执行来源
+Peer：只读userdata，agent、task_id、execution_id均为String；仅前两个字段可读，Eq比较全部字段
+peer_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value>
+    行为：null返回nil，其他必须是字段完整非空且无额外字段的Peer对象，创建userdata。
+send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value>
+    行为：严格三参；目标为非空id、仅含task_id及可选agent的对象或Peer，Peer另提取expected执行代际；值按data::from_lua转换；来源仅nil或TaskSelf，返回{target,value,with_source,expected}。
+peer_arguments(lua: &Lua, method: &str, args: MultiValue) -> mlua::Result<Value>
+    行为：creator及delete_data接收非空字符串，wait_closed只接受Peer；get_data和list_data可带仅含agent的选项，set_data接收键值或非空键值表，选项只接受visibility，默认private。
+install_peer_operations<F,Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
+    行为：两种执行环境安装PEER_METHODS异步回调；peer_arguments校验后调用宿主。creator交peer_value；get_data空对象返回nil、有value则转Lua（保留JSON null）；list_data要求字符串数组；其他要求true。
 
 HostDefinition：两种执行环境共用的宿主定义
     kind: HostKind
@@ -595,6 +607,7 @@ margatroid.context.workspace
     alias: String
     project_root: PathBuf
     行为：运行环境注入所属Workspace固定身份；不注入会过期的成员快照，不暴露Entity或VM实例。
+task:receive()--独立VM由LuaServices取{value,source}，将data::to_lua和peer_value结果作为两个返回值；worker从输入帧取得对应二元组。
 工具task.read_output/send/finish
     目标：TaskReference { agent: Option<String>, task_id: String }
     行为：字符串仍作为当前Agent任务id的便捷输入；结构化目标支持同Workspace其他Agent，后端每次校验实际实例。

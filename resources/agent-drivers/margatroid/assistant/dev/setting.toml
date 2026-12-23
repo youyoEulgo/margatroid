@@ -5,6 +5,9 @@ soul = "message:margatroid/assistant-soul:dev"
 compact = "message:margatroid/compact:dev"
 
 [tools]
+agent_introduce = "tool:margatroid/agent-introduce:dev"
+agent_list = "tool:margatroid/agent-list:dev"
+agent_delegate = "tool:margatroid/agent-delegate:dev"
 skill_register = "tool:margatroid/skill-register:dev"
 web_search = "tool:margatroid/web-search:dev"
 web_fetch = "tool:margatroid/web-fetch:dev"

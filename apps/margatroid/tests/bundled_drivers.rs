@@ -49,6 +49,12 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
         );
         assert_eq!(settings["execution"]["wrapper"], "workspace_write");
         assert!(settings["wrappers"]["workspace_write"].is_string());
+        for alias in ["agent_introduce", "agent_list", "agent_delegate"] {
+            assert_eq!(
+                settings["tools"][alias],
+                format!("tool:margatroid/{}:dev", alias.replace('_', "-"))
+            );
+        }
         for kind in ["tool", "message", "wrapper"] {
             let directory = format!("{kind}s");
             let aliases = settings[&directory].as_object().unwrap();
@@ -168,6 +174,76 @@ mod mailbox_compaction {
             .take()
     }
 
+    // Exercise the actual HTTP adapter, Driver and ordered WebSocket delivery.
+    // A rejected request has no assistant full frame to end the UI's wait.
+    async fn assert_quota_notification(socket: &mut Socket, seen: &mut Vec<Value>, address: &str) {
+        let before = evaluate(socket, seen, address, "recent").await;
+        let start = seen.len();
+        request(
+            socket,
+            "agent.message.send",
+            "quota-user",
+            json!({"address":address,"messages":[{"type":"user","content":"quota probe"}]}),
+            seen,
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !seen[start..].iter().any(|f| {
+                f["type"] == "agent.turn.sync"
+                    && f["address"] == address
+                    && f.get("turn") == Some(&Value::Null)
+            }) {
+                if let tokio_tungstenite::tungstenite::Message::Text(text) =
+                    socket.next().await.unwrap().unwrap()
+                {
+                    seen.push(serde_json::from_str(&text).unwrap());
+                }
+            }
+        })
+        .await
+        .expect("quota error must end the turn");
+        let after = evaluate(socket, seen, address, "recent").await;
+        assert_eq!(
+            after.as_array().unwrap().len(),
+            before.as_array().unwrap().len() + 1
+        );
+        assert_eq!(
+            after.as_array().unwrap().last().unwrap()["content"],
+            "quota probe"
+        );
+        let frames = &seen[start..];
+        let notices: Vec<_> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f["type"] == "agent.driver.notify" && f["address"] == address)
+            .collect();
+        assert_eq!(notices.len(), 1);
+        let (index, frame) = notices[0];
+        assert!(frame.get("id").is_none());
+        let notice = &frame["value"];
+        assert_eq!(notice["type"], "error");
+        assert_eq!(notice["code"], "ResponseStatus");
+        assert!(notice["message"]
+            .as_str()
+            .unwrap()
+            .contains("Insufficient balance"));
+        assert!(notice["request_id"].is_string());
+        assert_eq!(notice["details"]["request_id"], "provider-quota-1");
+        assert_ne!(notice["request_id"], notice["details"]["request_id"]);
+        assert_eq!(notice["details"]["http_status"], 402);
+        assert_eq!(notice["details"]["provider_code"], "insufficient_quota");
+        assert_eq!(notice["details"]["retryable"], false);
+        assert!(frames[index + 1..].iter().any(|f| f["type"] == "agent.sync"
+            && f["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["address"] == address && a["driver_state"]["phase"] == "failed")));
+        assert!(!frames
+            .iter()
+            .any(|f| f["type"] == "agent.message.full.sync" && f["address"] == address));
+    }
+
     #[tokio::test]
     async fn driver_send_compacts_without_a_turn_and_preserves_subagent_lifecycle() {
         let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -238,6 +314,18 @@ mod mailbox_compaction {
                     let attempt = observed_attempts.fetch_add(1, Ordering::AcqRel);
                     let messages = body["messages"].as_array().unwrap();
                     let last = messages.last().unwrap();
+                    if last["content"] == "quota probe" {
+                        let error = json!({"error": {
+                            "code":"insufficient_quota",
+                            "message":"Insufficient balance",
+                            "request_id":"provider-quota-1"
+                        }}).to_string();
+                        write!(socket,
+                            "HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+                            error.len()
+                        ).unwrap();
+                        continue;
+                    }
                     if last["content"] == "spawn subagent" {
                         let context: Vec<_> = messages
                             .iter()
@@ -1471,6 +1559,7 @@ mod mailbox_compaction {
                 after_config["initialization"]["custom"],
                 before_config["initialization"]["custom"]
             );
+            assert_quota_notification(&mut socket, &mut seen, &address).await;
             request(
                 &mut socket,
                 "agent.archive",

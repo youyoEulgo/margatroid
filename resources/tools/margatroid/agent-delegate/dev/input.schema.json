@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "address": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Address of another Agent in this Workspace, as returned by agent_list."
+    },
+    "instructions": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Task, context, constraints and expected deliverable following the target Agent's guide."
+    }
+  },
+  "required": ["address", "instructions"],
+  "additionalProperties": false
+}

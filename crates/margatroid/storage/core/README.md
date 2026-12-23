@@ -62,6 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 单条原地编辑：`read_block_versioned` 返回全块消息和内容摘要；`edit_block_message` 用该摘要校验后按零基位置删除（`None`）或完整替换（`Some`，不得携带或继承 sequence）。`BlockConflict` 时重读确认位置，越界返回 `InvalidRange`。见[选择器测试](tests/selectors.rs)。
 - 整段移动：`move_block_messages::<T>(&storage, from, to, None)` 要求不同名且两端已存在，校验两端消息均能解码为 `T`，把源消息按原顺序追加到目标并清空源。只移动指针，不重写正文。并发操作和提交失败回滚见 [选择器测试](tests/selectors.rs)。
 - 快照与回档：`snapshot_block(&storage, name)`、`read_block_snapshots(&storage)`、`restore_block(&storage, id)` 作用于全部 Block 的指针库，见 [快照测试](tests/snapshots.rs)。
+- Agent 数据：直接调用 [core 同步函数](src/lib.rs)，见 [约束、回滚与回档测试](tests/schema.rs)。键按原文精确匹配，不能空或全为空白，不能含控制字符，最多 128 个 UTF-8 字节。
+  - `set_agent_data(&storage, entries)` 一次原子写入最多 64 个 `(String, serde_json::Value, bool)`，同名已有键同时替换值与可见性。`true` 表示 `workspace`，`false` 表示 `private`。单值按紧凑 JSON 编码计入引号与转义，最多 64 KiB。键不合法、批内重复或超限返回 `InvalidRequest`，不写入任何一项。
+  - `get_agent_data(&storage, key, public_only)` 返回 `Option<serde_json::Value>`，不存在为 `None`，JSON `null` 为 `Some(Value::Null)`。`list_agent_data(&storage, public_only)` 按键升序返回 `Vec<String>`。两者传 `true` 时仅可见 `workspace`，传 `false` 时包含私有键。
+  - `delete_agent_data(&storage, key)` 删除单键，不存在也成功。写删不更新同步状态、记录水位或用量；数据独立于 Block 快照和回档。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`save` 不修改 Block；`materialize` 按引用顺序加载消息。
 - MCL 审计：`AppendHistory` 只追加 `kind = "mcl"` 的记录；`ReadMclRecords` 返回 `HistoryEntries`。
@@ -79,8 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
 
-管理库 schema 为 v8，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
-默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；旧版本拒绝且不迁移。
+管理库 schema 为 v9，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v8 等旧版本拒绝且不迁移。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 不解析 JSON，也不将它放入消息页或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
 更新扩展不会替换 identity，不变值不执行 UPDATE，不推进记录水位。

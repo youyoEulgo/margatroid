@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "\\S",
+      "description": "Short summary of this Agent's responsibilities, up to 1024 Unicode characters."
+    },
+    "guide": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Markdown instructions for delegating work to this Agent."
+    }
+  },
+  "required": ["description", "guide"],
+  "additionalProperties": false
+}

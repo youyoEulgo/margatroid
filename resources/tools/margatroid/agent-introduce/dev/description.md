@@ -1,0 +1,1 @@
+Publish or replace this Agent's introduction for other Agents in the same Workspace. Describe your responsibilities briefly and provide a Markdown guide explaining what to delegate, required context, limits and expected results. Both fields are saved together. Returns true on success.

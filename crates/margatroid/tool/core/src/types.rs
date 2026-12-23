@@ -2,11 +2,11 @@ use crate::{ToolError, ToolErrorKind, encoded_len};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::future::{Future, poll_fn};
+use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -157,7 +157,9 @@ impl TaskChildBinding {
 impl Drop for TaskChildBinding {
     fn drop(&mut self) {
         // Losing a component is not proof that its workers stopped.
-        if self.closed && let Some(parent) = self.parent.upgrade() {
+        if self.closed
+            && let Some(parent) = self.parent.upgrade()
+        {
             let close = lock(&parent.children).children.remove(&self.entity);
             drop(close);
         }
@@ -185,7 +187,15 @@ impl std::fmt::Debug for TaskChildren {
 const INPUT_MESSAGES: usize = 1024;
 const INPUT_BYTES: usize = 64 * 1024 * 1024;
 
-type InputBatch = std::vec::IntoIter<(Value, usize)>;
+/// Sender identity copied into a message, without retaining the sending task.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskSource {
+    pub agent: String,
+    pub task_id: String,
+    pub execution_id: String,
+}
+
+type InputBatch = std::vec::IntoIter<(Value, Option<TaskSource>, usize)>;
 
 #[derive(Default)]
 struct InputUsage {
@@ -207,15 +217,19 @@ impl std::fmt::Debug for ToolTaskInput {
 }
 
 impl ToolTaskInput {
-    fn take_next(&mut self) -> Value {
-        let (value, bytes) = self.current.next().expect("nonempty input batch");
+    fn take_next(&mut self) -> (Value, Option<TaskSource>) {
+        let (value, source, bytes) = self.current.next().expect("nonempty input batch");
         let mut usage = lock(&self.usage);
         usage.messages -= 1;
         usage.bytes -= bytes;
-        value
+        (value, source)
     }
 
     pub async fn recv(&mut self) -> Option<Value> {
+        self.recv_from().await.map(|(value, _)| value)
+    }
+
+    pub async fn recv_from(&mut self) -> Option<(Value, Option<TaskSource>)> {
         if self.current.len() == 0 {
             self.current = self.batches.recv().await?;
         }
@@ -226,8 +240,24 @@ impl ToolTaskInput {
         if self.current.len() == 0 {
             self.current = self.batches.try_recv()?;
         }
-        Ok(self.take_next())
+        Ok(self.take_next().0)
     }
+}
+
+// JoinHandle retains only one waker. Forward it to every observer without
+// retaining the task or relying on any particular observer to keep running.
+struct SupervisorWake(Arc<Notify>);
+
+impl Wake for SupervisorWake {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_waiters();
+    }
+}
+
+enum Supervisor {
+    Unattached,
+    Running(JoinHandle<()>, Waker),
+    Ended(Option<ToolError>),
 }
 
 struct ToolTaskShared {
@@ -239,13 +269,11 @@ struct ToolTaskShared {
     retry_cleanup: tokio::sync::Mutex<()>,
     finish: TaskFinish,
     cancel: CancellationToken,
-    task: Mutex<Option<JoinHandle<()>>>,
-    task_attached: AtomicBool,
-    supervisor_ended: AtomicBool,
+    task: Mutex<Supervisor>,
     shared: Mutex<ToolTaskData>,
     input: mpsc::Sender<InputBatch>,
     input_usage: Arc<Mutex<InputUsage>>,
-    changed: Notify,
+    changed: Arc<Notify>,
     cache_bytes: usize,
 }
 
@@ -309,9 +337,7 @@ impl ToolTaskHandle {
                     retry_cleanup: tokio::sync::Mutex::new(()),
                     finish,
                     cancel: CancellationToken::new(),
-                    task: Mutex::new(None),
-                    task_attached: AtomicBool::new(false),
-                    supervisor_ended: AtomicBool::new(false),
+                    task: Mutex::new(Supervisor::Unattached),
                     shared: Mutex::new(ToolTaskData {
                         lifetime: None,
                         output: Vec::new(),
@@ -327,7 +353,7 @@ impl ToolTaskHandle {
                     }),
                     input,
                     input_usage: receiver.usage.clone(),
-                    changed: Notify::new(),
+                    changed: Arc::new(Notify::new()),
                     cache_bytes: limits.cache_bytes,
                 }),
             },
@@ -406,13 +432,14 @@ impl ToolTaskHandle {
 
     pub fn attach_task(&self, task: JoinHandle<()>) -> Result<(), ToolError> {
         let mut slot = lock(&self.inner.task);
-        if self.inner.task_attached.swap(true, Ordering::AcqRel) {
+        if !matches!(*slot, Supervisor::Unattached) {
             return Err(ToolError::new(
                 ToolErrorKind::InvalidRequest,
                 "supervisor already attached",
             ));
         }
-        *slot = Some(task);
+        let wake = Arc::new(SupervisorWake(self.inner.changed.clone()));
+        *slot = Supervisor::Running(task, Waker::from(wake));
         self.inner.changed.notify_waiters();
         Ok(())
     }
@@ -490,7 +517,7 @@ impl ToolTaskHandle {
             task_id: task_id.to_owned(),
             tool_name: state.alias.clone(),
             has_unread_output: state.replaced || state.cursor < state.output.len(),
-            error: state.error.clone(),
+            error: state.error.clone().map(ToolError::for_snapshot),
         })
     }
 
@@ -505,7 +532,7 @@ impl ToolTaskHandle {
             alias: state.alias.clone(),
             returned: state.returned,
             output: state.output.clone(),
-            error: state.error.clone(),
+            error: state.error.clone().map(ToolError::for_snapshot),
         })
     }
 
@@ -522,7 +549,7 @@ impl ToolTaskHandle {
         let result = TaskReadResult {
             replaced: state.replaced,
             output,
-            error: state.error.clone(),
+            error: state.error.clone().map(ToolError::for_snapshot),
         };
         state.cursor = state.output.len();
         state.replaced = false;
@@ -533,8 +560,19 @@ impl ToolTaskHandle {
         self.send_batch(vec![value])
     }
 
-    /// Commit the entire batch as one channel item, without waiting for space.
+    pub fn send_from(&self, value: Value, source: TaskSource) -> Result<(), ToolError> {
+        self.enqueue(std::iter::once((value, Some(source))))
+    }
+
     pub fn send_batch(&self, values: Vec<Value>) -> Result<(), ToolError> {
+        self.enqueue(values.into_iter().map(|value| (value, None)))
+    }
+
+    /// Commit the entire batch as one channel item, without waiting for space.
+    fn enqueue(
+        &self,
+        values: impl ExactSizeIterator<Item = (Value, Option<TaskSource>)>,
+    ) -> Result<(), ToolError> {
         let full = || ToolError::new(ToolErrorKind::InputFull, "tool input is full");
         let closed = || ToolError::new(ToolErrorKind::InputClosed, "tool input is closed");
         let count = values.len();
@@ -543,10 +581,13 @@ impl ToolTaskHandle {
         }
         let mut bytes = 0;
         let mut batch = Vec::with_capacity(count);
-        for value in values {
-            let size = encoded_len(&value, INPUT_BYTES - bytes).map_err(|_| full())?;
-            bytes += size;
-            batch.push((value, size));
+        for (value, source) in values {
+            let start = bytes;
+            bytes += encoded_len(&value, INPUT_BYTES - bytes).map_err(|_| full())?;
+            if let Some(sender) = &source {
+                bytes += encoded_len(sender, INPUT_BYTES - bytes).map_err(|_| full())?;
+            }
+            batch.push((value, source, bytes - start));
         }
         let state = lock(&self.inner.shared);
         ensure_open(&state)?;
@@ -625,7 +666,10 @@ impl ToolTaskHandle {
             ));
         }
         if state.children.contains_key(&entity) {
-            return Err(ToolError::new(ToolErrorKind::InvalidRequest, "child already bound"));
+            return Err(ToolError::new(
+                ToolErrorKind::InvalidRequest,
+                "child already bound",
+            ));
         }
         state.children.insert(entity, close);
         Ok(TaskChildBinding {
@@ -727,66 +771,89 @@ impl ToolTaskHandle {
         state.accepting = false;
         true
     }
+
+    /// Observe closure without cancelling, waiting for a reply, or starting cleanup.
+    pub async fn wait_closed(&self) {
+        let (signal, closed) = oneshot::channel();
+        let Ok(_binding) = self.inner.registrations.bind(move || {
+            let _ = signal.send(());
+        }) else {
+            return; // Already closed.
+        };
+        tokio::select! {
+            _ = closed => {},
+            () = self.inner.cancel.cancelled() => {},
+            () = self.observe_exit() => {},
+        }
+    }
+
+    fn is_supervisor(&self) -> bool {
+        matches!(&*lock(&self.inner.task), Supervisor::Running(task, _)
+            if Some(task.id()) == tokio::task::try_id())
+    }
+
+    async fn observe_exit(&self) {
+        loop {
+            // Subscribe before checking attachment, cleanup and the join result.
+            let changed = self.inner.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.is_cleanup_complete() {
+                return;
+            }
+            {
+                let mut slot = lock(&self.inner.task);
+                match &mut *slot {
+                    Supervisor::Ended(_) => return,
+                    Supervisor::Running(task, wake) if Some(task.id()) != tokio::task::try_id() => {
+                        let mut cx = Context::from_waker(wake);
+                        if let Poll::Ready(result) = Pin::new(task).poll(&mut cx) {
+                            *slot = Supervisor::Ended(result.err().map(|failure| {
+                                ToolError::new(ToolErrorKind::TaskPanicked, failure.to_string())
+                            }));
+                            drop(slot);
+                            self.inner.changed.notify_waiters();
+                            return;
+                        }
+                    }
+                    Supervisor::Unattached | Supervisor::Running(..) => {}
+                }
+            }
+            changed.await;
+        }
+    }
+
+    fn take_join_failure(&self) -> Option<ToolError> {
+        match &mut *lock(&self.inner.task) {
+            Supervisor::Ended(error) => error.take(),
+            _ => None,
+        }
+    }
+
     /// Wait only for the execution supervisor to exit; child and retry cleanup
     /// remains the responsibility of the independently supervised TaskFinish.
     pub async fn wait_execution_ended(&self) -> Result<(), ToolError> {
-        if let Some(current) = tokio::task::try_id()
-            && lock(&self.inner.task)
-                .as_ref()
-                .is_some_and(|task| task.id() == current)
-        {
+        if self.is_supervisor() {
             return Err(ToolError::new(
                 ToolErrorKind::InvalidRequest,
                 "supervisor cannot join itself",
             ));
         }
-        loop {
-            // Register before observing the attachment slot: attach_task may run
-            // after this waiter begins, and notify_waiters does not retain permits.
-            let changed = self.inner.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.inner.supervisor_ended.load(Ordering::Acquire) || self.is_cleanup_complete() {
-                return Ok(());
-            }
-            let joined = poll_fn(|cx| {
-                let mut slot = lock(&self.inner.task);
-                let Some(task) = slot.as_mut() else {
-                    return Poll::Pending;
-                };
-                match Pin::new(task).poll(cx) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(result) => {
-                        *slot = None;
-                        self.inner.supervisor_ended.store(true, Ordering::Release);
-                        self.inner.changed.notify_waiters();
-                        Poll::Ready(result.map_err(|failure| {
-                            ToolError::new(ToolErrorKind::TaskPanicked, failure.to_string())
-                        }))
-                    }
-                }
-            });
-            tokio::select! {
-                result = joined => return result,
-                () = &mut changed => {},
-            }
-        }
+        self.observe_exit().await;
+        self.take_join_failure().map_or(Ok(()), Err)
     }
 
     /// Observe the execution supervisor without invoking the finish callback again.
     pub async fn wait_finished(&self) -> Result<(), ToolError> {
-        // A supervisor must exit through its cleanup path, never join itself.
-        if let Some(current) = tokio::task::try_id()
-            && lock(&self.inner.task)
-                .as_ref()
-                .is_some_and(|task| task.id() == current)
-        {
+        if self.is_supervisor() {
             return Err(ToolError::new(
                 ToolErrorKind::InvalidRequest,
                 "supervisor cannot finish itself",
             ));
         }
         self.cancel();
+        let exit = self.observe_exit();
+        tokio::pin!(exit);
         loop {
             let changed = self.inner.changed.notified();
             tokio::pin!(changed);
@@ -802,35 +869,20 @@ impl ToolTaskHandle {
             {
                 return Err(error);
             }
-            if self.inner.supervisor_ended.load(Ordering::Acquire) {
-                return Err(self.finish_error());
-            }
-            let joined = poll_fn(|context| {
-                let mut slot = lock(&self.inner.task);
-                if let Some(task) = slot.as_mut() {
-                    match Pin::new(task).poll(context) {
-                        Poll::Ready(result) => {
-                            *slot = None;
-                            if let Err(error) = result {
-                                self.set_error(ToolError::new(
-                                    ToolErrorKind::TaskPanicked,
-                                    format!("tool supervisor failed: {error}"),
-                                ));
-                            }
-                            self.inner.supervisor_ended.store(true, Ordering::Release);
-                            self.inner.changed.notify_waiters();
-                            Poll::Ready(())
-                        }
-                        Poll::Pending => Poll::Pending,
-                    }
-                } else if self.inner.supervisor_ended.load(Ordering::Acquire) {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            });
             tokio::select! {
-                () = joined => {},
+                () = &mut exit => {
+                    if let Some(error) = self.take_join_failure() {
+                        self.set_error(ToolError::new(
+                            error.kind,
+                            format!("tool supervisor failed: {}", error.message),
+                        ));
+                    }
+                    return if self.is_cleanup_complete() {
+                        Ok(())
+                    } else {
+                        Err(self.finish_error())
+                    };
+                },
                 () = &mut changed => {},
             }
         }

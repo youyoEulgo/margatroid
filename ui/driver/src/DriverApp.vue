@@ -51,6 +51,7 @@ import {
 } from "@/stores/workbench";
 import SidebarTree from "@/components/SidebarTree.vue";
 import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
+import DriverAlerts from "@/components/DriverAlerts.vue";
 import AdvancedPanel from "./components/AdvancedPanel.vue";
 import SandboxPicker from "./components/SandboxPicker.vue";
 import { formatToolPayload, inlineToolPayload } from "@/lib/format";
@@ -59,7 +60,7 @@ import { renderMarkdown } from "@/lib/markdown";
 import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
 import { formatRecordTime } from "@/lib/time";
 import { compactTokenNumber, usageMetrics } from "@/lib/usage";
-import { conversationStatus, driverErrorNotice, driverStateLabel } from "@/lib/driverState";
+import { conversationStatus, driverStateLabel } from "@/lib/driverState";
 import {
   IMAGE_ACCEPT,
   importImage,
@@ -94,7 +95,7 @@ const {
   abortPending,
   selectedAgentWorking,
   selectedDriverState,
-  selectedDriverNotifications,
+  selectedDriverAlerts,
   sidebarTree,
   toolOptions,
   visibleMessages,
@@ -113,12 +114,6 @@ const processPlaceholder = computed(() =>
     selectedAgentWorking.value,
     visibleMessages.value.at(-1),
   ),
-);
-const driverErrors = computed(() =>
-  selectedDriverNotifications.value.flatMap((notification) => {
-    const notice = driverErrorNotice(notification.value);
-    return notice ? [{ id: notification.id, ...notice }] : [];
-  }),
 );
 
 const draft = ref("");
@@ -586,7 +581,7 @@ function handleComposerWheel(event: WheelEvent) {
   const target = event.target;
   if (target instanceof Element) {
     // Keep native scrolling inside the expanded tool manager panel.
-    if (target.closest(".tool-manager-panel, .image-row")) return;
+    if (target.closest(".tool-manager-panel, .image-row, .driver-alert-dock")) return;
     // Keep native scrolling inside an overflowing textarea draft.
     if (
       target instanceof HTMLTextAreaElement &&
@@ -902,32 +897,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
         @wheel="onMessageWheel"
       >
         <div class="transcript-content">
-        <div
-          v-if="driverErrors.length || selectedMemoryError"
-          class="driver-notices"
-        >
-          <div
-            v-for="notice in driverErrors"
-            :key="notice.id"
-            class="driver-notice-error"
-            role="alert"
-          >
-            <strong>{{ notice.code || "Driver error" }}</strong>
-            <span>{{ notice.message }}</span>
-            <small v-if="notice.request_id">{{ notice.request_id }}</small>
-            <button
-              type="button"
-              class="text-button"
-              @click="store.dismissDriverNotification(notice.id)"
-            >
-              Dismiss
-            </button>
-          </div>
-          <div v-if="selectedMemoryError" class="driver-notice-error" role="alert">
-            <strong>Context</strong>
-            <span>{{ selectedMemoryError }}</span>
-          </div>
-        </div>
         <div v-if="!selectedWorkspace" class="empty-state">
           <div class="empty-icon">
             <UsersRound :size="23" />
@@ -1171,6 +1140,11 @@ const conversationRows = computed<ConversationRow[]>(() => {
         class="composer"
         @wheel="handleComposerWheel"
       >
+        <DriverAlerts
+          :alerts="selectedDriverAlerts"
+          :context-error="selectedMemoryError"
+          @dismiss="store.dismissDriverNotification"
+        />
         <form class="composer-box" @submit.prevent="submitMessage">
           <input
             ref="imagePicker"

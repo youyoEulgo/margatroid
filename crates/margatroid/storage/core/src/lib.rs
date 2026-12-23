@@ -21,9 +21,9 @@ pub use error::{StorageError, StorageErrorKind};
 pub use events::{StorageReply, StorageRequest};
 pub use types::*;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -35,7 +35,12 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
+const AGENT_DATA: &str = "CREATE TABLE agent_data(
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL CHECK(json_valid(value)),
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','workspace'))
+);";
 const AGENT_SESSION: &str = "CREATE TABLE agent_session(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0),extension TEXT CHECK(extension IS NULL OR typeof(extension)='text'));";
 const AGENT_LOGS: &str = "CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY CHECK(sequence>0),created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>=0),level TEXT NOT NULL CHECK(typeof(level)='text' AND level IN ('debug','info','warn','error')),source TEXT NOT NULL CHECK(typeof(source)='text' AND source IN ('driver','tool','host')),stage TEXT NOT NULL CHECK(typeof(stage)='text'),message TEXT NOT NULL CHECK(typeof(message)='text'),details_json TEXT CHECK(details_json IS NULL OR (typeof(details_json)='text' AND json_valid(details_json) AND json_type(details_json)='object')),context_json TEXT CHECK(context_json IS NULL OR (typeof(context_json)='text' AND json_valid(context_json) AND json_type(context_json)='object')),origin TEXT CHECK(origin IS NULL OR typeof(origin)='text'),raw_error TEXT CHECK(raw_error IS NULL OR typeof(raw_error)='text'),traceback TEXT CHECK(traceback IS NULL OR typeof(traceback)='text'));";
 const AGENT_USAGE: &str = "CREATE TABLE agent_usage(id INTEGER PRIMARY KEY CHECK(id=1),totals TEXT NOT NULL CHECK(json_valid(totals) AND json_type(totals)='object'));";
@@ -134,6 +139,9 @@ pub fn open_storage(
                 None
             } else {
                 let db = open_connection(&shared, &guard)?;
+                if schema_version(db)? != SCHEMA_VERSION {
+                    return Err(schema_err(format!("expected schema version {SCHEMA_VERSION}")));
+                }
                 session_state(db)?;
                 load_usage(db)?;
                 drop(guard);
@@ -252,18 +260,21 @@ pub fn close_storage(storage: &AgentStorage) -> Result<(), StorageError> {
     Ok(())
 }
 
+fn schema_version(db: &Connection) -> Result<i64, StorageError> {
+    db.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(schema_err)
+}
+
 fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
     let ddl = format!(
-        "{MCL_RECORDS}{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{}{}",
+        "{MCL_RECORDS}{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{AGENT_DATA}{}{}",
         page_store::POOL,
         blocks::SCHEMA
     );
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
     let outcome = (|| {
         let actual = schema(db)?;
-        let version: i64 = db
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(schema_err)?;
+        let version = schema_version(db)?;
         let new_db = actual.is_empty() && version == 0;
         if new_db {
             db.execute_batch(&format!("{ddl}PRAGMA user_version={SCHEMA_VERSION};"))
@@ -289,6 +300,113 @@ fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> 
         Ok((new_db, load_usage(db)?))
     })();
     finish_transaction(db, &AtomicBool::new(false), outcome)
+}
+
+fn validate_agent_data_key(key: &str) -> Result<(), StorageError> {
+    if key.len() > 128 || key.trim().is_empty() || key.chars().any(char::is_control) {
+        return Err(err(K::InvalidRequest, "invalid Agent data key"));
+    }
+    Ok(())
+}
+
+fn agent_data_transaction<T>(
+    storage: &AgentStorage,
+    write: bool,
+    operation: impl FnOnce(&Connection) -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    let state = &storage.database.shared;
+    let guard = state
+        .connection
+        .lock()
+        .map_err(|_| err(K::Closed, "database lock poisoned"))?;
+    let db = open_connection(state, &guard)?;
+    if write {
+        db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
+    } else {
+        db.execute_batch("BEGIN DEFERRED").map_err(read_err)?;
+    }
+    finish_transaction(db, &state.retired, operation(db))
+}
+
+/// With public_only, private keys are indistinguishable from missing keys.
+pub fn get_agent_data(
+    storage: &AgentStorage,
+    key: &str,
+    public_only: bool,
+) -> Result<Option<serde_json::Value>, StorageError> {
+    validate_agent_data_key(key)?;
+    agent_data_transaction(storage, false, |db| {
+        let value: Option<String> = db
+            .query_row(
+                "SELECT value FROM agent_data WHERE key=?1 AND (NOT ?2 OR visibility='workspace')",
+                params![key, public_only],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(read_err)?;
+        value.map(|text| serde_json::from_str(&text).map_err(read_err)).transpose()
+    })
+}
+
+/// Return visible keys in ascending key order, without loading values.
+pub fn list_agent_data(
+    storage: &AgentStorage,
+    public_only: bool,
+) -> Result<Vec<String>, StorageError> {
+    agent_data_transaction(storage, false, |db| {
+        let mut statement = db
+            .prepare("SELECT key FROM agent_data WHERE NOT ?1 OR visibility='workspace' ORDER BY key")
+            .map_err(read_err)?;
+        let keys = statement.query_map([public_only], |row| row.get(0)).map_err(read_err)?;
+        keys.collect::<rusqlite::Result<_>>().map_err(read_err)
+    })
+}
+
+/// Atomically upsert distinct keys. The flag is true for workspace, false for private.
+pub fn set_agent_data(
+    storage: &AgentStorage,
+    entries: Vec<(String, serde_json::Value, bool)>,
+) -> Result<(), StorageError> {
+    if entries.len() > 64 {
+        return Err(err(K::InvalidRequest, "Agent data batch exceeds 64 entries"));
+    }
+    let mut seen = HashSet::new();
+    let mut rows = Vec::with_capacity(entries.len());
+    for (key, value, workspace) in &entries {
+        validate_agent_data_key(key)?;
+        if !seen.insert(key) {
+            return Err(err(K::InvalidRequest, "duplicate Agent data key"));
+        }
+        let text = serde_json::to_string(value).map_err(write_err)?;
+        if text.len() > 64 * 1024 {
+            return Err(err(K::InvalidRequest, "Agent data value exceeds 64 KiB"));
+        }
+        let visibility = if *workspace { "workspace" } else { "private" };
+        rows.push((key, text, visibility));
+    }
+    agent_data_transaction(storage, true, |db| {
+        let mut statement = db
+            .prepare(
+                "INSERT INTO agent_data(key,value,visibility) VALUES(?1,?2,?3)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,visibility=excluded.visibility",
+            )
+            .map_err(write_err)?;
+        for row in rows {
+            if statement.execute(row).map_err(write_err)? != 1 {
+                return Err(write_err("Agent data entry was not written"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Deleting a missing key succeeds.
+pub fn delete_agent_data(storage: &AgentStorage, key: &str) -> Result<(), StorageError> {
+    validate_agent_data_key(key)?;
+    agent_data_transaction(storage, true, |db| {
+        db.execute("DELETE FROM agent_data WHERE key=?1", [key]).map_err(write_err)?;
+        Ok(())
+    })
 }
 
 fn load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError> {

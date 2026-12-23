@@ -685,7 +685,14 @@ enum HostRequest {
     Agents(Caller, ToolReply<Value>),
     Target(Caller, TaskReference, ToolReply<ToolTaskHandle>),
     Read(Caller, TaskReference, ToolReply<Value>),
-    Send(Caller, TaskReference, Value, ToolReply<Value>),
+    Send(
+        Caller,
+        TaskReference,
+        Value,
+        bool,
+        Option<String>,
+        ToolReply<Value>,
+    ),
     Services(Caller, ToolReply<Services>),
     Message(Caller, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
@@ -729,7 +736,11 @@ fn host_requests(world: &mut World) {
             HostRequest::Read(c, t, r) => {
                 let _ = r.send(
                     c.check(world)
-                        .and_then(|_| task_target(world, c.0, &t)?.read())
+                        .and_then(|_| {
+                            task_target(world, c.0, &t)?
+                                .read()
+                                .map_err(ToolError::at_task_target)
+                        })
                         .and_then(|v| {
                             serde_json::to_value(v).map_err(|_| {
                                 error(Kind::RunnerProtocolFailed, "task read serialization failed")
@@ -737,12 +748,27 @@ fn host_requests(world: &mut World) {
                         }),
                 );
             }
-            HostRequest::Send(c, t, v, r) => {
-                let _ = r.send(
-                    c.check(world)
-                        .and_then(|_| task_target(world, c.0, &t)?.send(v))
-                        .map(|_| Value::Null),
-                );
+            HostRequest::Send(c, t, v, with_source, expected, r) => {
+                let result = c.check(world).and_then(|_| {
+                    let handle = task_target(world, c.0, &t)?;
+                    let source = if with_source {
+                        let address =
+                            world
+                                .get_component::<address::Address>(c.0)
+                                .ok_or_else(|| {
+                                    error(Kind::InvalidRequest, "task source needs an address")
+                                })?;
+                        Some(tool_core::TaskSource {
+                            agent: address.as_str().into(),
+                            task_id: c.1,
+                            execution_id: c.2.execution_id().into(),
+                        })
+                    } else {
+                        None
+                    };
+                    send_input(&handle, expected.as_deref(), v, source)
+                });
+                let _ = r.send(result);
             }
             HostRequest::Services(Caller(source, id, handle), r) => {
                 let _ = r.send(resolve_services(world, source, id, handle));
@@ -844,17 +870,23 @@ fn ensure_invocation(
     }
     Ok(())
 }
-pub(crate) fn resolve_task_entity(
+fn resolve_task_entity(
     world: &World,
     source: core_plugin::Entity,
     address: Option<&str>,
+    operation_target: bool,
 ) -> Result<core_plugin::Entity, ToolError> {
     let target = if let Some(address) = address {
         let address = address::Address::validate(address)
             .map_err(|e| error(Kind::InvalidRequest, e.to_string()))?;
-        world
-            .entity_by_address(address)
-            .map_err(|_| error(Kind::TaskMissing, "task target entity missing"))?
+        world.entity_by_address(address).map_err(|_| {
+            let missing = error(Kind::TaskMissing, "task target entity missing");
+            if operation_target {
+                missing.at_task_target()
+            } else {
+                missing
+            }
+        })?
     } else {
         source
     };
@@ -867,16 +899,34 @@ pub(crate) fn resolve_task_entity(
     Ok(target)
 }
 
+pub(crate) fn send_input(
+    handle: &ToolTaskHandle,
+    expected: Option<&str>,
+    value: Value,
+    source: Option<tool_core::TaskSource>,
+) -> Result<Value, ToolError> {
+    if expected.is_some_and(|id| id != handle.execution_id()) {
+        return Err(error(Kind::TaskMissing, "target task was replaced").at_task_target());
+    }
+    match source {
+        Some(source) => handle.send_from(value, source),
+        None => handle.send(value),
+    }
+    .map_err(ToolError::at_task_target)?;
+    Ok(Value::Null)
+}
+
 fn task_target(
     world: &World,
     source: core_plugin::Entity,
     target: &TaskReference,
 ) -> Result<ToolTaskHandle, ToolError> {
-    let agent = resolve_task_entity(world, source, target.agent.as_deref())?;
+    let agent = resolve_task_entity(world, source, target.agent.as_deref(), true)?;
     world
         .get_component::<ToolTasks>(agent)
         .ok_or_else(|| error(Kind::TaskMissing, "target tasks missing"))?
         .get(&target.task_id)
+        .map_err(ToolError::at_task_target)
 }
 pub(crate) async fn inject_tools(
     context: &ToolExecutionContext,
@@ -960,8 +1010,11 @@ fn publish_registration(
         let mut owner_task_id = None;
         let mut owner_agent = None;
         if let Some(owner) = definition.lifetime {
-            let agent = resolve_task_entity(world, source, owner.agent.as_deref())?;
-            let handle = task_target(world, source, &owner)?;
+            let agent = resolve_task_entity(world, source, owner.agent.as_deref(), false)?;
+            let handle = world
+                .get_component::<ToolTasks>(agent)
+                .ok_or_else(|| error(Kind::TaskMissing, "lifetime task collection missing"))?
+                .get(&owner.task_id)?;
             if handle.cancel_token().is_cancelled() || handle.is_cleanup_complete() {
                 return Err(error(Kind::InvalidRequest, "lifetime task is closed"));
             }
@@ -1207,12 +1260,21 @@ async fn host_frame(
             request_id,
             target,
             value,
+            expected,
+            with_source,
         } => {
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
             let result = host_request(&context.world, |r| {
-                HostRequest::Send(Caller(source, task_id, invocation), target, value, r)
+                HostRequest::Send(
+                    Caller(source, task_id, invocation),
+                    target,
+                    value,
+                    with_source,
+                    expected,
+                    r,
+                )
             })
             .await;
             (request_id, result)
@@ -1445,9 +1507,9 @@ async fn run_runner(
                         let response = response.expect("nonempty pending host requests")?;
                         host.send(response).map_err(|_|error(Kind::RunnerProtocolFailed,"runner input closed"))?;
                     }
-                    value = context.input.recv(), if input_ready && context.configuration.is_some() => {
-                        let Some(value) = value else { return Err(error(Kind::InputClosed, "task input channel closed")); };
-                        host.send(HostFrame::Input { value }).map_err(|_| error(Kind::RunnerProtocolFailed, "runner input closed"))?;
+                    value = context.input.recv_from(), if input_ready && context.configuration.is_some() => {
+                        let Some((value,source)) = value else { return Err(error(Kind::InputClosed, "task input channel closed")); };
+                        host.send(HostFrame::Input { value,source }).map_err(|_| error(Kind::RunnerProtocolFailed, "runner input closed"))?;
                         input_ready = false;
                     }
                 }
@@ -2251,7 +2313,7 @@ impl WorkerBridge {
 async fn worker_host_input<R: AsyncBufRead + Unpin>(
     mut reader: R,
     bridge: SharedBridge,
-    input: mpsc::Sender<Value>,
+    input: mpsc::Sender<(Value, Option<tool_core::TaskSource>)>,
 ) {
     let result = async {
         while let Some(frame) = read_json::<HostWire, _>(&mut reader).await? {
@@ -2265,13 +2327,15 @@ async fn worker_host_input<R: AsyncBufRead + Unpin>(
                         "duplicate configuration acknowledgement",
                     ));
                 }
-                HostFrame::Input { value } => input.try_send(value).map_err(|err| {
-                    let message = match err {
-                        mpsc::error::TrySendError::Closed(_) => "Lua input closed",
-                        mpsc::error::TrySendError::Full(_) => "previous Lua input not consumed",
-                    };
-                    error(Kind::RunnerProtocolFailed, message)
-                })?,
+                HostFrame::Input { value, source } => {
+                    input.try_send((value, source)).map_err(|err| {
+                        let message = match err {
+                            mpsc::error::TrySendError::Closed(_) => "Lua input closed",
+                            mpsc::error::TrySendError::Full(_) => "previous Lua input not consumed",
+                        };
+                        error(Kind::RunnerProtocolFailed, message)
+                    })?
+                }
                 HostFrame::Response { request_id, result } => {
                     if let Some(reply) = bridge
                         .pending
@@ -2540,6 +2604,21 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             .map_err(lua_failure)?,
         )
         .map_err(lua_failure)?;
+    let peer_bridge = bridge.clone();
+    host::install_peer_operations(&lua, &callbacks, move |method, arguments| {
+        let bridge = peer_bridge.clone();
+        async move {
+            bridge
+                .call(|request_id| RunnerFrame::Host {
+                    request_id,
+                    method: method.into(),
+                    arguments,
+                })
+                .await
+                .map_err(mlua::Error::external)
+        }
+    })
+    .map_err(lua_failure)?;
     for method in ["agent_create", "agent_info", "agent_data_dir", "wait"] {
         let bridge = bridge.clone();
         callbacks
@@ -2691,16 +2770,25 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
     callbacks
         .set(
             "task_send",
-            lua.create_async_function(move |lua, (target, value): (LuaValue, LuaValue)| {
+            lua.create_async_function(move |lua, args: mlua::MultiValue| {
                 let bridge = task_bridge.clone();
                 async move {
-                    let target = task_reference(&lua, target)?;
-                    let value = lua.from_value::<Value>(value)?;
+                    let mut args = host::send_arguments(&lua, args)?;
+                    let target = crate::services::task_reference(args["target"].take())
+                        .map_err(mlua::Error::external)?;
+                    let value = args["value"].take();
+                    let with_source = args["with_source"]
+                        .as_bool()
+                        .ok_or_else(|| mlua::Error::runtime("missing source selection"))?;
+                    let expected = serde_json::from_value(args["expected"].take())
+                        .map_err(mlua::Error::external)?;
                     bridge
                         .call(|request_id| RunnerFrame::Send {
                             request_id,
                             target,
                             value,
+                            with_source,
+                            expected,
                         })
                         .await
                         .map_err(mlua::Error::external)?;
@@ -2745,12 +2833,14 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
     callbacks
         .set(
             "task_receive",
-            lua.create_async_function(move |lua, ()| {
+            lua.create_async_function(move |lua, args: mlua::MultiValue| {
                 let bridge = task_bridge.clone();
                 async move {
-                    let value = bridge.input.lock().await.recv().await.ok_or_else(|| {
-                        mlua::Error::external(error(Kind::InputClosed, "task input closed"))
-                    })?;
+                    let [] = host::args(args)?;
+                    let (value, source) =
+                        bridge.input.lock().await.recv().await.ok_or_else(|| {
+                            mlua::Error::external(error(Kind::InputClosed, "task input closed"))
+                        })?;
                     let consumed = bridge.clone();
                     tokio::spawn(async move {
                         let mut output = consumed.output.lock().await;
@@ -2763,7 +2853,11 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
                         )
                         .await;
                     });
-                    data::to_lua(&lua, value)
+                    let source = host::peer_value(
+                        &lua,
+                        serde_json::to_value(source).map_err(mlua::Error::external)?,
+                    )?;
+                    Ok((data::to_lua(&lua, value)?, source))
                 }
             })
             .map_err(lua_failure)?,

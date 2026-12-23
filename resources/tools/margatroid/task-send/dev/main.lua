@@ -4,7 +4,7 @@ end
 
 function execute(argument)
     local context = margatroid.context
-    margatroid.task:send(argument.task_id, argument.value)
+    margatroid.task:send(argument.task_id, argument.value, nil)
     margatroid.task:return_result({ delivered = true })
     margatroid.task:finish(context.task_id)
 end

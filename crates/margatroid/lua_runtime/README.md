@@ -64,6 +64,11 @@ margatroid                         - margatroid
     create                         * margatroid.agent:create
     stop                           * margatroid.agent:stop
     data_dir                       * margatroid.agent:data_dir
+    creator                        * margatroid.agent:creator
+    get_data                       * margatroid.agent:get_data
+    list_data                      * margatroid.agent:list_data
+    set_data                       * margatroid.agent:set_data
+    delete_data                    * margatroid.agent:delete_data
   workspace                        - margatroid.workspace
     agents                         * margatroid.workspace:agents
   tools                            - margatroid.tools
@@ -78,6 +83,8 @@ margatroid                         - margatroid
     read_output                    * margatroid.task:read_output
     send                           * margatroid.task:send
     receive                        * margatroid.task:receive
+    self                           * margatroid.task.self
+    wait_closed                    * margatroid.task:wait_closed
     list                           * margatroid.task:list
     finish                         * margatroid.task:finish
 Process                            - Process
@@ -727,6 +734,13 @@ end
 | `margatroid.agent` | `:ready()`；`:set_driver_state(table)` 设置 Driver 状态，传 `nil` 清除；`:notify(object)` 只接受 JSON 对象。后两者成功返回 `true, nil`。 |
 | `margatroid.tools` | `:import(address, alias)`、`:import_wrapper(address, alias)`、`:set_wrapper(alias)`；传 `nil` 清除选择。 |
 
+## Agent 数据及创建任务
+
+`margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。它可能属于 Workspace 或父 Agent，不能把任务所属地址当作被创建 Agent 的地址。以下方法直接返回值，错误抛出 Lua 异常。
+
+- `agent:set_data(key, value[, options])` 或 `agent:set_data({key=value,...}[, options])` 原子写入自身，`agent:delete_data(key)` 删除自身键。成功返回 `true`。每次写入默认 `private`，显式 `{visibility="workspace"}` 才允许同 Workspace 读取。键不超过 128 UTF-8 字节，不能全空白或含控制字符；批量至多 64 键，单值 JSON 至多 64 KiB。
+- `agent:get_data(key[, {agent=address}])` 返回值，缺失或不可见为 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。默认读取自身，不能跨 Workspace。数据保存在 v9 管理库，不随 Block 回档或写入配置文件。
+
 ## margatroid.agent:info
 
 获取目标Agent当前运行信息和实际生效的模型配置。
@@ -988,7 +1002,7 @@ Lua -> host
 调用：
 
 ```lua
-margatroid.task:send(target, value)
+margatroid.task:send(target, value, source)
 ```
 
 参数：
@@ -997,7 +1011,10 @@ margatroid.task:send(target, value)
   目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
 
 - `value` : Value · required <br>
-  由目标执行程序解释的输入值。
+  由目标执行程序解释的输入值。目标也可用 `receive` 或 `agent:creator` 返回的可信引用，此时同名重建的任务不能收到旧回复。
+
+- `source` : nil | margatroid.task.self · required <br>
+  `nil` 表示无来源；`margatroid.task.self` 由宿主附加实际任务身份。不可省略、传入其他任务引用或用表伪造。
 
 返回：
 
@@ -1023,7 +1040,9 @@ margatroid.task:receive()
 
 返回：
 
-Value，保留JSON null及数组、对象身份。
+`value, source`。值保留 JSON null 及数组、对象身份。来源为 `nil` 或只读引用，暴露 `agent`、`task_id`，`==` 还比较隐藏的执行代际。仅接收首个返回值仍只取得原输入。
+
+`margatroid.task:wait_closed(source)` 等待有效引用的作用域关闭、取消或监督退出，返回 `true`，不触发清理、不证明清理成功；已移除或被替换的目标在定位时抛错。`return_result` 不代表任务关闭。
 
 输入关闭或执行取消进入Lua错误路径。
 

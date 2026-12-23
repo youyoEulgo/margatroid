@@ -155,7 +155,7 @@ handler::submit_inference(dispatch: &Dispatch, id: String, agent: Entity, turn: 
 handler::submit_tools(dispatch: &Dispatch, agent: Entity, turn: Option<String>, task_prefix: String, calls: Vec<(InferenceToolCall, Option<String>)>) -> Vec<PendingTool>
     行为：跳过本地失败项，其余按前缀和序号生成任务id，发送ToolExecuteRequest::Registered，保留关联和接收端。
 handler::message_tool_reply((call, receiver, fallback): PendingTool) -> Future<Result<AgentMessage, MessageFailure>>
-    行为：核验回复中非空的调用id和别名，不符则EffectFailed；本地参数错误及AliasMissing、InvalidArguments、InvalidDefinition、ExecutionFailed、OutputTooLarge、Timeout、MissingReturn、AlreadyReturned形成failed结果，媒体映射为data；其余领域错误返回失败，丢失回执返回CleanupFailed。
+    行为：核验回复中非空的调用id和别名，不符则EffectFailed；本地参数错误及AliasMissing、InvalidArguments、InvalidDefinition、ExecutionFailed、OutputTooLarge、Timeout、MissingReturn、AlreadyReturned以及仅当failure.is_missing_target()为真的TaskMissing形成failed结果（领域错误使用原Display，按输入调用填入tool_call_id和tool_name），媒体映射为data；其余领域错误返回失败，丢失回执返回CleanupFailed。
 ```
 
 # types

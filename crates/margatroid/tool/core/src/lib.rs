@@ -8,8 +8,8 @@ pub use error::{ToolError, ToolErrorKind};
 pub use events::{ToolExecuteReply, ToolExecuteRequest};
 pub use types::{
     TaskChildBinding, TaskChildClose, TaskChildCloseFuture, TaskFinish, TaskListEntry,
-    TaskReadResult, ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits, ToolImage,
-    ToolTaskHandle, ToolTaskInput, ToolTaskSnapshot,
+    TaskReadResult, TaskSource, ToolConfiguration, ToolExecuteResponse, ToolExecutionLimits,
+    ToolImage, ToolTaskHandle, ToolTaskInput, ToolTaskSnapshot,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -107,7 +107,7 @@ fn oversized() -> ToolError {
     ToolError::new(ToolErrorKind::OutputTooLarge, "tool data exceeds limit")
 }
 
-pub(crate) fn encoded_len(value: &Value, limit: usize) -> Result<usize, ToolError> {
+pub(crate) fn encoded_len(value: &impl serde::Serialize, limit: usize) -> Result<usize, ToolError> {
     let mut writer = BoundedCounter { bytes: 0, limit };
     serde_json::to_writer(&mut writer, value).map_err(|_| oversized())?;
     Ok(writer.bytes)

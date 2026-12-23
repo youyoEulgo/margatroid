@@ -646,6 +646,7 @@ fn task_control_tools_pass_structured_messages_null_and_shared_cache_cursors() {
         let reply = f.execute(&id, alias, arguments);
         let failure = f.response(reply).unwrap_err();
         assert_eq!(failure.kind, tool_core::ToolErrorKind::TaskMissing);
+        assert!(failure.is_missing_target());
         assert_eq!(failure.to_string(), "TaskMissing: tool task not found");
         assert!(!failure.message.contains("stack traceback"));
         f.removed(&id);
