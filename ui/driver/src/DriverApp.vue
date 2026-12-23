@@ -58,6 +58,7 @@ import { renderMarkdown } from "@/lib/markdown";
 import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
 import { formatRecordTime } from "@/lib/time";
 import { compactTokenNumber, usageMetrics } from "@/lib/usage";
+import { driverErrorNotice, driverStateLabel } from "@/lib/driverState";
 import {
   IMAGE_ACCEPT,
   importImage,
@@ -91,9 +92,13 @@ const {
   selectedAgentIdle,
   abortPending,
   selectedAgentWorking,
+  selectedDriverState,
+  selectedDriverNotifications,
   sidebarTree,
   toolOptions,
   visibleMessages,
+  memoryHasOlder,
+  selectedMemoryError,
   selectedMclEntries,
   selectedSessionLogs,
   agentLogHistoryLoaded,
@@ -101,6 +106,13 @@ const {
   lastFailures,
 } = storeToRefs(store);
 const canAbortTurn = computed(() => store.canAbortTurn);
+const driverPhaseText = computed(() => driverStateLabel(selectedDriverState.value));
+const driverErrors = computed(() =>
+  selectedDriverNotifications.value.flatMap((notification) => {
+    const notice = driverErrorNotice(notification.value);
+    return notice ? [{ id: notification.id, ...notice }] : [];
+  }),
+);
 
 const draft = ref("");
 const draftImages = ref<DraftImage[]>([]);
@@ -156,8 +168,9 @@ async function compactContext() {
     await store.compactContext();
     compactNotice.value = "Compaction requested.";
     uploadMenuOpen.value = false;
-  } catch {
-    composerError.value = "Compaction request failed";
+  } catch (error) {
+    composerError.value =
+      error instanceof Error ? error.message : "Compaction request failed";
   } finally {
     compacting.value = false;
   }
@@ -596,7 +609,7 @@ let olderTimer: ReturnType<typeof setTimeout> | undefined;
 
 function loadEarlierMessages() {
   const list = messageList.value;
-  if (!list || olderPending.value) return;
+  if (!list || olderPending.value || !memoryHasOlder.value) return;
   olderAnchor = { height: list.scrollHeight, top: list.scrollTop };
   olderPending.value = true;
   store.loadOlderHistory();
@@ -619,7 +632,7 @@ function onMessageScroll() {
   // that actually reaches the bottom re-enables following.
   if (movedUp) followMessages.value = false;
   else if (distance <= NEAR_BOTTOM_PX) followMessages.value = true;
-  if (!olderPending.value && top <= 96) loadEarlierMessages();
+  if (!olderPending.value && memoryHasOlder.value && top <= 96) loadEarlierMessages();
 }
 
 /** Let the wheel roll through the composer into the message list. */
@@ -735,11 +748,10 @@ function tagGroupLabel(group: TagGroupInfo | undefined): string {
   return "Processing";
 }
 function tagGroupEntryText(entry: ConversationEntry): string {
-  if (entry.role === "error") return entry.content;
-  if (entry.role === "tag")
-    return entry.tag ? JSON.stringify(entry.tag) : "tag";
   if (entry.content.trim()) return entry.content;
   if (entry.thinking.trim()) return entry.thinking;
+  if (entry.toolCalls.length)
+    return entry.toolCalls.map((call) => call.tool_name).join(", ");
   return entry.messageType ?? entry.role;
 }
 
@@ -824,7 +836,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
       return;
     }
     if (message.role === "tag") {
-      push("tagGroup");
+      if (message.tagGroup) push("tagGroup");
       return;
     }
     if (message.role === "assistant") {
@@ -843,7 +855,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
       if (message.payload !== null) push("recordData");
       return;
     }
-    if (message.content) push(message.role === "error" ? "error" : "content");
+    if (message.content) push("content");
   });
   return rows;
 });
@@ -959,6 +971,35 @@ const conversationRows = computed<ConversationRow[]>(() => {
         @scroll="onMessageScroll"
         @wheel="onMessageWheel"
       >
+        <div
+          v-if="driverPhaseText || driverErrors.length || selectedMemoryError"
+          class="driver-notices"
+        >
+          <div v-if="driverPhaseText" class="driver-phase" role="status">
+            {{ driverPhaseText }}
+          </div>
+          <div
+            v-for="notice in driverErrors"
+            :key="notice.id"
+            class="driver-notice-error"
+            role="alert"
+          >
+            <strong>{{ notice.code || "Driver error" }}</strong>
+            <span>{{ notice.message }}</span>
+            <small v-if="notice.request_id">{{ notice.request_id }}</small>
+            <button
+              type="button"
+              class="text-button"
+              @click="store.dismissDriverNotification(notice.id)"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div v-if="selectedMemoryError" class="driver-notice-error" role="alert">
+            <strong>Context</strong>
+            <span>{{ selectedMemoryError }}</span>
+          </div>
+        </div>
         <div v-if="!selectedWorkspace" class="empty-state">
           <div class="empty-icon">
             <UsersRound :size="23" />
@@ -1017,14 +1058,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
                 >
                   <summary>
                     <span>{{ tagGroupLabel(row.message.tagGroup) }}</span>
-                    <span
-                      v-if="
-                        row.message.tagGroup?.status === 'failed' &&
-                        row.message.tagGroup.error
-                      "
-                      class="tag-group-error"
-                      >{{ row.message.tagGroup.error }}</span
-                    >
                   </summary>
                   <div class="tag-group-entries">
                     <div
@@ -1160,7 +1193,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
                   </template>
                 </details>
                 <div v-else-if="row.kind === 'meta'" class="message-meta">
-                  <span class="message-time">{{
+                  <span v-if="row.message.timestamp > 0" class="message-time">{{
                     formatTime(row.message.timestamp)
                   }}</span>
                   <button

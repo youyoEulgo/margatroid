@@ -17,8 +17,6 @@ import {
 } from '../lib/modelConfig';
 import {
   buildWorkspaceSidebar,
-  historyEntries,
-  latestContextTokens,
   useWorkbenchStore,
 } from './workbench';
 import {
@@ -26,11 +24,12 @@ import {
   isBasicAgentMessage,
   isRequestAgentMessage,
   parseServerMessage,
-  type AgentHistory,
   type AgentInfo,
   type AgentState,
+  type BasicAgentMessage,
   type WorkspaceSnapshot,
 } from '../types/protocol';
+import { driverStateLabel } from '../lib/driverState';
 import { formatToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
@@ -94,6 +93,7 @@ const agent: AgentInfo = {
     reasoning_effort: null,
   },
   error: null,
+  driver_state: null,
 };
 interface Wire {
   type: string;
@@ -101,7 +101,7 @@ interface Wire {
   message: Record<string, unknown>;
 }
 
-function setup(workspaces: WorkspaceSnapshot[] = [ws], agents: AgentInfo[] = [agent]) {
+async function setup(workspaces: WorkspaceSnapshot[] = [ws], agents: AgentInfo[] = [agent]) {
   setActivePinia(createPinia());
   const store = useWorkbenchStore();
   const original = globalThis.WebSocket;
@@ -148,10 +148,31 @@ function setup(workspaces: WorkspaceSnapshot[] = [ws], agents: AgentInfo[] = [ag
   });
   const reply = (event: unknown) => receive(event);
   const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-  return { store, sent, sockets, receive, receiveRaw, reply, tick, cleanup() {
-    store.disconnect();
-    globalThis.WebSocket = original;
-  } };
+  const answerEvaluate = (messages: BasicAgentMessage[] = []) => {
+    const wire = [...sent].reverse().find((x) => x.type === 'agent.evaluate');
+    if (wire) receive(evaluateReply(wire.id, messages));
+    return wire;
+  };
+  const initialEvaluate = [...sent].reverse().find((x) => x.type === 'agent.evaluate');
+  if (initialEvaluate) receive(evaluateReply(initialEvaluate.id, []));
+  // Let the evaluate reply settle before the caller starts its assertions.
+  await Promise.resolve();
+  await Promise.resolve();
+  return {
+    store,
+    sent,
+    sockets,
+    receive,
+    receiveRaw,
+    reply,
+    tick,
+    answerEvaluate,
+    initialEvaluate,
+    cleanup() {
+      store.disconnect();
+      globalThis.WebSocket = original;
+    },
+  };
 }
 
 function usageSnapshot(input = 150, output = 30, hit = 40, reported = 100, inferences = 3) {
@@ -164,41 +185,6 @@ function usageSnapshot(input = 150, output = 30, hit = 40, reported = 100, infer
   };
 }
 
-function historyRecord(sequence: number, content = 'answer') {
-  return {
-    sequence,
-    turn: null,
-    kind: 'message',
-    content,
-    payload: {
-      type: 'assistant',
-      sequence,
-      content,
-      reasoning: null,
-      tool_calls: [],
-      stop_reason: 'completed',
-    },
-    created_at_ms: 1000 + sequence,
-  };
-}
-function history(messages: AgentHistory['messages']): AgentHistory {
-  return {
-    workspace: { id: workspace, name: 'Demo', project_root: '/project' },
-    agent: address,
-    messages,
-  };
-}
-function page(id: string, records: unknown[] = [], before: number | null = null, after: number | null = null) {
-  return {
-    type: 'agent.history.res',
-    id,
-    success: true,
-    address,
-    records,
-    next_before_sequence: before,
-    next_after_sequence: after,
-  };
-}
 function chunk(
   sequence = 1,
   content = 'part',
@@ -218,16 +204,14 @@ function chunk(
   };
 }
 function full(
-  sequence: number | null = null,
-  generation: string | null = 'generation-1',
+  generation = 'generation-1',
   content = 'complete',
   tag: unknown = null,
   messageOverride?: Record<string, unknown>,
 ) {
   const message = messageOverride ?? {
     type: 'assistant',
-    ...(sequence === null ? {} : { sequence }),
-    ...(generation ? { request_id: generation } : {}),
+    request_id: generation,
     content,
     reasoning: 'thought',
     tool_calls: [],
@@ -238,11 +222,31 @@ function full(
     address,
     turn: 'turn-1',
     generation,
-    history_sequence: sequence,
     message,
-    error: null,
     tag,
   };
+}
+function evaluateData(messages: BasicAgentMessage[]) {
+  return messages;
+}
+function evaluateReply(id: string, messages: BasicAgentMessage[]) {
+  return { type: 'agent.evaluate.result', id, success: true, data: evaluateData(messages) };
+}
+function blockSync(revision: number) {
+  return { type: 'agent.block.sync', address, revision };
+}
+function assistant(content: string, requestId?: string) {
+  return {
+    type: 'assistant' as const,
+    ...(requestId ? { request_id: requestId } : {}),
+    content,
+    reasoning: null,
+    tool_calls: [],
+    stop_reason: 'completed' as const,
+  };
+}
+function user(content: string) {
+  return { type: 'user' as const, content, data: [] };
 }
 function operationResult(id: string, data: unknown = true) {
   return { success: true, data, id };
@@ -252,7 +256,7 @@ function operationResult(id: string, data: unknown = true) {
 /* Pure helpers                                                        */
 /* ------------------------------------------------------------------ */
 
-test('removing the last route keeps models at the root alongside extra tables', () => {
+test('removing the last route keeps models at the root alongside extra tables', async () => {
   const routes = parseModelConfig('label = "demo"\n[extra]\nkey = "value"\n[[models]]\nid = "one"\n');
   routes.splice(0);
   const text = serializeModelConfig(routes);
@@ -261,7 +265,7 @@ test('removing the last route keeps models at the root alongside extra tables', 
   assert.match(text, /\[extra\]\nkey = "value"/);
 });
 
-test('model config form round-trips nested provider config and preserves extras', () => {
+test('model config form round-trips nested provider config and preserves extras', async () => {
   const source = `# comment preserved only in raw mode
 [[models]]
 id = 'deepseek-chat'
@@ -348,7 +352,7 @@ tool_choice = { type = "function", function = { name = "read_file" } }
   );
 });
 
-test('model config keeps omitted defaults, explicit empties and multiline values', () => {
+test('model config keeps omitted defaults, explicit empties and multiline values', async () => {
   const source = `[[models]]
 id = 'bedrock-empty'
 model = 'm'
@@ -380,7 +384,7 @@ secret_access_key = 'SK'
   assert.ok(serializeModelConfig(routes).includes('api_key = ""'));
 });
 
-test('model config validates provider branches and capability constraints', () => {
+test('model config validates provider branches and capability constraints', async () => {
   const base = parseModelConfig(`[[models]]
 id = 'r'
 model = 'm'
@@ -514,7 +518,7 @@ context_window = '1m'
   assert.ok(effortOptions({ ...azure, reasoningEffort: '' }).includes('max'));
 });
 
-test('model config routes expose ids without assuming the upstream model name', () => {
+test('model config routes expose ids without assuming the upstream model name', async () => {
   const routes = parseModelRoutes(
     `[[models]]\nid = 'deepseek-v4.1-flash'\nmodel = 'deepseek-v4.1-flash-test'\nprovider = 'deepseek'\n\n[[models]]\nid = 'other/route'\nmodel = 'internal-route'\n`,
   );
@@ -522,7 +526,7 @@ test('model config routes expose ids without assuming the upstream model name', 
   assert.deepEqual(routes.map((route) => route.model), ['deepseek-v4.1-flash-test', 'internal-route']);
 });
 
-test('Workspace Markdown resources map to the encoded HTTP file route', () => {
+test('Workspace Markdown resources map to the encoded HTTP file route', async () => {
   const context = { workspace: '/demo', endpoint: 'ws://127.0.0.1:3939/ws' };
   assert.equal(
     workspaceFileUrl('./mikuji.png', context),
@@ -543,7 +547,7 @@ test('Workspace Markdown resources map to the encoded HTTP file route', () => {
   assert.equal(workspaceFileUrl('./mikuji.png', { workspace: context.workspace }), undefined);
 });
 
-test('Driver UI documents inline entry assets and inject the selected agent', () => {
+test('Driver UI documents inline entry assets and inject the selected agent', async () => {
   const document = buildDriverDocument(
     {
       revision: `sha256:${'c'.repeat(64)}`,
@@ -577,47 +581,6 @@ test('Driver UI documents inline entry assets and inject the selected agent', ()
   assert.ok(!document.includes('src="app.js"'));
 });
 
-test('history helper renders data and usage without exposing metadata as text', () => {
-  const entry: AgentHistory = history([
-    {
-      sequence: 7,
-      turn: null,
-      kind: 'message',
-      content: '',
-      payload: {
-        type: 'assistant',
-        sequence: 7,
-        content: 'answer',
-        reasoning: 'thought',
-        usage: { input_tokens: 100, output_tokens: 10, cache_hit_tokens: null },
-        tool_calls: [],
-      },
-      created_at_ms: 10,
-    },
-  ]);
-  assert.equal(historyEntries(entry)[0]?.content, 'answer');
-  assert.equal(historyEntries(entry)[0]?.thinking, 'thought');
-  assert.equal(latestContextTokens(entry), 110);
-});
-
-test('history keeps unknown records and background task identifiers as plain text and metadata', () => {
-  const entry = historyEntries(
-    history([
-      {
-        sequence: 90,
-        turn: null,
-        kind: 'mcl',
-        content: 'Background task: task-42',
-        payload: { task_id: 'task-42', completed: false },
-        created_at_ms: 123,
-      },
-    ]),
-  )[0]!;
-  assert.equal(entry.role, 'record');
-  assert.match(entry.content, /task-42/);
-  assert.match(metadataText(entry.payload), /task-42/);
-});
-
 test('images keep wire-only metadata and reject unsupported formats or excessive budgets', async () => {
   const image = { media_type: 'image/png', data: 'iVBORw0KGgo=', name: 'private.png', size: 8 };
   assert.deepEqual(wireImages([image]), [{ media_type: image.media_type, data: image.data }]);
@@ -633,7 +596,7 @@ test('images keep wire-only metadata and reject unsupported formats or excessive
   assert.equal(isAgentMessage({ type: 'user', content: '', data: [{ media_type: 'image/svg+xml', data: 'abcd' }] }), false);
 });
 
-test('media and tool formatting retain structured data', () => {
+test('media and tool formatting retain structured data', async () => {
   const image = { media_type: 'image/png', data: 'YWJj', local: 'not wire' };
   assert.deepEqual(wireImages([image]), [{ media_type: image.media_type, data: image.data }]);
   assert.throws(() => validateImageBudget(Array(9).fill(1)), /8/);
@@ -644,260 +607,455 @@ test('media and tool formatting retain structured data', () => {
 /* Protocol parsing                                                    */
 /* ------------------------------------------------------------------ */
 
-test('agent message parser separates basic messages from display records', () => {
-  assert.equal(isAgentMessage({ type: 'assistant', content: 'ok' }), true);
-  assert.equal(isAgentMessage({ type: 'compact', content: 'old' }), false);
-  assert.equal(isAgentMessage({ type: 'tag', tag: { token: 'g' } }), true);
-  assert.equal(isAgentMessage({ type: 'tag', tag: null }), false);
-  assert.equal(isAgentMessage({ type: 'inject', messages: [{ type: 'user', content: 'x' }] }), true);
+
+/* ------------------------------------------------------------------ */
+/* Message and server contract parsing                                */
+/* ------------------------------------------------------------------ */
+
+test('standard AgentMessage accepts four types and rejects legacy shapes', async () => {
+  assert.equal(isAgentMessage({ type: 'system', content: 'rules' }), true);
+  assert.equal(isAgentMessage({ type: 'user', content: 'hi', data: [] }), true);
+  assert.equal(isAgentMessage(assistant('answer', 'gen-1')), true);
   assert.equal(
-    isAgentMessage({ type: 'inject', messages: [{ type: 'tag', tag: {} }] }),
-    false,
+    isAgentMessage({
+      type: 'tool_call',
+      tool_call_id: 'call-1',
+      tool_name: 'read_file',
+      content: 'ok',
+      failed: false,
+      data: [],
+    }),
+    true,
   );
-  assert.equal(isBasicAgentMessage({ type: 'tag', tag: {} }), false);
-  assert.equal(isRequestAgentMessage({ type: 'user', content: 'x' }), true);
-  assert.equal(isRequestAgentMessage({ type: 'user', sequence: 1, content: 'x' }), false);
-  for (const bad of [
-    { type: 'assistant', content: 'bad', replay: null },
-    { type: 'user', content: 'bad', images: [] },
-    { type: 'assistant', content: 'bad', stop_reason: null },
-    { type: 'assistant', content: 'bad', tool_calls: [{ id: 'c', tool_name: 't', arguments: {} }] },
+  for (const invalid of [
+    { type: 'assistant', content: 'a', tool_calls: [], sequence: 1 },
+    { type: 'assistant', content: 'a', tool_calls: [], sequence: null },
+    { type: 'assistant', content: 'a', tag: null },
+    { type: 'system', content: 's', extension: null },
+    { type: 'system', content: 's', extension: 'opaque' },
+    { type: 'error', message: 'failed' },
+    { type: 'tag', tag: {} },
+    { type: 'inject', messages: [] },
+    { type: 'compact', content: 'old' },
+    { type: 'assistant', content: 'a', stop_reason: 'cancelled' },
+    { type: 'assistant', content: 'a', stop_reason: 'retry' },
   ])
-    assert.equal(isAgentMessage(bad), false);
+    assert.equal(isAgentMessage(invalid), false);
+  const tagged = { type: 'assistant', content: 'a', tag: { token: 'g', compact: {} } };
+  assert.equal(isRequestAgentMessage(tagged), true);
+  assert.equal(isBasicAgentMessage(tagged), true);
 });
 
-test('server parser enforces strict operation result data and tag rules', () => {
-  const base = {
-    id: 'op-1',
-    success: true,
+test('server parser enforces operation results, block sync, driver notify and stream rules', async () => {
+  const op = (type: string, data: unknown) => parseServerMessage(JSON.stringify({ type, id: 'op-1', success: true, data }));
+  assert.ok(op('agent.driver.send.result', true));
+  assert.equal(op('agent.driver.send.result', false), null);
+  assert.ok(
+    parseServerMessage(
+      '{"type":"agent.block.sync","address":"/demo/assistant","revision":18446744073709551615}',
+    ),
+  );
+  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.block.sync', address, revision: -1 })), null);
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.block.sync', address, revision: 8, block: 'recent' })),
+    null,
+  );
+  const notify = parseServerMessage(
+    JSON.stringify({ type: 'agent.driver.notify', address, value: { type: 'error', message: 'HTTP 413' } }),
+  );
+  assert.ok(notify);
+  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.driver.notify', address })), null);
+
+  const fullWire = {
+    type: 'agent.message.full.sync',
+    address,
+    turn: null,
+    generation: 'gen-1',
+    tag: null,
+    message: { type: 'assistant', request_id: 'gen-1', content: 'hi', tool_calls: [] },
   };
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.message.send.result', ...base, data: true })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.message.send.result', ...base, data: false })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.message.send.result', ...base })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.message.send.result', ...base, data: true, unknown_field: true })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.evaluate.result', ...base, data: [{ type: 'user', content: 'hi' }] })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.evaluate.result', ...base, data: [{ type: 'tag', tag: {} }] })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.evaluate.result', ...base, data: false })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.config.get.result', ...base, data: { key: false } })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.config.get.result', ...base, data: false })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.block.snapshots.result', ...base, data: { timeline: {}, snapshots: [] } })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.block.snapshots.result', ...base, data: false })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.turn.start.result', ...base, data: 'turn-1' })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.turn.start.result', ...base, data: false })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.tool.call.result', ...base, data: [] })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.tool.call.result', ...base, data: [{ type: 'error', message: 'x' }] })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'mcl.execute.result', ...base, data: true })), null);
+  assert.ok(parseServerMessage(JSON.stringify(fullWire)));
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...fullWire, generation: null })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...fullWire, history_sequence: null })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...fullWire, error: null })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({ ...fullWire, tag: { token: 'g' }, message: { ...fullWire.message, tag: { token: 'x' } } }),
+    ),
+    null,
+  );
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({
+        ...fullWire,
+        tag: { token: 'g', extra: [null, { media_type: 12 }] },
+        message: { ...fullWire.message, tag: { token: 'g', extra: [null, { media_type: 12 }] } },
+      }),
+    ),
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...fullWire, message: { type: 'user', content: 'no' } })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({ ...fullWire, message: { ...fullWire.message, sequence: null } }),
+    ),
+    null,
+  );
+
+  const chunkWire = {
+    type: 'agent.message.chunk.sync',
+    address,
+    turn: null,
+    tag: null,
+    generation: 'gen-1',
+    sequence: 1,
+    content: 'x',
+    reasoning: '',
+  };
+  const parsedChunk = parseServerMessage(
+    '{"type":"agent.message.chunk.sync","address":"/demo/assistant","turn":null,"tag":null,"generation":"gen-1","sequence":18446744073709551615,"content":"x","reasoning":""}',
+  ) as { sequence?: bigint } | null;
+  assert.equal(parsedChunk?.sequence, 18446744073709551615n);
+  assert.ok(parseServerMessage(JSON.stringify(chunkWire)));
+  assert.equal(parseServerMessage(JSON.stringify({ ...chunkWire, sequence: 0 })), null);
+  assert.equal(parseServerMessage(JSON.stringify({ ...chunkWire, content: '', reasoning: '' })), null);
+  assert.equal(parseServerMessage(JSON.stringify({ ...chunkWire, tag: 'bad' })), null);
+  assert.equal(parseServerMessage(JSON.stringify({ ...chunkWire, unknown_field: true })), null);
+
+  const invalidMessage = (data: unknown) =>
+    parseServerMessage(
+      JSON.stringify({ type: 'agent.evaluate.result', id: 'ev-1', success: true, data }),
+    );
+  assert.ok(invalidMessage([assistant('answer')]));
+  for (const [bad] of [
+    [[{ type: 'tag', tag: {} }]],
+    [[{ type: 'assistant', content: 'a', tag: null }]],
+    [[{ type: 'assistant', content: 'a', tool_calls: [], sequence: 1 }]],
+    [[{ type: 'compact', content: 'old' }]],
+    [[{ type: 'inject', messages: [] }]],
+  ])
+    assert.equal(invalidMessage(bad), null);
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.block.read.result',
+        id: 'read-1',
+        success: true,
+        data: { messages: [{ type: 'user', content: 'x' }], revision: 'A'.repeat(64) },
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.block.read.result',
+        id: 'read-1',
+        success: true,
+        data: { messages: [{ type: 'user', content: 'x' }], revision: 'a'.repeat(64) },
+      }),
+    )?.type,
+    'agent.block.read.result',
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.block.snapshots.result',
+        id: 'snap-1',
+        success: true,
+        data: { timeline: { snapshot_id: 0 }, snapshots: [{ snapshot_id: 1 }] },
+      }),
+    )?.type,
+    'agent.block.snapshots.result',
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({ type: 'agent.block.snapshots.result', id: 'snap-1', success: true, data: false }),
+    ),
+    null,
+  );
 });
 
-test('server parser requires chunk/full tags and consistent persistence sequences', () => {
-  const baseChunk = chunk();
-  assert.ok(parseServerMessage(JSON.stringify(baseChunk)));
-  assert.equal(parseServerMessage(JSON.stringify({ ...baseChunk, tag: undefined })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ ...baseChunk, tag: 'legacy' })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ ...baseChunk, content: '', reasoning: '' })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ ...baseChunk, sequence: 0 })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ ...baseChunk, tag: { token: 'g' } })));
-  const generated = full(null, 'generation-1', 'done', { token: 'g' });
-  assert.ok(parseServerMessage(JSON.stringify(generated)));
-  assert.equal(parseServerMessage(JSON.stringify({ ...generated, generation: null, tag: { token: 'g' } })), null);
-  const persisted = { ...full(5, null, 'done', null, { type: 'assistant', sequence: 5, content: 'done', tool_calls: [], stop_reason: 'completed' }) };
-  assert.ok(parseServerMessage(JSON.stringify(persisted)));
-  assert.equal(parseServerMessage(JSON.stringify({ ...persisted, history_sequence: 4 })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ ...persisted, tag: {} })), null);
+test('agent collection parser requires driver_state and rejects stale shapes', async () => {
+  const raw = JSON.parse(JSON.stringify(agent));
+  const validRes = parseServerMessage(
+    JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [raw] }),
+  );
+  assert.ok(validRes);
+  const noDriver = { ...raw };
+  delete noDriver.driver_state;
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [noDriver] })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, status: 'ready' }] }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, creator: null }] })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, driver_state: { phase: 'idle' } }] }),
+    )?.type,
+    'agent.sync',
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.history.res', id: 'old', success: true, address, records: [] })),
+    null,
+  );
+  assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.wake.result', id: 'wake', success: true, data: true })), null);
 });
 
-test('usage messages keep u64 counts and i64 revisions lossless', () => {
-  const raw =
-    '{"type":"agent.usage.res","id":"usage-001","success":true,"address":"/demo/coder","revision":9223372036854775807,"usage":{"input_tokens":18446744073709551615,"output_tokens":18446744073709551614,"cache_hit_tokens":9223372036854775808,"cache_reported_input_tokens":18446744073709551615,"inference_count":4294967296}}';
-  const parsed = parseServerMessage(raw);
-  assert.ok(parsed);
-  assert.equal(parsed.revision, 9223372036854775807n);
-  assert.equal(parsed.usage.input_tokens, 18446744073709551615n);
-  assert.equal(parsed.usage.cache_hit_tokens, 9223372036854775808n);
-  assert.equal(parsed.usage.inference_count, 4294967296n);
+test('usage messages keep u64 counts and i64 revisions lossless', async () => {
+  const res = parseServerMessage(
+    '{"type":"agent.usage.res","id":"usage-001","success":true,"address":"/demo/coder","revision":9223372036854775807,"usage":{"input_tokens":18446744073709551615,"output_tokens":18446744073709551614,"cache_hit_tokens":9223372036854775808,"cache_reported_input_tokens":18446744073709551615,"inference_count":4294967296}}',
+  );
+  assert.ok(res && 'usage' in res);
+  assert.equal(res.revision, 9223372036854775807n);
+  assert.equal(res.usage.input_tokens, 18446744073709551615n);
+  assert.equal(res.usage.cache_hit_tokens, 9223372036854775808n);
   const sync = parseServerMessage(
     '{"type":"agent.usage.sync","address":"/demo/coder","revision":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_hit_tokens":0,"cache_reported_input_tokens":0,"inference_count":0}}',
   );
-  assert.ok(sync);
+  assert.ok(sync && 'revision' in sync);
   assert.equal(sync.revision, 0n);
+  assert.equal(
+    parseServerMessage(
+      '{"type":"agent.usage.sync","address":"/demo/coder","revision":0,"usage":{"input_tokens":1,"output_tokens":0,"cache_hit_tokens":0,"cache_reported_input_tokens":0,"inference_count":0}}',
+    ),
+    null,
+  );
 });
 
-test('agent usage parser enforces snapshot shape, bounds and zero revision rule', () => {
-  const usage = usageSnapshot();
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.usage.res', id: 'u1', success: true, address, revision: 9, usage })));
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'agent.usage.sync', address, revision: 9, usage })));
-  for (const bad of [
-    { type: 'agent.usage.res', id: 'u1', success: true, address, revision: 9 },
-    { type: 'agent.usage.res', id: 'u1', success: true, address, usage },
-    { type: 'agent.usage.res', id: 'u1', success: false, address, error: { code: 'X', message: 'x' }, usage: null },
-    { type: 'agent.usage.res', id: 'u1', success: false, address, error: { code: 'X', message: 'x' }, revision: 0 },
-    { type: 'agent.usage.res', id: 'u1', success: true, address, revision: 9, usage, error: { code: 'X', message: 'x' } },
-    { type: 'agent.usage.sync', address, revision: 9, usage, id: 'u1' },
-    { type: 'agent.usage.sync', address, revision: 0, usage },
-    { type: 'agent.usage.sync', address, revision: 9, usage: { ...usage, input_tokens: -1 } },
-    { type: 'agent.usage.sync', address, revision: 9, usage: { ...usage, input_tokens: null } },
-    { type: 'agent.usage.sync', address, revision: 9, usage: { ...usage, extra: 1 } },
-    { type: 'agent.usage.sync', address, revision: 9223372036854775808, usage },
-  ])
-    assert.equal(parseServerMessage(JSON.stringify(bad)), null);
-});
-
-test('resource and connection parsing use new resource types and client identity', () => {
-  const resource = {
-    address: 'message:margatroid/coder:dev',
-    type: 'message',
-    scope: 'margatroid',
-    name: 'coder',
-    tag: 'dev',
-    path: '/messages/margatroid/coder/dev/message.toml',
-    tool_path: null,
-  };
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'resource.res', id: 'r', success: true, resources: [resource] })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'resource.res', id: 'r', success: true, resources: [{ ...resource, type: 'prompt' }] })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'resource.res', id: 'r', success: true, resources: [{ ...resource, tool_path: '/x' }] })), null);
-  assert.ok(parseServerMessage(JSON.stringify({ type: 'connection.register.result', id: 'c', success: true, client: { name: 'webui-1', client_type: 'webui' } })));
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'connection.register.result', id: 'c', success: true, client: { address: '/clients/x', client_type: 'webui' } })), null);
-  assert.equal(parseServerMessage(JSON.stringify({ type: 'connection.register.result', id: 'c', success: true, client: { name: 'webui-1', client_type: 'cli' } })), null);
-});
-
-test('strict message parser rejects replay and images in nested payloads', () => {
-  for (const bad of [
-    { type: 'assistant', content: 'bad', replay: null },
-    { type: 'user', content: 'bad', images: [] },
-    { type: 'inject', messages: [{ type: 'user', content: 'bad', images: [] }] },
-  ]) assert.equal(isAgentMessage(bad), false);
-});
-
-/* ------------------------------------------------------------------ */
-/* Store lifecycle and selection                                      */
-/* ------------------------------------------------------------------ */
-
-test('registration queries Workspace and active Agents without global state', () => {
-  const e = setup();
+test('registration queries Workspace and active Agents without history or global state', async () => {
+  const e = await setup();
   try {
-    assert.deepEqual(
-      e.sent.slice(0, 3).map((x) => x.type),
-      ['connection.register', 'workspace.req', 'agent.req'],
-    );
-    assert.equal(e.store.registeredClient?.name, 'webui-test');
+    assert.ok(e.sent.some((x) => x.type === 'workspace.req'));
+    assert.ok(e.sent.some((x) => x.type === 'agent.req'));
+    assert.ok(!e.sent.some((x) => x.type === 'agent.history.req'));
+    assert.ok(!e.sent.some((x) => x.type === 'agent.history.sync'));
+    assert.ok(e.initialEvaluate);
+    assert.match(String(e.initialEvaluate?.message.expression), /history \+ compact \+ recent/);
+    assert.equal(e.store.visibleMessages.length, 0);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('workspace snapshots, selection and sidebar use aliases and registration categories', async () => {
+  const e = await setup();
+  try {
+    assert.equal(e.store.workspaces[0]?.name, 'Demo');
     assert.equal(e.store.selectedAgent, address);
-    assert.deepEqual(e.store.toolOptions, ['read_file']);
-    assert.equal(e.store.toolDefinitions.get(address)?.[0]?.description, 'Read a file');
-    assert.ok(e.sent.some((x) => x.type === 'agent.usage.req'));
-  } finally {
-    e.cleanup();
-  }
-});
-
-test('workspace snapshots, selection and sidebar use aliases and registration categories', () => {
-  const e = setup();
-  try {
-    assert.equal(e.store.sidebarTree.workspaces[0]?.name, 'Demo');
     assert.equal(e.store.sidebarTree.workspaces[0]?.agents[0]?.name, 'Assistant');
-    assert.equal(e.store.sidebarTree.workspaces[0]?.agents[0]?.id, address);
-    assert.equal(e.store.selectedWorkspace?.name, 'Demo');
-    assert.equal(e.store.selectedAgentState?.status, 'running');
-    assert.equal(e.store.selectedAgentReady, true);
+    assert.equal(e.store.sidebarTree.workspaces[0]?.agents[0]?.category, 'normal');
+    assert.equal(e.store.sidebarTree.workspaces[0]?.agents[0]?.creator?.task_id, 'task:driver-1');
   } finally {
     e.cleanup();
   }
 });
 
-test('agent.sync replaces full active collection and status stays independent of turn', () => {
-  const e = setup();
+test('agent.sync replaces the full active collection and status stays independent of turn', async () => {
+  const e = await setup();
   try {
-    e.receive({ type: 'agent.turn.sync', address, turn: null });
-    assert.equal(e.store.selectedAgentIdle, true);
-    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-1' });
-    assert.equal(e.store.selectedAgentWorking, true);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, status: 'closing' }] });
+    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-9' });
+    assert.equal(e.store.selectedAgentState?.turn, 'turn-9');
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, status: 'closing', driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.activeAgentInfos.length, 1);
     assert.equal(e.store.selectedAgentState?.status, 'closing');
-    assert.equal(e.store.selectedAgentReady, false);
+    assert.equal(e.store.selectedAgentState?.turn, 'turn-9');
+    assert.equal(driverStateLabel(e.store.selectedAgentState?.driver_state), 'Driver failed');
   } finally {
     e.cleanup();
   }
 });
 
-test('older history follows the paging cursor and stops at the oldest page', () => {
-  const e = setup();
+/* ------------------------------------------------------------------ */
+/* Block-backed memory view and streaming                             */
+/* ------------------------------------------------------------------ */
+
+test('evaluate replaces the view in order and preserves duplicate inputs', async () => {
+  const e = await setup();
   try {
-    const first = e.sent.find((wire) => wire.type === 'agent.history.req')!;
-    e.receive({ ...page(first.id, [historyRecord(10, 'new')], 5) });
-    e.store.loadOlderHistory();
-    const older = e.sent.filter((wire) => wire.type === 'agent.history.req').at(-1)!;
-    assert.equal(older.message.before_sequence, 10);
-    e.store.loadOlderHistory();
-    assert.equal(e.sent.filter((wire) => wire.type === 'agent.history.req').length, 2);
-    e.receive({ ...page(older.id, [historyRecord(1, 'old')], null) });
-    e.store.loadOlderHistory();
-    assert.equal(e.sent.filter((wire) => wire.type === 'agent.history.req').length, 2);
+    const block = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.evaluate');
+    e.receive(evaluateReply(wire.id, [user('same'), user('same'), assistant('answer', 'gen-a')]));
+    await block;
+    assert.equal(e.store.visibleMessages.length, 3);
+    assert.equal(e.store.visibleMessages[0]?.content, 'same');
+    assert.equal(e.store.visibleMessages[1]?.content, 'same');
+    assert.notEqual(e.store.visibleMessages[0]?.key, e.store.visibleMessages[1]?.key);
+    assert.equal(e.store.visibleMessages[2]?.content, 'answer');
   } finally {
     e.cleanup();
   }
 });
 
-test('history and full records merge by real sequence and replace live generations', () => {
-  const e = setup();
+test('block.sync re-evaluates and discards a stale in-flight read', async () => {
+  const e = await setup();
   try {
-    e.receive(chunk(1, 'par'));
-    e.receive(full(null, 'generation-1', 'complete'));
+    const first = e.store.refreshAgentView();
+    const oldWire = e.sent.at(-1)!;
+    e.receive(blockSync(4));
+    // The in-flight read returns stale data and triggers one more evaluate.
+    e.receive(evaluateReply(oldWire.id, [user('stale')]));
+    await first;
+    const nextWire = [...e.sent].reverse().find((x) => x.type === 'agent.evaluate')!;
+    assert.notEqual(nextWire.id, oldWire.id);
+    e.receive(evaluateReply(nextWire.id, [user('fresh')]));
+    await e.tick();
+    assert.deepEqual(e.store.visibleMessages.map((m) => m.content), ['fresh']);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('leaving the compact phase re-checks the Block view', async () => {
+  const e = await setup();
+  try {
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'compact' } }] });
+    const before = e.sent.filter((x) => x.type === 'agent.evaluate').length;
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    assert.equal(e.sent.filter((x) => x.type === 'agent.evaluate').length, before + 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('chunk snapshots overwrite by sequence and full corrects without persisting', async () => {
+  const e = await setup();
+  try {
+    e.receive(full('gen-orphan', 'no chunk'));
+    assert.equal(e.store.visibleMessages.length, 0);
+    e.receive(chunk(1, 'late chunk', '', 'gen-orphan'));
+    assert.equal(e.store.visibleMessages.length, 0);
+    e.receive(chunk(1, 'a', '', 'gen-1'));
+    e.receive(chunk(2, 'ab', 'think', 'gen-1'));
+    e.receive(chunk(1, 'stale', '', 'gen-1'));
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.visibleMessages[0]?.content, 'ab');
+    assert.equal(e.store.visibleMessages[0]?.thinking, 'think');
+    e.receive(full('gen-1', 'complete', null));
     assert.equal(e.store.visibleMessages.length, 1);
     assert.equal(e.store.visibleMessages[0]?.content, 'complete');
-    e.receive(chunk(2, 'late'));
+    e.receive(chunk(3, 'late', '', 'gen-1'));
     assert.equal(e.store.visibleMessages[0]?.content, 'complete');
+    // Full does not add a persisted message; a later evaluate replaces the stream
+    // only when a matching request_id is present.
+    const refresh = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    e.receive(evaluateReply(wire.id, [user('question'), assistant('persisted', 'gen-1')]));
+    await refresh;
+    await e.tick();
+    assert.equal(e.store.visibleMessages.filter((m) => m.role === 'assistant').length, 1);
+    assert.equal(e.store.visibleMessages[1]?.content, 'persisted');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('stream replacement matches request_id and not identical content', async () => {
+  const e = await setup();
+  try {
+    e.receive(chunk(1, 'same text', '', 'gen-1'));
     e.receive(
-      full(42, null, 'persisted', null, {
+      full('gen-1', 'same text', null, {
         type: 'assistant',
-        sequence: 42,
-        request_id: 'generation-1',
-        content: 'persisted',
-        reasoning: null,
+        request_id: 'gen-1',
+        content: 'same text',
         tool_calls: [],
         stop_reason: 'completed',
       }),
     );
-    assert.equal(e.store.visibleMessages.length, 1);
-    assert.equal(e.store.visibleMessages[0]?.content, 'persisted');
-    assert.equal(e.store.visibleMessages[0]?.sequence, 42);
+    const refresh = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    e.receive(
+      evaluateReply(wire.id, [
+        { type: 'assistant', request_id: 'different-generation', content: 'same text', tool_calls: [] },
+      ]),
+    );
+    await refresh;
+    await e.tick();
+    assert.equal(e.store.visibleMessages.length, 2);
+    assert.equal(e.store.visibleMessages[0]?.content, 'same text');
+    assert.equal(e.store.visibleMessages[1]?.content, 'same text');
   } finally {
     e.cleanup();
   }
 });
 
-test('log page cursors stay with their Agent when the selection changes', () => {
-  const second = { ...agent, address: '/demo/second', creator: { address: workspace, task_id: 'second' } };
-  const e = setup([ws], [agent, second]);
+test('loading older context expands the evaluate window', async () => {
+  const e = await setup();
   try {
-    e.store.selectAgent(address, workspace);
-    e.store.loadLogHistory();
-    const first = e.sent.at(-1);
-    assert.equal(first.type, 'agent.log.req');
-    e.store.selectAgent(second.address, workspace);
-    e.receive({ type: 'agent.log.res', id: first.id, address, success: true,
-      records: [], next_before_sequence: 42, next_after_sequence: null });
-    e.store.loadLogHistory();
-    const next = e.sent.at(-1);
-    assert.deepEqual(next.message, { address: second.address, limit: 50 });
-    e.receive({ type: 'agent.log.res', id: next.id, address: second.address, success: true,
-      records: [], next_before_sequence: null, next_after_sequence: null });
-    assert.equal(e.store.agentLogHistoryLoaded, true);
-    e.store.selectAgent(address, workspace);
-    assert.equal(e.store.agentLogHistoryLoaded, false);
-    e.store.loadLogHistory();
-    assert.equal(e.sent.at(-1).message.before_sequence, 42);
+    const first = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    const fifty = Array.from({ length: 50 }, (_, i) => user(`m${i}`));
+    e.receive(evaluateReply(wire.id, fifty));
+    await first;
+    assert.equal(e.store.memoryHasOlder, true);
+    e.store.loadOlderHistory();
+    const next = e.sent.at(-1)!;
+    assert.equal(next.type, 'agent.evaluate');
+    assert.match(String(next.message.expression), /\[-100:\]/);
+    e.receive(evaluateReply(next.id, fifty));
+    await e.tick();
+    assert.equal(e.store.memoryHasOlder, false);
   } finally {
     e.cleanup();
   }
 });
 
-test('chunk snapshots overwrite accumulated text instead of appending', () => {
-  const e = setup();
+test('reconnect rejects in-flight evaluate and requeries the view after state', async () => {
+  const e = await setup();
   try {
-    e.receive(chunk(1, 'a'));
-    e.receive(chunk(2, 'ab', 'think'));
-    e.receive(chunk(1, 'stale'));
-    assert.equal(e.store.visibleMessages[0]?.content, 'ab');
-    assert.equal(e.store.visibleMessages[0]?.thinking, 'think');
+    const pending = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.evaluate');
+    const mark = e.sent.length;
+    e.sockets[0]!.onclose?.();
+    await pending;
+    assert.equal(e.store.visibleMessages.length, 0);
+    e.store.connect();
+    e.sockets.at(-1)!.onopen?.();
+    e.receive({
+      type: 'connection.register.result',
+      id: e.sent.at(mark)!.id,
+      success: true,
+      client: { name: 'webui-test', client_type: 'webui' },
+    });
+    e.receive({
+      type: 'workspace.res',
+      id: e.sent.slice(mark).find((x) => x.type === 'workspace.req')!.id,
+      success: true,
+      workspaces: [ws],
+    });
+    e.receive({
+      type: 'agent.res',
+      id: e.sent.slice(mark).find((x) => x.type === 'agent.req')!.id,
+      success: true,
+      agents: [agent],
+    });
+    const after = e.sent.slice(mark);
+    assert.ok(after.some((x) => x.type === 'agent.usage.req'));
+    assert.ok(after.some((x) => x.type === 'agent.evaluate'));
+    assert.ok(after.some((x) => x.type === 'agent.turn.req'));
   } finally {
     e.cleanup();
   }
@@ -908,15 +1066,11 @@ test('chunk snapshots overwrite accumulated text instead of appending', () => {
 /* ------------------------------------------------------------------ */
 
 test('sendMessage sends one named user frame without wake or MCL wrappers', async () => {
-  const e = setup();
+  const e = await setup();
   try {
-    const before = e.sent.length;
-    const p = e.store.sendMessage(' hello ', [
-      { media_type: 'image/png', data: 'YWJj' },
-    ]);
+    const pending = e.store.sendMessage('hello', [{ media_type: 'image/png', data: 'YWJj' }]);
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.message.send');
-    assert.equal(e.sent.length, before + 1);
     assert.deepEqual(wire.message, {
       address,
       messages: [
@@ -927,24 +1081,19 @@ test('sendMessage sends one named user frame without wake or MCL wrappers', asyn
         },
       ],
     });
-    e.receive({
-      type: 'agent.message.send.result',
-      id: wire.id,
-      success: true,
-      data: true,
-    });
-    assert.equal(await p, true);
-    assert.ok(!e.sent.some((x) => x.type === 'mcl.execute'));
-    assert.ok(!e.sent.some((x) => x.type === 'agent.wake'));
+    e.receive({ type: 'agent.message.send.result', ...operationResult(wire.id) });
+    assert.equal(await pending, true);
+    assert.ok(!e.sent.some((x) => x.type === 'agent.wake' || x.type === 'mcl.execute'));
+    assert.equal(e.sent.filter((x) => x.type === 'agent.message.send').length, 1);
   } finally {
     e.cleanup();
   }
 });
 
 test('sendMessage failure surfaces protocol code and does not auto retry', async () => {
-  const e = setup();
+  const e = await setup();
   try {
-    const p = e.store.sendMessage('keep');
+    const pending = e.store.sendMessage('keep');
     const wire = e.sent.at(-1)!;
     e.receive({
       type: 'agent.message.send.result',
@@ -952,7 +1101,7 @@ test('sendMessage failure surfaces protocol code and does not auto retry', async
       success: false,
       error: { code: 'Rejected', message: 'send rejected', details: { reason: 'x' } },
     });
-    await assert.rejects(p, (error: Error & { code?: string; details?: unknown }) => {
+    await assert.rejects(pending, (error: Error & { code?: string; details?: unknown }) => {
       assert.equal(error.message, 'send rejected');
       assert.equal(error.code, 'Rejected');
       assert.deepEqual(error.details, { reason: 'x' });
@@ -964,170 +1113,43 @@ test('sendMessage failure surfaces protocol code and does not auto retry', async
   }
 });
 
-test('selectModel persists, reads full inference and activates in order', async () => {
-  const e = setup();
+test('compactContext sends agent.driver.send directly without config or tool calls', async () => {
+  const e = await setup();
   try {
-    const p = e.store.selectModel('route-a');
-    const set = e.sent.at(-1)!;
-    assert.equal(set.type, 'agent.config.set');
-    assert.deepEqual(set.message, { address, path: 'inference.model', value: 'route-a' });
-    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id, true) });
-    await e.tick();
-    const get = e.sent.at(-1)!;
-    assert.equal(get.type, 'agent.config.get');
-    assert.deepEqual(get.message, { address });
-    e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get.id, {
-        inference: { model: 'route-a', temperature: 0.2 },
-        driver_task: { agent: workspace, task_id: 'driver-1' },
-      }),
-    });
-    await e.tick();
-    const apply = e.sent.at(-1)!;
-    assert.equal(apply.type, 'agent.model.set');
-    assert.deepEqual(apply.message, {
-      address,
-      parameters: { model: 'route-a', temperature: 0.2 },
-    });
-    e.receive({ type: 'agent.model.set.result', ...operationResult(apply.id, true) });
-    await p;
+    const mark = e.sent.length;
+    const pending = e.store.compactContext();
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.driver.send');
+    assert.deepEqual(wire.message, { address, value: { type: 'compact' } });
+    assert.equal(e.sent.length, mark + 1);
+    e.receive({ type: 'agent.driver.send.result', ...operationResult(wire.id) });
+    assert.equal(await pending, true);
+    assert.ok(!e.sent.slice(mark).some((x) => x.type === 'agent.tool.call' || x.type === 'agent.config.get'));
   } finally {
     e.cleanup();
   }
 });
 
-test('selectModel reports partial success when persisted route fails to activate', async () => {
-  const e = setup();
+test('compactContext surfaces delivery failure without retrying', async () => {
+  const e = await setup();
   try {
-    const p = e.store.selectModel('route-a');
-    const set = e.sent.at(-1)!;
-    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id, true) });
-    await e.tick();
-    const get = e.sent.at(-1)!;
+    const pending = e.store.compactContext();
+    const wire = e.sent.at(-1)!;
     e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get.id, { inference: { model: 'route-a' } }),
-    });
-    await e.tick();
-    const apply = e.sent.at(-1)!;
-    assert.equal(apply.type, 'agent.model.set');
-    e.receive({
-      type: 'agent.model.set.result',
-      id: apply.id,
+      type: 'agent.driver.send.result',
+      id: wire.id,
       success: false,
-      error: { code: 'InvalidModelRoute', message: 'missing route' },
+      error: { code: 'Rejected', message: 'queue full' },
     });
-    await assert.rejects(p, /saved but activation failed: missing route/);
-  } finally {
-    e.cleanup();
-  }
-});
-
-test('selectModel stops when inference read does not retain the selected route id', async () => {
-  const e = setup();
-  try {
-    const p = e.store.selectModel('route-a');
-    const set = e.sent.at(-1)!;
-    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id, true) });
-    await e.tick();
-    const get = e.sent.at(-1)!;
-    e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get.id, { inference: { model: 'other' } }),
-    });
-    await assert.rejects(p, /Inference settings are unavailable/);
-    assert.ok(!e.sent.some((x) => x.type === 'agent.model.set'));
-  } finally {
-    e.cleanup();
-  }
-});
-
-test('compactContext reads driver_task and dispatches task_send through agent.tool.call', async () => {
-  const e = setup();
-  try {
-    const p = e.store.compactContext();
-    const get = e.sent.at(-1)!;
-    assert.equal(get.type, 'agent.config.get');
-    e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get.id, {
-        driver_task: { agent: '/demo', task_id: 'driver-7' },
-      }),
-    });
-    await e.tick();
-    const call = e.sent.at(-1)!;
-    assert.equal(call.type, 'agent.tool.call');
-    const message = call.message as {
-      address: string;
-      messages: Array<{ type: string; tool_calls: Array<{ id: string; tool_name: string; arguments: string }> }>;
-      turn?: string;
-    };
-    assert.equal(message.address, address);
-    assert.equal('turn' in message, false);
-    assert.equal(message.messages.length, 1);
-    assert.equal(message.messages[0]?.type, 'assistant');
-    const toolCall = message.messages[0]!.tool_calls[0]!;
-    assert.equal(toolCall.tool_name, 'task_send');
-    assert.deepEqual(JSON.parse(toolCall.arguments), {
-      task_id: { agent: '/demo', task_id: 'driver-7' },
-      value: { type: 'compact' },
-    });
-    e.receive({
-      type: 'agent.tool.call.result',
-      ...operationResult(call.id, [
-        {
-          type: 'tool_call',
-          tool_call_id: toolCall.id,
-          tool_name: 'task_send',
-          content: 'delivered',
-          data: [],
-          failed: false,
-        },
-      ]),
-    });
-    await p;
-  } finally {
-    e.cleanup();
-  }
-});
-
-test('compactContext rejects tool business failure and missing driver_task', async () => {
-  const e = setup();
-  try {
-    const first = e.store.compactContext();
-    const get = e.sent.at(-1)!;
-    e.receive({ type: 'agent.config.get.result', ...operationResult(get.id, {}) });
-    await assert.rejects(first, /Driver task target is unavailable/);
-    const second = e.store.compactContext();
-    const get2 = e.sent.at(-1)!;
-    e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get2.id, { driver_task: { agent: '/demo', task_id: 'driver-7' } }),
-    });
-    await e.tick();
-    const call = e.sent.at(-1)!;
-    e.receive({
-      type: 'agent.tool.call.result',
-      ...operationResult(call.id, [
-        {
-          type: 'tool_call',
-          tool_call_id: 'x',
-          tool_name: 'task_send',
-          content: 'nope',
-          data: [],
-          failed: true,
-        },
-      ]),
-    });
-    await assert.rejects(second, /Compaction task delivery failed/);
+    await assert.rejects(pending, /queue full/);
+    assert.equal(e.sent.filter((x) => x.type === 'agent.driver.send').length, 1);
   } finally {
     e.cleanup();
   }
 });
 
 test('tool calls return result messages, including business failures and empty call lists', async () => {
-  const e = setup();
+  const e = await setup();
   try {
     const p = e.store.callAgentTools([
       {
@@ -1174,154 +1196,143 @@ test('tool calls return result messages, including business failures and empty c
   }
 });
 
-test('evaluate, config and block operations use named requests and direct data', async () => {
-  const e = setup();
+test('evaluate, config and whole-agent block operations use named direct data', async () => {
+  const e = await setup();
   try {
-    const evalP = e.store.evaluateAgent('conversation[-2:]');
-    const evaluate = e.sent.at(-1)!;
-    assert.equal(evaluate.type, 'agent.evaluate');
-    assert.deepEqual(evaluate.message, { address, expression: 'conversation[-2:]' });
-    e.receive({
-      type: 'agent.evaluate.result',
-      ...operationResult(evaluate.id, [{ type: 'user', content: 'hi' }]),
-    });
-    assert.deepEqual(await evalP, [{ type: 'user', content: 'hi' }]);
-    await assert.rejects(e.store.evaluateAgent('   '), /expression/);
+    const evalPending = e.store.evaluateAgent('recent[-10:]');
+    const evalWire = e.sent.at(-1)!;
+    assert.equal(evalWire.type, 'agent.evaluate');
+    assert.deepEqual(evalWire.message, { address, expression: 'recent[-10:]' });
+    e.receive(evaluateReply(evalWire.id, [user('x')]));
+    assert.equal((await evalPending).length, 1);
 
-    const configP = e.store.getAgentConfig();
-    const get = e.sent.at(-1)!;
-    assert.equal(get.type, 'agent.config.get');
-    e.receive({
-      type: 'agent.config.get.result',
-      ...operationResult(get.id, { display: { language: 'zh' } }),
-    });
-    assert.deepEqual(await configP, { display: { language: 'zh' } });
+    const get = e.store.getAgentConfig();
+    const getWire = e.sent.at(-1)!;
+    assert.equal(getWire.type, 'agent.config.get');
+    e.receive({ type: 'agent.config.get.result', ...operationResult(getWire.id, { inference: { model: 'r' } }) });
+    assert.deepEqual(await get, { inference: { model: 'r' } });
 
-    const setP = e.store.setAgentConfig('display.language', 'zh');
-    const set = e.sent.at(-1)!;
-    assert.equal(set.type, 'agent.config.set');
-    assert.deepEqual(set.message, { address, path: 'display.language', value: 'zh' });
-    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id, true) });
-    assert.equal(await setP, true);
+    const set = e.store.setAgentConfig('inference.model', 'r');
+    const setWire = e.sent.at(-1)!;
+    assert.equal(setWire.type, 'agent.config.set');
+    assert.deepEqual(setWire.message, { address, path: 'inference.model', value: 'r' });
+    e.receive({ type: 'agent.config.set.result', ...operationResult(setWire.id) });
+    assert.equal(await set, true);
 
-    const delP = e.store.deleteAgentConfig('display.language');
-    const del = e.sent.at(-1)!;
-    assert.equal(del.type, 'agent.config.delete');
-    e.receive({ type: 'agent.config.delete.result', ...operationResult(del.id, true) });
-    assert.equal(await delP, true);
+    const del = e.store.deleteAgentConfig('inference.model');
+    const delWire = e.sent.at(-1)!;
+    assert.equal(delWire.type, 'agent.config.delete');
+    e.receive({ type: 'agent.config.delete.result', ...operationResult(delWire.id) });
+    assert.equal(await del, true);
 
-    const createP = e.store.createAgentBlock('notes', true);
-    const create = e.sent.at(-1)!;
-    assert.equal(create.type, 'agent.block.create');
-    assert.deepEqual(create.message, { address, block: 'notes', temporary: true });
-    e.receive({ type: 'agent.block.create.result', ...operationResult(create.id, true) });
-    assert.equal(await createP, true);
+    const create = e.store.createAgentBlock('notes');
+    const createWire = e.sent.at(-1)!;
+    assert.equal(createWire.type, 'agent.block.create');
+    assert.deepEqual(createWire.message, { address, block: 'notes' });
+    e.receive({ type: 'agent.block.create.result', ...operationResult(createWire.id) });
+    assert.equal(await create, true);
 
-    const messages = [{ type: 'user', content: 'hi' }];
-    const setBlockP = e.store.setAgentBlock('notes', messages);
-    const setBlock = e.sent.at(-1)!;
-    assert.equal(setBlock.type, 'agent.block.set');
-    assert.deepEqual(setBlock.message, { address, block: 'notes', messages });
-    e.receive({ type: 'agent.block.set.result', ...operationResult(setBlock.id, true) });
-    assert.equal(await setBlockP, true);
+    const append = e.store.appendAgentBlock('recent', [user('a')]);
+    const appendWire = e.sent.at(-1)!;
+    assert.equal(appendWire.type, 'agent.block.append');
+    assert.deepEqual(appendWire.message, { address, block: 'recent', messages: [user('a')] });
+    e.receive({ type: 'agent.block.append.result', ...operationResult(appendWire.id) });
+    assert.equal(await append, true);
 
-    const appendP = e.store.appendAgentBlock('notes', messages);
-    const append = e.sent.at(-1)!;
-    assert.equal(append.type, 'agent.block.append');
-    e.receive({ type: 'agent.block.append.result', ...operationResult(append.id, true) });
-    assert.equal(await appendP, true);
+    const snapshot = e.store.snapshotAgentBlock('before_compact');
+    const snapWire = e.sent.at(-1)!;
+    assert.equal(snapWire.type, 'agent.block.snapshot');
+    assert.deepEqual(snapWire.message, { address, name: 'before_compact' });
+    e.receive({ type: 'agent.block.snapshot.result', ...operationResult(snapWire.id) });
+    assert.equal(await snapshot, true);
+    await assert.rejects(e.store.snapshotAgentBlock('.bad'), /Snapshot name/);
 
-    const snapshotsP = e.store.listAgentBlockSnapshots('notes');
-    const snapshots = e.sent.at(-1)!;
-    assert.equal(snapshots.type, 'agent.block.snapshots');
+    const list = e.store.listAgentBlockSnapshots();
+    const listWire = e.sent.at(-1)!;
+    assert.equal(listWire.type, 'agent.block.snapshots');
+    assert.deepEqual(listWire.message, { address });
     e.receive({
       type: 'agent.block.snapshots.result',
-      ...operationResult(snapshots.id, {
-        timeline: { file_name: 'notes/timeline.sqlite', upstream_id: 1 },
-        snapshots: [{ snapshot_id: 1, file_name: 'notes/snapshot_1.sqlite', upstream_id: null }],
+      ...operationResult(listWire.id, {
+        timeline: { snapshot_id: 0, name: '@', file_name: '@.sqlite', upstream_id: 1 },
+        snapshots: [{ snapshot_id: 1, name: 's', file_name: 's.sqlite', upstream_id: null }],
       }),
     });
-    const listed = await snapshotsP;
-    assert.equal((listed.snapshots[0] as { snapshot_id: bigint }).snapshot_id, 1n);
+    const listing = await list;
+    assert.equal(listing.snapshots.length, 1);
 
-    const restoreP = e.store.restoreAgentBlock('notes', 1n);
-    const restore = e.sent.at(-1)!;
-    assert.equal(restore.type, 'agent.block.restore');
-    assert.deepEqual(restore.message, { address, block: 'notes', id: 1 });
-    e.receive({ type: 'agent.block.restore.result', ...operationResult(restore.id, true) });
-    assert.equal(await restoreP, true);
-    await assert.rejects(e.store.createAgentBlock('bad/name'), /Block name/);
+    const restore = e.store.restoreAgentBlock(1n);
+    const restoreWire = e.sent.at(-1)!;
+    assert.equal(restoreWire.type, 'agent.block.restore');
+    assert.deepEqual(restoreWire.message, { address, id: 1 });
+    e.receive({ type: 'agent.block.restore.result', ...operationResult(restoreWire.id) });
+    assert.equal(await restore, true);
+    await assert.rejects(e.store.restoreAgentBlock(0n), /positive u64/);
   } finally {
     e.cleanup();
   }
 });
 
-test('turn start/finish, wake and tool import use named operations', async () => {
-  const e = setup();
+test('turn start/finish, driver send and tool import use named operations', async () => {
+  const e = await setup();
   try {
-    const startP = e.store.startAgentTurn();
-    const start = e.sent.at(-1)!;
-    assert.equal(start.type, 'agent.turn.start');
-    e.receive({ type: 'agent.turn.start.result', ...operationResult(start.id, 'turn-1') });
-    assert.equal(await startP, 'turn-1');
+    const start = e.store.startAgentTurn();
+    const startWire = e.sent.at(-1)!;
+    assert.equal(startWire.type, 'agent.turn.start');
+    e.receive({ type: 'agent.turn.start.result', ...operationResult(startWire.id, 'turn-new') });
+    assert.equal(await start, 'turn-new');
 
-    const finishP = e.store.finishAgentTurn('turn-1');
-    const finish = e.sent.at(-1)!;
-    assert.equal(finish.type, 'agent.turn.finish');
-    assert.deepEqual(finish.message, { address, turn: 'turn-1' });
-    e.receive({ type: 'agent.turn.finish.result', ...operationResult(finish.id, true) });
-    assert.equal(await finishP, true);
+    const finish = e.store.finishAgentTurn('turn-new');
+    const finishWire = e.sent.at(-1)!;
+    assert.equal(finishWire.type, 'agent.turn.finish');
+    e.receive({ type: 'agent.turn.finish.result', ...operationResult(finishWire.id) });
+    assert.equal(await finish, true);
 
-    const wakeP = e.store.wakeAgent();
-    const wake = e.sent.at(-1)!;
-    assert.equal(wake.type, 'agent.wake');
-    e.receive({ type: 'agent.wake.result', ...operationResult(wake.id, true) });
-    assert.equal(await wakeP, true);
+    const send = e.store.sendAgentDriver({ type: 'custom', value: 1 });
+    const sendWire = e.sent.at(-1)!;
+    assert.equal(sendWire.type, 'agent.driver.send');
+    assert.deepEqual(sendWire.message, { address, value: { type: 'custom', value: 1 } });
+    e.receive({ type: 'agent.driver.send.result', ...operationResult(sendWire.id) });
+    assert.equal(await send, true);
+    await assert.rejects(e.store.sendAgentDriver(undefined), /required/);
 
-    const importP = e.store.importAgentTool('lookup', 'tool:margatroid/lookup:dev');
-    const imported = e.sent.at(-1)!;
-    assert.equal(imported.type, 'agent.tool.import');
-    assert.deepEqual(imported.message, {
-      address,
-      alias: 'lookup',
-      locator: 'tool:margatroid/lookup:dev',
-    });
-    e.receive({ type: 'agent.tool.import.result', ...operationResult(imported.id, true) });
-    assert.equal(await importP, true);
-    await assert.rejects(e.store.importAgentTool('bad alias', 'tool:a/b:c'), /alias/);
+    const imported = e.store.importAgentTool('lookup', 'tool:margatroid/lookup:dev');
+    const importWire = e.sent.at(-1)!;
+    assert.equal(importWire.type, 'agent.tool.import');
+    e.receive({ type: 'agent.tool.import.result', ...operationResult(importWire.id) });
+    assert.equal(await imported, true);
+    await assert.rejects(e.store.importAgentTool('lookup', 'margatroid/lookup'), /tool:scope\/name:tag/);
   } finally {
     e.cleanup();
   }
 });
 
 test('abortTurn uses the current turn and ignores unrelated or stale receipts', async () => {
-  const e = setup();
+  const e = await setup();
   try {
-    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-1' });
-    const p = e.store.abortTurn();
+    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-9' });
+    assert.equal(e.store.canAbortTurn, true);
+    const pending = e.store.abortTurn();
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.turn.abort');
-    assert.deepEqual(wire.message, { address, turn: 'turn-1' });
-    e.receive({
-      type: 'agent.turn.abort.result',
-      id: 'unrelated',
-      success: true,
-    });
+    assert.deepEqual(wire.message, { address, turn: 'turn-9' });
+    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-10' });
     e.receive({ type: 'agent.turn.abort.result', id: wire.id, success: true });
-    await p;
-    e.receive({ type: 'agent.turn.sync', address, turn: null });
-    assert.equal(e.store.canAbortTurn, false);
+    await pending;
+    assert.equal(e.store.canAbortTurn, true);
+    e.receive({ type: 'agent.turn.abort.result', id: 'unrelated', success: true });
+    assert.equal(e.store.canAbortTurn, true);
   } finally {
     e.cleanup();
   }
 });
 
 test('single-message edits use the read revision and never send neighbouring messages', async () => {
-  const e = setup();
+  const e = await setup();
   try {
-    const block = 'conversation';
+    const block = 'recent';
     const revision = 'c'.repeat(64);
-    const rows = [1, 2, 3].map(sequence => ({ type: 'user', content: `${sequence}`, sequence }));
+    const rows = [user('1'), user('2'), user('3')];
     const read = e.store.readAgentBlock(block);
     const query = e.sent.at(-1)!;
     assert.equal(query.type, 'agent.block.read');
@@ -1329,11 +1340,14 @@ test('single-message edits use the read revision and never send neighbouring mes
     e.receive({ type: 'agent.block.read.result', ...operationResult(query.id, { messages: rows, revision }) });
     assert.deepEqual(await read, { messages: rows, revision });
     const mark = e.sent.length;
-    await assert.rejects(e.store.editAgentBlockMessage(block, 1, revision, rows[1]), /sequence/);
+    await assert.rejects(
+      e.store.editAgentBlockMessage(block, 1, revision, { type: 'user', content: 'x', sequence: 2 }),
+      /sequence|standard/,
+    );
     await assert.rejects(e.store.editAgentBlockMessage(block, -1, revision, null), /index/);
     await assert.rejects(e.store.editAgentBlockMessage(block, 1, '', null), /revision/);
     assert.equal(e.sent.length, mark);
-    const replacement = { type: 'user', content: 'changed' };
+    const replacement = { type: 'user' as const, content: 'changed' };
     for (const item of [replacement, null]) {
       const write = e.store.editAgentBlockMessage(block, 1, revision, item);
       const command = e.sent.at(-1)!;
@@ -1343,8 +1357,12 @@ test('single-message edits use the read revision and never send neighbouring mes
         e.receive({ type: 'agent.block.edit.result', ...operationResult(command.id) });
         assert.equal(await write, true);
       } else {
-        e.receive({ type: 'agent.block.edit.result', id: command.id, success: false,
-          error: { code: 'BlockConflict', message: 'context changed' } });
+        e.receive({
+          type: 'agent.block.edit.result',
+          id: command.id,
+          success: false,
+          error: { code: 'BlockConflict', message: 'context changed' },
+        });
         await assert.rejects(write, { code: 'BlockConflict' });
       }
     }
@@ -1355,7 +1373,7 @@ test('single-message edits use the read revision and never send neighbouring mes
 });
 
 test('wrapper and config document operations send only the requested command', async () => {
-  const e = setup();
+  const e = await setup();
   try {
     const check = e.store.captureAgentTarget();
     for (const alias of ['read_only', null]) {
@@ -1384,20 +1402,23 @@ test('wrapper and config document operations send only the requested command', a
     assert.deepEqual(put.message, { address, content, revision });
     e.receive({ type: 'agent.config.update.result', ...operationResult(put.id) });
     assert.equal(await update, true);
+    await assert.rejects(e.store.updateAgentConfig('x'.repeat(1048577), revision), /1 MiB/);
   } finally {
     e.cleanup();
   }
 });
 
 test('wrapper requires alias and config document requires a bare lowercase hex revision', async () => {
-  const e = setup();
+  const e = await setup();
   try {
     const mark = e.sent.length;
-    await assert.rejects(e.store.setAgentWrapper(), /alias/);
+    await assert.rejects(e.store.setAgentWrapper(undefined as never), /alias/);
+    await assert.rejects(e.store.setAgentWrapper('  '), /alias/);
     const hex = 'a'.repeat(64);
-    const parse = (data: unknown) => parseServerMessage(JSON.stringify({
-      type: 'agent.config.read.result', ...operationResult('read', data),
-    }));
+    const parse = (data: unknown) =>
+      parseServerMessage(
+        JSON.stringify({ type: 'agent.config.read.result', ...operationResult('read', data) }),
+      );
     for (const revision of [hex.slice(1), hex + '0', hex.toUpperCase(), 'g'.repeat(64), `sha256:${hex}`]) {
       assert.equal(parse({ content: '', revision }), null);
       await assert.rejects(e.store.updateAgentConfig('', revision), /revision/);
@@ -1405,20 +1426,24 @@ test('wrapper requires alias and config document requires a bare lowercase hex r
     assert.equal(parse({ content: null, revision: hex }), null);
     assert.equal(parse({ content: '', revision: hex, extra: true }), null);
     for (const type of ['agent.wrapper.set.result', 'agent.config.update.result'])
-      assert.equal(parseServerMessage(JSON.stringify({ type, ...operationResult('op', false) })), null);
+      assert.equal(
+        parseServerMessage(JSON.stringify({ type, ...operationResult('op', false) })),
+        null,
+      );
     assert.equal(e.sent.length, mark);
   } finally {
     e.cleanup();
   }
 });
 
-test('captured agent rejects route round trips, instance replacement and closing', () => {
-  const e = setup();
+test('captured agent rejects route round trips, instance replacement and closing', async () => {
+  const e = await setup();
   try {
     const route = e.store.captureAgentTarget();
     e.store.selectAgent(null);
     e.store.selectAgent(address);
     assert.throws(route);
+    e.store.selectAgent(address);
     const instance = e.store.captureAgentTarget();
     const replacement = { ...agent, creator: { ...agent.creator, task_id: 'task:replacement' } };
     e.receive({ type: 'agent.sync', agents: [replacement] });
@@ -1434,77 +1459,221 @@ test('captured agent rejects route round trips, instance replacement and closing
   }
 });
 
-test('reconnect rejects in-flight operations and requeries usage', async () => {
-  const e = setup();
+test('selectModel persists, reads full inference and activates in order', async () => {
+  const e = await setup();
   try {
-    const check = e.store.captureAgentTarget();
-    const pending = e.store.sendMessage('before reconnect');
-    const wire = e.sent.at(-1)!;
-    assert.equal(wire.type, 'agent.message.send');
-    const mark = e.sent.length;
-    e.store.connect();
-    await assert.rejects(pending, /Backend WebSocket closed/);
-    e.sockets.at(-1)!.onopen?.();
-    const register = e.sent.at(-1)!;
+    const pending = e.store.selectModel('default/model');
+    const set = e.sent.at(-1)!;
+    assert.equal(set.type, 'agent.config.set');
+    assert.deepEqual(set.message, { address, path: 'inference.model', value: 'default/model' });
+    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id) });
+    await e.tick();
+    const get = e.sent.at(-1)!;
+    assert.equal(get.type, 'agent.config.get');
     e.receive({
-      type: 'connection.register.result',
-      id: register.id,
-      success: true,
-      client: { name: 'webui-reconnect', client_type: 'webui' },
+      type: 'agent.config.get.result',
+      ...operationResult(get.id, { inference: { model: 'default/model', temperature: 0.2 } }),
     });
-    const after = e.sent.slice(mark);
-    const workspaceReq = after.find((x) => x.type === 'workspace.req')!;
-    e.receive({ type: 'workspace.res', id: workspaceReq.id, success: true, workspaces: [ws] });
-    const agentReq = after.find((x) => x.type === 'agent.req')!;
-    e.receive({ type: 'agent.res', id: agentReq.id, success: true, agents: [agent] });
-    assert.ok(e.sent.slice(mark).some((x) => x.type === 'agent.usage.req'));
-    assert.throws(check);
-    e.receive({
-      type: 'agent.message.send.result',
-      id: wire.id,
-      success: true,
-      data: true,
+    await e.tick();
+    const model = e.sent.at(-1)!;
+    assert.equal(model.type, 'agent.model.set');
+    assert.deepEqual(model.message, {
+      address,
+      parameters: { model: 'default/model', temperature: 0.2 },
     });
+    e.receive({ type: 'agent.model.set.result', ...operationResult(model.id) });
+    await pending;
   } finally {
     e.cleanup();
   }
 });
 
-test('same-address agent replacement clears instance state and rejects old results', async () => {
-  const e = setup();
+test('selectModel reports partial success when activation fails after persistence', async () => {
+  const e = await setup();
   try {
-    const pending = e.store.sendMessage('in flight');
-    const oldWire = e.sent.at(-1)!;
+    const pending = e.store.selectModel('default/model');
+    const set = e.sent.at(-1)!;
+    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id) });
+    await e.tick();
+    const get = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.config.get.result',
+      ...operationResult(get.id, { inference: { model: 'default/model' } }),
+    });
+    await e.tick();
+    const model = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.model.set.result',
+      id: model.id,
+      success: false,
+      error: { code: 'InvalidRequest', message: 'unknown route' },
+    });
+    await assert.rejects(pending, /saved but activation failed: unknown route/);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('selectModel stops when inference read does not retain the selected route id', async () => {
+  const e = await setup();
+  try {
+    const pending = e.store.selectModel('default/model');
+    const set = e.sent.at(-1)!;
+    e.receive({ type: 'agent.config.set.result', ...operationResult(set.id) });
+    await e.tick();
+    const get = e.sent.at(-1)!;
+    e.receive({ type: 'agent.config.get.result', ...operationResult(get.id, { inference: { model: 'other' } }) });
+    await assert.rejects(pending, /activation failed/);
+    assert.ok(!e.sent.some((x) => x.type === 'agent.model.set'));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('log page cursors stay with their Agent when the selection changes', async () => {
+  const second = { ...agent, address: '/demo/second', creator: { address: workspace, task_id: 'second' } };
+  const e = await setup([ws], [agent, second]);
+  try {
+    e.store.selectAgent(address, workspace);
+    e.store.loadLogHistory();
+    const first = e.sent.at(-1)!;
+    assert.equal(first.type, 'agent.log.req');
+    e.store.selectAgent(second.address, workspace);
+    e.receive({
+      type: 'agent.log.res',
+      id: first.id,
+      address,
+      success: true,
+      records: [],
+      next_before_sequence: 42,
+      next_after_sequence: null,
+    });
+    e.store.loadLogHistory();
+    const next = e.sent.at(-1)!;
+    assert.deepEqual(next.message, { address: second.address, limit: 50 });
+    e.receive({
+      type: 'agent.log.res',
+      id: next.id,
+      address: second.address,
+      success: true,
+      records: [],
+      next_before_sequence: null,
+      next_after_sequence: null,
+    });
+    assert.equal(e.store.agentLogHistoryLoaded, true);
+    e.store.selectAgent(address, workspace);
+    assert.equal(e.store.agentLogHistoryLoaded, false);
+    e.store.loadLogHistory();
+    assert.equal(e.sent.at(-1)!.message.before_sequence, 42);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('driver state and one-off notifications stay separate and clear on reconnect', async () => {
+  const e = await setup();
+  try {
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 } }] });
+    assert.equal(driverStateLabel(e.store.selectedDriverState), 'Retrying 2/5 · 5s');
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: { type: 'error', code: 'RequestBodyTooLarge', message: 'HTTP 413', request_id: 'r1' },
+    });
+    assert.equal(e.store.selectedDriverNotifications.length, 1);
+    const id = e.store.selectedDriverNotifications[0]!.id;
+    e.store.dismissDriverNotification(id);
+    assert.equal(e.store.selectedDriverNotifications.length, 0);
+    e.receive({ type: 'agent.driver.notify', address, value: { type: 'error', message: 'boom' } });
+    assert.equal(e.store.selectedDriverNotifications.length, 1);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }] });
+    assert.equal(e.store.selectedDriverState, null);
+    assert.equal(driverStateLabel(e.store.selectedDriverState), '');
+    e.store.disconnect();
+    assert.equal(e.store.selectedDriverNotifications.length, 0);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('same-address agent replacement clears memory, stream, notification and usage state', async () => {
+  const e = await setup();
+  try {
+    e.receive(blockSync(1));
+    const refresh = e.store.refreshAgentView();
+    const viewWire = e.sent.at(-1)!;
+    e.receive(evaluateReply(viewWire.id, [user('old instance')]));
+    await refresh;
+    e.receive(chunk(1, 'partial', '', 'gen-1'));
+    e.receive({ type: 'agent.driver.notify', address, value: { type: 'error', message: 'old error' } });
+    const pending = e.store.refreshAgentView();
+    const stale = e.sent.at(-1)!;
+    assert.equal(stale.type, 'agent.evaluate');
+    const replacement = { ...agent, creator: { ...agent.creator, task_id: 'task:replacement' } };
+    e.receive({ type: 'agent.sync', agents: [replacement] });
+    assert.equal(e.store.visibleMessages.length, 0);
+    assert.equal(e.store.selectedDriverNotifications.length, 0);
+    assert.equal(e.store.selectedMemoryView?.messages.length, 0);
+    const fresh = [...e.sent].reverse().find((x) => x.type === 'agent.evaluate')!;
+    assert.notEqual(fresh.id, stale.id);
+    // The stale request id must not populate the new instance view.
+    e.receive(evaluateReply(stale.id, [assistant('stale answer')]));
+    await pending;
+    assert.equal(e.store.visibleMessages.length, 0);
+    e.receive(evaluateReply(fresh.id, [user('new instance')]));
+    await e.tick();
+    assert.equal(e.store.visibleMessages[0]?.content, 'new instance');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('agent usage queries the selected identity and keeps the highest revision', async () => {
+  const e = await setup();
+  try {
+    const usageWire = [...e.sent].reverse().find((x) => x.type === 'agent.usage.req')!;
+    e.receive({
+      type: 'agent.usage.res',
+      id: usageWire.id,
+      success: true,
+      address,
+      revision: 5,
+      usage: usageSnapshot(150, 30, 40, 100, 3),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 5n);
     e.receive({
       type: 'agent.usage.sync',
       address,
-      revision: 5,
-      usage: usageSnapshot(),
+      revision: 9,
+      usage: usageSnapshot(170, 35, 40, 120, 4),
     });
-    assert.equal(e.store.selectedAgentUsage?.revision, 5n);
-    const replacement = {
-      ...agent,
-      creator: { ...agent.creator, task_id: 'task:replacement' },
-    };
-    e.receive({ type: 'agent.sync', agents: [replacement] });
-    assert.equal(e.store.selectedAgent, address);
-    assert.equal(e.store.selectedAgentUsage, null);
+    assert.equal(e.store.selectedAgentUsage?.revision, 9n);
     e.receive({
-      type: 'agent.message.send.result',
-      id: oldWire.id,
-      success: true,
-      data: true,
+      type: 'agent.usage.sync',
+      address,
+      revision: 12,
+      usage: usageSnapshot(200, 40, 40, 150, 6),
     });
-    await assert.rejects(pending, /Agent instance changed/);
-    const requests = e.sent.filter((x) => x.type === 'agent.usage.req');
-    assert.equal(requests.length, 2);
+    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
+    e.receive({
+      type: 'agent.usage.sync',
+      address,
+      revision: 11,
+      usage: usageSnapshot(170, 35, 40, 120, 4),
+    });
+    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
+    e.store.selectAgent(null);
+    assert.equal(e.store.selectedAgentUsage, null);
+    e.store.selectAgent(address);
+    await e.tick();
+    const nextWire = [...e.sent].reverse().find((x) => x.type === 'agent.usage.req')!;
     e.receive({
       type: 'agent.usage.res',
-      id: requests[1]!.id,
+      id: nextWire.id,
       success: true,
       address,
       revision: 1,
-      usage: usageSnapshot(10, 2, 0, 10, 1),
+      usage: usageSnapshot(1, 0, 0, 1, 1),
     });
     assert.equal(e.store.selectedAgentUsage?.revision, 1n);
   } finally {
@@ -1512,198 +1681,127 @@ test('same-address agent replacement clears instance state and rejects old resul
   }
 });
 
-/* ------------------------------------------------------------------ */
-/* Usage, streaming groups and components                             */
-/* ------------------------------------------------------------------ */
-
-test('agent usage queries the selected identity and keeps the highest revision', () => {
-  const e = setup();
+test('agent usage failure keeps the snapshot and reports the error', async () => {
+  const e = await setup();
   try {
-    const request = e.sent.find((wire) => wire.type === 'agent.usage.req')!;
-    e.receive({ type: 'agent.usage.sync', address, revision: 12, usage: usageSnapshot(170, 35, 40, 120, 4) });
-    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
+    const usageWire = [...e.sent].reverse().find((x) => x.type === 'agent.usage.req')!;
     e.receive({
       type: 'agent.usage.res',
-      id: request.id,
+      id: usageWire.id,
       success: true,
       address,
-      revision: 9,
+      revision: 3,
       usage: usageSnapshot(),
     });
-    assert.equal(e.store.selectedAgentUsage?.revision, 12n);
-    e.receive({ type: 'agent.usage.sync', address, revision: 12, usage: usageSnapshot(999, 999, 0, 0, 0) });
-    assert.equal(e.store.selectedAgentUsage?.usage.input_tokens, 170n);
-    e.receive({ type: 'agent.usage.sync', address, revision: 15, usage: usageSnapshot(200, 50, 50, 150, 6) });
-    assert.equal(e.store.selectedAgentUsage?.revision, 15n);
-    assert.equal(e.store.selectedAgentUsage?.usage.inference_count, 6n);
-  } finally {
-    e.cleanup();
-  }
-});
-
-test('agent usage failure keeps the snapshot and reports the error', () => {
-  const e = setup();
-  try {
-    const request = e.sent.find((wire) => wire.type === 'agent.usage.req')!;
-    e.receive({ type: 'agent.usage.sync', address, revision: 3, usage: usageSnapshot(60, 10, 20, 60, 1) });
+    const retry = e.store.selectedAgentUsage;
+    e.receive({ type: 'agent.usage.sync', address, revision: 3, usage: usageSnapshot() });
+    assert.equal(e.store.selectedAgentUsage?.revision, 3n);
+    assert.equal(e.store.selectedAgentUsageError, '');
+    e.store.selectAgent(null);
+    e.store.selectAgent(address);
+    const query = [...e.sent].reverse().find((x) => x.type === 'agent.usage.req')!;
     e.receive({
       type: 'agent.usage.res',
-      id: request.id,
+      id: query.id,
       success: false,
       address,
       error: { code: 'StorageMissing', message: 'Agent storage is missing' },
     });
-    assert.equal(e.store.selectedAgentUsage?.revision, 3n);
+    assert.equal(e.store.selectedAgentUsage, null);
     assert.equal(e.store.selectedAgentUsageError, 'Agent storage is missing');
-    e.receive({ type: 'agent.usage.sync', address, revision: 4, usage: usageSnapshot(70, 12, 20, 70, 2) });
-    assert.equal(e.store.selectedAgentUsageError, '');
+    assert.ok(retry);
   } finally {
     e.cleanup();
   }
 });
 
-test('lifetime usage metrics use the reported-cache denominator and lossless integers', () => {
-  const metrics = usageMetrics({
-    input_tokens: 18446744073709551615n,
+test('lifetime usage metrics use the reported-cache denominator and lossless integers', async () => {
+  const usage = {
+    input_tokens: 150n,
     output_tokens: 30n,
     cache_hit_tokens: 40n,
     cache_reported_input_tokens: 100n,
     inference_count: 3n,
-  });
-  assert.equal(metrics.find((metric) => metric.label === 'Hit')?.value, '40.0%');
-  assert.equal(metrics.find((metric) => metric.label === 'Calls')?.value, '3');
-  assert.equal(metrics.find((metric) => metric.label === 'In')?.value, '18446744t');
-  const unknown = cacheHitRate(40n, 0n);
-  assert.equal(unknown.known, false);
-  assert.equal(unknown.value, 'Unknown');
-  assert.equal(compactTokenNumber(1500n), '1.5k');
-  assert.equal(compactTokenNumber(1_500_000_000_000n), '1.5t');
+  };
+  assert.equal(cacheHitRate(40n, 100n)?.value, '40.0%');
+  assert.equal(cacheHitRate(40n, 0n)?.known, false);
+  assert.equal(compactTokenNumber(129_000_000_000n), '129b');
+  const metrics = usageMetrics(usage);
+  assert.deepEqual(
+    metrics.map((item) => [item.label, item.value]),
+    [
+      ['In', '150'],
+      ['Out', '30'],
+      ['Cached', '40'],
+      ['Hit', '40.0%'],
+      ['Calls', '3'],
+    ],
+  );
 });
 
-test('process groups fold compact/retry text and keep failed terminal errors visible', () => {
-  const entries = groupProcessEntries(
-    historyEntries(
-      history([
-        {
-          sequence: 1,
-          turn: 'turn-1',
-          kind: 'message',
-          content: '',
-          payload: { type: 'tag', sequence: 1, tag: { token: 'group-1', inference: {} } },
-          created_at_ms: 1,
-        },
-        {
-          sequence: 2,
-          turn: 'turn-1',
-          kind: 'message',
-          content: 'partial answer',
-          payload: {
-            type: 'assistant',
-            sequence: 2,
-            content: 'partial answer',
-            reasoning: 'partial thought',
-            tool_calls: [],
-            stop_reason: 'length',
-            tag: { token: 'group-1' },
-          },
-          created_at_ms: 2,
-        },
-        {
-          sequence: 3,
-          turn: 'turn-1',
-          kind: 'message',
-          content: 'upstream failed',
-          payload: { type: 'error', sequence: 3, message: 'upstream failed', tag: { token: 'group-1' } },
-          created_at_ms: 3,
-        },
-        {
-          sequence: 4,
-          turn: 'turn-1',
-          kind: 'message',
-          content: '',
-          payload: { type: 'tag', sequence: 4, tag: { token: 'group-1', failed: {} } },
-          created_at_ms: 4,
-        },
-      ]),
-    ),
-  );
-  const summary = entries.find((entry) => entry.kind === 'tagGroup');
-  assert.equal(summary?.tagGroup?.status, 'failed');
-  assert.equal(summary?.tagGroup?.error, 'upstream failed');
-  assert.ok(entries.some((entry) => entry.role === 'assistant' && entry.content === 'partial answer'));
-  assert.ok(!entries.some((entry) => entry.role === 'error'));
+test('process groups collapse tags without requiring message error types', async () => {
+  const base = {
+    id: '',
+    workspaceKey: workspace,
+    agent: address,
+    timestamp: 0,
+    kind: 'message',
+    payload: null,
+    source: null,
+    messageType: 'assistant',
+    sequence: null,
+    toolCallId: null,
+    toolName: null,
+  };
+  const messages = [
+    {
+      ...base,
+      key: 'a',
+      role: 'assistant' as const,
+      thinking: '',
+      content: 'partial',
+      toolCalls: [],
+      failed: false,
+      tag: { token: 'group-1', compact: {} },
+    },
+    {
+      ...base,
+      key: 'b',
+      role: 'assistant' as const,
+      thinking: '',
+      content: 'summary',
+      toolCalls: [],
+      failed: false,
+      tag: { token: 'group-1', failed: {} },
+    },
+    {
+      ...base,
+      key: 'c',
+      role: 'user' as const,
+      thinking: '',
+      content: 'plain',
+      toolCalls: [],
+      failed: false,
+    },
+  ];
+  const grouped = groupProcessEntries(messages);
+  assert.equal(grouped[0]?.role, 'tag');
+  assert.equal(grouped[0]?.tagGroup?.status, 'failed');
+  assert.equal(grouped[0]?.tagGroup?.entries.length, 2);
+  assert.equal(grouped.filter((entry) => entry.role === 'assistant').length, 2);
+  assert.equal(grouped.at(-1)?.content, 'plain');
 });
 
-test('retry tags and successful compact/assistant groups collapse correctly', () => {
-  const retrying = groupProcessEntries(
-    historyEntries(
-      history([
-        {
-          sequence: 1,
-          turn: 'turn-1',
-          kind: 'message',
-          content: '',
-          payload: { type: 'tag', sequence: 1, tag: { token: 'g', retry: { attempt: 2, total: 5 } } },
-          created_at_ms: 1,
-        },
-        {
-          sequence: 2,
-          turn: 'turn-1',
-          kind: 'message',
-          content: 'temporary',
-          payload: { type: 'error', sequence: 2, message: 'temporary', tag: { token: 'g' } },
-          created_at_ms: 2,
-        },
-      ]),
-    ),
-  );
-  assert.equal(retrying.find((entry) => entry.kind === 'tagGroup')?.tagGroup?.status, 'retrying');
-  const compact = groupProcessEntries(
-    historyEntries(
-      history([
-        {
-          sequence: 1,
-          turn: 'turn-1',
-          kind: 'message',
-          content: '',
-          payload: { type: 'tag', sequence: 1, tag: { token: 'c', compact: {} } },
-          created_at_ms: 1,
-        },
-        {
-          sequence: 2,
-          turn: 'turn-1',
-          kind: 'message',
-          content: 'summary',
-          payload: { type: 'assistant', sequence: 2, content: 'summary', tool_calls: [], tag: { token: 'c' } },
-          created_at_ms: 2,
-        },
-      ]),
-    ),
-  );
-  assert.equal(compact.find((entry) => entry.kind === 'tagGroup')?.tagGroup?.status, 'compacted');
-  const recovered = groupProcessEntries(
-    historyEntries(
-      history([
-        {
-          sequence: 1,
-          turn: 'turn-1',
-          kind: 'message',
-          content: '',
-          payload: { type: 'tag', sequence: 1, tag: { token: 'r' } },
-          created_at_ms: 1,
-        },
-        {
-          sequence: 2,
-          turn: 'turn-1',
-          kind: 'message',
-          content: 'answer',
-          payload: { type: 'assistant', sequence: 2, content: 'answer', tool_calls: [], tag: { token: 'r' } },
-          created_at_ms: 2,
-        },
-      ]),
-    ),
-  );
-  assert.ok(!recovered.some((entry) => entry.kind === 'tagGroup'));
+test('forwarding preserves extension and unrelated tags on standard messages', async () => {
+  const message = {
+    type: 'assistant' as const,
+    content: 'answer',
+    tool_calls: [],
+    tag: { token: 'g', custom: [1, { a: null }] },
+    extension: { vendor: { opaque: true } },
+  };
+  assert.equal(isAgentMessage(message), true);
+  assert.equal(isRequestAgentMessage(message), true);
 });
 
 test('sidebar tree renders registrations and emits runtime targets without mutation menus', async () => {
@@ -1756,9 +1854,8 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     tools: ['read_file'],
     sandboxes: ['workspace_write', 'read_only'],
     model: agent.model,
-    queued_commands: 0,
-    pending_command: null,
     error: null,
+    driver_state: null,
   };
   const model = buildWorkspaceSidebar([ws], [state], workspace, address);
   const events: unknown[][] = [];

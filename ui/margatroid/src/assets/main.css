@@ -4042,3 +4042,42 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.driver-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--mg-border-l1);
+  border-radius: 10px;
+  background: var(--mg-bg-l2);
+}
+
+.driver-phase {
+  color: var(--mg-text-secondary);
+  font-size: 12px;
+}
+
+.driver-notice-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  color: var(--mg-text-primary);
+  font-size: 12px;
+}
+
+.driver-notice-error strong {
+  color: var(--mg-error);
+}
+
+.driver-notice-error span {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.driver-notice-error small {
+  color: var(--mg-text-quaternary);
+  font-family: var(--mg-mono, monospace);
+}

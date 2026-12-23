@@ -10,7 +10,6 @@ export interface TagGroupInfo {
   status: TagGroupStatus;
   attempt: number | null;
   total: number | null;
-  error: string | null;
   entries: ConversationEntry[];
 }
 
@@ -25,24 +24,11 @@ function hasTagField(tag: AgentTag | null | undefined, field: string): boolean {
   return isRecord(tag) && field in tag;
 }
 
-function isFailedTag(tag: AgentTag | null | undefined): boolean {
-  return isRecord(tag) && isRecord(tag.failed);
-}
-
-function groupFailed(entries: ConversationEntry[]): boolean {
-  return entries.some((entry) => isFailedTag(entry.tag));
-}
-
-function groupCompact(entries: ConversationEntry[]): boolean {
-  return entries.some((entry) => hasTagField(entry.tag, 'compact'));
-}
-
 /**
- * Collapse tagged Agent messages into Driver process groups. A group is keyed
- * by tag.token and keeps every real sequence for its expandable history. The
- * assistant/tool rows of a successful inference group are emitted directly;
- * a failed group keeps its summary visible so the terminal error is never
- * hidden by partial assistant output.
+ * Collapse tagged standard messages into Driver process groups keyed by
+ * `tag.token`. Driver errors and retry phases now arrive through
+ * `driver_state`/`agent.driver.notify`; tags are optional metadata and never
+ * required. Every entry stays ordered by the evaluated Block order.
  */
 export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMessage[] {
   const groups = new Map<string, { entries: ConversationEntry[]; first: number }>();
@@ -57,18 +43,12 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
 
   const summaries = new Map<string, TagGroupMessage>();
   for (const [token, group] of groups) {
-    const compact = groupCompact(group.entries);
-    const failed = groupFailed(group.entries);
+    const compact = group.entries.some((entry) => hasTagField(entry.tag, 'compact'));
+    const failed = group.entries.some((entry) => hasTagField(entry.tag, 'failed'));
     const hasAssistant = group.entries.some((entry) => entry.role === 'assistant');
-    const hasFullAssistant = group.entries.some(
-      (entry) =>
-        entry.role === 'assistant' && (entry.kind !== 'stream' || entry.payload !== null),
-    );
     let retryAttempt: number | null = null;
     let retryTotal: number | null = null;
-    let error: string | null = null;
     for (const entry of group.entries) {
-      if (entry.role === 'error') error = entry.content;
       const retry = isRecord(entry.tag) && isRecord(entry.tag.retry) ? entry.tag.retry : null;
       if (!retry) continue;
       retryAttempt = typeof retry.attempt === 'number' ? retry.attempt : retryAttempt;
@@ -78,10 +58,10 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
     const status: TagGroupStatus = failed
       ? 'failed'
       : compact
-        ? hasFullAssistant
+        ? hasAssistant
           ? 'compacted'
           : 'compacting'
-        : hasFullAssistant
+        : hasAssistant
           ? 'processing'
           : retryAttempt !== null
             ? 'retrying'
@@ -100,7 +80,6 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
       payload: null,
       source: null,
       messageType: 'tag',
-      sequence: first.sequence,
       toolCallId: null,
       toolName: null,
       tag: first.tag ?? null,
@@ -110,7 +89,6 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
         status,
         attempt: retryAttempt,
         total: retryTotal,
-        error,
         entries: group.entries,
       },
     });
@@ -131,8 +109,12 @@ export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMess
       const summary = summaries.get(token);
       if (summary) output.push(summary);
     }
-    if (groupCompact(group.entries) && !groupFailed(group.entries)) continue;
-    if (message.role === 'tag' || message.role === 'error') continue;
+    if (
+      group.entries.some((entry) => hasTagField(entry.tag, 'compact')) &&
+      !group.entries.some((entry) => hasTagField(entry.tag, 'failed'))
+    )
+      continue;
+    if (message.role === 'tag') continue;
     output.push(message);
   }
   return output;

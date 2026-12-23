@@ -6,6 +6,7 @@ import { useWorkbenchStore } from '@/stores/workbench';
 import { isRecord } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
 import { cacheHitRate, formatTokenCount } from '@/lib/usage';
+import { driverStateLabel } from '@/lib/driverState';
 
 const store = useWorkbenchStore();
 const {
@@ -14,7 +15,8 @@ const {
   selectedAgentName,
   selectedWorkspace,
   visibleMessages,
-  historyCursors,
+  memoryHasOlder,
+  selectedMemoryError,
   toolDefinitions,
   taskStates,
   sandboxOptions,
@@ -62,11 +64,9 @@ const history = computed<InfoHistoryRow[]>(() =>
     created_at_ms: entry.timestamp,
   })),
 );
-const hasOlder = computed(() => {
-  const cursor = historyCursors.value.get(address.value);
-  return cursor === undefined || cursor.before !== null;
-});
+const hasOlder = computed(() => memoryHasOlder.value);
 const sandboxActive = computed(() => agent.value?.sandbox ?? null);
+const driverStateText = computed(() => driverStateLabel(agent.value?.driver_state));
 
 function payloadOf(message: InfoHistoryRow): Record<string, unknown> {
   return isRecord(message.payload) ? message.payload : {};
@@ -87,10 +87,10 @@ function historyPreview(message: InfoHistoryRow): string {
       .join(', ');
     return `tool calls: ${names}`;
   }
-  if (typeof payload.tool_name === 'string')
-    return `${payload.tool_name} ${typeof payload.arguments === 'string' ? payload.arguments : ''}`.trim();
-  if (payload.type === 'tag') return `tag ${JSON.stringify(payload.tag ?? {})}`;
-  if (Array.isArray(payload.messages)) return `inject ${payload.messages.length} message(s)`;
+  if (typeof payload.tool_name === 'string') {
+    const content = typeof payload.content === 'string' ? payload.content : '';
+    return `${payload.tool_name}${content ? ` · ${content.slice(0, 80)}` : ''}`;
+  }
   if (typeof payload.content === 'string' && payload.content.trim())
     return payload.content.replace(/\s+/g, ' ');
   if (typeof payload.reasoning === 'string' && payload.reasoning.trim())
@@ -197,6 +197,9 @@ onMounted(async () => {
         </div>
         <div>
           <span>Sandbox</span><code>{{ sandboxActive ?? 'none' }}</code>
+        </div>
+        <div>
+          <span>Driver state</span><code>{{ driverStateText || 'idle' }}</code>
         </div>
         <div>
           <span>Context</span
@@ -314,9 +317,12 @@ onMounted(async () => {
 
       <section class="info-section">
         <h3>
-          <History :size="14" /> History <span>{{ history.length }}</span>
+          <History :size="14" /> Context <span>{{ history.length }}</span>
           <span v-if="olderPending" class="info-loading">loading…</span>
         </h3>
+        <p v-if="selectedMemoryError" class="info-error">
+          Context error · {{ selectedMemoryError }}
+        </p>
         <div
           ref="historyList"
           class="info-history"
@@ -325,19 +331,17 @@ onMounted(async () => {
         >
           <details v-for="message in history" :key="message.key" class="info-history-entry">
             <summary class="info-history-row">
-              <span class="info-history-time">{{
+              <span v-if="message.created_at_ms > 0" class="info-history-time">{{
                 formatRecordTime(message.created_at_ms, true)
               }}</span>
               <span class="info-badge">{{ messageType(message) }}</span>
-              <span class="info-history-seq">{{
-                message.sequence === null ? 'live' : `#${message.sequence}`
-              }}</span>
+              <span class="info-history-seq">context</span>
               <span class="info-history-text">{{ historyPreview(message) }}</span>
               <ChevronRight class="info-history-caret" :size="12" />
             </summary>
             <pre class="info-history-detail">{{ historyDetail(message) }}</pre>
           </details>
-          <p v-if="!history.length" class="info-empty">No persisted history.</p>
+          <p v-if="!history.length" class="info-empty">No context messages.</p>
         </div>
       </section>
     </div>

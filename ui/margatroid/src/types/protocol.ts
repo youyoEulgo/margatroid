@@ -59,7 +59,6 @@ export interface UserImage {
   data: string;
 }
 interface AgentMessageBase {
-  sequence?: number;
   tag?: AgentTag;
   extension?: Record<string, unknown>;
 }
@@ -85,19 +84,8 @@ export type BasicAgentMessage = AgentMessageBase &
         failed: boolean;
       }
   );
-type WithoutSequence<T> = T extends unknown ? Omit<T, 'sequence'> : never;
-export type RequestAgentMessage = WithoutSequence<BasicAgentMessage>;
-export type AgentMessage =
-  | BasicAgentMessage
-  | (AgentMessageBase & {
-      type: 'error';
-      message: string;
-      request_id?: string | null;
-      code?: string;
-      details?: unknown;
-    })
-  | (AgentMessageBase & { type: 'inject'; messages: BasicAgentMessage[] })
-  | (AgentMessageBase & { type: 'tag'; tag: AgentTag });
+export type RequestAgentMessage = BasicAgentMessage;
+export type AgentMessage = BasicAgentMessage;
 export interface AgentCreator {
   address: string;
   task_id: string;
@@ -112,38 +100,15 @@ export interface AgentTag {
 export interface AgentState {
   workspace: WorkspaceRef;
   agent: string;
-  creator?: AgentCreator | null;
+  creator: AgentCreator;
   status: 'starting' | 'running' | 'closing';
   turn: string | null;
   sandbox: string | null;
   tools: string[];
   sandboxes: string[];
   model?: AgentModel | null;
-  queued_commands: number;
-  pending_command: string | null;
-  context_window_tokens?: number | null;
   error?: ProtocolError | null;
-}
-export interface HistoryMessage {
-  sequence: number;
-  turn: string | null;
-  type?: string;
-  source?: string;
-  kind: string;
-  content: string;
-  payload: unknown;
-  created_at_ms: number;
-}
-export interface AgentHistory {
-  workspace: WorkspaceRef;
-  agent: string;
-  messages: HistoryMessage[];
-}
-export interface BackendState {
-  workspace_definitions: WorkspaceConfig[];
-  workspaces: WorkspaceInfo[];
-  agents: AgentState[];
-  histories: AgentHistory[];
+  driver_state?: unknown;
 }
 export interface LogRecord {
   timestamp_millis: number;
@@ -212,6 +177,7 @@ export interface AgentInfo {
   sandbox: string | null;
   model: AgentModel | null;
   error: ProtocolError | null;
+  driver_state: unknown;
 }
 export interface AgentTarget {
   address: string;
@@ -291,7 +257,6 @@ export interface AgentModelSetRequest {
 export interface AgentBlockCreateRequest {
   address: string;
   block: string;
-  temporary?: boolean;
 }
 export interface AgentBlockMessagesRequest {
   address: string;
@@ -311,10 +276,17 @@ export interface AgentBlockRequest {
   address: string;
   block: string;
 }
+export interface AgentBlockSnapshotRequest {
+  address: string;
+  name?: string;
+}
 export interface AgentBlockRestoreRequest {
   address: string;
-  block: string;
   id: number | bigint;
+}
+export interface AgentDriverSendRequest {
+  address: string;
+  value: unknown;
 }
 export interface AgentToolImportRequest {
   address: string;
@@ -366,7 +338,7 @@ export type ClientMessage =
     }
   | { type: 'agent.usage.req'; id: string; message: AgentTarget }
   | {
-      type: 'agent.history.req' | 'agent.log.req' | 'agent.mcl.req';
+      type: 'agent.log.req' | 'agent.mcl.req';
       id: string;
       message: AgentTarget & RangeQuery;
     }
@@ -388,12 +360,12 @@ export type ClientMessage =
   | { type: 'agent.block.edit'; id: string; message: AgentBlockEditRequest }
   | { type: 'agent.block.set'; id: string; message: AgentBlockMessagesRequest }
   | { type: 'agent.block.append'; id: string; message: AgentBlockMessagesRequest }
-  | { type: 'agent.block.snapshot'; id: string; message: AgentBlockRequest }
-  | { type: 'agent.block.snapshots'; id: string; message: AgentBlockRequest }
+  | { type: 'agent.block.snapshot'; id: string; message: AgentBlockSnapshotRequest }
+  | { type: 'agent.block.snapshots'; id: string; message: AgentTarget }
   | { type: 'agent.block.restore'; id: string; message: AgentBlockRestoreRequest }
   | { type: 'agent.turn.start'; id: string; message: AgentTarget }
   | { type: 'agent.turn.finish'; id: string; message: AgentTarget & { turn: string } }
-  | { type: 'agent.wake'; id: string; message: AgentTarget }
+  | { type: 'agent.driver.send'; id: string; message: AgentDriverSendRequest }
   | { type: 'agent.tool.import'; id: string; message: AgentToolImportRequest }
   | { type: 'agent.tool.call'; id: string; message: AgentToolCallRequest };
 type Failure = { success: false; error: ProtocolError };
@@ -441,7 +413,6 @@ export type ServerMessage =
   | ({ type: 'agent.usage.res'; id: string } & AgentTarget &
       ({ success: true; revision: bigint; usage: AgentTokenUsage } | Failure))
   | ({ type: 'agent.usage.sync'; revision: bigint; usage: AgentTokenUsage } & AgentTarget)
-  | ({ type: 'agent.history.res' } & Page<HistoryMessage>)
   | ({ type: 'agent.log.res' } & Page<AgentLogRecord>)
   | ({ type: 'agent.mcl.res' } & Page<AgentMclRecord>)
   | ({ type: 'agent.log.sync'; records: AgentLogRecord[] } & AgentTarget)
@@ -459,7 +430,7 @@ export type ServerMessage =
       turn: string | null;
       tag: AgentTag | null;
       generation: string;
-      sequence: number;
+      sequence: bigint;
       content: string;
       reasoning: string;
     } & AgentTarget)
@@ -467,11 +438,11 @@ export type ServerMessage =
       type: 'agent.message.full.sync';
       turn: string | null;
       tag: AgentTag | null;
-      generation: string | null;
-      history_sequence: number | null;
-      message: AgentMessage;
-      error: ProtocolError | null;
+      generation: string;
+      message: AgentMessage & { type: 'assistant' };
     } & AgentTarget)
+  | { type: 'agent.driver.notify'; address: string; value: unknown }
+  | { type: 'agent.block.sync'; address: string; revision: bigint }
   | ({ type: 'agent.message.send.result' } & OperationResult<true>)
   | ({ type: 'agent.evaluate.result' } & OperationResult<BasicAgentMessage[]>)
   | ({ type: 'agent.config.get.result' } & OperationResult<Record<string, unknown>>)
@@ -491,7 +462,7 @@ export type ServerMessage =
   | ({ type: 'agent.block.restore.result' } & OperationResult<true>)
   | ({ type: 'agent.turn.start.result' } & OperationResult<string>)
   | ({ type: 'agent.turn.finish.result' } & OperationResult<true>)
-  | ({ type: 'agent.wake.result' } & OperationResult<true>)
+  | ({ type: 'agent.driver.send.result' } & OperationResult<true>)
   | ({ type: 'agent.tool.import.result' } & OperationResult<true>)
   | ({ type: 'agent.tool.call.result' } & OperationResult<BasicAgentMessage[]>)
   | ({ type: 'model.config.res'; id: string } & ({ success: true; content: string } | Failure))
@@ -514,7 +485,6 @@ const optionalNullableString = (value: unknown): boolean =>
   value === undefined || nullableString(value);
 const integer = (value: unknown): boolean =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const positiveInteger = (value: unknown): boolean => integer(value) && (value as number) >= 1;
 const control = /\p{Cc}/u;
 const identifier = (value: unknown): value is string =>
   string(value) && value.length > 0 && value.length <= 512 && !/^\s*$/u.test(value) && !control.test(value);
@@ -622,31 +592,46 @@ const agentUiBundle = (v: unknown): boolean =>
       /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.data),
   ) &&
   v.files.some((file) => isRecord(file) && file.path === 'index.html');
+const toolScriptPath = (value: unknown): boolean =>
+  string(value) &&
+  /^\/(?!.*(?:^|\/)\.\.(?:\/|$))[^\p{Cc}]*$/u.test(value);
 const agentInfo = (v: unknown): boolean =>
   isRecord(v) &&
+  exactKeys(v, [
+    'address', 'workspace', 'creator', 'status', 'tools', 'sandboxes', 'sandbox', 'model', 'error',
+    'driver_state',
+  ]) &&
   target(v) &&
   nodePath(v.workspace) &&
   isRecord(v.creator) &&
+  exactKeys(v.creator, ['address', 'task_id']) &&
   nodePath(v.creator.address) &&
   identifier(v.creator.task_id) &&
   ['starting', 'running', 'closing'].includes(String(v.status)) &&
   errorOrNull(v.error) &&
+  'driver_state' in v &&
   Array.isArray(v.tools) &&
   v.tools.every(
     (t) =>
       isRecord(t) &&
+      exactKeys(t, ['alias', 'script_path', 'description', 'input_schema', 'owner_task_id', 'binding']) &&
       string(t.alias) &&
-      absolutePath(t.script_path) &&
+      toolScriptPath(t.script_path) &&
       string(t.description) &&
       isRecord(t.input_schema) &&
       nullableString(t.owner_task_id) &&
       'binding' in t,
   ) &&
   Array.isArray(v.sandboxes) &&
-  v.sandboxes.every((s) => isRecord(s) && string(s.alias) && string(s.path)) &&
+  v.sandboxes.every(
+    (s) => isRecord(s) && exactKeys(s, ['alias', 'path']) && string(s.alias) && string(s.path),
+  ) &&
   nullableString(v.sandbox) &&
   (v.model === null ||
     (isRecord(v.model) &&
+      exactKeys(v.model, [
+        'id', 'model', 'provider', 'api_type', 'context_window_tokens', 'thinking', 'reasoning_effort',
+      ]) &&
       string(v.model.id) &&
       string(v.model.model) &&
       string(v.model.provider) &&
@@ -666,15 +651,6 @@ const tasks = (v: unknown): boolean =>
       Array.isArray(t.output) &&
       errorOrNull(t.error),
   );
-const historyRecord = (v: unknown): boolean =>
-  isRecord(v) &&
-  integer(v.sequence) &&
-  nullableString(v.turn) &&
-  v.kind === 'message' &&
-  string(v.content) &&
-  integer(v.created_at_ms) &&
-  isAgentMessage(v.payload) &&
-  v.payload.sequence === v.sequence;
 const logRecord = (v: unknown): boolean =>
   isRecord(v) &&
   integer(v.sequence) &&
@@ -715,10 +691,9 @@ function images(value: unknown): boolean {
   );
 }
 const messageBase = (value: Record<string, unknown>, allowed: readonly string[]): boolean => {
-  if ('replay' in value || 'images' in value) return false;
-  if (value.sequence !== undefined && !positiveInteger(value.sequence)) return false;
-  if (value.tag !== undefined && !isRecord(value.tag)) return false;
-  if (value.extension !== undefined && !isRecord(value.extension)) return false;
+  if ('replay' in value || 'images' in value || 'sequence' in value) return false;
+  if ('tag' in value && !isRecord(value.tag)) return false;
+  if ('extension' in value && !isRecord(value.extension)) return false;
   return Object.keys(value).every((key) => allowed.includes(key));
 };
 const messageTokenUsage = (v: unknown): boolean => {
@@ -747,10 +722,10 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
   if (!isRecord(value) || !string(value.type)) return false;
   switch (value.type) {
     case 'system':
-      return messageBase(value, ['type', 'content', 'sequence', 'tag', 'extension']) && string(value.content);
+      return messageBase(value, ['type', 'content', 'tag', 'extension']) && string(value.content);
     case 'user':
       return (
-        messageBase(value, ['type', 'content', 'data', 'sequence', 'tag', 'extension']) &&
+        messageBase(value, ['type', 'content', 'data', 'tag', 'extension']) &&
         string(value.content) &&
         images(value.data)
       );
@@ -758,7 +733,7 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
       return (
         messageBase(value, [
           'type', 'request_id', 'content', 'reasoning', 'tool_calls', 'usage', 'stop_reason',
-          'sequence', 'tag', 'extension',
+          'tag', 'extension',
         ]) &&
         optionalNullableString(value.request_id) &&
         optionalNullableString(value.content) &&
@@ -770,7 +745,7 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
       );
     case 'tool_call':
       return (
-        messageBase(value, ['type', 'data', 'tool_call_id', 'tool_name', 'content', 'failed', 'sequence', 'tag', 'extension']) &&
+        messageBase(value, ['type', 'data', 'tool_call_id', 'tool_name', 'content', 'failed', 'tag', 'extension']) &&
         string(value.content) &&
         string(value.tool_call_id) &&
         string(value.tool_name) &&
@@ -782,37 +757,10 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
   }
 }
 export function isRequestAgentMessage(value: unknown): value is RequestAgentMessage {
-  return isBasicAgentMessage(value) && !('sequence' in value);
+  return isBasicAgentMessage(value);
 }
 export function isAgentMessage(value: unknown): value is AgentMessage {
-  if (!isRecord(value) || !string(value.type)) return false;
-  switch (value.type) {
-    case 'system':
-    case 'user':
-    case 'assistant':
-    case 'tool_call':
-      return isBasicAgentMessage(value);
-    case 'error':
-      return (
-        messageBase(value, ['type', 'message', 'request_id', 'code', 'details', 'sequence', 'tag', 'extension']) &&
-        string(value.message) &&
-        optionalNullableString(value.request_id) &&
-        (value.code === undefined || string(value.code))
-      );
-    case 'inject':
-      return (
-        messageBase(value, ['type', 'messages', 'sequence', 'tag', 'extension']) &&
-        Array.isArray(value.messages) &&
-        value.messages.every(isBasicAgentMessage)
-      );
-    case 'tag':
-      return (
-        messageBase(value, ['type', 'tag', 'sequence', 'extension']) &&
-        isRecord(value.tag)
-      );
-    default:
-      return false;
-  }
+  return isBasicAgentMessage(value);
 }
 const TOKEN_USAGE_FIELDS = [
   'input_tokens',
@@ -868,7 +816,10 @@ function parseWireJson(raw: string): unknown {
       (parent.type === 'agent.usage.res' || parent.type === 'agent.usage.sync');
     const blockSnapshotId =
       key === 'snapshot_id' && 'upstream_id' in parent && 'file_name' in parent;
-    if (!usageField && !usageRevisionField && !blockSnapshotId) return value;
+    const blockSyncRevision = key === 'revision' && parent.type === 'agent.block.sync';
+    const chunkSequence = key === 'sequence' && parent.type === 'agent.message.chunk.sync';
+    if (!usageField && !usageRevisionField && !blockSnapshotId && !blockSyncRevision && !chunkSequence)
+      return value;
     const source = context?.source;
     if (typeof source === 'string' && /^-?\d+$/.test(source)) return BigInt(source);
     if (Number.isSafeInteger(value)) return BigInt(value);
@@ -900,6 +851,19 @@ const clientInfo = (v: unknown): boolean =>
   v.name !== '..' &&
   v.client_type === 'webui';
 const exact = (v: Record<string, unknown>, keys: string[]): boolean => exactKeys(v, keys);
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right))
+    return left.length === right.length && left.every((item, index) => deepEqual(item, right[index]));
+  if (isRecord(left) && isRecord(right)) {
+    const keys = Object.keys(left);
+    return (
+      keys.length === Object.keys(right).length &&
+      keys.every((key) => key in right && deepEqual(left[key], right[key]))
+    );
+  }
+  return false;
+}
 export function parseServerMessage(raw: string): ServerMessage | null {
   try {
     const v: unknown = parseWireJson(raw);
@@ -1056,9 +1020,6 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           tokenUsage(v.usage) &&
           (v.revision !== 0n || zeroTokenUsage(v.usage));
         break;
-      case 'agent.history.res':
-        valid = page(historyRecord);
-        break;
       case 'agent.log.res':
         valid = page(logRecord);
         break;
@@ -1080,7 +1041,22 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           v.records.every(auditRecord);
         break;
       case 'agent.message.send.result':
+      case 'agent.driver.send.result':
         valid = operation(trueData);
+        break;
+      case 'agent.driver.notify':
+        valid =
+          exact(v, ['type', 'address', 'value']) &&
+          target(v) &&
+          'value' in v;
+        break;
+      case 'agent.block.sync':
+        valid =
+          exact(v, ['type', 'address', 'revision']) &&
+          target(v) &&
+          typeof v.revision === 'bigint' &&
+          v.revision >= 0n &&
+          v.revision <= U64_MAX;
         break;
       case 'agent.evaluate.result':
         valid = operation(basicMessages);
@@ -1106,7 +1082,6 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       case 'agent.block.snapshot.result':
       case 'agent.block.restore.result':
       case 'agent.turn.finish.result':
-      case 'agent.wake.result':
       case 'agent.tool.import.result':
         valid = operation(trueData);
         break;
@@ -1126,24 +1101,26 @@ export function parseServerMessage(raw: string): ServerMessage | null {
           nullableString(v.turn) &&
           (v.tag === null || isRecord(v.tag)) &&
           string(v.generation) &&
-          positiveInteger(v.sequence) &&
+          typeof v.sequence === 'bigint' &&
+          v.sequence >= 1n &&
+          v.sequence <= U64_MAX &&
           string(v.content) &&
           string(v.reasoning) &&
           (v.content.length > 0 || v.reasoning.length > 0);
         break;
       case 'agent.message.full.sync':
         valid =
-          exact(v, ['type', 'address', 'turn', 'tag', 'generation', 'history_sequence', 'message', 'error']) &&
+          exact(v, ['type', 'address', 'turn', 'tag', 'generation', 'message']) &&
           target(v) &&
-          nullableString(v.turn) &&
+          (v.turn === null || identifier(v.turn)) &&
           (v.tag === null || isRecord(v.tag)) &&
-          nullableString(v.generation) &&
-          (v.history_sequence === null || integer(v.history_sequence)) &&
+          identifier(v.generation) &&
+          isRecord(v.message) &&
+          v.message.type === 'assistant' &&
           isAgentMessage(v.message) &&
-          errorOrNull(v.error) &&
-          !(v.generation === null && v.tag !== null) &&
-          !(v.history_sequence !== null && (v.generation !== null || v.tag !== null)) &&
-          (v.history_sequence === null || v.message.sequence === v.history_sequence);
+          (v.tag === null
+            ? !('tag' in v.message)
+            : isRecord(v.message.tag) && deepEqual(v.message.tag, v.tag));
         break;
       case 'model.config.res':
         if (!reply) break;

@@ -21,7 +21,7 @@ interface SchemaField {
   required: boolean;
 }
 
-const BLOCK = "conversation";
+const BLOCK = "recent";
 const emit = defineEmits<{ close: [] }>();
 const store = useWorkbenchStore();
 const { selectedAgent, selectedAgentReady, toolDefinitions } =
@@ -327,11 +327,9 @@ const sessionExpressionPreview = computed(() =>
   ),
 );
 
-// Never propagate a persisted row's history identity to a new write.
-function writableCopy(message: BasicAgentMessage) {
-  const copy = { ...message };
-  delete copy.sequence;
-  return copy;
+// Copy a displayed message without mutating the evaluated response object.
+function writableCopy(message: BasicAgentMessage): RequestAgentMessage {
+  return { ...message };
 }
 
 function startEdit(mode: EditMode, value: unknown) {
@@ -405,10 +403,13 @@ async function loadBlockDraft() {
   busy.value = true;
   sessionNotice.value = "";
   try {
-    const messages = await store.evaluateAgent(BLOCK);
-    startEdit("replace", messages.map(writableCopy));
+    const block = await store.readAgentBlock(BLOCK);
+    sessionMessages.value = block.messages;
+    blockRevision.value = block.revision;
+    sessionIndex.value = null;
+    startEdit("replace", block.messages.map(writableCopy));
   } catch (error) {
-    sessionNotice.value = error instanceof Error ? error.message : "Could not read conversation";
+    sessionNotice.value = error instanceof Error ? error.message : "Could not read the Block";
   } finally {
     busy.value = false;
   }
@@ -427,19 +428,20 @@ async function changeSelected(remove: boolean) {
   if (index === null || !row || !canEditRow.value || !checkBlockTarget || busy.value || sessionLoading.value) return;
   const replacement = remove ? null : draftMessage();
   if (!remove && !replacement) return;
-  if (remove && !window.confirm(`Delete message #${index} (${row.type}) from conversation? Saved chat history will not change.`)) return;
+  if (remove && !window.confirm(`Delete message #${index} (${row.type}) from the ${BLOCK} Block?`)) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     checkBlockTarget();
     await store.editAgentBlockMessage(BLOCK, index, blockRevision.value, replacement);
     await refreshContext(`Message #${index} ${remove ? 'deleted' : 'updated'}.`, index);
+    void store.refreshAgentView();
   } catch (error) {
     if (isRecord(error) && error.code === "BlockConflict") {
       blockRevision.value = "";
       sessionNotice.value = remove
-        ? "Context changed. Reload conversation and select the message again."
-        : "Context changed. Copy your draft, cancel and reload conversation before editing again.";
+        ? "Context changed. Reload the Block and select the message again."
+        : "Context changed. Copy your draft, cancel and reload the Block before editing again.";
     } else {
       sessionNotice.value = error instanceof Error ? error.message : "Message change not confirmed";
     }
@@ -483,7 +485,8 @@ async function appendSession() {
   sessionNotice.value = "";
   try {
     await store.appendAgentBlock(BLOCK, [message]);
-    await refreshContext("Message appended to conversation.");
+    await refreshContext("Message appended to the Block.");
+    void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block append failed";
@@ -495,12 +498,13 @@ async function appendSession() {
 async function replaceSessionBlock() {
   const messages = blockMessages();
   if (!messages || busy.value || sessionLoading.value) return;
-  if (!window.confirm(`Replace all of conversation with ${messages.length} messages? This overwrites any newer context. History is unchanged.`)) return;
+  if (!window.confirm(`Replace all of ${BLOCK} with ${messages.length} messages? This overwrites any newer context.`)) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, messages);
-    await refreshContext("Conversation block replaced.");
+    await refreshContext("Block replaced.");
+    void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block replacement failed";
@@ -511,12 +515,13 @@ async function replaceSessionBlock() {
 
 async function clearSessionBlock() {
   if (busy.value || sessionLoading.value) return;
-  if (!window.confirm("Clear all of conversation? The live context will be empty. History is unchanged.")) return;
+  if (!window.confirm("Clear all of ${BLOCK}? The live context will be empty.")) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, []);
-    await refreshContext("Conversation block cleared.");
+    await refreshContext("Block cleared.");
+    void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
       error instanceof Error ? error.message : "Block clear failed";
@@ -539,11 +544,13 @@ function readableField(item: Record<string, unknown>, key: string): string {
   return value === null || value === undefined ? "null" : String(value);
 }
 
+const snapshotName = ref("");
+
 async function loadSnapshots() {
   if (!selectedAgentReady.value || snapshotLoading.value) return;
   snapshotLoading.value = true;
   try {
-    const data = await store.listAgentBlockSnapshots(BLOCK);
+    const data = await store.listAgentBlockSnapshots();
     timeline.value = data.timeline;
     snapshots.value = data.snapshots;
   } catch (error) {
@@ -559,8 +566,10 @@ async function snapshotSession() {
   busy.value = true;
   snapshotNotice.value = "";
   try {
-    await store.snapshotAgentBlock(BLOCK);
-    snapshotNotice.value = "Block snapshot created.";
+    const name = snapshotName.value.trim() || undefined;
+    await store.snapshotAgentBlock(name);
+    snapshotName.value = "";
+    snapshotNotice.value = "Snapshot created for all Blocks.";
     await loadSnapshots();
   } catch (error) {
     snapshotNotice.value =
@@ -573,19 +582,24 @@ async function snapshotSession() {
 async function restoreSnapshot(item: Record<string, unknown>) {
   const id = snapshotIdOf(item);
   if (id === null || busy.value || snapshotLoading.value) return;
-  if (!window.confirm(`Restore snapshot ${id} over conversation and discard any context draft? History is unchanged.`)) return;
+  if (
+    !window.confirm(
+      `Restore snapshot ${id} over every Block for this Agent? Settings, model usage and running tasks are not rolled back.`,
+    )
+  )
+    return;
   busy.value = true;
   snapshotNotice.value = "";
   try {
-    await store.restoreAgentBlock(BLOCK, id);
+    await store.restoreAgentBlock(id);
     snapshotNotice.value =
-      "Block restored. Persisted history is unchanged.";
+      "All Blocks restored. Settings, model usage and running tasks are unchanged.";
     await loadSnapshots();
     endEdit();
     sessionLoaded.value = false;
     sessionExpression.value = BLOCK;
-    sessionMessages.value = [];
-    sessionIndex.value = null;
+    await loadSession();
+    void store.refreshAgentView();
   } catch (error) {
     snapshotNotice.value =
       error instanceof Error ? error.message : "Block restore failed";
@@ -604,6 +618,7 @@ const configStatus = ref("");
 const configError = ref("");
 const configBusy = ref(false);
 const conflict = ref(false);
+const latestConfig = ref<AgentConfigDocument | null>(null);
 const editor = ref<HTMLTextAreaElement | null>(null);
 const scrollTop = ref(0);
 const dirty = computed(() => !!config.value && draft.value !== config.value.content);
@@ -623,6 +638,7 @@ function setDocument(file: AgentConfigDocument) {
   config.value = file;
   draft.value = file.content;
   conflict.value = false;
+  latestConfig.value = null;
 }
 async function readConfig() {
   if (configBusy.value) return;
@@ -672,17 +688,32 @@ async function saveConfig() {
     const file = await store.readAgentConfig();
     checkConfigTarget.value();
     if (file.content !== text) {
+      config.value = file;
       conflict.value = true;
       throw new Error("Another writer changed the file after saving. Copy your draft before reloading.");
     }
-    setDocument(file);
-    configStatus.value = "Saved. Active model and sandbox unchanged.";
+    if (draft.value === text) {
+      setDocument(file);
+      configStatus.value = "Saved. Active model and sandbox unchanged.";
+    } else {
+      // Keep newer edits while moving the saved baseline to the reread file.
+      config.value = file;
+      configError.value = "";
+      configStatus.value = "Saved; newer edits remain unsaved.";
+    }
   } catch (error) {
     configStatus.value = "";
     if (saved) checkConfigTarget.value = undefined;
     if (isRecord(error) && error.code === "ConfigConflict") {
       conflict.value = true;
-      configError.value = "The Agent configuration changed. Your draft is intact. Copy it before reloading to review the latest file.";
+      configError.value = "The Agent configuration changed. Your draft is intact. Compare the latest file, then reload and merge your edits before saving.";
+      try {
+        const latest = await store.readAgentConfig();
+        checkConfigTarget.value?.();
+        latestConfig.value = latest;
+      } catch {
+        latestConfig.value = null;
+      }
     } else {
       const detail = error instanceof Error ? error.message : "Configuration request failed";
       configError.value = saved ? `Saved, but verification failed. Reload before saving again. ${detail}` : detail;
@@ -895,16 +926,16 @@ onMounted(() => {
           <div class="advanced-section-heading">
             <div>
               <strong v-if="editMode === 'single'">Edit message #{{ sessionIndex }} · {{ sessionPreview?.type }}</strong>
-              <strong v-else>{{ editMode === 'replace' ? 'Replace entire conversation' : editMode === 'copy' ? 'Append a copy' : 'Append a new message' }}</strong>
-              <span>{{ editMode === 'single' ? 'Updates only this message in conversation.' : editMode === 'replace' ? 'Full conversation · JSON array' : 'One message · JSON object' }}</span>
+              <strong v-else>{{ editMode === 'replace' ? `Replace entire ${BLOCK}` : editMode === 'copy' ? 'Append a copy' : 'Append a new message' }}</strong>
+              <span>{{ editMode === 'single' ? `Updates only this message in ${BLOCK}.` : editMode === 'replace' ? 'Full Block · JSON array' : 'One message · JSON object' }}</span>
             </div>
             <div class="advanced-actions">
               <button type="button" class="secondary-button" :disabled="busy" @click="cancelEdit">Cancel</button>
               <button v-if="editMode === 'single'" type="button" class="primary-button"
                 :disabled="busy || !canEditRow || !sessionChanged" @click="changeSelected(false)">Save message</button>
               <button v-else-if="editMode === 'replace'" type="button" class="primary-button"
-                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">Replace entire conversation…</button>
-              <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">Append to conversation</button>
+                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">Replace entire Block…</button>
+              <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">Append to {{ BLOCK }}</button>
             </div>
           </div>
           <div v-if="editMode === 'single'" class="advanced-actions">
@@ -914,19 +945,19 @@ onMounted(() => {
             This is the full live block, not the expression result. Saving overwrites all messages, including any received since you opened this editor.
           </p>
           <p v-else class="advanced-hint">
-            Adds one message to the end of conversation. The selected message is not changed. This does not send a chat request.
+            Adds one message to the end of {{ BLOCK }}. The selected message is not changed. This does not send a chat request or start a turn.
           </p>
           <textarea v-if="!rawMode" v-model="draftContent" class="field-input" :readonly="busy" aria-label="Message content" />
           <textarea v-else v-model="sessionDraft" class="field-input schema-json advanced-session-json"
             :readonly="busy" spellcheck="false" :aria-label="editMode === 'replace' ? 'Whole block messages JSON' : editMode === 'single' ? 'Selected message JSON' : 'Message to append JSON'" />
-          <p class="advanced-hint"><span v-if="rawMode">Omit sequence. </span>Changes affect future model input, not saved history.</p>
+          <p class="advanced-hint">Standard messages forbid <code>sequence</code>. Changes affect future model input.</p>
           <p v-if="sessionNotice" role="alert" class="advanced-error">{{ sessionNotice }}</p>
         </div>
         <template v-else>
         <form class="context-query" @submit.prevent="loadSession()">
           <label for="context-expression">Message expression</label>
           <input id="context-expression" v-model="sessionExpression" class="field-input"
-            spellcheck="false" placeholder="conversation[-8:]" aria-label="Message expression" />
+            spellcheck="false" placeholder="recent[-10:]" aria-label="Message expression" />
           <button type="submit" class="secondary-button" :disabled="sessionLoading || busy || !sessionExpression.trim()">
             {{ sessionLoading ? 'Loading…' : sessionExpression.trim() === BLOCK ? 'Reload' : 'Evaluate' }}
           </button>
@@ -1012,15 +1043,15 @@ onMounted(() => {
         <div class="advanced-section-heading context-actions">
           <div>
             <strong>{{ BLOCK }}</strong>
-            <span>Live context · Changes do not modify chat history.</span>
+            <span>Live Block · Full edits use the read revision.</span>
           </div>
           <div class="advanced-actions">
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
               @click="startEdit('new', { type: 'user', content: '' })">New message…</button>
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-              @click="loadBlockDraft">Edit full conversation…</button>
+              @click="loadBlockDraft">Edit full {{ BLOCK }}…</button>
             <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
-              @click="clearSessionBlock">Clear conversation…</button>
+              @click="clearSessionBlock">Clear {{ BLOCK }}…</button>
           </div>
         </div>
         </template>
@@ -1028,8 +1059,8 @@ onMounted(() => {
       <div v-else-if="tab === 'snapshots'" class="advanced-session">
         <div class="advanced-section-heading">
           <div>
-            <strong>Snapshots · {{ BLOCK }}</strong>
-            <span>Restore replaces the block timeline only; history is unchanged.</span>
+            <strong>Snapshots · all Blocks</strong>
+            <span>Restore returns every Block to the saved timeline; settings and running tasks are unchanged.</span>
           </div>
           <div class="advanced-actions">
             <button
@@ -1040,6 +1071,13 @@ onMounted(() => {
             >
               {{ snapshotLoading ? "Loading…" : "Refresh" }}
             </button>
+            <input
+              v-model="snapshotName"
+              class="field-input snapshot-name"
+              placeholder="optional name"
+              aria-label="Snapshot name"
+              :disabled="busy || snapshotLoading"
+            />
             <button
               type="button"
               class="secondary-button"
@@ -1081,7 +1119,7 @@ onMounted(() => {
             </p>
           </article>
         </div>
-        <p v-else class="advanced-empty">No snapshots for {{ BLOCK }}.</p>
+        <p v-else class="advanced-empty">No snapshots for this Agent.</p>
       </div>
 
       <div v-else class="advanced-init agent-config">
@@ -1108,6 +1146,10 @@ onMounted(() => {
         </div>
         <p v-if="configError" class="advanced-error" role="alert">{{ configError }}</p>
         <p v-if="configStatus" class="advanced-notice" role="status">{{ configStatus }}</p>
+        <details v-if="latestConfig" class="session-raw">
+          <summary>Latest server setting.toml · read only</summary>
+          <pre class="session-preview-text">{{ latestConfig.content }}</pre>
+        </details>
       </div>
     </section>
   </div>

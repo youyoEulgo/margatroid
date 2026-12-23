@@ -7,15 +7,12 @@ import {
   type AgentBlockDocument,
   type AgentConfigDocument,
   isRecord,
-  isAgentMessage,
   isBasicAgentMessage,
   isRequestAgentMessage,
-  type AgentHistory,
   type AgentMessage,
   type AgentState,
   type ClientInfo,
   type ClientMessage,
-  type HistoryMessage,
   type ServerMessage,
   type ToolCall,
   type WorkspaceConfig,
@@ -40,6 +37,7 @@ import {
 } from '@/types/protocol';
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
+import { driverErrorNotice, driverPhase } from '@/lib/driverState';
 
 function normalizeTag(value: unknown): AgentTag | null {
   return isRecord(value) ? (value as AgentTag) : null;
@@ -75,11 +73,11 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.block.restore': 'agent.block.restore.result',
   'agent.turn.start': 'agent.turn.start.result',
   'agent.turn.finish': 'agent.turn.finish.result',
-  'agent.wake': 'agent.wake.result',
+  'agent.driver.send': 'agent.driver.send.result',
   'agent.tool.import': 'agent.tool.import.result',
   'agent.tool.call': 'agent.tool.call.result',
 };
-export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'error' | 'tag' | 'record';
+export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'tag' | 'record';
 export interface ToolResult {
   content: string;
   failed: boolean;
@@ -117,10 +115,31 @@ export interface RuntimeLog {
 }
 interface StreamEntry extends ConversationEntry {
   tag?: AgentTag | null;
-  lastSequence: number;
+  lastSequence: bigint;
   completed: boolean;
   frozen: boolean;
 }
+interface MemoryView {
+  address: string;
+  workspace: string;
+  identity: string | null;
+  connection: number;
+  messages: BasicAgentMessage[];
+  limit: number;
+  loading: boolean;
+  pending: boolean;
+  loaded: boolean;
+  error: string;
+  requestId: string | null;
+}
+export interface DriverNotification {
+  id: string;
+  timestamp: number;
+  value: unknown;
+}
+const MEMORY_PAGE_SIZE = 50;
+const MEMORY_MAX_WINDOW = 5000;
+const MAX_NOTIFICATIONS = 50;
 interface Target {
   workspace: string;
   agent: string;
@@ -214,36 +233,6 @@ export function workspaceDisplayName(
   }
   return resourceName(path);
 }
-export function historyMessage(entry: HistoryMessage): AgentMessage | null {
-  const payload =
-    isRecord(entry.payload) && isRecord(entry.payload.message)
-      ? entry.payload.message
-      : entry.payload;
-  if (isAgentMessage(payload)) return payload;
-  if (entry.kind !== 'message' || !isRecord(payload)) return null;
-  let candidate: unknown;
-  if (payload.type === 'error') candidate = { ...payload, message: entry.content };
-  else if (payload.type === 'assistant')
-    candidate = {
-      ...payload,
-      content: payload.content ?? entry.content,
-      reasoning: payload.reasoning ?? null,
-      tool_calls: payload.tool_calls ?? [],
-    };
-  else candidate = { ...payload, content: entry.content };
-  return isAgentMessage(candidate) ? candidate : null;
-}
-function payloadRequestId(entry: HistoryMessage): string {
-  const payload =
-    isRecord(entry.payload) && isRecord(entry.payload.message)
-      ? entry.payload.message
-      : entry.payload;
-  if (isRecord(payload)) {
-    if (typeof payload.request_id === 'string') return payload.request_id;
-    if (typeof payload.id === 'string') return payload.id;
-  }
-  return '';
-}
 function decodeMessage(
   message: AgentMessage,
 ): Pick<
@@ -257,79 +246,82 @@ function decodeMessage(
   | 'toolCallId'
   | 'toolName'
   | 'tag'
->[] {
+> {
   switch (message.type) {
-    case 'inject':
-      return message.messages.flatMap(decodeMessage);
     case 'system':
     case 'user':
-      return [
-        {
-          role: message.type,
-          thinking: '',
-          content: message.content,
-          toolCalls: [],
-          failed: false,
-          images: message.type === 'user' ? message.data : undefined,
-          toolCallId: null,
-          toolName: null,
-          tag: normalizeTag(message.tag),
-        },
-      ];
+      return {
+        role: message.type,
+        thinking: '',
+        content: message.content,
+        toolCalls: [],
+        failed: false,
+        images: message.type === 'user' ? message.data : undefined,
+        toolCallId: null,
+        toolName: null,
+        tag: normalizeTag(message.tag),
+      };
     case 'assistant':
-      return [
-        {
-          role: 'assistant',
-          thinking: message.reasoning ?? '',
-          content: message.content ?? '',
-          toolCalls: message.tool_calls ?? [],
-          failed: false,
-          toolCallId: null,
-          toolName: null,
-          tag: normalizeTag(message.tag),
-        },
-      ];
+      return {
+        role: 'assistant',
+        thinking: message.reasoning ?? '',
+        content: message.content ?? '',
+        toolCalls: message.tool_calls ?? [],
+        failed: false,
+        toolCallId: null,
+        toolName: null,
+        tag: normalizeTag(message.tag),
+      };
     case 'tool_call':
-      return [
-        {
-          role: 'tool',
-          thinking: '',
-          content: message.content,
-          toolCalls: [],
-          failed: message.failed,
-          images: message.data,
-          toolCallId: message.tool_call_id,
-          toolName: message.tool_name,
-          tag: normalizeTag(message.tag),
-        },
-      ];
-    case 'error':
-      return [
-        {
-          role: 'error',
-          thinking: '',
-          content: message.message,
-          toolCalls: [],
-          failed: true,
-          toolCallId: null,
-          toolName: null,
-          tag: normalizeTag(message.tag),
-        },
-      ];
-    case 'tag':
-      return [
-        {
-          role: 'tag',
-          thinking: '',
-          content: '',
-          toolCalls: [],
-          failed: false,
-          toolCallId: null,
-          toolName: null,
-          tag: normalizeTag(message.tag),
-        },
-      ];
+      return {
+        role: 'tool',
+        thinking: '',
+        content: message.content,
+        toolCalls: [],
+        failed: message.failed,
+        images: message.data,
+        toolCallId: message.tool_call_id,
+        toolName: message.tool_name,
+        tag: normalizeTag(message.tag),
+      };
   }
+}
+function requestIdOfMessage(message: unknown): string | null {
+  if (!isRecord(message) || message.type !== 'assistant') return null;
+  return typeof message.request_id === 'string' && message.request_id
+    ? message.request_id
+    : null;
+}
+function requestIdOfEntry(entry: ConversationEntry): string | null {
+  return requestIdOfMessage(entry.payload) ?? (entry.id && entry.kind === 'stream' ? entry.id : null);
+}
+function entriesFromMessages(
+  workspaceId: string,
+  agent: string,
+  messages: BasicAgentMessage[],
+  prefix = 'view',
+): ConversationEntry[] {
+  return messages.flatMap((message, index) => {
+    const base = decodeMessage(message);
+    return [
+      {
+        ...base,
+        key: `${workspaceId}:${agent}:${prefix}:${index}:${message.type}`,
+        id:
+          message.type === 'assistant' && typeof message.request_id === 'string'
+            ? message.request_id
+            : '',
+        workspaceKey: workspaceId,
+        agent,
+        timestamp: 0,
+        kind: 'message',
+        payload: message,
+        source: null,
+        messageType: message.type,
+        sequence: null,
+      },
+    ];
+  });
 }
 function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
   const results = new Map<string, ToolResult>();
@@ -357,67 +349,23 @@ function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
     (entry) => !(entry.role === 'tool' && entry.toolCallId && callIds.has(entry.toolCallId)),
   );
 }
-export function historyEntries(history: AgentHistory): ConversationEntry[] {
-  const entries: ConversationEntry[] = [...history.messages]
-    .sort((a, b) => a.sequence - b.sequence)
-    .flatMap((entry) => {
-      const base = {
-        key: `${workspaceKey(history.workspace)}:${history.agent}:${entry.sequence}`,
-        id: payloadRequestId(entry),
-        workspaceKey: workspaceKey(history.workspace),
-        agent: history.agent,
-        timestamp: entry.created_at_ms,
-        source: entry.kind === 'mcl' ? (entry.source ?? null) : null,
-        messageType: entry.type ?? null,
-        sequence: entry.sequence,
-        kind: entry.kind,
-        payload: entry.payload,
-      };
-      const message = historyMessage(entry);
-      return message
-        ? decodeMessage(message).map((value, index) => ({
-            ...base,
-            ...value,
-            key: `${base.key}:${index}`,
-          }))
-        : [
-            {
-              ...base,
-              role: 'record' as const,
-              thinking: '',
-              content: entry.content,
-              toolCalls: [],
-              failed: false,
-              toolCallId: null,
-              toolName: null,
-            },
-          ];
-    });
-  return mergeToolResults(entries);
-}
-export function latestContextTokens(history: AgentHistory | undefined): number | null {
+export function latestContextTokens(messages: BasicAgentMessage[] | undefined): number | null {
   let latest: number | null = null;
-  function visit(message: AgentMessage) {
-    if (message.type === 'inject') message.messages.forEach(visit);
-    else if (message.type === 'assistant') {
-      const usage = message.usage;
-      latest =
-        usage &&
-        Number.isFinite(usage.input_tokens) &&
-        usage.input_tokens >= 0 &&
-        Number.isFinite(usage.output_tokens) &&
-        usage.output_tokens >= 0
-          ? usage.input_tokens + usage.output_tokens
-          : null;
-    }
-  }
-  for (const row of [...(history?.messages ?? [])].sort((a, b) => a.sequence - b.sequence)) {
-    if (row.kind !== 'message') continue;
-    const message = historyMessage(row);
-    if (message) visit(message);
+  for (const message of messages ?? []) {
+    if (message.type !== 'assistant') continue;
+    const usage = message.usage;
+    latest =
+      usage &&
+      Number.isFinite(usage.input_tokens) &&
+      usage.input_tokens >= 0 &&
+      Number.isFinite(usage.output_tokens) &&
+      usage.output_tokens >= 0
+        ? usage.input_tokens + usage.output_tokens
+        : null;
   }
   return latest;
 }
+
 export function buildWorkspaceSidebar(
   snapshots: WorkspaceSnapshot[],
   states: AgentState[],
@@ -680,13 +628,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const toolDefinitions = ref(new Map<string, AgentTool[]>());
   const agentLogs = ref(new Map<string, AgentLogRecord[]>());
   const mclRecords = ref(new Map<string, AgentMclRecord[]>());
-  const historyCursors = ref(new Map<string, { before: number | null; after: number | null }>());
   const recordQueries = new Map<string, QueryContext>();
-  const historyQueries = new Map<string, QueryContext>();
   const definitions = ref<WorkspaceConfig[]>([]);
   const runtimeWorkspaces = ref<WorkspaceInfo[]>([]);
   const agentStates = ref<AgentState[]>([]);
-  const histories = ref<AgentHistory[]>([]);
+  const memoryViews = ref(new Map<string, MemoryView>());
+  const blockSyncRevisions = new Map<string, bigint>();
+  const driverNotifications = ref(new Map<string, DriverNotification[]>());
+  const previousDriverPhases = new Map<string, string | null>();
   const selectedWorkspaceKey = ref('');
   const selectedAgent = ref<string | null>(null);
   const expandedWorkspaceKeys = ref(new Set<string>());
@@ -799,6 +748,25 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const selectedAgentWorking = computed(
     () => selectedAgentReady.value && !!selectedAgentState.value?.turn,
   );
+  const selectedDriverState = computed(() => selectedAgentState.value?.driver_state ?? null);
+  const selectedDriverNotifications = computed<DriverNotification[]>(() => {
+    const address = selectedAgent.value;
+    return address ? (driverNotifications.value.get(address) ?? []) : [];
+  });
+  const selectedMemoryView = computed(() => {
+    const address = selectedAgent.value;
+    const view = address ? memoryViews.value.get(address) : null;
+    if (!view || !address || view.connection !== connectionEpoch) return null;
+    return view.identity === agentIdentity(address) ? view : null;
+  });
+  const memoryHasOlder = computed(
+    () =>
+      !!selectedMemoryView.value &&
+      selectedMemoryView.value.loaded &&
+      selectedMemoryView.value.limit < MEMORY_MAX_WINDOW &&
+      selectedMemoryView.value.messages.length >= selectedMemoryView.value.limit,
+  );
+  const selectedMemoryError = computed(() => selectedMemoryView.value?.error ?? '');
   const selectedAbortGuard = computed(() =>
     [...abortGuards.value.values()].find(
       (guard) =>
@@ -816,52 +784,57 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       selectedAgent.value,
     ),
   );
-  const selectedHistory = computed(() =>
-    histories.value.find(
-      (history) =>
-        workspaceKey(history.workspace) === selectedRuntimeWorkspace.value?.id &&
-        history.agent === selectedAgent.value,
-    ),
-  );
-  const selectedHistoryEntries = computed(() =>
-    selectedHistory.value ? historyEntries(selectedHistory.value) : [],
-  );
-  const historyMessageIds = computed(
-    () =>
-      new Set(
-        selectedHistoryEntries.value
-          .filter((entry) => entry.role === 'assistant' || entry.role === 'error')
-          .map((entry) => entry.id),
-      ),
-  );
+  const selectedMemoryEntries = computed<ConversationEntry[]>(() => {
+    const view = selectedMemoryView.value;
+    const address = selectedAgent.value;
+    if (!view || !address || view.workspace !== selectedRuntimeWorkspace.value?.id) return [];
+    return entriesFromMessages(view.workspace, address, view.messages);
+  });
   const visibleMessages = computed(() => {
-    const history = selectedHistoryEntries.value;
-    const live = [...streams.value.values()].filter(
-      (entry) =>
-        entry.workspaceKey === selectedRuntimeWorkspace.value?.id &&
-        entry.agent === selectedAgent.value &&
-        !historyMessageIds.value.has(entry.id),
-    );
-    // A completed assistant can still be live while a later user message has
-    // already arrived through its persisted full. Concatenating history before
-    // live rows would put that newer user message above the older assistant.
-    return mergeToolResults(
-      [...history, ...live].sort((left, right) => {
-        if (left.sequence !== null && right.sequence !== null)
-          return left.sequence - right.sequence;
-        return left.timestamp - right.timestamp;
-      }),
-    );
+    const base = selectedMemoryEntries.value;
+    const persistedRequestIds = new Set<string>();
+    for (const entry of base) {
+      const requestId = requestIdOfEntry(entry);
+      if (requestId) persistedRequestIds.add(requestId);
+    }
+    const live = [...streams.value.values()]
+      .filter(
+        (entry) =>
+          entry.workspaceKey === selectedRuntimeWorkspace.value?.id &&
+          entry.agent === selectedAgent.value &&
+          !(
+            persistedRequestIds.has(entry.id) ||
+            (requestIdOfEntry(entry) !== null && persistedRequestIds.has(requestIdOfEntry(entry)!))
+          ),
+      )
+      .sort((left, right) => left.timestamp - right.timestamp);
+    // Block messages keep their evaluated order; live generations trail until
+    // a matching persisted assistant with the same request_id replaces them.
+    return mergeToolResults([...base, ...live]);
   });
   const selectedMclEntries = computed(() => {
     const target = currentTarget(false);
     if (!target) return [];
     const workspace = selectedAgentState.value!.workspace;
-    return historyEntries({
-      workspace,
+    return (mclRecords.value.get(targetKey(target)) ?? []).map((record) => ({
+      key: `${workspaceKey(workspace)}:${target.agent}:mcl:${record.sequence}`,
+      id: '',
+      workspaceKey: workspaceKey(workspace),
       agent: target.agent,
-      messages: (mclRecords.value.get(targetKey(target)) ?? []).map((r) => ({ ...r, kind: 'mcl' })),
-    });
+      role: 'record' as const,
+      thinking: '',
+      content: record.content,
+      toolCalls: [],
+      failed: false,
+      timestamp: record.created_at_ms,
+      kind: 'mcl',
+      payload: record.payload,
+      source: record.source,
+      messageType: null,
+      sequence: record.sequence,
+      toolCallId: null,
+      toolName: null,
+    }));
   });
   const selectedSessionLogs = computed<RuntimeLog[]>(() => {
     const target = currentTarget(false);
@@ -879,24 +852,21 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     let latest: number | null = null;
     for (const entry of visibleMessages.value) {
       if (entry.role !== 'assistant') continue;
-      const value =
-        isRecord(entry.payload) && isRecord(entry.payload.message)
-          ? entry.payload.message
-          : entry.payload;
-      const usage = isRecord(value) && isRecord(value.usage) ? value.usage : null;
-      if (
+      const message = isRecord(entry.payload) ? entry.payload : null;
+      const usage = message && isRecord(message.usage) ? message.usage : null;
+      latest =
         usage &&
         typeof usage.input_tokens === 'number' &&
         usage.input_tokens >= 0 &&
         typeof usage.output_tokens === 'number' &&
         usage.output_tokens >= 0
-      )
-        latest = usage.input_tokens + usage.output_tokens;
+          ? usage.input_tokens + usage.output_tokens
+          : null;
     }
     return latest;
   });
   const contextWindowTokens = computed(
-    () => selectedAgentState.value?.context_window_tokens ?? null,
+    () => selectedAgentState.value?.model?.context_window_tokens ?? null,
   );
   const tokenUsage = computed(() => {
     let input = 0,
@@ -991,17 +961,16 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates.value = drop(taskStates.value);
     agentLogs.value = drop(agentLogs.value);
     logCursors.value = drop(logCursors.value);
-    historyCursors.value = drop(historyCursors.value);
     mclRecords.value = drop(mclRecords.value);
-    histories.value = histories.value.filter((history) => history.agent !== address);
+    memoryViews.value = drop(memoryViews.value);
+    driverNotifications.value = drop(driverNotifications.value);
+    blockSyncRevisions.delete(address);
+    previousDriverPhases.delete(address);
     streams.value = new Map([...streams.value].filter(([, stream]) => stream.agent !== address));
     for (const [id, guard] of abortGuards.value)
       if (guard.agent === address) abortGuards.value.delete(id);
     for (const [id, query] of recordQueries)
-      if (query.agent === address) {
-        recordQueries.delete(id);
-        historyQueries.delete(id);
-      }
+      if (query.agent === address) recordQueries.delete(id);
     for (const [id, query] of uiQueries)
       if (query.address === address) uiQueries.delete(id);
     if (agentUiAddress.value === address) {
@@ -1106,20 +1075,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       );
     }
   }
-  function queryHistoryFor(target: Target, range: RangeQuery = {}) {
-    if (!connected() || !matchesTarget(target)) return;
-    const id = randomId();
-    const context = queryContext(target);
-    recordQueries.set(id, context);
-    historyQueries.set(id, context);
-    socket!.send(
-      serializeClientMessage({
-        type: 'agent.history.req',
-        id,
-        message: { address: target.agent, limit: 50, ...range },
-      } satisfies ClientMessage),
-    );
-  }
   function queryRecords(kind: 'log' | 'mcl', range: RangeQuery = {}) {
     const target = currentTarget(false);
     if (!target || !connected()) return;
@@ -1133,29 +1088,127 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       } satisfies ClientMessage),
     );
   }
-  function queryHistory() {
-    const target = currentTarget(false);
-    if (target) {
-      queryAgentDetails(target);
-      queryHistoryFor(target);
+  function memoryExpression(limit: number): string {
+    return `(history + compact + recent)[-${limit}:]`;
+  }
+  function refreshMemoryView(targetOverride?: Target, resetWindow = false): Promise<void> {
+    const target = targetOverride ?? currentTarget(false);
+    if (!target || !connected()) return Promise.resolve();
+    const state = agentStates.value.find(
+      (candidate) =>
+        candidate.agent === target.agent && workspaceKey(candidate.workspace) === target.workspace,
+    );
+    if (!state || state.status !== 'running') return Promise.resolve();
+    const identity = agentIdentity(target.agent);
+    if (!identity) return Promise.resolve();
+    const existing = memoryViews.value.get(target.agent);
+    let view: MemoryView;
+    if (
+      !existing ||
+      existing.connection !== connectionEpoch ||
+      existing.identity !== identity ||
+      existing.workspace !== target.workspace
+    ) {
+      view = {
+        address: target.agent,
+        workspace: target.workspace,
+        identity,
+        connection: connectionEpoch,
+        messages: [],
+        limit: MEMORY_PAGE_SIZE,
+        loading: false,
+        pending: false,
+        loaded: false,
+        error: '',
+        requestId: null,
+      };
+    } else {
+      view = { ...existing };
+      if (resetWindow) view.limit = MEMORY_PAGE_SIZE;
     }
+    if (view.loading) {
+      view.pending = true;
+      memoryViews.value = new Map(memoryViews.value).set(target.agent, view);
+      return Promise.resolve();
+    }
+    const requestId = randomId();
+    const requestedRevision = blockSyncRevisions.get(target.agent) ?? null;
+    view.loading = true;
+    view.pending = false;
+    view.requestId = requestId;
+    view.error = '';
+    memoryViews.value = new Map(memoryViews.value).set(target.agent, view);
+    return request(
+      {
+        type: 'agent.evaluate',
+        id: requestId,
+        message: { address: target.agent, expression: memoryExpression(view.limit) },
+      },
+      target,
+      true,
+    )
+      .then((data) => {
+        if (!Array.isArray(data) || !data.every(isBasicAgentMessage))
+          throw new Error('agent.evaluate did not return standard messages');
+        const current = memoryViews.value.get(target.agent);
+        if (
+          !current ||
+          current.requestId !== requestId ||
+          current.connection !== connectionEpoch ||
+          current.identity !== identity
+        )
+          return;
+        const latestRevision = blockSyncRevisions.get(target.agent) ?? null;
+        const next: MemoryView = {
+          ...current,
+          loading: false,
+          requestId: null,
+          loaded: true,
+          error: '',
+        };
+        if (current.pending || latestRevision !== requestedRevision) {
+          next.pending = false;
+          memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
+          void refreshMemoryView(target);
+          return;
+        }
+        next.messages = data as BasicAgentMessage[];
+        memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
+        reconcileStreams();
+      })
+      .catch((error) => {
+        const current = memoryViews.value.get(target.agent);
+        if (!current || current.requestId !== requestId) return;
+        memoryViews.value = new Map(memoryViews.value).set(target.agent, {
+          ...current,
+          loading: false,
+          pending: false,
+          requestId: null,
+          loaded: true,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+  function markMemoryDirty(address: string) {
+    const view = memoryViews.value.get(address);
+    if (view) {
+      memoryViews.value = new Map(memoryViews.value).set(address, { ...view, pending: true });
+    }
+    const target = currentTarget(false);
+    if (target?.agent === address && !view?.loading) void refreshMemoryView(target);
+  }
+  function refreshAgentView(): Promise<void> {
+    return refreshMemoryView();
   }
   function loadOlderHistory() {
     const target = currentTarget(false);
-    if (!target) return;
-    if (
-      [...historyQueries.values()].some(
-        (query) => query.agent === target.agent && queryContextValid(query),
-      )
-    )
-      return;
-    const cursor = historyCursors.value.get(targetKey(target));
-    if (cursor?.before === null) return;
-    const oldest = selectedHistory.value?.messages.reduce<number | null>(
-      (value, row) => (value === null ? row.sequence : Math.min(value, row.sequence)),
-      null,
-    );
-    if (oldest != null) queryHistoryFor(target, { before_sequence: oldest });
+    const view = target ? memoryViews.value.get(target.agent) : null;
+    if (!target || !view || !memoryHasOlder.value) return;
+    memoryViews.value = new Map(memoryViews.value).set(target.agent, {
+      ...view,
+      limit: Math.min(MEMORY_MAX_WINDOW, view.limit + MEMORY_PAGE_SIZE),
+    });
+    void refreshMemoryView(target);
   }
   function rejectPending(message: string) {
     for (const command of pending.values()) {
@@ -1179,7 +1232,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     resourcesReset();
     recordQueries.clear();
     logCursors.value.clear();
-    historyQueries.clear();
+    memoryViews.value = new Map();
+    blockSyncRevisions.clear();
+    driverNotifications.value = new Map();
+    previousDriverPhases.clear();
     listQueries.clear();
     uiQueries.clear();
     registrationId = '';
@@ -1247,7 +1303,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       abortedStreams.clear();
       abortGuards.value.clear();
       recordQueries.clear();
-      historyQueries.clear();
+      memoryViews.value = new Map();
+      blockSyncRevisions.clear();
+      driverNotifications.value = new Map();
+      previousDriverPhases.clear();
       listQueries.clear();
       uiQueries.clear();
       modelConfigQueries.clear();
@@ -1284,7 +1343,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const agents = selectedRuntimeWorkspace.value?.agents ?? [];
     selectedAgent.value = agents.length === 1 ? agents[0]! : null;
     if (selectedWorkspaceKey.value) expandWorkspace(selectedWorkspaceKey.value);
-    queryHistory();
+    if (selectedAgent.value) {
+      const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: selectedAgent.value };
+      if (target.workspace) {
+        queryAgentDetails(target);
+        void refreshMemoryView(target, true);
+      }
+    }
     reconcileAgentUsage();
   }
   function selectAgent(agent: string | null, path = selectedWorkspaceKey.value) {
@@ -1293,7 +1358,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (accepted !== selectedAgent.value) routeRevision++;
     selectedAgent.value = accepted;
     autoSelectSingle = accepted !== null;
-    queryHistory();
+    if (accepted) {
+      const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: accepted };
+      if (target.workspace) {
+        queryAgentDetails(target);
+        void refreshMemoryView(target, true);
+      }
+    }
     requestAgentUi(accepted);
     reconcileAgentUsage();
   }
@@ -1364,7 +1435,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (autoSelectSingle && !selectedAgent.value && members.length === 1) {
       routeRevision++;
       selectedAgent.value = members[0]!;
-      queryHistory();
+      const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: members[0]! };
+      if (target.workspace) {
+        queryAgentDetails(target);
+        void refreshMemoryView(target, true);
+      }
     }
   }
   function currentTarget(required = true): Target | null {
@@ -1497,7 +1572,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function setAgentWrapper(alias: string | null): Promise<true> {
-    if (alias !== null && typeof alias !== 'string') throw new Error('Wrapper alias must be a string or null');
+    if (alias !== null && (typeof alias !== 'string' || !alias.trim()))
+      throw new Error('Wrapper alias must be a non-empty string or explicit null');
     const target = agentOperationTarget();
     return requireTrue(
       await request({ type: 'agent.wrapper.set', id: randomId(), message: { address: target.agent, alias } }, target),
@@ -1511,6 +1587,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     return data;
   }
   async function updateAgentConfig(content: string, revision: string): Promise<true> {
+    if (typeof content !== 'string') throw new Error('Configuration content must be a string');
+    if (new TextEncoder().encode(content).length > 1048576)
+      throw new Error('Configuration exceeds the 1 MiB UTF-8 limit');
     if (!isAgentConfigDocument({ content, revision })) throw new Error('Invalid configuration content or revision');
     const target = agentOperationTarget();
     return requireTrue(
@@ -1573,7 +1652,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       'agent.model.set',
     );
   }
-  async function createAgentBlock(block: string, temporary = false): Promise<true> {
+  async function createAgentBlock(block: string): Promise<true> {
     if (!validBlockName(block)) throw new Error('Block name is invalid');
     const target = agentOperationTarget();
     return requireTrue(
@@ -1581,11 +1660,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         {
           type: 'agent.block.create',
           id: randomId(),
-          message: {
-            address: target.agent,
-            block,
-            ...(temporary ? { temporary: true } : {}),
-          },
+          message: { address: target.agent, block },
         },
         target,
       ),
@@ -1645,29 +1720,38 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       'agent.block.append',
     );
   }
-  async function snapshotAgentBlock(block: string): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+  async function snapshotAgentBlock(name?: string): Promise<true> {
+    if (name !== undefined) {
+      if (
+        typeof name !== 'string' ||
+        name.length === 0 ||
+        new TextEncoder().encode(name).length > 200 ||
+        !/^[A-Za-z0-9_.-]+$/u.test(name) ||
+        name.startsWith('.') ||
+        name.endsWith('.')
+      )
+        throw new Error('Snapshot name must be 1-200 unique name characters');
+    }
     const target = agentOperationTarget();
     return requireTrue(
       await request(
         {
           type: 'agent.block.snapshot',
           id: randomId(),
-          message: { address: target.agent, block },
+          message: { address: target.agent, ...(name === undefined ? {} : { name }) },
         },
         target,
       ),
       'agent.block.snapshot',
     );
   }
-  async function listAgentBlockSnapshots(block: string): Promise<BlockSnapshotsData> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+  async function listAgentBlockSnapshots(): Promise<BlockSnapshotsData> {
     const target = agentOperationTarget();
     const data = await request(
       {
         type: 'agent.block.snapshots',
         id: randomId(),
-        message: { address: target.agent, block },
+        message: { address: target.agent },
       },
       target,
     );
@@ -1680,18 +1764,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       throw new Error('agent.block.snapshots did not return a snapshot listing');
     return { timeline: data.timeline, snapshots: data.snapshots };
   }
-  async function restoreAgentBlock(block: string, id: number | bigint): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+  async function restoreAgentBlock(id: number | bigint): Promise<true> {
     const snapshotId = typeof id === 'bigint' ? id : BigInt(id);
-    if (snapshotId < 0n || snapshotId > 18446744073709551615n)
-      throw new Error('Snapshot id is outside the u64 range');
+    if (snapshotId <= 0n || snapshotId > 18446744073709551615n)
+      throw new Error('Snapshot id is outside the positive u64 range');
     const target = agentOperationTarget();
     return requireTrue(
       await request(
         {
           type: 'agent.block.restore',
           id: randomId(),
-          message: { address: target.agent, block, id: snapshotId },
+          message: { address: target.agent, id: snapshotId },
         },
         target,
       ),
@@ -1724,14 +1807,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       'agent.turn.finish',
     );
   }
-  async function wakeAgent(): Promise<true> {
+  async function sendAgentDriver(value: unknown): Promise<true> {
+    if (value === undefined) throw new Error('Driver send value is required');
     const target = agentOperationTarget();
     return requireTrue(
       await request(
-        { type: 'agent.wake', id: randomId(), message: { address: target.agent } },
+        { type: 'agent.driver.send', id: randomId(), message: { address: target.agent, value } },
         target,
       ),
-      'agent.wake',
+      'agent.driver.send',
     );
   }
   async function importAgentTool(alias: string, locator: string): Promise<true> {
@@ -1838,33 +1922,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       throw new Error(message);
     }
   }
-  async function compactContext(): Promise<void> {
+  async function compactContext(): Promise<true> {
     const target = currentTarget(false);
     if (!target) throw new Error('Select a running agent explicitly');
-    const snapshot = resourceTargetSnapshot(target);
-    const config = await getAgentConfig(target);
-    assertTarget(target, snapshot);
-    const driverTask = config.driver_task;
-    if (!isRecord(driverTask)) throw new Error('The Driver task target is unavailable');
-    const callId = `compact-${randomId()}`;
-    const toolCallId = `compact-send-${randomId()}`;
-    const messages: RequestAgentMessage[] = [
+    const result = await request(
       {
-        type: 'assistant',
-        tool_calls: [
-          {
-            id: toolCallId,
-            tool_name: 'task_send',
-            arguments: JSON.stringify({ task_id: driverTask, value: { type: 'compact' } }),
-          },
-        ],
+        type: 'agent.driver.send',
+        id: randomId(),
+        message: { address: target.agent, value: { type: 'compact' } },
       },
-    ];
-    const result = await callAgentTools(messages, undefined, target);
-    if (result.some((message) => message.type === 'tool_call' && message.failed))
-      throw new Error('Compaction task delivery failed');
-    assertTarget(target, snapshot);
-    addLog('INFO', `Compaction task sent (${callId})`, 'ui.compact');
+      target,
+    );
+    const confirmed = requireTrue(result, 'agent.driver.send');
+    addLog('INFO', 'Compaction request enqueued', 'ui.compact');
+    return confirmed;
   }
   async function sendMessage(content: string, images: UserImage[] = []): Promise<true> {
     if (!content.trim() && !images.length) throw new Error('Message is empty');
@@ -1993,7 +2064,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           toolCallId: null,
           toolName: null,
 
-          lastSequence: -1,
+          lastSequence: -1n,
           completed: false,
           frozen: false,
           tag: normalizeTag(event.tag),
@@ -2015,29 +2086,27 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   function reconcileStreams() {
     if (!streams.value.size) return;
-    const tracked = new Set<string>();
-    for (const stream of streams.value.values())
-      tracked.add(`${stream.workspaceKey}:${stream.agent}`);
-    const assistantIds = new Set<string>();
-    for (const history of histories.value) {
-      const workspace = workspaceKey(history.workspace);
-      if (!tracked.has(`${workspace}:${history.agent}`)) continue;
-      for (const entry of history.messages) {
-        if (entry.kind !== 'message') continue;
-        const message = historyMessage(entry);
-        if (message?.type !== 'assistant' && message?.type !== 'error') continue;
-        assistantIds.add(`${workspace}:${history.agent}:${payloadRequestId(entry)}`);
+    const next = new Map<string, StreamEntry>();
+    for (const [key, stream] of streams.value) {
+      const live = agentStates.value.some(
+        (state) =>
+          state.agent === stream.agent && workspaceKey(state.workspace) === stream.workspaceKey,
+      );
+      if (!live) continue;
+      const view = memoryViews.value.get(stream.agent);
+      if (view && view.workspace === stream.workspaceKey && view.identity === agentIdentity(stream.agent)) {
+        const persisted = new Set<string>();
+        for (const message of view.messages) {
+          const requestId = requestIdOfMessage(message);
+          if (requestId) persisted.add(requestId);
+        }
+        const streamRequestId = requestIdOfEntry(stream);
+        if (persisted.has(stream.id) || (streamRequestId !== null && persisted.has(streamRequestId)))
+          continue;
       }
+      next.set(key, stream);
     }
-    streams.value = new Map(
-      [...streams.value].filter(
-        ([, stream]) =>
-          agentStates.value.some(
-            (state) =>
-              state.agent === stream.agent && workspaceKey(state.workspace) === stream.workspaceKey,
-          ) && !assistantIds.has(`${stream.workspaceKey}:${stream.agent}:${stream.id}`),
-      ),
-    );
+    streams.value = next;
   }
   // The Agent list is the authoritative activation set: release state that
   // belongs to instances that no longer exist.
@@ -2049,9 +2118,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates.value = retain(taskStates.value);
     agentLogs.value = retain(agentLogs.value);
     logCursors.value = retain(logCursors.value);
-    historyCursors.value = retain(historyCursors.value);
     mclRecords.value = retain(mclRecords.value);
-    histories.value = histories.value.filter((history) => live.has(history.agent));
+    memoryViews.value = retain(memoryViews.value);
+    driverNotifications.value = retain(driverNotifications.value);
+    for (const address of blockSyncRevisions.keys())
+      if (!live.has(address)) blockSyncRevisions.delete(address);
+    for (const address of previousDriverPhases.keys())
+      if (!live.has(address)) previousDriverPhases.delete(address);
   }
   function projectSnapshots() {
     const changedInstances = updateAgentInstanceEpochs();
@@ -2088,18 +2161,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         project_root: '',
       },
       agent: a.address,
-      creator: a.creator ?? null,
-
+      creator: a.creator,
       status: a.status,
       turn: turnStates.value.get(`${a.address}`) ?? null,
       tools: a.tools.map((t) => t.alias),
       sandbox: a.sandbox,
       sandboxes: a.sandboxes.map((sandbox) => sandbox.alias),
       model: a.model,
-      queued_commands: 0,
-      pending_command: null,
-      context_window_tokens: a.model?.context_window_tokens ?? null,
       error: a.error,
+      driver_state: a.driver_state,
     }));
     toolDefinitions.value = new Map(activeAgentInfos.value.map((a) => [`${a.address}`, a.tools]));
     for (const state of agentStates.value) {
@@ -2115,8 +2185,37 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     reconcileAbortGuards();
     reconcileSelection();
     reconcileStreams();
+    // Re-check the view once a compaction phase ends; the writes arrive as
+    // several block.sync notifications and the final state is authoritative.
+    for (const info of activeAgentInfos.value) {
+      const phase = driverPhase(info.driver_state);
+      const hadPrevious = previousDriverPhases.has(info.address);
+      const previous = previousDriverPhases.get(info.address) ?? null;
+      if (!hadPrevious || previous !== phase) {
+        previousDriverPhases.set(info.address, phase);
+        if (hadPrevious && previous === 'compact' && phase !== 'compact') {
+          const target = currentTarget(false);
+          if (target?.agent === info.address) void refreshMemoryView(target);
+        }
+      }
+    }
     const selected = selectedAgent.value;
-    if (selected && changedInstances.includes(selected)) queryHistory();
+    if (selected) {
+      const target = currentTarget(false);
+      if (target?.agent === selected) {
+        const view = memoryViews.value.get(selected);
+        if (
+          changedInstances.includes(selected) ||
+          !view ||
+          view.connection !== connectionEpoch ||
+          view.identity !== agentIdentity(selected) ||
+          (!view.loading && !view.loaded)
+        ) {
+          queryAgentDetails(target);
+          void refreshMemoryView(target, changedInstances.includes(selected));
+        }
+      }
+    }
     if (selected && selected !== agentUiAddress.value) requestAgentUi(selected);
     else if (!selected && agentUiAddress.value) {
       agentUiLoading.value = false;
@@ -2126,34 +2225,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     reconcileAgentUsage();
   }
-  function mergeHistory(target: Target, records: HistoryMessage[]) {
-    const previous = histories.value.find(
-      (h) => h.agent === target.agent && workspaceKey(h.workspace) === target.workspace,
-    );
-    const rows = new Map((previous?.messages ?? []).map((row) => [row.sequence, row]));
-    for (const row of records) {
-      const old = rows.get(row.sequence);
-      rows.set(
-        row.sequence,
-        row.created_at_ms === 0 && old ? { ...row, created_at_ms: old.created_at_ms } : row,
-      );
-    }
-    const workspace = agentStates.value.find((a) => a.agent === target.agent)?.workspace;
-    if (!workspace) return;
-    histories.value = [
-      ...histories.value.filter((h) => h !== previous),
-      {
-        workspace,
-        agent: target.agent,
-        messages: [...rows.values()].sort((a, b) => a.sequence - b.sequence),
-      },
-    ];
-    reconcileStreams();
-  }
   function queryTarget(id: string, address?: string): Target | null {
     const query = recordQueries.get(id);
     recordQueries.delete(id);
-    historyQueries.delete(id);
     if (
       !query ||
       !queryContextValid(query) ||
@@ -2165,62 +2239,29 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function handleFull(event: Extract<ServerMessage, { type: 'agent.message.full.sync' }>) {
     const state = agentStates.value.find((a) => a.agent === event.address);
     if (!state) return;
-    const target = {
-      workspace: workspaceKey(state.workspace),
+    const key = `${event.address}:${event.generation}`;
+    remember(completedStreams, key);
+    const old = streams.value.get(key);
+    // full only corrects an existing temporary stream; Block messages are
+    // displayed from evaluate results, never appended from full.
+    if (!old) return;
+    const workspace = workspaceKey(state.workspace);
+    const row = decodeMessage(event.message);
+    streams.value = new Map(streams.value).set(key, {
+      ...old,
+      ...row,
+      key,
+      id: event.generation,
+      workspaceKey: workspace,
       agent: event.address,
-    };
-    if (event.history_sequence !== null) {
-      const message = event.message;
-      mergeHistory(target, [
-        {
-          sequence: event.history_sequence,
-          turn: event.turn,
-          kind: 'message',
-          content:
-            'content' in message
-              ? (message.content ?? '')
-              : message.type === 'error'
-                ? message.message
-                : '',
-          payload: message,
-          created_at_ms: currentMessageTime(),
-        },
-      ]);
-    }
-    if (event.generation) {
-      const key = `${event.address}:${event.generation}`;
-      remember(completedStreams, key);
-      const row = decodeMessage(event.message)[0];
-      if (row) {
-        const old = streams.value.get(key);
-        streams.value = new Map(streams.value).set(key, {
-          key,
-          id: event.generation,
-          workspaceKey: target.workspace,
-          agent: target.agent,
-          role: row.role,
-          thinking: row.thinking,
-          content: row.content,
-          toolCalls: row.toolCalls,
-          failed: row.failed || !!event.error,
-          images: row.images,
-          timestamp: old?.timestamp ?? currentMessageTime(),
-          kind: 'stream',
-          payload: event.message,
-          source: null,
-          messageType: event.message.type,
-          sequence: null,
-          toolCallId: row.toolCallId,
-          toolName: row.toolName,
-
-          tag: normalizeTag(event.tag ?? event.message.tag),
-          lastSequence: old?.lastSequence ?? -1,
-          completed: true,
-          frozen: old?.frozen ?? false,
-        });
-      }
-    }
-    if (event.error) addLog('ERROR', event.error.message, event.address);
+      kind: 'stream',
+      payload: event.message,
+      source: null,
+      messageType: 'assistant',
+      sequence: null,
+      completed: true,
+      tag: normalizeTag(event.tag ?? event.message.tag),
+    });
   }
   const expectedTrue = (value: unknown): boolean => value === true;
   const expectedMessages = (value: unknown): boolean =>
@@ -2317,13 +2358,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         }
         activeAgentInfos.value = event.agents;
         agentStateReady.value = true;
-        const selectedBeforeProjection = selectedAgent.value;
         pruneAgentState();
         projectSnapshots();
-        // reconcileSelection already queries when it auto-selects the only
-        // member. Only fetch details here when a previous selection survived.
-        if (selectedBeforeProjection && selectedAgent.value === selectedBeforeProjection)
-          queryHistory();
         settle(event.id, event.agents);
         break;
       case 'agent.sync':
@@ -2409,6 +2445,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         handleAgentUsageSync(event);
         break;
       case 'agent.message.send.result':
+      case 'agent.driver.send.result':
       case 'agent.wrapper.set.result':
       case 'agent.config.update.result':
       case 'agent.config.set.result':
@@ -2421,7 +2458,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.block.snapshot.result':
       case 'agent.block.restore.result':
       case 'agent.turn.finish.result':
-      case 'agent.wake.result':
       case 'agent.tool.import.result':
         settleOperation(event, expectedTrue);
         break;
@@ -2476,20 +2512,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         agentUiError.value = '';
         agentUiBundle.value = event.ui;
         break;
-      case 'agent.history.res': {
-        const query = queryTarget(event.id, event.address);
-        if (!query) break;
-        if (!event.success) {
-          addLog('ERROR', event.error.message);
-          break;
-        }
-        mergeHistory(query, event.records);
-        historyCursors.value = new Map(historyCursors.value).set(targetKey(query), {
-          before: event.next_before_sequence,
-          after: event.next_after_sequence,
-        });
-        break;
-      }
       case 'agent.log.res':
       case 'agent.mcl.res': {
         const query = queryTarget(event.id, event.address);
@@ -2512,6 +2534,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         if (matchesTarget({ agent: event.address }))
           mergeAudits({ agent: event.address }, event.records);
         break;
+      case 'agent.driver.notify':
+        handleDriverNotification(event);
+        break;
+      case 'agent.block.sync':
+        if (!matchesTarget({ agent: event.address })) break;
+        blockSyncRevisions.set(event.address, event.revision);
+        if (selectedAgent.value === event.address && selectedAgentReady.value)
+          markMemoryDirty(event.address);
+        break;
       case 'agent.message.chunk.sync':
         handleChunk(event);
         break;
@@ -2519,6 +2550,38 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         handleFull(event);
         break;
     }
+  }
+  function handleDriverNotification(
+    event: Extract<ServerMessage, { type: 'agent.driver.notify' }>,
+  ) {
+    if (!matchesTarget({ agent: event.address })) return;
+    const list = [
+      ...(driverNotifications.value.get(event.address) ?? []),
+      { id: randomId(), timestamp: Date.now(), value: event.value },
+    ].slice(-MAX_NOTIFICATIONS);
+    driverNotifications.value = new Map(driverNotifications.value).set(event.address, list);
+    const notice = driverErrorNotice(event.value);
+    if (notice) {
+      addLog(
+        'ERROR',
+        `${notice.code ?? 'Driver error'}: ${notice.message}`,
+        event.address,
+        notice.request_id ? [{ name: 'request_id', value: notice.request_id }] : [],
+      );
+    } else {
+      addLog('INFO', 'Driver notification', event.address);
+    }
+  }
+  function dismissDriverNotification(id: string) {
+    const notifications = new Map(driverNotifications.value);
+    for (const [address, list] of notifications) {
+      if (!list.some((item) => item.id === id)) continue;
+      notifications.set(
+        address,
+        list.filter((item) => item.id !== id),
+      );
+    }
+    driverNotifications.value = notifications;
   }
   function loadLogHistory() {
     if (!selectedAgent.value) return;
@@ -2650,7 +2713,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     toolDefinitions,
     agentLogs,
     mclRecords,
-    historyCursors,
     selectedMclEntries,
     agentLogHistoryLoaded,
     loadLogHistory,
@@ -2662,10 +2724,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     updateModelConfig,
     selectModel,
     compactContext,
+    sendAgentDriver,
     selectedSessionLogs,
-    selectedHistory,
-    selectedHistoryEntries,
+    selectedMemoryView,
+    selectedMemoryError,
+    memoryHasOlder,
     loadOlderHistory,
+    refreshMemoryView,
+    refreshAgentView,
     queryRecords,
     endpoint,
     connectionStatus,
@@ -2704,6 +2770,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectedAgentReady,
     selectedAgentIdle,
     selectedAgentWorking,
+    selectedDriverState,
+    selectedDriverNotifications,
+    dismissDriverNotification,
     abortPending,
     canAbortTurn,
     abortTurn,
@@ -2739,7 +2808,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     restoreAgentBlock,
     startAgentTurn,
     finishAgentTurn,
-    wakeAgent,
     importAgentTool,
     callAgentTools,
     toolOptions,
