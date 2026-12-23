@@ -418,7 +418,7 @@ ReplaySource：具体厂商原生扩展的来源
     scope: String--Transport::scope生成端点、API key及路由thinking/effort配置的长度前缀SHA-256摘要
     prefix: String--工具定义及原始领域消息前缀的长度前缀SHA-256摘要，消息序列化时移除extension
     envelope(&self, guard: Value, items: Vec<Value>) -> Map<String,Value>
-        行为：返回version=1、provider、api、model、scope、prefix、guard和items对象。
+        行为：逐键构造对象，写入version=1、provider、api、model、scope、prefix，移动guard和items。
     matches(&self, extension: &Map<String,Value>, guard: &Value) -> bool
         行为：逐项比较version、provider、api、model、scope、prefix及guard。
 NativeDecoder
@@ -428,6 +428,8 @@ NativeDecoder
     push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderFragment>>
     finish(self) -> Result<Vec<ProviderFragment>>
         行为：公共解析调用capture.observe观察事件，再将通用分片交capture.accept。
+append_segment(ranges: &mut Value, start: usize, length: usize) -- 仅操作解码器创建的区间数组；尾项终点等于start则累加长度，否则追加[start,length]。Responses分别处理item与每个part，Messages按块独立处理。
+check_metadata(value: &impl Serialize) -> Result<()> -- 局部Budget(usize)实现Write，to_writer按转义后字节数累计，超过4MiB即返回ResponseTooLarge，其余序列化错误为ResponseInvalid，不保存编码副本。
 NativeCapture
     source: ReplaySource
     diagnostics: SharedDecoderDiagnostics--与FormatDecoder持有同一缓冲
@@ -445,7 +447,7 @@ NativeCapture
     finish_chat_details(&mut self) -> Result<Vec<ProviderFragment>>
         行为：详情明文在单次chat_reasoning中查找，缺失则追加并产出Reasoning；将临时_text替换为segments字节区间，校验4MiB思考预算。
     accept(&mut self, fragments: Vec<ProviderFragment>) -> Result<Vec<ProviderFragment>>
-        行为：正文及思考更新哈希；工具调用累积id/name/arguments并校验4MiB参数预算；Chat在Finished前调用finish_chat_details；生成guard与扩展，guard含正文/思考SHA-256及工具id/name/规范JSON参数SHA-256，扩展按4MiB校验后产出Extension，再交原Finished。
+        行为：正文及思考更新哈希；工具调用累积id/name/arguments并校验4MiB参数预算；Chat在Finished前调用finish_chat_details；生成guard与扩展，guard含正文/思考SHA-256及工具id/name/规范JSON参数SHA-256，取走items按键序移动进envelope，扩展经check_metadata校验后产出Extension，再交原Finished。
 replay_text(item: &Value, key: &str, text: &str) -> Option<String>
     行为：逐个读取[offset,length]字节区间，检查整数、溢出及UTF-8边界，拼合原生文本。
 validate_native_fields(source:&Value,diagnostics:&SharedDecoderDiagnostics) -> Result<()>
@@ -691,6 +693,7 @@ ConverseRequest
 ConverseContent：Text(String) | Image(ImageBlock) | ToolUse(ToolUse) | ToolResult(ToolResult) | ReasoningContent(ReasoningContent) | CachePoint(CachePoint)
 ReasoningContent：ReasoningText{text,signature:Option<String>} | RedactedContent(String)
 ReplayInput：extension/guard/prefix/text/reasoning，本次转换owned材料
+append_range(ranges:&mut Vec<[usize;2]>, start:usize, length:usize) -- Bedrock每个块内将连续的同类文本字节区间合并，否则追加新项。
 ReplayBlock：kind/content_segments/reasoning_segments/signature/redacted/id，仅原生区间与元数据
 BedrockConfig：region:String,auth:BedrockAuth,cache:Option<CachePolicy>，deny_unknown_fields
 CachePolicy：system/tools/last_user:bool默认false,ttl:CacheTtl(Default默认|OneHour)，deny_unknown_fields
@@ -766,6 +769,7 @@ TranscriptMessage：wire:Message(flatten),extension/guard/prefix(serde skip)
 Message：System{content,tools_added,tools_removed,timestamp} | User{content,timestamp} | Assistant{content:Vec<AssistantPart>,metadata:AssistantMetadata} | ToolResult{tool_call_id,tool_name,content,is_error,timestamp}
 AssistantPart：Text{text,text_signature} | Thinking{thinking,thinking_signature,redacted} | ToolCall{PiToolCall}
 AssistantMetadata：api/provider/model/usage/stop_reason/timestamp及response_id/response_model/provider_thinking_level/diagnostics
+append_text在Pi的单个Block内合并尾端连续的offset/length，分片输出不合并。
 NativeBlock：Text{segments,signature} | Thinking{segments,signature,redacted} | Tool{index,signature,namespace}；仅区间与原生元数据
 Pi<PiMessagesRequest>
     base:Url / key:String / config:PiConfig / marker:PhantomData<PiMessagesRequest>

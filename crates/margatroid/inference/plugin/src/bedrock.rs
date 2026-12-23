@@ -631,6 +631,15 @@ impl ReplayBlock {
         }
     }
 }
+fn append_range(ranges: &mut Vec<[usize; 2]>, start: usize, length: usize) {
+    if let Some([offset, size]) = ranges.last_mut() {
+        if offset.checked_add(*size) == Some(start) {
+            *size += length;
+            return;
+        }
+    }
+    ranges.push([start, length]);
+}
 fn segments(text: &str, ranges: &[[usize; 2]], covered: &mut Vec<[usize; 2]>) -> Result<String> {
     let mut result = String::new();
     for &[start, length] in ranges {
@@ -1271,10 +1280,11 @@ impl BedrockDecoder {
                 let text = data
                     .as_str()
                     .ok_or_else(|| decode("invalid Bedrock text delta"))?;
-                block
-                    .replay
-                    .content_segments
-                    .push([self.content.len(), text.len()]);
+                append_range(
+                    &mut block.replay.content_segments,
+                    self.content.len(),
+                    text.len(),
+                );
                 self.content.push_str(text);
                 if self.content.len() > MAX_MESSAGE_BYTES {
                     return Err(decode("Bedrock content exceeds message budget"));
@@ -1347,10 +1357,11 @@ impl BedrockDecoder {
                     }
                 }
                 if let Some(text) = delta.text {
-                    block
-                        .replay
-                        .reasoning_segments
-                        .push([self.reasoning.len(), text.len()]);
+                    append_range(
+                        &mut block.replay.reasoning_segments,
+                        self.reasoning.len(),
+                        text.len(),
+                    );
                     self.reasoning.push_str(&text);
                     if self.reasoning.len() > MAX_MESSAGE_BYTES {
                         return Err(decode("Bedrock reasoning exceeds message budget"));

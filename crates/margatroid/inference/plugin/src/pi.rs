@@ -1161,9 +1161,19 @@ fn append_text(
     out: &mut Vec<ProviderFragment>,
 ) {
     let target = if thinking { reasoning } else { content };
-    block
-        .segments
-        .push(json!({"offset":target.len(),"length":text.len()}));
+    if let Some(last) = block.segments.last_mut().filter(|last| {
+        last["offset"]
+            .as_u64()
+            .unwrap()
+            .checked_add(last["length"].as_u64().unwrap())
+            == Some(target.len() as u64)
+    }) {
+        last["length"] = Value::from(last["length"].as_u64().unwrap() + text.len() as u64);
+    } else {
+        block
+            .segments
+            .push(json!({"offset":target.len(),"length":text.len()}));
+    }
     target.push_str(text);
     block.text.push_str(text);
     out.push(if thinking {

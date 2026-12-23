@@ -271,7 +271,16 @@ impl ReplaySource {
         guard: Value,
         items: Vec<Value>,
     ) -> serde_json::Map<String, Value> {
-        json!({"version":1,"provider":self.provider,"api":self.api.as_str(),"model":self.model,"scope":self.scope,"prefix":self.prefix,"guard":guard,"items":items}).as_object().unwrap().clone()
+        let mut envelope = serde_json::Map::new();
+        envelope.insert("version".into(), 1.into());
+        envelope.insert("provider".into(), self.provider.clone().into());
+        envelope.insert("api".into(), self.api.as_str().into());
+        envelope.insert("model".into(), self.model.clone().into());
+        envelope.insert("scope".into(), self.scope.clone().into());
+        envelope.insert("prefix".into(), self.prefix.clone().into());
+        envelope.insert("guard".into(), guard);
+        envelope.insert("items".into(), Value::Array(items));
+        envelope
     }
     pub(crate) fn matches(
         &self,
@@ -332,6 +341,51 @@ impl NativeDecoder {
             .finish_with(|kind, value| capture.observe(kind, value))?;
         self.capture.accept(fragments)
     }
+}
+
+// Segment boundaries are byte offsets, not provider token boundaries. Only
+// merge within the same item/part and never bridge a gap from another stream.
+fn append_segment(ranges: &mut Value, start: usize, length: usize) {
+    let ranges = ranges
+        .as_array_mut()
+        .expect("decoder creates the range list");
+    if let Some(last) = ranges.last_mut() {
+        let offset = last[0].as_u64().unwrap();
+        let size = last[1].as_u64().unwrap();
+        if offset.checked_add(size) == Some(start as u64) {
+            last[1] = Value::from(size + length as u64);
+            return;
+        }
+    }
+    ranges.push(json!([start, length]));
+}
+
+// Count encoded bytes without allocating an equally large scratch buffer.
+fn check_metadata(value: &impl Serialize) -> Result<()> {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            if self.0 > MAX_MESSAGE_BYTES {
+                return Err(std::io::Error::other("metadata limit"));
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut budget = Budget(0);
+    serde_json::to_writer(&mut budget, value).map_err(|_| {
+        if budget.0 > MAX_MESSAGE_BYTES {
+            InferenceError::new(
+                InferenceErrorKind::ResponseTooLarge,
+                "native replay metadata exceeds budget",
+            )
+        } else {
+            decode("invalid native replay metadata")
+        }
+    })
 }
 
 struct NativeCapture {
@@ -420,10 +474,7 @@ impl NativeCapture {
                         } else {
                             ("content_segments", &mut self.content_bytes)
                         };
-                        item[field]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!([*offset, text.len()]));
+                        append_segment(&mut item[field], *offset, text.len());
                         let (parts, part_index, part_type) = match kind {
                             "response.output_text.delta" => {
                                 ("content_parts", value.get("content_index"), "output_text")
@@ -455,10 +506,7 @@ impl NativeCapture {
                         if part["type"] != part_type {
                             return Err(decode("native content part changed type"));
                         }
-                        part["segments"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!([*offset, text.len()]));
+                        append_segment(&mut part["segments"], *offset, text.len());
                         *offset += text.len();
                         if kind == "response.refusal.delta" {
                             item["refusal"] = json!(true);
@@ -558,9 +606,10 @@ impl NativeCapture {
                         }
                         validate_native_fields(delta, &self.diagnostics)?;
                         if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
-                            let mut combined = item["signature"].as_str().unwrap_or("").to_owned();
-                            combined.push_str(signature);
-                            item["signature"] = json!(combined);
+                            match &mut item["signature"] {
+                                Value::String(combined) => combined.push_str(signature),
+                                slot => *slot = Value::from(signature),
+                            }
                         }
                         let text = delta
                             .get("text")
@@ -578,10 +627,7 @@ impl NativeCapture {
                             } else {
                                 ("content_segments", &mut self.content_bytes)
                             };
-                            item[field]
-                                .as_array_mut()
-                                .unwrap()
-                                .push(json!([*offset, text.len()]));
+                            append_segment(&mut item[field], *offset, text.len());
                             *offset += text.len();
                         }
                     }
@@ -593,16 +639,7 @@ impl NativeCapture {
                 return Err(decode("native decoder does not support this API format"));
             }
         }
-        if serde_json::to_vec(&self.items)
-            .map_err(|_| decode("invalid native replay metadata"))?
-            .len()
-            > MAX_MESSAGE_BYTES
-        {
-            return Err(InferenceError::new(
-                InferenceErrorKind::ResponseTooLarge,
-                "native replay metadata exceeds budget",
-            ));
-        }
+        check_metadata(&self.items)?;
         Ok(false)
     }
     fn observe_chat(&mut self, value: &mut Value) -> Result<()> {
@@ -724,9 +761,9 @@ impl NativeCapture {
                                 || last["index"] == native["index"])
                     });
                     if let Some(last) = merge {
-                        let mut text = last["_text"].as_str().unwrap_or("").to_owned();
-                        text.push_str(native["_text"].as_str().unwrap_or(""));
-                        last["_text"] = json!(text);
+                        if let Value::String(text) = &mut last["_text"] {
+                            text.push_str(native["_text"].as_str().unwrap_or(""));
+                        }
                         for field in ["id", "format", "index", "signature"] {
                             if last.get(field).is_none_or(Value::is_null) {
                                 if let Some(value) = native.get(field) {
@@ -811,22 +848,14 @@ impl NativeCapture {
                         output.extend(self.finish_chat_details()?);
                     }
                     let guard = json!({"content":format!("{:x}",self.content_hash.clone().finalize()),"reasoning":format!("{:x}",self.reasoning_hash.clone().finalize()),"calls":self.calls.values().map(|(id,name,arguments)|json!({"id":id,"name":name,"arguments":text_hash(&serde_json::from_str::<Value>(arguments).map(|value|value.to_string()).unwrap_or_else(|_|arguments.clone()))})).collect::<Vec<_>>()});
-                    let mut extension = self
-                        .source
-                        .envelope(guard, self.items.values().cloned().collect());
+                    let mut extension = self.source.envelope(
+                        guard,
+                        std::mem::take(&mut self.items).into_values().collect(),
+                    );
                     if let Some(end_turn) = self.codex_end_turn {
                         extension.insert("end_turn".into(), json!(end_turn));
                     }
-                    if serde_json::to_vec(&extension)
-                        .map_err(|_| decode("invalid native replay metadata"))?
-                        .len()
-                        > MAX_MESSAGE_BYTES
-                    {
-                        return Err(InferenceError::new(
-                            InferenceErrorKind::ResponseTooLarge,
-                            "native replay metadata exceeds budget",
-                        ));
-                    }
+                    check_metadata(&extension)?;
                     output.push(ProviderFragment::Extension(extension));
                 }
                 _ => (),
@@ -836,6 +865,52 @@ impl NativeCapture {
         Ok(output)
     }
 }
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    #[test]
+    fn responses_fragmentation_does_not_scale_the_layout() {
+        let mut d = NativeDecoder::new(
+            ApiFormat::Responses,
+            "openai",
+            "model",
+            String::new(),
+            String::new(),
+        );
+        let c = &mut d.capture;
+        c.observe(
+            "response.output_item.added",
+            &mut json!({"output_index":0,"item":{"type":"message"}}),
+        )
+        .unwrap();
+        for (index, count) in [(0, 4096), (1, 1), (0, 1)] {
+            let mut frame = json!({"output_index":0,"content_index":index,"delta":"字"});
+            for _ in 0..count {
+                c.observe("response.output_text.delta", &mut frame).unwrap();
+            }
+        }
+        let item = &c.items[&0];
+        assert_eq!(item["content_segments"], json!([[0, 12294]]));
+        assert_eq!(
+            item["content_parts"]["0"]["segments"],
+            json!([[0, 12288], [12291, 3]])
+        );
+        let text = "字".repeat(4098);
+        let parts = replay_parts(item, "content_parts", &text).unwrap();
+        assert_eq!(parts[0]["text"], "字".repeat(4097));
+        assert_eq!(parts[1]["text"], "字");
+    }
+    #[test]
+    fn metadata_budget_counts_escaped_json() {
+        let text = "\n".repeat((MAX_MESSAGE_BYTES - 2) / 2);
+        check_metadata(&text).unwrap();
+        assert_eq!(
+            check_metadata(&(text + "x")).unwrap_err().kind,
+            InferenceErrorKind::ResponseTooLarge
+        );
+    }
+}
+
 fn validate_native_fields(source: &Value, diagnostics: &SharedDecoderDiagnostics) -> Result<()> {
     if !source.is_object() {
         return Err(decode("invalid native content item"));
@@ -2776,9 +2851,19 @@ impl OpenAi<ResponsesRequest> {
                 }
                 // Prefer the specific code over a potentially broader error type.
                 let retryable = matches!(
-                    details.get("provider_code").or_else(|| details.get("provider_type")).and_then(Value::as_str),
-                    Some("server_is_overloaded" | "slow_down" | "rate_limit_exceeded"
-                        | "server_error" | "temporarily_unavailable" | "upstream_error" | "stream_read_error")
+                    details
+                        .get("provider_code")
+                        .or_else(|| details.get("provider_type"))
+                        .and_then(Value::as_str),
+                    Some(
+                        "server_is_overloaded"
+                            | "slow_down"
+                            | "rate_limit_exceeded"
+                            | "server_error"
+                            | "temporarily_unavailable"
+                            | "upstream_error"
+                            | "stream_read_error"
+                    )
                 );
                 details.insert("retryable".into(), json!(retryable));
                 let mut failure = InferenceError::new(InferenceErrorKind::ProviderError, message);
