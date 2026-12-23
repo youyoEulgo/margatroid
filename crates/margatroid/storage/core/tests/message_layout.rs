@@ -14,7 +14,7 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
     let mut values = vec![
         json!({"type":"system","content":"instructions"}),
         json!({"type":"user","content":"question","data":[{"media_type":"image/png","data":"AA=="}]}),
-        json!({"type":"assistant","reasoning":"think once","content":"answer","tool_calls":[{"id":"call","tool_name":"read","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":2,"cache_hit_tokens":null}}),
+        json!({"type":"assistant","request_id":"r1","reasoning":"think once","content":"answer","tool_calls":[{"id":"call","tool_name":"read","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":2,"cache_hit_tokens":null}}),
         json!({"type":"tool_call","tool_call_id":"call","tool_name":"read","content":"result","data":[],"failed":false}),
     ];
     for reason in ["completed", "tool_calls", "length", "content_filter"] {
@@ -39,6 +39,14 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
         let row = rows.next().unwrap().unwrap();
         let text: String = row.get(1).unwrap();
         let payload: Value = serde_json::from_str(&row.get::<_, String>(4).unwrap()).unwrap();
+        let mut expected = value.as_object().unwrap().clone();
+        for key in ["type", "content", "reasoning", "data", "tool_calls"] {
+            expected.remove(key);
+        }
+        assert_eq!(
+            row.get::<_, String>(4).unwrap(),
+            Value::Object(expected).to_string()
+        );
         assert_eq!(row.get::<_, String>(0).unwrap(), value["type"]);
         assert_eq!(payload["extension"], value["extension"]);
         assert_eq!(payload["tag"], value["tag"]);
@@ -54,6 +62,7 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
         }
         for (column, key) in [(2, "data"), (3, "tool_calls")] {
             let raw: Option<String> = row.get(column).unwrap();
+            assert_eq!(raw, value.get(key).map(Value::to_string));
             assert_eq!(
                 raw.map(|v| serde_json::from_str::<Value>(&v).unwrap())
                     .as_ref(),
@@ -62,6 +71,7 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
         }
         if value["type"] == "assistant" {
             let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(text, body.to_string());
             assert_eq!(body.get("content"), value.get("content"));
             assert_eq!(body.get("reasoning"), value.get("reasoning"));
         } else {
@@ -91,6 +101,8 @@ fn malformed_persisted_page_fields_are_rejected() {
         json!({"tag":false}),
         json!({"extension":null}),
         json!({"stop_reason":"compact"}),
+        json!({"extension":{"nested":[1,2,3]},"unexpected":true}),
+        json!({"extension":{},"usage":{"input_tokens":false}}),
     ] {
         db.execute("UPDATE pages SET payload=?1", [payload.to_string()])
             .unwrap();

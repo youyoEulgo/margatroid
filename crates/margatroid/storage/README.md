@@ -57,9 +57,13 @@ Storage 管理单个 Agent 的消息页、累计推理用量、MCL 审计、运�
 `AppendHistory` 仅接受 `kind = "mcl"`，`source` 必须非空且不含控制字符，`payload.text` 必须是字符串。`ReadMclRecords` 按序返回 `HistoryEntries`；`read_mcl_page` 和 `read_agent_log_page` 使用排他 before/after 边界和正数 limit，结果按各自 sequence 升序返回。
 
 页池只接受 system、user、assistant、tool_call，消息不能携带 sequence。可选 `tag`、`extension` 是对象，作为元数据各在 payload 保存一次。assistant 的可选 `stop_reason` 限定为 completed、tool_calls、length、content_filter。见[消息布局测试](core/tests/message_layout.rs)。
+
+`save` 借用元数据编码，读取直接从 SQLite 文本解析 payload；`materialize` 将 `tag` 和 `extension` 对象移入消息，不解释扩展内部字段。单次读取按每条消息的紧凑 JSON 字节数累计，重复引用也计费，恰好 64 MiB 可读。计数不生成整条消息的字节缓冲。重复页在 `materialize` 中共享 `Arc`；返回独立 JSON 值的读取只为重复位置复制正文。
 `MessageSelector` 用 `block` 定位 Block，`selection` 选择整条序列、单个位置或范围。
 
 单条编辑先用 `read_block_versioned` 取得有序消息和 `revision`，再调用 `edit_block_message(storage, name, &revision, index, replacement)`。`revision` 是完整消息数组紧凑 JSON 的 SHA-256 小写十六进制摘要，内容和顺序恢复后版本也恢复。持锁核对全块，任何位置变化导致版本不符时返回 `BlockConflict`，应重读并重新确认目标。`index` 从 0 开始，越界返回 `InvalidRange`。
+
+编辑核对只保留全块指针和当前页正文，重复位置重新读页。数组括号和逗号参与摘要，不计入正文预算。与整数组序列化的字节对照和预算边界见[页池测试](core/src/page_store.rs)。
 
 `None` 删除指针，`Some` 保存新页后替换指针。取首条用 `take_block_message`，整段追加并清空源用 `move_block_messages`；移动在同一指针库事务中完成。见[编辑与回滚测试](core/tests/selectors.rs)。
 

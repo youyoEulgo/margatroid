@@ -151,9 +151,10 @@ pub(crate) fn execute(
         BlockRead { block } => {
             let (messages, revision) =
                 storage_core::read_block_versioned(storage, &block).map_err(failed)?;
-            return Ok(HostOutput::Value(
-                serde_json::json!({"messages":messages,"revision":revision}),
-            ));
+            let mut result = serde_json::Map::new();
+            result.insert("messages".into(), Value::Array(messages));
+            result.insert("revision".into(), Value::String(revision));
+            return Ok(HostOutput::Value(Value::Object(result)));
         }
         BlockEdit {
             block,

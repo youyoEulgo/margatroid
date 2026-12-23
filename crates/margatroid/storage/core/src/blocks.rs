@@ -82,7 +82,10 @@ pub fn edit_block_message(
 ) -> Result<(), StorageError> {
     with_pages(storage, |pages| {
         let refs = pages.read(name)?;
-        if block_revision(&pages.values(&refs)?)? != revision {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        pages.write_array(&refs, &mut hash)?;
+        if format!("{:x}", hash.finalize()) != revision {
             return Err(err(K::BlockConflict, "Block content changed"));
         }
         if index >= refs.len() as u64 {
@@ -145,7 +148,10 @@ fn selected(
 ) -> Result<MessageSequence<PageRef>, StorageError> {
     let refs = pages.read(&selector.block)?;
     let (a, b) = range(selector.selection, refs.len(), false)?;
-    Ok(MessageSequence::from_items(refs.items()[a..b].to_vec()))
+    if a == 0 && b == refs.len() {
+        return Ok(refs);
+    }
+    Ok(refs.slice(Some(a as i64), Some(b as i64)))
 }
 
 fn source_values(
@@ -154,10 +160,15 @@ fn source_values(
 ) -> Result<StorageValue, StorageError> {
     let mut values = Vec::new();
     for source in sources {
-        values.extend(match source {
+        let next = match source {
             MessageSource::Stored(s) => pages.values(&selected(pages, s)?)?,
             MessageSource::Literal(v) => v,
-        });
+        };
+        if values.is_empty() {
+            values = next;
+        } else {
+            values.extend(next);
+        }
     }
     Ok(StorageValue::Messages(values))
 }

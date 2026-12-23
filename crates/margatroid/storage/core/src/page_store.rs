@@ -1,11 +1,13 @@
 //! Immutable message data and a separately snapshot-able index. No file discovery,
 //! schema upgrade or lifecycle policy: the owner supplies both connections.
 use super::*;
-use margatroid_message::{AgentMessage, MessageSequence};
+use margatroid_message::MessageSequence;
 use rusqlite::{
-    OptionalExtension,
     backup::{Backup, StepResult},
+    OptionalExtension,
 };
+use serde_json::Value;
+use std::io::Write;
 
 pub(crate) const POOL: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
 CREATE TABLE pages(page_id INTEGER PRIMARY KEY CHECK(page_id>0),role TEXT NOT NULL CHECK(role IN ('system','user','assistant','tool_call')),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'));
@@ -32,6 +34,46 @@ pub struct PageStore {
     index: Connection,
     identity: [u8; 16],
     retired: AtomicBool,
+}
+
+const READ_LIMIT: usize = 64 * 1024 * 1024;
+
+struct CountBytes<W> {
+    writer: W,
+    bytes: usize,
+}
+
+impl<W: Write> Write for CountBytes<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.writer.write(buf)?;
+        self.bytes = self.bytes.saturating_add(n);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+fn charge(remaining: &mut usize, bytes: usize) -> Result<(), StorageError> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| err(K::InvalidRange, "page read exceeds 64 MiB"))?;
+    Ok(())
+}
+
+fn read_page(
+    read: &mut rusqlite::Statement<'_>,
+    page: &PageRef,
+    writer: impl Write,
+) -> Result<(Value, usize), StorageError> {
+    let row = read
+        .query_row([page.id], messages::from_row)
+        .map_err(read_err)?;
+    let value = messages::join(row)?;
+    let mut counter = CountBytes { writer, bytes: 0 };
+    serde_json::to_writer(&mut counter, &value).map_err(read_err)?;
+    Ok((value, counter.bytes))
 }
 
 fn pool_identity(db: &Connection) -> Result<[u8; 16], StorageError> {
@@ -192,7 +234,7 @@ impl PageStore {
             messages
                 .items()
                 .iter()
-                .map(|item| serde_json::to_value(item).map_err(write_err)),
+                .map(|item| messages::split_typed(item)),
         )
     }
 
@@ -200,16 +242,12 @@ impl PageStore {
         &self,
         values: Vec<serde_json::Value>,
     ) -> Result<MessageSequence<PageRef>, StorageError> {
-        use serde::Deserialize;
-        self.save_batch(values.into_iter().map(|value| {
-            AgentMessage::deserialize(&value).map_err(|e| err(K::InvalidRecord, e))?;
-            Ok(value)
-        }))
+        self.save_batch(values.into_iter().map(messages::split))
     }
 
     fn save_batch(
         &self,
-        messages: impl ExactSizeIterator<Item = Result<serde_json::Value, StorageError>>,
+        messages: impl ExactSizeIterator<Item = Result<messages::MessageRow, StorageError>>,
     ) -> Result<MessageSequence<PageRef>, StorageError> {
         self.write(&self.pool, || {
             let mut insert = self
@@ -220,8 +258,7 @@ impl PageStore {
                 .map_err(write_err)?;
             let mut refs = Vec::with_capacity(messages.len());
             for item in messages {
-                let value = item?;
-                let row = messages::split(&value)?;
+                let row = item?;
                 let id = insert
                     .insert(params![
                         row.role,
@@ -246,51 +283,71 @@ impl PageStore {
         refs: &MessageSequence<PageRef>,
     ) -> Result<MessageSequence, StorageError> {
         self.resolve(refs, |value| {
-            serde_json::from_value(value).map_err(schema_err)
+            messages::decode(value).map(Arc::new).map_err(schema_err)
         })
+        .map(MessageSequence::from_items)
     }
 
     pub(crate) fn values(
         &self,
         refs: &MessageSequence<PageRef>,
     ) -> Result<Vec<serde_json::Value>, StorageError> {
-        Ok(self
-            .resolve(refs, Ok)?
-            .items()
-            .iter()
-            .map(|v| (**v).clone())
-            .collect())
+        self.resolve(refs, Ok)
     }
 
-    fn resolve<T>(
+    fn reader(
         &self,
         refs: &MessageSequence<PageRef>,
-        decode: impl Fn(serde_json::Value) -> Result<T, StorageError>,
-    ) -> Result<MessageSequence<Arc<T>>, StorageError> {
+    ) -> Result<rusqlite::Statement<'_>, StorageError> {
         self.check_refs(refs)?;
-        let mut read = self
-            .pool
+        self.pool
             .prepare("SELECT role,content,data,tool_call,payload FROM pages WHERE page_id=?1")
-            .map_err(read_err)?;
-        let mut cache = HashMap::<i64, (Arc<T>, usize)>::new();
-        let mut remaining = 64 * 1024 * 1024usize;
-        let mut items = Vec::with_capacity(refs.len());
+            .map_err(read_err)
+    }
+
+    // Keep only indices in the cache. Owned JSON needs a copy only for repeats.
+    fn resolve<T: Clone>(
+        &self,
+        refs: &MessageSequence<PageRef>,
+        decode: impl Fn(Value) -> Result<T, StorageError>,
+    ) -> Result<Vec<T>, StorageError> {
+        let mut read = self.reader(refs)?;
+        let mut cache = HashMap::<i64, (usize, usize)>::new();
+        let mut remaining = READ_LIMIT;
+        let mut items = Vec::<T>::with_capacity(refs.len().min(1024));
         for page in refs.items() {
-            if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(page.id) {
-                let row = read
-                    .query_row([page.id], |r| messages::from_row(r))
-                    .map_err(read_err)?;
-                let value = messages::join(row)?;
-                let bytes = serde_json::to_vec(&value).map_err(read_err)?.len();
-                slot.insert((Arc::new(decode(value)?), bytes));
+            if let Some(&(index, bytes)) = cache.get(&page.id) {
+                charge(&mut remaining, bytes)?;
+                items.push(items[index].clone());
+            } else {
+                let (value, bytes) = read_page(&mut read, page, std::io::sink())?;
+                let item = decode(value)?;
+                charge(&mut remaining, bytes)?;
+                cache.insert(page.id, (items.len(), bytes));
+                items.push(item);
             }
-            let (item, bytes) = &cache[&page.id];
-            remaining = remaining
-                .checked_sub(*bytes)
-                .ok_or_else(|| err(K::InvalidRange, "page read exceeds 64 MiB"))?;
-            items.push(item.clone());
         }
-        Ok(MessageSequence::from_items(items))
+        Ok(items)
+    }
+
+    // Exactly serde_json's compact array framing. Separators are hashed but
+    // do not count against the per-message read budget.
+    pub(crate) fn write_array(
+        &self,
+        refs: &MessageSequence<PageRef>,
+        mut writer: impl Write,
+    ) -> Result<(), StorageError> {
+        let mut read = self.reader(refs)?;
+        let mut remaining = READ_LIMIT;
+        writer.write_all(b"[").map_err(read_err)?;
+        for (i, page) in refs.items().iter().enumerate() {
+            if i != 0 {
+                writer.write_all(b",").map_err(read_err)?;
+            }
+            let (_, bytes) = read_page(&mut read, page, &mut writer)?;
+            charge(&mut remaining, bytes)?;
+        }
+        writer.write_all(b"]").map_err(read_err)
     }
 
     fn inode(&self, name: &str) -> Result<i64, StorageError> {
@@ -507,7 +564,7 @@ impl PageStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn memory() -> Connection {
         Connection::open_in_memory().unwrap()
@@ -551,11 +608,10 @@ mod tests {
             .unwrap();
         assert_eq!(pool.materialize(&pages).unwrap(), original);
         assert_eq!(pool.materialize(&changed).unwrap().len(), 1);
-        assert!(
-            pool.pool
-                .execute("UPDATE pages SET content='x'", [])
-                .is_err()
-        );
+        assert!(pool
+            .pool
+            .execute("UPDATE pages SET content='x'", [])
+            .is_err());
         assert!(pool.pool.execute("DELETE FROM pages", []).is_err());
         drop(pool);
         let restored = PageStore::open(open("state.sqlite"), open("before.sqlite")).unwrap();
@@ -627,6 +683,44 @@ mod tests {
                 .unwrap(),
             3
         );
+    }
+
+    #[test]
+    fn compact_budget_counts_escaped_bytes_and_each_reference() {
+        let p = store();
+        let mut value = json!({"type":"user", "content":"中\n\"", "extension":{"pad":""}});
+        let size = READ_LIMIT / 1024;
+        value["extension"]["pad"] = Value::String("x".repeat(size - value.to_string().len()));
+        let one = p.save_values(vec![value]).unwrap();
+        let exact = MessageSequence::from_items(vec![one.items()[0]; 1024]);
+        let loaded = p.materialize(&exact).unwrap();
+        assert!(Arc::ptr_eq(&loaded.items()[0], &loaded.items()[1023]));
+        let error = p.materialize(&exact.concat(&one)).unwrap_err();
+        assert_eq!(error.kind, K::InvalidRange);
+        assert_eq!(error.message, "page read exceeds 64 MiB");
+    }
+
+    #[test]
+    fn streamed_array_matches_owned_values_including_repeated_pages() {
+        let p = store();
+        let refs = p
+            .save_values(vec![
+                json!({"type":"assistant", "content":null, "tag":{}, "extension":{
+                    "nested":[null, 1.25, {"type":"\n\"中", "sequence":4}]
+                }}),
+                json!({"type":"user", "content":"\\\t"}),
+            ])
+            .unwrap();
+        for seq in [MessageSequence::from_items(vec![]), refs.concat(&refs)] {
+            let mut bytes = Vec::new();
+            p.write_array(&seq, &mut bytes).unwrap();
+            let values = p.values(&seq).unwrap();
+            assert_eq!(bytes, serde_json::to_vec(&values).unwrap());
+            if !values.is_empty() {
+                assert!(values[0]["content"].is_null());
+                assert!(values[1].get("data").is_none());
+            }
+        }
     }
 
     #[test]

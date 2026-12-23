@@ -31,10 +31,18 @@ PageStore::create(pool: Connection, index: Connection) -> Result<Self, StorageEr
 PageStore::open(pool: Connection, index: Connection) -> Result<Self, StorageError>
     行为：核对自动提交、池所需DDL、索引精确DDL和pool_identity；依blocks中合法名称与正inode构造预期指针表结构。要求分页编号连续且每个指针都是池内的正整数。
 PageStore::save(&self, messages: &MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
-    行为：write批量追加四种标准消息，拒绝历史sequence；messages::split分列保存。以真实插入行号和池身份构造引用，事务提交后返回。
+    行为：拒绝延迟序列；messages::split_typed逐条分列，save_batch经write批量追加。以真实插入行号和池身份构造引用，事务提交后返回。
+PageStore::save_values(values)
+    行为：逐条移交messages::split验证并分列，交save_batch在同一批事务中写入。
 PageStore::index_changes(&self) -> Result<u64,StorageError>--只在同一持锁操作内比较指针库total_changes；相同引用替换不写行。
 PageStore::materialize(&self, refs: &MessageSequence<PageRef>) -> Result<MessageSequence, StorageError>
-    行为：check_refs后按分页ID查询，messages::join重建并解码AgentMessage。单次调用内HashMap去重，按重复次数累计JSON正文大小，超过64 MiB拒绝，按原顺序及重复次数返回共享Arc，读取失败不返回部分值。
+    行为：resolve用messages::decode解码为Arc<AgentMessage>，重复位置共享Arc，以MessageSequence::from_items返回。
+PageStore::values(refs) / resolve(refs, decode)
+    行为：values用恒等解码取得Vec<Value>。resolve经reader检查引用并准备查询，结果初始容量至多1024。HashMap按ID存首次结果下标和字节数；首次read_page写入sink并解码，重复时复制对应结果。charge按出现次数扣减64 MiB预算，超限InvalidRange，不返回部分结果。
+PageStore::write_array(refs, writer)
+    行为：reader检查并准备查询，依次写左方括号、逗号分隔的各页和右方括号。逐位置read_page后charge，只对消息正文计费；不保留前页正文。
+read_page(read, page, writer)
+    行为：按ID查询，经messages::from_row和join重建Value，serde_json::to_writer通过CountBytes转写紧凑JSON并累计写入字节数，返回Value与字节数。
 PageStore::create_block(&self, name: &str) -> Result<(), StorageError>
     行为：校验名称；index事务内按唯一name登记，新增时由实际inode创建block_N(position INTEGER PRIMARY KEY,page_id INTEGER NOT NULL CHECK(page_id>0))。同名不清空。
 PageStore::read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError>
@@ -131,7 +139,7 @@ read_block_versioned(storage: &AgentStorage, name: &str) -> Result<(Vec<serde_js
     行为：with_pages中读取全块指针并values，返回消息及block_revision。
 
 edit_block_message(storage: &AgentStorage, name: &str, revision: &str, index: u64, replacement: Option<serde_json::Value>) -> Result<(), StorageError>
-    行为：with_pages中读取全块并核对block_revision，不同返回BlockConflict；零基位置越界返回InvalidRange。Some先save_values取新指针，None表示删除；调用PageStore::edit。
+    行为：with_pages中读取全块指针，write_array流式写入Sha256，核对小写十六进制摘要，不同返回BlockConflict；零基位置越界返回InvalidRange。Some先save_values取新指针，None表示删除；调用PageStore::edit。
 
 take_block_message<T: DeserializeOwned>(storage: &AgentStorage, name: &str) -> Result<Option<T>, StorageError>
     行为：with_pages中取首个指针，空返回None。values后解码为T，成功才edit删除第0项并返回Some。
@@ -188,7 +196,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     block_revision(values) / decode<T>(value)
         行为：分别返回紧凑消息数组JSON的SHA256小写十六进制摘要、T反序列化值（失败InvalidRecord）。
     selected(pages, selector) / source_values(pages, sources)
-        行为：前者read并按range切片；后者按顺序拼接Stored选中的页正文和Literal字面量，返回Messages。
+        行为：前者read并按range切片，全选直接返回原指针序列；后者按顺序拼接Stored选中的页正文和Literal字面量，空结果直接接管下一组Vec，返回Messages。
     execute(pages, op)
         行为：CreateBlock调用create_block；ReadMessages将选择器转为Stored，与ReadMessageSources同走source_values。ReplaceMessages先校验目标范围，解析全部Stored为原指针，汇总Literal并保留占位，save_values一次写入新页后填回占位，splice更新目标。页与指针分别提交。
 
@@ -216,12 +224,18 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
             同事务检查本页最小/最大序号之外且原范围内是否有记录，存在才返回对应游标；逐条按真实ID解码，不使用offset或读取整表。
 
 私有，定义于storage_core::messages：
+    validate(message)
+        行为：只接受system、user、assistant、tool_call。非assistant正文为文本；assistant的reasoning与content若存在只能为字符串或null，stop_reason可选completed、tool_calls、length、content_filter。可选tag和extension必须是对象；拒绝sequence、replay、images。
     split(message) -> MessageRow
-        行为：只接受system、user、assistant、tool_call。非assistant正文为文本；assistant正文为reasoning与content构成的JSON对象，值只能为字符串或null，stop_reason可选completed、tool_calls、length、content_filter。可选tag和extension必须是对象；拒绝sequence、replay、images。data与tool_calls分别移到data和tool_call列，payload只存剩余元数据。
-    from_row(row) -> MessageRow
-        行为：从role、content、data、tool_call、payload五列读取
+        行为：take_map暂取tag和extension对象并原位留空对象，非对象不变；用AgentMessage反序列化校验后放回，validate后移出type、正文、data和tool_calls分列编码，assistant正文为reasoning与content构成的对象，保留缺省与显式null的区别，payload只存剩余元数据。
+    split_typed(message) -> MessageRow
+        行为：按AgentMessage变体分列，校验assistant的stop_reason；借用tag、extension及文本，BTreeMap按键序编码payload和assistant正文，data与tool_calls通过局部Media、Call借用各字符串并按排序键写出，usage经Value保持嵌套键序。
+    decode(value) -> AgentMessage
+        行为：take_map取出tag和extension对象，剩余消息经serde_json::from_value解码，按变体移回两个对象。
+    from_row(row) -> MessageRow<Payload>
+        行为：从role、content、data、tool_call、payload五列读取，Payload::column_result借用SQLite文本解析对象并保存解析结果。
     join(row) -> Value
-        行为：先拒绝payload重复保留字段，再按角色重建内部消息并验证，不生成sequence
+        行为：检查payload解析结果并拒绝重复保留字段，按角色重建内部消息，借用调用validate，不生成sequence
     encode / take_json
         行为：序列化结构化内容，移出data及tool_calls避免payload重复
 
@@ -370,12 +384,12 @@ Mapping：私有，定义于core/src/blocks/snapshots.rs
     id: i64
     name: String
     upstream: Option<i64>
-MessageRow：私有，定义于core/src/messages.rs
+MessageRow<P = String>：私有，定义于core/src/messages.rs
     role: String
     content: Option<String>
     data: Option<String>
     tool_call: Option<String>
-    payload: String
+    payload: P--写入为String，读取为Payload(serde_json::Result<Map<String, Value>>)
 
 StorageDatabase：不透明SQLite连接能力
     impl Clone
