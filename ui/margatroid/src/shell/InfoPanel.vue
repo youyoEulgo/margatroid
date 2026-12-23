@@ -7,7 +7,6 @@ import { isRecord } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
 import { cacheHitRate, formatTokenCount } from '@/lib/usage';
 import { driverStateLabel } from '@/lib/driverState';
-import DriverAlerts from '@/components/DriverAlerts.vue';
 
 const store = useWorkbenchStore();
 const {
@@ -23,7 +22,7 @@ const {
   sandboxOptions,
   selectedAgentUsage,
   selectedAgentUsageError,
-  selectedDriverAlerts,
+  selectedDriverErrors,
 } = storeToRefs(store);
 
 const historyList = ref<HTMLElement | null>(null);
@@ -176,11 +175,6 @@ onMounted(async () => {
       <span>Select an Agent to inspect its resources.</span>
     </div>
     <template v-else>
-      <DriverAlerts
-        :alerts="selectedDriverAlerts"
-        :context-error="selectedMemoryError"
-        @dismiss="store.dismissDriverNotification"
-      />
       <div class="info-scroll">
       <section class="info-hero">
         <div>
@@ -190,6 +184,23 @@ onMounted(async () => {
         </div>
         <span class="info-status">{{ agent?.status ?? 'unknown' }}</span>
       </section>
+
+      <p
+        v-for="notice in selectedDriverErrors"
+        :key="notice.id"
+        class="info-error info-agent-error"
+        role="alert"
+      >
+        {{ notice.message }}
+        <button
+          type="button"
+          class="text-button"
+          aria-label="Dismiss error"
+          @click="store.dismissDriverNotification(notice.id)"
+        >
+          Dismiss
+        </button>
+      </p>
 
       <p v-if="agent?.error" class="info-error info-agent-error">
         Agent error · {{ agent.error.code }}
@@ -328,6 +339,9 @@ onMounted(async () => {
           <History :size="14" /> Context <span>{{ history.length }}</span>
           <span v-if="olderPending" class="info-loading">loading…</span>
         </h3>
+        <p v-if="selectedMemoryError" class="info-error">
+          Context error · {{ selectedMemoryError }}
+        </p>
         <div
           ref="historyList"
           class="info-history"

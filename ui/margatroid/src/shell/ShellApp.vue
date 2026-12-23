@@ -16,7 +16,6 @@ import {
 import SidebarTree from '@/components/SidebarTree.vue';
 import FormSelect from '@/components/FormSelect.vue';
 import ModelConfigPanel from '@/components/ModelConfigPanel.vue';
-import DriverAlerts from '@/components/DriverAlerts.vue';
 import { useWorkbenchStore } from '@/stores/workbench';
 import { buildDriverDocument } from '@/lib/driverUi';
 import InfoPanel from './InfoPanel.vue';
@@ -43,7 +42,7 @@ const {
   agentLogHistoryLoaded,
   selectedSessionLogs,
   selectedMclEntries,
-  selectedDriverAlerts,
+  selectedDriverErrors,
   selectedMemoryError,
 } = storeToRefs(store);
 
@@ -446,12 +445,27 @@ onBeforeUnmount(() => {
           <InfoPanel />
         </template>
         <template v-else>
-          <DriverAlerts
-            v-if="!driverDocument"
-            :alerts="selectedDriverAlerts"
-            :context-error="selectedMemoryError"
-            @dismiss="store.dismissDriverNotification"
-          />
+          <template v-if="!driverDocument">
+            <div v-if="selectedMemoryError" class="inline-error shell-error">
+              <span>Context error · {{ selectedMemoryError }}</span>
+            </div>
+            <div
+              v-for="notice in selectedDriverErrors"
+              :key="notice.id"
+              class="inline-error shell-error"
+              role="alert"
+            >
+              <span>{{ notice.message }}</span>
+              <button
+                type="button"
+                class="text-button"
+                aria-label="Dismiss error"
+                @click="store.dismissDriverNotification(notice.id)"
+              >
+                Dismiss
+              </button>
+            </div>
+          </template>
           <div v-if="connectionError" class="inline-error shell-error">
             <span>{{ connectionError }}</span>
             <button class="text-button" @click="openSettings">Configure</button>

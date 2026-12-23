@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, markRaw, nextTick } from 'vue';
 import SidebarTree from '../components/SidebarTree.vue';
-import DriverAlerts from '../components/DriverAlerts.vue';
 import InfoPanel from '../shell/InfoPanel.vue';
 import { workspaceFileUrl } from '../lib/workspaceUrl';
 import {
@@ -34,7 +33,7 @@ import {
 import { followsScroll, readingAnchor } from '../lib/transcript';
 import {
   conversationStatus,
-  driverErrorAlerts,
+  driverErrorNotifications,
   driverErrorNotice,
   driverStateLabel,
 } from '../lib/driverState';
@@ -1750,175 +1749,7 @@ test('log page cursors stay with their Agent when the selection changes', async 
   }
 });
 
-test('driver error notices preserve concrete provider metadata and detect quota failures', () => {
-  const quota = driverErrorNotice({
-    type: 'error',
-    code: 'ProviderError',
-    message: 'provider reported stream failure (error): insufficient_balance_error',
-    request_id: 'up-1',
-    details: {
-      provider_code: 'insufficient_balance_error',
-      provider_type: 'upstream_error',
-      http_status: 402,
-      retryable: false,
-      request_id: 'up-1',
-    },
-  });
-  assert.ok(quota);
-  assert.equal(quota.quota, true);
-  assert.equal(quota.title, 'Insufficient balance / quota exhausted');
-  assert.equal(quota.provider_code, 'insufficient_balance_error');
-  assert.equal(quota.provider_type, 'upstream_error');
-  assert.equal(quota.http_status, 402);
-  assert.equal(quota.retryable, false);
-  assert.equal(quota.request_id, 'up-1');
-  assert.equal(quota.provider_request_id, 'up-1');
-  assert.equal(quota.message, 'provider reported stream failure (error): insufficient_balance_error');
-  assert.equal(quota.code, 'ProviderError');
-  assert.ok(
-    quota.meta.some(
-      (item) => item.label === 'Provider code' && item.value === 'insufficient_balance_error',
-    ),
-  );
-  assert.ok(quota.meta.some((item) => item.label === 'HTTP status' && item.value === '402'));
-  assert.ok(quota.meta.some((item) => item.label === 'Retryable' && item.value === 'false'));
-  assert.ok(quota.meta.some((item) => item.label === 'Request ID' && item.value === 'up-1'));
-  const hosted = driverErrorNotice({
-    type: 'error',
-    code: 'ResponseStatus',
-    message: 'upstream failed',
-    request_id: 'host-inference-7',
-    details: { request_id: 'provider-request-9', provider_code: 'insufficient_quota' },
-  });
-  assert.equal(hosted?.request_id, 'host-inference-7');
-  assert.equal(hosted?.provider_request_id, 'provider-request-9');
-  assert.ok(
-    hosted?.meta.some((item) => item.label === 'Request ID' && item.value === 'host-inference-7'),
-  );
-  assert.ok(
-    hosted?.meta.some(
-      (item) => item.label === 'Provider request ID' && item.value === 'provider-request-9',
-    ),
-  );
-  const providerOnly = driverErrorNotice({
-    type: 'error',
-    code: 'ResponseStatus',
-    message: 'upstream failed',
-    details: { request_id: 'provider-only' },
-  });
-  assert.equal(providerOnly?.request_id, null);
-  assert.equal(providerOnly?.provider_request_id, 'provider-only');
-  const deepseek = driverErrorNotice({
-    type: 'error',
-    code: 'ResponseStatus',
-    message: 'HTTP 402 Payment Required; message=Insufficient Balance',
-    details: { http_status: 402 },
-  });
-  assert.equal(deepseek?.quota, true);
-  const ordinary = driverErrorNotice({ type: 'error', code: 'RequestFailed', message: 'HTTP 500' });
-  assert.equal(ordinary?.quota, false);
-  assert.equal(ordinary?.title, 'RequestFailed');
-  assert.equal(ordinary?.details, null);
-  assert.equal(driverErrorNotice({ type: 'info', message: 'not an error' }), null);
-  assert.equal(driverErrorNotice(null), null);
-  assert.equal(driverErrorNotice({ type: 'error' })?.message, 'The Driver reported an error without a message.');
-});
-
-test('driver alerts render quota details and explicit dismissal', async () => {
-  class Host {
-    parent: Host | null = null;
-    children: Host[] = [];
-    props: Record<string, unknown> = {};
-    text = '';
-    constructor(public type: unknown) {
-      markRaw(this);
-    }
-  }
-  const descendants = (node: Host): Host[] =>
-    node.children.flatMap((child) => [child, ...descendants(child)]);
-  const text = (node: Host): string => node.text + node.children.map(text).join(' ');
-  const renderer = createRenderer<Host, Host>({
-    createElement: (type) => new Host(type),
-    createText: (value) => Object.assign(new Host('text'), { text: value }),
-    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
-    setText: (node, value) => {
-      node.text = value;
-    },
-    setElementText: (node, value) => {
-      node.text = value;
-      node.children = [];
-    },
-    parentNode: (node) => node.parent,
-    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
-    patchProp: (node, key, _old, value) => {
-      node.props[key] = value;
-    },
-    insert: (node, parent, anchor) => {
-      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
-      node.parent = parent;
-      const index = anchor ? parent.children.indexOf(anchor) : -1;
-      if (index < 0) parent.children.push(node);
-      else parent.children.splice(index, 0, node);
-    },
-    remove: (node) => {
-      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
-      node.parent = null;
-    },
-  });
-  const alerts = driverErrorAlerts([
-    {
-      id: 'notice-1',
-      timestamp: 1,
-      value: {
-        type: 'error',
-        code: 'ResponseStatus',
-        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
-        request_id: 'up-1',
-        details: {
-          http_status: 402,
-          provider_code: 'insufficient_balance_error',
-          provider_type: 'upstream_error',
-          retryable: false,
-          extra: { upstream: 'billing' },
-        },
-      },
-    },
-  ]);
-  const events: string[] = [];
-  const root = new Host('root');
-  const app = renderer.createApp({
-    render: () =>
-      h(DriverAlerts, {
-        alerts,
-        contextError: 'Context refresh failed',
-        onDismiss: (id: string) => events.push(id),
-      }),
-  });
-  try {
-    app.mount(root);
-    await nextTick();
-    const rendered = text(root);
-    assert.match(rendered, /Insufficient balance \/ quota exhausted/);
-    assert.match(rendered, /Insufficient Balance/);
-    assert.match(rendered, /insufficient_balance_error/);
-    assert.match(rendered, /HTTP 402/);
-    assert.match(rendered, /402/);
-    assert.match(rendered, /Context refresh failed/);
-    assert.match(rendered, /"upstream": "billing"/);
-    const dismiss = descendants(root).find(
-      (node) =>
-        node.type === 'button' &&
-        String(node.props['aria-label'] ?? '').startsWith('Dismiss '),
-    );
-    assert.ok(dismiss);
-    (dismiss.props.onClick as () => void)();
-    assert.deepEqual(events, ['notice-1']);
-  } finally {
-    app.unmount();
-  }
-});
-
-test('workbench InfoPanel surfaces the same one-time quota alert', async () => {
+function mountInfoPanel() {
   class Host {
     parent: Host | null = null;
     children: Host[] = [];
@@ -1961,167 +1792,387 @@ test('workbench InfoPanel surfaces the same one-time quota alert', async () => {
       node.parent = null;
     },
   });
+  const root = new Host('root');
+  const app = renderer.createApp({ render: () => h(InfoPanel) });
+  app.mount(root);
+  return {
+    root,
+    descendants,
+    text,
+    async settle() {
+      await nextTick();
+      await nextTick();
+    },
+    unmount() {
+      app.unmount();
+    },
+  };
+}
+
+test('driver error notices keep original text and only host request ids', () => {
+  const quota = driverErrorNotice({
+    type: 'error',
+    code: 'ProviderError',
+    message: 'provider reported stream failure (error): insufficient_balance_error',
+    request_id: 'host-1',
+    details: {
+      provider_code: 'insufficient_balance_error',
+      http_status: 402,
+      retryable: false,
+      request_id: 'provider-1',
+    },
+  });
+  assert.deepEqual(quota, {
+    message: 'provider reported stream failure (error): insufficient_balance_error',
+    code: 'ProviderError',
+    request_id: 'host-1',
+  });
+  assert.equal(driverErrorNotice({ type: 'error' })?.message, 'The Driver reported an error without a message.');
+  assert.equal(driverErrorNotice({ type: 'info', message: 'not an error' }), null);
+  assert.equal(driverErrorNotice(null), null);
+  const notifications = driverErrorNotifications([
+    {
+      id: 'n1',
+      timestamp: 1,
+      value: { type: 'error', code: 'ResponseStatus', message: 'HTTP 402', details: { http_status: 402 } },
+    },
+    { id: 'n2', timestamp: 2, value: { type: 'info', message: 'ignored' } },
+  ]);
+  assert.deepEqual(notifications, [
+    { id: 'n1', timestamp: 1, message: 'HTTP 402', code: 'ResponseStatus', request_id: null },
+  ]);
+});
+
+test('workbench InfoPanel shows final Driver and context errors in the existing quiet styles', async () => {
   const e = await setup();
   try {
     e.receive({
-      type: 'agent.driver.notify',
-      address,
-      value: {
-        type: 'error',
-        code: 'ResponseStatus',
-        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
-        details: { http_status: 402, provider_code: 'insufficient_balance_error' },
-      },
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
     });
-    const root = new Host('root');
-    const app = renderer.createApp({ render: () => h(InfoPanel) });
+    const value = {
+      type: 'error',
+      code: 'ResponseStatus',
+      message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+      request_id: 'up-1',
+      details: {
+        http_status: 402,
+        provider_code: 'insufficient_balance_error',
+        provider_type: 'upstream_error',
+        retryable: false,
+      },
+    };
+    const before = e.sent.length;
+    e.receive({ type: 'agent.driver.notify', address, value });
+    // The notify arrives first; it must wait for the phase before showing.
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    assert.equal(e.store.selectedDriverNotifications.length, 1);
+    assert.equal(e.sent.length, before);
+    assert.ok(
+      e.store.logs.some(
+        (entry) =>
+          entry.level === 'ERROR' &&
+          entry.message.includes('HTTP 402 Payment Required; message=Insufficient Balance'),
+      ),
+    );
+
+    const refresh = e.store.refreshAgentView();
+    const evaluate = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.evaluate.result',
+      id: evaluate.id,
+      success: false,
+      error: { code: 'Rejected', message: 'context refresh failed' },
+    });
+    await refresh;
+    await e.tick();
+
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    const error = e.store.selectedDriverErrors[0]!;
+    assert.equal(error.message, value.message);
+    assert.equal('quota' in error, false);
+    assert.equal('title' in error, false);
+
+    const ui = mountInfoPanel();
     try {
-      app.mount(root);
-      await nextTick();
-      await nextTick();
-      const rendered = text(root);
-      assert.match(rendered, /Insufficient balance \/ quota exhausted/);
-      assert.match(rendered, /Insufficient Balance/);
-      assert.match(rendered, /insufficient_balance_error/);
-      const dismiss = descendants(root).find(
-        (node) =>
-          node.type === 'button' &&
-          String(node.props['aria-label'] ?? '').startsWith('Dismiss '),
+      await ui.settle();
+      const rendered = ui.text(ui.root);
+      assert.match(rendered, /HTTP 402 Payment Required; message=Insufficient Balance/);
+      assert.match(rendered, /Context error · context refresh failed/);
+      assert.ok(!rendered.includes('Insufficient balance / quota exhausted'));
+      assert.ok(!rendered.includes('insufficient_balance_error'));
+      assert.ok(!rendered.includes('Provider code'));
+      assert.ok(!rendered.includes('HTTP status'));
+      assert.ok(
+        !ui
+          .descendants(ui.root)
+          .some((node) => String(node.props.class ?? '').includes('driver-alert')),
       );
+      const infoErrors = ui
+        .descendants(ui.root)
+        .filter(
+          (node) =>
+            node.type === 'p' &&
+            String(node.props.class ?? '').split(/\s+/).includes('info-error'),
+        );
+      const notice = infoErrors.find((node) => ui.text(node).includes('Insufficient Balance'))!;
+      assert.ok(notice);
+      assert.equal(ui.text(notice).includes('insufficient_balance_error'), false);
+      const dismiss = ui
+        .descendants(notice)
+        .find(
+          (node) =>
+            node.type === 'button' && node.props['aria-label'] === 'Dismiss error',
+        )!;
       assert.ok(dismiss);
       (dismiss.props.onClick as () => void)();
       await nextTick();
-      assert.equal(e.store.selectedDriverAlerts.length, 0);
+      await nextTick();
+      assert.equal(e.store.selectedDriverErrors.length, 0);
+      assert.equal(e.store.selectedDriverNotifications.length, 0);
+      assert.ok(
+        ui
+          .descendants(ui.root)
+          .some(
+            (node) =>
+              node.type === 'p' && ui.text(node).includes('Context error · context refresh failed'),
+          ),
+      );
     } finally {
-      app.unmount();
+      ui.unmount();
     }
   } finally {
     e.cleanup();
   }
 });
 
-test('driver notifications stay independent and render once per delivery', async () => {
-  class Host {
-    parent: Host | null = null;
-    children: Host[] = [];
-    props: Record<string, unknown> = {};
-    text = '';
-    scrollTop = 0;
-    scrollHeight = 0;
-    constructor(public type: unknown) {
-      markRaw(this);
-    }
-  }
-  const descendants = (node: Host): Host[] =>
-    node.children.flatMap((child) => [child, ...descendants(child)]);
-  const renderer = createRenderer<Host, Host>({
-    createElement: (type) => new Host(type),
-    createText: (value) => Object.assign(new Host('text'), { text: value }),
-    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
-    setText: (node, value) => {
-      node.text = value;
-    },
-    setElementText: (node, value) => {
-      node.text = value;
-      node.children = [];
-    },
-    parentNode: (node) => node.parent,
-    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
-    patchProp: (node, key, _old, value) => {
-      node.props[key] = value;
-    },
-    insert: (node, parent, anchor) => {
-      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
-      node.parent = parent;
-      const index = anchor ? parent.children.indexOf(anchor) : -1;
-      if (index < 0) parent.children.push(node);
-      else parent.children.splice(index, 0, node);
-    },
-    remove: (node) => {
-      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
-      node.parent = null;
-    },
-  });
+test('independent final notifications are not merged and render once per delivery', async () => {
   const e = await setup();
   try {
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
     const sameError = { type: 'error', code: 'CompactFailed', message: 'manual compact failed' };
     e.receive({ type: 'agent.driver.notify', address, value: sameError });
     e.receive({ type: 'agent.driver.notify', address, value: sameError });
-    assert.equal(e.store.selectedDriverAlerts.length, 2);
-    assert.notEqual(e.store.selectedDriverAlerts[0]!.id, e.store.selectedDriverAlerts[1]!.id);
+    assert.equal(e.store.selectedDriverErrors.length, 2);
+    assert.notEqual(e.store.selectedDriverErrors[0]!.id, e.store.selectedDriverErrors[1]!.id);
 
-    // Different host inference ids are distinct generations/deliveries too.
-    e.receive({
-      type: 'agent.driver.notify',
-      address,
-      value: {
-        type: 'error',
-        code: 'ResponseStatus',
-        message: 'same provider message',
-        request_id: 'host-a',
-        details: { provider_code: 'insufficient_quota' },
-      },
-    });
-    e.receive({
-      type: 'agent.driver.notify',
-      address,
-      value: {
-        type: 'error',
-        code: 'ResponseStatus',
-        message: 'same provider message',
-        request_id: 'host-b',
-        details: { provider_code: 'insufficient_quota' },
-      },
-    });
-    assert.equal(e.store.selectedDriverAlerts.length, 4);
+    // Different host inference ids are distinct deliveries too.
+    for (const requestId of ['host-a', 'host-b']) {
+      e.receive({
+        type: 'agent.driver.notify',
+        address,
+        value: {
+          type: 'error',
+          code: 'ResponseStatus',
+          message: 'same provider message',
+          request_id: requestId,
+          details: { provider_code: 'insufficient_quota' },
+        },
+      });
+    }
+    assert.equal(e.store.selectedDriverErrors.length, 4);
     assert.deepEqual(
-      e.store.selectedDriverAlerts.slice(-2).map((alert) => alert.request_id),
+      e.store.selectedDriverErrors.slice(-2).map((notice) => notice.request_id),
       ['host-a', 'host-b'],
     );
 
-    // Ordinary notifications are not merged either.
+    // Ordinary notifications are not merged either, and never become visible errors.
     e.receive({ type: 'agent.driver.notify', address, value: { type: 'info', message: 'same info' } });
     e.receive({ type: 'agent.driver.notify', address, value: { type: 'info', message: 'same info' } });
     const infos = e.store.selectedDriverNotifications.filter(
       (notice) => (notice.value as { type?: string }).type === 'info',
     );
     assert.equal(infos.length, 2);
-    assert.equal(e.store.selectedDriverAlerts.length, 4);
+    assert.equal(e.store.selectedDriverErrors.length, 4);
 
-    const root = new Host('root');
-    const app = renderer.createApp({ render: () => h(InfoPanel) });
+    const ui = mountInfoPanel();
     const alertRows = () =>
-      descendants(root).filter(
-        (node) =>
-          node.type === 'article' &&
-          String(node.props.class ?? '').includes('driver-alert'),
-      );
+      ui
+        .descendants(ui.root)
+        .filter(
+          (node) =>
+            node.type === 'p' &&
+            node.props.role === 'alert' &&
+            String(node.props.class ?? '').includes('info-error'),
+        );
     try {
-      app.mount(root);
-      await nextTick();
-      await nextTick();
+      await ui.settle();
       assert.equal(alertRows().length, 4);
-      // A re-render keeps one row per delivery.
-      e.receive({ type: 'agent.sync', agents: [{ ...agent }] });
+      e.receive({
+        type: 'agent.sync',
+        agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+      });
       await nextTick();
       await nextTick();
       assert.equal(alertRows().length, 4);
     } finally {
-      app.unmount();
+      ui.unmount();
     }
   } finally {
     e.cleanup();
   }
 });
 
-test('error notifications clear only the stream for their host request_id', async () => {
+test('retry attempts only show the gray Retrying state and clear pending errors on recovery', async () => {
   const e = await setup();
   try {
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive(chunk(1, 'partial', '', 'gen-attempt-1'));
+    assert.equal(e.store.visibleMessages.length, 1);
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 500 attempt 1',
+        request_id: 'gen-attempt-1',
+      },
+    });
+    assert.equal(e.store.visibleMessages.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    e.receive({
+      type: 'agent.sync',
+      agents: [
+        {
+          ...agent,
+          driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
+        },
+      ],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    assert.equal(
+      conversationStatus(
+        e.store.selectedDriverState,
+        e.store.selectedAgentWorking,
+        e.store.visibleMessages.at(-1),
+      ),
+      'Retrying 2/5',
+    );
+
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 500 attempt 2',
+        request_id: 'gen-attempt-2',
+      },
+    });
+    e.receive({
+      type: 'agent.sync',
+      agents: [
+        {
+          ...agent,
+          driver_state: { phase: 'retry', attempt: 3, total: 5, delay_ms: 5000 },
+        },
+      ],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+
+    // Recovery: neither pending retry error may survive as a false warning.
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive(chunk(1, 'answer', '', 'gen-attempt-3'));
+    e.receive(full('gen-attempt-3', 'answer'));
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'idle' } }],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    assert.equal(e.store.selectedDriverNotifications.length, 2);
+    assert.ok(e.store.logs.filter((entry) => entry.level === 'ERROR').length >= 2);
+    // A later failure without a new notify must not resurrect the old attempt.
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('retry exhaustion shows only the final failure reason', async () => {
+  const e = await setup();
+  try {
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 500 attempt 1',
+        request_id: 'gen-1',
+      },
+    });
+    e.receive({
+      type: 'agent.sync',
+      agents: [
+        {
+          ...agent,
+          driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
+        },
+      ],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: {
+        type: 'error',
+        code: 'ResponseStatus',
+        message: 'HTTP 402 Payment Required; message=Insufficient Balance',
+        request_id: 'gen-final',
+        details: { http_status: 402, provider_code: 'insufficient_quota' },
+      },
+    });
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(
+      e.store.selectedDriverErrors[0]!.message,
+      'HTTP 402 Payment Required; message=Insufficient Balance',
+    );
+    assert.equal(e.store.selectedDriverErrors[0]!.request_id, 'gen-final');
+    assert.ok(!e.store.selectedDriverErrors.some((notice) => notice.message.includes('attempt 1')));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('error notifications only retire the matching host generation stream', async () => {
+  const e = await setup();
+  try {
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
     e.receive(chunk(1, '', 'old reasoning', 'gen-old'));
     e.receive(chunk(1, '', 'new reasoning', 'gen-new'));
     assert.equal(e.store.visibleMessages.length, 2);
 
-    // A late error for the old generation must not clear the new turn's stream.
     e.receive({
       type: 'agent.driver.notify',
       address,
@@ -2135,6 +2186,7 @@ test('error notifications clear only the stream for their host request_id', asyn
     });
     assert.equal(e.store.visibleMessages.length, 1);
     assert.equal(e.store.visibleMessages[0]?.thinking, 'new reasoning');
+    assert.equal(e.store.selectedDriverErrors.length, 0);
 
     // details.request_id is a provider id, not the host generation id.
     e.receive({
@@ -2150,8 +2202,7 @@ test('error notifications clear only the stream for their host request_id', asyn
     assert.equal(e.store.visibleMessages.length, 1);
     assert.equal(e.store.visibleMessages[0]?.thinking, 'new reasoning');
 
-    // A notification without a host request_id (for example manual compaction)
-    // must not clear an unrelated in-progress stream.
+    // A notification without a host request_id (manual compaction) does not clear any stream.
     e.receive({
       type: 'agent.driver.notify',
       address,
@@ -2159,18 +2210,21 @@ test('error notifications clear only the stream for their host request_id', asyn
     });
     assert.equal(e.store.visibleMessages.length, 1);
 
-    // The failed generation stays retired, while the new generation continues.
     e.receive(chunk(2, 'old late', '', 'gen-old'));
     e.receive(chunk(2, 'new text', 'new reasoning', 'gen-new'));
     assert.equal(e.store.visibleMessages.length, 1);
     assert.equal(e.store.visibleMessages[0]?.content, 'new text');
-    assert.equal(e.store.selectedDriverAlerts.length, 3);
+
+    // Once the Driver settles on failed, only the latest pending reason is shown.
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(e.store.selectedDriverErrors[0]!.message, 'manual compact failed');
   } finally {
     e.cleanup();
   }
 });
 
-test('one-time quota error stays visible across failed/idle, stream end, refresh and duplicate delivery', async () => {
+test('one-time final error stays visible across failed/idle, stream end and refresh', async () => {
   const second = {
     ...agent,
     address: '/demo/second',
@@ -2182,6 +2236,10 @@ test('one-time quota error stays visible across failed/idle, stream end, refresh
     const initial = [...e.sent].reverse().find((wire) => wire.type === 'agent.evaluate');
     if (initial) e.receive(evaluateReply(initial.id, []));
     await e.tick();
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }, second],
+    });
     const error = {
       type: 'error',
       code: 'ResponseStatus',
@@ -2196,56 +2254,62 @@ test('one-time quota error stays visible across failed/idle, stream end, refresh
     };
     const before = e.sent.length;
     e.receive({ type: 'agent.driver.notify', address, value: error });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
-    assert.equal(e.store.selectedDriverAlerts[0]?.quota, true);
-    assert.equal(e.store.selectedDriverAlerts[0]?.provider_code, 'insufficient_balance_error');
-    assert.equal(e.store.selectedDriverAlerts[0]?.http_status, 402);
-    assert.match(e.store.selectedDriverAlerts[0]?.message ?? '', /Insufficient Balance/);
-    // The notification never sends a session write or retries a request.
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(e.sent.length, before);
-    // Later lifecycle syncs, failed/idle phases and refresh do not clear it.
     e.receive({
       type: 'agent.sync',
       agents: [{ ...agent, driver_state: { phase: 'failed' } }, second],
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(e.store.selectedDriverErrors[0]?.message, error.message);
+    assert.equal('quota' in e.store.selectedDriverErrors[0]!, false);
+
     e.receive({
       type: 'agent.sync',
       agents: [{ ...agent, driver_state: { phase: 'idle' } }, second],
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
     e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }, second] });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
     const beforeRefresh = e.sent.filter((wire) => wire.type === 'agent.evaluate').length;
     const refresh = e.store.refreshAgentView();
     const evaluate = e.sent.filter((wire) => wire.type === 'agent.evaluate').at(-1)!;
     assert.equal(e.sent.filter((wire) => wire.type === 'agent.evaluate').length, beforeRefresh + 1);
     e.receive(evaluateReply(evaluate.id, [user('question')]));
     await refresh;
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
-    // A stream ending does not cover the notification either.
+    assert.equal(e.store.selectedDriverErrors.length, 1);
     e.receive(chunk(1, 'answer', '', 'gen-ok'));
     e.receive(full('gen-ok', 'answer'));
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
-    // Notifications are scoped to the selected agent.
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+
+    // Notifications and pending state are isolated per Agent.
     e.store.selectAgent(second.address, workspace);
-    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({
       type: 'agent.driver.notify',
       address: second.address,
       value: { type: 'error', message: 'second failed' },
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
-    assert.equal(e.store.selectedDriverAlerts[0]?.message, 'second failed');
+    e.receive({
+      type: 'agent.sync',
+      agents: [
+        { ...agent, driver_state: { phase: 'failed' } },
+        { ...second, driver_state: { phase: 'failed' } },
+      ],
+    });
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(e.store.selectedDriverErrors[0]?.message, 'second failed');
     e.store.selectAgent(address, workspace);
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
-    assert.match(e.store.selectedDriverAlerts[0]?.message ?? '', /Insufficient Balance/);
-    // Dismissal is explicit. A later identical event is shown again.
-    const alertId = e.store.selectedDriverAlerts[0]!.id;
-    e.store.dismissDriverNotification(alertId);
-    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(e.store.selectedDriverErrors[0]?.message, error.message);
+
+    // Dismissal is explicit, and a later identical delivery is shown again.
+    const noticeId = e.store.selectedDriverErrors[0]!.id;
+    e.store.dismissDriverNotification(noticeId);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({ type: 'agent.driver.notify', address, value: error });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    assert.equal(e.store.selectedDriverErrors[0]?.message, error.message);
   } finally {
     e.cleanup();
   }
@@ -2254,9 +2318,12 @@ test('one-time quota error stays visible across failed/idle, stream end, refresh
 test('failed generations drop temporary streams and never leave a Processing placeholder', async () => {
   const e = await setup();
   try {
+    e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
     e.receive(chunk(1, '', 'partial reasoning', 'gen-failed'));
     assert.equal(e.store.visibleMessages.length, 1);
-    assert.equal(e.store.visibleMessages[0]?.thinking, 'partial reasoning');
     e.receive({
       type: 'agent.driver.notify',
       address,
@@ -2269,19 +2336,12 @@ test('failed generations drop temporary streams and never leave a Processing pla
       },
     });
     assert.equal(e.store.visibleMessages.length, 0);
-    assert.equal(
-      conversationStatus(
-        e.store.selectedDriverState,
-        e.store.selectedAgentWorking,
-        e.store.visibleMessages.at(-1),
-      ),
-      '',
-    );
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({
       type: 'agent.sync',
       agents: [{ ...agent, driver_state: { phase: 'failed' } }],
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 1);
     assert.equal(
       conversationStatus(
         e.store.selectedDriverState,
@@ -2290,7 +2350,6 @@ test('failed generations drop temporary streams and never leave a Processing pla
       ),
       '',
     );
-    // A late chunk from the failed generation must not resurrect the row.
     e.receive(chunk(2, 'late text', '', 'gen-failed'));
     assert.equal(e.store.visibleMessages.length, 0);
   } finally {
@@ -2302,14 +2361,27 @@ test('one-time error notifications are cleared and not replayed after reconnect'
   const e = await setup();
   try {
     e.receive({
+      type: 'agent.sync',
+      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+    });
+    e.receive({
       type: 'agent.driver.notify',
       address,
       value: { type: 'error', code: 'ResponseStatus', message: 'Insufficient Balance' },
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 1);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedDriverErrors.length, 1);
+    // Leave a pending retry error as well; reconnect must drop both.
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'inference' } }] });
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: { type: 'error', code: 'ResponseStatus', message: 'pending retry error' },
+    });
     const mark = e.sent.length;
     e.sockets[0]!.onclose?.();
-    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    assert.equal(e.store.selectedDriverNotifications.length, 0);
     e.store.connect();
     e.sockets.at(-1)!.onopen?.();
     e.receive({
@@ -2330,7 +2402,11 @@ test('one-time error notifications are cleared and not replayed after reconnect'
       success: true,
       agents: [agent],
     });
-    assert.equal(e.store.selectedDriverAlerts.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
+    assert.equal(e.store.selectedDriverNotifications.length, 0);
+    // Old pending errors are gone and cannot surface on a later failed phase.
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.ok(
       !e.sent.slice(mark).some((wire) => wire.type === 'agent.message.send' || wire.type.startsWith('agent.block.')),
     );
@@ -2350,16 +2426,21 @@ test('driver state and one-off notifications stay separate and clear on reconnec
       value: { type: 'error', code: 'RequestBodyTooLarge', message: 'HTTP 413', request_id: 'r1' },
     });
     assert.equal(e.store.selectedDriverNotifications.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     const id = e.store.selectedDriverNotifications[0]!.id;
     e.store.dismissDriverNotification(id);
     assert.equal(e.store.selectedDriverNotifications.length, 0);
     e.receive({ type: 'agent.driver.notify', address, value: { type: 'error', message: 'boom' } });
     assert.equal(e.store.selectedDriverNotifications.length, 1);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }] });
     assert.equal(e.store.selectedDriverState, null);
     assert.equal(driverStateLabel(e.store.selectedDriverState), '');
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     e.store.disconnect();
     assert.equal(e.store.selectedDriverNotifications.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
   } finally {
     e.cleanup();
   }
@@ -2382,6 +2463,7 @@ test('same-address agent replacement clears memory, stream, notification and usa
     e.receive({ type: 'agent.sync', agents: [replacement] });
     assert.equal(e.store.visibleMessages.length, 0);
     assert.equal(e.store.selectedDriverNotifications.length, 0);
+    assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(e.store.selectedMemoryView?.messages.length, 0);
     const fresh = [...e.sent].reverse().find((x) => x.type === 'agent.evaluate')!;
     assert.notEqual(fresh.id, stale.id);

@@ -51,7 +51,6 @@ import {
 } from "@/stores/workbench";
 import SidebarTree from "@/components/SidebarTree.vue";
 import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
-import DriverAlerts from "@/components/DriverAlerts.vue";
 import { formatToolPayload, inlineToolPayload } from "@/lib/format";
 import { useTranscript } from "@/lib/transcript";
 import { renderMarkdown } from "@/lib/markdown";
@@ -91,7 +90,7 @@ const {
   abortPending,
   selectedAgentWorking,
   selectedDriverState,
-  selectedDriverAlerts,
+  selectedDriverErrors,
   sidebarTree,
   toolOptions,
   sandboxOptions,
@@ -385,10 +384,13 @@ const { onMessageScroll, onMessageWheel, resumeMessages, vMessageIn } =
   useTranscript(
     messageList,
     composerRoute,
-    () => processPlaceholder.value + visibleMessages.value.map(
-      (message) =>
-        `${message.key}:${message.thinking.length}:${message.content.length}:${message.toolResults?.size ?? 0}`,
-    ).join("\n"),
+    () =>
+      processPlaceholder.value +
+      selectedDriverErrors.value.map((notice) => `${notice.id}:${notice.message}`).join("") +
+      visibleMessages.value.map(
+        (message) =>
+          `${message.key}:${message.thinking.length}:${message.content.length}:${message.toolResults?.size ?? 0}`,
+      ).join("\n"),
     () => {
       if (memoryHasOlder.value && !store.selectedMemoryView?.loading)
         store.loadOlderHistory();
@@ -554,7 +556,7 @@ function handleComposerWheel(event: WheelEvent) {
   const target = event.target;
   if (target instanceof Element) {
     // Keep native scrolling inside the expanded tool manager panel.
-    if (target.closest(".tool-manager-panel, .image-row, .driver-alert-dock")) return;
+    if (target.closest(".tool-manager-panel, .image-row")) return;
     // Keep native scrolling inside an overflowing textarea draft.
     if (
       target instanceof HTMLTextAreaElement &&
@@ -871,7 +873,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           <strong>Choose a workspace</strong>
         </div>
         <div
-          v-else-if="!conversationMessages.length && !processPlaceholder"
+          v-else-if="!conversationMessages.length && !processPlaceholder && !selectedDriverErrors.length"
           class="empty-state empty-state--conversation"
         >
           <div class="empty-icon">
@@ -900,7 +902,10 @@ const conversationRows = computed<ConversationRow[]>(() => {
           </span>
         </div>
 
-        <div v-if="conversationRows.length || processPlaceholder" class="message-flow">
+        <div
+          v-if="conversationRows.length || processPlaceholder || selectedDriverErrors.length"
+          class="message-flow"
+        >
           <template v-for="row in conversationRows" :key="row.key">
             <article
               v-message-in
@@ -1080,6 +1085,28 @@ const conversationRows = computed<ConversationRow[]>(() => {
               </div>
             </article>
           </template>
+          <article
+            v-for="notice in selectedDriverErrors"
+            :key="notice.id"
+            v-message-in
+            class="message-row message-row--error"
+            role="alert"
+          >
+            <div class="message-body">
+              <div class="message-content message-content--plain">{{ notice.message }}</div>
+              <div class="message-meta">
+                <button
+                  type="button"
+                  class="message-copy"
+                  title="Dismiss error"
+                  aria-label="Dismiss error"
+                  @click="store.dismissDriverNotification(notice.id)"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              </div>
+            </div>
+          </article>
           <div
             v-if="processPlaceholder"
             :key="processPlaceholder"
@@ -1094,6 +1121,9 @@ const conversationRows = computed<ConversationRow[]>(() => {
           </div>
         </div>
 
+        <div v-if="selectedMemoryError" class="inline-error">
+          <span>Context error · {{ selectedMemoryError }}</span>
+        </div>
         <div v-if="connectionError" class="inline-error">
           <CloudOff :size="16" />
           <span>{{ connectionError }}</span>
@@ -1101,12 +1131,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
         </div>
         </div>
       </section>
-
-      <DriverAlerts
-        :alerts="selectedDriverAlerts"
-        :context-error="selectedMemoryError"
-        @dismiss="store.dismissDriverNotification"
-      />
     </main>
 
     <aside v-if="activityOpen" class="activity-panel">

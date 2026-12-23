@@ -7,30 +7,14 @@ export interface DriverRetryState {
   delay_ms: number | null;
 }
 
-export interface DriverErrorMeta {
-  label: string;
-  value: string;
-}
-
 export interface DriverErrorNotice {
   message: string;
   code: string | null;
-  /** The host inference/request id carried at value.request_id. */
+  /** Host inference request id, when the failure came from one inference. */
   request_id: string | null;
-  /** A provider-side request id carried inside details.request_id, if any. */
-  provider_request_id: string | null;
-  details: unknown;
-  provider_code: string | null;
-  provider_type: string | null;
-  http_status: number | null;
-  retryable: boolean | null;
-  /** A balance/quota failure, in addition to the raw provider message. */
-  quota: boolean;
-  title: string;
-  meta: DriverErrorMeta[];
 }
 
-export interface DriverAlert extends DriverErrorNotice {
+export interface DriverErrorNotification extends DriverErrorNotice {
   id: string;
   timestamp: number;
 }
@@ -106,80 +90,24 @@ export function driverStateFailed(value: unknown): boolean {
   return driverPhase(value) === 'failed';
 }
 
-function detailString(details: Record<string, unknown>, key: string): string | null {
-  const value = details[key];
-  return typeof value === 'string' && value.trim() ? value : null;
-}
-
-function quotaFailure(text: string, httpStatus: number | null): boolean {
-  if (httpStatus === 402) return true;
-  return /(?:insufficient[ _-]?(?:balance|quota|credits?|funds?)|(?:balance|quota|credits?)[ _-]?(?:insufficient|exhausted|exceeded|too[ _-]?low)|exceeded your current quota|credit[ _-]?balance|low[ _-]?balance|billing|payment[ _-]?required|out of credits|余额|额度|欠费)/iu.test(
-    text,
-  );
-}
-
-/**
- * Normalize the Assistant's one-time `value.type="error"` notification.
- * The original message is retained, while provider metadata is surfaced
- * separately so quota/balance failures are recognizable without opening logs.
- */
+/** Keep the Driver's original error message; presentation stays plain text. */
 export function driverErrorNotice(value: unknown): DriverErrorNotice | null {
   if (!isRecord(value) || value.type !== 'error') return null;
-  const details = isRecord(value.details) ? value.details : {};
   const message =
     typeof value.message === 'string' && value.message.trim()
       ? value.message
       : 'The Driver reported an error without a message.';
   const code = typeof value.code === 'string' && value.code.trim() ? value.code : null;
-  const providerCode = detailString(details, 'provider_code');
-  const providerType = detailString(details, 'provider_type');
   const requestId =
     typeof value.request_id === 'string' && value.request_id.trim() ? value.request_id : null;
-  const providerRequestId = detailString(details, 'request_id');
-  const httpStatus =
-    typeof details.http_status === 'number' && Number.isFinite(details.http_status)
-      ? details.http_status
-      : null;
-  const retryable = typeof details.retryable === 'boolean' ? details.retryable : null;
-  const quota = quotaFailure(
-    [code, providerCode, providerType, message].filter(Boolean).join(' '),
-    httpStatus,
-  );
-  const title = quota
-    ? 'Insufficient balance / quota exhausted'
-    : code ?? providerCode ?? 'Driver error';
-  const meta: DriverErrorMeta[] = [];
-  if (providerCode && providerCode !== title && providerCode !== code)
-    meta.push({ label: 'Provider code', value: providerCode });
-  if (providerType) meta.push({ label: 'Provider type', value: providerType });
-  if (httpStatus !== null) meta.push({ label: 'HTTP status', value: String(httpStatus) });
-  if (retryable !== null) meta.push({ label: 'Retryable', value: String(retryable) });
-  if (requestId) meta.push({ label: 'Request ID', value: requestId });
-  if (providerRequestId && providerRequestId !== requestId)
-    meta.push({ label: 'Provider request ID', value: providerRequestId });
-  return {
-    message,
-    code,
-    request_id: requestId,
-    provider_request_id: providerRequestId,
-    details: value.details !== undefined ? value.details : null,
-    provider_code: providerCode,
-    provider_type: providerType,
-    http_status: httpStatus,
-    retryable,
-    quota,
-    title,
-    meta,
-  };
+  return { message, code, request_id: requestId };
 }
 
-export function driverErrorAlerts(
+export function driverErrorNotifications(
   notifications: readonly { id: string; timestamp: number; value: unknown }[],
-): DriverAlert[] {
+): DriverErrorNotification[] {
   return notifications.flatMap((notification) => {
     const notice = driverErrorNotice(notification.value);
-    return notice
-      ? [{ id: notification.id, timestamp: notification.timestamp, ...notice }]
-      : [];
+    return notice ? [{ id: notification.id, timestamp: notification.timestamp, ...notice }] : [];
   });
 }

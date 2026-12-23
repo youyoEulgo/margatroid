@@ -38,10 +38,10 @@ import {
 import { randomId } from '@/lib/id';
 import { parseModelRoutes } from '@/lib/modelConfig';
 import {
-  driverErrorAlerts,
+  driverErrorNotifications,
   driverErrorNotice,
   driverPhase,
-  type DriverAlert,
+  type DriverErrorNotification,
 } from '@/lib/driverState';
 
 function normalizeTag(value: unknown): AgentTag | null {
@@ -662,6 +662,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const memoryViews = ref(new Map<string, MemoryView>());
   const blockSyncRevisions = new Map<string, bigint>();
   const driverNotifications = ref(new Map<string, DriverNotification[]>());
+  const visibleDriverErrors = ref(new Map<string, DriverNotification[]>());
+  const pendingDriverErrors = new Map<string, DriverNotification>();
   const previousDriverPhases = new Map<string, string | null>();
   const selectedWorkspaceKey = ref('');
   const selectedAgent = ref<string | null>(null);
@@ -780,9 +782,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const address = selectedAgent.value;
     return address ? (driverNotifications.value.get(address) ?? []) : [];
   });
-  const selectedDriverAlerts = computed<DriverAlert[]>(() =>
-    driverErrorAlerts(selectedDriverNotifications.value),
-  );
+  const selectedDriverErrors = computed<DriverErrorNotification[]>(() => {
+    const address = selectedAgent.value;
+    return address
+      ? driverErrorNotifications(visibleDriverErrors.value.get(address) ?? [])
+      : [];
+  });
   const selectedMemoryView = computed(() => {
     const address = selectedAgent.value;
     const view = address ? memoryViews.value.get(address) : null;
@@ -978,6 +983,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     mclRecords.value = drop(mclRecords.value);
     memoryViews.value = drop(memoryViews.value);
     driverNotifications.value = drop(driverNotifications.value);
+    visibleDriverErrors.value = drop(visibleDriverErrors.value);
+    pendingDriverErrors.delete(address);
     blockSyncRevisions.delete(address);
     previousDriverPhases.delete(address);
     streams.value = new Map([...streams.value].filter(([, stream]) => stream.agent !== address));
@@ -1258,6 +1265,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     memoryViews.value = new Map();
     blockSyncRevisions.clear();
     driverNotifications.value = new Map();
+    visibleDriverErrors.value = new Map();
+    pendingDriverErrors.clear();
     previousDriverPhases.clear();
     listQueries.clear();
     uiQueries.clear();
@@ -1329,6 +1338,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       memoryViews.value = new Map();
       blockSyncRevisions.clear();
       driverNotifications.value = new Map();
+      visibleDriverErrors.value = new Map();
+      pendingDriverErrors.clear();
       previousDriverPhases.clear();
       listQueries.clear();
       uiQueries.clear();
@@ -2158,6 +2169,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     mclRecords.value = retain(mclRecords.value);
     memoryViews.value = retain(memoryViews.value);
     driverNotifications.value = retain(driverNotifications.value);
+    visibleDriverErrors.value = retain(visibleDriverErrors.value);
+    for (const address of pendingDriverErrors.keys())
+      if (!live.has(address)) pendingDriverErrors.delete(address);
     for (const address of blockSyncRevisions.keys())
       if (!live.has(address)) blockSyncRevisions.delete(address);
     for (const address of previousDriverPhases.keys())
@@ -2240,6 +2254,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           (phase === 'failed' || phase === 'retry' || phase === 'idle')
         )
           discardIncompleteStreams(info.address);
+        if (phase === 'failed') {
+          const pendingError = pendingDriverErrors.get(info.address);
+          if (pendingError) {
+            pendingDriverErrors.delete(info.address);
+            const visible = visibleDriverErrors.value.get(info.address) ?? [];
+            if (!visible.some((item) => item.id === pendingError.id))
+              visibleDriverErrors.value = new Map(visibleDriverErrors.value).set(info.address, [
+                ...visible,
+                pendingError,
+              ].slice(-MAX_NOTIFICATIONS));
+          }
+        } else {
+          pendingDriverErrors.delete(info.address);
+        }
       }
     }
     const selected = selectedAgent.value;
@@ -2614,19 +2642,34 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   ) {
     if (!matchesTarget({ agent: event.address })) return;
     const existing = driverNotifications.value.get(event.address) ?? [];
-    // Notifications have no envelope id and identical content can be an
-    // independent delivery (for example manual compaction). Store every event
-    // once; rendering keys by the local id so re-renders do not duplicate rows.
-    const list = [...existing, { id: randomId(), timestamp: Date.now(), value: event.value }].slice(
-      -MAX_NOTIFICATIONS,
-    );
-    driverNotifications.value = new Map(driverNotifications.value).set(event.address, list);
+    const notification: DriverNotification = {
+      id: randomId(),
+      timestamp: Date.now(),
+      value: event.value,
+    };
+    driverNotifications.value = new Map(driverNotifications.value).set(event.address, [
+      ...existing,
+      notification,
+    ].slice(-MAX_NOTIFICATIONS));
     const notice = driverErrorNotice(event.value);
     if (notice) {
-      // A Driver notification does not by itself prove that a turn or an
-      // unrelated generation ended. Only the host request_id identifies the
-      // generation that produced this inference error.
+      // Errors are one-time events and do not imply that the turn ended.
+      // Retire only the generation named by the host inference request id.
       if (notice.request_id) dropStreamGeneration(event.address, notice.request_id);
+      const state = agentStates.value.find((candidate) => candidate.agent === event.address);
+      if (driverPhase(state?.driver_state) === 'failed') {
+        pendingDriverErrors.delete(event.address);
+        const visible = visibleDriverErrors.value.get(event.address) ?? [];
+        if (!visible.some((item) => item.id === notification.id))
+          visibleDriverErrors.value = new Map(visibleDriverErrors.value).set(event.address, [
+            ...visible,
+            notification,
+          ].slice(-MAX_NOTIFICATIONS));
+      } else {
+        // Retrying failures report before the phase update. Keep only the
+        // latest candidate and show it when the Driver settles on failed.
+        pendingDriverErrors.set(event.address, notification);
+      }
       addLog(
         'ERROR',
         `${notice.code ?? 'Driver error'}: ${notice.message}`,
@@ -2647,6 +2690,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       );
     }
     driverNotifications.value = notifications;
+    const visible = new Map(visibleDriverErrors.value);
+    for (const [address, list] of visible) {
+      if (!list.some((item) => item.id === id)) continue;
+      visible.set(
+        address,
+        list.filter((item) => item.id !== id),
+      );
+    }
+    visibleDriverErrors.value = visible;
+    for (const [address, notification] of pendingDriverErrors)
+      if (notification.id === id) pendingDriverErrors.delete(address);
   }
   function loadLogHistory() {
     if (!selectedAgent.value) return;
@@ -2837,7 +2891,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectedAgentWorking,
     selectedDriverState,
     selectedDriverNotifications,
-    selectedDriverAlerts,
+    selectedDriverErrors,
     dismissDriverNotification,
     abortPending,
     canAbortTurn,
