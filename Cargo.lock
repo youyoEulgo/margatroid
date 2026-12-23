@@ -1331,6 +1331,7 @@ dependencies = [
  "axum_plugin",
  "compose",
  "futures-util",
+ "libc",
  "mlua",
  "prompt_resource_core",
  "sandbox_resource_core",

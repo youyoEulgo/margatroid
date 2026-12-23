@@ -44,8 +44,11 @@ initialize_home(root: &Path) -> IoResult<()>
         config初值为server.bind=127.0.0.1:3939；models初值为models=[]
         已存在普通文件保留原始内容，由各领域加载器校验；路径为目录等类型时返回InvalidInput
 
+configure_allocator()--仅Linux GNU主程序，若环境已有MALLOC_*、LD_PRELOAD或GLIBC_TUNABLES中的glibc.malloc.*则不设置；否则单线程启动期调用mallopt，以2个arena和256KiB mmap阈值作为默认值，不影响Runner入口。
+
 run() -> Result<(), Error>
     行为：
+        Linux GNU先调用configure_allocator；其他平台保持系统分配器默认设置。
         在运行时和App线程创建前解析margatroid_home并设置进程MARGATROID_HOME；PATH保持启动环境。构造ApplicationOptions，data_root取该根，runner_path取current_exe
         initialize_home(data_root)仅补齐缺失运行结构和最小配置
         app = compose::build_app(options)；启动和退出诊断直接走tracing，遵守配置级别与过滤

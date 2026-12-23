@@ -16,6 +16,9 @@ axum_plugin = { path = "../../crates/margatroid/axum_plugin" }
 tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
 tokio = { workspace = true }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 workspace_core = { path = "../../crates/margatroid/workspace/core" }
 toml = { workspace = true }

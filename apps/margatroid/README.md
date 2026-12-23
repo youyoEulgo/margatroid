@@ -24,6 +24,8 @@ cargo build --release -p margatroid
 ```
 
 准备好的数据目录包含 `config.toml`、`models.toml` 以及所需资源定义。
+Linux/glibc 的 daemon 在启动线程前将分配区上限设为 2、大块分配的 mmap 阈值设为 256 KiB，以减少多线程短时大请求结束后的内存滞留。这不是 RSS 上限，不定时执行 `malloc_trim`。若已有 `MALLOC_*`、`LD_PRELOAD` 或 `GLIBC_TUNABLES` 中的 `glibc.malloc.*`，则沿用部署环境配置。其他平台和工具 Runner 不做此调整。
+
 `run` 创建 App、取得 `AxumHandle` 与 `RuntimeHandle`，随后进入 `run_until`。
 Axum 成功绑定后，启动提示通过 tracing 输出实际监听地址、Web UI 和 `/ws` 地址。
 监听端口为 `0` 时提示使用实际分配端口；通配监听地址的浏览器链接使用相应回环地址。

@@ -86,7 +86,34 @@ fn initialize_home(root: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_allocator() {
+    // Keep blocking workers from each retaining a large independent heap. A
+    // fixed mmap threshold lets large transient wire buffers return on free.
+    // Do not override a deployment's allocator or glibc malloc tuning.
+    let tuned = std::env::vars_os().any(|(key, value)| {
+        key.as_encoded_bytes().starts_with(b"MALLOC_")
+            || key == "LD_PRELOAD"
+            || (key == "GLIBC_TUNABLES"
+                && value
+                    .to_string_lossy()
+                    .split(':')
+                    .any(|s| s.starts_with("glibc.malloc.")))
+    });
+    if tuned {
+        return;
+    }
+    // SAFETY: called once by the daemon before any application threads start.
+    // Both options are glibc integer settings, not pointers or memory limits.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_allocator();
     let data_root = margatroid_home()?;
     // Startup is still single-threaded; children inherit the resolved root, with PATH unchanged.
     std::env::set_var("MARGATROID_HOME", &data_root);
