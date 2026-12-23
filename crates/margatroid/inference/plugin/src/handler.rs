@@ -13,8 +13,8 @@ use core_plugin::World;
 use futures_util::{FutureExt, StreamExt};
 use inference_core::{
     ActiveInference, DomainRequest, InferenceError, InferenceErrorKind as Kind, InferenceHandle,
-    InferenceRequest, InferenceResponse, InferenceStopReason, InferenceToolDefinition,
-    ModelRoute, ModelRoutes,
+    InferenceRequest, InferenceResponse, InferenceStopReason, InferenceToolDefinition, ModelRoute,
+    ModelRoutes,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -280,13 +280,7 @@ pub(crate) fn handle_inference(world: &mut World, mut request: InferenceRequest)
         }
     };
     let gate = Arc::new(Mutex::new(StreamGate::default()));
-    let frozen = gate.clone();
-    let stop_stream: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        frozen
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .close()
-    });
+    let stop_stream = stream_stopper(&gate);
     let agent = request.agent;
     let request_id = request.id.clone();
     let turn = request.turn.clone();
@@ -528,8 +522,8 @@ async fn supervise_inference(mut context: InferenceContext) {
         }
         received?;
         provider?;
-        let result = context.gate.lock().unwrap_or_else(|error| error.into_inner()).accumulator.response()?;
-        Ok(result)
+        let accepted = std::mem::take(&mut context.gate.lock().unwrap_or_else(|error| error.into_inner()).accumulator);
+        accepted.response()
     }).catch_unwind().await.unwrap_or_else(|_| Err(error(Kind::CleanupFailed, "inference supervisor panicked before cleanup confirmation")));
     let result = match result {
         Ok(response) => {
@@ -632,13 +626,27 @@ fn finish_inference(
     }
 }
 
+// ActiveInference may outlive the supervisor. Its cancellation callback must
+// not pin the last response (or a failed request's partial output) until restart.
+fn stream_stopper(gate: &Arc<Mutex<StreamGate>>) -> Arc<dyn Fn() + Send + Sync> {
+    let weak = Arc::downgrade(gate);
+    Arc::new(move || {
+        if let Some(gate) = weak.upgrade() {
+            gate.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .close();
+        }
+    })
+}
+
 fn frozen_response(gate: &Arc<Mutex<StreamGate>>) -> InferenceResponse {
     let mut gate = gate.lock().unwrap_or_else(|error| error.into_inner());
     gate.close();
+    let accepted = std::mem::take(&mut gate.accumulator);
+    drop(gate);
     InferenceResponse {
-        content: (!gate.accumulator.content.is_empty()).then(|| gate.accumulator.content.clone()),
-        reasoning: (!gate.accumulator.reasoning.is_empty())
-            .then(|| gate.accumulator.reasoning.clone()),
+        content: (!accepted.content.is_empty()).then_some(accepted.content),
+        reasoning: (!accepted.reasoning.is_empty()).then_some(accepted.reasoning),
         tool_calls: vec![],
         usage: None,
         stop_reason: InferenceStopReason::Completed,
@@ -886,7 +894,10 @@ fn safe_stream_error(mut failure: InferenceError, secrets: &[String]) -> Inferen
     failure.details = failure.details.and_then(|details| {
         let mut safe = serde_json::Map::new();
         if failure.kind == Kind::ProviderError {
-            safe.insert("retryable".into(), json!(details["retryable"].as_bool().unwrap_or(false)));
+            safe.insert(
+                "retryable".into(),
+                json!(details["retryable"].as_bool().unwrap_or(false)),
+            );
         }
         for (name, limit) in [
             ("provider_code", 48),
@@ -1098,7 +1109,10 @@ fn format_provider_status_error(
     );
     let mut details = json!({"http_status": status.as_u16()});
     if !is_body_too_large {
-        details["retryable"] = json!(matches!(status.as_u16(), 408 | 425 | 429 | 500 | 502 | 503 | 504));
+        details["retryable"] = json!(matches!(
+            status.as_u16(),
+            408 | 425 | 429 | 500 | 502 | 503 | 504
+        ));
     }
     for (name, value, limit) in [
         ("request_id", request_id, 96),
@@ -1122,32 +1136,99 @@ struct StreamTextSnapshot {
     reasoning: String,
 }
 fn push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot) {
-    let frame = json!({"type":"agent.message.chunk.sync","address":delivery.agent,"turn":delivery.turn,"tag":delivery.tag,"generation":delivery.id,"sequence":snapshot.sequence,"content":snapshot.content,"reasoning":snapshot.reasoning});
-    push_frame(delivery, frame);
+    #[derive(serde::Serialize)]
+    struct Chunk<'a> {
+        address: &'a str,
+        content: &'a str,
+        generation: &'a str,
+        reasoning: &'a str,
+        sequence: u64,
+        tag: Option<&'a serde_json::Value>,
+        turn: Option<&'a str>,
+        r#type: &'static str,
+    }
+    push_frame(
+        delivery,
+        &Chunk {
+            address: &delivery.agent,
+            content: &snapshot.content,
+            generation: &delivery.id,
+            reasoning: &snapshot.reasoning,
+            sequence: snapshot.sequence,
+            tag: delivery.tag.as_ref(),
+            turn: delivery.turn.as_deref(),
+            r#type: "agent.message.chunk.sync",
+        },
+    );
 }
 
 fn push_full(delivery: &mut StreamDelivery, response: &InferenceResponse) {
-    let calls = response.tool_calls.iter().map(|call| {
-        json!({"id":call.id,"tool_name":call.name,"arguments":call.arguments.to_string()})
-    }).collect::<Vec<_>>();
-    let mut message = json!({
-        "type":"assistant", "request_id":delivery.id, "reasoning":response.reasoning,
-        "content":response.content, "tool_calls":calls, "usage":response.usage,
-        "stop_reason":response.stop_reason.as_str(), "extension":response.extension
-    });
-    message
-        .as_object_mut()
-        .expect("message object")
-        .retain(|_, value| !value.is_null());
-    if let Some(tag) = &delivery.tag {
-        message["tag"] = tag.clone();
+    #[derive(serde::Serialize)]
+    struct Call<'a> {
+        arguments: String,
+        id: &'a str,
+        tool_name: &'a str,
     }
-    let frame = json!({"type":"agent.message.full.sync","address":delivery.agent,"turn":delivery.turn,"tag":delivery.tag,"generation":delivery.id,"message":message});
-    push_frame(delivery, frame);
+    #[derive(serde::Serialize)]
+    struct Assistant<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extension: Option<&'a serde_json::Map<String, serde_json::Value>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<&'a str>,
+        request_id: &'a str,
+        stop_reason: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tag: Option<&'a serde_json::Value>,
+        tool_calls: Vec<Call<'a>>,
+        r#type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<&'a inference_core::InferenceUsage>,
+    }
+    #[derive(serde::Serialize)]
+    struct Full<'a> {
+        address: &'a str,
+        generation: &'a str,
+        message: Assistant<'a>,
+        tag: Option<&'a serde_json::Value>,
+        turn: Option<&'a str>,
+        r#type: &'static str,
+    }
+    let message = Assistant {
+        content: response.content.as_deref(),
+        extension: response.extension.as_ref(),
+        reasoning: response.reasoning.as_deref(),
+        request_id: &delivery.id,
+        stop_reason: response.stop_reason.as_str(),
+        tag: delivery.tag.as_ref(),
+        tool_calls: response
+            .tool_calls
+            .iter()
+            .map(|call| Call {
+                arguments: call.arguments.to_string(),
+                id: &call.id,
+                tool_name: &call.name,
+            })
+            .collect(),
+        r#type: "assistant",
+        usage: response.usage.as_ref(),
+    };
+    push_frame(
+        delivery,
+        &Full {
+            address: &delivery.agent,
+            generation: &delivery.id,
+            message,
+            tag: delivery.tag.as_ref(),
+            turn: delivery.turn.as_deref(),
+            r#type: "agent.message.full.sync",
+        },
+    );
 }
 
-fn push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value) {
-    if let Ok(encoded) = serde_json::to_string(&frame) {
+fn push_frame(delivery: &StreamDelivery, frame: &impl serde::Serialize) {
+    if let Ok(encoded) = serde_json::to_string(frame) {
         delivery.clients.send_scoped(
             &[client_core::ClientSelector::Type("webui".into())],
             Arc::new(ClientFrame::Text(encoded)),

@@ -3771,15 +3771,14 @@ impl ResponseAccumulator {
         }
     }
 
-    pub fn response(&self) -> Result<InferenceResponse> {
+    pub fn response(self) -> Result<InferenceResponse> {
         let reason = self
             .reason
-            .clone()
             .ok_or_else(|| incomplete("stream lacks accepted terminal"))?;
         let mut seen = HashSet::new();
         let calls = self
             .calls
-            .values()
+            .into_values()
             .map(|call| {
                 let arguments = serde_json::from_str::<Value>(&call.arguments)
                     .map_err(|_| incomplete("incomplete tool arguments"))?;
@@ -3799,8 +3798,8 @@ impl ResponseAccumulator {
                     return Err(incomplete("tool call arguments must be an object"));
                 }
                 Ok(InferenceToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
+                    id: call.id,
+                    name: call.name,
                     arguments,
                 })
             })
@@ -3818,12 +3817,12 @@ impl ResponseAccumulator {
             return Err(incomplete("response has no content or tool calls"));
         }
         Ok(InferenceResponse {
-            content: (!self.content.is_empty()).then(|| self.content.clone()),
-            reasoning: (!self.reasoning.is_empty()).then(|| self.reasoning.clone()),
+            content: (!self.content.is_empty()).then_some(self.content),
+            reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
             tool_calls: calls,
-            extension: self.extension.clone(),
-            session_extension: self.session_extension.clone(),
-            usage: self.usage.clone(),
+            extension: self.extension,
+            session_extension: self.session_extension,
+            usage: self.usage,
             stop_reason: reason,
         })
     }

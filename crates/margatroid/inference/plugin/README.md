@@ -196,6 +196,8 @@ Mistral 向 origin 或 gateway prefix 直接追加 `/v1/chat/completions`，Pi �
 
 完整测试使用本地 HTTP 服务捕获端点、认证头及请求体，再核对回复和任务结束，适合复制其装配与事件调用方式。
 
+取消句柄仅弱引用本次流接受门。监督任务完成时移交累积器中的响应数据，不因 Agent 留存上次任务句柄而保留整份正文。分片和终态帧借用已取得的内容直接编码。
+
 `agent.message.chunk.sync` 携带相同 generation 下的递增 sequence、完整累计 `content` 与 `reasoning`。仅生成成功发送 `agent.message.full.sync`，携带 `address`、`turn`、`tag`、`generation` 和完整 assistant `message`，没有 `history_sequence` 或 `error`。失败通过原 oneshot 返回调用方，由 Driver 处理通知和日志，即使已发 chunk 也不生成错误 full。两种出口均携带本次请求固定的tag对象，省略时为null；完整assistant消息在提供tag时携带相同对象。tag内部字段由Driver定义，可使用token关联推理、压缩与重试；对象内容保留在消息元数据边界，厂商HTTP仅使用领域消息与参数。
 
 ## 错误、取消与预算

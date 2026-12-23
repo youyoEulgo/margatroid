@@ -248,9 +248,11 @@ receive_stream(gate:Arc<Mutex<StreamGate>>,cancel:CancellationToken,delivery:&mu
         不等待上游退出才冻结。
         正常和中止的Completed结果都从同一累积器生成，worker退出结果不得补写正文。
 
+stream_stopper(gate: &Arc<Mutex<StreamGate>>) -> Arc<dyn Fn()+Send+Sync>--弱引用gate，取消时升级成功则关门，监督者释放后不保留累积器。
+frozen_response(gate: &Arc<Mutex<StreamGate>>) -> InferenceResponse--锁内关门并take累积器，锁外移动已接受的正文和思考，返回无调用、无扩展、无用量的Completed。
 push_stream(delivery: &mut StreamDelivery, snapshot: StreamTextSnapshot)
     行为：
-        按当前Clients槽位有界发送agent.message.chunk.sync，顶层content与reasoning均为必填字符串，表示同次接受门裁决之后的累计完整文本。
+        局部Chunk借用快照和delivery字段，按当前Clients槽位有界发送agent.message.chunk.sync，顶层content与reasoning均为必填字符串，表示同次接受门裁决之后的累计完整文本。
         不发送delta，不按reasoning布尔值选择某一侧单独追加；任一侧变化时两侧都随快照交付。
         address/turn/tag/generation保持本次执行身份，sequence为同一生成的文本快照序号，不是历史序号，也不是上游SSE数量。
         发送发生在累积器提交之后且接受门锁外，慢连接不阻塞累积器；队列Full/Closed按既有规则关闭受影响连接，不因单帧字节数关闭连接，不截断累计文本或回退为增量。
@@ -270,9 +272,9 @@ push_full(delivery: &mut StreamDelivery, response: &InferenceResponse)
     行为：
         生成agent.message.full.sync，携带address、turn、tag、generation及message，不输出history_sequence、error或消息sequence。
         成功转换为完整内部assistant，提供extension时附入消息，会话扩展只提交World：reasoning/content、tool_calls、usage、stop_reason及request_id；工具name映射tool_name、arguments JSON值编码成字符串，空可选字段省略。
-        tag存在时将其克隆到完整assistant消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
+        局部Full借用Assistant和delivery对应字段，Call只为arguments编码分配字符串。tag存在时同一借用也作为完整assistant消息的tag字段；其余情况保持字段省略。只投影通用响应，不另建厂商内部消息或调用协议crate。
 
-push_frame(delivery: &mut StreamDelivery, frame: serde_json::Value)
+push_frame(delivery: &StreamDelivery, frame: &impl Serialize)
     行为：编码一次具体有序帧，调用Clients.send_scoped直接选择当次webui投递；Full/Closed取消对应慢连接，不丢弃单个chunk后继续冒充完整流，不等待网络或改变领域推理结果。
 
 build_request(input: DomainRequest, route: &ModelRoute) -> Result<ProviderHttpRequest, InferenceError>
@@ -355,7 +357,7 @@ ProviderFragment：格式归一后的分片，私有枚举
     Finished(InferenceStopReason)
 
 ResponseAccumulator::accept(fragment) -> Result<Option<(bool,String)>>--实际接受的正文/思考变化，序号由StreamGate维护
-ResponseAccumulator::response(&self) -> Result<InferenceResponse>--从唯一累积器取得响应与终态，不存在第二份AcceptedResponse
+ResponseAccumulator::response(self) -> Result<InferenceResponse>--真实worker结束后从已关闭的接受门take出唯一累积器，锁外消费正文、思考、扩展、调用和终态，不存在第二份AcceptedResponse
 ResponseAccumulator：唯一响应累积器--正文、思考、工具调用、usage、停止原因及可选extension/session_extension；扩展按现有响应预算计量
 stop_reason(format: ApiFormat, value: &str) -> Result<InferenceStopReason>
     行为：按明确API格式映射标准结束值。ChatCompletions识别stop/tool_calls/length/content_filter；Messages识别end_turn/stop_sequence/tool_use/max_tokens/model_context_window_exceeded/refusal；Responses未完成原因识别max_output_tokens/model_context_window_exceeded/content_filter。未知或跨格式值返回ResponseInvalid。
@@ -819,7 +821,7 @@ InferenceHandle：本次推理句柄，公开类型
     request_id: String
     turn: Option<String>
     cancel: CancellationToken
-    stop_stream: Arc<dyn Fn() + Send + Sync>--本次StreamGate关闭函数，由inference_plugin构造
+    stop_stream: Arc<dyn Fn() + Send + Sync>--本次StreamGate关闭函数，仅持Weak，由inference_plugin构造
     source_alive: Arc<AtomicBool>--本次生成租约，构造为true，正常完成不提前失效已入队full
     task: Arc<InferenceTaskState>--共享启动状态、Mutex<Option<JoinHandle<()>>>及完成通知
     attach_task(&self, task: JoinHandle<()>) -> Result<(), InferenceError>

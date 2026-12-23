@@ -2468,13 +2468,16 @@ fn cumulative_frames_larger_than_32_mib_preserve_connection_and_terminal_deliver
     gate.accumulator
         .accept(ProviderFragment::Finished(InferenceStopReason::Completed))
         .unwrap();
-    let response = gate.accumulator.response().unwrap();
+    let accepted = std::mem::take(&mut gate.accumulator);
+    let buffer = accepted.content.as_ptr();
+    let response = accepted.response().unwrap();
+    assert_eq!(response.content.as_ref().unwrap().as_ptr(), buffer);
     push_full(&mut delivery, &response);
     let full = frame_json(frames.try_recv().unwrap());
     assert_eq!(full["type"], "agent.message.full.sync");
     assert_eq!(full["generation"], delivery.id);
     assert_eq!(full["message"]["content"], content);
-    assert_eq!(gate.accumulator.content, content);
+    assert!(gate.accumulator.content.is_empty());
     assert_eq!(
         delivery
             .clients
@@ -2641,7 +2644,9 @@ async fn execution_tags_are_message_metadata_and_never_enter_provider_http() {
         .unwrap();
         worker.await.unwrap().unwrap();
         server.await.unwrap();
-        let result = gate.lock().unwrap().accumulator.response().unwrap();
+        let result = std::mem::take(&mut gate.lock().unwrap().accumulator)
+            .response()
+            .unwrap();
         push_full(&mut delivery, &result);
         let chunk = frame_json(frames.recv().await.unwrap());
         let full = frame_json(frames.recv().await.unwrap());
@@ -3280,13 +3285,29 @@ async fn real_http_unknown_behavior_uses_bound_agent_logs_and_existing_commit_pr
 #[test]
 fn openai_stream_failure_retry_advice_survives_redaction() {
     for (event, expected) in [
-        (json!({"type":"response.failed","response":{"error":{"code":"upstream_error","message":"E5 response stream ended before a complete response"}}}),true),
-        (json!({"type":"error","error":{"code":"stream_read_error","type":"upstream_error"}}),true),
-        (json!({"type":"error","error":{"type":"server_error"}}),true),
-        (json!({"type":"error","error":{"code":"insufficient_balance_error","type":"upstream_error"}}),false),
-        (json!({"type":"error","code":"unknown","retryable":true}),false),
+        (
+            json!({"type":"response.failed","response":{"error":{"code":"upstream_error","message":"E5 response stream ended before a complete response"}}}),
+            true,
+        ),
+        (
+            json!({"type":"error","error":{"code":"stream_read_error","type":"upstream_error"}}),
+            true,
+        ),
+        (
+            json!({"type":"error","error":{"type":"server_error"}}),
+            true,
+        ),
+        (
+            json!({"type":"error","error":{"code":"insufficient_balance_error","type":"upstream_error"}}),
+            false,
+        ),
+        (
+            json!({"type":"error","code":"unknown","retryable":true}),
+            false,
+        ),
     ] {
-        let failure = decode_provider_events(responses_provider_decoder("openai"), &[event]).unwrap_err();
+        let failure =
+            decode_provider_events(responses_provider_decoder("openai"), &[event]).unwrap_err();
         let safe = safe_stream_error(failure, &[]);
         assert_eq!(safe.kind, Kind::ProviderError);
         assert_eq!(safe.details.unwrap()["retryable"], expected);
@@ -3416,7 +3437,10 @@ fn every_http_failure_exposes_safe_status_and_machine_fields() {
         None,
         &[],
     );
-    assert_eq!(failure.details, Some(json!({"http_status":429,"retryable":true})));
+    assert_eq!(
+        failure.details,
+        Some(json!({"http_status":429,"retryable":true}))
+    );
 }
 
 #[test]
@@ -3536,7 +3560,11 @@ fn response_extensions_survive_accumulation_and_full_message_without_session_lea
     assert!(!full.to_string().contains("private-session-state"));
     assert!(full["message"].get("session_extension").is_none());
     let frozen = StreamGate {
-        accumulator,
+        accumulator: ResponseAccumulator {
+            extension: response.extension,
+            session_extension: response.session_extension,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let response = frozen_response(&Arc::new(Mutex::new(frozen)));
@@ -4015,4 +4043,16 @@ fn stable_cache_identity_survives_state_updates_and_route_mismatch_without_wire_
         assert_eq!(failure.kind, Kind::InvalidRequest);
         assert!(!failure.message.contains("private-malformed-state"));
     }
+}
+
+#[test]
+fn retained_cancel_callback_does_not_pin_the_stream_buffer() {
+    let gate = Arc::new(Mutex::new(StreamGate::default()));
+    let weak = Arc::downgrade(&gate);
+    let stop = stream_stopper(&gate);
+    stop();
+    assert!(gate.lock().unwrap().closed);
+    drop(gate);
+    assert!(weak.upgrade().is_none());
+    stop();
 }
