@@ -343,8 +343,25 @@ async fn inspect(msg: MessageSequence, method: &str) -> Result<Value, ToolError>
     match method {
         "len" => return Ok(json!(msg.len())),
         "empty" => return Ok(json!(msg.empty())),
-        "has_data" | "has_reasoning" | "has_tool_calls" | "to_table" | "kind" | "content"
-        | "tag" | "stop_reason" | "usage" => (),
+        "to_table" => {
+            return tokio::task::spawn_blocking(move || msg.export_json())
+                .await
+                .map_err(invalid)?
+                .map_err(invalid)
+        }
+        "has_data" | "has_reasoning" | "has_tool_calls" => {
+            let check: fn(&AgentMessage) -> bool = match method {
+                "has_data" => AgentMessage::has_data,
+                "has_reasoning" => AgentMessage::has_reasoning,
+                _ => AgentMessage::has_tool_calls,
+            };
+            return tokio::task::spawn_blocking(move || msg.try_any(check))
+                .await
+                .map_err(invalid)?
+                .map(Value::Bool)
+                .map_err(invalid);
+        }
+        "kind" | "content" | "tag" | "stop_reason" | "usage" => (),
         _ => return Err(invalid("unknown message method")),
     }
     let msg = tokio::task::spawn_blocking(move || msg.materialize())
@@ -352,10 +369,6 @@ async fn inspect(msg: MessageSequence, method: &str) -> Result<Value, ToolError>
         .map_err(invalid)?
         .map_err(invalid)?;
     Ok(match method {
-        "has_data" => json!(msg.has_data()),
-        "has_reasoning" => json!(msg.has_reasoning()),
-        "has_tool_calls" => json!(msg.has_tool_calls()),
-        "to_table" => serde_json::to_value(msg).map_err(invalid)?,
         "kind" | "content" | "tag" => {
             let [one] = msg.items() else {
                 return Err(invalid("expected one message"));

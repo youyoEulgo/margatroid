@@ -519,7 +519,8 @@ fn agent_operation(state: &DtoState, r: AgentOperation) {
                     let mut encoder = MessageResultEncoder::default();
                     msg.try_map_loaded(
                         |row| {
-                            let value = serde_json::to_value(row)
+                            let value = Arc::unwrap_or_clone(row)
+                                .into_json()
                                 .map_err(|_| error("ExecutionFailed", "invalid message result"))?;
                             encoder
                                 .push(value)

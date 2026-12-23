@@ -223,14 +223,18 @@ impl UserData for Bound<MessageSequence> {
         for (name, check) in [
             (
                 "has_data",
-                MessageSequence::has_data as fn(&MessageSequence) -> bool,
+                AgentMessage::has_data as fn(&AgentMessage) -> bool,
             ),
-            ("has_reasoning", MessageSequence::has_reasoning),
-            ("has_tool_calls", MessageSequence::has_tool_calls),
+            ("has_reasoning", AgentMessage::has_reasoning),
+            ("has_tool_calls", AgentMessage::has_tool_calls),
         ] {
             m.add_async_method(name, move |_, this, values| async move {
                 let [] = args(values)?;
-                Ok(check(&materialize(this.1.clone()).await?))
+                let msg = this.1.clone();
+                tokio::task::spawn_blocking(move || msg.try_any(check))
+                    .await
+                    .map_err(Error::external)?
+                    .map_err(Error::runtime)
             });
         }
         for name in ["kind", "content", "tag"] {
@@ -270,9 +274,11 @@ impl UserData for Bound<MessageSequence> {
         }
         m.add_async_method("to_table", |lua, this, values| async move {
             let [] = args(values)?;
-            let result = materialize(this.1.clone())
+            let msg = this.1.clone();
+            let result = tokio::task::spawn_blocking(move || msg.export_json())
                 .await
-                .and_then(|msg| serde_json::to_value(msg).map_err(Error::external));
+                .map_err(Error::external)
+                .and_then(|r| r.map_err(Error::runtime));
             table_outcome(&lua, result)
         });
     }

@@ -1058,6 +1058,50 @@ fn disconnected_import_cancels_but_shutdown_waits_for_actual_gateway_reply() {
 }
 
 #[test]
+fn repeated_window_exports_preserve_fragmented_metadata_and_release_each_response() {
+    let mut h = Harness::new();
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "window-reader");
+    let storage = h
+        .app
+        .world()
+        .get_component::<AgentStorage>(h.agent)
+        .unwrap();
+    let stress = std::env::var_os("MARGATROID_MEMORY_STRESS").is_some();
+    let (count, rounds) = if stress { (1024, 20) } else { (32, 2) };
+    let ranges = (0..count).map(|i| [i, 1]).collect::<Vec<_>>();
+    let entry = json!({"type":"assistant","reasoning":"x".repeat(count),"tool_calls":[],
+        "extension":{"first":ranges,"second":ranges}});
+    let page = serde_json::from_value(json!([entry])).unwrap();
+    storage_core::with_pages(storage, |pages| {
+        pages.create_block("recent")?;
+        for _ in 0..50 {
+            pages.append("recent", &pages.save(&page)?)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    for i in 0..rounds {
+        let id = format!("window-{i}");
+        h.operation(
+            &mut socket,
+            "agent.evaluate",
+            &id,
+            json!({"expression":"recent[-50:]"}),
+        );
+        let frame = h.next(&mut socket, |v| v["id"] == id);
+        assert_eq!(frame["success"], true);
+        let rows = frame["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 50);
+        assert!(rows.iter().all(|row| row == &entry));
+    }
+    let server = h.app.world().get_resource::<AxumHandle>().unwrap().clone();
+    server.request_shutdown();
+    h.wait(|_| server.is_stopped());
+    assert!(server.result().unwrap().is_ok());
+}
+
+#[test]
 fn full_session_block_larger_than_32_mib_can_be_set_and_evaluated() {
     let mut harness = Harness::new();
     let mut socket = harness.connect();

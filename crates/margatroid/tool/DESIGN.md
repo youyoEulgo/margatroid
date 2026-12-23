@@ -592,7 +592,7 @@ Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: W
     route()--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续不一致拒绝。
     call(action)--按route向MessageGateway::call提交求值或效果步骤。
     host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用MessageGateway::host。仅Take按一项预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
-    inspect(msg: MessageSequence, method: &str) -> Future<Result<Value,ToolError>>--len/empty只看指针，其他合法属性与to_table走spawn_blocking物化，kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
+    inspect(msg: MessageSequence, method: &str) -> Future<Result<Value,ToolError>>--len/empty只看指针，其他合法属性与to_table走spawn_blocking，has_*用try_any，to_table用export_json，其余用materialize；kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
     close()--取消本次会话令牌
 Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
     request(op)--每256次非观察请求触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄

@@ -483,11 +483,11 @@ MessageSequence
     run(effect: Effect) -> Result--只接受一个行为，等待宿主执行；无eval方法
     len() -> Integer--实际条数
     empty() -> Boolean--条数是否为零
-    len、empty、拼接、索引和切片不物化。以下属性和to_table在VM的materialize或worker宿主的inspect中await spawn_blocking执行msg.materialize()；属性失败直接抛Lua错误。
+    len、empty、拼接、索引和切片不物化。以下属性和to_table在VM或worker宿主中await spawn_blocking，has_*调用try_any，to_table调用export_json，单条属性调用materialize；属性失败直接抛Lua错误。
     has_tool_calls()、has_reasoning()、has_data() -> Boolean--只检查物化结果
     kind()、content()、tag()--message_property!只读取单条对应字段，kind为system/user/assistant/tool_call，缺失字段返回nil
     stop_reason()、usage()--只接受单条Assistant，其他形状报告调用错误
-    to_table() -> Result--物化后序列化；worker仅此转换显式传回完整数组，其他操作继续使用会话句柄或属性值。
+    to_table() -> Result--逐批物化并移交扩展，组装完整JSON数组；worker仅此转换显式传回完整数组，其他操作继续使用会话句柄或属性值。
     table_outcome(lua, result) -> AnyUserData--共享TableOutcome保存success，数组或stage=to_table的错误表放入Lua user_value，修改数组不改变原MessageSequence。
 Result
     unwrap() -> (MessageSequence或Table, nil) | (nil, Error)--唯一公开方法，无run、隐式解包或自动传播

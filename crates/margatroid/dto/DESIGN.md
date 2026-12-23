@@ -260,7 +260,7 @@ frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
     行为：成功对象字段移入信封，非对象返回不可编码的Null；失败保留error。
 agent_operation(state: &DtoState, r: AgentOperation)
     行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节拒绝。
-        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条转Value并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
+        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条Arc::unwrap_or_clone后调用into_json转移元数据并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
 operation_error(failure: MessageFailure) -> ProtocolErrorDto
     行为：kind转code，摘要限512字节，完整失败对象保留在details。
 operation_result(kind: AgentOperationResultKind, id: String, output: HostOutput) -> Result<ServerMessage, ProtocolErrorDto>

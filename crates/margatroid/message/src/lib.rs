@@ -179,27 +179,71 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MessageSequence<T> {
     }
 }
 
+impl AgentMessage {
+    /// Move opaque fields rather than serializing each nested JSON value again.
+    pub fn into_json(mut self) -> Result<Value, String> {
+        let (tag, extension) = match &mut self {
+            Self::System { tag, extension, .. }
+            | Self::User { tag, extension, .. }
+            | Self::Assistant { tag, extension, .. }
+            | Self::ToolCall { tag, extension, .. } => (tag.take(), extension.take()),
+        };
+        let mut value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let Some(tag) = tag {
+            value["tag"] = Value::Object(tag);
+        }
+        if let Some(extension) = extension {
+            value["extension"] = Value::Object(extension);
+        }
+        Ok(value)
+    }
+}
+
 impl MessageSequence {
+    pub fn export_json(&self) -> Result<Value, String> {
+        self.try_map_loaded(
+            |row| Arc::unwrap_or_clone(row).into_json(),
+            std::convert::identity,
+        )
+        .map(Value::Array)
+    }
+    /// Check all batches, including those after the first hit, to preserve load
+    /// failures and the cumulative size budget.
+    pub fn try_any(&self, predicate: fn(&AgentMessage) -> bool) -> Result<bool, String> {
+        let mut matched = false;
+        self.try_map_loaded(
+            |item| {
+                matched |= predicate(&item);
+                Ok(())
+            },
+            std::convert::identity,
+        )?;
+        Ok(matched)
+    }
+
     pub fn new(items: Vec<AgentMessage>) -> Self {
         Self(Repr::Values(items.into_iter().map(Arc::new).collect()))
     }
 
     pub fn has_tool_calls(&self) -> bool {
-        self.items().iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty())
-        })
+        self.items().iter().any(|item| item.has_tool_calls())
     }
-
     pub fn has_reasoning(&self) -> bool {
-        self.items().iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::Assistant { reasoning: Some(text), .. } if !text.is_empty())
-        })
+        self.items().iter().any(|item| item.has_reasoning())
     }
-
     pub fn has_data(&self) -> bool {
-        self.items().iter().any(|item| {
-            matches!(item.as_ref(), AgentMessage::User { data, .. } | AgentMessage::ToolCall { data, .. } if !data.is_empty())
-        })
+        self.items().iter().any(|item| item.has_data())
+    }
+}
+impl AgentMessage {
+    pub fn has_tool_calls(&self) -> bool {
+        matches!(self,Self::Assistant{tool_calls,..} if !tool_calls.is_empty())
+    }
+    pub fn has_reasoning(&self) -> bool {
+        matches!(self,Self::Assistant{reasoning:Some(text),..} if !text.is_empty())
+    }
+    pub fn has_data(&self) -> bool {
+        matches!(self,Self::User{data,..}|Self::ToolCall{data,..} if !data.is_empty())
     }
 }
 

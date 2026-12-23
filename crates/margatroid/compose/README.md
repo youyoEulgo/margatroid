@@ -64,3 +64,5 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 - [实现设计](DESIGN.md)
 
 内存回归：`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test mcl_commands fragmented_history_projects` 使用临时库内 360 个独立消息页，每页含两组各 512 个连续区间，重复 20 轮 MCL 推理投影。受控接收端校验事件及原始分页，逐轮清除捕获的请求，不连接实际模型。默认测试缩小到 33 页、2 轮。测量 RSS 时请先构建，再单独运行测试二进制，排除编译器占用。
+
+`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test dto_websocket repeated_window_exports` 在本机临时端口上重复 20 次读取 50 条消息，每条包含两组各 1024 个区间。校验客户端逐行收到完整扩展并等待服务退出。客户端和服务端在同一进程中，RSS 包含客户端解码成本。

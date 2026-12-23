@@ -45,6 +45,8 @@ TokenUsage：单次用量，结构体
     output_tokens: u64
     cache_hit_tokens: Option<u64>--None输出null
 AgentMessage：单条消息，枚举--对象以type区分变体
+    into_json(self) -> Result<Value,String>--先take出tag和extension，序列化其余字段，存在时将对象分别移入结果。
+    has_data/has_tool_calls/has_reasoning(&self) -> bool--分别检查单条消息的媒体、调用、思考是否非空。
     四个变体各自先声明以下两个字段，直接位于消息对象内：
         tag: Option<Map<String, Value>>--出现时调用object
         extension: Option<Map<String, Value>>--出现时调用object
@@ -72,6 +74,8 @@ MessageSequence<T = Arc<AgentMessage>>：不可变序列，元组结构体--默�
     deferred(source: Arc<dyn PageSource<T>>, len: usize) -> Self--空序列返回Values，否则逐项绑定源和索引
     entries(&self) -> impl Iterator<Item=Entry<T>>--内存值转Inline，引用保持源身份
     is_materialized(&self) -> bool--判断Values
+    export_json(&self) -> Result<Value,String>--按批投影，Arc::unwrap_or_clone后into_json，结果为完整数组。
+    try_any(&self, predicate: fn(&AgentMessage)->bool) -> Result<bool,String>--按批累计谓词结果，命中后继续检查后续读取与预算错误。
     try_map_loaded<U,E>(&self, project: impl FnMut(T)->Result<U,E>, load_error: impl Fn(String)->E) -> Result<Vec<U>,E>--T: Serialize+'static。Values整批计费；Inline单条计费。连续同源Stored按最多16条读取、检查返回数量，按未投影JSON计费，续批补偿相邻方括号与逗号之差，合计64 MiB。逐条移入project并保序收集，失败不交付部分结果。
     materialize(&self) -> Result<Self,String>--T: Serialize + 'static，连续同源批量load并检查条目数，用Budget累计各批序列化字节，超过64 MiB失败；不缓存正文
     私有subsequence(&self, start: usize, end: usize) -> Self--按原表示复制范围

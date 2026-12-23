@@ -122,3 +122,41 @@ fn projection_releases_each_batch_before_loading_the_next() {
         .unwrap();
     assert_eq!(values, (0..65).collect::<Vec<_>>());
 }
+
+#[test]
+fn owned_json_export_transfers_metadata_and_preserves_all_fields() {
+    let row: AgentMessage=from_value(json!({"type":"assistant","content":"text","extension":{"big":"a".repeat(65536)},"tag":{"key":7}})).unwrap();
+    let expected = to_value(&row).unwrap();
+    let AgentMessage::Assistant {
+        extension: Some(ref map),
+        ..
+    } = row
+    else {
+        panic!()
+    };
+    let ptr = map["big"].as_str().unwrap().as_ptr();
+    let value = row.into_json().unwrap();
+    assert_eq!(value["extension"]["big"].as_str().unwrap().as_ptr(), ptr);
+    assert_eq!(value, expected);
+}
+
+#[test]
+fn a_match_cannot_hide_a_late_load_failure() {
+    struct Source;
+    impl margatroid_message::PageSource<Arc<AgentMessage>> for Source {
+        fn load(&self, indices: &[usize]) -> Result<Vec<Arc<AgentMessage>>, String> {
+            if indices.contains(&16) {
+                return Err("page missing".to_string());
+            }
+            let row: AgentMessage =
+                from_value(json!({"type":"assistant","reasoning":"yes"})).unwrap();
+            Ok(vec![Arc::new(row); indices.len()])
+        }
+    }
+    let seq = MessageSequence::deferred(Arc::new(Source), 17);
+    assert_eq!(
+        seq.try_any(AgentMessage::has_reasoning).unwrap_err(),
+        "page missing"
+    );
+    assert_eq!(seq.export_json().unwrap_err(), "page missing");
+}
