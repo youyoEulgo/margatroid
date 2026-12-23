@@ -360,6 +360,7 @@ fn operation_results_are_strict_and_unwrapped() {
         for frame in [success, failure] {
             let parsed: ServerMessage = serde_json::from_value(frame.clone()).unwrap();
             assert_eq!(parsed.id(), Some("x"));
+            assert_eq!(encode_server_message(&parsed).unwrap(), frame.to_string());
             assert_eq!(json!(parsed), frame);
         }
         for invalid in [
@@ -785,6 +786,112 @@ fn agent_resources_and_public_model_fields_are_strict_and_nullable() {
 }
 
 #[test]
+fn direct_operation_encoding_rejects_invalid_shapes_without_echoing_data() {
+    use AgentOperationResultKind::*;
+    for (kind, id, data) in [
+        (ToolCall, "", json!([])),
+        (ToolCall, "r", json!([{"type":"assistant","tag":null}])),
+        (
+            ToolCall,
+            "r",
+            json!([{"type":"assistant","stop_reason":"secret"}]),
+        ),
+        (
+            ToolCall,
+            "r",
+            json!([{"type":"assistant","tool_calls":[{"id":"secret"}]}]),
+        ),
+        (Evaluate, "r", json!([{"type":"user","content":false}])),
+        (
+            Evaluate,
+            "r",
+            json!([{"type":"user","content":"secret","reasoning":"x"}]),
+        ),
+        (
+            Evaluate,
+            "r",
+            json!([{"type":"user","content":"secret","extension":[]}]),
+        ),
+        (Evaluate, "r", json!([{"type":"assistant","sequence":null}])),
+        (
+            BlockRead,
+            "r",
+            json!({"revision":"A".repeat(64),"messages":[]}),
+        ),
+        (
+            BlockRead,
+            "r",
+            json!({"revision":"a".repeat(64),"messages":[{"type":"system","content":"secret","unknown":true}]}),
+        ),
+    ] {
+        let raw = json!({"type":kind,"id":id,"success":true,"data":data});
+        let message =
+            ServerMessage::AgentOperationResult(serde_json::from_value(raw.clone()).unwrap());
+        assert!(
+            !encode_server_message(&message)
+                .unwrap_err()
+                .to_string()
+                .contains("secret")
+        );
+        assert!(
+            !serde_json::from_value::<ServerMessage>(raw)
+                .unwrap_err()
+                .to_string()
+                .contains("secret")
+        );
+    }
+}
+
+#[test]
+fn ui_encoding_matches_sorted_json_and_checks_base64_across_chunks() {
+    let mut bundle = AgentUiBundleDto {
+        revision: format!("sha256:{}", "b".repeat(64)),
+        entry: "index.html".into(),
+        files: vec![AgentUiFileDto {
+            path: "index.html".into(),
+            media_type: "text/html".into(),
+            data: format!("{}YQ==", "A".repeat(1024 * 1024)),
+        }],
+    };
+    for ui in [Some(bundle.clone()), None] {
+        for raw in [
+            json!({"type":"agent.ui.res","address":"/demo","id":"a\"\\b","success":true,"ui":ui}),
+            json!({"type":"agent.ui.sync","address":"/demo","error":null,"ui":ui}),
+        ] {
+            let message: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
+            assert!(encode_server_message(&message).unwrap() == raw.to_string());
+        }
+    }
+    for data in [
+        format!("{}YQ==AAAA", "A".repeat(4092)),
+        format!("{}YR==", "A".repeat(4096)),
+        format!("{}YQ", "A".repeat(4096)),
+        format!("{}secret!", "A".repeat(4095)),
+    ] {
+        bundle.files[0].data = data;
+        let message = ServerMessage::AgentUiSync {
+            address: "/demo".into(),
+            ui: Some(bundle.clone()),
+            error: None,
+        };
+        assert!(
+            !encode_server_message(&message)
+                .unwrap_err()
+                .to_string()
+                .contains("secret")
+        );
+    }
+    let invalid = ServerMessage::AgentUiRes {
+        id: "r".into(),
+        success: true,
+        address: "relative".into(),
+        ui: None,
+        error: None,
+    };
+    assert!(encode_server_message(&invalid).is_err());
+}
+
+#[test]
 fn driver_ui_messages_enforce_complete_resource_and_nullable_contracts() {
     let bundle = json!({"revision":format!("sha256:{}","0".repeat(64)),"entry":"index.html","files":[{"path":"index.html","media_type":"text/html; charset=utf-8","data":"aGk="}]});
     let value =
@@ -929,6 +1036,40 @@ fn generation_tags_are_objects_and_full_messages_keep_the_same_tag() {
         invalid["tag"] = value;
         assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
     }
+}
+
+#[test]
+fn incremental_message_results_match_typed_encoding_and_check_rows() {
+    use margatroid_protocol::{AgentOperationResultKind as K, MessageResultEncoder};
+    for kind in [K::Evaluate, K::ToolCall] {
+        for data in [
+            json!([]),
+            json!([{"type":"user","content":"你好"},{"type":"assistant","extension":{"segments":[[0,2]]},"content":"text"}]),
+        ] {
+            let mut rows = MessageResultEncoder::default();
+            for row in data.as_array().unwrap() {
+                rows.push(row.clone()).unwrap();
+            }
+            let id = "a\"b";
+            let expected = json!({"type":kind,"success":true,"data":data,"id":id});
+            assert_eq!(rows.finish(kind, id).unwrap(), expected.to_string());
+        }
+    }
+    assert!(
+        MessageResultEncoder::default()
+            .push(json!({"type":"assistant","extension":null}))
+            .is_err()
+    );
+    assert!(
+        MessageResultEncoder::default()
+            .finish(K::Evaluate, "")
+            .is_err()
+    );
+    assert!(
+        MessageResultEncoder::default()
+            .finish(K::BlockRead, "a")
+            .is_err()
+    );
 }
 
 #[test]

@@ -18,6 +18,11 @@ pub fn valid_request_id(id: &str) -> bool {
 }
 
 pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> {
+    parse_routed_message(text).map(|(message, _)| message)
+}
+
+/// Return only the routing metadata needed for diagnostics, not the original body.
+pub fn parse_routed_message(text: &str) -> Result<(ClientMessage, Value), ProtocolError> {
     let raw: Value = serde_json::from_str(text).map_err(|_| invalid("invalid protocol message"))?;
     if !raw.get("message").is_some_and(Value::is_object) {
         return Err(invalid("message must be an explicit object"));
@@ -266,13 +271,74 @@ pub fn parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError> 
             validate_messages(&raw["message"]["messages"])?;
         }
     }
-    Ok(message)
+    let routing = serde_json::json!({"id":message.id(),"type":raw["type"],"message":{"address":raw["message"]["address"].as_str()}});
+    Ok((message, routing))
+}
+
+/// Build one atomic response from bounded batches, never exposing a partial frame.
+#[derive(Default)]
+pub struct MessageResultEncoder(Vec<u8>);
+impl MessageResultEncoder {
+    pub fn push(&mut self, row: Value) -> Result<(), ProtocolError> {
+        let single = Value::Array(vec![row]);
+        if !valid_message_result(&single)? {
+            return Err(invalid("invalid operation result"));
+        }
+        if self.0.is_empty() {
+            self.0.extend_from_slice(br#"{"data":["#);
+        } else {
+            self.0.push(b',');
+        }
+        serde_json::to_writer(&mut self.0, &single[0]).map_err(|_| invalid("invalid message"))
+    }
+    pub fn finish(
+        mut self,
+        kind: AgentOperationResultKind,
+        id: &str,
+    ) -> Result<String, ProtocolError> {
+        if !matches!(
+            kind,
+            AgentOperationResultKind::Evaluate | AgentOperationResultKind::ToolCall
+        ) || !valid_request_id(id)
+        {
+            return Err(invalid("invalid message result route"));
+        }
+        if self.0.is_empty() {
+            self.0.extend_from_slice(br#"{"data":["#);
+        }
+        self.0.extend_from_slice(br#"],"id":"#);
+        serde_json::to_writer(&mut self.0, id).map_err(|_| invalid("invalid response id"))?;
+        self.0.extend_from_slice(br#","success":true,"type":"#);
+        serde_json::to_writer(&mut self.0, &kind).map_err(|_| invalid("invalid result kind"))?;
+        self.0.push(b'}');
+        String::from_utf8(self.0).map_err(|_| invalid("invalid message encoding"))
+    }
 }
 
 pub fn encode_server_message(message: &ServerMessage) -> Result<String, ProtocolError> {
-    let text = serde_json::to_string(message)
-        .map_err(|_| ProtocolError::new("EncodeFailed", "response cannot be serialized"))?;
-    Ok(text)
+    let failed = || ProtocolError::new("EncodeFailed", "response cannot be serialized");
+    if let ServerMessage::AgentUiRes {
+        address,
+        ui: Some(ui),
+        ..
+    }
+    | ServerMessage::AgentUiSync {
+        address,
+        ui: Some(ui),
+        ..
+    } = message
+    {
+        // A closing quote after a large base64 write can otherwise double the
+        // output allocation. This hint is not a wire limit or validation step.
+        let envelope = 256 + address.len() + message.id().map_or(0, str::len);
+        let capacity = ui.files.iter().fold(envelope, |size, file| {
+            size + 48 + file.path.len() + file.media_type.len() + file.data.len()
+        });
+        let mut bytes = Vec::with_capacity(capacity);
+        serde_json::to_writer(&mut bytes, message).map_err(|_| failed())?;
+        return String::from_utf8(bytes).map_err(|_| failed());
+    }
+    serde_json::to_string(message).map_err(|_| failed())
 }
 
 fn resource_type(value: &str) -> bool {
@@ -507,7 +573,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             | "agent.message.chunk.sync"
             | "agent.message.full.sync"
     );
-    let operation = serde_json::from_value::<AgentOperationResultKind>(value["type"].clone()).ok();
+    let operation = AgentOperationResultKind::deserialize(&value["type"]).ok();
     let known = sync
         || operation.is_some()
         || matches!(
@@ -679,13 +745,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         if !value["error"].is_null() && !value["ui"].is_null() {
             return Err(invalid("failed UI sync must have null ui"));
         }
-    }
-    if matches!(kind, "agent.ui.res" | "agent.ui.sync")
-        && let Some(ui) = value.get("ui").filter(|v| !v.is_null())
-    {
-        let bundle: AgentUiBundleDto =
-            serde_json::from_value(ui.clone()).map_err(|_| invalid("invalid Driver UI bundle"))?;
-        validate_ui_bundle(&bundle)?;
     }
     if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
         let code = error
@@ -930,28 +989,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
     if let Some(operation) = operation
         && value["success"] == true
     {
-        use AgentOperationResultKind::*;
-        let data = &value["data"];
-        let valid = match operation {
-            TurnStart => data.as_str().is_some_and(valid_request_id),
-            Evaluate | ToolCall => valid_message_result(data)?,
-            BlockRead => {
-                data.as_object().is_some_and(|fields| fields.len() == 2)
-                    && data["revision"].as_str().is_some_and(valid_revision)
-                    && valid_message_result(&data["messages"])?
-            }
-            ConfigGet => data.is_object(),
-            ConfigRead => {
-                data.as_object().is_some_and(|fields| fields.len() == 2)
-                    && data["content"].is_string()
-                    && data["revision"].as_str().is_some_and(valid_revision)
-            }
-            BlockSnapshots => data["timeline"].is_object() && data["snapshots"].is_array(),
-            _ => data == true,
-        };
-        if !valid {
-            return Err(invalid("invalid operation result"));
-        }
+        validate_operation_data(operation, &value["data"])?;
     }
     if kind == "agent.message.chunk.sync" {
         if !value
@@ -1013,8 +1051,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             return Err(invalid("record sync requires new entries"));
         }
     }
-    serde_json::from_value::<types::ServerWire>(value.clone())
-        .map_err(|_| invalid("invalid response shape or unknown field"))?;
     // Server records can contain complete internally assembled Block contexts.
     // The client argument budget must not reject persisted data or whole pages
     // and stall the record monitor behind an otherwise valid audit entry.
@@ -1048,9 +1084,58 @@ fn validate_agent_message_metadata(value: &Value) -> Result<(), ProtocolError> {
     }
     Ok(())
 }
+fn validate_operation_data(
+    operation: AgentOperationResultKind,
+    data: &Value,
+) -> Result<(), ProtocolError> {
+    use AgentOperationResultKind::*;
+    let valid = match operation {
+        TurnStart => data.as_str().is_some_and(valid_request_id),
+        Evaluate | ToolCall => valid_message_result(data)?,
+        BlockRead => {
+            data.as_object().is_some_and(|fields| fields.len() == 2)
+                && data["revision"].as_str().is_some_and(valid_revision)
+                && valid_message_result(&data["messages"])?
+        }
+        ConfigGet => data.is_object(),
+        ConfigRead => {
+            data.as_object().is_some_and(|fields| fields.len() == 2)
+                && data["content"].is_string()
+                && data["revision"].as_str().is_some_and(valid_revision)
+        }
+        BlockSnapshots => data["timeline"].is_object() && data["snapshots"].is_array(),
+        _ => data == true,
+    };
+    if !valid {
+        return Err(invalid("invalid operation result"));
+    }
+    Ok(())
+}
+
 fn valid_message_result(value: &Value) -> Result<bool, ProtocolError> {
     validate_internal_message_fields(value)?;
-    Ok(standard_messages(value) && Vec::<AgentMessageDto>::deserialize(value).is_ok())
+    if !standard_messages(value) {
+        return Ok(false);
+    }
+    // Metadata objects were checked above. Keep their opaque subtrees out of
+    // serde's internally tagged enum buffer, and discard each DTO immediately.
+    // Free text has no value constraint: retain the key and exact JSON type.
+    let empty_text = Value::String(String::new());
+    Ok(value.as_array().unwrap().iter().all(|item| {
+        let fields = item
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "tag" | "extension"))
+            .map(|(key, field)| match key.as_str() {
+                key @ ("content" | "reasoning") if field.is_string() => (key, &empty_text),
+                key => (key, field),
+            });
+        AgentMessageDto::deserialize(
+            serde::de::value::MapDeserializer::<_, serde_json::Error>::new(fields),
+        )
+        .is_ok()
+    }))
 }
 
 fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> {
@@ -1106,6 +1191,19 @@ fn require_fields(value: &Value, keys: &[&str]) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+fn valid_ui_base64(mut data: &[u8]) -> bool {
+    // Only the last quantum may be padded. Keep STANDARD's canonical tail checks.
+    let mut decoded = [0; 3072];
+    while data.len() > 4096 {
+        let (chunk, rest) = data.split_at(4096);
+        if STANDARD.decode_slice(chunk, &mut decoded) != Ok(decoded.len()) {
+            return false;
+        }
+        data = rest;
+    }
+    STANDARD.decode_slice(data, &mut decoded).is_ok()
+}
+
 pub fn validate_ui_bundle(bundle: &AgentUiBundleDto) -> Result<(), ProtocolError> {
     let Some(hash) = bundle.revision.strip_prefix("sha256:") else {
         return Err(invalid("invalid UI revision"));
@@ -1135,7 +1233,7 @@ pub fn validate_ui_bundle(bundle: &AgentUiBundleDto) -> Result<(), ProtocolError
         }
         if file.media_type.trim().is_empty()
             || file.media_type.chars().any(char::is_control)
-            || STANDARD.decode(&file.data).is_err()
+            || !valid_ui_base64(file.data.as_bytes())
         {
             return Err(invalid("invalid UI file encoding or media type"));
         }

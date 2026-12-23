@@ -74,6 +74,10 @@ fn main() -> Result<(), margatroid_protocol::ProtocolError> {
 
 `parse_client_message` 返回 `ClientMessage`，先完成JSON结构和对应参数校验。服务端构造 `ServerMessage` 后，通过 `encode_server_message` 取得经过校验的JSON字符串。两种枚举都支持Serde，网络入口使用上述函数统一执行校验。
 
+`MessageResultEncoder` 为求值和工具调用逐条校验消息、写入单一回复缓冲区；`finish` 补齐并交付完整信封，不新增分片协议。
+
+成功的 Agent 操作结果与无错误的 UI 响应、同步按原 JSON 键序直接序列化。消息结果逐条校验，`tag` 和 `extension` 必须是对象，内部值保持不透明。UI 文件采用分块校验，仍要求标准 base64，只有末尾允许填充。直接构造 `ServerMessage` 不会绕过校验。
+
 ## 核心类型
 
 | 类型 | 用途 |

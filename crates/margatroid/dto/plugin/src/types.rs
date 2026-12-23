@@ -45,7 +45,11 @@ pub(crate) enum GatewayAction {
     Host(mcl_core::HostAction),
     Message(mcl_core::MessageAction),
 }
-pub(crate) type AgentOperation = Prepared<(String, GatewayAction), mcl_core::HostOutput>;
+pub(crate) enum OperationOutput {
+    Host(mcl_core::HostOutput),
+    Messages(MessageResultEncoder),
+}
+pub(crate) type AgentOperation = Prepared<(String, GatewayAction), OperationOutput>;
 pub(crate) enum DtoPayload {
     ConnectionRegister(
         Prepared<RegisterConnectionDto, client_core::RegisteredClient, client_core::ClientError>,

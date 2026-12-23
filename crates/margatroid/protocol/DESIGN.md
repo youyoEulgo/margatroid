@@ -24,8 +24,15 @@
 parse_client_message(text: &str) -> Result<ClientMessage, ProtocolError>
     行为：反序列化JSON，校验type、请求id、message对象、字段形状；不设置网络信封字节上限；拒绝未知type及已删除旧字段，不负责领域受理。
 
+parse_routed_message(text: &str) -> Result<(ClientMessage,Value), ProtocolError>
+    行为：执行parse_client_message的实际解析校验，并提取type、id与message.address作为路由信息。parse_client_message只取第一项。
+MessageResultEncoder(Vec<u8>)：默认空，缓冲未交付的单个结果
+    push(&mut self, row: Value) -> Result<(),ProtocolError>--借用单项数组做valid_message_result校验；首项写data数组开头，后续加逗号，to_writer只写当前消息。
+    finish(self, kind: AgentOperationResultKind, id: &str) -> Result<String,ProtocolError>--仅接受Evaluate或ToolCall和合法id；支持空数组，补齐id、success=true、type，复用缓冲转UTF-8。
+
 encode_server_message(message: &ServerMessage) -> Result<String, ProtocolError>
     行为：按具体variant序列化顶层字段；校验成功/失败互斥、必需结果；不限制序列化后信封字节数；sync不生成请求id。Agent操作按AgentOperationResultKind编码，data直接承载结果。推理chunk的turn必有且可空，None自由调用为null，full保留同一可选关联。
+        有资源包的UI信封以256+地址及id字节数+各文件(48+路径、媒体类型、base64字节数)预留Vec容量，to_writer后原缓冲转String；其余to_string。失败统一返回EncodeFailed，不附原值。
 
 valid_request_id(id: &str) -> bool
     行为：检查非空白、无控制字符及512字节上限。
@@ -42,6 +49,8 @@ validate_value / validate_internal_message_fields / require_fields
 
 validate_ui_bundle(value: &AgentUiBundleDto) -> Result<(), ProtocolError>
     行为：校验sha256内容摘要格式、entry=index.html、files路径唯一且升序、相对路径段、媒体类型及标准base64；不设置完整网络信封字节上限。
+valid_ui_base64(data: &[u8]) -> bool
+    行为：复用3072字节栈缓冲，用STANDARD.decode_slice逐4096字节解码，非末块必须恰好写满以禁止中间填充；末块仍检查标准填充及尾位。
 
 logical_name / validate_path / validate_target / validate_address / validate_image
     行为：检查纯网络值形状、绝对节点路径及文件资源路径和标准媒体编码；Workspace/Agent类型由DTO在World验证，不从地址kind猜测，不依赖领域core。
@@ -142,9 +151,10 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     id(&self) -> Option<&str>
         行为：result/res返回原请求id，全部sync返回None。
     impl Serialize
-        行为：转换私有ServerWire为JSON，成功分页补齐必有nullable游标，然后validate_server_value再序列化；失败分支省略全部成功字段。
+        行为：AgentOperationResult仅success=true、data存在且error缺省时校验id和validate_operation_data，按data、id、success、type顺序借用写入。无错误UI成功响应或同步调用serialize_ui。
+            其余转换私有ServerWire为JSON，成功分页补齐必有nullable游标，然后validate_server_value、从引用严格解码ServerWire再序列化；失败分支省略全部成功字段。
     impl Deserialize
-        行为：先读取JSON并validate_server_value，再反序列化严格ServerWire转换为公开variant，不接受旧type或额外字段。
+        行为：先读取JSON并validate_server_value，再消费原值严格解码一次ServerWire；若有UI包则借用调用validate_ui_bundle，再转换为公开variant，不接受旧type或额外字段。
     行为：
         agent.start的成功是Driver工具调用成功返回，不代表任务结束或Agent已ready；stop须等待实际任务清理，archive须等待目录及数据库完成。
         command result始终回复原id；状态类成功仅success=true，失败success=false及error，不重复状态或目标
@@ -156,6 +166,8 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
 
 ```text
 ServerWire：私有serde中间枚举，与ServerMessage同一variant及字段，一对一From转换；只用于严格信封序列化，不是另一份业务状态
+serialize_ui(serializer, address: &str, id: Option<&str>, ui: Option<&AgentUiBundleDto>)
+    行为：validate_target、检查存在的id及validate_ui_bundle。按原JSON键序写address，有id写id、success=true、type=agent.ui.res，否则写error=null、type=agent.ui.sync，最后写ui（可空）。借用Bundle按entry、files、revision写入，UiFiles逐项以data、media_type、path的File视图序列化。
 ClientMessage.id(&self) -> &str
     行为：返回该请求的id，不生成或改写。
 EmptyDto：空结构体
@@ -385,9 +397,10 @@ AgentOperationResultKind：对应请求名追加.result
     MessageSend / DriverSend / Evaluate / ConfigGet / ConfigSet / ConfigDelete / ConfigRead / ConfigUpdate / WrapperSet / ModelSet
     BlockCreate / BlockSet / BlockAppend / BlockRead / BlockEdit / BlockSnapshot / BlockSnapshots / BlockRestore
     TurnStart / TurnFinish / ToolImport / ToolCall
+validate_operation_data(operation: AgentOperationResultKind, data: &Value) -> Result<(), ProtocolError>
     行为：成功时TurnStart要求合法turn字符串；Evaluate、ToolCall要求valid_message_result(data)；BlockRead要求对象仅含通过valid_revision的revision字符串和通过valid_message_result的messages。ConfigGet要求对象，ConfigRead要求对象仅含不限长度的content字符串和通过valid_revision的revision字符串，BlockSnapshots要求timeline对象和snapshots数组；其余含BlockEdit要求布尔true。配置与错误详情不按消息解释。
 valid_message_result(value: &Value) -> Result<bool, ProtocolError>
-    行为：先validate_internal_message_fields，拒绝消息携带sequence；再要求standard_messages且可解码为Vec<AgentMessageDto>。
+    行为：先validate_internal_message_fields拒绝sequence等已移除字段并检查元数据，再要求standard_messages。逐条用MapDeserializer借用字段解码严格AgentMessageDto，排除已确认对象类型的不透明tag和extension；仅字符串content及reasoning用空串作类型检查，保留键和其他原值。逐条释放临时DTO，编码仍使用原data。
 ```
 
 # error

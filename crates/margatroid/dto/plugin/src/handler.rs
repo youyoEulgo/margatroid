@@ -20,8 +20,23 @@ use storage_core::{AgentStorage, RecordRange};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+enum ReplyBody {
+    Json(Value),
+    Typed(Box<ServerMessage>),
+    Encoded(String),
+}
+impl From<Value> for ReplyBody {
+    fn from(value: Value) -> Self {
+        Self::Json(value)
+    }
+}
+impl From<ServerMessage> for ReplyBody {
+    fn from(message: ServerMessage) -> Self {
+        Self::Typed(Box::new(message))
+    }
+}
 struct ReplyOutput {
-    value: Value,
+    value: ReplyBody,
     request: Value,
 }
 type ReplyFuture = Pin<Box<dyn Future<Output = ReplyOutput> + Send>>;
@@ -30,10 +45,6 @@ fn trace_response(connection: ConnectionId, request: &Value, response: &Value) {
         return;
     }
     let failure = &response["error"];
-    let message = failure["details"]["message"]
-        .as_str()
-        .or_else(|| failure["message"].as_str())
-        .unwrap_or("request failed");
     let route = request["type"].as_str().unwrap_or("protocol");
     let id = response["id"].as_str().unwrap_or("");
     let code = failure["code"].as_str().unwrap_or("Unknown");
@@ -43,7 +54,7 @@ fn trace_response(connection: ConnectionId, request: &Value, response: &Value) {
             request_id = id,
             route,
             code,
-            "{message}"
+            "Driver UI is not ready"
         );
     } else {
         tracing::error!(
@@ -51,7 +62,7 @@ fn trace_response(connection: ConnectionId, request: &Value, response: &Value) {
             request_id = id,
             route,
             code,
-            "{message}"
+            "request failed"
         );
     }
 }
@@ -158,22 +169,21 @@ fn request_id(ticket: &Ticket) -> String {
 }
 fn frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value {
     match result {
-        Ok(fields) => {
+        Ok(Value::Object(fields)) => {
             let mut v = json!({"type":kind,"id":id,"success":true});
-            v.as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
+            v.as_object_mut().unwrap().extend(fields);
             v
         }
+        Ok(_) => Value::Null,
         Err(e) => json!({"type":kind,"id":id,"success":false,"error":e}),
     }
 }
-fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
+fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError, P: Into<ReplyBody>>(
     ticket: Arc<Ticket>,
     wrap: fn(Prepared<T, R, E>) -> DtoPayload,
     input: T,
     response: &str,
-    project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static,
+    project: impl FnOnce(R) -> Result<P, ProtocolErrorDto> + Send + 'static,
     original: Value,
 ) -> (DtoPayload, ReplyFuture) {
     let address = original["message"]["address"].as_str().map(str::to_owned);
@@ -191,7 +201,17 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
             Ok(Err(e)) => Err(e.external()),
             Err(_) => Err(error("ReplyClosed", "operation response was lost")),
         };
-        let mut value = frame(&response, &ticket.id, result);
+        let fields = match result.map(Into::into) {
+            Ok(value @ (ReplyBody::Typed(_) | ReplyBody::Encoded(_))) => {
+                return ReplyOutput {
+                    value,
+                    request: original,
+                };
+            }
+            Ok(ReplyBody::Json(fields)) => Ok(fields),
+            Err(error) => Err(error),
+        };
+        let mut value = frame(&response, &ticket.id, fields);
         if matches!(
             response.as_str(),
             "agent.log.res"
@@ -204,7 +224,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError>(
             value["address"] = json!(address);
         }
         ReplyOutput {
-            value,
+            value: value.into(),
             request: original,
         }
     }
@@ -219,11 +239,25 @@ fn operation_error(failure: MessageFailure) -> ProtocolErrorDto {
     report.details = Some(json!(failure));
     report
 }
-fn operation_result(output: HostOutput) -> Result<Value, ProtocolErrorDto> {
-    Ok(match output {
-        HostOutput::Message(messages) => json!({"data":messages}),
-        HostOutput::Value(value) => json!({"data":value}),
-    })
+fn operation_result(
+    kind: AgentOperationResultKind,
+    id: String,
+    output: HostOutput,
+) -> Result<ServerMessage, ProtocolErrorDto> {
+    let data = match output {
+        HostOutput::Message(messages) => serde_json::to_value(messages)
+            .map_err(|_| error("ExecutionFailed", "invalid message result"))?,
+        HostOutput::Value(value) => value,
+    };
+    Ok(ServerMessage::AgentOperationResult(
+        AgentOperationResultDto {
+            kind,
+            id,
+            success: true,
+            data: Some(data),
+            error: None,
+        },
+    ))
 }
 fn clean_internal(value: &mut Value) {
     if let Value::Object(fields) = value {
@@ -475,16 +509,28 @@ fn agent_operation(state: &DtoState, r: AgentOperation) {
             GatewayAction::Host(action) => gateway
                 .host_with_id(id, source, target, cancel, action)
                 .await
+                .map(OperationOutput::Host)
                 .map_err(operation_error),
             GatewayAction::Message(action) => match gateway
                 .call_with_id(id, source, target, cancel, action)
                 .await
             {
-                Ok(msg) => tokio::task::spawn_blocking(move || msg.materialize())
-                    .await
-                    .map_err(|e| error("ExecutionFailed", &e.to_string()))
-                    .and_then(|result| result.map_err(|e| error("ExecutionFailed", &e)))
-                    .map(HostOutput::Message),
+                Ok(msg) => tokio::task::spawn_blocking(move || {
+                    let mut encoder = MessageResultEncoder::default();
+                    msg.try_map_loaded(
+                        |row| {
+                            let value = serde_json::to_value(row)
+                                .map_err(|_| error("ExecutionFailed", "invalid message result"))?;
+                            encoder
+                                .push(value)
+                                .map_err(|_| error("ExecutionFailed", "invalid message result"))
+                        },
+                        |e| error("ExecutionFailed", &e),
+                    )?;
+                    Ok(OperationOutput::Messages(encoder))
+                })
+                .await
+                .unwrap_or_else(|e| Err(error("ExecutionFailed", &e.to_string()))),
                 Err(failure) => Err(operation_error(failure)),
             },
         };
@@ -739,7 +785,7 @@ fn prepare_request(
     })?;
     macro_rules! build {
         ($variant:ident,$input:expr,$out:ty,$err:ty,$project:expr) => {{
-            let (event, waiter) = request::<_, $out, $err>(
+            let (event, waiter) = request::<_, $out, $err, _>(
                 ticket,
                 DtoPayload::$variant,
                 $input,
@@ -752,15 +798,24 @@ fn prepare_request(
         }};
     }
     macro_rules! operation {
-        ($input:ident, $action:expr) => {
+        ($input:ident, $action:expr) => {{
+            let kind = serde_json::from_value(json!(response)).map_err(|_| Value::Null)?;
+            let operation_id = id.clone();
             build!(
                 AgentOperation,
                 ($input.address, $action),
-                HostOutput,
+                OperationOutput,
                 ProtocolErrorDto,
-                operation_result
+                move |output| match output {
+                    OperationOutput::Host(output) =>
+                        operation_result(kind, operation_id, output).map(ReplyBody::from),
+                    OperationOutput::Messages(encoder) => encoder
+                        .finish(kind, &operation_id)
+                        .map(ReplyBody::Encoded)
+                        .map_err(|_| error("ExecutionFailed", "invalid message result")),
+                }
             )
-        };
+        }};
     }
     let invalid = || {
         frame(
@@ -813,8 +868,13 @@ fn prepare_request(
                 ProtocolErrorDto,
                 move |value| {
                     let ui = crate::ui::project_agent_ui(value)?;
-                    crate::ui::check_ui_budget(&address, &ui)?;
-                    Ok(json!({"address":address,"ui":ui}))
+                    Ok(ServerMessage::AgentUiRes {
+                        id,
+                        success: true,
+                        address,
+                        ui,
+                        error: None,
+                    })
                 }
             )
         }
@@ -1024,7 +1084,7 @@ fn prepare_request(
                     result.map(|()| json!({})),
                 );
                 ReplyOutput {
-                    value,
+                    value: value.into(),
                     request: original,
                 }
             }
@@ -1351,10 +1411,12 @@ impl Drop for ConnectionReservation {
     }
 }
 
-fn encode_response(value: Value) -> Option<String> {
-    serde_json::from_value::<ServerMessage>(value)
-        .ok()
-        .and_then(|message| encode_server_message(&message).ok())
+fn encode_response(value: ReplyBody) -> Option<String> {
+    match value {
+        ReplyBody::Encoded(text) => Some(text),
+        ReplyBody::Typed(message) => encode_server_message(&message).ok(),
+        ReplyBody::Json(value) => encode_server_message(&serde_json::from_value(value).ok()?).ok(),
+    }
 }
 fn invalid_reply(text: &str) -> Option<Value> {
     let raw: Value = serde_json::from_str(text).ok()?;
@@ -1428,7 +1490,9 @@ async fn serve_connection(
             _=cancel.cancelled()=>break,
             response=pending.next(),if !pending.is_empty()=>{
                 let Some(report)=response else{continue;};
-                trace_response(connection,&report.request,&report.value);
+                if let ReplyBody::Json(value) = &report.value {
+                    trace_response(connection,&report.request,value);
+                }
                 match encode_response(report.value).ok_or(()) {
                     Ok(text)=>Some(Message::Text(text.into())),Err(_)=>Some(Message::Close(Some(CloseFrame{code:1007,reason:"invalid response".into()}))),
                 }
@@ -1440,20 +1504,17 @@ async fn serve_connection(
             },
             incoming=reader.next()=>{
                 match incoming {
-                    Some(Ok(Message::Text(text)))=>if pending.len() >= 128 {Some(Message::Close(Some(CloseFrame{code:1008,reason:"too many pending requests".into()})))} else {match parse_client_message(&text) {
-                        Ok(message)=>{
-                            // Keep only routing metadata while a potentially large Block is in flight.
-                            let mut original=serde_json::to_value(&message).unwrap();
-                            original["message"]=json!({"address":original["message"]["address"]});
+                    Some(Ok(Message::Text(text)))=>if pending.len() >= 128 {Some(Message::Close(Some(CloseFrame{code:1008,reason:"too many pending requests".into()})))} else {match parse_routed_message(&text) {
+                        Ok((message,original))=>{
                             match prepare_request(&state,connection,message,original.clone()) {
                                 Ok(waiter) => pending.push(waiter),
-                                Err(value) => pending.push(async move { ReplyOutput {value,request:original} }.boxed()),
+                                Err(value) => pending.push(async move { ReplyOutput {value:value.into(),request:original} }.boxed()),
                             }
                             None
                         },
                         Err(error)=>{
-                            let request=serde_json::from_str(&text).unwrap_or_else(|_|json!({"raw_frame":text.to_string()}));
-                            if let Some(value)=invalid_reply(&text){pending.push(async move{ReplyOutput{value,request}}.boxed());None}
+                            let request=Value::Null;
+                            if let Some(value)=invalid_reply(&text){pending.push(async move{ReplyOutput{value:value.into(),request}}.boxed());None}
                             else{let failure=json!({"success":false,"error":{"code":error.0.code,"message":error.0.message}});trace_response(connection,&request,&failure);Some(Message::Close(Some(CloseFrame{code:1007,reason:"invalid protocol request".into()})))}
                         },
                     }},
@@ -1489,6 +1550,61 @@ async fn serve_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn operation_projection_moves_block_data_and_rejects_invalid_results() {
+        let data = json!({"revision":"a".repeat(64),"messages":[{
+            "type":"user","content":"hi","extension":{"large":"x".repeat(1024 * 1024)}
+        }]});
+        let large = data["messages"][0]["extension"]["large"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let message = operation_result(
+            AgentOperationResultKind::BlockRead,
+            "r".into(),
+            HostOutput::Value(data),
+        )
+        .unwrap();
+        let ServerMessage::AgentOperationResult(result) = &message else {
+            panic!()
+        };
+        let moved = result.data.as_ref().unwrap();
+        assert_eq!(
+            large,
+            moved["messages"][0]["extension"]["large"]
+                .as_str()
+                .unwrap()
+                .as_ptr()
+        );
+        let expected =
+            json!({"type":"agent.block.read.result","id":"r","success":true,"data":moved})
+                .to_string();
+        assert!(encode_response(message.into()).unwrap() == expected);
+
+        let invalid = operation_result(
+            AgentOperationResultKind::Evaluate,
+            "r".into(),
+            HostOutput::Value(json!([{"type":"user","content":"x","extension":null}])),
+        )
+        .unwrap();
+        assert!(encode_response(invalid.into()).is_none());
+        assert!(encode_response(json!({"type":"agent.evaluate.result","id":"r","success":true,"data":[],"extra":null}).into()).is_none());
+    }
+
+    #[test]
+    fn materialized_results_match_the_original_envelope() {
+        for kind in [
+            AgentOperationResultKind::Evaluate,
+            AgentOperationResultKind::ToolCall,
+        ] {
+            let items = json!([{"type":"tool_call","tool_call_id":"1","tool_name":"test","failed":false,"content":"中文","data":[],"extension":{"type":"compact","value":"x".repeat(1024 * 1024)}}]);
+            let expected = json!({"type":kind,"id":"r","success":true,"data":items}).to_string();
+            let output = HostOutput::Message(serde_json::from_value(items).unwrap());
+            let message = operation_result(kind, "r".into(), output).unwrap();
+            assert!(encode_response(message.into()).unwrap() == expected);
+        }
+    }
+
     #[test]
     fn audit_projection_filters_vm_metadata_and_preserves_user_arguments() {
         let arguments = json!([{"instance":"business-value","source_instance":"user-field"}]);

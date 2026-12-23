@@ -1162,8 +1162,105 @@ impl From<ServerWire> for ServerMessage {
         }
     }
 }
+// Preserve the key order of serde_json::Value without building a sorted tree.
+struct UiFiles<'a>(&'a [AgentUiFileDto]);
+impl Serialize for UiFiles<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct File<'a> {
+            data: &'a str,
+            media_type: &'a str,
+            path: &'a str,
+        }
+        serializer.collect_seq(self.0.iter().map(|file| File {
+            data: &file.data,
+            media_type: &file.media_type,
+            path: &file.path,
+        }))
+    }
+}
+
+fn serialize_ui<S: serde::Serializer>(
+    serializer: S,
+    address: &str,
+    id: Option<&str>,
+    ui: Option<&AgentUiBundleDto>,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::{Error, SerializeMap};
+    #[derive(Serialize)]
+    struct Bundle<'a> {
+        entry: &'a str,
+        files: UiFiles<'a>,
+        revision: &'a str,
+    }
+    crate::validate_target(address).map_err(S::Error::custom)?;
+    if id.is_some_and(|id| !crate::valid_request_id(id)) {
+        return Err(S::Error::custom("invalid response id"));
+    }
+    if let Some(bundle) = ui {
+        crate::validate_ui_bundle(bundle).map_err(S::Error::custom)?;
+    }
+    let mut map = serializer.serialize_map(Some(if id.is_some() { 5 } else { 4 }))?;
+    map.serialize_entry("address", address)?;
+    if let Some(id) = id {
+        map.serialize_entry("id", id)?;
+        map.serialize_entry("success", &true)?;
+        map.serialize_entry("type", "agent.ui.res")?;
+    } else {
+        map.serialize_entry("error", &Value::Null)?;
+        map.serialize_entry("type", "agent.ui.sync")?;
+    }
+    map.serialize_entry(
+        "ui",
+        &ui.map(|bundle| Bundle {
+            entry: &bundle.entry,
+            files: UiFiles(&bundle.files),
+            revision: &bundle.revision,
+        }),
+    )?;
+    map.end()
+}
+
 impl Serialize for ServerMessage {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeMap};
+        match self {
+            Self::AgentOperationResult(AgentOperationResultDto {
+                kind,
+                id,
+                success: true,
+                data: Some(data),
+                error: None,
+            }) => {
+                if !crate::valid_request_id(id) {
+                    return Err(S::Error::custom("invalid response id"));
+                }
+                crate::validate_operation_data(*kind, data).map_err(S::Error::custom)?;
+                let mut map = serializer.serialize_map(Some(4))?;
+                map.serialize_entry("data", data)?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("success", &true)?;
+                map.serialize_entry("type", kind)?;
+                return map.end();
+            }
+            Self::AgentUiRes {
+                id,
+                success: true,
+                address,
+                ui,
+                error: None,
+            } => {
+                return serialize_ui(serializer, address, Some(id), ui.as_ref());
+            }
+            Self::AgentUiSync {
+                address,
+                ui,
+                error: None,
+            } => {
+                return serialize_ui(serializer, address, None, ui.as_ref());
+            }
+            _ => {}
+        }
         let mut value = serde_json::to_value(ServerWire::from(self.clone()))
             .map_err(serde::ser::Error::custom)?;
         if value.get("success") == Some(&Value::Bool(true))
@@ -1180,14 +1277,9 @@ impl Serialize for ServerMessage {
                     .or_insert(Value::Null);
             }
         }
-        if value["type"] == "agent.ui.res" && value["success"] == true {
-            value
-                .as_object_mut()
-                .unwrap()
-                .entry("ui")
-                .or_insert(Value::Null);
-        }
         crate::validate_server_value(&value).map_err(serde::ser::Error::custom)?;
+        ServerWire::deserialize(&value)
+            .map_err(|_| S::Error::custom("invalid response shape or unknown field"))?;
         value.serialize(serializer)
     }
 }
@@ -1195,9 +1287,18 @@ impl<'de> Deserialize<'de> for ServerMessage {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
         crate::validate_server_value(&value).map_err(serde::de::Error::custom)?;
-        serde_json::from_value::<ServerWire>(value)
-            .map(Into::into)
-            .map_err(serde::de::Error::custom)
+        let wire = serde_json::from_value::<ServerWire>(value)
+            .map_err(|_| serde::de::Error::custom("invalid response shape or unknown field"))?;
+        if let ServerWire::AgentUiRes {
+            ui: Some(bundle), ..
+        }
+        | ServerWire::AgentUiSync {
+            ui: Some(bundle), ..
+        } = &wire
+        {
+            crate::validate_ui_bundle(bundle).map_err(serde::de::Error::custom)?;
+        }
+        Ok(wire.into())
     }
 }
 impl ServerMessage {

@@ -204,6 +204,7 @@ run_settings_watch(context: SettingsContext) -> Future<Output = ()>
 serve_connection(state: DtoState, connection: ConnectionId, socket: WebSocket, pushes: ClientReceiver, cancel: CancellationToken) -> Future<Output = ()>
     行为：
         持有唯一socket读写端和FuturesUnordered<ReplyFuture>，等待普通请求、原oneshot结果、唯一出站队列及退出。
+        仅Json回复交trace_response检查失败；AgentUiNotReady用warn，其余失败用error，记录连接、请求id、路由、code及固定说明，不打印message、details或原帧。解析失败只由invalid_reply尝试恢复响应，不保留非法请求，诊断路由为protocol。
         Ordered帧先检查可选来源active，再保持入队顺序发送；正常生成结束的accepting=false不抹除已入队full；StateKey从同一ClientReceiver取最新pending来源，失效来源直接跳过。
         来源prepare持有可独立读取的Arc状态，必要IO/编码在受监督blocking worker完成，不访问World。
         每连接至多准备一个状态快照，准备期间继续接收请求、控制帧及取消；不每次更新创建无界worker。
@@ -214,7 +215,7 @@ serve_connection(state: DtoState, connection: ConnectionId, socket: WebSocket, p
 
 prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessage, original: Value) -> Result<ReplyFuture, Value>
     行为：
-        从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。serve_connection传入的original仅保留type、id和message.address，等待回复时不另存完整Block内容。
+        从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。serve_connection经parse_routed_message取得的original仅保留type、id和message.address，等待回复时不另存完整Block内容。
         普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
         Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均无sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
@@ -227,8 +228,8 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         客户端断开取消本连接token及网络等待，已经受理的业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
 
-request<T, R, E>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<Value, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoPayload, ReplyFuture)
-    行为：原接收端与纯投影组成ReplyFuture，原发送端交给具体领域。
+request<T, R, E, P: Into<ReplyBody>>(ticket: Arc<RequestTicket>, wrap: fn(Prepared<T, R, E>) -> DtoPayload, input: T, response: &str, project: impl FnOnce(R) -> Result<P, ProtocolErrorDto> + Send + 'static, original: Value) -> (DtoPayload, ReplyFuture)
+    行为：原接收端与纯投影组成ReplyFuture，原发送端交给具体领域。Host操作及UI查询成功投影为完整ServerMessage，直接返回Typed；Message操作对已校验编码器调用finish后返回Encoded；其余成功字段及全部错误由frame组装，按响应类型补address，返回Json。
 dispatch<T: IntoEvent>(state: &DtoState, request: T)
     行为：into_event成功后发送领域请求事件；这是业务请求受理，不承担sync中转。
 query<T, R>(state: &DtoState, r: Prepared<T, R>, read: impl FnOnce(&DtoState, &T) -> Result<R, ProtocolErrorDto>)
@@ -240,9 +241,7 @@ agent_ui(state: DriverUiState) -> Result<Option<Arc<DriverUiBundle>>, ProtocolEr
     行为：按实际Agent实体读取SourcesInstalled绑定的UI来源已有观察状态；未就绪返回AgentUiNotReady，不依赖旧AgentResources组件，不创建监控。
 
 project_agent_ui(value: Option<Arc<DriverUiBundle>>) -> Result<Option<AgentUiBundleDto>, ProtocolErrorDto>
-    行为：保持原字节、排序相对路径、媒体类型、entry及内容revision，data使用标准base64。
-check_ui_budget(address: &str, ui: &Option<AgentUiBundleDto>) -> Result<(), ProtocolErrorDto>
-    行为：同时检查完整sync及最大合法id的res信封，超出映射DriverUiTooLarge。
+    行为：保持原字节、排序相对路径、媒体类型、entry及内容revision，data使用标准base64。validate_ui_bundle失败映射PathInvalid；查询将结果移入AgentUiRes，同步移入AgentUiSync，不构造探测信封。
 build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery
     行为：投影完整稳定UI集合或错误并编码一次，内容key去重；内部单调版本负责时序，摘要revision不作时间排序。
 client(state: &DtoState, connection: ConnectionId) -> Result<Arc<ClientIdentity>, ProtocolErrorDto>
@@ -254,16 +253,18 @@ workspace_target(state: &DtoState, address: &str) -> Result<Entity, ProtocolErro
 deliver<R, E>(reply: &PreparedReply<R, E>, result: Result<R, E>)
 reject<T, R, E: BoundaryError>(request: Prepared<T, R, E>, failure: ProtocolErrorDto)
     行为：只认领原oneshot发送端一次。
-encode_response(value: Value) -> Option<String>
+encode_response(value: ReplyBody) -> Option<String>
+    行为：Encoded直接移交完整字符串；Typed借用ServerMessage调用encode_server_message；Json先严格反序列化为ServerMessage再调用同一编码入口。失败返回None，连接按1007关闭。
 invalid_reply(text: &str) -> Option<Value>
 frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
+    行为：成功对象字段移入信封，非对象返回不可编码的Null；失败保留error。
 agent_operation(state: &DtoState, r: AgentOperation)
     行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节拒绝。
-        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Message成功结果经spawn_blocking(move || msg.materialize())并await后映射为HostOutput::Message，worker或物化失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
+        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条转Value并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
 operation_error(failure: MessageFailure) -> ProtocolErrorDto
     行为：kind转code，摘要限512字节，完整失败对象保留在details。
-operation_result(output: HostOutput) -> Result<Value, ProtocolErrorDto>
-    行为：Message数组或Value直接放入data，沿原请求type追加.result并保留原id。invalid_reply识别相同AgentOperationResultKind，已知请求的非法入参回复InvalidRequest。
+operation_result(kind: AgentOperationResultKind, id: String, output: HostOutput) -> Result<ServerMessage, ProtocolErrorDto>
+    行为：operation!将原请求type追加.result解码成kind，保留原id。已物化Message仅转一次Value数组，转换失败返回ExecutionFailed；已有Value直接移入data，组装AgentOperationResult。invalid_reply识别相同AgentOperationResultKind，已知请求的非法入参回复InvalidRequest。
 mcl_record(value: StoredHistoryRecord) -> Value
     行为：agent.mcl.req/res/sync沿用记录名称查询与同步操作审计，保留来源、turn、内容、payload、时间戳及真实序号，移除payload顶层内部标识。
 log_record(value: StoredAgentLog) -> Value
@@ -329,8 +330,9 @@ DtoState
     clients: Clients
     lifetime: AxumLifetime
     impl Resource + Clone
+ReplyBody = Json(Value) | Encoded(String) | Typed(Box<ServerMessage>)--分别实现From<Value>及From<ServerMessage>
 ReplyOutput
-    value: Value
+    value: ReplyBody
     request: Value
 ReplyFuture = Pin<Box<dyn Future<Output = ReplyOutput> + Send>>
 Ticket = RequestTicket
@@ -343,7 +345,8 @@ WorkspaceRootRequest { workspace: String, reply: Reply<Result<PathBuf, StatusCod
 ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
 RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
 GatewayAction：Host(mcl_core::HostAction) / Message(mcl_core::MessageAction)
-AgentOperation = Prepared<(String, GatewayAction), mcl_core::HostOutput>
+OperationOutput = Host(mcl_core::HostOutput) | Messages(MessageResultEncoder)
+AgentOperation = Prepared<(String, GatewayAction), OperationOutput>
 DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；操作审计和日志分页使用RecordRequest。
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>

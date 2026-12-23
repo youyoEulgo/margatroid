@@ -26,7 +26,7 @@ let workspace_updates = bindings.workspace;
 
 `DtoPlugin` 安装 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把地址解析为包含代际的实体，绑定后再异步调用网关。网络协议仍然使用地址，旧请求不会因为地址复用而重新定位到新 Agent。
 
-消息、Block、配置、模型、运行时 wrapper 选择、回合、Driver 输入和工具导入走 `HostAction`；求值和显式工具调用走 `MessageAction`。后两者在 `spawn_blocking` 中调用 `MessageSequence::materialize()`，成功后才交付消息数组。入站和出站标准消息均不含 `sequence`，Block 读取也不例外。`agent.message.send` 一次提交整批 User，`agent.driver.send` 原样提交一个 JSON 值。配置全文读写直接转发 `ConfigRead`、`ConfigUpdate { content, revision }`，不按字段转换；`SetWrapper(alias)` 不触发配置写入。每次只派发一个动作。网关调用携带 `dto:<connection_id>:<请求id>` 用于审计；连接内的 ticket 防止在途请求重号。任务持有 `AxumWorkGuard`，断连后仍等待网关真实回复，不以取消信号代替任务完成。
+消息、Block、配置、模型、运行时 wrapper 选择、回合、Driver 输入和工具导入走 `HostAction`；求值和显式工具调用走 `MessageAction`。后两者在 `spawn_blocking` 中调用 `MessageSequence::try_map_loaded` 逐批解码并按行校验编码，成功后才交付消息数组。入站和出站标准消息均不含 `sequence`，Block 读取也不例外。`agent.message.send` 一次提交整批 User，`agent.driver.send` 原样提交一个 JSON 值。配置全文读写直接转发 `ConfigRead`、`ConfigUpdate { content, revision }`，不按字段转换；`SetWrapper(alias)` 不触发配置写入。每次只派发一个动作。网关调用携带 `dto:<connection_id>:<请求id>` 用于审计；连接内的 ticket 防止在途请求重号。任务持有 `AxumWorkGuard`，断连后仍等待网关真实回复，不以取消信号代替任务完成。
 
 `agent.block.create` 只指定块名。快照可选名称，列举快照只需 Agent 地址，回档只需地址及快照编号；三者针对全部 Block。`agent.block.read` 通过 `BlockRead` 返回网关提供的 `{messages, revision}`。`agent.block.edit` 将零基下标、读取版本和空数组（删除）或单条消息（替换）交给 `BlockEdit`，不在 DTO 中读后整块回写。成功返回 `true`，版本过期透传 `BlockConflict`。
 
@@ -42,6 +42,8 @@ let workspace_updates = bindings.workspace;
 | `resource_sync_bindings` | 创建工具集合的观察工厂 |
 
 任务观察通过 `TaskSyncInstaller` 交给新创建的任务集合。工具、模型和沙箱观察工厂在实际集合或配置来源出现时建立对应绑定。
+
+Agent 操作和 Driver UI 查询成功时直接交付强类型响应。Block 读取复用网关的 JSON 值，求值和工具调用逐条写入单个输出缓冲区，只有全部成功才交付完整帧。UI 查询和同步不再为试算信封大小复制整个资源包。失败响应仍保留原协议错误；连接诊断只记录关联信息、错误码和固定说明，不打印原帧或错误详情。
 
 ## 状态、记录与来源
 

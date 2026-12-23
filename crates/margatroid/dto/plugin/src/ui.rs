@@ -53,26 +53,9 @@ pub(crate) fn project_agent_ui(
         })
         .transpose()
 }
-pub(crate) fn check_ui_budget(
-    address: &str,
-    ui: &Option<AgentUiBundleDto>,
-) -> Result<(), ProtocolErrorDto> {
-    let probe = ServerMessage::AgentUiRes {
-        id: "\\".repeat(MAX_ID_BYTES),
-        success: true,
-        address: address.to_owned(),
-        ui: ui.clone(),
-        error: None,
-    };
-    encode_server_message(&probe).map_err(|_| ui_error(DriverUiError::TooLarge))?;
-    Ok(())
-}
 fn build_ui_delivery(address: &str, state: DriverUiState) -> UiDelivery {
     let initializing = matches!(state, DriverUiState::Initializing);
-    let result = agent_ui(state).and_then(project_agent_ui).and_then(|ui| {
-        check_ui_budget(address, &ui)?;
-        Ok(ui)
-    });
+    let result = agent_ui(state).and_then(project_agent_ui);
     let (key, ui, error) = match result {
         Ok(Some(ui)) => (UiDeliveryKey::Ready(ui.revision.clone()), Some(ui), None),
         Ok(None) => (UiDeliveryKey::Missing, None, None),
