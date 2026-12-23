@@ -38,13 +38,34 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 fail() { printf '\033[31mERROR\033[0m: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+用法：./install.sh [选项...]
+默认编译 Rust release，使用已有 UI 产物，保留已安装的同名资源。
+
+  -h, --help          显示帮助并退出，不构建、不安装
+  --build-ui          用 Bun 构建工作台、主 Driver 和子 Agent UI，覆盖两个 Driver UI 入口
+  --skip-build        使用已有 Rust release；即使构建 UI，也不会重新嵌入工作台
+  --skip-landstrip    跳过 Landstrip 检查与安装
+  --update-resources  覆盖安装目录内的同名资源（包括本地修改）
+
+路径：主程序安装到 $HOME/.local/bin/margatroid。
+MARGATROID_HOME 指定数据和资源目录（绝对路径，默认 $HOME/.margatroid），不改变主程序路径。
+
+示例：
+  (cd ui/margatroid && bun install --frozen-lockfile)  # 首次构建 UI 前安装依赖
+  ./install.sh --build-ui --update-resources
+  ./install.sh --skip-build --skip-landstrip
+HELP
+}
 while (($#)); do
     case "$1" in
+        -h|--help) usage; exit 0 ;;
         --skip-build) SKIP_BUILD=1 ;;
         --build-ui) BUILD_UI=1 ;;
         --skip-landstrip) SKIP_LANDSTRIP=1 ;;
         --update-resources) UPDATE_RESOURCES=1 ;;
-        *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+        *) printf 'Unknown option: %s (see ./install.sh --help)\n' "$1" >&2; exit 2 ;;
     esac
     shift
 done
@@ -172,7 +193,13 @@ esac
 reject_symlinks "$DATA_ROOT"
 check_destination "$COMMAND_BIN_DIR/margatroid"
 if (( BUILD_UI )); then
+    INSTALL_STAGE='Frontend dependency checks'
     command -v bun >/dev/null || fail 'Install Bun to use --build-ui'
+    command -v node >/dev/null || fail 'Install Node.js to run the Driver UI build scripts'
+    for tool in run-p vue-tsc vite; do
+        [[ -x "$PROJECT_ROOT/ui/margatroid/node_modules/.bin/$tool" ]] ||
+            fail "Missing $tool. Run (cd ui/margatroid && bun install --frozen-lockfile) from the repository root."
+    done
     for frontend in margatroid driver subagent; do
         INSTALL_STAGE="Frontend build: $frontend"
         printf 'Building %s UI...\n' "$frontend"

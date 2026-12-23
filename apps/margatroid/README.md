@@ -48,7 +48,8 @@ worker 使用 `--margatroid-tool-worker`；参数解析、JSON 协议和子进�
 从checkout根目录调用独立脚本：
 
 ```sh
-./install.sh [--skip-build] [--skip-landstrip] [--update-resources]
+./install.sh --help
+./install.sh [--build-ui] [--skip-build] [--skip-landstrip] [--update-resources]
 ```
 
 脚本支持Bash 3及以上版本。编译阶段使用Cargo构建margatroid、tool_runner、shell-client和mcp-client；`--skip-build`选择已有release产物。脚本始终检查这四个可执行文件，以及主UI、Assistant UI和Subagent UI的预编译入口。

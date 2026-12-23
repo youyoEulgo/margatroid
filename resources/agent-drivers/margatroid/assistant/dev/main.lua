@@ -139,7 +139,7 @@ function execute(argument)
         end
         local input = evaluate(resource(config.messages.soul)) + messages:slice(0, split)
             + evaluate(resource(config.messages.compact))
-        local summary, err = input:run(margatroid.mcl:effect("inference")):unwrap()
+        local summary, err = input:run(margatroid.mcl:effect("inference", {tag = {compact = true}})):unwrap()
         return summary, err, messages:slice(split, nil)
     end
 

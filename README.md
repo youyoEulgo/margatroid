@@ -9,6 +9,7 @@ Margatroid 是一个 Agent 运行框架。它提供 Workspace、Agent 生命周�
 ```bash
 git clone https://github.com/youyoEulgo/margatroid.git
 cd margatroid
+./install.sh --help  # 查看选项、安装路径和示例，不执行安装
 ./install.sh
 "$HOME/.local/bin/margatroid"
 ```

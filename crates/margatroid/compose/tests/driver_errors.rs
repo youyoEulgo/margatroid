@@ -757,7 +757,7 @@ end
                     assert_eq!(state.snapshots.len(), 1);
                     assert_eq!(state.snapshots[0]["recent"], original);
                     assert_eq!(inference_phases(&state), vec![Some("compact".into())]);
-                    assert_eq!(state.block("compact"), [completed_summary("done")]);
+                    assert_eq!(state.block("compact"), [compact_summary("done")]);
                     assert_eq!(state.block("compact_saved"), &original[2..]);
                     assert_eq!(state.block("history"), original);
                     assert!(state.block("recent").is_empty());
@@ -931,6 +931,12 @@ fn completed_summary(content: &str) -> Value {
     json!({"type":"assistant","content":content,"stop_reason":"completed"})
 }
 
+fn compact_summary(content: &str) -> Value {
+    let mut message = completed_summary(content);
+    message["tag"] = json!({"compact":true});
+    message
+}
+
 fn tool_request() -> Value {
     json!({"type":"assistant","stop_reason":"tool_calls","tool_calls":[
         {"id":"a","tool_name":"read_file","arguments":"{}"},
@@ -1039,14 +1045,14 @@ async fn queued_compactions_preserve_tool_groups_and_do_not_archive_saved_rows_t
         let second = &state.snapshots[1];
         assert_eq!(second["history"], *first);
         assert_eq!(second["compact_saved"], first[1..]);
-        assert_eq!(second["compact"], [completed_summary("first summary")]);
+        assert_eq!(second["compact"], [compact_summary("first summary")]);
         assert_eq!(state.compact_prefixes[0], [user]);
         assert_eq!(
             state.compact_prefixes[1],
             [second["compact"].as_slice(), &first[1..]].concat()
         );
         let last_turn = vec![current_user(), completed_summary("second answer")];
-        let summary = completed_summary("second summary");
+        let summary = compact_summary("second summary");
         assert!(state.block("recent").is_empty());
         assert_eq!(
             state.model(),
@@ -1099,7 +1105,7 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
         assert_eq!(state.snapshots.len(), 1);
         assert_eq!(state.snapshots[0]["recent"], original);
         assert_eq!(state.inference_tags[0], state.inference_tags[2]);
-        assert_eq!(state.inference_tags[1], None);
+        assert_eq!(state.inference_tags[1], Some(json!({"compact":true})));
         assert_eq!(retry_states(&state).len(), 1);
         assert_eq!(
             inference_phases(&state),
@@ -1117,7 +1123,7 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
                 json!("driver-error-turn")
             ]
         );
-        assert_eq!(state.block("compact"), [completed_summary("checkpoint")]);
+        assert_eq!(state.block("compact"), [compact_summary("checkpoint")]);
         assert_eq!(state.block("compact_saved"), &original[4..]);
         assert_eq!(state.block("history"), original);
         assert_eq!(state.block("recent"), [completed_summary("resumed")]);
@@ -1126,7 +1132,7 @@ async fn oversized_body_uses_normal_compaction_and_retries_the_same_turn() {
             [
                 original,
                 vec![
-                    completed_summary("checkpoint"),
+                    compact_summary("checkpoint"),
                     completed_summary("resumed")
                 ]
             ]

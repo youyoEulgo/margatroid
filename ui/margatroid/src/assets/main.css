@@ -622,6 +622,8 @@ textarea:focus-visible {
 
 /* Message scrollport. Sides mirror DSH: composer clearance + 16px. */
 .message-list {
+  display: flex;
+  flex-direction: column-reverse;
   min-height: 0;
   flex: 1;
   overflow-x: hidden;
@@ -631,6 +633,14 @@ textarea:focus-visible {
   padding: 16px 32px calc(var(--mg-composer-height, 220px) + 28px);
   scrollbar-gutter: stable;
   overflow-anchor: none;
+}
+
+/* Only the scroll origin is reversed. Messages keep their chronological DOM
+   order, and short conversations start at the top of the viewport. */
+.transcript-content {
+  flex: none;
+  min-width: 0;
+  margin-bottom: auto;
 }
 
 .empty-state {
@@ -720,6 +730,9 @@ textarea:focus-visible {
   max-width: var(--mg-chat-width);
   gap: 0;
   margin: 0 auto;
+}
+
+.message-row[data-message-in] {
   animation: mg-message-in 160ms var(--mg-ease);
 }
 
@@ -1066,6 +1079,7 @@ textarea:focus-visible {
   line-height: 24px;
 }
 
+.message-disclosure > .process-placeholder,
 .message-disclosure > summary {
   display: flex;
   max-width: 100%;
@@ -1114,6 +1128,7 @@ textarea:focus-visible {
 .tool-call-row > summary > svg {
   flex: none;
   color: var(--mg-brand);
+  transition: color 160ms var(--mg-ease);
 }
 
 .tool-call-row > summary > span {
@@ -2387,7 +2402,7 @@ textarea:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .message-row {
+  .message-row[data-message-in] {
     animation: none;
   }
 
@@ -4001,6 +4016,10 @@ textarea:focus-visible {
   font-size: 14px;
 }
 
+.message-tag-group > .process-placeholder {
+  cursor: default;
+}
+
 .message-tag-group > summary > span {
   margin-left: 6px;
 }
@@ -4052,11 +4071,6 @@ textarea:focus-visible {
   border: 1px solid var(--mg-border-l1);
   border-radius: 10px;
   background: var(--mg-bg-l2);
-}
-
-.driver-phase {
-  color: var(--mg-text-secondary);
-  font-size: 12px;
 }
 
 .driver-notice-error {

@@ -29,7 +29,8 @@ import {
   type BasicAgentMessage,
   type WorkspaceSnapshot,
 } from '../types/protocol';
-import { driverStateLabel } from '../lib/driverState';
+import { followsScroll, readingAnchor } from '../lib/transcript';
+import { conversationStatus, driverStateLabel } from '../lib/driverState';
 import { formatToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
@@ -927,6 +928,136 @@ test('block.sync re-evaluates and discards a stale in-flight read', async () => 
   }
 });
 
+test('following pauses on upward input and resumes only on returning near the bottom', () => {
+  assert.equal(followsScroll(true, -1, 1), false);
+  assert.equal(followsScroll(false, 0, 0), false);
+  assert.equal(followsScroll(false, 2, 81), false);
+  assert.equal(followsScroll(false, 2, 80), true);
+  assert.equal(followsScroll(true, 0, 200), true);
+});
+
+test('reading position uses a surviving row even if a window slides and grows at both ends', () => {
+  const row = (top: number) => ({ top, getBoundingClientRect() { return { top: this.top, bottom: this.top + 40 }; } });
+  const a = row(-5), b = row(35), c = row(75);
+  const rows = [a, b, c];
+  const list = {
+    scrollTop: 250, getBoundingClientRect: () => ({ top: 0, bottom: 100 }),
+    querySelectorAll: () => rows, contains: (item: typeof a) => rows.includes(item),
+  };
+  const restore = readingAnchor(list as unknown as HTMLElement);
+  rows.shift();
+  b.top += 90;
+  c.top += 90;
+  rows.push(row(205));
+  restore();
+  assert.equal(list.scrollTop, 340);
+});
+
+test('Processing yields its transcript slot to thinking, text, tools and compaction', async () => {
+  const e = await setup();
+  try {
+    const label = (phase: string, turn = true) =>
+      conversationStatus({ phase }, turn, e.store.visibleMessages.at(-1));
+    assert.equal(label('idle', false), '');
+    assert.equal(label('idle', true), '');
+    assert.equal(label('inference'), 'Processing');
+    e.receive(chunk(1, '', 'reasoning', 'live'));
+    assert.equal(label('inference'), '');
+    e.receive(chunk(2, 'answer', '', 'live'));
+    assert.equal(label('inference'), '');
+    assert.equal(label('retry'), 'Retrying');
+    assert.equal(
+      conversationStatus({ phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 }, true),
+      'Retrying 2/5',
+    );
+    const call = { ...assistant('', 'live'), stop_reason: 'tool_calls' as const,
+      tool_calls: [{ id: 'call', tool_name: 'read', arguments: '{}' }] };
+    e.receive(full('live', '', null, call));
+    assert.equal(label('toolcall'), '');
+    assert.equal(label('inference'), '');
+    e.receive(blockSync(1));
+    e.answerEvaluate([call, { type: 'tool_call', tool_call_id: 'call', tool_name: 'read',
+      content: 'done', failed: false, data: [] }]);
+    await e.tick();
+    assert.equal(label('toolcall'), '');
+    assert.equal(label('inference'), 'Processing');
+    assert.equal(label('compact', false), 'Compacting');
+    assert.equal(label('failed'), '');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('sliding duplicate messages keeps independent keys for surviving occurrences', async () => {
+  const e = await setup();
+  try {
+    e.receive(blockSync(1));
+    e.answerEvaluate([user('dup'), user('dup'), user('dup')]);
+    await e.tick();
+    const before = e.store.visibleMessages.map((row) => row.key);
+    assert.equal(new Set(before).size, 3);
+    e.receive(blockSync(2));
+    e.answerEvaluate([user('dup'), user('dup')]);
+    await e.tick();
+    assert.deepEqual(e.store.visibleMessages.map((row) => row.key), before.slice(1));
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('sliding the view preserves retained keys and hands off the streaming row', async () => {
+  const e = await setup();
+  try {
+    const rows = Array.from({ length: 50 }, (_, i) => user(`message ${i}`));
+    e.receive(blockSync(1));
+    e.answerEvaluate(rows);
+    await e.tick();
+    const retained = e.store.visibleMessages.slice(1).map((row) => row.key);
+    e.receive(chunk(1, 'reply', '', 'gen-slide'));
+    const liveKey = e.store.visibleMessages.at(-1)!.key;
+    e.receive(blockSync(2));
+    e.answerEvaluate([...rows.slice(1), assistant('reply', 'gen-slide')]);
+    await e.tick();
+    assert.deepEqual(e.store.visibleMessages.map((row) => row.key), [...retained, liveKey]);
+    const count = e.sent.length;
+    e.receive(blockSync(2));
+    e.receive(blockSync(1));
+    assert.equal(e.sent.length, count);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('compaction hides live summaries and publishes only the final folded entries', async () => {
+  const e = await setup();
+  try {
+    const tag = { compact: true };
+    const summary = { ...assistant('summary', 'gen-compact'), tag };
+    const old = { ...assistant('previous', 'gen-old'), tag };
+    e.receive(blockSync(1));
+    e.answerEvaluate([old, user('question')]);
+    await e.tick();
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'compact' } }] });
+    const before = e.sent.length;
+    e.receive(chunk(1, 'partial', '', 'gen-compact', tag));
+    assert.equal(e.store.visibleMessages.length, 2);
+    e.receive(full('gen-compact', 'summary', tag, summary));
+    assert.equal(e.store.visibleMessages.length, 2);
+    for (const revision of [2, 3, 4, 5]) e.receive(blockSync(revision));
+    assert.equal(e.sent.length, before);
+    assert.equal(e.store.visibleMessages.length, 2);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    e.answerEvaluate([old, user('question'), summary]);
+    await e.tick();
+    const groups = groupProcessEntries(e.store.visibleMessages);
+    assert.deepEqual(groups.map((row) => row.tagGroup?.status ?? row.role), ['compacted', 'user', 'compacted']);
+    assert.equal(groups[2]?.tagGroup?.entries[0]?.content, 'summary');
+    assert.notEqual(groups[0]?.key, groups[2]?.key);
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('leaving the compact phase re-checks the Block view', async () => {
   const e = await setup();
   try {
@@ -934,6 +1065,41 @@ test('leaving the compact phase re-checks the Block view', async () => {
     const before = e.sent.filter((x) => x.type === 'agent.evaluate').length;
     e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
     assert.equal(e.sent.filter((x) => x.type === 'agent.evaluate').length, before + 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('context meter keeps the last reported usage through reasoning and text chunks', async () => {
+  const e = await setup();
+  try {
+    const measured = (id: string, input: number, output: number) => ({
+      ...assistant('answer', id),
+      usage: { input_tokens: input, output_tokens: output, cache_hit_tokens: null },
+    });
+    assert.equal(e.store.contextTokens, null);
+    e.receive(blockSync(1));
+    e.answerEvaluate([measured('old', 100, 12), user('question')]);
+    await e.tick();
+    assert.equal(e.store.contextTokens, 112);
+    e.receive(chunk(1, '', 'thinking', 'new'));
+    assert.equal(e.store.contextTokens, 112);
+    e.receive(chunk(2, 'text', 'thinking', 'new'));
+    assert.equal(e.store.contextTokens, 112);
+    e.receive(full('new', 'answer', null, measured('new', 150, 20)));
+    assert.equal(e.store.contextTokens, 170);
+    e.receive(blockSync(2));
+    e.answerEvaluate([measured('new', 150, 20), assistant('no usage', 'other')]);
+    await e.tick();
+    assert.equal(e.store.contextTokens, 170);
+    e.receive(blockSync(3));
+    e.answerEvaluate([measured('zero', 0, 0)]);
+    await e.tick();
+    assert.equal(e.store.contextTokens, 0);
+    e.receive(blockSync(4));
+    e.answerEvaluate([]);
+    await e.tick();
+    assert.equal(e.store.contextTokens, null);
   } finally {
     e.cleanup();
   }

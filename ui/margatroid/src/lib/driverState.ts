@@ -1,3 +1,4 @@
+import type { ConversationEntry } from '@/stores/workbench';
 import { isRecord } from '@/types/protocol';
 
 export interface DriverRetryState {
@@ -32,6 +33,12 @@ export function driverRetry(value: unknown): DriverRetryState | null {
   };
 }
 
+function retryLabel(retry: DriverRetryState): string {
+  return retry.attempt !== null && retry.total !== null
+    ? `Retrying ${retry.attempt}/${retry.total}`
+    : 'Retrying';
+}
+
 export function driverStateLabel(value: unknown): string {
   const phase = driverPhase(value);
   if (!phase || phase === 'idle') return '';
@@ -42,14 +49,34 @@ export function driverStateLabel(value: unknown): string {
   if (phase === 'retry') {
     const retry = driverRetry(value);
     if (!retry) return 'Retrying…';
-    const progress =
-      retry.attempt !== null && retry.total !== null
-        ? ` ${retry.attempt}/${retry.total}`
-        : '';
     const delay = retry.delay_ms !== null ? ` · ${Math.round(retry.delay_ms / 100) / 10}s` : '';
-    return `Retrying${progress}${delay}`;
+    return retryLabel(retry) + delay;
   }
   return phase;
+}
+
+/** Only fill a gap in the transcript. A completed tool group belongs to the
+ * previous inference, not the next one waiting for its first chunk. */
+export function conversationStatus(
+  value: unknown,
+  activeTurn: boolean,
+  last?: ConversationEntry,
+): string {
+  const phase = driverPhase(value);
+  if (phase === 'compact') return 'Compacting';
+  if (phase === 'failed' || phase === 'idle') return '';
+  const retry = driverRetry(value);
+  if (retry) return retryLabel(retry);
+  if (!activeTurn && phase !== 'inference' && phase !== 'toolcall') return '';
+  if (last?.role === 'assistant') {
+    if (last.toolCalls.length) {
+      if (phase === 'toolcall' || last.toolCalls.some((call) => !last.toolResults?.has(call.id)))
+        return '';
+    } else if (last.thinking || last.content) {
+      return '';
+    }
+  }
+  return 'Processing';
 }
 
 export function driverStateFailed(value: unknown): boolean {

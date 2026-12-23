@@ -923,6 +923,8 @@ mod mailbox_compaction {
             })
             .await
             .unwrap();
+            assert_eq!(compact["tag"], json!({"compact":true}));
+            assert_eq!(compact["message"]["tag"], compact["tag"]);
             assert_eq!(compact["message"]["content"], "manual summary");
             assert!(compact["generation"].is_string());
             assert!(compact["turn"].is_null());
@@ -954,6 +956,7 @@ mod mailbox_compaction {
             let summary = evaluate(&mut socket, &mut seen, &address, "compact").await;
             assert_eq!(summary.as_array().unwrap().len(), 1);
             assert_eq!(summary[0]["type"], "assistant");
+            assert_eq!(summary[0]["tag"], compact["tag"]);
             assert_eq!(summary[0]["content"], "manual summary");
             assert_eq!(
                 evaluate(&mut socket, &mut seen, &address, "recent").await,

@@ -125,6 +125,7 @@ interface MemoryView {
   identity: string | null;
   connection: number;
   messages: BasicAgentMessage[];
+  entries: ConversationEntry[];
   limit: number;
   loading: boolean;
   pending: boolean;
@@ -295,32 +296,46 @@ function requestIdOfMessage(message: unknown): string | null {
 function requestIdOfEntry(entry: ConversationEntry): string | null {
   return requestIdOfMessage(entry.payload) ?? (entry.id && entry.kind === 'stream' ? entry.id : null);
 }
-function entriesFromMessages(
-  workspaceId: string,
-  agent: string,
-  messages: BasicAgentMessage[],
-  prefix = 'view',
-): ConversationEntry[] {
-  return messages.flatMap((message, index) => {
-    const base = decodeMessage(message);
-    return [
-      {
-        ...base,
-        key: `${workspaceId}:${agent}:${prefix}:${index}:${message.type}`,
-        id:
-          message.type === 'assistant' && typeof message.request_id === 'string'
-            ? message.request_id
-            : '',
-        workspaceKey: workspaceId,
-        agent,
-        timestamp: 0,
-        kind: 'message',
-        payload: message,
-        source: null,
-        messageType: message.type,
-        sequence: null,
-      },
-    ];
+// Window offsets move on every append once the window fills. Reuse one key per
+// occurrence, including duplicate messages, and hand off live keys to saved replies.
+function entriesFromMessages(view: MemoryView, messages: BasicAgentMessage[]): ConversationEntry[] {
+  function identity(message: BasicAgentMessage): string {
+    if (message.type === 'assistant' && message.request_id) return `reply:${message.request_id}`;
+    if (message.type === 'tool_call') return `tool:${message.tool_call_id}`;
+    return `${message.type}:${message.content ?? ''}`;
+  }
+  const oldKeys = new Map<string, string[]>();
+  for (let i = 0; i < view.messages.length; i++) {
+    const id = identity(view.messages[i]!);
+    const keys = oldKeys.get(id) ?? [];
+    keys.push(view.entries[i]!.key);
+    oldKeys.set(id, keys);
+  }
+  const newCounts = new Map<string, number>();
+  for (const message of messages) {
+    const id = identity(message);
+    newCounts.set(id, (newCounts.get(id) ?? 0) + 1);
+  }
+  // A Block window slides from the head, so if duplicates shrink the surviving
+  // occurrences are the newest ones; otherwise existing occurrences come first
+  // and newly appended tails get fresh keys. Every occurrence keeps its own key.
+  const available = new Map<string, string[]>();
+  for (const [id, keys] of oldKeys) {
+    const count = newCounts.get(id) ?? 0;
+    if (!count) continue;
+    available.set(id, count < keys.length ? keys.slice(keys.length - count) : [...keys]);
+  }
+  const used = new Set<string>();
+  return messages.map((message) => {
+    const id = requestIdOfMessage(message) ?? '';
+    let key = available.get(identity(message))?.shift() ?? (id ? `${view.address}:${id}` : '');
+    if (!key || used.has(key)) key = `view:${randomId()}`;
+    used.add(key);
+    return {
+      ...decodeMessage(message), key, id, workspaceKey: view.workspace, agent: view.address,
+      timestamp: 0, kind: 'message', payload: message, source: null,
+      messageType: message.type, sequence: null,
+    };
   });
 }
 function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
@@ -349,21 +364,28 @@ function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
     (entry) => !(entry.role === 'tool' && entry.toolCallId && callIds.has(entry.toolCallId)),
   );
 }
-export function latestContextTokens(messages: BasicAgentMessage[] | undefined): number | null {
-  let latest: number | null = null;
-  for (const message of messages ?? []) {
-    if (message.type !== 'assistant') continue;
+export function latestContextTokens(
+  messages: readonly (BasicAgentMessage | ConversationEntry)[] | undefined,
+): number | null {
+  // A reasoning/text chunk has no usage yet. Only a reported measurement
+  // supersedes the previous one in this Agent's current view.
+  if (!messages) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    const message = 'payload' in row ? row.payload : row;
+    if (!isRecord(message) || message.type !== 'assistant') continue;
     const usage = message.usage;
-    latest =
-      usage &&
+    if (
+      isRecord(usage) &&
+      typeof usage.input_tokens === 'number' &&
       Number.isFinite(usage.input_tokens) &&
       usage.input_tokens >= 0 &&
+      typeof usage.output_tokens === 'number' &&
       Number.isFinite(usage.output_tokens) &&
       usage.output_tokens >= 0
-        ? usage.input_tokens + usage.output_tokens
-        : null;
+    ) return usage.input_tokens + usage.output_tokens;
   }
-  return latest;
+  return null;
 }
 
 export function buildWorkspaceSidebar(
@@ -788,7 +810,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const view = selectedMemoryView.value;
     const address = selectedAgent.value;
     if (!view || !address || view.workspace !== selectedRuntimeWorkspace.value?.id) return [];
-    return entriesFromMessages(view.workspace, address, view.messages);
+    return view.entries;
   });
   const visibleMessages = computed(() => {
     const base = selectedMemoryEntries.value;
@@ -848,23 +870,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       fields: [{ name: 'stage', value: r.stage }],
     }));
   });
-  const contextTokens = computed(() => {
-    let latest: number | null = null;
-    for (const entry of visibleMessages.value) {
-      if (entry.role !== 'assistant') continue;
-      const message = isRecord(entry.payload) ? entry.payload : null;
-      const usage = message && isRecord(message.usage) ? message.usage : null;
-      latest =
-        usage &&
-        typeof usage.input_tokens === 'number' &&
-        usage.input_tokens >= 0 &&
-        typeof usage.output_tokens === 'number' &&
-        usage.output_tokens >= 0
-          ? usage.input_tokens + usage.output_tokens
-          : null;
-    }
-    return latest;
-  });
+  const contextTokens = computed(() => latestContextTokens(visibleMessages.value));
   const contextWindowTokens = computed(
     () => selectedAgentState.value?.model?.context_window_tokens ?? null,
   );
@@ -1115,6 +1121,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         identity,
         connection: connectionEpoch,
         messages: [],
+        entries: [],
         limit: MEMORY_PAGE_SIZE,
         loading: false,
         pending: false,
@@ -1166,6 +1173,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           loaded: true,
           error: '',
         };
+        // The Driver archives and replaces several Blocks in separate writes.
+        // Keep the previous view until the exit-phase refresh, not a partial mix.
+        if (previousDriverPhases.get(target.agent) === 'compact') {
+          next.pending = false;
+          memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
+          return;
+        }
         if (current.pending || latestRevision !== requestedRevision) {
           next.pending = false;
           memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
@@ -1173,6 +1187,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           return;
         }
         next.messages = data as BasicAgentMessage[];
+        next.entries = entriesFromMessages(current, next.messages);
         memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
         reconcileStreams();
       })
@@ -2031,6 +2046,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const state = agentStates.value.find((candidate) => candidate.agent === event.address);
     if (!state) return;
     const key = `${event.address}:${event.generation}`;
+    if (event.tag && 'compact' in event.tag) return;
     if (completedStreams.has(key) || abortedStreams.has(key)) return;
     const guard = [...abortGuards.value.values()].find(
       (candidate) =>
@@ -2106,7 +2122,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
       next.set(key, stream);
     }
-    streams.value = next;
+    if (next.size !== streams.value.size) streams.value = next;
   }
   // The Agent list is the authoritative activation set: release state that
   // belongs to instances that no longer exist.
@@ -2239,6 +2255,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function handleFull(event: Extract<ServerMessage, { type: 'agent.message.full.sync' }>) {
     const state = agentStates.value.find((a) => a.agent === event.address);
     if (!state) return;
+    // Compaction inference is a transient Driver process, not transcript text.
+    if (event.tag && 'compact' in event.tag) return;
     const key = `${event.address}:${event.generation}`;
     remember(completedStreams, key);
     const old = streams.value.get(key);
@@ -2539,7 +2557,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         break;
       case 'agent.block.sync':
         if (!matchesTarget({ agent: event.address })) break;
+        if ((blockSyncRevisions.get(event.address) ?? -1n) >= event.revision) break;
         blockSyncRevisions.set(event.address, event.revision);
+        if (previousDriverPhases.get(event.address) === 'compact') break;
         if (selectedAgent.value === event.address && selectedAgentReady.value)
           markMemoryDirty(event.address);
         break;

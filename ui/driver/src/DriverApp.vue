@@ -54,11 +54,12 @@ import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
 import AdvancedPanel from "./components/AdvancedPanel.vue";
 import SandboxPicker from "./components/SandboxPicker.vue";
 import { formatToolPayload, inlineToolPayload } from "@/lib/format";
+import { useTranscript } from "@/lib/transcript";
 import { renderMarkdown } from "@/lib/markdown";
 import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
 import { formatRecordTime } from "@/lib/time";
 import { compactTokenNumber, usageMetrics } from "@/lib/usage";
-import { driverErrorNotice, driverStateLabel } from "@/lib/driverState";
+import { conversationStatus, driverErrorNotice, driverStateLabel } from "@/lib/driverState";
 import {
   IMAGE_ACCEPT,
   importImage,
@@ -106,7 +107,13 @@ const {
   lastFailures,
 } = storeToRefs(store);
 const canAbortTurn = computed(() => store.canAbortTurn);
-const driverPhaseText = computed(() => driverStateLabel(selectedDriverState.value));
+const processPlaceholder = computed(() =>
+  conversationStatus(
+    selectedDriverState.value,
+    selectedAgentWorking.value,
+    visibleMessages.value.at(-1),
+  ),
+);
 const driverErrors = computed(() =>
   selectedDriverNotifications.value.flatMap((notification) => {
     const notice = driverErrorNotice(notification.value);
@@ -122,7 +129,6 @@ const composerError = ref("");
 const importingImages = ref(false);
 const dragActive = ref(false);
 const compacting = ref(false);
-const compactNotice = ref("");
 let draftGeneration = 0;
 let pickerGeneration = 0;
 function openImagePicker() {
@@ -141,7 +147,6 @@ watch(
     draft.value = "";
     draftImages.value = [];
     composerError.value = "";
-    compactNotice.value = "";
     importingImages.value = false;
     submittingMessage.value = false;
     uploadMenuOpen.value = false;
@@ -162,11 +167,9 @@ const canEditComposer = computed(
 async function compactContext() {
   if (!canEditComposer.value || compacting.value) return;
   compacting.value = true;
-  compactNotice.value = "";
   composerError.value = "";
   try {
     await store.compactContext();
-    compactNotice.value = "Compaction requested.";
     uploadMenuOpen.value = false;
   } catch (error) {
     composerError.value =
@@ -373,23 +376,19 @@ const currentChannelLabel = computed(() => {
     : "No members configured";
 });
 
-const NEAR_BOTTOM_PX = 80;
-const followMessages = ref(true);
-let lastMessageScrollTop = 0;
-
-watch(
-  () =>
-    visibleMessages.value.map(
+const { onMessageScroll, onMessageWheel, resumeMessages, vMessageIn } =
+  useTranscript(
+    messageList,
+    composerRoute,
+    () => processPlaceholder.value + visibleMessages.value.map(
       (message) =>
-        `${message.key}:${message.thinking.length}:${message.content.length}`,
-    ),
-  () => {
-    if (!followMessages.value) return;
-    nextTick(() => {
-      if (followMessages.value) scrollMessages();
-    });
-  },
-);
+        `${message.key}:${message.thinking.length}:${message.content.length}:${message.toolResults?.size ?? 0}`,
+    ).join("\n"),
+    () => {
+      if (memoryHasOlder.value && !store.selectedMemoryView?.loading)
+        store.loadOlderHistory();
+    },
+  );
 
 const MAX_DRAFT_HEIGHT = 168;
 
@@ -490,7 +489,6 @@ onBeforeUnmount(() => {
   document.removeEventListener("click", closeFloatingOnOutsideClick);
   document.removeEventListener("keydown", closeOverlaysOnEscape);
   clearTimeout(copiedTimer);
-  clearTimeout(olderTimer);
   composerObserver?.disconnect();
   store.disconnect();
 });
@@ -511,8 +509,7 @@ async function submitMessage() {
     if (generation !== draftGeneration) return;
     draft.value = "";
     draftImages.value = [];
-    followMessages.value = true;
-    nextTick(scrollMessages);
+    resumeMessages();
   } catch (error) {
     if (generation === draftGeneration)
       composerError.value =
@@ -551,15 +548,13 @@ function abortTurn() {
 function selectWorkspace(key: string) {
   store.selectWorkspace(key);
   sidebarOpen.value = false;
-  followMessages.value = true;
-  nextTick(scrollMessages);
+  resumeMessages();
 }
 
 function selectMember(agent: string | null, key?: string) {
   store.selectAgent(agent, key);
   sidebarOpen.value = false;
-  followMessages.value = true;
-  nextTick(scrollMessages);
+  resumeMessages();
 }
 
 function openAdvanced() {
@@ -583,58 +578,6 @@ function saveSettings() {
   }
 }
 
-function scrollMessages() {
-  messageList.value?.scrollTo({
-    top: messageList.value.scrollHeight,
-    behavior: "instant",
-  });
-}
-
-function onMessageWheel(event: WheelEvent) {
-  if (event.deltaY < 0) {
-    followMessages.value = false;
-    return;
-  }
-  const list = messageList.value;
-  if (
-    list &&
-    list.scrollHeight - list.scrollTop - list.clientHeight <= NEAR_BOTTOM_PX
-  )
-    followMessages.value = true;
-}
-
-const olderPending = ref(false);
-let olderAnchor: { height: number; top: number } | null = null;
-let olderTimer: ReturnType<typeof setTimeout> | undefined;
-
-function loadEarlierMessages() {
-  const list = messageList.value;
-  if (!list || olderPending.value || !memoryHasOlder.value) return;
-  olderAnchor = { height: list.scrollHeight, top: list.scrollTop };
-  olderPending.value = true;
-  store.loadOlderHistory();
-  clearTimeout(olderTimer);
-  olderTimer = setTimeout(() => {
-    olderPending.value = false;
-    olderAnchor = null;
-  }, 1500);
-}
-
-function onMessageScroll() {
-  const list = messageList.value;
-  if (!list) return;
-  const top = list.scrollTop;
-  const movedUp = top < lastMessageScrollTop;
-  lastMessageScrollTop = top;
-  const distance = list.scrollHeight - top - list.clientHeight;
-  // A wheel-up must stay detached even while content growth keeps the
-  // remaining distance under the follow threshold. Only downward scrolling
-  // that actually reaches the bottom re-enables following.
-  if (movedUp) followMessages.value = false;
-  else if (distance <= NEAR_BOTTOM_PX) followMessages.value = true;
-  if (!olderPending.value && memoryHasOlder.value && top <= 96) loadEarlierMessages();
-}
-
 /** Let the wheel roll through the composer into the message list. */
 function handleComposerWheel(event: WheelEvent) {
   const list = messageList.value;
@@ -654,6 +597,7 @@ function handleComposerWheel(event: WheelEvent) {
   }
 
   event.preventDefault();
+  onMessageWheel(event);
   list.scrollTop += event.deltaY;
 }
 
@@ -740,7 +684,7 @@ function tagGroupLabel(group: TagGroupInfo | undefined): string {
   if (!group) return "";
   if (group.status === "failed") return "Failed";
   if (group.kind === "compact")
-    return group.status === "compacted" ? "Compacted" : "Compacting";
+    return group.status === "compacted" ? "Compact" : "Compacting";
   if (group.status === "retrying")
     return group.total === null
       ? "Retrying"
@@ -759,20 +703,6 @@ const conversationMessages = computed<DisplayMessage[]>(() =>
   groupProcessEntries(
     visibleMessages.value.filter((message) => !isMcLRecord(message)),
   ),
-);
-
-watch(
-  () => conversationMessages.value.length,
-  async (next, previous) => {
-    if (!olderAnchor || next <= previous) return;
-    await nextTick();
-    const list = messageList.value;
-    if (list)
-      list.scrollTop = list.scrollHeight - olderAnchor.height + olderAnchor.top;
-    olderPending.value = false;
-    olderAnchor = null;
-    clearTimeout(olderTimer);
-  },
 );
 
 function stopReason(message: ConversationEntry): string | null {
@@ -971,13 +901,11 @@ const conversationRows = computed<ConversationRow[]>(() => {
         @scroll="onMessageScroll"
         @wheel="onMessageWheel"
       >
+        <div class="transcript-content">
         <div
-          v-if="driverPhaseText || driverErrors.length || selectedMemoryError"
+          v-if="driverErrors.length || selectedMemoryError"
           class="driver-notices"
         >
-          <div v-if="driverPhaseText" class="driver-phase" role="status">
-            {{ driverPhaseText }}
-          </div>
           <div
             v-for="notice in driverErrors"
             :key="notice.id"
@@ -1007,7 +935,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           <strong>Choose a workspace</strong>
         </div>
         <div
-          v-else-if="!conversationMessages.length"
+          v-else-if="!conversationMessages.length && !processPlaceholder"
           class="empty-state empty-state--conversation"
         >
           <div class="empty-icon">
@@ -1036,9 +964,10 @@ const conversationRows = computed<ConversationRow[]>(() => {
           </span>
         </div>
 
-        <div v-if="conversationRows.length" class="message-flow">
+        <div v-if="conversationRows.length || processPlaceholder" class="message-flow">
           <template v-for="row in conversationRows" :key="row.key">
             <article
+              v-message-in
               :class="[
                 'message-row',
                 `message-row--${row.role}`,
@@ -1215,12 +1144,25 @@ const conversationRows = computed<ConversationRow[]>(() => {
               </div>
             </article>
           </template>
+          <div
+            v-if="processPlaceholder"
+            :key="processPlaceholder"
+            v-message-in
+            class="message-row message-row--tag"
+            role="status"
+            :title="driverStateLabel(selectedDriverState)"
+          >
+            <div class="message-body message-disclosure message-tag-group">
+              <span class="process-placeholder">{{ processPlaceholder }}</span>
+            </div>
+          </div>
         </div>
 
         <div v-if="connectionError" class="inline-error">
           <CloudOff :size="16" />
           <span>{{ connectionError }}</span>
           <button class="text-button" @click="openSettings">Configure</button>
+        </div>
         </div>
       </section>
 
@@ -1337,9 +1279,6 @@ const conversationRows = computed<ConversationRow[]>(() => {
             <span v-if="importingImages" class="image-import-label"
               >Importing images…</span
             >
-            <span v-if="compactNotice" class="image-import-label" role="status">
-              {{ compactNotice }}
-            </span>
             <span
               v-if="submittingMessage"
               class="image-import-label"

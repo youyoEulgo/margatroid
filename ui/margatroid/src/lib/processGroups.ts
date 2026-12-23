@@ -17,7 +17,11 @@ export type TagGroupMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
 
 function tagToken(message: ConversationEntry): string | null {
   const token = message.tag?.token;
-  return typeof token === 'string' && token.trim() ? token : null;
+  if (typeof token === 'string' && token.trim()) return token;
+  // A compact summary is self-contained; separate summaries need no shared token.
+  return message.role === 'assistant' && hasTagField(message.tag, 'compact')
+    ? `compact:${message.key}`
+    : null;
 }
 
 function hasTagField(tag: AgentTag | null | undefined, field: string): boolean {
