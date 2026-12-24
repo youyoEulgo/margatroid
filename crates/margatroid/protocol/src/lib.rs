@@ -146,7 +146,7 @@ pub fn parse_routed_message(text: &str) -> Result<(ClientMessage, Value), Protoc
                 return Err(invalid("invalid turn"));
             }
         }
-        ClientMessage::AgentLogReq { message, .. } | ClientMessage::AgentMclReq { message, .. } => {
+        ClientMessage::AgentLogReq { message, .. } => {
             validate_target(&message.address)?;
             if message.before_sequence.is_some_and(|v| v > i64::MAX as u64)
                 || message.after_sequence.is_some_and(|v| v > i64::MAX as u64)
@@ -569,7 +569,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             | "agent.driver.notify"
             | "agent.block.sync"
             | "agent.log.sync"
-            | "agent.mcl.sync"
             | "agent.message.chunk.sync"
             | "agent.message.full.sync"
     );
@@ -598,7 +597,6 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 | "agent.task.res"
                 | "agent.usage.res"
                 | "agent.log.res"
-                | "agent.mcl.res"
         );
     if !known {
         return Err(invalid("unknown response type"));
@@ -632,7 +630,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
             "agent.ui.res" => Some("ui"),
             "agent.turn.res" => Some("state"),
             "agent.task.res" => Some("tasks"),
-            "agent.log.res" | "agent.mcl.res" => Some("records"),
+            "agent.log.res" => Some("records"),
             _ => None,
         };
         if let Some(key) = payload
@@ -644,7 +642,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
         if !success && value.get("data").is_some() {
             return Err(invalid("failed command cannot contain data"));
         }
-        if matches!(kind, "agent.log.res" | "agent.mcl.res") {
+        if kind == "agent.log.res" {
             for key in ["next_before_sequence", "next_after_sequence"] {
                 if success {
                     let cursor = value
@@ -1047,13 +1045,11 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 }
             }
         }
-        if matches!(kind, "agent.log.sync" | "agent.mcl.sync") && records.is_empty() {
+        if kind == "agent.log.sync" && records.is_empty() {
             return Err(invalid("record sync requires new entries"));
         }
     }
-    // Server records can contain complete internally assembled Block contexts.
-    // The client argument budget must not reject persisted data or whole pages
-    // and stall the record monitor behind an otherwise valid audit entry.
+    // Log details and server results do not share the client argument budget.
     if kind != "agent.driver.notify" && !kind.starts_with("agent.log.") && operation.is_none() {
         validate_internal_message_fields(value)?;
     }

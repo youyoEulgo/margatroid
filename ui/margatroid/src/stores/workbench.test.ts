@@ -46,7 +46,6 @@ import { buildDriverDocument } from '../lib/driverUi';
 import {
   validateImageBudget,
   wireImages,
-  metadataText,
   imageMediaType,
   importImage,
 } from '../lib/images';
@@ -243,6 +242,21 @@ function evaluateReply(id: string, messages: BasicAgentMessage[]) {
 }
 function blockSync(revision: number) {
   return { type: 'agent.block.sync', address, revision };
+}
+function logRecord(sequence: number, message: string) {
+  return {
+    sequence,
+    created_at_ms: 1780000000000 + sequence,
+    level: 'info',
+    source: 'driver',
+    stage: 'run',
+    message,
+    details_json: null,
+    context_json: null,
+    origin: null,
+    raw_error: null,
+    traceback: null,
+  };
 }
 function assistant(content: string, requestId?: string) {
   return {
@@ -610,7 +624,6 @@ test('Driver UI documents inline entry assets and inject the selected agent', as
 test('images keep wire-only metadata and reject unsupported formats or excessive budgets', async () => {
   const image = { media_type: 'image/png', data: 'iVBORw0KGgo=', name: 'private.png', size: 8 };
   assert.deepEqual(wireImages([image]), [{ media_type: image.media_type, data: image.data }]);
-  assert.ok(!metadataText({ data: [image] }).includes(image.data));
   assert.equal(imageMediaType(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])), 'image/png');
   assert.equal(imageMediaType(new TextEncoder().encode('<svg/>')), null);
   validateImageBudget(Array(8).fill(2 * 1024 * 1024));
@@ -898,6 +911,24 @@ test('agent collection parser requires driver_state and rejects stale shapes', a
     null,
   );
   assert.equal(parseServerMessage(JSON.stringify({ type: 'agent.wake.result', id: 'wake', success: true, data: true })), null);
+  assert.equal(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.mcl.res',
+        id: 'mcl-1',
+        address,
+        success: true,
+        records: [],
+        next_before_sequence: null,
+        next_after_sequence: null,
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.mcl.sync', address, records: [] })),
+    null,
+  );
 });
 
 test('usage messages keep u64 counts and i64 revisions lossless', async () => {
@@ -1091,8 +1122,6 @@ test('message timestamps use only top-level created_at_ms, never tags or view lo
       e.store.visibleMessages.map((message) => message.timestamp),
       [0, first, second, 0, 0, 0],
     );
-    assert.equal(e.sent.filter((wire) => wire.type === 'agent.mcl.req').length, 0);
-    assert.equal(e.store.selectedMclEntries.length, 0);
     // Existing tags are retained verbatim and never interpreted as time.
     assert.deepEqual(e.store.visibleMessages[4]?.payload?.tag, tagOnly);
 
@@ -1109,7 +1138,6 @@ test('message timestamps use only top-level created_at_ms, never tags or view lo
       e.store.visibleMessages.map((message) => message.timestamp),
       [0, first + 5, 0, 0, 0, 0],
     );
-    assert.equal(e.sent.filter((wire) => wire.type === 'agent.mcl.req').length, 0);
     assert.deepEqual(e.store.visibleMessages[4]?.payload?.tag, tagOnly);
   } finally {
     e.cleanup();
@@ -2238,6 +2266,59 @@ test('log page cursors stay with their Agent when the selection changes', async 
     assert.equal(e.store.agentLogHistoryLoaded, false);
     e.store.loadLogHistory();
     assert.equal(e.sent.at(-1)!.message.before_sequence, 42);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('activity logs still load pages and sync while removed MCL audit messages are rejected', async () => {
+  const e = await setup();
+  try {
+    e.store.selectAgent(address, workspace);
+    e.store.loadLogHistory();
+    const page = e.sent.at(-1)!;
+    assert.equal(page.type, 'agent.log.req');
+    e.receive({
+      type: 'agent.log.res',
+      id: page.id,
+      address,
+      success: true,
+      records: [logRecord(1, 'first activity')],
+      next_before_sequence: 1,
+      next_after_sequence: null,
+    });
+    assert.deepEqual(
+      e.store.selectedSessionLogs.map((entry) => [entry.timestamp, entry.message]),
+      [[1780000000001, 'first activity']],
+    );
+    assert.equal(e.store.agentLogHistoryLoaded, false);
+
+    e.receive({
+      type: 'agent.log.sync',
+      address,
+      records: [logRecord(2, 'second activity')],
+    });
+    assert.deepEqual(
+      e.store.selectedSessionLogs.map((entry) => entry.message),
+      ['first activity', 'second activity'],
+    );
+
+    e.store.loadLogHistory();
+    const failed = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.log.res',
+      id: failed.id,
+      address,
+      success: false,
+      error: { code: 'Unavailable', message: 'log store offline' },
+    });
+    assert.equal(e.store.logs.at(-1)?.level, 'ERROR');
+    assert.equal(e.store.logs.at(-1)?.message, 'log store offline');
+    assert.deepEqual(
+      e.store.selectedSessionLogs.map((entry) => entry.message),
+      ['first activity', 'second activity'],
+    );
+    assert.ok(!e.sent.some((wire) => String(wire.type).includes('agent.mcl')));
   } finally {
     e.cleanup();
   }

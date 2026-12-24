@@ -26,7 +26,6 @@ import {
   type AgentTool,
   type AgentTag,
   type AgentLogRecord,
-  type AgentMclRecord,
   type RangeQuery,
   type AgentTokenUsage,
   type ProtocolError,
@@ -82,7 +81,7 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.tool.import': 'agent.tool.import.result',
   'agent.tool.call': 'agent.tool.call.result',
 };
-export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'tag' | 'record';
+export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'tag';
 export interface ToolResult {
   content: string;
   failed: boolean;
@@ -659,7 +658,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const taskStates = ref(new Map<string, TaskSnapshot[]>());
   const toolDefinitions = ref(new Map<string, AgentTool[]>());
   const agentLogs = ref(new Map<string, AgentLogRecord[]>());
-  const mclRecords = ref(new Map<string, AgentMclRecord[]>());
   const recordQueries = new Map<string, QueryContext>();
   const definitions = ref<WorkspaceConfig[]>([]);
   const runtimeWorkspaces = ref<WorkspaceInfo[]>([]);
@@ -880,30 +878,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     // a matching persisted assistant with the same request_id replaces them.
     return mergeToolResults([...base, ...live]);
   });
-  const selectedMclEntries = computed(() => {
-    const target = currentTarget(false);
-    if (!target) return [];
-    const workspace = selectedAgentState.value!.workspace;
-    return (mclRecords.value.get(targetKey(target)) ?? []).map((record) => ({
-      key: `${workspaceKey(workspace)}:${target.agent}:mcl:${record.sequence}`,
-      id: '',
-      workspaceKey: workspaceKey(workspace),
-      agent: target.agent,
-      role: 'record' as const,
-      thinking: '',
-      content: record.content,
-      toolCalls: [],
-      failed: false,
-      timestamp: record.created_at_ms,
-      kind: 'mcl',
-      payload: record.payload,
-      source: record.source,
-      messageType: null,
-      sequence: record.sequence,
-      toolCallId: null,
-      toolName: null,
-    }));
-  });
   const selectedSessionLogs = computed<RuntimeLog[]>(() => {
     const target = currentTarget(false);
     if (!target) return [];
@@ -1013,7 +987,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates.value = drop(taskStates.value);
     agentLogs.value = drop(agentLogs.value);
     logCursors.value = drop(logCursors.value);
-    mclRecords.value = drop(mclRecords.value);
     memoryViews.value = drop(memoryViews.value);
     driverNotifications.value = drop(driverNotifications.value);
     visibleDriverErrors.value = drop(visibleDriverErrors.value);
@@ -1129,14 +1102,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       );
     }
   }
-  function queryRecords(kind: 'log' | 'mcl', range: RangeQuery = {}) {
+  function queryLogs(range: RangeQuery = {}) {
     const target = currentTarget(false);
     if (!target || !connected()) return;
     const id = randomId();
     recordQueries.set(id, queryContext(target));
     socket!.send(
       serializeClientMessage({
-        type: kind === 'log' ? 'agent.log.req' : 'agent.mcl.req',
+        type: 'agent.log.req',
         id,
         message: { address: target.agent, limit: 50, ...range },
       } satisfies ClientMessage),
@@ -2223,7 +2196,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates.value = retain(taskStates.value);
     agentLogs.value = retain(agentLogs.value);
     logCursors.value = retain(logCursors.value);
-    mclRecords.value = retain(mclRecords.value);
     memoryViews.value = retain(memoryViews.value);
     driverNotifications.value = retain(driverNotifications.value);
     visibleDriverErrors.value = retain(visibleDriverErrors.value);
@@ -2656,27 +2628,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         agentUiError.value = '';
         agentUiBundle.value = event.ui;
         break;
-      case 'agent.log.res':
-      case 'agent.mcl.res': {
+      case 'agent.log.res': {
         const query = queryTarget(event.id, event.address);
         if (!query) break;
         if (!event.success) {
           addLog('ERROR', event.error.message);
           break;
         }
-        if (event.type === 'agent.log.res') {
-          mergeLogs(query, event.records);
-          logCursors.value.set(query.agent, event.next_before_sequence);
-        } else mergeAudits(query, event.records);
+        mergeLogs(query, event.records);
+        logCursors.value.set(query.agent, event.next_before_sequence);
         break;
       }
       case 'agent.log.sync':
         if (matchesTarget({ agent: event.address }))
           mergeLogs({ agent: event.address }, event.records);
-        break;
-      case 'agent.mcl.sync':
-        if (matchesTarget({ agent: event.address }))
-          mergeAudits({ agent: event.address }, event.records);
         break;
       case 'agent.driver.notify':
         handleDriverNotification(event);
@@ -2776,22 +2741,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function loadLogHistory() {
     if (!selectedAgent.value) return;
     const before = logCursors.value.get(selectedAgent.value);
-    if (before !== null) queryRecords('log', before === undefined ? {} : { before_sequence: before });
+    if (before !== null) queryLogs(before === undefined ? {} : { before_sequence: before });
   }
   function mergeLogs(target: Pick<Target, 'agent'>, records: AgentLogRecord[]) {
     const key = targetKey(target);
     const rows = new Map((agentLogs.value.get(key) ?? []).map((r) => [r.sequence, r]));
     for (const row of records) rows.set(row.sequence, row);
     agentLogs.value = new Map(agentLogs.value).set(
-      key,
-      [...rows.values()].sort((a, b) => a.sequence - b.sequence),
-    );
-  }
-  function mergeAudits(target: Pick<Target, 'agent'>, records: AgentMclRecord[]) {
-    const key = targetKey(target);
-    const rows = new Map((mclRecords.value.get(key) ?? []).map((r) => [r.sequence, r]));
-    for (const row of records) rows.set(row.sequence, row);
-    mclRecords.value = new Map(mclRecords.value).set(
       key,
       [...rows.values()].sort((a, b) => a.sequence - b.sequence),
     );
@@ -2902,8 +2858,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     taskStates,
     toolDefinitions,
     agentLogs,
-    mclRecords,
-    selectedMclEntries,
     agentLogHistoryLoaded,
     loadLogHistory,
     modelConfigContent,
@@ -2924,7 +2878,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     loadOlderHistory,
     refreshMemoryView,
     refreshAgentView,
-    queryRecords,
     endpoint,
     connectionStatus,
     registeredClient,

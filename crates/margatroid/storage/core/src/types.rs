@@ -103,10 +103,6 @@ pub enum StorageOperation {
     DeleteConfig {
         path: String,
     },
-    AppendHistory {
-        records: Vec<HistoryRecord>,
-    },
-    ReadMclRecords,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageSelector {
@@ -124,27 +120,12 @@ pub enum MessageSource {
     Stored(MessageSelector),
     Literal(Vec<serde_json::Value>),
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HistoryRecord {
-    pub source: Option<String>,
-    pub turn: Option<String>,
-    pub kind: String,
-    pub content: String,
-    pub payload: serde_json::Value,
-    pub created_at_ms: Option<u64>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StoredHistoryRecord {
-    pub sequence: u64,
-    pub record: HistoryRecord,
-}
 #[derive(Clone, Debug, PartialEq)]
 pub enum StorageValue {
     Unit,
     Messages(Vec<serde_json::Value>),
     Config(toml::Table),
     ConfigText { content: String, revision: String },
-    HistoryEntries(Vec<StoredHistoryRecord>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +144,6 @@ pub struct RecordPage<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordWatermarks {
-    pub mcl: u64,
     pub agent_log: u64,
 }
 

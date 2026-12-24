@@ -11,12 +11,6 @@ pub enum MclSource {
     },
 }
 impl MclSource {
-    pub fn audit_identity(&self) -> &str {
-        match self {
-            Self::Entity { address, .. } => address,
-            Self::External { identity, .. } => identity,
-        }
-    }
     pub fn instance(&self) -> Option<&str> {
         match self {
             Self::Entity { instance, .. } => instance.as_deref(),

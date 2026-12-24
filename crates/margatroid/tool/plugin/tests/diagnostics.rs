@@ -213,17 +213,6 @@ fn syntax_loading_configuration_and_execution_errors_keep_raw_diagnostics_out_of
         assert!(raw.contains(marker), "{alias}: {raw}");
         assert!(raw.contains(":1:"), "raw error must retain line: {raw}");
         assert_association(record, alias);
-        assert_eq!(
-            storage_core::execute_storage(
-                f.app
-                    .world()
-                    .get_component::<AgentStorage>(f.agent)
-                    .unwrap(),
-                storage_core::StorageOperation::ReadMclRecords
-            )
-            .unwrap(),
-            storage_core::StorageValue::HistoryEntries(vec![])
-        );
     }
 }
 

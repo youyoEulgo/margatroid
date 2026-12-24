@@ -10,10 +10,10 @@
 | --- | --- |
 | `AgentSessionState` | 固定缓存 identity 和可空 opaque 推理会话 extension |
 | `AgentStorage` | `open_storage` 返回的组件句柄，克隆共享数据库状态 |
-| `StorageOperation` / `StorageValue` | Block、配置和 MCL 审计操作及其结果 |
+| `StorageOperation` / `StorageValue` | Block 和配置操作及其结果 |
 | `MessageSelector` / `MessageSource` | 选择 Block 消息序列的范围，指定存储或字面量来源 |
 | `RecordRange` / `RecordPage<T>` | 描述排他序号范围、升序记录和双向续读游标 |
-| `RecordChanges` / `RecordWatermarks` | watch 接收器与MCL、日志的已提交水位 |
+| `RecordChanges` / `RecordWatermarks` | watch 接收器与日志的已提交水位 |
 | `AgentTokenUsage` | 已确认记录的 token 用量与推理次数 |
 | `StorageError` / `StorageErrorKind` | 结构化错误及调用方分支依据 |
 
@@ -70,23 +70,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   - `delete_agent_data(&storage, key)` 删除单键，不存在也成功。写删不更新同步状态、记录水位或用量；数据独立于 Block 快照和回档。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`save` 不修改 Block；`materialize` 按引用顺序加载消息。
-- MCL 审计：`AppendHistory` 只追加 `kind = "mcl"` 的记录；`ReadMclRecords` 返回 `HistoryEntries`。
 - 日志：`append_agent_log`、`read_agent_logs`，见 [日志测试](tests/agent_logs.rs)。
-- 分页：`read_mcl_page`、`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
+- 分页：`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
 - 提交观察：先 `subscribe_record_changes`，再读取基线与增量；通知允许合并，按水位追齐实际记录。
 - 用量：`token_usage(&storage)` 复制当前汇总；`subscribe_usage(&storage)` 返回 watch 接收器，当前值及后续通知均为完整汇总，不能相加。
 
-每次推理成功后调用一次 `record_usage(&storage, &usage)`，参数是 `&margatroid_message::TokenUsage`。单行汇总与页写入、审计、回档互相独立，`revision` 和 `inference_count` 从零同步递增；所有 token 计数按 u64 饱和相加。
+每次推理成功后调用一次 `record_usage(&storage, &usage)`，参数是 `&margatroid_message::TokenUsage`。单行汇总与页写入、回档互相独立，`revision` 和 `inference_count` 从零同步递增；所有 token 计数按 u64 饱和相加。
 `cache_reported_input_tokens` 只累计明确报告 `cache_hit_tokens` 的输入量，报告 0 也计入，缺失或 null 不计入。
-`record_usage` 和 `AppendHistory` 的提交、回滚与重开行为见[统计与审计测试](tests/history_entries.rs)。
+`record_usage` 的提交、回滚与重开行为见[用量测试](tests/history_entries.rs)。
 
 `RecordRange.limit` 要求正数，双界要求 `after_sequence < before_sequence`，
 数值要求位于 SQLite 整数范围；范围错误返回 `InvalidRange`。
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
 
-管理库 schema 为 v10，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
-默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v9 等旧版本拒绝且不迁移。
+管理库 schema 为 v11，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v10 等旧版本拒绝且不迁移。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 不解析 JSON，也不将它放入消息页或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
 更新扩展不会替换 identity，不变值不执行 UPDATE，不推进记录水位。

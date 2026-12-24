@@ -72,7 +72,6 @@ pub(crate) enum DtoPayload {
     ModelConfigReq(Prepared<(), String>),
     ModelConfigUpdate(Prepared<ModelConfigUpdateDto, ()>),
     AgentLogReq(RecordRequest<storage_core::StoredAgentLog>),
-    AgentMclReq(RecordRequest<storage_core::StoredHistoryRecord>),
 }
 pub(crate) type RecordRequest<T> =
     Prepared<AgentRecordsQueryDto, storage_core::RecordPage<T>, storage_core::StorageError>;

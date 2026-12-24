@@ -739,7 +739,7 @@ end
 `margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。它可能属于 Workspace 或父 Agent，不能把任务所属地址当作被创建 Agent 的地址。以下方法直接返回值，错误抛出 Lua 异常。
 
 - `agent:set_data(key, value[, options])` 或 `agent:set_data({key=value,...}[, options])` 原子写入自身，`agent:delete_data(key)` 删除自身键。成功返回 `true`。每次写入默认 `private`，显式 `{visibility="workspace"}` 才允许同 Workspace 读取。键不超过 128 UTF-8 字节，不能全空白或含控制字符；批量至多 64 键，单值 JSON 至多 64 KiB。
-- `agent:get_data(key[, {agent=address}])` 返回值，缺失或不可见为 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。默认读取自身，不能跨 Workspace。数据保存在 v10 管理库，不随 Block 回档或写入配置文件。
+- `agent:get_data(key[, {agent=address}])` 返回值，缺失或不可见为 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。默认读取自身，不能跨 Workspace。数据保存在 v11 管理库，不随 Block 回档或写入配置文件。
 
 ## margatroid.agent:info
 

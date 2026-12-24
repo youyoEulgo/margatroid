@@ -15,7 +15,7 @@
 - [效果](src/handler.rs)：取得事件发送器、输入准备能力和推理配置快照；阻塞线程按最多 16 条连续页读取，推理逐条移入领域表示并释放中间对象，不同时保存两套完整序列。工具调用只物化单条助手消息。工具批次即使出错也等齐回复。`AliasMissing`、`InvalidArguments`、`InvalidDefinition`、`ExecutionFailed`、`OutputTooLarge`、`Timeout`、`MissingReturn`、`AlreadyReturned` 及明确标记的目标 `TaskMissing` 转为按调用顺序关联的失败消息。未标记的 `TaskMissing`、`InvalidRequest`、`AgentMissing`、`DuplicateTask`、`ReadFailed`、`Closed`、`SubmitFailed`、`SandboxUnavailable`、`RunnerStartFailed`、`RunnerProtocolFailed`、`Cancelled`、`TaskPanicked`、`CleanupFailed`、`InputClosed`、`InputFull`、`LogFailed` 仍使整个效果失败，不交付部分消息；丢失回复按 `CleanupFailed` 处理，清理失败优先。每步成功后 `save_effect` 对带用量的单条 Assistant 先记录用量，再保存结果页并返回延迟序列。
 - [控制](src/control.rs)：`Send` 和 `DriverSend` 通过 Running 目标的创建任务句柄投递批次；发布状态或通知还要核对来源是否为创建者。模型、包装器、导入和回合交给相应领域。数据操作成功且 `changed` 为真时调用已绑定的内存更新通知；快照及恢复覆盖 Agent 的全部 Block。
 
-分派前先提交监督任务。调用者或来源取消时，监督任务取消操作令牌并继续等待工作结束。审计记录来源及执行实例、回合、请求 ID、动作名、成功标志、消息条数或错误类别，不复制消息、配置和媒体。效果已完成但保存失败，或审计无法确认，均返回 `CommitUnknown`，不能据此重试整个效果链。
+分派前先提交监督任务。调用者或来源取消时，监督任务取消操作令牌并继续等待工作结束。工作结束后直接交付原结果并释放许可。效果已完成但保存失败时返回 `CommitUnknown`，不能据此重试整个效果链。
 
 运行 `cargo test --locked -p mcl_plugin` 以及 `cargo test --locked -p compose --test mcl_commands` 检查插件与集成行为。
 

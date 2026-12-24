@@ -1,9 +1,6 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 use storage_core::*;
 
 #[test]
@@ -87,25 +84,8 @@ fn read(storage: &AgentStorage, block: &str) -> Vec<Value> {
         _ => panic!(),
     }
 }
-fn record(_label: &str) -> HistoryRecord {
-    HistoryRecord {
-        source: Some("driver:test".into()),
-        turn: Some("turn".into()),
-        kind: "mcl".into(),
-        content: "正文".into(),
-        payload: json!({"text":"正文","nested":[1,true,null]}),
-        created_at_ms: None,
-    }
-}
-fn history(storage: &AgentStorage) -> Vec<HistoryRecord> {
-    match execute_storage(storage, StorageOperation::ReadMclRecords).unwrap() {
-        StorageValue::HistoryEntries(v) => v.into_iter().map(|entry| entry.record).collect(),
-        _ => panic!(),
-    }
-}
-
 #[test]
-fn persistent_reopen_retains_messages_and_history_and_create_only_opens() {
+fn persistent_reopen_retains_messages_and_create_only_opens() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("agent/db.sqlite");
     let settings = dir.path().join("agent/settings.toml");
@@ -114,18 +94,10 @@ fn persistent_reopen_retains_messages_and_history_and_create_only_opens() {
         let storage = open_storage(&db, &settings, "model='initial'\n").unwrap();
         create(&storage, "conversation");
         replace(&storage, "conversation", vec![message.clone()]);
-        execute_storage(
-            &storage,
-            StorageOperation::AppendHistory {
-                records: vec![record("first")],
-            },
-        )
-        .unwrap();
     }
     let storage = open_storage(&db, &settings, "model='different'\n").unwrap();
     create(&storage, "conversation");
     assert_eq!(read(&storage, "conversation"), vec![message]);
-    assert_eq!(history(&storage).len(), 1);
     assert_eq!(fs::read_to_string(settings).unwrap(), "model='initial'\n");
 }
 #[test]
@@ -443,58 +415,6 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
         ])
     );
 }
-#[test]
-fn history_batches_append_duplicates_and_rollback_invalid_records() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
-    let before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    for _ in 0..2 {
-        execute_storage(
-            &storage,
-            StorageOperation::AppendHistory {
-                records: vec![record("same")],
-            },
-        )
-        .unwrap();
-    }
-    let after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let saved = history(&storage);
-    assert_eq!(saved.len(), 2);
-    assert!(saved
-        .iter()
-        .all(|r| (before..=after).contains(&r.created_at_ms.unwrap())));
-    let mut invalid = record("bad");
-    invalid.created_at_ms = Some(u64::MAX);
-    assert_eq!(
-        execute_storage(
-            &storage,
-            StorageOperation::AppendHistory {
-                records: vec![record("new"), invalid]
-            }
-        )
-        .unwrap_err()
-        .kind,
-        StorageErrorKind::InvalidRecord
-    );
-    assert_eq!(history(&storage), saved);
-    let mut epoch = record("epoch");
-    epoch.created_at_ms = Some(0);
-    execute_storage(
-        &storage,
-        StorageOperation::AppendHistory {
-            records: vec![epoch.clone()],
-        },
-    )
-    .unwrap();
-    assert_eq!(history(&storage)[2], epoch);
-}
-
 fn message(value: Value) -> Value {
     json!({"type":"user","content":value.to_string()})
 }

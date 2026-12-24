@@ -3,11 +3,9 @@ use agent_core::Agent;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::World;
 use margatroid_protocol::{ServerMessage, encode_server_message};
-#[cfg(test)]
-use serde_json::Value;
 use serde_json::json;
 use std::time::Duration;
-use storage_core::{AgentStorage, RecordRange, RecordWatermarks};
+use storage_core::{AgentStorage, RecordRange};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn usage_dto(
@@ -175,58 +173,34 @@ pub(crate) fn stop_record_watch(
         vec![]
     }
 }
-struct RecordBatch {
-    mcl: Vec<storage_core::StoredHistoryRecord>,
-    logs: Vec<storage_core::StoredAgentLog>,
-}
-fn read_batch(
+fn read_logs(
     storage: &AgentStorage,
-    position: RecordWatermarks,
-    high: RecordWatermarks,
-) -> Result<RecordBatch, storage_core::StorageError> {
-    let range = |after, high: u64| RecordRange {
-        after_sequence: Some(after),
+    address: &str,
+    position: u64,
+    high: u64,
+) -> Result<(u64, Option<std::sync::Arc<client_core::ClientFrame>>), DtoAsyncError> {
+    let range = RecordRange {
+        after_sequence: Some(position),
         before_sequence: high.checked_add(1).filter(|v| *v <= i64::MAX as u64),
         limit: 50,
     };
-    Ok(RecordBatch {
-        mcl: if high.mcl > position.mcl {
-            storage_core::read_mcl_page(storage, range(position.mcl, high.mcl))?.records
-        } else {
-            vec![]
-        },
-        logs: if high.agent_log > position.agent_log {
-            storage_core::read_agent_log_page(storage, range(position.agent_log, high.agent_log))?
-                .records
-        } else {
-            vec![]
-        },
-    })
-}
-fn encode_batch(
-    address: &str,
-    batch: &RecordBatch,
-) -> Result<Vec<std::sync::Arc<client_core::ClientFrame>>, DtoAsyncError> {
-    let mut frames = vec![];
-    if !batch.mcl.is_empty() {
-        frames.push(json!({"type":"agent.mcl.sync","address":address,"records":batch.mcl.iter().cloned().map(handler::mcl_record).collect::<Vec<_>>()}));
-    }
-    if !batch.logs.is_empty() {
-        frames.push(json!({"type":"agent.log.sync","address":address,"records":batch.logs.iter().cloned().map(handler::log_record).collect::<Vec<_>>()}));
-    }
-    frames
-        .into_iter()
-        .map(|frame| {
-            let value: ServerMessage =
-                serde_json::from_value(frame).map_err(|e| DtoAsyncError(e.to_string()))?;
-            encode_server_message(&value)
-                .map(|text| std::sync::Arc::new(client_core::ClientFrame::Text(text)))
-                .map_err(|e| DtoAsyncError(e.to_string()))
-        })
-        .collect()
+    let records = storage_core::read_agent_log_page(storage, range)
+        .map_err(|e| DtoAsyncError(e.to_string()))?
+        .records;
+    let Some(next) = records.last().map(|r| r.sequence) else {
+        return Ok((high, None));
+    };
+    let frame = json!({"type":"agent.log.sync","address":address,"records":records.into_iter().map(handler::log_record).collect::<Vec<_>>()});
+    let value: ServerMessage =
+        serde_json::from_value(frame).map_err(|e| DtoAsyncError(e.to_string()))?;
+    let text = encode_server_message(&value).map_err(|e| DtoAsyncError(e.to_string()))?;
+    Ok((
+        next,
+        Some(std::sync::Arc::new(client_core::ClientFrame::Text(text))),
+    ))
 }
 async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAsyncError> {
-    let mut position = context.position;
+    let mut position = context.position.agent_log;
     loop {
         tokio::select! {
             biased;
@@ -234,7 +208,7 @@ async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAs
             _=context.lifetime.cancelled()=>return Ok(()),
             changed=context.changes.changed()=>if changed.is_err(){return Ok(());},
         }
-        let high = *context.changes.borrow_and_update();
+        let high = context.changes.borrow_and_update().agent_log;
         let mut previous_error = None;
         while position != high {
             if context.cancel.is_cancelled() || context.lifetime.is_cancelled() {
@@ -242,16 +216,12 @@ async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAs
             }
             let storage = context.storage.clone();
             let address = context.address.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                let batch = read_batch(&storage, position, high)
-                    .map_err(|e| DtoAsyncError(e.to_string()))?;
-                let frames = encode_batch(&address, &batch)?;
-                Ok::<_, DtoAsyncError>((batch, frames))
-            })
-            .await
-            .map_err(|e| DtoAsyncError(e.to_string()))
-            .and_then(|v| v);
-            let (batch, frames) = match read {
+            let read =
+                tokio::task::spawn_blocking(move || read_logs(&storage, &address, position, high))
+                    .await
+                    .map_err(|e| DtoAsyncError(e.to_string()))
+                    .and_then(|v| v);
+            let (next, frame) = match read {
                 Ok(value) => {
                     previous_error = None;
                     value
@@ -273,61 +243,12 @@ async fn run_record_watch(mut context: RecordMonitorContext) -> Result<(), DtoAs
             if context.cancel.is_cancelled() || context.lifetime.is_cancelled() {
                 return Ok(());
             }
-            for frame in frames {
+            if let Some(frame) = frame {
                 context
                     .clients
                     .send_scoped(&context.targets, frame, context.active.clone());
             }
-            position.mcl = batch.mcl.last().map(|r| r.sequence).unwrap_or(high.mcl);
-            position.agent_log = batch
-                .logs
-                .last()
-                .map(|r| r.sequence)
-                .unwrap_or(high.agent_log);
+            position = next;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn large_compaction_audit_is_delivered_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = storage_core::open_storage(
-            &dir.path().join("state.sqlite"),
-            &dir.path().join("setting.toml"),
-            "",
-        )
-        .unwrap();
-        let position = storage_core::read_record_watermarks(&storage).unwrap();
-        let context =
-            json!([{"type":"user","content":"context","extension":{"values":vec![0;179_707]}}]);
-        storage_core::execute_storage(&storage, storage_core::StorageOperation::AppendHistory {
-            records: vec![storage_core::HistoryRecord {
-                source: Some("/demo/coder".into()), turn: None, kind: "mcl".into(),
-                content: "INJECT ? TO msg.compact_context".into(),
-                payload: json!({"text":"INJECT ? TO msg.compact_context","arguments":[context.clone()],"succeeded":true}),
-                created_at_ms: Some(1),
-            }],
-        }).unwrap();
-        let high = storage_core::read_record_watermarks(&storage).unwrap();
-        let batch = read_batch(&storage, position, high).unwrap();
-        let frames = encode_batch("/demo/coder", &batch).unwrap();
-        let frames = frames
-            .iter()
-            .map(|frame| {
-                let client_core::ClientFrame::Text(text) = frame.as_ref() else {
-                    panic!("expected text");
-                };
-                serde_json::from_str::<Value>(text).unwrap()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0]["type"], "agent.mcl.sync");
-        assert_eq!(frames[0]["records"][0]["payload"]["arguments"][0], context);
-        let empty = read_batch(&storage, high, high).unwrap();
-        assert!(encode_batch("/demo/coder", &empty).unwrap().is_empty());
     }
 }

@@ -20,7 +20,7 @@ fn record() -> AgentLogRecord {
 }
 
 #[test]
-fn logs_preserve_full_record_and_context_without_entering_history() {
+fn logs_preserve_full_record_and_context_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("db");
     let config = dir.path().join("cfg");
@@ -35,30 +35,6 @@ fn logs_preserve_full_record_and_context_without_entering_history() {
     let mut expected = record();
     expected.created_at_ms = saved.record.created_at_ms;
     assert_eq!(saved.record, expected);
-    assert_eq!(
-        execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap(),
-        StorageValue::HistoryEntries(vec![])
-    );
-    execute_storage(
-        &storage,
-        StorageOperation::AppendHistory {
-            records: vec![HistoryRecord {
-                source: Some("driver:test".into()),
-                turn: Some("turn-1".into()),
-                kind: "mcl".into(),
-                content: "user".into(),
-                payload: json!({"text":"audit"}),
-                created_at_ms: Some(0),
-            }],
-        },
-    )
-    .unwrap();
-    let StorageValue::HistoryEntries(history) =
-        execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(history[0].sequence, 1);
     let mut next = record();
     next.created_at_ms = Some(7);
     let second = append_agent_log(&storage, next).unwrap();
@@ -179,7 +155,7 @@ fn invalid_input_is_rejected_without_consuming_sequence() {
 }
 
 #[test]
-fn corrupt_persisted_fields_fail_strict_audit() {
+fn corrupt_persisted_fields_fail_strict_validation() {
     for assignment in [
         "level='fatal'",
         "source='script'",

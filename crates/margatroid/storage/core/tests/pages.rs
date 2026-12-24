@@ -1,4 +1,3 @@
-use serde_json::json;
 use storage_core::*;
 
 fn query(before: Option<u64>, after: Option<u64>, limit: usize) -> RecordRange {
@@ -8,24 +7,26 @@ fn query(before: Option<u64>, after: Option<u64>, limit: usize) -> RecordRange {
         limit,
     }
 }
-fn append_mcl(storage: &AgentStorage) {
-    execute_storage(
+fn append_log(storage: &AgentStorage) {
+    append_agent_log(
         storage,
-        StorageOperation::AppendHistory {
-            records: vec![HistoryRecord {
-                source: Some("client:margatroid/test:dev".into()),
-                turn: None,
-                kind: "mcl".into(),
-                content: "GET x".into(),
-                payload: json!({"text":"GET x"}),
-                created_at_ms: Some(0),
-            }],
+        AgentLogRecord {
+            created_at_ms: Some(0),
+            level: AgentLogLevel::Info,
+            source: AgentLogSource::Driver,
+            stage: "test".into(),
+            message: "new log".into(),
+            details_json: None,
+            context_json: None,
+            origin: None,
+            raw_error: None,
+            traceback: None,
         },
     )
     .unwrap();
 }
 #[test]
-fn ranges_stay_stable_after_appends_and_keep_records_separate() {
+fn ranges_stay_stable_after_appends() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(
         &dir.path().join("state.sqlite"),
@@ -34,9 +35,9 @@ fn ranges_stay_stable_after_appends_and_keep_records_separate() {
     )
     .unwrap();
     for _ in 0..5 {
-        append_mcl(&storage);
+        append_log(&storage);
     }
-    let latest = read_mcl_page(&storage, query(None, None, 2)).unwrap();
+    let latest = read_agent_log_page(&storage, query(None, None, 2)).unwrap();
     assert_eq!(
         latest
             .records
@@ -47,79 +48,23 @@ fn ranges_stay_stable_after_appends_and_keep_records_separate() {
     );
     assert_eq!(latest.next_before_sequence, Some(4));
     assert_eq!(latest.next_after_sequence, None);
-    append_mcl(&storage);
-    let older = read_mcl_page(&storage, query(Some(4), None, 2)).unwrap();
+    append_log(&storage);
+    let older = read_agent_log_page(&storage, query(Some(4), None, 2)).unwrap();
     assert_eq!(
         older.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
         [2, 3]
     );
     assert_eq!(older.next_before_sequence, Some(2));
     assert_eq!(older.next_after_sequence, None);
-    let range = read_mcl_page(&storage, query(Some(5), Some(1), 2)).unwrap();
+    let range = read_agent_log_page(&storage, query(Some(5), Some(1), 2)).unwrap();
     assert_eq!(
         range.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
         [2, 3]
     );
     assert_eq!(range.next_after_sequence, Some(3));
     assert_eq!(range.next_before_sequence, None);
-    for row in &range.records {
-        assert_eq!(row.record.payload["text"], "GET x");
-        assert_eq!(row.record.kind, "mcl");
-    }
-    let audit = read_mcl_page(&storage, query(None, None, 2)).unwrap();
-    assert_eq!(
-        audit.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
-        [5, 6]
-    );
-    assert!(audit.records.iter().all(|r| r.record.kind == "mcl"));
-    assert_eq!(
-        read_record_watermarks(&storage).unwrap(),
-        RecordWatermarks {
-            mcl: 6,
-            agent_log: 0
-        }
-    );
-    for n in 0..3 {
-        append_agent_log(
-            &storage,
-            AgentLogRecord {
-                created_at_ms: Some(0),
-                level: AgentLogLevel::Info,
-                source: AgentLogSource::Driver,
-                stage: "driver".into(),
-                message: n.to_string(),
-                details_json: None,
-                context_json: None,
-                origin: None,
-                raw_error: None,
-                traceback: None,
-            },
-        )
-        .unwrap();
-    }
-    let logs = read_agent_log_page(&storage, query(None, None, 2)).unwrap();
-    assert_eq!(
-        logs.records.iter().map(|r| r.sequence).collect::<Vec<_>>(),
-        [2, 3]
-    );
-    assert_eq!(logs.next_before_sequence, Some(2));
-    assert_eq!(
-        read_record_watermarks(&storage).unwrap(),
-        RecordWatermarks {
-            mcl: 6,
-            agent_log: 3
-        }
-    );
-    assert_eq!(
-        read_agent_log_page(&storage, query(None, Some(1), 1))
-            .unwrap()
-            .next_after_sequence,
-        Some(2)
-    );
-    assert_eq!(
-        read_agent_log_page(&storage, query(None, None, 2)).unwrap(),
-        logs
-    );
+    assert!(range.records.iter().all(|r| r.record.message == "new log"));
+    assert_eq!(read_record_watermarks(&storage).unwrap().agent_log, 6);
 }
 
 #[test]
@@ -138,15 +83,11 @@ fn ranges_validate_boundaries_and_empty_pages() {
         query(None, Some(u64::MAX), 1),
     ] {
         assert_eq!(
-            read_mcl_page(&storage, range).unwrap_err().kind,
-            StorageErrorKind::InvalidRange
-        );
-        assert_eq!(
             read_agent_log_page(&storage, range).unwrap_err().kind,
             StorageErrorKind::InvalidRange
         );
     }
-    let page = read_mcl_page(&storage, query(Some(1), Some(0), 10)).unwrap();
+    let page = read_agent_log_page(&storage, query(Some(1), Some(0), 10)).unwrap();
     assert!(page.records.is_empty());
     assert_eq!(page.next_before_sequence, None);
     assert_eq!(page.next_after_sequence, None);
@@ -163,64 +104,25 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
     .unwrap();
     let mut changes = subscribe_record_changes(&storage);
     assert!(!changes.has_changed().unwrap());
-    append_mcl(&storage);
+    append_log(&storage);
     assert!(changes.has_changed().unwrap());
-    assert_eq!(changes.borrow_and_update().mcl, 1);
-    append_mcl(&storage);
-    assert_eq!(changes.borrow_and_update().mcl, 2);
-    read_mcl_page(&storage, query(None, None, 50)).unwrap();
-    read_record_watermarks(&storage).unwrap();
-    execute_storage(
-        &storage,
-        StorageOperation::AppendHistory { records: vec![] },
-    )
-    .unwrap();
-    assert!(!changes.has_changed().unwrap());
-    let failure = execute_storage(
-        &storage,
-        StorageOperation::AppendHistory {
-            records: vec![
-                HistoryRecord {
-                    source: Some("client:margatroid/test:dev".into()),
-                    turn: None,
-                    kind: "mcl".into(),
-                    content: "rolled-back".into(),
-                    payload: json!({"text":"ok"}),
-                    created_at_ms: Some(0),
-                },
-                HistoryRecord {
-                    source: None,
-                    turn: None,
-                    kind: "invalid".into(),
-                    content: String::new(),
-                    payload: json!({"text":"ok"}),
-                    created_at_ms: Some(0),
-                },
-            ],
-        },
-    );
-    assert!(failure.is_err());
-    assert!(!changes.has_changed().unwrap());
-    assert_eq!(read_record_watermarks(&storage).unwrap().mcl, 2);
-    append_mcl(&storage);
-    assert_eq!(changes.borrow_and_update().mcl, 3);
-    append_agent_log(
-        &storage,
-        AgentLogRecord {
-            created_at_ms: Some(0),
-            level: AgentLogLevel::Info,
-            source: AgentLogSource::Driver,
-            stage: "test".into(),
-            message: "new log".into(),
-            details_json: None,
-            context_json: None,
-            origin: None,
-            raw_error: None,
-            traceback: None,
-        },
-    )
-    .unwrap();
     assert_eq!(changes.borrow_and_update().agent_log, 1);
+    append_log(&storage);
+    assert_eq!(changes.borrow_and_update().agent_log, 2);
+    read_agent_log_page(&storage, query(None, None, 50)).unwrap();
+    read_record_watermarks(&storage).unwrap();
+    assert!(!changes.has_changed().unwrap());
+    let mut invalid = read_agent_log_page(&storage, query(None, None, 1))
+        .unwrap()
+        .records
+        .remove(0)
+        .record;
+    invalid.created_at_ms = Some(u64::MAX);
+    assert!(append_agent_log(&storage, invalid).is_err());
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(read_record_watermarks(&storage).unwrap().agent_log, 2);
+    append_log(&storage);
+    assert_eq!(changes.borrow_and_update().agent_log, 3);
     let reopened = open_storage(
         &dir.path().join("state.sqlite"),
         &dir.path().join("setting.toml"),
@@ -228,6 +130,6 @@ fn record_change_watch_notifies_only_after_new_records_commit() {
     )
     .unwrap();
     assert!(storage.same_database(&reopened));
-    append_mcl(&reopened);
-    assert_eq!(changes.borrow_and_update().mcl, 4);
+    append_log(&reopened);
+    assert_eq!(changes.borrow_and_update().agent_log, 4);
 }

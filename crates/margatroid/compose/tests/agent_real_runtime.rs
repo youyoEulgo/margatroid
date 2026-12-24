@@ -64,30 +64,9 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
         .get_component::<AgentStorage>(agent)
         .unwrap()
         .clone();
-    let StorageValue::HistoryEntries(rows) =
-        storage_core::execute_storage(&storage, StorageOperation::ReadMclRecords).unwrap()
-    else {
-        panic!("missing audit")
-    };
-    let actions = rows
-        .iter()
-        .filter_map(|row| row.record.payload["operation"].as_str())
-        .collect::<Vec<_>>();
     assert_eq!(
-        actions,
-        [
-            "block.create",
-            "block.create",
-            "eval",
-            "block.append",
-            "eval",
-            "block.set",
-            "eval",
-            "eval",
-            "toolcall",
-            "inference",
-            "agent.ready",
-        ]
+        messages(&h, agent, "visits").unwrap(),
+        StorageValue::Messages(vec![])
     );
     h.stop(agent);
     assert!(!storage.is_open());

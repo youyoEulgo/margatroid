@@ -97,14 +97,14 @@ fn accepted_read_replies_without_another_tick_or_live_owner() {
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::ReadMclRecords,
+        StorageOperation::ReadMessages { selectors: vec![] },
         CancellationToken::new(),
     );
     app.tick();
     app.world_mut().despawn(owner);
     assert_eq!(
         wait_without_tick(&mut rx).unwrap(),
-        StorageValue::HistoryEntries(vec![])
+        StorageValue::Messages(vec![])
     );
 }
 #[test]
@@ -219,48 +219,6 @@ fn missing_async_facilities_are_rejected() {
 }
 
 #[test]
-fn worker_appends_duplicate_payloads_with_distinct_sequences_and_original_content() {
-    let dir = tempfile::tempdir().unwrap();
-    let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
-    let mut app = app();
-    let owner = app.world_mut().spawn();
-    app.world_mut().insert_component(owner, storage);
-    let record = HistoryRecord {
-        source: Some("driver:test".into()),
-        turn: Some("turn".into()),
-        kind: "mcl".into(),
-        content: "caller supplied content".into(),
-        payload: serde_json::json!({"text":"different payload content"}),
-        created_at_ms: Some(0),
-    };
-    for _ in 0..2 {
-        let mut rx = request(
-            &app,
-            owner,
-            StorageOperation::AppendHistory {
-                records: vec![record.clone()],
-            },
-            CancellationToken::new(),
-        );
-        assert_eq!(wait(&mut app, &mut rx).unwrap(), StorageValue::Unit);
-    }
-    let mut rx = request(
-        &app,
-        owner,
-        StorageOperation::ReadMclRecords,
-        CancellationToken::new(),
-    );
-    let StorageValue::HistoryEntries(entries) = wait(&mut app, &mut rx).unwrap() else {
-        panic!()
-    };
-    assert_eq!(entries.len(), 2);
-    for (i, entry) in entries.iter().enumerate() {
-        assert_eq!(entry.sequence, (i + 1) as u64);
-        assert_eq!(entry.record, record);
-    }
-}
-
-#[test]
 fn missing_executor_reports_submission_failure_not_cancellation() {
     let mut app = app();
     app.world_mut()
@@ -286,7 +244,7 @@ fn assert_submission_failure(mut app: App) {
     let mut rx = request(
         &app,
         owner,
-        StorageOperation::ReadMclRecords,
+        StorageOperation::ReadMessages { selectors: vec![] },
         CancellationToken::new(),
     );
     app.tick();

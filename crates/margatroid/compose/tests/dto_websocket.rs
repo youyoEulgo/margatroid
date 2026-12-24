@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use storage_core::{AgentStorage, HistoryRecord, StorageOperation, execute_storage, open_storage};
+use storage_core::{AgentStorage, open_storage};
 use storage_plugin::StoragePlugin;
 use tokio::sync::oneshot;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
@@ -401,7 +401,7 @@ impl Harness {
 }
 
 #[test]
-fn websocket_registration_operation_reply_and_audit_use_original_network_identity() {
+fn websocket_registration_operation_reply_uses_original_network_identity() {
     let mut harness = Harness::new();
     let node_count = harness.app.world().query_with::<Address>().result().len();
     let mut socket = harness.connect();
@@ -446,18 +446,6 @@ fn websocket_registration_operation_reply_and_audit_use_original_network_identit
             .registered(connection)
             .unwrap()
     ));
-    harness.request(&mut socket, "agent.mcl.req", "audit", harness.target());
-    let audit = harness.next(&mut socket, |value| value["id"] == "audit");
-    assert_eq!(audit["type"], "agent.mcl.res");
-    assert_eq!(audit["success"], true);
-    assert!(audit["records"].as_array().unwrap().iter().any(|entry| {
-        entry["payload"]["id"] == format!("dto:{}:network-id", connection.get())
-            && entry["payload"]["operation"] == "config.get"
-            && entry["payload"]["succeeded"] == true
-            && entry["payload"].get("source_instance").is_none()
-            && entry["source"] == format!("client:{}:browser", connection.get())
-            && entry.get("key").is_none()
-    }));
 }
 
 #[test]
@@ -708,62 +696,6 @@ fn abort_control_runs_next_frame_freezes_inference_and_only_cancels_unreturned_t
             .turn()
             .is_some()
     );
-}
-
-#[test]
-fn audit_larger_than_the_former_wire_limit_returns_complete_records() {
-    let mut harness = Harness::new();
-    let storage = harness
-        .app
-        .world()
-        .get_component::<AgentStorage>(harness.agent)
-        .unwrap();
-    execute_storage(
-        storage,
-        StorageOperation::AppendHistory {
-            records: vec![HistoryRecord {
-                source: Some("/demo/coder".into()),
-                turn: None,
-                kind: "mcl".into(),
-                content: "block.set".into(),
-                payload: json!({"text":"block.set", "arguments":["x".repeat(33 * 1024 * 1024)]}),
-                created_at_ms: Some(123),
-            }],
-        },
-    )
-    .unwrap();
-    let mut socket = harness.connect();
-    harness.register(&mut socket, "webui", "browser");
-    harness.request(
-        &mut socket,
-        "agent.mcl.req",
-        "large-audit",
-        harness.target(),
-    );
-    let reply = harness.next_with_timeout(&mut socket, Duration::from_secs(30), |value| {
-        value["id"] == "large-audit"
-    });
-    assert_eq!(reply["type"], "agent.mcl.res");
-    assert_eq!(reply["success"], true);
-    assert!(reply.get("error").is_none());
-    let records = reply["records"].as_array().unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(
-        records[0]["payload"]["arguments"][0]
-            .as_str()
-            .unwrap()
-            .len(),
-        33 * 1024 * 1024
-    );
-    harness.request(&mut socket, "agent.req", "small-agents", json!({}));
-    let reply = harness.next(&mut socket, |value| value["id"] == "small-agents");
-    assert_eq!(reply["type"], "agent.res");
-    assert_eq!(reply["success"], true);
-    assert!(reply.to_string().len() < 16384);
-    harness.request(&mut socket, "workspace.req", "small-workspaces", json!({}));
-    let reply = harness.next(&mut socket, |value| value["id"] == "small-workspaces");
-    assert_eq!(reply["success"], true);
-    assert!(reply.to_string().len() < 16384);
 }
 
 #[test]
@@ -1261,7 +1193,7 @@ fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_sec
     assert!(!bad.to_string().contains(secret));
     harness.request(
         &mut socket,
-        "agent.mcl.req",
+        "agent.log.req",
         "invalid",
         json!({"address": "not-an-agent"}),
     );
@@ -1583,7 +1515,7 @@ fn usage_snapshot_only_syncs_real_changes() {
 }
 
 #[test]
-fn log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
+fn log_queries_use_exclusive_ranges_and_sync_only_new_records() {
     let mut harness = Harness::new();
     let storage = harness
         .app
@@ -1614,11 +1546,7 @@ fn log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
     harness.register(&mut socket, "webui", "browser");
     harness.collect(&mut socket, 15);
     let quiet = harness.collect(&mut socket, 5);
-    assert!(
-        quiet
-            .iter()
-            .all(|v| v["type"] != "agent.log.sync" && v["type"] != "agent.mcl.sync")
-    );
+    assert!(quiet.iter().all(|v| v["type"] != "agent.log.sync"));
     harness.request(&mut socket, "agent.log.req", "old-log", harness.target());
     let old = harness.next(&mut socket, |v| v["id"] == "old-log");
     assert_eq!(old["records"].as_array().unwrap().len(), 1);
@@ -1628,35 +1556,6 @@ fn log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
     assert_eq!(sync["records"].as_array().unwrap().len(), 1);
     assert_eq!(sync["records"][0]["sequence"], written.sequence);
     assert_eq!(sync["records"][0]["message"], "new log");
-    harness.request(
-        &mut socket,
-        "agent.config.get",
-        "audit-new",
-        harness.target(),
-    );
-    let mut frames = vec![];
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !frames.iter().any(|v: &Value| v["id"] == "audit-new")
-        || !frames.iter().any(|v| v["type"] == "agent.mcl.sync")
-    {
-        frames.extend(harness.collect(&mut socket, 1));
-        assert!(Instant::now() < deadline);
-    }
-    let records = frames
-        .iter()
-        .filter(|v| v["type"] == "agent.mcl.sync")
-        .flat_map(|v| v["records"].as_array().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(records.len(), 1);
-    let audit_sequence = records[0]["sequence"].as_u64().unwrap();
-    assert_eq!(records[0]["content"], "config.get");
-    let mut audit_range = harness.target();
-    audit_range["after_sequence"] = json!(audit_sequence - 1);
-    audit_range["before_sequence"] = json!(audit_sequence + 1);
-    harness.request(&mut socket, "agent.mcl.req", "audit-range", audit_range);
-    let page = harness.next(&mut socket, |v| v["id"] == "audit-range");
-    assert_eq!(page["records"].as_array().unwrap().len(), 1);
-    assert_eq!(page["records"][0]["sequence"], audit_sequence);
     let mut logs = harness.target();
     logs["after_sequence"] = json!(1);
     logs["before_sequence"] = json!(3);
@@ -1668,7 +1567,7 @@ fn log_and_mcl_queries_use_exclusive_ranges_and_sync_only_new_records() {
         harness
             .collect(&mut socket, 15)
             .iter()
-            .all(|v| v["type"] != "agent.log.sync" && v["type"] != "agent.mcl.sync")
+            .all(|v| v["type"] != "agent.log.sync")
     );
     append_log("newest");
     let mut older = harness.target();
@@ -2024,17 +1923,19 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
         let _finish = Finish(stopping, runtime);
         std::thread::sleep(Duration::from_millis(150));
         let idle = observed.load(Ordering::Acquire);
-        execute_storage(
+        storage_core::append_agent_log(
             &storage,
-            StorageOperation::AppendHistory {
-                records: vec![HistoryRecord {
-                    source: Some("/demo/coder".into()),
-                    turn: None,
-                    kind: "mcl".into(),
-                    content: "one actual update".into(),
-                    payload: json!({"text":"one actual update"}),
-                    created_at_ms: Some(1),
-                }],
+            storage_core::AgentLogRecord {
+                created_at_ms: Some(1),
+                level: storage_core::AgentLogLevel::Info,
+                source: storage_core::AgentLogSource::Driver,
+                stage: "execute".into(),
+                message: "one actual update".into(),
+                details_json: None,
+                context_json: None,
+                origin: None,
+                raw_error: None,
+                traceback: None,
             },
         )
         .unwrap();
@@ -2053,8 +1954,8 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
     );
     assert_eq!(after, settled, "record completion kept the loop running");
     assert_eq!(outbound.load(Ordering::Acquire), 0);
-    let value = harness.next(&mut socket, |value| value["type"] == "agent.mcl.sync");
-    assert_eq!(value["records"][0]["content"], "one actual update");
+    let value = harness.next(&mut socket, |value| value["type"] == "agent.log.sync");
+    assert_eq!(value["records"][0]["message"], "one actual update");
     let server = harness
         .app
         .world()
@@ -2884,7 +2785,6 @@ fn server_queries_share_live_sources_without_advancing_world() {
         ("agent.turn.req", h.target()),
         ("agent.task.req", h.target()),
         ("agent.usage.req", h.target()),
-        ("agent.mcl.req", h.target()),
     ] {
         h.request(&mut socket, kind, kind, message);
         let reply = h.runtime.block_on(async {
@@ -3823,42 +3723,4 @@ fn alias_requests_reject_missing_records_invalid_aliases_old_agent_addresses_and
         false
     );
     assert_eq!(workspace_database(&h).metadata().unwrap().alias, "demo");
-}
-
-#[test]
-fn large_internal_compaction_audit_syncs_without_message_full() {
-    let mut harness = Harness::new();
-    let mut socket = harness.connect();
-    harness.register(&mut socket, "webui", "large-audit");
-    harness.collect(&mut socket, 5);
-    let storage = harness
-        .app
-        .world()
-        .get_component::<AgentStorage>(harness.agent)
-        .unwrap()
-        .clone();
-    let context =
-        json!([{"type":"user","content":"compact","extension":{"values":vec![0;179_707]}}]);
-    execute_storage(&storage, StorageOperation::AppendHistory {
-        records:vec![HistoryRecord {
-            source:Some("/demo/coder".into()),turn:None,kind:"mcl".into(),
-            content:"INJECT ? TO compact_context".into(),
-            payload:json!({"text":"INJECT ? TO compact_context","arguments":[context.clone()],"succeeded":true}),
-            created_at_ms:Some(1),
-        }],
-    }).unwrap();
-    let audit = harness.next(&mut socket, |frame| {
-        assert_ne!(frame["type"], "agent.message.full.sync");
-        frame["type"] == "agent.mcl.sync"
-    });
-    assert_eq!(audit["records"][0]["payload"]["arguments"][0], context);
-    harness.request(
-        &mut socket,
-        "agent.mcl.req",
-        "large-audit-query",
-        harness.target(),
-    );
-    let result = harness.next(&mut socket, |frame| frame["id"] == "large-audit-query");
-    assert_eq!(result["success"], true);
-    assert_eq!(result["records"][0]["payload"]["arguments"][0], context);
 }

@@ -13,41 +13,6 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tool_resource_core::{ImportTool, Tools};
 
-pub(crate) fn name(action: &HostAction) -> &'static str {
-    use HostAction::*;
-    match action {
-        DriverSend(_) => "agent.driver.send",
-        SetDriverState(_) => "agent.driver.state",
-        Notify(_) => "agent.driver.notify",
-        Send(_) => "agent.message.send",
-        Create { .. } => "block.create",
-        BlockRead { .. } => "block.read",
-        BlockEdit { .. } => "block.edit",
-        Set { .. } => "block.set",
-        Append { .. } => "block.append",
-        Insert { .. } => "block.insert",
-        Remove { .. } => "block.remove",
-        Clear { .. } => "block.clear",
-        Move { .. } => "block.move",
-        Take { .. } => "block.take",
-        Snapshot { .. } => "block.snapshot",
-        Snapshots => "block.snapshots",
-        Restore { .. } => "block.restore",
-        ConfigRead => "config.read",
-        ConfigUpdate { .. } => "config.update",
-        ConfigGet => "config.get",
-        ConfigSet { .. } => "config.set",
-        ConfigDelete { .. } => "config.delete",
-        SetModel(_) => "inference.set_model",
-        ImportTool { .. } => "tools.import",
-        ImportWrapper { .. } => "tools.import_wrapper",
-        SetWrapper(_) => "tools.set_wrapper",
-        StartTurn => "turn.start",
-        FinishTurn(_) => "turn.finish",
-        Ready => "agent.ready",
-    }
-}
-
 fn failed(e: impl ToString) -> Failure {
     Failure::new("StateRejected", e.to_string())
 }

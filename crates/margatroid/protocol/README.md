@@ -107,9 +107,7 @@ assistant的stop_reason仅表达completed、tool_calls、length和content_filter
 
 `agent.res` 和 `agent.sync` 的每个 Agent 都有 `driver_state`，未设置时为 `null`。`agent.driver.notify {address,value}` 一次性交付不透明 JSON；`agent.block.sync {address,revision}` 仅通知记忆变更，`revision` 为 u64，不是编辑单个 Block 的字符串版本。两者不带请求 ID，不重放；读取内容使用 `agent.block.read` 或 `agent.evaluate`。
 
-操作审计及日志分页使用排他序号边界，结果按序号升序交付。`agent.mcl.req`、`agent.mcl.res` 和 `agent.mcl.sync` 暂沿原记录名称，表示操作审计查询、分页响应与增量通知，不能提交执行指令。
-
-完整内部压缩上下文可能超过客户端参数的100000节点预算；记录同步和查询仍须完整返回，不能因此阻塞后续审计或日志。`tests/envelope.rs`覆盖单条大型审计、50条累计超预算的审计页及客户端入站预算仍有效；`cargo test -p margatroid_protocol`运行协议回归。
+`agent.log.req` 和 `agent.log.res` 按排他序号边界分页，结果升序返回。`agent.log.sync` 只发送新增日志。日志详情不套用客户端参数预算。`cargo test -p margatroid_protocol`运行协议回归。
 
 ## 查阅接口
 
@@ -120,4 +118,4 @@ assistant的stop_reason仅表达completed、tool_calls、length和content_filter
 - [执行标签示例](tests/tags.rs)
 - [实现设计](DESIGN.md)
 
-四类消息均可带顶层 `created_at_ms`。它表示**当前不可变消息页的写入时间**（Unix 毫秒）。新建页时由宿主统一赋值，同批允许相同时间；编辑产生新页，传入的旧时间不会沿用。只移动或复用引用、快照及恢复不改变时间。旧页的 NULL 不输出字段，不从 `tag` 或审计回填，也不发给推理厂商。
+四类消息均可带顶层 `created_at_ms`。它表示**当前不可变消息页的写入时间**（Unix 毫秒）。新建页时由宿主统一赋值，同批允许相同时间；编辑产生新页，传入的旧时间不会沿用。只移动或复用引用、快照及恢复不改变时间。旧页的 NULL 不输出字段，不从 `tag` 回填，也不发给推理厂商。

@@ -12,7 +12,7 @@ import {
 import { formatToolPayload } from '@/lib/format';
 import { renderMarkdown } from '@/lib/markdown';
 import { formatRecordTime } from '@/lib/time';
-import { imageSource, metadataText } from '@/lib/images';
+import { imageSource } from '@/lib/images';
 
 const props = defineProps<{
   row: TranscriptRow;
@@ -146,10 +146,6 @@ function copyMessage(message: ConversationEntry) {
         class="message-content"
         v-html="renderMarkdown(row.message.content, markdownContext(row.message))"
       ></div>
-      <details v-else-if="row.kind === 'recordData'" class="message-disclosure">
-        <summary>Record data</summary>
-        <pre class="message-pre">{{ metadataText(row.message.payload) }}</pre>
-      </details>
       <details
         v-else-if="row.kind === 'toolResult'"
         :class="[

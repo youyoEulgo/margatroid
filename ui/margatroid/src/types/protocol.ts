@@ -217,14 +217,6 @@ export interface AgentLogRecord {
   raw_error: string | null;
   traceback: string | null;
 }
-export interface AgentMclRecord {
-  sequence: number;
-  created_at_ms: number;
-  source: string;
-  turn: string | null;
-  content: string;
-  payload: unknown;
-}
 export interface RangeQuery {
   before_sequence?: number;
   after_sequence?: number;
@@ -339,7 +331,7 @@ export type ClientMessage =
     }
   | { type: 'agent.usage.req'; id: string; message: AgentTarget }
   | {
-      type: 'agent.log.req' | 'agent.mcl.req';
+      type: 'agent.log.req';
       id: string;
       message: AgentTarget & RangeQuery;
     }
@@ -415,9 +407,7 @@ export type ServerMessage =
       ({ success: true; revision: bigint; usage: AgentTokenUsage } | Failure))
   | ({ type: 'agent.usage.sync'; revision: bigint; usage: AgentTokenUsage } & AgentTarget)
   | ({ type: 'agent.log.res' } & Page<AgentLogRecord>)
-  | ({ type: 'agent.mcl.res' } & Page<AgentMclRecord>)
   | ({ type: 'agent.log.sync'; records: AgentLogRecord[] } & AgentTarget)
-  | ({ type: 'agent.mcl.sync'; records: AgentMclRecord[] } & AgentTarget)
   | ({ type: 'agent.ui.res'; id: string } & AgentTarget &
       ({ success: true; ui: AgentUiBundle | null } | Failure))
   | {
@@ -665,14 +655,6 @@ const logRecord = (v: unknown): boolean =>
   nullableString(v.origin) &&
   nullableString(v.raw_error) &&
   nullableString(v.traceback);
-const auditRecord = (v: unknown): boolean =>
-  isRecord(v) &&
-  integer(v.sequence) &&
-  integer(v.created_at_ms) &&
-  string(v.source) &&
-  nullableString(v.turn) &&
-  string(v.content) &&
-  'payload' in v;
 function images(value: unknown): boolean {
   return (
     value === undefined ||
@@ -1036,22 +1018,12 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       case 'agent.log.res':
         valid = page(logRecord);
         break;
-      case 'agent.mcl.res':
-        valid = page(auditRecord);
-        break;
       case 'agent.log.sync':
         valid =
           exact(v, ['type', 'address', 'records']) &&
           target(v) &&
           Array.isArray(v.records) &&
           v.records.every(logRecord);
-        break;
-      case 'agent.mcl.sync':
-        valid =
-          exact(v, ['type', 'address', 'records']) &&
-          target(v) &&
-          Array.isArray(v.records) &&
-          v.records.every(auditRecord);
         break;
       case 'agent.message.send.result':
       case 'agent.driver.send.result':

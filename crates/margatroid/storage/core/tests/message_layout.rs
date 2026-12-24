@@ -174,7 +174,7 @@ fn migrated_pages_keep_unknown_time_until_replaced_and_snapshots_keep_original_t
             .kind,
         StorageErrorKind::SchemaMismatch
     );
-    db.execute_batch("BEGIN EXCLUSIVE; ALTER TABLE pages ADD COLUMN created_at_ms INTEGER CHECK(created_at_ms IS NULL OR (typeof(created_at_ms)='integer' AND created_at_ms>=0)); PRAGMA user_version=10; COMMIT;").unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE; ALTER TABLE pages ADD COLUMN created_at_ms INTEGER CHECK(created_at_ms IS NULL OR (typeof(created_at_ms)='integer' AND created_at_ms>=0)); PRAGMA user_version=11; COMMIT;").unwrap();
     let storage = open(dir.path());
     let read = || read_block_versioned(&storage, "recent").unwrap();
     let old = read();

@@ -75,11 +75,6 @@ pub enum ClientMessage {
         id: String,
         message: AgentRecordsQueryDto,
     },
-    #[serde(rename = "agent.mcl.req")]
-    AgentMclReq {
-        id: String,
-        message: AgentRecordsQueryDto,
-    },
     #[serde(rename = "agent.driver.send")]
     AgentDriverSend {
         id: String,
@@ -195,7 +190,6 @@ impl ClientMessage {
             Self::AgentTaskReq { id, .. } => id,
             Self::AgentUsageReq { id, .. } => id,
             Self::AgentLogReq { id, .. } => id,
-            Self::AgentMclReq { id, .. } => id,
             Self::AgentDriverSend { id, .. }
             | Self::AgentMessageSend { id, .. }
             | Self::AgentEvaluate { id, .. }
@@ -381,21 +375,6 @@ pub enum ServerMessage {
         address: AddressDto,
 
         records: Vec<AgentLogRecordDto>,
-    },
-    AgentMclRes {
-        id: String,
-        success: bool,
-        address: AddressDto,
-
-        records: Option<Vec<AgentMclRecordDto>>,
-        next_before_sequence: Option<u64>,
-        next_after_sequence: Option<u64>,
-        error: Option<ProtocolErrorDto>,
-    },
-    AgentMclSync {
-        address: AddressDto,
-
-        records: Vec<AgentMclRecordDto>,
     },
     AgentMessageChunkSync {
         address: AddressDto,
@@ -629,27 +608,6 @@ pub(crate) enum ServerWire {
 
         records: Vec<AgentLogRecordDto>,
     },
-    #[serde(rename = "agent.mcl.res")]
-    AgentMclRes {
-        id: String,
-        success: bool,
-        address: AddressDto,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        records: Option<Vec<AgentMclRecordDto>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_before_sequence: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_after_sequence: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<ProtocolErrorDto>,
-    },
-    #[serde(rename = "agent.mcl.sync")]
-    AgentMclSync {
-        address: AddressDto,
-
-        records: Vec<AgentMclRecordDto>,
-    },
     #[serde(rename = "agent.message.chunk.sync")]
     AgentMessageChunkSync {
         address: AddressDto,
@@ -859,28 +817,6 @@ impl From<ServerMessage> for ServerWire {
             },
             ServerMessage::AgentLogSync { address, records } => {
                 Self::AgentLogSync { address, records }
-            }
-            ServerMessage::AgentMclRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            } => Self::AgentMclRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            },
-            ServerMessage::AgentMclSync { address, records } => {
-                Self::AgentMclSync { address, records }
             }
             ServerMessage::AgentMessageChunkSync {
                 address,
@@ -1104,28 +1040,6 @@ impl From<ServerWire> for ServerMessage {
             ServerWire::AgentLogSync { address, records } => {
                 Self::AgentLogSync { address, records }
             }
-            ServerWire::AgentMclRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            } => Self::AgentMclRes {
-                id,
-                success,
-                address,
-
-                records,
-                next_before_sequence,
-                next_after_sequence,
-                error,
-            },
-            ServerWire::AgentMclSync { address, records } => {
-                Self::AgentMclSync { address, records }
-            }
             ServerWire::AgentMessageChunkSync {
                 address,
                 turn,
@@ -1264,10 +1178,7 @@ impl Serialize for ServerMessage {
         let mut value = serde_json::to_value(ServerWire::from(self.clone()))
             .map_err(serde::ser::Error::custom)?;
         if value.get("success") == Some(&Value::Bool(true))
-            && matches!(
-                value["type"].as_str(),
-                Some("agent.log.res" | "agent.mcl.res")
-            )
+            && matches!(value["type"].as_str(), Some("agent.log.res"))
         {
             for key in ["next_before_sequence", "next_after_sequence"] {
                 value
@@ -1330,8 +1241,6 @@ impl ServerMessage {
             Self::AgentUsageSync { .. } => None,
             Self::AgentLogRes { id, .. } => Some(id),
             Self::AgentLogSync { .. } => None,
-            Self::AgentMclRes { id, .. } => Some(id),
-            Self::AgentMclSync { .. } => None,
             Self::AgentMessageChunkSync { .. } => None,
             Self::AgentDriverNotify { .. }
             | Self::AgentBlockSync { .. }
@@ -1632,16 +1541,6 @@ pub struct AgentLogRecordDto {
     pub origin: Option<String>,
     pub raw_error: Option<String>,
     pub traceback: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentMclRecordDto {
-    pub sequence: u64,
-    pub created_at_ms: u64,
-    pub source: AddressDto,
-    pub turn: Option<String>,
-    pub content: String,
-    pub payload: Value,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

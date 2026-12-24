@@ -176,23 +176,3 @@ export function imageSource(image: UserImage): string {
 export function wireImages(images: UserImage[]): UserImage[] {
   return images.map(({ media_type, data }) => ({ media_type, data }));
 }
-// Hide binary payloads wherever history/audit metadata is rendered as text.
-export function metadataText(value: unknown): string {
-  return JSON.stringify(
-    value,
-    (_key, item: unknown) => {
-      if (
-        item &&
-        typeof item === 'object' &&
-        'media_type' in item &&
-        'data' in item &&
-        typeof item.media_type === 'string' &&
-        item.media_type.startsWith('image/')
-      ) {
-        return { ...item, data: '[image data omitted]' };
-      }
-      return item;
-    },
-    2,
-  );
-}

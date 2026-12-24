@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use storage_core::*;
 
 #[test]
-fn new_database_contains_only_v10_tables_and_reopens() {
+fn new_database_contains_only_v11_tables_and_reopens() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.sqlite");
     drop(open_storage(&path, &directory.path().join("settings.toml"), "").unwrap());
@@ -22,7 +22,6 @@ fn new_database_contains_only_v10_tables_and_reopens() {
             "agent_session",
             "agent_usage",
             "block_snapshots",
-            "mcl_records",
             "page_pool",
             "pages",
             "snapshot_intent"
@@ -61,7 +60,7 @@ fn new_database_contains_only_v10_tables_and_reopens() {
             "created_at_ms",
         ]
     );
-    assert_eq!(SCHEMA_VERSION, 10);
+    assert_eq!(SCHEMA_VERSION, 11);
     assert_eq!(
         db.query_row(
             "SELECT length(identity) FROM page_pool WHERE id=1",
@@ -124,7 +123,7 @@ fn old_three_table_database_is_rejected_without_alter_or_backup() {
         .err()
         .unwrap();
     assert_eq!(error.kind, StorageErrorKind::SchemaMismatch);
-    assert!(error.message.contains("version 10"));
+    assert!(error.message.contains("version 11"));
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }
@@ -212,6 +211,8 @@ fn old_versions_or_legacy_block_mapping_is_rejected_without_migration() {
         "PRAGMA user_version=7",
         "PRAGMA user_version=8",
         "PRAGMA user_version=9",
+        "PRAGMA user_version=10",
+        "CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY)",
         "DROP TABLE agent_data;PRAGMA user_version=8",
         "DROP TABLE agent_data",
         "ALTER TABLE agent_data ADD COLUMN unexpected TEXT",

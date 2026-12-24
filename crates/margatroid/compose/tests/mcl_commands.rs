@@ -409,15 +409,6 @@ impl Fixture {
             .unwrap()
     }
 
-    fn audits(&self) -> Vec<storage_core::HistoryRecord> {
-        let StorageValue::HistoryEntries(entries) =
-            execute_storage(self.storage(), StorageOperation::ReadMclRecords).unwrap()
-        else {
-            panic!("mcl records")
-        };
-        entries.into_iter().map(|entry| entry.record).collect()
-    }
-
     // A gateway reply can arrive just before the supervisor releases its permit.
     async fn drain(&self) -> Result<(), agent_core::AgentError> {
         tokio::time::timeout(Duration::from_secs(5), self.agent().operations().drain())
@@ -765,23 +756,6 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     .unwrap();
     assert!(result.empty());
     assert_eq!(f.inference.lock().unwrap().len(), 1);
-    let audits = f.audits();
-    assert_eq!(
-        audits
-            .iter()
-            .map(|a| a.payload["operation"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["block.create", "block.set", "eval", "inference", "toolcall"]
-    );
-    for audit in audits {
-        assert_eq!(audit.source.as_deref(), Some("/clients/frontend"));
-        assert_eq!(audit.content, audit.payload["operation"]);
-        assert_eq!(audit.payload["succeeded"], true);
-        for field in ["arguments", "instruction", "messages"] {
-            assert!(audit.payload.get(field).is_none());
-        }
-        assert!(!audit.payload.to_string().contains("private input"));
-    }
     let queue = f.agent().operations().clone();
     f.drain().await.unwrap();
     assert_eq!((queue.pending(), queue.active()), (0, 0));
@@ -951,7 +925,6 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
     })
     .await;
     assert!(f.read("pending").await.is_empty());
-    assert!(f.audits().iter().any(|r| r.payload["succeeded"] == false));
 }
 
 #[tokio::test]
@@ -1379,13 +1352,6 @@ async fn start_turn_is_idempotent_and_free_calls_never_inherit_it() {
         assert_eq!(result[0]["failed"], false);
         assert_eq!(result[0]["tool_call_id"], "free-tool");
     }
-    let audits = f
-        .audits()
-        .into_iter()
-        .filter(|a| matches!(a.content.as_str(), "inference" | "toolcall"))
-        .collect::<Vec<_>>();
-    assert_eq!(audits.len(), 4);
-    assert!(audits.iter().all(|a| a.turn.is_none()));
     assert_eq!(f.inference_submissions.lock().unwrap().len(), 2);
     assert_eq!(f.tool_submissions.lock().unwrap().len(), 2);
     assert!(f.tools.lock().unwrap().iter().all(|r| r.turn.is_none()));
@@ -1395,7 +1361,6 @@ async fn start_turn_is_idempotent_and_free_calls_never_inherit_it() {
         .await
         .unwrap();
     assert_eq!(f.inference.lock().unwrap().last().unwrap().turn, turn);
-    assert_eq!(f.audits().last().unwrap().turn, turn);
 }
 
 #[tokio::test]
@@ -1559,7 +1524,6 @@ async fn malformed_identifiable_arguments_fail_locally_but_ambiguous_batches_nev
     }
     assert_eq!(f.tool_submissions.lock().unwrap().len(), 2);
     assert_eq!(storage_core::token_usage(f.storage()).inference_count, 0);
-    assert_eq!(f.audits().last().unwrap().payload["succeeded"], false);
 }
 
 #[tokio::test]
@@ -1733,17 +1697,11 @@ async fn reused_call_id_creates_distinct_background_tasks() {
     };
     let read = || gateway.call(source.clone(), f.owner, Default::default(), eval("[]"));
     assert!(drive(&mut f.app, read()).await.unwrap().empty());
-    let audits = f.audits();
-    assert_eq!(
-        audits.last().unwrap().payload["source_instance"],
-        task.execution_id()
-    );
     task.cancel();
     assert_eq!(
         drive(&mut f.app, read()).await.unwrap_err().kind,
         "SourceInvalid"
     );
-    assert_eq!(f.audits().len(), audits.len());
 }
 
 #[tokio::test]
@@ -1790,11 +1748,6 @@ async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation(
     );
     assert!(Expression::parse("@name").is_err());
     assert!(f.imports.lock().unwrap().is_empty());
-    assert!(
-        f.audits()
-            .iter()
-            .all(|r| !r.payload.to_string().contains("scope/name"))
-    );
 }
 
 #[tokio::test]
@@ -1894,7 +1847,7 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
 }
 
 #[tokio::test]
-async fn raw_settings_edits_detect_key_writes_and_do_not_activate_or_audit_secrets() {
+async fn raw_settings_edits_detect_key_writes_and_do_not_activate_model() {
     let mut f = Fixture::new();
     let before = f.value(Host::ConfigRead).await;
     let content = "# preserve this\n[execution]\nwrapper = 'not-imported'\n[web]\nkey = 'private-test-value'\n";
@@ -1920,8 +1873,6 @@ async fn raw_settings_edits_detect_key_writes_and_do_not_activate_or_audit_secre
             .get("wrapper")
             .is_none()
     );
-    let audit = execute_storage(f.storage(), StorageOperation::ReadMclRecords).unwrap();
-    assert!(!format!("{audit:?}").contains("private-test-value"));
 }
 
 #[tokio::test]
@@ -1997,17 +1948,10 @@ async fn queued_config_reads_see_actual_prior_commits_and_ids_are_reserved_until
     drive(&mut f.app, submit("one", Host::ConfigGet))
         .await
         .unwrap();
-    assert_eq!(
-        f.audits()
-            .iter()
-            .filter(|r| r.payload["id"] == "one")
-            .count(),
-        2
-    );
 }
 
 #[tokio::test]
-async fn source_validation_precedes_writes_and_audits_use_real_driver_identity() {
+async fn source_validation_precedes_writes_and_checks_real_driver_identity() {
     let mut f = Fixture::new();
     let _ready = f.vm("live-vm");
     let g = f.gateway();
@@ -2037,7 +1981,6 @@ async fn source_validation_precedes_writes_and_audits_use_real_driver_identity()
         .unwrap_err();
         assert_eq!(error.kind, "SourceInvalid");
     }
-    assert!(f.audits().is_empty());
     let reply = drive(
         &mut f.app,
         g.host_with_id(
@@ -2051,23 +1994,40 @@ async fn source_validation_precedes_writes_and_audits_use_real_driver_identity()
     .await
     .unwrap();
     assert!(value(reply).get("unexpected").is_none());
-    let audits = f.audits();
-    assert_eq!(audits.len(), 1);
-    let r = &audits[0];
-    assert_eq!(r.source.as_deref(), Some("/unit/test"));
-    assert_eq!(r.payload["id"], "driver-read");
-    assert_eq!(r.payload["operation"], "config.get");
-    assert_eq!(r.payload["source_instance"], "live-vm");
 }
 
 #[tokio::test]
-async fn audit_failure_after_execution_reports_commit_unknown_and_fails_drain() {
+async fn read_only_commands_do_not_write_and_real_effect_storage_failures_still_fail_drain() {
     let mut f = Fixture::new();
-    storage_core::close_storage(f.storage()).unwrap();
-    let failure = f.host(Host::StartTurn).await.unwrap_err();
+    f.create("recent").await;
+    f.set("recent", json!([user("hello")])).await;
+    let db = rusqlite::Connection::open(f.storage().data_dir().join("agent.sqlite")).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, u64>(0))
+            .unwrap()
+    };
+    let before = version();
+    // Hold the only write slot. Reads and in-memory state changes must still finish.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let turn = f.start().await;
+    assert_eq!(f.read("recent").await[0]["content"], "hello");
+    f.value(Host::ConfigGet).await;
+    f.value(Host::FinishTurn(turn)).await;
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(version(), before);
+    assert!(
+        storage_core::read_agent_logs(f.storage(), None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    db.execute_batch("CREATE TRIGGER fail_page BEFORE INSERT ON pages BEGIN SELECT RAISE(ABORT,'page storage failure'); END;").unwrap();
+    let failure = f
+        .call(infer(json!([user("hello")]), None))
+        .await
+        .unwrap_err();
     assert_eq!(failure.kind, "CommitUnknown");
-    assert!(failure.message.contains("audit"));
-    assert!(f.agent().turn().is_some());
+    assert!(failure.message.contains("page storage failure"));
+    assert_eq!(f.inference.lock().unwrap().len(), 1);
     assert_eq!(
         f.drain().await.unwrap_err().kind,
         agent_core::AgentErrorKind::CleanupFailed
@@ -2109,7 +2069,7 @@ async fn ready_and_send_use_the_bound_creator_mailbox_without_a_vm() {
 }
 
 #[tokio::test]
-async fn only_the_creator_can_publish_state_and_notifications_without_auditing_payloads() {
+async fn only_the_creator_can_publish_state_and_notifications() {
     let mut f = Fixture::new();
     let _input = f.bind_creator();
     let updates = Arc::new(Mutex::new(Vec::new()));
@@ -2152,18 +2112,6 @@ async fn only_the_creator_can_publish_state_and_notifications_without_auditing_p
         [DriverState(Some(value)), Notification(notice), DriverState(None)]
             if value == &state && notice == &event
     ));
-    let audits = f.audits();
-    assert!(
-        audits
-            .iter()
-            .all(|r| !r.payload.to_string().contains("private"))
-    );
-    let outcomes: Vec<_> = audits
-        .iter()
-        .filter(|r| r.content.starts_with("agent.driver."))
-        .map(|r| r.payload["succeeded"].as_bool().unwrap())
-        .collect();
-    assert_eq!(outcomes, [false, true, false, true, true]);
 }
 
 #[tokio::test]
@@ -3010,13 +2958,6 @@ async fn real_driver_continues_after_interruptions_without_persisting_thinking_o
     );
     assert_eq!(last.messages.len(), 7);
     assert_eq!(pages(), 3);
-    assert_eq!(
-        f.audits()
-            .iter()
-            .filter(|r| r.content == "toolcall")
-            .count(),
-        1
-    );
     last.reply
         .lock()
         .unwrap()
@@ -3095,13 +3036,6 @@ async fn real_driver_recovers_missing_and_cleaned_targets_in_a_mixed_batch() {
         assert_eq!(content, row["content"].as_str().unwrap());
         assert_eq!(*failed, i != 1);
     }
-    assert_eq!(
-        f.audits()
-            .iter()
-            .filter(|a| a.content == "block.append")
-            .count(),
-        2
-    );
     assert!(f.tool_submissions.lock().unwrap().is_empty());
     second
         .reply
@@ -3163,17 +3097,6 @@ async fn real_driver_does_not_publish_partial_groups_on_missing_task_collection(
     let db = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
     let rows = storage_core::read_block_versioned(&db, "recent").unwrap().0;
     assert_driver_input(&rows, "run tools");
-    let StorageValue::HistoryEntries(records) =
-        execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
-    else {
-        unreachable!()
-    };
-    let effects = records
-        .iter()
-        .filter(|r| r.record.content == "toolcall")
-        .collect::<Vec<_>>();
-    assert_eq!(effects.len(), 1);
-    assert_eq!(effects[0].record.payload["error"], "TaskMissing");
     assert!(
         storage_core::read_agent_logs(&db, None, 100)
             .unwrap()
@@ -3213,24 +3136,6 @@ async fn real_driver_group_append_rolls_back_if_a_result_pointer_cannot_be_inser
         &storage_core::read_block_versioned(&db, "recent").unwrap().0,
         "run tools",
     );
-    let StorageValue::HistoryEntries(records) =
-        execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
-    else {
-        unreachable!()
-    };
-    assert_eq!(
-        records
-            .iter()
-            .filter(|r| r.record.content == "toolcall")
-            .count(),
-        1
-    );
-    let append = records
-        .iter()
-        .rev()
-        .find(|r| r.record.content == "block.append")
-        .unwrap();
-    assert_eq!(append.record.payload["succeeded"], false);
     assert!(
         !storage_core::read_agent_logs(&db, None, 100)
             .unwrap()
@@ -3276,11 +3181,6 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
             tick_until(&mut fixture.app, || active.cancel.is_cancelled()).await;
             assert!(!active.is_finished());
             assert_eq!(recorded.lock().unwrap().len(), 1);
-            let audits = fixture.audits();
-            let last = audits.last().unwrap();
-            assert_eq!(last.payload["operation"], "inference");
-            assert_eq!(last.payload["id"], request.id);
-            assert_eq!(last.payload["error"], "CleanupFailed");
             assert!(notifications.lock().unwrap().is_empty());
             let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
             assert!(
@@ -3331,12 +3231,6 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
         assert_eq!(
             fixture.read("recent").await.len(),
             if retry { 2 } else { 1 }
-        );
-        assert!(
-            fixture
-                .audits()
-                .iter()
-                .all(|r| !r.payload.to_string().contains("safe inference failure"))
         );
         let logs = storage_core::read_agent_logs(fixture.storage(), None, 100).unwrap();
         assert!(
@@ -3446,5 +3340,4 @@ async fn late_inference_failure_does_not_finish_a_replacement_turn() {
         .unwrap();
     assert_eq!(drive(&mut f.app, job).await.unwrap_err().kind, "Timeout");
     assert_eq!(f.agent().turn().as_ref(), Some(&next));
-    assert_eq!(f.audits().last().unwrap().turn.as_ref(), Some(&turn));
 }

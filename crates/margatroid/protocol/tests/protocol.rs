@@ -54,7 +54,6 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ("agent.task.req", target()),
         ("agent.usage.req", target()),
         ("agent.log.req", target()),
-        ("agent.mcl.req", target()),
         ("agent.config.get", target()),
         ("agent.config.read", target()),
         (
@@ -133,7 +132,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 42);
+    assert_eq!(cases.len(), 41);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -439,7 +438,8 @@ fn retired_types_fields_and_invalid_envelopes_are_not_accepted() {
 
 #[test]
 fn record_queries_use_exclusive_bounds_and_positive_limits() {
-    for kind in ["agent.log.req", "agent.mcl.req"] {
+    {
+        let kind = "agent.log.req";
         let mut request = target();
         request["after_sequence"] = json!(10);
         request["before_sequence"] = json!(21);
@@ -545,13 +545,13 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
         json!({"type":"agent.driver.notify","address":"/demo/coder","value":{"type":"compact","images":true}}),
         json!({"type":"agent.block.sync","address":"/demo/coder","revision":u64::MAX}),
     ]);
-    for kind in ["agent.log.res", "agent.mcl.res"] {
+    {
+        let kind = "agent.log.res";
         cases.push(json!({"type":kind,"id":"request-1","success":true,"address":"/demo/coder","records":[],"next_before_sequence":null,"next_after_sequence":null}));
     }
     cases.push(json!({"type":"agent.log.sync","address":"/demo/coder","records":[{"sequence":1,"created_at_ms":0,"level":"info","source":"driver","stage":"execute","message":"ready","details_json":null,"context_json":null,"origin":null,"raw_error":null,"traceback":null}]}));
-    cases.push(json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":2,"created_at_ms":0,"source":"client:1:browser","turn":null,"content":"CONFIG GET","payload":{"text":"CONFIG GET"}}]}));
     cases.push(json!({"type":"resource.res","id":"query","success":true,"resources":[]}));
-    assert_eq!(cases.len(), 34);
+    assert_eq!(cases.len(), 32);
     for raw in cases {
         let message: ServerMessage =
             serde_json::from_value(raw.clone()).unwrap_or_else(|e| panic!("{}: {e}", raw["type"]));
@@ -1524,5 +1524,16 @@ fn driver_values_are_opaque_and_notifications_are_not_replies() {
         json!({"type":"agent.history.res","id":"r","address":"/demo/coder","success":true,"records":[],"next_after_sequence":null,"next_before_sequence":null}),
     ] {
         assert!(serde_json::from_value::<ServerMessage>(invalid).is_err());
+    }
+}
+
+#[test]
+fn removed_audit_frames_are_not_accepted() {
+    assert!(parse("agent.mcl.req", target()).is_err());
+    for frame in [
+        json!({"type":"agent.mcl.res","address":"/demo/coder","success":true,"id":"r","records":[],"next_before_sequence":null,"next_after_sequence":null}),
+        json!({"type":"agent.mcl.sync","address":"/demo/coder","records":[{"sequence":1,"turn":null,"source":"/demo","content":"eval","created_at_ms":1,"payload":{}}]}),
+    ] {
+        assert!(serde_json::from_value::<ServerMessage>(frame).is_err());
     }
 }

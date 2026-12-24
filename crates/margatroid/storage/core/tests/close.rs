@@ -53,7 +53,6 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
             StorageOperation::DeleteConfig {
                 path: "answer".into(),
             },
-            StorageOperation::ReadMclRecords,
             StorageOperation::CreateBlock {
                 name: "after-close".into(),
             },
@@ -70,10 +69,6 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
         );
         assert_eq!(
             with_pages(closed, |_| Ok(())).unwrap_err().kind,
-            StorageErrorKind::Closed
-        );
-        assert_eq!(
-            read_mcl_page(closed, page()).unwrap_err().kind,
             StorageErrorKind::Closed
         );
         assert_eq!(

@@ -5,14 +5,14 @@ use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::{App, Entity, World};
 use futures_util::{FutureExt, future::BoxFuture};
 use margatroid_message::MessageSequence;
-use mcl_core::{EffectStep, MclSource, MessageAction, MessageCall, MessageFailure, MessageGateway};
 use mcl_core::{HostAction, HostCall, HostOutput};
+use mcl_core::{MclSource, MessageAction, MessageCall, MessageFailure, MessageGateway};
 use std::{
     collections::{BTreeSet, VecDeque},
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
 };
-use storage_core::{AgentStorage, HistoryRecord, StorageOperation};
+use storage_core::AgentStorage;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -241,20 +241,6 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             );
             continue;
         };
-        let agent = world.get_component::<Agent>(target).unwrap();
-
-        let (name, turn) = match &call.action {
-            Action::Message(MessageAction::Evaluate(_)) => ("eval", agent.turn().clone()),
-            Action::Host(action) => (control::name(action), agent.turn().clone()),
-            Action::Message(MessageAction::Execute(step, _)) => (
-                step.name(),
-                match step.as_ref() {
-                    EffectStep::ToolCall { turn } | EffectStep::Inference { turn, .. } => {
-                        turn.clone()
-                    }
-                },
-            ),
-        };
         let Call {
             id,
             source,
@@ -264,8 +250,6 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             ..
         } = call;
         let (tx, rx) = oneshot::channel::<(Result<Work, MessageFailure>, Reply, OperationPermit)>();
-        let storage_for_audit = storage.clone();
-        let audit_id = id.clone();
         let token = cancel.clone();
         // Reserve supervision before emitting any irreversible domain work.
         let Some(runtime) = world.get_resource::<AsyncRuntimeHandle>() else {
@@ -276,7 +260,6 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             );
             continue;
         };
-        let audit_source = source.clone();
         let supervise = async move {
             let Ok((prepared, reply, permit)) = rx.await else {
                 return;
@@ -299,35 +282,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                         "message operation panicked",
                     ))
                 });
-            let record = HistoryRecord {
-                source: Some(audit_source.audit_identity().to_owned()),
-                turn,
-                kind: "mcl".into(),
-                content: name.into(),
-                payload: serde_json::json!({
-                    "id":audit_id,"text":name,"operation":name,"source_instance":audit_source.instance(),
-                    "succeeded":outcome.is_ok(),"count":outcome.as_ref().ok().and_then(|out|if let HostOutput::Message(m)=out{Some(m.len())}else{None}),
-                    "error":outcome.as_ref().err().map(|e|&e.kind)
-                }),
-                created_at_ms: None,
-            };
-            let audit = tokio::task::spawn_blocking(move || {
-                storage_core::execute_storage(
-                    &storage_for_audit,
-                    StorageOperation::AppendHistory {
-                        records: vec![record],
-                    },
-                )
-            })
-            .await;
-            let result = match audit {
-                Ok(Ok(_)) => outcome,
-                _ => Err(MessageFailure::new(
-                    "CommitUnknown",
-                    "operation executed but audit was not confirmed",
-                )),
-            };
-            settle(reply, permit, result);
+            settle(reply, permit, outcome);
         };
         if let Err(error) = runtime.spawn(supervise) {
             settle(

@@ -318,7 +318,7 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
     stop(&mut app, "/demo/coder").await;
     assert!(!old_storage.is_open());
     assert!(
-        storage_core::execute_storage(&old_storage, storage_core::StorageOperation::ReadMclRecords)
+        storage_core::execute_storage(&old_storage, storage_core::StorageOperation::ReadConfig)
             .is_err()
     );
     let (second, reused, source) = mount(&mut app, workspace, "coder", "driver-two").await;

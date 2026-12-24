@@ -58,7 +58,6 @@ import {
   importImage,
   validateImageBudget,
   wireImages,
-  metadataText,
   type DraftImage,
 } from "@/lib/images";
 
@@ -92,7 +91,6 @@ const {
   visibleMessages,
   memoryHasOlder,
   selectedMemoryError,
-  selectedMclEntries,
   selectedSessionLogs,
   agentLogHistoryLoaded,
   modelOptions,
@@ -107,9 +105,7 @@ const processPlaceholder = computed(() =>
   ),
 );
 const conversationMessages = computed(() =>
-  buildConversationMessages(
-    visibleMessages.value.filter((message) => !isMcLRecord(message)),
-  ),
+  buildConversationMessages(visibleMessages.value),
 );
 const conversationNodes = computed(() =>
   buildTranscriptNodes(conversationMessages.value),
@@ -244,7 +240,6 @@ const toolsOpen = ref(false);
 const advancedOpen = ref(false);
 const sidebarOpen = ref(false);
 const activityOpen = ref(false);
-const activityTab = ref<"activity" | "mcl">("activity");
 const settingsOpen = ref(false);
 const settingsTab = ref<"connection" | "models">("connection");
 const logFilter = ref<"all" | "errors">("all");
@@ -574,10 +569,6 @@ function handleComposerWheel(event: WheelEvent) {
   list.scrollTop += event.deltaY;
 }
 
-function formatTime(timestamp: number) {
-  return formatRecordTime(timestamp);
-}
-
 function formatLogTime(timestamp: number) {
   return formatRecordTime(timestamp, true);
 }
@@ -616,12 +607,6 @@ async function copyMessage(message: ConversationEntry) {
     if (copiedKey.value === message.key) copiedKey.value = "";
   }, 1200);
 }
-
-function isMcLRecord(message: ConversationEntry) {
-  return message.role === "record" && message.kind === "mcl";
-}
-
-const mclRecords = computed(() => selectedMclEntries.value);
 
 </script>
 
@@ -850,54 +835,7 @@ const mclRecords = computed(() => selectedMclEntries.value);
           <X :size="17" />
         </button>
       </div>
-      <div class="activity-tabs" role="tablist" aria-label="Audit panel">
-        <button
-          id="activity-tab"
-          type="button"
-          role="tab"
-          :aria-selected="activityTab === 'activity'"
-          aria-controls="activity-tabpanel"
-          :class="{ active: activityTab === 'activity' }"
-          @click="activityTab = 'activity'"
-        >
-          Activity
-        </button>
-        <button
-          id="mcl-tab"
-          type="button"
-          role="tab"
-          :aria-selected="activityTab === 'mcl'"
-          aria-controls="mcl-tabpanel"
-          :class="{ active: activityTab === 'mcl' }"
-          @click="activityTab = 'mcl'"
-        >
-          Audit <span>{{ mclRecords.length }}</span>
-        </button>
-      </div>
       <div
-        v-if="activityTab === 'mcl'"
-        id="mcl-tabpanel"
-        class="activity-list"
-        role="tabpanel"
-        aria-labelledby="mcl-tab"
-      >
-        <p v-if="!mclRecords.length" class="activity-empty">
-          No operation audit records for the selected agent
-        </p>
-        <details
-          v-for="record in mclRecords"
-          :key="record.key"
-          class="mcl-audit-entry"
-        >
-          <summary>
-            #{{ record.sequence }} · {{ record.content || "operation" }} ·
-            {{ formatTime(record.timestamp) }}
-          </summary>
-          <pre>{{ metadataText(record.payload) }}</pre>
-        </details>
-      </div>
-      <div
-        v-if="activityTab === 'activity'"
         class="activity-filter"
         role="group"
         aria-label="Filter activity"
@@ -930,13 +868,7 @@ const mclRecords = computed(() => selectedMclEntries.value);
           Load history
         </button>
       </div>
-      <div
-        v-if="activityTab === 'activity'"
-        id="activity-tabpanel"
-        class="activity-list"
-        role="tabpanel"
-        aria-labelledby="activity-tab"
-      >
+      <div class="activity-list">
         <div v-if="!displayedLogs.length" class="activity-empty">
           <Activity :size="18" />
           <span>No runtime events</span>
@@ -955,7 +887,6 @@ const mclRecords = computed(() => selectedMclEntries.value);
         </div>
       </div>
       <button
-        v-if="activityTab === 'activity'"
         class="activity-clear"
         type="button"
         @click="store.clearLogs"

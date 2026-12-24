@@ -13,7 +13,6 @@ export type TranscriptRowKind =
   | 'error'
   | 'tool'
   | 'toolResult'
-  | 'recordData'
   | 'tagGroup'
   | 'meta';
 
@@ -206,11 +205,6 @@ export function buildTranscriptRows(messages: readonly DisplayMessage[]): Transc
       push('toolResult');
       continue;
     }
-    if (message.role === 'record') {
-      if (messageHasContent(message)) push('content');
-      if (message.payload !== null) push('recordData');
-      continue;
-    }
     if (message.content) push('content');
   }
   return rows;
@@ -223,8 +217,7 @@ export function isGroupableTranscriptRow(row: TranscriptRow): boolean {
   return (
     row.kind === 'thinking' ||
     row.kind === 'tool' ||
-    row.kind === 'toolResult' ||
-    row.kind === 'recordData'
+    row.kind === 'toolResult'
   );
 }
 
@@ -253,7 +246,6 @@ export function collapsedGroupPreview(
     return { kind: 'tool', text: row.tool ? toolCallLabel(row.tool) : 'Tool call' };
   if (row.kind === 'toolResult')
     return { kind: 'toolResult', text: row.message.toolName || 'Tool result' };
-  if (row.kind === 'recordData') return { kind: 'recordData', text: 'Record data' };
   if (row.kind === 'tagGroup')
     return { kind: 'tagGroup', text: tagGroupLabel(row.message.tagGroup) };
   return null;

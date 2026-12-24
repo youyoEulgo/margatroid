@@ -93,22 +93,6 @@ pub(crate) fn page<T>(
     })
 }
 
-pub fn read_mcl_page(
-    storage: &AgentStorage,
-    query: RecordRange,
-) -> Result<RecordPage<StoredHistoryRecord>, StorageError> {
-    read(storage, |db| {
-        page(db, "mcl_records", query, |db, id| {
-            db.query_row(
-                "SELECT sequence,source,turn,content,payload,created_at_ms FROM mcl_records WHERE sequence=?1",
-                [id],
-                |row| Ok(mcl_record(row)),
-            )
-            .map_err(read_err)?
-        })
-    })
-}
-
 pub fn read_agent_log_page(
     storage: &AgentStorage,
     query: RecordRange,
@@ -128,19 +112,14 @@ pub fn read_agent_log_page(
 }
 
 pub(crate) fn record_watermarks(db: &Connection) -> Result<RecordWatermarks, StorageError> {
-    let max = |table: &str| {
-        db.query_row(
-            &format!("SELECT coalesce(max(sequence),0) FROM {table}"),
+    let agent_log = db
+        .query_row(
+            "SELECT coalesce(max(sequence),0) FROM agent_logs",
             [],
-            |r| r.get::<_, i64>(0),
+            |r| r.get::<_, u64>(0),
         )
-        .map_err(read_err)
-        .and_then(|n| u64::try_from(n).map_err(schema_err))
-    };
-    Ok(RecordWatermarks {
-        mcl: max("mcl_records")?,
-        agent_log: max("agent_logs")?,
-    })
+        .map_err(read_err)?;
+    Ok(RecordWatermarks { agent_log })
 }
 pub fn read_record_watermarks(storage: &AgentStorage) -> Result<RecordWatermarks, StorageError> {
     read(storage, record_watermarks)
@@ -152,11 +131,11 @@ mod tests {
     #[test]
     fn actual_range_queries_use_primary_key_search_for_all_directions() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY)")
+        db.execute_batch("CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY)")
             .unwrap();
         for order in ["ASC", "DESC"] {
             for upper in ["<", "<="] {
-                let sql = page_sql("mcl_records", order, upper);
+                let sql = page_sql("agent_logs", order, upper);
                 let plan = db
                     .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                     .unwrap()

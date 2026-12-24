@@ -16,7 +16,7 @@ System分别列出请求事件、结果事件、任务提交及oneshot回复，�
 # system      plugin/src/system.rs  请求路由
 # handler     plugin/src/handler.rs  句柄取得、worker提交与回复
 # types       plugin/src/types.rs  异步上下文和回复守卫
-# types pub   core/src/types.rs；core/src/page_store.rs；core/src/blocks.rs；core/src/messages.rs  Block、设置、审计、Agent日志及推理会话状态类型
+# types pub   core/src/types.rs；core/src/page_store.rs；core/src/blocks.rs；core/src/messages.rs  Block、设置、Agent日志及推理会话状态类型
 # error       core/src/error.rs  StorageError
 ```
 
@@ -67,7 +67,7 @@ PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageErro
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
 
-        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非10版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
+        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非11版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
 
 get_agent_data(storage: &AgentStorage, key: &str, public_only: bool) -> Result<Option<serde_json::Value>, StorageError>
     行为：validate_agent_data_key后调用agent_data_transaction(storage,false,...)，按key精确查询value；public_only时SQL仅匹配visibility='workspace'。无匹配返回None，否则将文本反序列化为Some(value)，含JSON null；查询或解码失败返回ReadFailed。
@@ -94,14 +94,12 @@ close_storage(storage: &AgentStorage) -> Result<(), StorageError>
 
 execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<StorageValue, StorageError>
     行为：
-        取得共享受理门并检查非retired且Connection存在，关闭后统一返回Closed；再按StorageOperation分派；Block操作通过共享受理门解析timeline，管理库操作使用管理库事务，设置操作使用设置文件锁
+        取得共享受理门并检查非retired且Connection存在，关闭后统一返回Closed；再按StorageOperation分派；Block操作通过共享受理门解析timeline，设置操作使用设置文件锁
         设置在settings_lock内调用config_operation，逐次读取UTF-8原文，持锁至操作结束；ReadConfig解析为Config，ReadConfigText不解析，返回ConfigText，revision为原文字节SHA-256的64位小写十六进制串。
         UpdateConfig依次拒绝content超过1048576字节(ConfigInvalid)、revision与当前原文摘要不相等(ConfigConflict)、content无法解析为TOML表(ConfigInvalid)；parse_config有有效错误位置时只报告从1开始的行和字符列，不回显原文或提交内容。成功按content原字节调用atomic_write(replace=true)，返回Unit。
         SetConfig/DeleteConfig调用edit_config，以toml_edit解析原文，按点拆分路径，拒绝空段、段首尾空白及方括号(ConfigPathInvalid)。已有值按span替换，普通表内独立赋值按所在行范围删除；其余用可编辑文档操作普通表和内联表，保留BOM、末尾换行习惯，原文含CRLF时用CRLF输出。
         SetConfig补齐缺少的父表，DeleteConfig缺父表或末键时直接返回Unit不写文件；中间段非表返回ConfigTypeMismatch。修改结果重新校验TOML后调用atomic_write(replace=true)，返回Unit。
         Block操作通过with_pages调用blocks::execute，不重复取得管理锁。
-        AppendHistory在IMMEDIATE事务调用database_operation，仅接受kind=mcl，source非空且无控制字符，payload.text为字符串；created_at_ms缺省取当前毫秒，超过i64上限拒绝。每条取mcl_records最大sequence加一，空表从1开始，必须插入一行。事务内取得水位，整批确认提交后调用publish_record_changes，不更新usage。
-        ReadMclRecords在DEFERRED事务按sequence升序读全部审计记录，逐行用mcl_record还原source、turn、content、payload和时间，验证payload，返回HistoryEntries。
 
 record_usage(storage: &AgentStorage, usage: &margatroid_message::TokenUsage) -> Result<(), StorageError>
     行为：持管理连接锁检查开放状态，IMMEDIATE事务中load_usage读取单行累计值；revision加一，溢出失败，inference_count同步等于revision。输入和输出token按u64饱和相加；仅cache_hit_tokens为Some时饱和累计命中数及对应输入，含显式0。序列化并UPDATE id=1，要求命中一行。finish_transaction确认提交后在锁内publish_usage；失败不通知，不改变记录水位。
@@ -112,7 +110,7 @@ append_agent_log(storage: &AgentStorage, record: AgentLogRecord) -> Result<Store
         校验level、source及JSON对象，缺省created_at_ms取真实写入时间
         以agent_logs自身MAX(sequence)+1分配序号，空表从1开始；超过SQLite整数范围返回错误
         SQLite INTEGER PRIMARY KEY不使用AUTOINCREMENT；提交成功后用新增日志真实sequence调用publish_record_changes，再返回已落库记录
-        不写MCL审计、不触发推理，不派发StorageRequest或System事件
+        不触发推理，不派发StorageRequest或System事件
         异步调用方克隆AgentStorage，在spawn_blocking中调用并等待真实join，不将排队视为成功
 
 read_agent_logs(storage: &AgentStorage, after_sequence: Option<u64>, limit: usize) -> Result<Vec<StoredAgentLog>, StorageError>
@@ -120,17 +118,14 @@ read_agent_logs(storage: &AgentStorage, after_sequence: Option<u64>, limit: usiz
         同步取得独立日志读事务快照，与其他同库操作共用连接及串行锁
         None从首条读取，Some仅取sequence严格大于给定值的记录
         按sequence升序至多返回limit条，limit为0返回空数组
-        不合并MCL审计、不派发事件；异步调用方使用spawn_blocking并等待真实join
+        不派发事件；异步调用方使用spawn_blocking并等待真实join
         仅提供core诊断读取能力，不自动向LLM暴露；网络范围查询由独立分页函数提供，不改变本函数after升序语义
-
-read_mcl_page(storage: &AgentStorage, query: RecordRange) -> Result<RecordPage<StoredHistoryRecord>, StorageError>
-    行为：同一只读快照仅查询mcl_records，保留真实source、turn、操作名及审计payload，不读取消息正文表替代审计。
 
 read_agent_log_page(storage: &AgentStorage, query: RecordRange) -> Result<RecordPage<StoredAgentLog>, StorageError>
     行为：同一只读快照仅查询agent_logs，保留级别、来源、阶段、上下文及原始诊断，使用该表独立sequence，不消费日志。
 
 read_record_watermarks(storage: &AgentStorage) -> Result<RecordWatermarks, StorageError>
-    行为：在同一管理库读事务取得MCL和Agent日志各表已提交最大sequence，空表为0；只返回事实，不创建记录、不增加本地序号。
+    行为：在同一管理库读事务取得Agent日志表已提交最大sequence，空表为0；只返回事实，不创建记录、不增加本地序号。
 
 subscribe_usage(storage: &AgentStorage) -> tokio::sync::watch::Receiver<AgentTokenUsage>
     行为：返回共享usage的独立接收端，当前值及变化均为完整汇总。
@@ -163,7 +158,7 @@ snapshot_block(storage: &AgentStorage, name: Option<&str>) -> Result<(), Storage
 read_block_snapshots(storage: &AgentStorage) -> Result<serde_json::Value, StorageError>
     行为：locked中读catalog并核对文件存在，返回timeline与按ID升序的snapshots，每项包含snapshot_id、name、file_name、upstream_id。
 restore_block(storage: &AgentStorage, id: u64) -> Result<(), StorageError>
-    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，不修改agent_data、页池、用量、审计、日志、会话或设置。
+    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，不修改agent_data、页池、用量、日志、会话或设置。
 ```
 
 私有，定义于storage_core：
@@ -183,7 +178,7 @@ session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
 
 initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError>
-    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行MCL_RECORDS、AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置10，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
+    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置11，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
 load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
     行为：要求agent_usage仅一行并读取id=1的totals，反序列化完整汇总，要求revision等于inference_count、已报告缓存的输入不超过总输入，错误返回SchemaMismatch。
 
@@ -265,13 +260,12 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         main.agent_usage：id INTEGER PRIMARY KEY CHECK(id=1)、totals TEXT NOT NULL，JSON对象仅保存AgentTokenUsage汇总
         main.page_pool：唯一id=1、identity为16字节随机BLOB
         main.pages：page_id正整数主键、role、content、data、tool_call、payload、created_at_ms（可空非负整数），UPDATE和DELETE触发器拒绝修改
-        main.mcl_records：sequence、source、turn、content、payload、created_at_ms--操作审计
         main.agent_logs：sequence、created_at_ms、level、source、stage、message、details_json、context_json、origin、raw_error、traceback
         main.block_snapshots：snapshot_id主键、name唯一、upstream_id可空外键，工作库为(0,'@')，快照ID为正，上游须为既有快照
         main.snapshot_intent：singleton=1、snapshot_id、name、target_id可空外键；新库插入(1,0,'@',NULL)，回档意图有目标ID
     指针库：管理库同级snapshots/@.sqlite及snapshots/<快照名>.sqlite
         page_pool与管理库同身份，blocks(inode,name)登记全部Block，block_N(position,page_id)按位置存有序页指针，不复制正文
-    行为：管理库user_version=10，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
+    行为：管理库user_version=11，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
 ```
 
 ## 类型
@@ -440,7 +434,7 @@ AgentLogRecord：独立Agent日志写入值，公开类型
     traceback: Option<String>--自动故障格式化前的完整Lua traceback，可用时保存
 
 StoredAgentLog：持久日志返回值，公开类型
-    sequence: u64--agent_logs独立序号，不占用MCL审计sequence
+    sequence: u64--agent_logs独立序号
     record: AgentLogRecord--成功写入或读取时created_at_ms为Some真实存储值
 
 StorageOperation：机械存储操作，公开枚举
@@ -453,8 +447,6 @@ StorageOperation：机械存储操作，公开枚举
     UpdateConfig { content: String, revision: String }
     SetConfig { path: String, value: toml::Value }
     DeleteConfig { path: String }
-    AppendHistory { records: Vec<HistoryRecord> }
-    ReadMclRecords--仅MCL表
 
 MessageSelector：消息选择器
     block: String
@@ -466,14 +458,6 @@ MessageSelection：选择范围，公开枚举
 MessageSource：固定工作文件视图后读取的消息来源，公开枚举
     Stored(MessageSelector)
     Literal(Vec<serde_json::Value>)
-
-HistoryRecord：只追加MCL审计记录
-    source: Option<String>--必需来源地址
-    turn: Option<String>
-    kind: String--固定mcl
-    content: String--原文独立保存
-    payload: serde_json::Value--含字符串text的审计对象
-    created_at_ms: Option<u64>--新记录缺省时取真实写入时间
 
 RecordRange：记录范围，公开纯值类型
     before_sequence: Option<u64>--排他上界
@@ -494,7 +478,6 @@ AgentTokenUsage：公开纯值类型，Copy、Clone、Debug、Default、PartialE
     inference_count: u64
 RecordChanges = tokio::sync::watch::Receiver<RecordWatermarks>
 RecordWatermarks：独立持久记录水位
-    mcl: u64
     agent_log: u64
     impl Clone + Copy + Debug + PartialEq + Eq
 
@@ -503,11 +486,6 @@ StorageValue：存储成功值，公开枚举
     Messages(Vec<serde_json::Value>)
     Config(toml::Table)
     ConfigText { content: String, revision: String }
-    HistoryEntries(Vec<StoredHistoryRecord>)
-
-StoredHistoryRecord：持久记录读取值
-    sequence: u64--mcl_records内稳定顺序及记录标识
-    record: HistoryRecord
 ```
 
 # error
@@ -544,7 +522,6 @@ Agent Entity
     │   │   ├── main.pages及page_pool--不可变消息页及池身份
     │   │   ├── main.agent_data--按键存储JSON值和可见性，不进入指针库
     │   │   ├── main.agent_usage--累计用量
-    │   │   ├── main.mcl_records--纯MCL审计
     │   │   ├── main.agent_session--固定缓存身份及opaque推理扩展
     │   │   ├── main.agent_logs--独立会话日志
     │   │   └── main.block_snapshots及snapshot_intent--快照映射与发布意图

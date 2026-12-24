@@ -88,7 +88,7 @@ workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): Connect
     行为：GET/HEAD只读访问，不需要Agent、turn、MCL或预先注册WebSocket；使用现有ingress策略检查peer、Host和可选Origin，不将缺失Origin当成自动授权。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；不接受展示名称、定义文件路径、主机绝对路径或其他kind作为别名。
         通过state.events发送WorkspaceRootRequest，等待Reply结果；停止或回复丢失时返回503，目录以World中实际运行的Workspace为准。
-        取得owned根路径后在持有AxumWorkGuard的受监督blocking读取中调用read_workspace_file；只允许工作目录内的普通文件，不产生写入、任务、历史或MCL审计；文件响应由同一Axum普通HTTP生命周期监督，不借出World或数据库。
+        取得owned根路径后在持有AxumWorkGuard的受监督blocking读取中调用read_workspace_file；只允许工作目录内的普通文件，不产生写入、任务、历史；文件响应由同一Axum普通HTTP生命周期监督，不借出World或数据库。
         成功返回200、准确Content-Type、Content-Length、Cache-Control: no-store、X-Content-Type-Options: nosniff；GET原始字节流，HEAD相同响应头且无正文；不base64包装，不重定向到文件系统路径，不返回目录列表。
         路径/编码不合法400，越界/符号链接或权限拒绝403，Workspace/文件不存在或不是普通文件404，关闭中的Workspace409，服务停止503，其他读取失败500；非Unix目标在尚无安全锚定打开实现时返回501，不降级为不安全路径读取；错误正文为空，不泄露主机路径。
         初版不提供写入、目录浏览、自动文件监控、条件缓存或分段读取协议；收到Range仍按普通GET返回200全文件，不宣称206支持。
@@ -155,11 +155,10 @@ run_ui_watch(context: UiMonitorContext) -> Future<Output = Result<(), DtoAsyncEr
         只监控本次实际UI目录，不复制或回退旧来源；取消后仍等待当前文件worker和monitor真实结束，再完成MonitorCompletion。
 run_record_watch(context: RecordMonitorContext) -> Future<Output = Result<(), DtoAsyncError>>
     行为：先取得record_changes接收端和当前真实高水位作为初始position，不自动重放旧记录；等待实际COMMIT的watch高水位，只对新增sequence执行有界索引查询。
-        通知合并时持续按真实sequence追齐，所有批次保持升序；encode_batch生成有序帧，经同一Clients.send_scoped直接选择当前接收者，追齐后等待，不产出ECS同步事件。
+        通知合并时持续按真实sequence追齐，所有批次保持升序；read_logs在阻塞线程生成有序帧，经同一Clients.send_scoped直接选择当前接收者，追齐后等待，不产出ECS同步事件。
         取消时停止新读取，等待在途blocking读取结束后完成monitor；来源替换使用独立active标记，旧批次不能投递到新实例。
-read_batch(storage: &AgentStorage, position: RecordWatermarks, high: RecordWatermarks) -> Result<RecordBatch, StorageError>
-encode_batch(address: &str, batch: &RecordBatch) -> Result<Vec<Arc<ClientFrame>>, DtoAsyncError>
-    行为：只读取操作审计与日志，各最多50条，当前高水位限定排他范围；不生成消息full。MCL投影过滤内部VM信息；服务端完整记录不套用客户端参数节点/深度预算，完整编码/协议校验失败进入重试诊断并保留游标。
+read_logs(storage: &AgentStorage, address: &str, position: u64, high: u64) -> Result<(u64, Option<Arc<ClientFrame>>), DtoAsyncError>
+    行为：只读取position之后且不超过high的日志，每批最多50条；无记录时返回high与None。否则编码agent.log.sync，返回末条序号和帧。读取或编码失败时监控任务保留游标、诊断并重试。
 install_model_config_monitor(world: &mut World)
     行为：取得实际ModelConfigFile；无来源时不创建伪监控。使用同一Clients及固定webui目标建立model.config.sync的state_source，来源view与SyncContext同归ModelConfigSource；直接调用AsyncRuntimeHandle::spawn提交持AxumWorkGuard的任务，await watch_model_config的任务结果及join错误并以tracing报告。提交被拒则移除ModelConfigView并记录诊断。
 watch_model_config(source: ModelConfigView) -> Future<Output=Result<(),String>>
@@ -260,13 +259,11 @@ frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
     行为：成功对象字段移入信封，非对象返回不可编码的Null；失败保留error。
 agent_operation(state: &DtoState, r: AgentOperation)
     行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节拒绝。
-        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为审计id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条Arc::unwrap_or_clone后调用into_json转移元数据并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
+        tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为网关请求id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条Arc::unwrap_or_clone后调用into_json转移元数据并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；真实回复后deliver原oneshot，不以断开或取消代替收口。
 operation_error(failure: MessageFailure) -> ProtocolErrorDto
     行为：kind转code，摘要限512字节，完整失败对象保留在details。
 operation_result(kind: AgentOperationResultKind, id: String, output: HostOutput) -> Result<ServerMessage, ProtocolErrorDto>
     行为：operation!将原请求type追加.result解码成kind，保留原id。已物化Message仅转一次Value数组，转换失败返回ExecutionFailed；已有Value直接移入data，组装AgentOperationResult。invalid_reply识别相同AgentOperationResultKind，已知请求的非法入参回复InvalidRequest。
-mcl_record(value: StoredHistoryRecord) -> Value
-    行为：agent.mcl.req/res/sync沿用记录名称查询与同步操作审计，保留来源、turn、内容、payload、时间戳及真实序号，移除payload顶层内部标识。
 log_record(value: StoredAgentLog) -> Value
 clean_internal(value: &mut Value)
     行为：保持原网络type/id、规范持久内容及真实sequence，内部VM元数据仅在网络边界过滤。
@@ -347,7 +344,7 @@ RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
 GatewayAction：Host(mcl_core::HostAction) / Message(mcl_core::MessageAction)
 OperationOutput = Host(mcl_core::HostOutput) | Messages(MessageResultEncoder)
 AgentOperation = Prepared<(String, GatewayAction), OperationOutput>
-DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；操作审计和日志分页使用RecordRequest。
+DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；日志分页使用RecordRequest。
 AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
     impl Event + Clone
@@ -413,9 +410,6 @@ RecordMonitorContext
     position: RecordWatermarks
     cancel: CancellationToken
     lifetime: AxumLifetime
-RecordBatch
-    mcl: Vec<StoredHistoryRecord>
-    logs: Vec<StoredAgentLog>
 UiDelivery
     key: UiDeliveryKey
     frame: Arc<str>

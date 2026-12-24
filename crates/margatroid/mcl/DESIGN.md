@@ -97,15 +97,14 @@ gateway::accept(world: &mut World, targets: &mut BTreeSet<Entity>)
     行为：逐个取Incoming，validate后以id和独立身份向Agent.operations().admit申请许可，失败直接回复，成功推入目标Waiting并记录目标。
 gateway::dispatch(world: &mut World, target: Entity)
     行为：只对队首try_start，Execute与FinishTurn用Concurrent，其余Serial；不能启动则登记QueueUnlocked回调并返回。
-        取出已启动载荷，重验来源、许可令牌和AgentStorage；取动作名，Execute取步骤回合，其余取Agent当前回合。预先向AsyncRuntimeHandle提交监督Future，提交失败不启动领域工作。
+        取出已启动载荷，重验来源、许可令牌和AgentStorage。预先向AsyncRuntimeHandle提交监督Future，提交失败不启动领域工作。
         Evaluate捕获ResourceRoots并用默认读取限制调用evaluate_storage；Host将来源交control::prepare。
         Execute调用handler::prepare_message_effect，步骤成功后spawn_blocking调用data::save_effect，确定的消息准入失败保留InvalidMessage，实际存储或线程失败返回CommitUnknown。
         经oneshot把准备结果、回复端及许可交给监督者并继续尝试队首；交接失败以CleanupFailed调用settle。
         Future等待准备结果；调用者或来源取消时取消操作令牌并继续等原工作，捕获panic为CleanupFailed。
-        spawn_blocking调用execute_storage(AppendHistory)追加mcl审计：来源、回合、id、操作名、来源执行实例、成功标志、消息数或错误类别。无法确认则CommitUnknown。调用settle。
+        将工作结果原样交给settle，回复后释放操作许可。
 gateway::settle(reply: Reply, permit: OperationPermit, outcome: Outcome)
     行为：交付对应类型回执，finish许可；CleanupFailed或CommitUnknown记为Agent清理失败。
-control::name(action: &HostAction) -> &'static str -- 返回审计动作名，不带参数
 control::prepare(world: &mut World, target: Entity, storage: AgentStorage, source: &MclSource, cancel: CancellationToken, action: HostAction) -> Result<Work, MessageFailure>
     行为：取目标Agent。Ready、StartTurn调用Agent入口。FinishTurn若有对应推理则等待wait_finished，提交Finish并等回复，否则直接agent_finish_turn。
         creator闭包按task_owner取ToolTasks句柄，核对creator_execution_id且任务未取消、未清理完毕。
@@ -189,7 +188,6 @@ PendingTool = (InferenceToolCall, Option<oneshot::Receiver<Result<ToolExecuteRes
 
 ```text
 MclSource = Entity { entity: Entity, address: String, instance: Option<String> } | External { identity: String, cancel: CancellationToken }
-    audit_identity(&self) -> &str -- 实体地址或外部身份
     instance(&self) -> Option<&str> -- 实体执行实例，外部为None
 Reference = Block(String) | Resource(String)
 Expression { node: Arc<Node>, depth: usize, nodes: usize, bytes: usize }
@@ -254,7 +252,7 @@ World
 │   ├── Agent → AgentQueue
 │   ├── Waiting → Pending → Call、OperationPermit、身份Arc
 │   └── AgentStorage及各领域组件
-└── AsyncRuntimeHandle → 监督Future → OperationPermit、Reply、Work、审计用AgentStorage
+└── AsyncRuntimeHandle → 监督Future → OperationPermit、Reply、Work
     ├── 求值 → Expression → Arc<Node>；Block预读表、单次输入表 → MessageSequence
     ├── 效果 → Dispatch → 事件发送器、可选配置快照；推理回复或PendingTool序列
     └── 宿主 → 创建任务句柄、存储worker、导入回复或推理等待与Finish回复

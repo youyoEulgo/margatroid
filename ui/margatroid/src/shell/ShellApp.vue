@@ -31,7 +31,6 @@ const {
   selectedWorkspace,
   selectedAgent,
   selectedAgentState,
-  selectedAgentReady,
   sidebarTree,
   workspaceOperationPending,
   workspaceNotice,
@@ -41,7 +40,6 @@ const {
   agentUiError,
   agentLogHistoryLoaded,
   selectedSessionLogs,
-  selectedMclEntries,
   selectedDriverErrors,
   selectedMemoryError,
 } = storeToRefs(store);
@@ -52,7 +50,6 @@ const viewMode = ref<'driver' | 'info'>(
   typeof window !== 'undefined' && window.location.hash === '#info' ? 'info' : 'driver',
 );
 const activityOpen = ref(false);
-const activityTab = ref<'activity' | 'mcl'>('activity');
 const logFilter = ref<'all' | 'errors'>('all');
 const settingsOpen = ref(false);
 const settingsTab = ref<'connection' | 'models'>('connection');
@@ -132,10 +129,6 @@ function renderDriver() {
 }
 watch([agentUiBundle, selectedAgent, endpoint], renderDriver, {
   immediate: true,
-});
-watch([activityOpen, activityTab, selectedAgent], () => {
-  if (activityOpen.value && selectedAgentReady.value && activityTab.value === 'mcl')
-    store.queryRecords('mcl');
 });
 watch(viewMode, (mode) => {
   const hash = mode === 'info' ? '#info' : '#driver';
@@ -500,34 +493,7 @@ onBeforeUnmount(() => {
             <X :size="17" />
           </button>
         </div>
-        <div class="activity-tabs" role="tablist" aria-label="Audit panel">
-          <button
-            type="button"
-            :aria-selected="activityTab === 'activity'"
-            :class="{ active: activityTab === 'activity' }"
-            @click="activityTab = 'activity'"
-          >
-            Activity
-          </button>
-          <button
-            type="button"
-            :aria-selected="activityTab === 'mcl'"
-            :class="{ active: activityTab === 'mcl' }"
-            @click="activityTab = 'mcl'"
-          >
-            Audit <span>{{ selectedMclEntries.length }}</span>
-          </button>
-        </div>
-        <div v-if="activityTab === 'mcl'" class="activity-list">
-          <div v-if="!selectedMclEntries.length" class="activity-empty">
-            No operation audit records for the selected agent
-          </div>
-          <article v-for="record in selectedMclEntries" :key="record.key" class="mcl-entry">
-            <code>{{ record.content || 'operation' }}</code>
-            <small>{{ formatRecordTime(record.timestamp, true) }}</small>
-          </article>
-        </div>
-        <div v-else class="activity-list">
+        <div class="activity-list">
           <div class="activity-filter" role="group" aria-label="Filter activity">
             <button
               type="button"

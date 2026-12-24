@@ -40,7 +40,7 @@ valid_request_id(id: &str) -> bool
 validate_server_value(value: &serde_json::Value) -> Result<(), ProtocolError>
     行为：检查服务端严格wire type、回执成功/失败互斥、查询载荷、分页游标presence、nullable字段、记录顺序及生成消息的类型与标签关联。注册成功client包含合法name与webui标签，连接身份使用资源记录。
         agent.usage.res及agent.usage.sync要求合法address。失败响应要求error，禁止出现revision和usage；成功响应和同步要求完整usage及revision。revision为0时五项计数必须全零，否则为不超过i64::MAX的真实正序号，协议层只校验范围。
-        服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条审计聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
+        服务端完整记录及分页不套用客户端参数的深度/节点预算，避免内部组合的Block上下文或多条日志聚合阻塞记录同步；具体wire形状及内部消息字段校验保持执行。
         诊断details/context按日志报告处理，不按内部AgentMessage递归解释原错误快照。
         agent.ui.res成功必须出现可空ui，失败省略ui并提供error；agent.ui.sync始终出现ui及error，error非空时ui为null。
 
@@ -88,7 +88,6 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentTaskReq { id: String, message: AgentTargetDto }
     AgentUsageReq { id: String, message: AgentTargetDto }--agent.usage.req，校验目标地址
     AgentLogReq { id: String, message: AgentRecordsQueryDto }
-    AgentMclReq { id: String, message: AgentRecordsQueryDto }
     AgentDriverSend { id: String, message: AgentDriverSendDto }
     AgentMessageSend { id: String, message: AgentMessagesDto }
     AgentEvaluate { id: String, message: AgentEvaluateDto }
@@ -140,8 +139,6 @@ ServerMessage：响应及同步出站枚举，type之外的字段位于顶层，
     AgentUsageSync { address: String, revision: u64, usage: AgentTokenUsageDto }
     AgentLogRes { id: String, success: bool, address: AddressDto, records: Option<Vec<AgentLogRecordDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
     AgentLogSync { address: AddressDto, records: Vec<AgentLogRecordDto> }
-    AgentMclRes { id: String, success: bool, address: AddressDto, records: Option<Vec<AgentMclRecordDto>>, next_before_sequence: Option<u64>, next_after_sequence: Option<u64>, error: Option<ProtocolErrorDto> }
-    AgentMclSync { address: AddressDto, records: Vec<AgentMclRecordDto> }
     AgentMessageChunkSync { address: AddressDto, turn: Option<String>, tag: Option<serde_json::Value>, generation: String, sequence: u64, content: String, reasoning: String }
     AgentDriverNotify { address: AddressDto, value: Value }
     AgentBlockSync { address: AddressDto, revision: u64 }
@@ -226,7 +223,7 @@ AgentRecordsQueryDto
     行为：
         双边界要求after_sequence < before_sequence，sequence不解释为offset或条数
         无下界时读取上界前最近limit条；有下界时读取区间内最早limit条；响应始终sequence升序
-        日志与操作审计共享查询形状，各自使用独立游标
+        日志查询使用排他序号游标
 AgentMessagesDto { address: AddressDto, messages: Vec<AgentMessageDto> }
     行为：客户端操作validate_messages要求标准消息且禁止提供sequence；发送只接受非空User序列，工具调用仅接受单条Assistant。
 AgentEvaluateDto { address: AddressDto, expression: String }
@@ -373,14 +370,6 @@ AgentLogRecordDto
     origin: Option<String>
     raw_error: Option<String>
     traceback: Option<String>
-AgentMclRecordDto
-    sequence: u64
-    created_at_ms: u64
-    source: AddressDto
-    turn: Option<String>
-    content: String
-    payload: serde_json::Value
-    行为：agent.mcl.req/res/sync沿用记录名称表示操作审计；承载DTO层过滤内部VM标识后的记录，不是命令入口。
 AgentMessageChunkSync累计文本约束
     content、reasoning必须同时存在且为字符串；未收到对应内容时为""，不省略、不使用null。
     chunk及full顶层tag是必填nullable对象，None序列化为null，Some保持Driver自定义对象。

@@ -214,11 +214,7 @@ fn request<T: Send + 'static, R: Send + 'static, E: BoundaryError, P: Into<Reply
         let mut value = frame(&response, &ticket.id, fields);
         if matches!(
             response.as_str(),
-            "agent.log.res"
-                | "agent.mcl.res"
-                | "agent.task.res"
-                | "agent.usage.res"
-                | "agent.ui.res"
+            "agent.log.res" | "agent.task.res" | "agent.usage.res" | "agent.ui.res"
         ) && let Some(address) = address
         {
             value["address"] = json!(address);
@@ -258,25 +254,6 @@ fn operation_result(
             error: None,
         },
     ))
-}
-fn clean_internal(value: &mut Value) {
-    if let Value::Object(fields) = value {
-        for key in [
-            "instance",
-            "agent_instance",
-            "start_id",
-            "source_instance",
-            "driver_instance",
-            "vm_id",
-        ] {
-            fields.remove(key);
-        }
-    }
-}
-pub(crate) fn mcl_record(v: storage_core::StoredHistoryRecord) -> Value {
-    let mut row = json!({"sequence":v.sequence,"turn":v.record.turn,"source":v.record.source.unwrap_or_default(),"content":v.record.content,"payload":v.record.payload,"created_at_ms":v.record.created_at_ms.unwrap_or(0)});
-    clean_internal(&mut row["payload"]);
-    row
 }
 pub(crate) fn log_record(v: storage_core::StoredAgentLog) -> Value {
     let mut row = serde_json::to_value(v.record).unwrap();
@@ -341,7 +318,6 @@ fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
         ModelConfigUpdate(r) => model_config(state, r, |source, input| async move {
             source.replace(input.content).await
         }),
-        AgentMclReq(r) => records(state, r, storage_core::read_mcl_page),
         AgentLogReq(r) => records(state, r, storage_core::read_agent_log_page),
     }
 }
@@ -483,15 +459,15 @@ fn agent_operation(state: &DtoState, r: AgentOperation) {
             .filter(|sender| !sender.is_closed())
             .ok_or_else(|| error("Unregistered", "connection closed"))?
             .cancel_token();
-        let audit_identity = format!("client:{}:{}", source.connection_id.get(), source.name);
-        if audit_identity.len() > 512 {
+        let client_identity = format!("client:{}:{}", source.connection_id.get(), source.name);
+        if client_identity.len() > 512 {
             return Err(error(
                 "SourceInvalid",
-                "Client identity exceeds audit limit",
+                "Client identity exceeds length limit",
             ));
         }
         let source = mcl_core::MclSource::External {
-            identity: audit_identity,
+            identity: client_identity,
             cancel: cancel.clone(),
         };
         Ok((source, target, cancel))
@@ -1095,16 +1071,6 @@ fn prepare_request(
             });
             Ok(future)
         }
-        ClientMessage::AgentMclReq { message, .. } => {
-            let address = message.address.clone();
-            build!(
-                AgentMclReq,
-                message,
-                storage_core::RecordPage<storage_core::StoredHistoryRecord>,
-                storage_core::StorageError,
-                move |v| Ok(page_fields(address, v, mcl_record))
-            )
-        }
         ClientMessage::AgentLogReq { message, .. } => {
             let address = message.address.clone();
             build!(
@@ -1449,7 +1415,6 @@ fn invalid_reply(text: &str) -> Option<Value> {
             | "agent.turn.abort"
             | "agent.task.req"
             | "agent.log.req"
-            | "agent.mcl.req"
     ) && serde_json::from_value::<AgentOperationResultKind>(json!(format!("{kind}.result")))
         .is_err()
     {
@@ -1467,7 +1432,7 @@ fn invalid_reply(text: &str) -> Option<Value> {
     );
     if matches!(
         response.as_str(),
-        "agent.task.res" | "agent.usage.res" | "agent.log.res" | "agent.mcl.res" | "agent.ui.res"
+        "agent.task.res" | "agent.usage.res" | "agent.log.res" | "agent.ui.res"
     ) {
         result["address"] = json!(raw["message"]["address"].as_str().unwrap_or_default());
     }
@@ -1606,24 +1571,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn audit_projection_filters_vm_metadata_and_preserves_user_arguments() {
-        let arguments = json!([{"instance":"business-value","source_instance":"user-field"}]);
-        let value = mcl_record(storage_core::StoredHistoryRecord {
-            sequence: 7,
-            record: storage_core::HistoryRecord {
-                source: Some("client:webui/test:1".into()),
-                turn: None,
-                kind: "mcl".into(),
-                content: "CONFIG SET ? ?".into(),
-                payload: json!({"source_instance":"private-vm","arguments":arguments}),
-                created_at_ms: Some(1),
-            },
-        });
-        assert!(value["payload"].get("source_instance").is_none());
-        assert_eq!(value["payload"]["arguments"], arguments);
-        assert_eq!(value["sequence"], 7);
-    }
     #[test]
     fn operation_error_summary_keeps_the_complete_original_report_in_details() {
         let message = format!("{} END-OF-COMPLETE-REPORT", "完整错误".repeat(300));

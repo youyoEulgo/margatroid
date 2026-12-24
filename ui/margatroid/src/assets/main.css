@@ -1775,31 +1775,6 @@ textarea:focus-visible {
   margin-left: auto;
 }
 
-.mcl-entry {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 6px;
-  border-bottom: 1px solid var(--mg-border-l1);
-}
-
-.mcl-entry code {
-  color: var(--mg-text-primary);
-  font-family: var(--mg-font-mono);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.mcl-entry small {
-  color: var(--mg-text-tertiary);
-  font-family: var(--mg-font-mono);
-  font-size: 10px;
-}
-
-.mcl-entry-result {
-  color: var(--mg-text-secondary);
-}
-
 .activity-panel {
   display: flex;
   min-height: 0;
@@ -1830,68 +1805,6 @@ textarea:focus-visible {
   color: var(--mg-text-primary);
   font-size: 15px;
   font-weight: 550;
-}
-
-/* DSH-style underlined tabs. */
-.activity-tabs {
-  display: flex;
-  gap: 28px;
-  min-height: 36px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--mg-border-l1);
-}
-
-.activity-tabs button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 0 9px;
-  border: 0;
-  border-radius: 0;
-  color: var(--mg-text-tertiary);
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-.activity-tabs button::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: transparent;
-}
-
-.activity-tabs button:hover {
-  color: var(--mg-text-primary);
-  background: transparent;
-}
-
-.activity-tabs button.active {
-  color: var(--mg-brand);
-  background: transparent;
-}
-
-.activity-tabs button.active::after {
-  background: var(--mg-brand);
-}
-
-.activity-tabs button span {
-  display: grid;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  place-items: center;
-  border-radius: 999px;
-  background: var(--mg-bg-hover);
-  font-size: 10px;
-  font-weight: 500;
 }
 
 .activity-list {
@@ -2497,37 +2410,6 @@ textarea:focus-visible {
   color: var(--mg-error);
 }
 
-/* A history record is a note on the timeline, not a message: one short line of
-   muted prose with the same column width as the chat flow. */
-.record-note {
-  display: flex;
-  max-width: var(--mg-chat-width);
-  align-items: center;
-  gap: 6px;
-  margin: 10px auto;
-  padding: 0 2px;
-  color: var(--mg-text-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.record-note svg {
-  flex: none;
-  opacity: 0.75;
-}
-
-.record-note-time {
-  margin-left: auto;
-  color: var(--mg-text-quaternary);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The sandbox note mirrors the state it records, so it keeps a subtle accent
-   instead of reading as ordinary chrome. */
-.record-note--mcl {
-  color: var(--mg-text-secondary);
-}
-
 .abort-pending-label {
   color: var(--mg-text-quaternary);
   font-size: 12px;
@@ -2933,20 +2815,6 @@ textarea:focus-visible {
 .folder-list button:hover {
   background: var(--mg-bg-hover);
 }
-.mcl-audit-entry {
-  padding: 12px;
-  border-bottom: 1px solid var(--mg-border);
-  overflow-wrap: anywhere;
-  font-size: 12px;
-}
-.mcl-audit-entry summary {
-  cursor: pointer;
-}
-.mcl-audit-entry pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* ============================================================
    Platform shell — top bar, workspace rail, Driver iframe, activity
    ============================================================ */

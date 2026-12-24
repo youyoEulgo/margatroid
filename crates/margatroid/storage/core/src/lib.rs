@@ -1,5 +1,5 @@
 mod pages;
-pub use pages::{read_agent_log_page, read_mcl_page, read_record_watermarks};
+pub use pages::{read_agent_log_page, read_record_watermarks};
 mod blocks;
 mod logs;
 mod messages;
@@ -35,7 +35,7 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 const AGENT_DATA: &str = "CREATE TABLE agent_data(
     key TEXT PRIMARY KEY NOT NULL,
     value TEXT NOT NULL CHECK(json_valid(value)),
@@ -44,7 +44,6 @@ const AGENT_DATA: &str = "CREATE TABLE agent_data(
 const AGENT_SESSION: &str = "CREATE TABLE agent_session(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0),extension TEXT CHECK(extension IS NULL OR typeof(extension)='text'));";
 const AGENT_LOGS: &str = "CREATE TABLE agent_logs(sequence INTEGER PRIMARY KEY CHECK(sequence>0),created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>=0),level TEXT NOT NULL CHECK(typeof(level)='text' AND level IN ('debug','info','warn','error')),source TEXT NOT NULL CHECK(typeof(source)='text' AND source IN ('driver','tool','host')),stage TEXT NOT NULL CHECK(typeof(stage)='text'),message TEXT NOT NULL CHECK(typeof(message)='text'),details_json TEXT CHECK(details_json IS NULL OR (typeof(details_json)='text' AND json_valid(details_json) AND json_type(details_json)='object')),context_json TEXT CHECK(context_json IS NULL OR (typeof(context_json)='text' AND json_valid(context_json) AND json_type(context_json)='object')),origin TEXT CHECK(origin IS NULL OR typeof(origin)='text'),raw_error TEXT CHECK(raw_error IS NULL OR typeof(raw_error)='text'),traceback TEXT CHECK(traceback IS NULL OR typeof(traceback)='text'));";
 const AGENT_USAGE: &str = "CREATE TABLE agent_usage(id INTEGER PRIMARY KEY CHECK(id=1),totals TEXT NOT NULL CHECK(json_valid(totals) AND json_type(totals)='object'));";
-const MCL_RECORDS: &str = "CREATE TABLE mcl_records(sequence INTEGER PRIMARY KEY CHECK(sequence>0),source TEXT NOT NULL CHECK(length(source)>0),turn TEXT,content TEXT NOT NULL,payload TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>=0));";
 
 fn err(kind: K, message: impl std::fmt::Display) -> StorageError {
     StorageError::new(kind, message)
@@ -267,7 +266,7 @@ fn schema_version(db: &Connection) -> Result<i64, StorageError> {
 
 fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
     let ddl = format!(
-        "{MCL_RECORDS}{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{AGENT_DATA}{}{}",
+        "{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{AGENT_DATA}{}{}",
         page_store::POOL,
         blocks::SCHEMA
     );
@@ -583,46 +582,12 @@ pub fn execute_storage(
         .connection
         .lock()
         .map_err(|_| err(K::Closed, "database lock poisoned"))?;
-    let connection = open_connection(&storage.database.shared, &guard)?;
-    if matches!(
-        operation,
-        StorageOperation::ReadConfig
-            | StorageOperation::ReadConfigText
-            | StorageOperation::UpdateConfig { .. }
-            | StorageOperation::SetConfig { .. }
-            | StorageOperation::DeleteConfig { .. }
-    ) {
-        let _guard = storage
-            .settings_lock
-            .lock()
-            .map_err(|_| err(K::Closed, "settings lock poisoned"))?;
-        return config_operation(&storage.settings_path, operation);
-    }
-    let read_only = matches!(operation, StorageOperation::ReadMclRecords);
-    connection
-        .execute_batch(if read_only {
-            "BEGIN DEFERRED"
-        } else {
-            "BEGIN IMMEDIATE"
-        })
-        .map_err(write_err)?;
-    let records = matches!(operation, StorageOperation::AppendHistory { .. });
-    let outcome = database_operation(connection, operation).and_then(|value| {
-        Ok((
-            value,
-            if records {
-                Some(pages::record_watermarks(connection)?)
-            } else {
-                None
-            },
-        ))
-    });
-    let (value, committed) =
-        finish_transaction(connection, &storage.database.shared.retired, outcome)?;
-    if let Some(committed) = committed {
-        publish_record_changes(&storage.database.shared, committed);
-    }
-    Ok(value)
+    open_connection(&storage.database.shared, &guard)?;
+    let _settings = storage
+        .settings_lock
+        .lock()
+        .map_err(|_| err(K::Closed, "settings lock poisoned"))?;
+    config_operation(&storage.settings_path, operation)
 }
 fn range(
     selection: MessageSelection,
@@ -666,94 +631,6 @@ fn range(
     }
     Ok((start as usize, end as usize))
 }
-fn database_operation(
-    db: &Connection,
-    operation: StorageOperation,
-) -> Result<StorageValue, StorageError> {
-    match operation {
-        StorageOperation::AppendHistory { records } => {
-            for record in records {
-                if record.kind != "mcl" {
-                    return Err(err(K::InvalidRecord, "expected MCL audit record"));
-                }
-                validate_payload(&record.payload)?;
-                if record
-                    .source
-                    .as_deref()
-                    .is_none_or(|source| source.is_empty() || source.chars().any(char::is_control))
-                {
-                    return Err(err(
-                        K::InvalidRecord,
-                        "MCL source must be nonempty and contain no control characters",
-                    ));
-                }
-                if record.created_at_ms.is_some_and(|t| t > i64::MAX as u64) {
-                    return Err(err(K::InvalidRecord, "timestamp outside SQLite range"));
-                }
-                let timestamp = record.created_at_ms.unwrap_or(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(write_err)?
-                        .as_millis()
-                        .try_into()
-                        .map_err(write_err)?,
-                );
-                let timestamp = i64::try_from(timestamp).map_err(|e| err(K::InvalidRecord, e))?;
-                let changed = db.execute(
-                    "INSERT INTO mcl_records(sequence,turn,source,content,payload,created_at_ms)
-                     VALUES((SELECT coalesce(max(sequence),0)+1 FROM mcl_records),?1,?2,?3,?4,?5)",
-                    params![record.turn, record.source, record.content,
-                        serde_json::to_string(&record.payload).map_err(write_err)?, timestamp],
-                ).map_err(write_err)?;
-                if changed != 1 {
-                    return Err(write_err("MCL audit record was not inserted"));
-                }
-            }
-            Ok(StorageValue::Unit)
-        }
-        StorageOperation::ReadMclRecords => {
-            let mut query = db.prepare(
-                "SELECT sequence,source,turn,content,payload,created_at_ms FROM mcl_records ORDER BY sequence",
-            ).map_err(read_err)?;
-            let mut rows = query.query([]).map_err(read_err)?;
-            let mut records = Vec::new();
-            while let Some(row) = rows.next().map_err(read_err)? {
-                records.push(mcl_record(row)?);
-            }
-            Ok(StorageValue::HistoryEntries(records))
-        }
-        _ => Err(err(K::InvalidRequest, "not a database operation")),
-    }
-}
-
-fn validate_payload(payload: &serde_json::Value) -> Result<(), StorageError> {
-    if payload
-        .get("text")
-        .is_some_and(serde_json::Value::is_string)
-    {
-        Ok(())
-    } else {
-        Err(err(K::InvalidRecord, "invalid MCL audit payload"))
-    }
-}
-
-fn mcl_record(row: &rusqlite::Row<'_>) -> Result<StoredHistoryRecord, StorageError> {
-    let text: String = row.get(4).map_err(schema_err)?;
-    let payload = serde_json::from_str(&text).map_err(schema_err)?;
-    validate_payload(&payload).map_err(schema_err)?;
-    Ok(StoredHistoryRecord {
-        sequence: row.get(0).map_err(schema_err)?,
-        record: HistoryRecord {
-            source: Some(row.get(1).map_err(schema_err)?),
-            turn: row.get(2).map_err(schema_err)?,
-            kind: "mcl".into(),
-            content: row.get(3).map_err(schema_err)?,
-            payload,
-            created_at_ms: Some(row.get(5).map_err(schema_err)?),
-        },
-    })
-}
-
 fn invalid_config() -> StorageError {
     err(K::ConfigInvalid, "invalid TOML configuration")
 }
