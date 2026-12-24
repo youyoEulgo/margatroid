@@ -87,7 +87,7 @@ const {
   selectedDriverErrors,
   sidebarTree,
   toolOptions,
-  sandboxOptions,
+  wrapperOptions,
   visibleMessages,
   memoryHasOlder,
   selectedMemoryError,

@@ -867,8 +867,8 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                         &[
                             "creator",
                             "driver_state",
-                            "sandboxes",
-                            "sandbox",
+                            "wrappers",
+                            "wrapper",
                             "model",
                             "error",
                         ],

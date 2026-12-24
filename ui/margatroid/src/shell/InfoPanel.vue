@@ -19,7 +19,7 @@ const {
   selectedMemoryError,
   toolDefinitions,
   taskStates,
-  sandboxOptions,
+  wrapperOptions,
   selectedAgentUsage,
   selectedAgentUsageError,
   selectedDriverErrors,
@@ -66,7 +66,7 @@ const history = computed<InfoHistoryRow[]>(() =>
   })),
 );
 const hasOlder = computed(() => memoryHasOlder.value);
-const sandboxActive = computed(() => agent.value?.sandbox ?? null);
+const wrapperActive = computed(() => agent.value?.wrapper ?? null);
 const driverStateText = computed(() => driverStateLabel(agent.value?.driver_state));
 
 function payloadOf(message: InfoHistoryRow): Record<string, unknown> {
@@ -215,7 +215,7 @@ onMounted(async () => {
           <span>Turn</span><code>{{ agent?.turn ?? 'idle' }}</code>
         </div>
         <div>
-          <span>Sandbox</span><code>{{ sandboxActive ?? 'none' }}</code>
+          <span>Wrapper</span><code>{{ wrapperActive ?? 'none' }}</code>
         </div>
         <div>
           <span>Driver state</span><code>{{ driverStateText || 'idle' }}</code>
@@ -278,21 +278,21 @@ onMounted(async () => {
 
       <section class="info-section">
         <h3>
-          <ShieldCheck :size="14" /> Sandboxes <span>{{ sandboxOptions.options.length }}</span>
+          <ShieldCheck :size="14" /> Wrappers <span>{{ wrapperOptions.options.length }}</span>
         </h3>
-        <div v-if="sandboxOptions.options.length" class="info-list">
+        <div v-if="wrapperOptions.options.length" class="info-list">
           <div
-            v-for="resource in sandboxOptions.resources"
+            v-for="resource in wrapperOptions.resources"
             :key="resource.alias"
             class="info-row"
             :title="resource.path"
           >
             <ShieldCheck :size="13" />
             <code>{{ resource.alias }}</code>
-            <span v-if="resource.alias === sandboxActive" class="info-badge">active</span>
+            <span v-if="resource.alias === wrapperActive" class="info-badge">active</span>
           </div>
         </div>
-        <p v-else class="info-empty">No sandboxes imported.</p>
+        <p v-else class="info-empty">No wrappers imported.</p>
       </section>
 
       <section class="info-section">

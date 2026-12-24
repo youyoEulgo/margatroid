@@ -726,7 +726,7 @@ end
 
 | 对象 | 调用形式与约束 |
 | --- | --- |
-| `margatroid.block` | `:create(name)`、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 MessageSequence，索引为整数。 |
+| `margatroid.block` | `:create(name)` 或 `:create(names)`（连续字符串数组，整批创建，已有块不清空）、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 MessageSequence，索引为整数。 |
 | `margatroid.block` | `:take(name)` 原子取首条，空块返回空 MessageSequence；`:snapshot()` 或 `:snapshot(name)` 创建快照，名称指快照而非 Block；`:snapshots()` 列出快照，`:restore(id)` 按非负整数 ID 恢复。 |
 | `margatroid.config` | `:get()`、`:set(path, value)`、`:delete(path)`，路径为字符串。 |
 | `margatroid.inference` | `:set_model(table)`，参数为对象。 |
@@ -1264,11 +1264,11 @@ HTTP响应。
 - `tools` : array · required <br>
   当前工具定义，每项包含alias、script_path、description、input_schema、owner_task_id和binding；后两项可为JSON null。
 
-- `sandboxes` : array · required <br>
-  已导入沙箱，每项为 `{alias: string, path: string}`，path为沙箱main.sh启动脚本的规范绝对路径。
+- `wrappers` : array · required <br>
+  已导入包装器，每项为 `{alias: string, path: string}`，path为包装器main.sh启动脚本的规范绝对路径。
 
-- `sandbox` : string · required · nullable <br>
-  当前选择的沙箱别名或JSON null。
+- `wrapper` : string · required · nullable <br>
+  当前选择的包装器别名或JSON null。
 
 - `data_dir` : string · required · nullable <br>
   已挂载存储的实际目录，存储待装配时为JSON null。

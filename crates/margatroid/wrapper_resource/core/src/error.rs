@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SandboxResourceErrorKind {
+pub enum WrapperResourceErrorKind {
     OwnerMissing,
     InvalidAlias,
     AliasMissing,
@@ -17,14 +17,14 @@ pub enum SandboxResourceErrorKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SandboxResourceError {
-    pub kind: SandboxResourceErrorKind,
+pub struct WrapperResourceError {
+    pub kind: WrapperResourceErrorKind,
     pub path: Option<PathBuf>,
     pub message: String,
 }
 
-impl SandboxResourceError {
-    pub fn new(kind: SandboxResourceErrorKind, message: impl Into<String>) -> Self {
+impl WrapperResourceError {
+    pub fn new(kind: WrapperResourceErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             path: None,
@@ -38,7 +38,7 @@ impl SandboxResourceError {
     }
 }
 
-impl fmt::Display for SandboxResourceError {
+impl fmt::Display for WrapperResourceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:?}: {}", self.kind, self.message)?;
         if let Some(path) = &self.path {
@@ -48,4 +48,4 @@ impl fmt::Display for SandboxResourceError {
     }
 }
 
-impl std::error::Error for SandboxResourceError {}
+impl std::error::Error for WrapperResourceError {}

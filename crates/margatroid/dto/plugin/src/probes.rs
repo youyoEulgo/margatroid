@@ -307,18 +307,18 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                         })
                         .collect(),
                 ),
-                agent_core::AgentPublicUpdate::Sandboxes(values) => replace_changed(
-                    &mut row.sandboxes,
+                agent_core::AgentPublicUpdate::Wrappers(values) => replace_changed(
+                    &mut row.wrappers,
                     values
                         .into_iter()
-                        .map(|(alias, path)| AgentSandboxDto {
+                        .map(|(alias, path)| AgentWrapperDto {
                             alias,
                             path: path.to_string_lossy().into_owned(),
                         })
                         .collect(),
                 ),
-                agent_core::AgentPublicUpdate::Sandbox(value) => {
-                    replace_changed(&mut row.sandbox, value)
+                agent_core::AgentPublicUpdate::Wrapper(value) => {
+                    replace_changed(&mut row.wrapper, value)
                 }
                 agent_core::AgentPublicUpdate::Model(value) => replace_changed(
                     &mut row.model,
@@ -401,18 +401,18 @@ pub fn resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactor
         }),
     }
 }
-pub fn sandbox_sync_binding(
+pub fn wrapper_sync_binding(
     context: AgentUpdateContext,
-) -> sandbox_resource_core::SandboxObserverFactory {
-    sandbox_resource_core::SandboxObserverFactory::new(move |owner| {
+) -> wrapper_resource_core::WrapperObserverFactory {
+    wrapper_resource_core::WrapperObserverFactory::new(move |owner| {
         let list = context.scoped(owner);
         let selection = list.clone();
         (
             Arc::new(move |values| {
-                list.update_public(owner, agent_core::AgentPublicUpdate::Sandboxes(values))
+                list.update_public(owner, agent_core::AgentPublicUpdate::Wrappers(values))
             }),
             Arc::new(move |value| {
-                selection.update_public(owner, agent_core::AgentPublicUpdate::Sandbox(value))
+                selection.update_public(owner, agent_core::AgentPublicUpdate::Wrapper(value))
             }),
         )
     })
@@ -442,8 +442,8 @@ pub(crate) fn install_resource_bindings(world: &mut World, context: AgentUpdateC
     if !world.contains_resource::<inference_core::ModelObserverFactory>() {
         world.insert_resource(model_sync_binding(context.clone()));
     }
-    if !world.contains_resource::<sandbox_resource_core::SandboxObserverFactory>() {
-        world.insert_resource(sandbox_sync_binding(context));
+    if !world.contains_resource::<wrapper_resource_core::WrapperObserverFactory>() {
+        world.insert_resource(wrapper_sync_binding(context));
     }
 }
 

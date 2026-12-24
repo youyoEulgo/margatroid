@@ -104,9 +104,9 @@ export interface AgentState {
   creator: AgentCreator;
   status: 'starting' | 'running' | 'closing';
   turn: string | null;
-  sandbox: string | null;
+  wrapper: string | null;
   tools: string[];
-  sandboxes: string[];
+  wrappers: string[];
   model?: AgentModel | null;
   error?: ProtocolError | null;
   driver_state?: unknown;
@@ -155,7 +155,7 @@ export interface AgentTool {
   owner_task_id: string | null;
   binding: unknown;
 }
-export interface AgentSandbox {
+export interface AgentWrapper {
   alias: string;
   path: string;
 }
@@ -174,8 +174,8 @@ export interface AgentInfo {
   creator: AgentCreator;
   status: 'starting' | 'running' | 'closing';
   tools: AgentTool[];
-  sandboxes: AgentSandbox[];
-  sandbox: string | null;
+  wrappers: AgentWrapper[];
+  wrapper: string | null;
   model: AgentModel | null;
   error: ProtocolError | null;
   driver_state: unknown;
@@ -589,7 +589,7 @@ const toolScriptPath = (value: unknown): boolean =>
 const agentInfo = (v: unknown): boolean =>
   isRecord(v) &&
   exactKeys(v, [
-    'address', 'workspace', 'creator', 'status', 'tools', 'sandboxes', 'sandbox', 'model', 'error',
+    'address', 'workspace', 'creator', 'status', 'tools', 'wrappers', 'wrapper', 'model', 'error',
     'driver_state',
   ]) &&
   target(v) &&
@@ -613,11 +613,11 @@ const agentInfo = (v: unknown): boolean =>
       nullableString(t.owner_task_id) &&
       'binding' in t,
   ) &&
-  Array.isArray(v.sandboxes) &&
-  v.sandboxes.every(
+  Array.isArray(v.wrappers) &&
+  v.wrappers.every(
     (s) => isRecord(s) && exactKeys(s, ['alias', 'path']) && string(s.alias) && string(s.path),
   ) &&
-  nullableString(v.sandbox) &&
+  nullableString(v.wrapper) &&
   (v.model === null ||
     (isRecord(v.model) &&
       exactKeys(v.model, [

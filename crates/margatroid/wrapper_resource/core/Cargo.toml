@@ -1,5 +1,5 @@
 [package]
-name = "sandbox_resource_core"
+name = "wrapper_resource_core"
 version = "0.1.0"
 edition = "2021"
 

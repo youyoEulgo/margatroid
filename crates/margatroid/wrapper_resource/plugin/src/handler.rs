@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::World;
-use sandbox_resource_core::{
-    read_sandbox, ImportSandbox, SandboxResourceError, SandboxResourceErrorKind as Kind, Sandboxes,
+use wrapper_resource_core::{
+    read_wrapper, ImportWrapper, WrapperResourceError, WrapperResourceErrorKind as Kind, Wrappers,
 };
 
 use crate::types::{
     ImportConfig, ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError,
 };
 
-pub(crate) fn handle_import(world: &mut World, request: ImportSandbox) {
+pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
     let Some(reply) = request
         .reply
         .lock()
@@ -25,14 +25,14 @@ pub(crate) fn handle_import(world: &mut World, request: ImportSandbox) {
         return;
     };
     let invalid = if !world.is_alive(request.owner) {
-        Some(SandboxResourceError::new(
+        Some(WrapperResourceError::new(
             Kind::OwnerMissing,
             "owner entity is no longer alive",
         ))
     } else if !valid_alias(&request.alias) {
-        Some(SandboxResourceError::new(Kind::InvalidAlias, "alias must start with an ASCII letter or underscore and contain only letters, digits, underscores or hyphens"))
+        Some(WrapperResourceError::new(Kind::InvalidAlias, "alias must start with an ASCII letter or underscore and contain only letters, digits, underscores or hyphens"))
     } else if request.cancel.is_cancelled() {
-        Some(SandboxResourceError::new(
+        Some(WrapperResourceError::new(
             Kind::Cancelled,
             "import cancelled",
         ))
@@ -70,7 +70,7 @@ pub(crate) fn handle_import(world: &mut World, request: ImportSandbox) {
     }));
     if !matches!(submission, Ok(Some(()))) {
         let error =
-            SandboxResourceError::new(Kind::WorkerFailed, "failed to submit resource validation")
+            WrapperResourceError::new(Kind::WorkerFailed, "failed to submit resource validation")
                 .with_path(&fallback.path);
         respond(&fallback, Err(error));
     }
@@ -90,23 +90,23 @@ pub(crate) fn handle_import_result(world: &mut World, result: Result<ImportOutpu
         return;
     };
     let result = if !world.is_alive(context.owner) {
-        Err(SandboxResourceError::new(
+        Err(WrapperResourceError::new(
             Kind::OwnerMissing,
             "owner entity is no longer alive",
         ))
     } else if context.cancel.is_cancelled() {
-        Err(SandboxResourceError::new(
+        Err(WrapperResourceError::new(
             Kind::Cancelled,
             "import cancelled before publication",
         ))
     } else {
         validated.map(|path| {
-            if !world.contains_component::<Sandboxes>(context.owner) {
+            if !world.contains_component::<Wrappers>(context.owner) {
                 world.insert_component(
                     context.owner,
-                    Sandboxes::new(
+                    Wrappers::new(
                         world
-                            .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+                            .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
                             .expect("resource sync binding required")
                             .for_owner(context.owner)
                             .0,
@@ -114,7 +114,7 @@ pub(crate) fn handle_import_result(world: &mut World, result: Result<ImportOutpu
                 );
             }
             world
-                .get_component_mut::<Sandboxes>(context.owner)
+                .get_component_mut::<Wrappers>(context.owner)
                 .expect("owner collection must exist")
                 .insert(context.alias.clone(), path);
         })
@@ -134,7 +134,7 @@ async fn validate_import(context: Arc<ImportContext>) -> Result<ImportOutput, Im
     let worker = tokio::task::spawn_blocking(move || {
         if cancel.is_cancelled() {
             return Err(
-                SandboxResourceError::new(Kind::Cancelled, "import cancelled").with_path(&path),
+                WrapperResourceError::new(Kind::Cancelled, "import cancelled").with_path(&path),
             );
         }
         if !path.is_absolute()
@@ -142,7 +142,7 @@ async fn validate_import(context: Arc<ImportContext>) -> Result<ImportOutput, Im
                 .components()
                 .any(|part| matches!(part, Component::ParentDir))
         {
-            return Err(SandboxResourceError::new(
+            return Err(WrapperResourceError::new(
                 Kind::InvalidPath,
                 "entry path must be absolute without parent traversal",
             )
@@ -154,14 +154,14 @@ async fn validate_import(context: Arc<ImportContext>) -> Result<ImportOutput, Im
             } else {
                 Kind::ReadFailed
             };
-            SandboxResourceError::new(kind, error.to_string()).with_path(&path)
+            WrapperResourceError::new(kind, error.to_string()).with_path(&path)
         })?;
-        read_sandbox(&canonical, &limits)?;
+        read_wrapper(&canonical, &limits)?;
         Ok(canonical)
     });
     let result = match worker.await {
         Ok(result) => result,
-        Err(_) => Err(SandboxResourceError::new(
+        Err(_) => Err(WrapperResourceError::new(
             Kind::WorkerFailed,
             "resource validation worker failed",
         )
@@ -181,7 +181,7 @@ fn valid_alias(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn respond(context: &ImportContext, result: Result<(), SandboxResourceError>) {
+fn respond(context: &ImportContext, result: Result<(), WrapperResourceError>) {
     if let Some(reply) = context
         .reply
         .lock()
@@ -197,7 +197,7 @@ impl Drop for ImportContext {
     fn drop(&mut self) {
         respond(
             self,
-            Err(SandboxResourceError::new(
+            Err(WrapperResourceError::new(
                 Kind::WorkerFailed,
                 "resource validation task failed before returning its result",
             )

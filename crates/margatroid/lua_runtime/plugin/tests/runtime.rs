@@ -671,6 +671,9 @@ async fn driver_state_notifications_and_snapshot_arguments() {
         invalid(a:set_driver_state(42))
         invalid(a:notify({1,2}))
         invalid(b:create('ctx', {}))
+        invalid(b:create({'a', 1}))
+        invalid(b:create({[1]='a', [3]='c'}))
+        invalid(b:create({'a', extra='b'}))
         invalid(b:snapshots('ctx'))
         invalid(b:restore('ctx', 1))
         invalid(b:restore(-1))
@@ -683,6 +686,7 @@ async fn driver_state_notifications_and_snapshot_arguments() {
         assert(b:snapshot('saved'))
         assert(b:snapshots())
         assert(b:restore(7))
+        assert(b:create({'a', 'b', 'a'}))
         assert(a:ready())
         margatroid:wait('/test/runtime')
     "#,
@@ -690,13 +694,16 @@ async fn driver_state_notifications_and_snapshot_arguments() {
         .await
         .unwrap();
     let calls = fixture.host_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 9);
+    assert_eq!(calls.len(), 10);
+    assert!(
+        matches!(&calls[8].action, HostAction::Create { blocks } if blocks == &["a", "b", "a"])
+    );
     assert!(
         matches!(&calls[0].action, HostAction::SetDriverState(Some(v)) if *v == json!({"step":1}))
     );
     assert!(matches!(calls[1].action, HostAction::SetDriverState(None)));
     assert!(matches!(&calls[2].action, HostAction::Notify(v) if *v == json!({})));
-    assert!(matches!(&calls[3].action, HostAction::Create { block } if block == "ctx"));
+    assert!(matches!(&calls[3].action, HostAction::Create { blocks } if blocks == &["ctx"]));
     assert!(matches!(
         calls[4].action,
         HostAction::Snapshot { name: None }
@@ -1496,7 +1503,7 @@ async fn agent_info_standalone_bridge_preserves_target_identity_and_null_model()
                 if args!="/test/runtime" {
                     return Err(LuaRuntimeError::new(LuaRuntimeErrorKind::InvalidRequest,"target rejected"));
                 }
-                Ok(json!({"address":"/test/runtime","workspace":"/test","parent":"/test","task_id":"owner-task","project_root":"/project","state":"running","turn":null,"inference":null,"model":null,"tools":[],"sandboxes":[],"sandbox":null,"data_dir":null}))
+                Ok(json!({"address":"/test/runtime","workspace":"/test","parent":"/test","task_id":"owner-task","project_root":"/project","state":"running","turn":null,"inference":null,"model":null,"tools":[],"wrappers":[],"wrapper":null,"data_dir":null}))
             } else {
                 original.call(identity,method,args).await
             }

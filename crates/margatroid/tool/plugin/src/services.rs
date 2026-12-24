@@ -1222,14 +1222,14 @@ fn agent_info(
             })
         })
         .collect::<Vec<_>>();
-    let sandboxes = world
-        .get_component::<sandbox_resource_core::Sandboxes>(entity)
+    let wrappers = world
+        .get_component::<wrapper_resource_core::Wrappers>(entity)
         .into_iter()
-        .flat_map(sandbox_resource_core::Sandboxes::iter)
+        .flat_map(wrapper_resource_core::Wrappers::iter)
         .map(|(alias, path)| json!({"alias": alias, "path": path}))
         .collect::<Vec<_>>();
-    let sandbox = world
-        .get_component::<sandbox_resource_core::SelectedSandbox>(entity)
+    let wrapper = world
+        .get_component::<wrapper_resource_core::SelectedWrapper>(entity)
         .and_then(|selected| selected.alias.clone());
     let data_dir = world
         .get_component::<storage_core::AgentStorage>(entity)
@@ -1251,8 +1251,8 @@ fn agent_info(
         "inference": parameters,
         "model": model,
         "tools": tools,
-        "sandboxes": sandboxes,
-        "sandbox": sandbox,
+        "wrappers": wrappers,
+        "wrapper": wrapper,
         "data_dir": data_dir,
     }))
 }

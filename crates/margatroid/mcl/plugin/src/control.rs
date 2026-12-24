@@ -6,7 +6,7 @@ use core_plugin::{Entity, World};
 use futures_util::FutureExt;
 use inference_core::{ActiveInference, AgentInferenceConfig, ModelRoutes};
 use mcl_core::{HostAction, HostOutput, MessageFailure as Failure};
-use sandbox_resource_core::{ImportSandbox, Sandboxes, SelectedSandbox, WorldSandboxResourceExt};
+use wrapper_resource_core::{ImportWrapper, Wrappers, SelectedWrapper, WorldWrapperResourceExt};
 use std::sync::{Arc, Mutex};
 use storage_core::AgentStorage;
 use tokio::sync::oneshot;
@@ -194,24 +194,24 @@ pub(crate) fn prepare(
         HostAction::SetWrapper(alias) => {
             if let Some(name) = alias.as_deref() {
                 world
-                    .sandbox_path(target, name)
+                    .wrapper_path(target, name)
                     .map_err(|e| Failure::new("AliasMissing", e.to_string()))?;
             }
-            if !world.contains_component::<Sandboxes>(target)
-                || !world.contains_component::<SelectedSandbox>(target)
+            if !world.contains_component::<Wrappers>(target)
+                || !world.contains_component::<SelectedWrapper>(target)
             {
                 let (entries, selected) = world
-                    .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+                    .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
                     .ok_or_else(|| failed("wrapper observer missing"))?
                     .for_owner(target);
-                if !world.contains_component::<Sandboxes>(target) {
-                    world.insert_component(target, Sandboxes::new(entries));
+                if !world.contains_component::<Wrappers>(target) {
+                    world.insert_component(target, Wrappers::new(entries));
                 }
-                if !world.contains_component::<SelectedSandbox>(target) {
-                    world.insert_component(target, SelectedSandbox::new(None, selected));
+                if !world.contains_component::<SelectedWrapper>(target) {
+                    world.insert_component(target, SelectedWrapper::new(None, selected));
                 }
             }
-            world.sandbox_select(target, alias).map_err(failed)?;
+            world.wrapper_select(target, alias).map_err(failed)?;
         }
         HostAction::ImportTool { address, alias } => {
             return import(world, target, address, alias, false, cancel);
@@ -268,7 +268,7 @@ fn import(
         .get_component::<Tools>(owner)
         .is_some_and(|t| t.get(&alias).is_some())
         || world
-            .get_component::<Sandboxes>(owner)
+            .get_component::<Wrappers>(owner)
             .is_some_and(|s| s.get(&alias).is_some())
     {
         return Err(Failure::new("AliasConflict", "alias in use"));
@@ -286,7 +286,7 @@ fn import(
             |_: oneshot::error::RecvError| Failure::new("CleanupFailed", "import reply lost");
         if wrapper {
             let (tx, rx) = oneshot::channel();
-            events.send_event(ImportSandbox {
+            events.send_event(ImportWrapper {
                 owner,
                 alias,
                 path,

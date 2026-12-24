@@ -1,6 +1,6 @@
 # tool_plugin：执行工具程序
 
-`tool_plugin` 把工具资源、Agent/Workspace 状态和沙箱启动脚本组合为真实工具执行。
+`tool_plugin` 把工具资源、Agent/Workspace 状态和包装器启动脚本组合为真实工具执行。
 它提供 `ToolPlugin` 与独立 `tool_runner`，使用 [tool_core](../core/README.md) 保存运行任务，
 使用 [lua_runtime_core](../../lua_runtime/core/README.md) 安装共享 Lua 宿主能力。
 依赖和 runner 构建目标见 [Cargo 清单](Cargo.toml)。
@@ -109,14 +109,14 @@ end
 
 ## 平台与后续导航
 
-Linux监督器使用subreaper回收收养的后代。选中沙箱时通过 `/bin/sh main.sh <worker命令及参数>` 启动，未选中时直接运行worker；资源脚本自行选择隔离后端与策略。内置脚本显式export应用bin到PATH后使用Landstrip 0.22.5，Linux选择container。嵌入方安装ToolPlugin时为需要应用私有依赖的脚本提供MARGATROID_HOME；插件保持调用环境的PATH。
+Linux监督器使用subreaper回收收养的后代。选中包装器时通过 `/bin/sh main.sh <worker命令及参数>` 启动，未选中时直接运行worker；资源脚本自行选择隔离后端与策略。内置脚本显式export应用bin到PATH后使用Landstrip 0.22.5，Linux选择container。嵌入方安装ToolPlugin时为需要应用私有依赖的脚本提供MARGATROID_HOME；插件保持调用环境的PATH。
 macOS监督器为worker建立独立进程组，通过kqueue的fork/exit通知与libproc身份快照持续跟踪后代；清理时按进程唯一身份暂停、补扫、终止并确认退出。macOS清理保证覆盖已观察身份与可枚举的worker组成员，快速fork、退出和重归属之间存在系统跟踪竞态。直接worker、协议管道和监督任务均等待实际结束。
 
 MECS be55e7e 适配验证中，tool core 的 47 个测试与 plugin 的 16 个单元测试通过，包括排队启动在应用释放时收口、监督器 panic 和取消等待后保留清理监督。
 当前环境运行 bundled 与直接 runner configuration 集成测试时，后代扫描报告 `Permission denied (os error 13)`，随后返回 `CleanupFailed` / `supervisor cleanup pending`；这些真实进程清理测试尚未通过，需在允许后代扫描的环境完成验证。
 
 - 完整 Return、Send、Read、Finish 交互：[执行测试](tests/execution.rs)。
-- 沙箱启动及安全诊断：[runner 测试](tests/runner.rs)。
+- 包装器启动及安全诊断：[runner 测试](tests/runner.rs)。
 - 实际文件、终端与 task-list 工具：[资源集成测试](tests/bundled.rs)。
 - worker 内 HTTP 请求：[HTTP 测试](tests/http.rs)。
 - VM 分配器与外部进程生命周期：[内存测试](tests/memory.rs)。

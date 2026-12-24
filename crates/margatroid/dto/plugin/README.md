@@ -20,7 +20,7 @@ let agent_updates = bindings.agent;
 let workspace_updates = bindings.workspace;
 ```
 
-`DtoSyncBindings` 还提供Workspace绑定、任务观察绑定、工具观察工厂、模型和沙箱观察工厂。[装配代码](../../compose/src/handler.rs)展示了这些值的完整安装顺序。
+`DtoSyncBindings` 还提供Workspace绑定、任务观察绑定、工具观察工厂、模型和包装器观察工厂。[装配代码](../../compose/src/handler.rs)展示了这些值的完整安装顺序。
 
 ## 入口与职责
 
@@ -41,7 +41,7 @@ let workspace_updates = bindings.workspace;
 | `task_sync_binding` | 为ToolTasks集合安装同步观察 |
 | `resource_sync_bindings` | 创建工具集合的观察工厂 |
 
-任务观察通过 `TaskSyncInstaller` 交给新创建的任务集合。工具、模型和沙箱观察工厂在实际集合或配置来源出现时建立对应绑定。
+任务观察通过 `TaskSyncInstaller` 交给新创建的任务集合。工具、模型和包装器观察工厂在实际集合或配置来源出现时建立对应绑定。
 
 Agent 操作和 Driver UI 查询成功时直接交付强类型响应。Block 读取复用网关的 JSON 值，求值和工具调用逐条写入单个输出缓冲区，只有全部成功才交付完整帧。UI 查询和同步不再为试算信封大小复制整个资源包。失败响应仍保留原协议错误；连接诊断只记录关联信息、错误码和固定说明，不打印原帧或错误详情。
 

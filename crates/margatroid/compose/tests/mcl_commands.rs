@@ -12,7 +12,7 @@ use mcl_core::{
     MessageFailure, MessageGateway,
 };
 use mcl_plugin::MclPlugin;
-use sandbox_resource_core::{ImportSandbox, Sandboxes, SelectedSandbox};
+use wrapper_resource_core::{ImportWrapper, Wrappers, SelectedWrapper};
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -342,7 +342,7 @@ impl Fixture {
                     }
                 }
                 for request in world
-                    .event_reader::<ImportSandbox>()
+                    .event_reader::<ImportWrapper>()
                     .into_iter()
                     .cloned()
                     .collect::<Vec<_>>()
@@ -351,20 +351,20 @@ impl Fixture {
                         .lock()
                         .unwrap()
                         .push(format!("wrapper:{}", request.alias));
-                    if !world.contains_component::<Sandboxes>(request.owner) {
-                        world.insert_component(request.owner, Sandboxes::new(Arc::new(|_| {})));
+                    if !world.contains_component::<Wrappers>(request.owner) {
+                        world.insert_component(request.owner, Wrappers::new(Arc::new(|_| {})));
                         if world
-                            .get_component::<sandbox_resource_core::SelectedSandbox>(request.owner)
+                            .get_component::<wrapper_resource_core::SelectedWrapper>(request.owner)
                             .is_none()
                         {
                             world.insert_component(
                                 request.owner,
-                                sandbox_resource_core::SelectedSandbox::new(None, Arc::new(|_| {})),
+                                wrapper_resource_core::SelectedWrapper::new(None, Arc::new(|_| {})),
                             );
                         }
                     }
                     world
-                        .get_component_mut::<Sandboxes>(request.owner)
+                        .get_component_mut::<Wrappers>(request.owner)
                         .unwrap()
                         .insert(request.alias, request.path);
                     if let Some(sender) = request.reply.lock().unwrap().take() {
@@ -373,7 +373,7 @@ impl Fixture {
                 }
             })
             .on::<ImportTool>()
-            .on::<ImportSandbox>(),
+            .on::<ImportWrapper>(),
         );
         Self {
             app,
@@ -457,7 +457,7 @@ impl Fixture {
 
     async fn create(&mut self, block: &str) {
         self.value(Host::Create {
-            block: block.into(),
+            blocks: vec![block.into()],
         })
         .await;
     }
@@ -1560,7 +1560,7 @@ async fn tool_failures_distinguish_failed_messages_from_dispatch_and_cleanup_err
         ReadFailed,
         Closed,
         SubmitFailed,
-        SandboxUnavailable,
+        WrapperUnavailable,
         RunnerStartFailed,
         RunnerProtocolFailed,
         ExecutionFailed,
@@ -1759,7 +1759,7 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
     fixture
         .app
         .world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(
+        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(
             move |_| {
                 let captured = captured.clone();
                 (
@@ -1772,13 +1772,13 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
         !fixture
             .app
             .world()
-            .contains_component::<Sandboxes>(fixture.owner)
+            .contains_component::<Wrappers>(fixture.owner)
     );
     assert!(
         !fixture
             .app
             .world()
-            .contains_component::<SelectedSandbox>(fixture.owner)
+            .contains_component::<SelectedWrapper>(fixture.owner)
     );
 
     fixture.value(Host::SetWrapper(None)).await;
@@ -1835,7 +1835,7 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
         fixture
             .app
             .world()
-            .get_component::<SelectedSandbox>(fixture.owner)
+            .get_component::<SelectedWrapper>(fixture.owner)
             .unwrap()
             .alias
             .as_deref(),
@@ -1859,7 +1859,7 @@ async fn raw_settings_edits_detect_key_writes_and_do_not_activate_model() {
     let after = f.value(Host::ConfigRead).await;
     assert_eq!(after["content"], content);
     assert_ne!(before["revision"], after["revision"]);
-    assert!(!f.app.world().contains_component::<SelectedSandbox>(f.owner));
+    assert!(!f.app.world().contains_component::<SelectedWrapper>(f.owner));
     f.value(Host::ConfigDelete {
         path: "execution.wrapper".into(),
     })

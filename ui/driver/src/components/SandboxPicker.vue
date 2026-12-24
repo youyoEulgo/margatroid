@@ -4,9 +4,9 @@ import { Check, ShieldCheck, ShieldOff } from "lucide-vue-next";
 import { useWorkbenchStore } from "@/stores/workbench";
 
 const store = useWorkbenchStore();
-const active = computed(() => store.selectedAgentState?.sandbox);
+const active = computed(() => store.selectedAgentState?.wrapper);
 const options = computed(() => [
-  ...store.sandboxOptions.resources,
+  ...store.wrapperOptions.resources,
   { alias: null, path: "Run tools directly without a sandbox wrapper" },
 ]);
 const busy = ref(false);

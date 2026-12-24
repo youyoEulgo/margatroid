@@ -76,3 +76,66 @@ fn close_waits_for_active_management_gate_and_releases_pages() {
     assert!(storage.database.shared.pages.lock().unwrap().is_none());
     assert!(!storage.is_open());
 }
+
+#[test]
+fn open_slot_serializes_one_path_without_blocking_other_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("state.sqlite");
+    let settings = dir.path().join("setting.toml");
+    let slot = path_slot(&DATABASES, &path).unwrap();
+    let held = slot.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stores = std::thread::scope(|scope| {
+        let mut opens = vec![];
+        for _ in 0..8 {
+            opens.push(scope.spawn(|| open_storage(&path, &settings, "").unwrap()));
+        }
+        let other = dir.path().join("other");
+        scope.spawn(move || {
+            let db =
+                open_storage(&other.join("state.sqlite"), &other.join("setting.toml"), "").unwrap();
+            tx.send(db).unwrap();
+        });
+        let independent = rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        let other = independent.expect("independent database blocked on another path");
+        let stores: Vec<_> = opens.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(!stores[0].same_database(&other));
+        assert!(stores.iter().all(|s| s.same_database(&stores[0])));
+        stores
+    });
+    drop(slot);
+    let next = open_storage(&path, &settings, "").unwrap();
+    assert!(next.same_database(&stores[0]));
+    close_storage(&next).unwrap();
+    let fresh = open_storage(&path, &settings, "").unwrap();
+    assert!(!fresh.same_database(&next));
+    assert!(fresh.is_open() && stores.iter().all(|s| !s.is_open()));
+    drop(stores);
+    drop(next);
+    drop(fresh);
+    path_slot(&DATABASES, &dir.path().join("new-key")).unwrap();
+    assert!(!DATABASES.get().unwrap().lock().unwrap().contains_key(&path));
+}
+
+#[test]
+fn failed_open_does_not_poison_or_publish_a_partial_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("state.sqlite");
+    let settings = dir.path().join("setting.toml");
+    let slot = path_slot(&DATABASES, &path).unwrap();
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("PRAGMA user_version=10").unwrap();
+    assert_eq!(
+        open_storage(&path, &settings, "").err().unwrap().kind,
+        K::SchemaMismatch
+    );
+    assert!(slot.lock().unwrap().upgrade().is_none());
+    drop(raw);
+    std::fs::remove_file(&path).unwrap();
+    let db = open_storage(&path, &settings, "").unwrap();
+    assert!(Arc::ptr_eq(
+        &slot.lock().unwrap().upgrade().unwrap(),
+        &db.database.shared
+    ));
+}

@@ -48,7 +48,7 @@ fn prepare_root(root: &Path) {
     for name in [
         "tools",
         "prompts",
-        "sandboxes",
+        "wrappers",
         "skills",
         "workspaces",
         "project",

@@ -16,7 +16,7 @@ pub enum HostAction {
     SetDriverState(Option<Value>),
     Notify(Value),
     Create {
-        block: String,
+        blocks: Vec<String>,
     },
     BlockRead {
         block: String,

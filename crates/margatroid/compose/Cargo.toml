@@ -21,7 +21,7 @@ inference_plugin = { path = "../inference/plugin" }
 tool_plugin = { path = "../tool/plugin" }
 tool_core = { path = "../tool/core" }
 tool_resource_plugin = { path = "../tool_resource/plugin" }
-sandbox_resource_plugin = { path = "../sandbox_resource/plugin" }
+wrapper_resource_plugin = { path = "../wrapper_resource/plugin" }
 storage_plugin = { path = "../storage/plugin" }
 lua_runtime_plugin = { path = "../lua_runtime/plugin" }
 mcl_plugin = { path = "../mcl/plugin" }
@@ -36,7 +36,7 @@ inference_core = { path = "../inference/core" }
 tool_core = { path = "../tool/core" }
 tool_resource_core = { path = "../tool_resource/core" }
 prompt_resource_core = { path = "../prompt_resource/core" }
-sandbox_resource_core = { path = "../sandbox_resource/core" }
+wrapper_resource_core = { path = "../wrapper_resource/core" }
 margatroid_protocol = { path = "../protocol" }
 rusqlite = { version = "0.31", features = ["bundled"] }
 futures-util = { workspace = true }

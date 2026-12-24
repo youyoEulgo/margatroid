@@ -360,14 +360,28 @@ impl PageStore {
         self.resolve(refs, Ok)
     }
 
-    fn reader(
+    // The caller supplies one bounded load or one synchronous storage read.
+    // Release the cached statement before finishing our transaction. An outer
+    // transaction, if present, belongs to its caller and must not be ended here.
+    fn with_reader<T>(
         &self,
         refs: &MessageSequence<PageRef>,
-    ) -> Result<rusqlite::Statement<'_>, StorageError> {
+        operation: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         self.check_refs(refs)?;
-        self.pool
-            .prepare("SELECT role,content,data,tool_call,payload,created_at_ms FROM pages WHERE page_id=?1")
-            .map_err(read_err)
+        let owned = self.pool.is_autocommit() && refs.len() > 1;
+        if owned {
+            self.pool
+                .execute_batch("BEGIN DEFERRED")
+                .map_err(read_err)?;
+        }
+        let result = self.pool.prepare_cached("SELECT role,content,data,tool_call,payload,created_at_ms FROM pages WHERE page_id=?1")
+            .map_err(read_err).and_then(|mut statement| operation(&mut statement));
+        if owned {
+            finish_transaction(&self.pool, &self.retired, result)
+        } else {
+            result
+        }
     }
 
     // Keep only indices in the cache. Owned JSON needs a copy only for repeats.
@@ -376,23 +390,24 @@ impl PageStore {
         refs: &MessageSequence<PageRef>,
         decode: impl Fn(Value) -> Result<T, StorageError>,
     ) -> Result<Vec<T>, StorageError> {
-        let mut read = self.reader(refs)?;
-        let mut cache = HashMap::<i64, (usize, usize)>::new();
-        let mut remaining = READ_LIMIT;
-        let mut items = Vec::<T>::with_capacity(refs.len().min(1024));
-        for page in refs.items() {
-            if let Some(&(index, bytes)) = cache.get(&page.id) {
-                charge(&mut remaining, bytes)?;
-                items.push(items[index].clone());
-            } else {
-                let (value, bytes) = read_page(&mut read, page, std::io::sink())?;
-                let item = decode(value)?;
-                charge(&mut remaining, bytes)?;
-                cache.insert(page.id, (items.len(), bytes));
-                items.push(item);
+        self.with_reader(refs, |read| {
+            let mut cache = HashMap::<i64, (usize, usize)>::new();
+            let mut remaining = READ_LIMIT;
+            let mut items = Vec::<T>::with_capacity(refs.len().min(1024));
+            for page in refs.items() {
+                if let Some(&(index, bytes)) = cache.get(&page.id) {
+                    charge(&mut remaining, bytes)?;
+                    items.push(items[index].clone());
+                } else {
+                    let (value, bytes) = read_page(read, page, std::io::sink())?;
+                    let item = decode(value)?;
+                    charge(&mut remaining, bytes)?;
+                    cache.insert(page.id, (items.len(), bytes));
+                    items.push(item);
+                }
             }
-        }
-        Ok(items)
+            Ok(items)
+        })
     }
 
     // Exactly serde_json's compact array framing. Separators are hashed but
@@ -402,17 +417,18 @@ impl PageStore {
         refs: &MessageSequence<PageRef>,
         mut writer: impl Write,
     ) -> Result<(), StorageError> {
-        let mut read = self.reader(refs)?;
-        let mut remaining = READ_LIMIT;
-        writer.write_all(b"[").map_err(read_err)?;
-        for (i, page) in refs.items().iter().enumerate() {
-            if i != 0 {
-                writer.write_all(b",").map_err(read_err)?;
+        self.with_reader(refs, |read| {
+            let mut remaining = READ_LIMIT;
+            writer.write_all(b"[").map_err(read_err)?;
+            for (i, page) in refs.items().iter().enumerate() {
+                if i != 0 {
+                    writer.write_all(b",").map_err(read_err)?;
+                }
+                let (_, bytes) = read_page(read, page, &mut writer)?;
+                charge(&mut remaining, bytes)?;
             }
-            let (_, bytes) = read_page(&mut read, page, &mut writer)?;
-            charge(&mut remaining, bytes)?;
-        }
-        writer.write_all(b"]").map_err(read_err)
+            writer.write_all(b"]").map_err(read_err)
+        })
     }
 
     fn inode(&self, name: &str) -> Result<i64, StorageError> {
@@ -435,20 +451,32 @@ impl PageStore {
     }
 
     pub fn create_block(&self, name: &str) -> Result<(), StorageError> {
-        blocks::valid_name(name)?;
+        self.create_blocks(&[name])
+    }
+
+    /// Validate the whole batch before writing. Existing Blocks retain their inode and contents.
+    pub fn create_blocks(&self, names: &[impl AsRef<str>]) -> Result<(), StorageError> {
+        for name in names {
+            blocks::valid_name(name.as_ref())?;
+        }
+        if names.is_empty() {
+            return self.check();
+        }
         self.write(&self.index, || {
-            if self
-                .index
-                .execute(
-                    "INSERT INTO blocks(name) VALUES(?1) ON CONFLICT(name) DO NOTHING",
-                    [name],
-                )
-                .map_err(write_err)?
-                == 1
-            {
-                self.index
-                    .execute_batch(&block_sql(self.index.last_insert_rowid()))
-                    .map_err(write_err)?;
+            for name in names {
+                if self
+                    .index
+                    .execute(
+                        "INSERT INTO blocks(name) VALUES(?1) ON CONFLICT(name) DO NOTHING",
+                        [name.as_ref()],
+                    )
+                    .map_err(write_err)?
+                    == 1
+                {
+                    self.index
+                        .execute_batch(&block_sql(self.index.last_insert_rowid()))
+                        .map_err(write_err)?;
+                }
             }
             Ok(())
         })
@@ -685,6 +713,61 @@ mod tests {
     }
     fn messages(value: Value) -> MessageSequence {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn batch_create_validates_before_writing_and_rolls_back_tables_and_catalog() {
+        let p = store();
+        p.create_block("old").unwrap();
+        let ids = p
+            .save(&messages(json!([{"type":"user","content":"keep"}])))
+            .unwrap();
+        p.append("old", &ids).unwrap();
+        let before = p.index_changes().unwrap();
+        assert_eq!(
+            p.create_blocks(&["new", "invalid.name"]).unwrap_err().kind,
+            K::InvalidRequest
+        );
+        assert_eq!(p.index_changes().unwrap(), before);
+        p.index.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON blocks WHEN NEW.name='fail' BEGIN SELECT RAISE(ABORT,'blocked'); END;").unwrap();
+        assert!(p.create_blocks(&["old", "new", "fail"]).is_err());
+        assert_eq!(p.read("new").unwrap_err().kind, K::BlockMissing);
+        assert!(p.index.is_autocommit());
+        p.index.execute_batch("DROP TRIGGER fail").unwrap();
+        p.create_blocks(&["old", "new", "new", "last"]).unwrap();
+        assert_eq!(p.read("old").unwrap(), ids);
+        assert_eq!(p.block_len("new").unwrap(), 0);
+        assert_eq!(p.block_len("last").unwrap(), 0);
+        PageStore::validate_index(&p.pool, &p.index).unwrap();
+    }
+
+    #[test]
+    fn shared_reader_finishes_on_failure_and_does_not_end_outer_transactions() {
+        let p = store();
+        let ids = p
+            .save(&messages(
+                json!([{"type":"user","content":"a"},{"type":"user","content":"b"}]),
+            ))
+            .unwrap();
+        let mut broken = ids.items().to_vec();
+        broken[1].id += 1;
+        let broken = MessageSequence::from_items(broken);
+        assert!(p.materialize(&broken).is_err());
+        assert!(p.pool.is_autocommit());
+        assert!(p.write_array(&broken, Vec::new()).is_err());
+        assert!(p.pool.is_autocommit());
+        p.with_reader(&ids, |_| {
+            assert!(!p.pool.is_autocommit());
+            Ok(())
+        })
+        .unwrap();
+        assert!(p.pool.is_autocommit());
+        p.pool.execute_batch("BEGIN DEFERRED").unwrap();
+        assert_eq!(p.materialize(&ids).unwrap().len(), 2);
+        assert!(p.values(&broken).is_err());
+        assert!(!p.pool.is_autocommit());
+        p.pool.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(p.values(&ids).unwrap()[1]["content"], "b");
     }
 
     #[test]

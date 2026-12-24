@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use core_plugin::Component;
 
 #[derive(Clone)]
-pub struct Sandboxes {
+pub struct Wrappers {
     entries: BTreeMap<String, PathBuf>,
-    updates: crate::SandboxChanged,
+    updates: crate::WrapperChanged,
 }
 
-impl Sandboxes {
-    pub fn new(updates: crate::SandboxChanged) -> Self {
+impl Wrappers {
+    pub fn new(updates: crate::WrapperChanged) -> Self {
         Self {
             entries: BTreeMap::new(),
             updates,
@@ -51,30 +51,30 @@ impl Sandboxes {
     }
 }
 
-impl Component for Sandboxes {}
+impl Component for Wrappers {}
 
 #[derive(Clone)]
-pub struct SelectedSandbox {
-    data: SelectedSandboxData,
-    updates: crate::SandboxSelectionChanged,
+pub struct SelectedWrapper {
+    data: SelectedWrapperData,
+    updates: crate::WrapperSelectionChanged,
 }
 
-impl Component for SelectedSandbox {}
+impl Component for SelectedWrapper {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SelectedSandboxData {
+pub struct SelectedWrapperData {
     pub alias: Option<String>,
 }
-impl std::ops::Deref for SelectedSandbox {
-    type Target = SelectedSandboxData;
+impl std::ops::Deref for SelectedWrapper {
+    type Target = SelectedWrapperData;
     fn deref(&self) -> &Self::Target {
         &self.data
     }
 }
-impl SelectedSandbox {
-    pub fn new(alias: Option<String>, updates: crate::SandboxSelectionChanged) -> Self {
+impl SelectedWrapper {
+    pub fn new(alias: Option<String>, updates: crate::WrapperSelectionChanged) -> Self {
         Self {
-            data: SelectedSandboxData { alias },
+            data: SelectedWrapperData { alias },
             updates,
         }
     }
@@ -88,29 +88,29 @@ impl SelectedSandbox {
         (self.updates)(self.data.alias.clone());
     }
 }
-impl PartialEq for Sandboxes {
+impl PartialEq for Wrappers {
     fn eq(&self, other: &Self) -> bool {
         self.entries == other.entries
     }
 }
-impl Eq for Sandboxes {}
-impl PartialEq for SelectedSandbox {
+impl Eq for Wrappers {}
+impl PartialEq for SelectedWrapper {
     fn eq(&self, other: &Self) -> bool {
         self.data == other.data
     }
 }
-impl Eq for SelectedSandbox {}
+impl Eq for SelectedWrapper {}
 
-impl std::fmt::Debug for Sandboxes {
+impl std::fmt::Debug for Wrappers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Sandboxes")
+        f.debug_struct("Wrappers")
             .field("entries", &self.entries)
             .finish_non_exhaustive()
     }
 }
-impl std::fmt::Debug for SelectedSandbox {
+impl std::fmt::Debug for SelectedWrapper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SelectedSandbox")
+        f.debug_struct("SelectedWrapper")
             .field("data", &self.data)
             .finish_non_exhaustive()
     }

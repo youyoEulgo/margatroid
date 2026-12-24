@@ -1442,14 +1442,14 @@ pub struct AgentStateDto {
     pub creator: AgentCreatorDto,
     pub status: String,
     pub tools: Vec<AgentToolDto>,
-    pub sandboxes: Vec<AgentSandboxDto>,
-    pub sandbox: Option<String>,
+    pub wrappers: Vec<AgentWrapperDto>,
+    pub wrapper: Option<String>,
     pub model: Option<AgentModelDto>,
     pub error: Option<ProtocolErrorDto>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentSandboxDto {
+pub struct AgentWrapperDto {
     pub alias: String,
     pub path: String,
 }

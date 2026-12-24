@@ -114,9 +114,11 @@ impl Commands {
             }
             ConfigSet { path, .. } => self.visit(&format!("config.set {path}"))?,
             SetModel(_) => self.visit("inference.set_model")?,
-            Create { block } => {
-                self.visit(&format!("block.create {block}"))?;
-                self.blocks.entry(block).or_default();
+            Create { blocks } => {
+                self.visit(&format!("block.create {}", blocks.join(" ")))?;
+                for block in blocks {
+                    self.blocks.entry(block).or_default();
+                }
             }
             ImportTool { alias, address } => {
                 assert!(address.starts_with("tool:"));
@@ -933,10 +935,7 @@ async fn configured_initialization_imports_before_custom_and_stops_on_custom_err
             let first = find("toolcall skill_register").unwrap();
             let wrapper = find("tools.set_wrapper").unwrap();
             for op in [
-                "block.create history",
-                "block.create compact",
-                "block.create compact_saved",
-                "block.create recent",
+                "block.create history compact compact_saved recent",
                 "tools.import agent_introduce",
                 "tools.import agent_list",
                 "tools.import agent_delegate",

@@ -3,7 +3,7 @@ mod probes;
 mod workspaces;
 pub use probes::{
     ToolObserverFactory, agent_sync_context, model_sync_binding, resource_sync_bindings,
-    sandbox_sync_binding,
+    wrapper_sync_binding,
 };
 pub use workspaces::{WorkspaceSyncBinding, workspace_sync_binding};
 mod monitor;
@@ -138,7 +138,7 @@ pub struct DtoSyncBindings {
     pub tasks: TaskObserverBinder,
     pub tools: ToolObserverFactory,
     pub models: inference_core::ModelObserverFactory,
-    pub sandboxes: sandbox_resource_core::SandboxObserverFactory,
+    pub wrappers: wrapper_resource_core::WrapperObserverFactory,
 }
 pub fn sync_bindings(clients: client_core::Clients) -> DtoSyncBindings {
     let agent = agent_sync_context(clients.clone());
@@ -147,7 +147,7 @@ pub fn sync_bindings(clients: client_core::Clients) -> DtoSyncBindings {
         workspace: workspace_binding.updates.clone(),
         tools: resource_sync_bindings(agent.clone()),
         models: model_sync_binding(agent.clone()),
-        sandboxes: sandbox_sync_binding(agent.clone()),
+        wrappers: wrapper_sync_binding(agent.clone()),
         agent,
         workspace_binding,
         tasks: task_sync_binding(clients),

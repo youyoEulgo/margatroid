@@ -274,8 +274,8 @@ AgentStateDto
     creator: AgentCreatorDto--取Agent.parent实际地址及task_id，首次公开前绑定真实任务
     status: String
     tools: Vec<AgentToolDto>
-    sandboxes: Vec<AgentSandboxDto>
-    sandbox: Option<String>
+    wrappers: Vec<AgentWrapperDto>
+    wrapper: Option<String>
     model: Option<AgentModelDto>
     error: Option<ProtocolErrorDto>
     行为：只投影实际已激活实例；停止完成后从集合移除，不为未激活定义成员生成占位项
@@ -287,7 +287,7 @@ AgentUiFileDto
     path: String
     media_type: String
     data: String
-AgentSandboxDto
+AgentWrapperDto
     alias: String
     path: String
 AgentModelDto

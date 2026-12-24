@@ -19,7 +19,7 @@ Tool 领域把一次工具调用组织为可回复、可交互、可清理的任
 
 ## 跟随一次调用
 
-1. 调用者提交请求；plugin 取得工具程序、schema、工作目录和沙箱启动脚本路径。
+1. 调用者提交请求；plugin 取得工具程序、schema、工作目录和包装器启动脚本路径。
 2. 宿主登记任务，直接调用 `AsyncRuntimeHandle::spawn` 提交启动任务。监督器启动独立 runner；Lua 加载程序，调用 `configure(argument, binding)`。
 3. 宿主确认配置，开放执行能力，再调用 `execute(argument, binding)`。
 4. Lua 用 `return_result` 交付原调用的一次回复，随后继续处理输入与输出。

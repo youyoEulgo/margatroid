@@ -520,7 +520,7 @@ async fn message_tool_reply(
                     (failure.to_string(), Vec::new(), true)
                 }
                 InvalidRequest | AgentMissing | TaskMissing | DuplicateTask | ReadFailed
-                | Closed | SubmitFailed | SandboxUnavailable | RunnerStartFailed
+                | Closed | SubmitFailed | WrapperUnavailable | RunnerStartFailed
                 | RunnerProtocolFailed | Cancelled | TaskPanicked | CleanupFailed | InputClosed
                 | InputFull | LogFailed => {
                     return Err(MessageFailure::new(

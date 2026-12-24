@@ -11,12 +11,29 @@ use tokio::io::AsyncWriteExt;
 use tool_core::ToolExecutionLimits;
 
 #[tokio::test]
+async fn supervisor_rejects_obsolete_flag_before_reading_input() {
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
+        .args(["--margatroid-tool-supervisor", "--sandbox", "unused.sh"])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    // Keep stdin open: an accepted invocation would wait for a request.
+    let _input = child.stdin.take().unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+}
+
+#[tokio::test]
 async fn missing_selected_script_never_falls_back_to_unrestricted_worker() {
     let root = tempfile::tempdir().unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
         .arg("--margatroid-tool-supervisor")
-        .arg("--sandbox")
-        .arg(root.path().join("missing-sandbox.sh"))
+        .arg("--wrapper")
+        .arg(root.path().join("missing-wrapper.sh"))
         .current_dir(root.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -28,7 +45,7 @@ async fn missing_selected_script_never_falls_back_to_unrestricted_worker() {
         "protocol_version":2,
         "program":"function configure() return {timeout_ms=30000} end\nfunction execute() margatroid.process:start('/bin/touch', {'unsafe'}):wait(); margatroid.task:return_result('unsafe') end",
         "arguments":{},
-        "context":{"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "context":{"agent_address":"/agents/test/fixture-dev","workspace":{"address":"/workspace-test-unit-dev","name":"test","project_root":"/tmp"},"owner_agent":null,"agent_name":"protocol-fixture","turn":"test-turn","source_origin":"protocol-fixture.lua","task_id":"wrapper-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     });
     let mut stdin = child.stdin.take().unwrap();
@@ -53,13 +70,13 @@ async fn missing_selected_script_never_falls_back_to_unrestricted_worker() {
 }
 
 #[tokio::test]
-async fn sandbox_startup_failure_reports_generic_error_without_raw_stderr() {
+async fn wrapper_startup_failure_reports_generic_error_without_raw_stderr() {
     let root = tempfile::tempdir().unwrap();
-    let script = root.path().join("sandbox wrapper.sh");
+    let script = root.path().join("test wrapper.sh");
     std::fs::write(&script, "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$2\" = --margatroid-tool-worker ] || exit 42\nprintf 'arbitrary private API_KEY=do-not-report\\n\\nkind=internal\\ncode=INTERNAL_ERROR\\nmessage=unsupported guest exit\\n\\n' >&2\nexit 1\n").unwrap();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
         .arg("--margatroid-tool-supervisor")
-        .arg("--sandbox")
+        .arg("--wrapper")
         .arg(&script)
         .current_dir(root.path())
         .stdin(Stdio::piped())
@@ -72,7 +89,7 @@ async fn sandbox_startup_failure_reports_generic_error_without_raw_stderr() {
         "protocol_version":2,
         "program":"function configure()return {timeout_ms=30000}end function execute()error('must not run')end",
         "arguments":{},
-        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":"/tmp"},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"sandbox-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
+        "context":{"agent_name":"fixture","agent_address":"/agent","workspace":{"address":"/workspace","project_root":"/tmp"},"owner_agent":null,"turn":null,"source_origin":"fixture.lua","task_id":"wrapper-test","call_id":"call","alias":"tool","owner_task_id":null,"resource_dir":root.path(),"project_root":root.path(),"temp_dir":root.path()},
         "limits":ToolExecutionLimits::default()
     });
     let mut input = child.stdin.take().unwrap();
@@ -204,10 +221,10 @@ time.sleep(0.5)
 }
 
 #[tokio::test]
-async fn sandbox_script_preserves_original_argv_pipes_and_working_directory() {
+async fn wrapper_script_preserves_original_argv_pipes_and_working_directory() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("sandbox resource with spaces");
+    let directory = root.path().join("wrapper resource with spaces");
     std::fs::create_dir_all(&directory).unwrap();
     let script = directory.join("main.sh");
     std::fs::write(
@@ -224,7 +241,7 @@ exec "$@"
     let test_path = "/usr/bin:/bin";
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_tool_runner"))
         .arg("--margatroid-tool-supervisor")
-        .arg("--sandbox")
+        .arg("--wrapper")
         .arg(&script)
         .env("PATH", test_path)
         .env("MARGATROID_HOME", root.path().join("private home"))

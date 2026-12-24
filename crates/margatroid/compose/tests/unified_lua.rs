@@ -110,7 +110,7 @@ impl Harness {
             "workspaces",
             "tools",
             "prompts",
-            "sandboxes",
+            "wrappers",
             "skills",
         ] {
             std::fs::create_dir_all(root.path().join(directory)).unwrap();

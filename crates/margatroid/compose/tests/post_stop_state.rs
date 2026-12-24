@@ -104,7 +104,7 @@ fn original_websocket_reads_registered_workspaces_and_no_agents_after_real_task_
     for dir in [
         "tools",
         "prompts",
-        "sandboxes",
+        "wrappers",
         "skills",
         "workspaces",
         "project",

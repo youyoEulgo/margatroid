@@ -960,7 +960,12 @@ fn prepare_request(
             operation!(m, Host(HostAction::SetModel(Value::Object(m.parameters))))
         }
         ClientMessage::AgentBlockCreate { message: m, .. } => {
-            operation!(m, Host(HostAction::Create { block: m.block }))
+            operation!(
+                m,
+                Host(HostAction::Create {
+                    blocks: vec![m.block]
+                })
+            )
         }
         ClientMessage::AgentBlockSet { message: m, .. } => operation!(
             m,

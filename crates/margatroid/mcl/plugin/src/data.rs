@@ -184,7 +184,9 @@ pub(crate) fn execute(
         })
     }
     match action {
-        Create { block } => write(storage, changed, |p| p.create_block(&block)).map_err(failed)?,
+        Create { blocks } => {
+            write(storage, changed, |p| p.create_blocks(&blocks)).map_err(failed)?
+        }
         BlockRead { block } => {
             let (messages, revision) =
                 storage_core::read_block_versioned(storage, &block).map_err(failed)?;
@@ -320,8 +322,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir);
         for (op, expect) in [
-            (Create { block: "b".into() }, true),
-            (Create { block: "b".into() }, false),
+            (
+                Create {
+                    blocks: vec!["b".into(), "c".into(), "b".into()],
+                },
+                true,
+            ),
+            (
+                Create {
+                    blocks: vec!["b".into(), "c".into(), "b".into()],
+                },
+                false,
+            ),
             (Clear { block: "b".into() }, false),
             (Take { block: "b".into() }, false),
             (
@@ -371,11 +383,9 @@ mod tests {
         let storage = open(&dir);
         let call = |action| execute(&storage, action).unwrap();
         let read = |name: &str| storage_core::with_pages(&storage, |p| p.read(name)).unwrap();
-        for block in ["a", "b"] {
-            call(Create {
-                block: block.into(),
-            });
-        }
+        call(Create {
+            blocks: vec!["a".into(), "b".into()],
+        });
         let msg = message("a");
         call(Set {
             block: "a".into(),
@@ -405,7 +415,13 @@ mod tests {
         assert_eq!(head.materialize().unwrap(), stamped);
         let other = tempfile::tempdir().unwrap();
         let dst = open(&other);
-        execute(&dst, Create { block: "a".into() }).unwrap();
+        execute(
+            &dst,
+            Create {
+                blocks: vec!["a".into()],
+            },
+        )
+        .unwrap();
         assert!(
             execute(
                 &dst,

@@ -57,6 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 管理连接 `CloseFailed` 时保留该连接供显式关闭重试；退休句柄访问返回 `Closed`。
 完整生命周期案例见 [close 测试](tests/close.rs)。
 
+打开不同规范路径的数据库可并行执行；同一路径在独立槽内初始化及复用，共享状态物理关闭后才能重开。设置文件另按路径互斥。`cargo test -p storage_core --lib close_tests` 覆盖同路径共享、不同路径并行、关闭失败重试和初始化失败重试。
+
 ## 按任务查接口
 
 - Block 创建、读取和替换：向 `execute_storage` 传入 `StorageOperation::CreateBlock { name }` 创建 Block。读取和替换使用 `MessageSelector { block, selection }`，`MessageSelection::All`、`Index` 和 `Range` 直接作用于该 Block 的唯一消息序列，见 [选择器测试](tests/selectors.rs)。
@@ -69,7 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   - `get_agent_data(&storage, key, public_only)` 返回 `Option<serde_json::Value>`，不存在为 `None`，JSON `null` 为 `Some(Value::Null)`。`list_agent_data(&storage, public_only)` 按键升序返回 `Vec<String>`。两者传 `true` 时仅可见 `workspace`，传 `false` 时包含私有键。
   - `delete_agent_data(&storage, key)` 删除单键，不存在也成功。写删不更新同步状态、记录水位或用量；数据独立于 Block 快照和回档。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
-- 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`block_len` 与 `read_range` 在同一闭包内配对使用，区间按逻辑位置而非 SQLite 行号计算；`first` 只取一条。`save` 不修改 Block；`materialize` 按引用顺序加载消息。
+- 批量创建：在 `with_pages` 内调用 `pages.create_blocks(&["history", "recent"])`，一个事务创建所有缺少的 Block。已有内容、顺序及引用不变。空批不写入；无效名称或 SQL 失败不留下部分创建结果。
+- 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`block_len` 与 `read_range` 在同一闭包内配对使用，区间按逻辑位置而非 SQLite 行号计算；`first` 只取一条。`save` 不修改 Block；`materialize` 按引用顺序加载消息。同次多页读取共享延迟读事务并复用查询语句，重复位置仍逐次计入预算。`cargo test -p storage_core --lib page_store` 覆盖批量建块回滚及读取失败清理。
 - 日志：`append_agent_log`、`read_agent_logs`，见 [日志测试](tests/agent_logs.rs)。
 - 分页：`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
 - 提交观察：先 `subscribe_record_changes`，再读取基线与增量；通知允许合并，按水位追齐实际记录。

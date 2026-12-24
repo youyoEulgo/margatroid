@@ -95,8 +95,8 @@ pub enum AgentPublicUpdate {
     Notification(serde_json::Value),
     MemoryChanged(u64),
     Tools(Vec<PublicToolInfo>),
-    Sandboxes(Vec<(String, std::path::PathBuf)>),
-    Sandbox(Option<String>),
+    Wrappers(Vec<(String, std::path::PathBuf)>),
+    Wrapper(Option<String>),
     Model(Option<PublicModelInfo>),
 }
 #[derive(Clone, Debug)]

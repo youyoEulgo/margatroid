@@ -18,7 +18,7 @@ fn create_backend(
 }
 ```
 
-装配读取 `config.toml` 和 `models.toml`，取得监听配置、工具预算及模型路由，再安装运行时、HTTP服务、领域插件和Web UI。数据目录中的资源根分别指向Driver、工具、提示词和沙箱目录。
+装配读取 `config.toml` 和 `models.toml`，取得监听配置、工具预算及模型路由，再安装运行时、HTTP服务、领域插件和Web UI。数据目录中的资源根分别指向Driver、工具、提示词和包装器目录。
 
 应用启动入口负责创建初始目录，安装器负责部署配置及资源。[主程序](../../../apps/margatroid/src/main.rs)展示了创建目录、运行应用、打印地址和响应退出信号的完整流程。
 

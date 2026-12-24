@@ -9,51 +9,51 @@ System区分请求事件、结果事件、任务提交与oneshot回复，使用R
 
 # 设计范围
 
-core提供沙箱读取、路径集合与选择；plugin通过mecs异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
+core提供包装器读取、路径集合与选择；plugin通过mecs异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
 
 # 板块格式
 
 ```text
 # lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
-# components  core/src/components.rs  Sandboxes与SelectedSandbox
-# events      core/src/events.rs  ImportSandbox
+# components  core/src/components.rs  Wrappers与SelectedWrapper
+# events      core/src/events.rs  ImportWrapper
 # system      plugin/src/system.rs  导入请求与异步结果路由
 # handler     plugin/src/handler.rs  路径校验与登记
 # types       plugin/src/types.rs  导入上下文与异步载荷
-# types pub   core/src/types.rs；core/src/lib.rs  临时读取材料、预算和沙箱观察回调
-# error       core/src/error.rs  SandboxResourceError
+# types pub   core/src/types.rs；core/src/lib.rs  临时读取材料、预算和包装器观察回调
+# error       core/src/error.rs  WrapperResourceError
 ```
 
 # lib
 
 ## 类型
 
-公开，定义于sandbox_resource_core：
+公开，定义于wrapper_resource_core：
 ```text
-WorldSandboxResourceExt：沙箱路径扩展，公开trait
-    sandbox_path(&self, owner: Entity, alias: &str) -> Result<&Path, SandboxResourceError>
-        行为：从Sandboxes借用路径，不读取文件。
-    sandbox_select(&mut self, owner: Entity, alias: Option<String>) -> Result<(), SandboxResourceError>
-        行为：校验目标和alias已登记，调用已装配SelectedSandbox::set，不读取策略或产生ECS同步事件。
-    impl WorldSandboxResourceExt for World
+WorldWrapperResourceExt：包装器路径扩展，公开trait
+    wrapper_path(&self, owner: Entity, alias: &str) -> Result<&Path, WrapperResourceError>
+        行为：从Wrappers借用路径，不读取文件。
+    wrapper_select(&mut self, owner: Entity, alias: Option<String>) -> Result<(), WrapperResourceError>
+        行为：校验目标和alias已登记，调用已装配SelectedWrapper::set，不读取策略或产生ECS同步事件。
+    impl WorldWrapperResourceExt for World
 ```
 
-公开，定义于sandbox_resource_plugin：
+公开，定义于wrapper_resource_plugin：
 ```text
-SandboxResourcePlugin
+WrapperResourcePlugin
     schedule: String
-    limits: SandboxReadLimits
+    limits: WrapperReadLimits
     impl Plugin
         build(self, app: &mut App)
-            行为：检查运行设施并拒绝重复安装，注册system(sandbox_resource_system).on::<ImportSandbox>().on::<ImportResult>()；导入创建集合时从core的SandboxObserverFactory取得通用回调，不依赖其他plugin类型。
+            行为：检查运行设施并拒绝重复安装，注册system(wrapper_resource_system).on::<ImportWrapper>().on::<ImportResult>()；导入创建集合时从core的WrapperObserverFactory取得通用回调，不依赖其他plugin类型。
 ```
 
 ## 函数
 
-公开，定义于sandbox_resource_core：
+公开，定义于wrapper_resource_core：
 ```text
-read_sandbox(path: &Path, limits: &SandboxReadLimits) -> Result<SandboxInput, SandboxResourceError>
-    行为：有界读取main.sh并校验UTF-8及非空源码，返回SandboxInput {script, origin}；策略格式及具体后端由资源脚本管理。
+read_wrapper(path: &Path, limits: &WrapperReadLimits) -> Result<WrapperInput, WrapperResourceError>
+    行为：有界读取main.sh并校验UTF-8及非空源码，返回WrapperInput {script, origin}；策略格式及具体后端由资源脚本管理。
 ```
 
 # components
@@ -62,7 +62,7 @@ read_sandbox(path: &Path, limits: &SandboxReadLimits) -> Result<SandboxInput, Sa
 
 公开：
 ```text
-Sandboxes：沙箱路径集合，公开组件
+Wrappers：包装器路径集合，公开组件
     entries: BTreeMap<String, PathBuf>--私有alias到规范路径
     updates: Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>--core通用值回调，不引用client_core
     new(updates: impl Fn(Vec<(String, PathBuf)>) + Send + Sync + 'static) -> Self
@@ -74,16 +74,16 @@ Sandboxes：沙箱路径集合，公开组件
         行为：同一remove入口删实际登记，存在时publish_current。
     iter(&self) -> impl Iterator<Item = (&String, &PathBuf)>
         行为：按alias顺序遍历。
-    impl Component for Sandboxes
+    impl Component for Wrappers
 
-SelectedSandbox：当前选择，Component + Clone + Debug
-    data: SelectedSandboxData--不实现DerefMut
+SelectedWrapper：当前选择，Component + Clone + Debug
+    data: SelectedWrapperData--不实现DerefMut
     updates: Arc<dyn Fn(Option<String>) + Send + Sync>--core通用值回调
     new(alias: Option<String>, updates: impl Fn(Option<String>) + Send + Sync + 'static) -> Self
     set(&mut self, alias: Option<String>)
         行为：实际改变alias后publish；重复值不发布。
     publish_current(&self)
-SelectedSandboxData
+SelectedWrapperData
     alias: Option<String>
     行为：仅只读Deref访问，无法直接赋值旁路同步。
 
@@ -95,13 +95,13 @@ SelectedSandboxData
 
 公开：
 ```text
-ImportSandbox：路径登记请求，公开事件
+ImportWrapper：路径登记请求，公开事件
     owner: Entity
     alias: String
     path: PathBuf--调用方通过address解析的真实入口文件
     cancel: CancellationToken
-    reply: Arc<Mutex<Option<oneshot::Sender<Result<(), SandboxResourceError>>>>>
-    impl Event for ImportSandbox
+    reply: Arc<Mutex<Option<oneshot::Sender<Result<(), WrapperResourceError>>>>>
+    impl Event for ImportWrapper
 ```
 
 # system
@@ -110,13 +110,13 @@ ImportSandbox：路径登记请求，公开事件
 
 crate公开：
 ```text
-sandbox_resource_system(world: &mut World)
-    处理事件：ImportSandbox, ImportResult
+wrapper_resource_system(world: &mut World)
+    处理事件：ImportWrapper, ImportResult
     接收结果事件：ImportResult(Result<ImportOutput, ImportTaskError>)
     提交任务：handle_import直接调用AsyncRuntimeHandle::spawn
     产出事件：监督Future发送ImportResult
-    oneshot回复：Result<(), SandboxResourceError>
-    行为：ImportSandbox -> handle_import；ImportResult(Ok(output) | Err(Validation(error))) -> handle_import_result；Err(Runtime)由ImportContext::drop处理回复。
+    oneshot回复：Result<(), WrapperResourceError>
+    行为：ImportWrapper -> handle_import；ImportResult(Ok(output) | Err(Validation(error))) -> handle_import_result；Err(Runtime)由ImportContext::drop处理回复。
 ```
 
 # handler
@@ -125,7 +125,7 @@ sandbox_resource_system(world: &mut World)
 
 crate公开：
 ```text
-handle_import(world: &mut World, request: ImportSandbox)
+handle_import(world: &mut World, request: ImportWrapper)
     行为：
         认领reply；校验完整owner、alias和取消状态，读取ImportConfig.limits，构造Arc<ImportContext>。
         保留上下文副本；在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
@@ -133,7 +133,7 @@ handle_import(world: &mut World, request: ImportSandbox)
         Future等待tokio::spawn(validate_import(context))，校验错误包装为Validation，JoinError映射为Runtime，发送ImportResult。
 
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
-    行为：复检owner和cancel；成功时创建或更新Sandboxes对应alias路径，再回复Ok(())；失败保持旧路径并回复错误。
+    行为：复检owner和cancel；成功时创建或更新Wrappers对应alias路径，再回复Ok(())；失败保持旧路径并回复错误。
 ```
 
 私有：
@@ -141,7 +141,7 @@ handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError
 ImportContext::drop(&mut self)
     行为：最后一个Arc释放时调用respond；若仍能取出原sender，回复带原路径的WorkerFailed。
 validate_import(context: Arc<ImportContext>) -> Future<Output = Result<ImportOutput, ImportError>>
-    行为：spawn_blocking验证规范路径、必要文件及读取格式，调用read_sandbox后丢弃临时正文；等待真实join，保留原请求关联并返回。
+    行为：spawn_blocking验证规范路径、必要文件及读取格式，调用read_wrapper后丢弃临时正文；等待真实join，保留原请求关联并返回。
 ```
 
 # types
@@ -150,10 +150,10 @@ validate_import(context: Arc<ImportContext>) -> Future<Output = Result<ImportOut
 
 私有：
 ```text
-ImportConfig：impl Resource；limits: SandboxReadLimits，用于拒绝重复安装
+ImportConfig：impl Resource；limits: WrapperReadLimits，用于拒绝重复安装
 ImportContext：导入上下文--owner、alias、path、cancel、读取预算和原reply
 ImportOutput：校验成功载荷--Arc<ImportContext>及规范入口路径，不包含正文
-ImportError：校验失败载荷--Arc<ImportContext>及SandboxResourceError
+ImportError：校验失败载荷--Arc<ImportContext>及WrapperResourceError
 ImportTaskError：Validation(ImportError) | Runtime；impl From<tokio::task::JoinError>映射Runtime
 ImportResult(Result<ImportOutput, ImportTaskError>)：Clone，impl Event，crate私有结果事件
 ```
@@ -164,20 +164,20 @@ ImportResult(Result<ImportOutput, ImportTaskError>)：Clone，impl Event，crate
 
 公开：
 ```text
-SandboxChanged = Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>
-SandboxSelectionChanged = Arc<dyn Fn(Option<String>) + Send + Sync>
-SandboxObserverFactory：core通用回调构造能力
-    bind: Arc<dyn Fn(Entity) -> (SandboxChanged, SandboxSelectionChanged) + Send + Sync>
-    for_owner(&self, owner: Entity) -> (SandboxChanged, SandboxSelectionChanged)
+WrapperChanged = Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>
+WrapperSelectionChanged = Arc<dyn Fn(Option<String>) + Send + Sync>
+WrapperObserverFactory：core通用回调构造能力
+    bind: Arc<dyn Fn(Entity) -> (WrapperChanged, WrapperSelectionChanged) + Send + Sync>
+    for_owner(&self, owner: Entity) -> (WrapperChanged, WrapperSelectionChanged)
         行为：调用注入构造函数，不依赖client_core或其他业务core。
     impl Resource + Clone
-SandboxInput：本次沙箱脚本材料
+WrapperInput：本次包装器脚本材料
     script: String--非空UTF-8源码
     origin: PathBuf
 
-SandboxReadLimits：读取预算
+WrapperReadLimits：读取预算
     script_bytes: usize
-Sandboxes::publish_current(&self)
+Wrappers::publish_current(&self)
     行为：克隆同一entries的完整alias/path后调用updates通用回调，不读取策略、不发ECS事件。
 
 ```
@@ -188,13 +188,13 @@ Sandboxes::publish_current(&self)
 
 公开：
 ```text
-SandboxResourceError：沙箱资源错误
-    kind: SandboxResourceErrorKind
+WrapperResourceError：包装器资源错误
+    kind: WrapperResourceErrorKind
     path: Option<PathBuf>
     message: String
     impl Display + std::error::Error
 
-SandboxResourceErrorKind：错误类别，公开枚举
+WrapperResourceErrorKind：错误类别，公开枚举
     OwnerMissing | InvalidAlias | AliasMissing | InvalidPath | FileMissing
     TooLarge | InvalidUtf8 | InvalidDefinition | ReadFailed | Cancelled | WorkerFailed
 ```
@@ -203,9 +203,9 @@ SandboxResourceErrorKind：错误类别，公开枚举
 
 ```text
 目标Entity
-├── Sandboxes
+├── Wrappers
 │   └── BTreeMap<alias, main.sh路径>
-└── SelectedSandbox
+└── SelectedWrapper
     └── Option<alias>
 
 校验任务及后续ImportOutput或ImportError的事件副本
@@ -213,5 +213,5 @@ SandboxResourceErrorKind：错误类别，公开枚举
     └── 原请求oneshot发送端
 
 使用方操作
-└── SandboxInput（本次读取的临时材料）
+└── WrapperInput（本次读取的临时材料）
 ```

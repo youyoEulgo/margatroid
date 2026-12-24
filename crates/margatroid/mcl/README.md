@@ -25,7 +25,7 @@ end
 return output, nil
 ```
 
-`ctx` 可以跨回合复用。每次 `eval()` 按来源去重，在同一把存储锁内取得所有引用 Block 的有序页指针，随后在锁外读取消息资源。重复引用只读一次，结果仍保留重复位置。修改 Block 或资源不会改变已取得的序列；重新求值才会看到新内容。序列可以只持有页引用，存储关闭后再读取这些页会失败。
+`ctx` 可以跨回合复用。每次 `eval()` 按来源去重，先在锁外读取消息资源，再在同一把存储锁内取得 Block 长度和命中区间的有序页指针。重叠区间合并读取，结果仍保留重复位置。修改 Block 或资源不会改变已取得的序列；重新求值才会看到新内容。序列可以只持有页引用，存储关闭后再读取这些页会失败。
 
 `message:run(infer)` 每次都发起新的推理。每步成功后宿主保存通过准入的输出消息页（无可用输出的中止回执只驻内存），但不会替 Driver 把它们加入某个 Block。`infer >> tools` 最终只返回工具输出；要把模型回复也加入会话，应分别运行推理与工具效果，保留中间回复。内置主、子 Driver 等完整结果返回后，用一次 `append(message + results)` 提交调用组。Effect 失败不追加半组；Block 索引事务失败整体回滚。提交状态不明时不自动重放，独立保存的消息页不等于已加入 Block。后一步失败不会撤销已发生的操作。
 
@@ -51,7 +51,7 @@ return output, nil
 | 对象 | 方法 | 结果或用途 |
 | --- | --- | --- |
 | message | from_table(rows) | 从最多 65,536 条通用消息构造序列；`AgentMessage` 没有 `sequence` 字段 |
-| block | create(name) | 按名称创建 Block；同名已存在时保留原内容 |
+| block | create(name)、create(names) | 一个名称或从 1 开始连续的字符串数组。整批一次提交，已有块和重复名称不清空，空数组不写入，失败整批回滚 |
 | block | set(name, msg)、append(name, msg)、insert(name, index, msg) | 替换、追加、插入 |
 | block | take(name)、move(from, to) | 原子取首条，空时得到空 MessageSequence；move 按原顺序追加后清空源 |
 | block | clear(name)、remove(name, start, end) | 清空或删除范围 |

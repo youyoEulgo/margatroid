@@ -13,7 +13,7 @@ pub enum ToolErrorKind {
     ReadFailed,
     Closed,
     SubmitFailed,
-    SandboxUnavailable,
+    WrapperUnavailable,
     RunnerStartFailed,
     RunnerProtocolFailed,
     ExecutionFailed,

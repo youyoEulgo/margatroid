@@ -45,12 +45,12 @@ replace_changed<T: PartialEq>(slot: &mut T, value: T) -> bool
 agent_sync_context(clients: Clients) -> AgentUpdateContext
     行为：创建AgentViews；AgentUpdateContext::new的World发布回调与public纯值回调共享同一AgentViews Arc。
         World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录/设置监控，SourcesClosing/Removed停止监控并返回完成等待。
-        public回调由owner定位地址和当前行。DriverState、Tools、Sandboxes、Sandbox与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，不入状态快照，编码失败记录诊断。
+        public回调由owner定位地址和当前行。DriverState、Tools、Wrappers、Wrapper与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，不入状态快照，编码失败记录诊断。
 resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactory
     工具公开投影字段为alias、description、input_schema、script_path、owner_task_id及binding；入口字段script_path取ToolEntry的实际脚本路径。
     行为：for_owner取得context.scoped(owner)，将ToolEntry映射为AgentPublicUpdate::Tools交给同一public回调。
 model_sync_binding(context: AgentUpdateContext) -> inference_core::ModelObserverFactory
-sandbox_sync_binding(context: AgentUpdateContext) -> sandbox_resource_core::SandboxObserverFactory
+wrapper_sync_binding(context: AgentUpdateContext) -> wrapper_resource_core::WrapperObserverFactory
     行为：按owner衍生scope，模型/列表/选择提交同一公共视图；来源关闭后旧scope回调失效。
 workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding
     行为：创建独立WorkspaceViews；生命周期回调更新rows，Installed按database.same_connection去重并订阅changes；Closing移除watch并取消，Removed移除rows。
@@ -218,7 +218,7 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，不复制sender或网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
         Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均无sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
-        其余请求按字段构造HostAction::Send(非空User批次)/DriverSend(value)/Create { block }/Set/Append/Snapshot { name }/Snapshots/Restore { id }/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
+        其余请求按字段构造HostAction::Send(非空User批次)/DriverSend(value)/Create { blocks: vec![block] }/Set/Append/Snapshot { name }/Snapshots/Restore { id }/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/ImportTool；ImportTool.address取locator，不替换目标Agent地址。
         AgentBlockRead、AgentBlockEdit经operation!将address与GatewayAction::Host配对，分别构造HostAction::BlockRead { block }、BlockEdit { block, index, revision, messages: messages(m.messages)? }。沿用消息转换，保留空数组或单条替换；不在DTO比较版本。网关返回的BlockConflict经operation_error保留同名code。
         AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。不解析配置字段，不将运行时选择转成配置写入；operation_result将HostOutput::Value原样放入data。
         一次性回复沿原oneshot交付。
@@ -288,7 +288,7 @@ DtoSyncBindings
     tasks: TaskObserverBinder
     tools: ToolObserverFactory
     models: inference_core::ModelObserverFactory
-    sandboxes: sandbox_resource_core::SandboxObserverFactory
+    wrappers: wrapper_resource_core::WrapperObserverFactory
 WorkspaceSyncBinding：Resource + Clone
     updates: workspace_core::WorkspaceUpdateContext
     views: Arc<WorkspaceViews>
@@ -482,7 +482,7 @@ compose
 ├── 唯一Clients Arc槽位
 ├── DTO具体编码函数及typed probe工厂
 │   ├── Workspace组件探针及数据库确认提交监控
-│   ├── Agent/Turn/Tools/Sandbox/Model公共信息统一入口
+│   ├── Agent/Turn/Tools/Wrapper/Model公共信息统一入口
 │   ├── Task创建、输出、Return、错误、移除统一入口
 │   ├── 创建时传入的UI目录磁盘监控
 │   ├── 成功提交驱动的持久记录监控及独立用量快照同步

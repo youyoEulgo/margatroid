@@ -50,9 +50,7 @@ function execute(argument)
         if config.inference and next(config.inference) ~= nil then
             checked(margatroid.inference:set_model(config.inference))
         end
-        for _, name in ipairs(config.blocks) do
-            checked(margatroid.block:create(name))
-        end
+        checked(margatroid.block:create(config.blocks))
         for alias, address in pairs(config.tools) do
             checked(margatroid.tools:import(address, alias))
         end

@@ -11,7 +11,7 @@ lua_runtime_core = { path = "../../lua_runtime/core" }
 storage_core = { path = "../../storage/core" }
 prompt_resource_core = { path = "../../prompt_resource/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
-sandbox_resource_core = { path = "../../sandbox_resource/core" }
+wrapper_resource_core = { path = "../../wrapper_resource/core" }
 tool_core = { path = "../../tool/core" }
 inference_core = { path = "../../inference/core" }
 address = { path = "../../address" }

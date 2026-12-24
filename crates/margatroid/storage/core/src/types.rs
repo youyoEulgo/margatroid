@@ -6,6 +6,7 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 pub struct StorageDatabase {
     pub(crate) shared: Arc<DatabaseState>,
 }
+pub(crate) type OpenSlot = Mutex<std::sync::Weak<DatabaseState>>;
 pub(crate) struct DatabaseState {
     pub(crate) connection: Mutex<Option<Connection>>,
     pub(crate) retired: AtomicBool,
@@ -14,6 +15,8 @@ pub(crate) struct DatabaseState {
     pub(crate) usage: tokio::sync::watch::Sender<AgentTokenUsage>,
     pub(crate) block_root: std::path::PathBuf,
     pub(crate) pages: Mutex<Option<crate::PageStore>>,
+    // Keep this path's slot alive as long as the database can be reused.
+    pub(crate) _slot: Arc<OpenSlot>,
 }
 
 /// Cumulative usage from successful inferences, independent of Block contents.

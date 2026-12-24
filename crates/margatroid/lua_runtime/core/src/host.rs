@@ -486,7 +486,7 @@ where
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum HostOperation {
-    Create(String),
+    Create(Vec<String>),
     Set(String),
     Append(String),
     Insert(String, i64),
@@ -522,7 +522,28 @@ fn operation(
     let text = |s: &mlua::String| s.to_str().map(|s| s.to_string());
     let mut message = None;
     let op = match (key, args.into_vec().as_slice()) {
-        ("block_create", [Text(b)]) => Create(text(b)?),
+        ("block_create", [Text(b)]) => Create(vec![text(b)?]),
+        ("block_create", [Table(names)]) => {
+            // Do not coerce numbers, ignore named keys, or stop at the first hole.
+            let len = names.raw_len();
+            let mut count = 0;
+            for pair in names.clone().pairs::<mlua::Value, mlua::Value>() {
+                let (Integer(i), Text(_)) = pair? else {
+                    return Err(invalid());
+                };
+                if i < 1 || i as u64 > len as u64 {
+                    return Err(invalid());
+                }
+                count += 1;
+            }
+            if count != len {
+                return Err(invalid());
+            }
+            let blocks = (1..=len)
+                .map(|i| text(&names.raw_get(i)?))
+                .collect::<mlua::Result<_>>()?;
+            Create(blocks)
+        }
         ("block_set" | "block_append", [Text(b), UserData(m)]) => {
             message = Some(m.clone());
             if key == "block_set" {
@@ -616,7 +637,7 @@ macro_rules! decode_host_action {
     ($op:expr,$message:expr,$action:ident) => {{
         use $crate::host::HostOperation::*;
         match ($op, $message) {
-            (Create(block), None) => Some($action::Create { block }),
+            (Create(blocks), None) => Some($action::Create { blocks }),
             (Set(block), Some(messages)) => Some($action::Set { block, messages }),
             (Append(block), Some(messages)) => Some($action::Append { block, messages }),
             (Insert(block, index), Some(messages)) => Some($action::Insert {

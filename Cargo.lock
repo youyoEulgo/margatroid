@@ -354,8 +354,6 @@ dependencies = [
  "mcl_plugin",
  "prompt_resource_core",
  "rusqlite",
- "sandbox_resource_core",
- "sandbox_resource_plugin",
  "serde_json",
  "storage_core",
  "storage_plugin",
@@ -373,6 +371,8 @@ dependencies = [
  "ui_plugin",
  "workspace_core",
  "workspace_plugin",
+ "wrapper_resource_core",
+ "wrapper_resource_plugin",
 ]
 
 [[package]]
@@ -529,7 +529,6 @@ dependencies = [
  "mcl_core",
  "notify",
  "rusqlite",
- "sandbox_resource_core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -541,6 +540,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "workspace_core",
+ "wrapper_resource_core",
 ]
 
 [[package]]
@@ -1334,7 +1334,6 @@ dependencies = [
  "libc",
  "mlua",
  "prompt_resource_core",
- "sandbox_resource_core",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1344,6 +1343,7 @@ dependencies = [
  "tool_resource_core",
  "tracing",
  "workspace_core",
+ "wrapper_resource_core",
 ]
 
 [[package]]
@@ -1405,7 +1405,6 @@ dependencies = [
  "margatroid_message",
  "mcl_core",
  "prompt_resource_core",
- "sandbox_resource_core",
  "serde",
  "serde_json",
  "storage_core",
@@ -1415,6 +1414,7 @@ dependencies = [
  "toml",
  "tool_core",
  "tool_resource_core",
+ "wrapper_resource_core",
 ]
 
 [[package]]
@@ -2182,27 +2182,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sandbox_resource_core"
-version = "0.1.0"
-dependencies = [
- "core_plugin",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "sandbox_resource_plugin"
-version = "0.1.0"
-dependencies = [
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
- "sandbox_resource_core",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2726,7 +2705,6 @@ dependencies = [
  "mcl_core",
  "mlua",
  "nix",
- "sandbox_resource_core",
  "serde",
  "serde_json",
  "storage_core",
@@ -2737,6 +2715,7 @@ dependencies = [
  "tool_resource_core",
  "tracing",
  "workspace_core",
+ "wrapper_resource_core",
 ]
 
 [[package]]
@@ -3380,6 +3359,27 @@ dependencies = [
  "tool_core",
  "tracing",
  "workspace_core",
+]
+
+[[package]]
+name = "wrapper_resource_core"
+version = "0.1.0"
+dependencies = [
+ "core_plugin",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "wrapper_resource_plugin"
+version = "0.1.0"
+dependencies = [
+ "app_runtime_plugin",
+ "async_runtime_plugin",
+ "core_plugin",
+ "tokio",
+ "tokio-util",
+ "wrapper_resource_core",
 ]
 
 [[package]]

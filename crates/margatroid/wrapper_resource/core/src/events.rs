@@ -5,17 +5,17 @@ use core_plugin::{Entity, Event};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::SandboxResourceError;
+use crate::WrapperResourceError;
 
-pub type ImportSandboxReply = Arc<Mutex<Option<oneshot::Sender<Result<(), SandboxResourceError>>>>>;
+pub type ImportWrapperReply = Arc<Mutex<Option<oneshot::Sender<Result<(), WrapperResourceError>>>>>;
 
 #[derive(Clone)]
-pub struct ImportSandbox {
+pub struct ImportWrapper {
     pub owner: Entity,
     pub alias: String,
     pub path: PathBuf,
     pub cancel: CancellationToken,
-    pub reply: ImportSandboxReply,
+    pub reply: ImportWrapperReply,
 }
 
-impl Event for ImportSandbox {}
+impl Event for ImportWrapper {}

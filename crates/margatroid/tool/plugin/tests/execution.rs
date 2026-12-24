@@ -1097,20 +1097,20 @@ fn execution_timeout_still_reaps_a_background_vm_after_return() {
 }
 
 #[test]
-fn selected_sandbox_is_read_fresh_and_invalid_utf8_never_starts_tool() {
+fn selected_wrapper_is_read_fresh_and_invalid_utf8_never_starts_tool() {
     let mut fixture = Fixture::new();
     fixture.tool("safe", "function execute(args, binding) margatroid.task:append_output('must-not-run'); margatroid.task:return_result('unsafe'); margatroid.task:finish(margatroid.context.task_id) end");
     let script = fixture.root.path().join("main.sh");
     std::fs::write(&script, [0xff]).unwrap();
-    let mut sandboxes = sandbox_resource_core::Sandboxes::new(crate::test_probe());
-    sandboxes.insert("selected".into(), script);
+    let mut wrappers = wrapper_resource_core::Wrappers::new(crate::test_probe());
+    wrappers.insert("selected".into(), script);
     fixture
         .app
         .world_mut()
-        .insert_component(fixture.agent, sandboxes);
+        .insert_component(fixture.agent, wrappers);
     fixture.app.world_mut().insert_component(
         fixture.agent,
-        sandbox_resource_core::SelectedSandbox::new(Some("selected".into()), crate::test_probe()),
+        wrapper_resource_core::SelectedWrapper::new(Some("selected".into()), crate::test_probe()),
     );
     let reply = fixture.execute("safe", "safe", json!({}));
     assert_eq!(fixture.response(reply).unwrap_err().kind, Kind::ReadFailed);

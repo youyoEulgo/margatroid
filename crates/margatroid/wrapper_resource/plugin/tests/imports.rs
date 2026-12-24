@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use app_runtime_plugin::RuntimePlugin;
 use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, Entity};
-use sandbox_resource_core::{
-    ImportSandbox, SandboxResourceError, SandboxResourceErrorKind as Kind, Sandboxes,
+use wrapper_resource_core::{
+    ImportWrapper, WrapperResourceError, WrapperResourceErrorKind as Kind, Wrappers,
 };
-use sandbox_resource_plugin::SandboxResourcePlugin;
+use wrapper_resource_plugin::WrapperResourcePlugin;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +21,7 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "margatroid-sandbox-plugin-{}-{}",
+            "margatroid-wrapper-plugin-{}-{}",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -45,7 +45,7 @@ impl Drop for Fixture {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("margatroid-sandbox-plugin-")
+                .starts_with("margatroid-wrapper-plugin-")
         {
             let _ = fs::remove_dir_all(&self.0);
         }
@@ -55,16 +55,16 @@ impl Drop for Fixture {
 fn app() -> App {
     let mut app = App::new();
     app.world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(|_| {
+        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
     app.world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(|_| {
+        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(SandboxResourcePlugin::default());
+        .add_plugin(WrapperResourcePlugin::default());
     app
 }
 
@@ -73,12 +73,12 @@ fn import_request(
     alias: &str,
     path: PathBuf,
 ) -> (
-    ImportSandbox,
-    oneshot::Receiver<Result<(), SandboxResourceError>>,
+    ImportWrapper,
+    oneshot::Receiver<Result<(), WrapperResourceError>>,
 ) {
     let (sender, receiver) = oneshot::channel();
     (
-        ImportSandbox {
+        ImportWrapper {
             owner,
             alias: alias.into(),
             path,
@@ -91,8 +91,8 @@ fn import_request(
 
 fn finish(
     app: &mut App,
-    receiver: &mut oneshot::Receiver<Result<(), SandboxResourceError>>,
-) -> Result<(), SandboxResourceError> {
+    receiver: &mut oneshot::Receiver<Result<(), WrapperResourceError>>,
+) -> Result<(), WrapperResourceError> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         app.tick();
@@ -121,7 +121,7 @@ fn publishes_only_canonical_path_and_same_alias_can_be_replaced() {
     let second = fixture.entry("second");
     let mut app = app();
     let owner = app.world_mut().spawn();
-    let mut collection = Sandboxes::new(crate::test_probe());
+    let mut collection = Wrappers::new(crate::test_probe());
     collection.insert("other".into(), PathBuf::from("/unopened/other"));
     app.world_mut().insert_component(owner, collection);
     for path in [&first, &second] {
@@ -130,14 +130,14 @@ fn publishes_only_canonical_path_and_same_alias_can_be_replaced() {
         finish(&mut app, &mut reply).unwrap();
         assert_eq!(
             app.world()
-                .get_component::<Sandboxes>(owner)
+                .get_component::<Wrappers>(owner)
                 .unwrap()
                 .get("sample"),
             Some(path.canonicalize().unwrap().as_path())
         );
         assert_eq!(
             app.world()
-                .get_component::<Sandboxes>(owner)
+                .get_component::<Wrappers>(owner)
                 .unwrap()
                 .get("other"),
             Some(std::path::Path::new("/unopened/other"))
@@ -153,7 +153,7 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
     fs::write(&broken, "  ").unwrap();
     let mut app = app();
     let owner = app.world_mut().spawn();
-    let mut collection = Sandboxes::new(crate::test_probe());
+    let mut collection = Wrappers::new(crate::test_probe());
     collection.insert("sample".into(), first.clone());
     app.world_mut().insert_component(owner, collection);
     let (request, mut reply) = import_request(owner, "sample", broken);
@@ -163,7 +163,7 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
     assert!(error.path.is_some());
     assert_eq!(
         app.world()
-            .get_component::<Sandboxes>(owner)
+            .get_component::<Wrappers>(owner)
             .unwrap()
             .get("sample"),
         Some(first.as_path())
@@ -177,7 +177,7 @@ fn cancellation_after_validation_prevents_publication_and_preserves_old_path() {
     let new = fixture.entry("new");
     let mut app = app();
     let owner = app.world_mut().spawn();
-    let mut collection = Sandboxes::new(crate::test_probe());
+    let mut collection = Wrappers::new(crate::test_probe());
     collection.insert("sample".into(), old.clone());
     app.world_mut().insert_component(owner, collection);
     let (request, mut reply) = import_request(owner, "sample", new);
@@ -196,7 +196,7 @@ fn cancellation_after_validation_prevents_publication_and_preserves_old_path() {
     );
     assert_eq!(
         app.world()
-            .get_component::<Sandboxes>(owner)
+            .get_component::<Wrappers>(owner)
             .unwrap()
             .get("sample"),
         Some(old.as_path())
@@ -221,7 +221,7 @@ fn completed_validation_cannot_write_into_reused_entity_index() {
         finish(&mut app, &mut reply).unwrap_err().kind,
         Kind::OwnerMissing
     );
-    assert!(!app.world().contains_component::<Sandboxes>(replacement));
+    assert!(!app.world().contains_component::<Wrappers>(replacement));
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn duplicated_requests_claim_the_original_reply_only_once() {
     assert!(retained.lock().unwrap().is_none());
     assert_eq!(
         app.world()
-            .get_component::<Sandboxes>(owner)
+            .get_component::<Wrappers>(owner)
             .unwrap()
             .iter()
             .count(),
@@ -287,7 +287,7 @@ fn invalid_paths_do_not_create_collections() {
         let (request, mut reply) = import_request(owner, "sample", path);
         app.world().emit_event(request);
         assert!(finish(&mut app, &mut reply).is_err());
-        assert!(!app.world().contains_component::<Sandboxes>(owner));
+        assert!(!app.world().contains_component::<Wrappers>(owner));
     }
 }
 
@@ -296,18 +296,18 @@ fn invalid_paths_do_not_create_collections() {
 fn installation_requires_async_runtime() {
     let mut app = App::new();
     app.world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(|_| {
+        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
     app.add_plugin(RuntimePlugin::default())
-        .add_plugin(SandboxResourcePlugin::default());
+        .add_plugin(WrapperResourcePlugin::default());
 }
 
 #[test]
 #[should_panic(expected = "already installed")]
 fn duplicate_installation_is_rejected() {
     let mut app = app();
-    app.add_plugin(SandboxResourcePlugin::default());
+    app.add_plugin(WrapperResourcePlugin::default());
 }
 
 #[test]
@@ -316,14 +316,14 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
     let path = fixture.entry("sample");
     let mut app = App::new();
     app.world_mut()
-        .insert_resource(sandbox_resource_core::SandboxObserverFactory::new(|_| {
+        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    let limits = sandbox_resource_core::SandboxReadLimits { script_bytes: 1 };
+    let limits = wrapper_resource_core::WrapperReadLimits { script_bytes: 1 };
     app.add_plugin(RuntimePlugin::default())
         .add_plugin(AsyncRuntimePlugin);
     app.add_plugin(
-        SandboxResourcePlugin::new()
+        WrapperResourcePlugin::new()
             .with_schedule(RuntimePlugin::POST_UPDATE)
             .with_limits(limits),
     );
@@ -334,7 +334,7 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
         finish(&mut app, &mut reply).unwrap_err().kind,
         Kind::TooLarge
     );
-    assert!(!app.world().contains_component::<Sandboxes>(owner));
+    assert!(!app.world().contains_component::<Wrappers>(owner));
 }
 
 #[cfg(unix)]
@@ -353,14 +353,14 @@ fn canonicalizes_a_real_entry_symlink_before_publication() {
     finish(&mut app, &mut reply).unwrap();
     assert_eq!(
         app.world()
-            .get_component::<Sandboxes>(owner)
+            .get_component::<Wrappers>(owner)
             .unwrap()
             .get("sample"),
         Some(entry.canonicalize().unwrap().as_path())
     );
 }
 
-fn test_probe() -> sandbox_resource_core::SandboxChanged {
+fn test_probe() -> wrapper_resource_core::WrapperChanged {
     Arc::new(|_| {})
 }
 

@@ -86,11 +86,11 @@ const agent: AgentInfo = {
       binding: null,
     },
   ],
-  sandboxes: [
-    { alias: 'workspace_write', path: '/sandboxes/workspace-write/main.sh' },
-    { alias: 'read_only', path: '/sandboxes/read-only/main.sh' },
+  wrappers: [
+    { alias: 'workspace_write', path: '/wrappers/workspace-write/main.sh' },
+    { alias: 'read_only', path: '/wrappers/read-only/main.sh' },
   ],
-  sandbox: 'workspace_write',
+  wrapper: 'workspace_write',
   model: {
     id: 'default/model',
     model: 'model-name',
@@ -884,6 +884,21 @@ test('agent collection parser requires driver_state and rejects stale shapes', a
     JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [raw] }),
   );
   assert.ok(validRes);
+  const legacy = { ...raw, sandboxes: raw.wrappers, sandbox: raw.wrapper };
+  delete legacy.wrappers;
+  delete legacy.wrapper;
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.res', id: 'legacy', success: true, agents: [legacy] })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, sandbox: raw.wrapper }] })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, sandboxes: raw.wrappers }] })),
+    null,
+  );
   const noDriver = { ...raw };
   delete noDriver.driver_state;
   assert.equal(
@@ -2170,7 +2185,7 @@ test('wrapper and config document operations send only the requested command', a
       e.receive({ type: 'agent.wrapper.set.result', ...operationResult(wire.id) });
       assert.equal(await pending, true);
       assert.equal(e.sent.length, mark + 1);
-      e.receive({ type: 'agent.sync', agents: [{ ...agent, sandbox: alias }] });
+      e.receive({ type: 'agent.sync', agents: [{ ...agent, wrapper: alias }] });
       assert.doesNotThrow(check);
     }
     const revision = 'ab01'.repeat(16);
@@ -2601,6 +2616,32 @@ test('workbench InfoPanel shows final Driver and context errors in the existing 
               node.type === 'p' && ui.text(node).includes('Context error · context refresh failed'),
           ),
       );
+    } finally {
+      ui.unmount();
+    }
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('workbench uses wrapper naming and InfoPanel labels Wrappers', async () => {
+  const e = await setup();
+  try {
+    assert.deepEqual(e.store.wrapperOptions, {
+      options: ['workspace_write', 'read_only'],
+      activated: ['workspace_write'],
+      resources: agent.wrappers,
+    });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, wrapper: 'read_only' }] });
+    assert.deepEqual(e.store.wrapperOptions.activated, ['read_only']);
+    const ui = mountInfoPanel();
+    try {
+      await ui.settle();
+      const rendered = ui.text(ui.root);
+      assert.match(rendered, /Wrapper/);
+      assert.match(rendered, /Wrappers/);
+      assert.match(rendered, /workspace_write/);
+      assert.ok(!rendered.includes('Sandbox'));
     } finally {
       ui.unmount();
     }
@@ -3363,9 +3404,9 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     creator: agent.creator,
     status: 'running',
     turn: null,
-    sandbox: 'workspace_write',
+    wrapper: 'workspace_write',
     tools: ['read_file'],
-    sandboxes: ['workspace_write', 'read_only'],
+    wrappers: ['workspace_write', 'read_only'],
     model: agent.model,
     error: null,
     driver_state: null,

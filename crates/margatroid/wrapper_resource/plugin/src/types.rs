@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use core_plugin::{Entity, Event, Resource};
-use sandbox_resource_core::{ImportSandboxReply, SandboxReadLimits, SandboxResourceError};
+use wrapper_resource_core::{ImportWrapperReply, WrapperReadLimits, WrapperResourceError};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct ImportConfig {
-    pub limits: SandboxReadLimits,
+    pub limits: WrapperReadLimits,
 }
 
 impl Resource for ImportConfig {}
@@ -16,8 +16,8 @@ pub(crate) struct ImportContext {
     pub alias: String,
     pub path: PathBuf,
     pub cancel: CancellationToken,
-    pub limits: SandboxReadLimits,
-    pub reply: ImportSandboxReply,
+    pub limits: WrapperReadLimits,
+    pub reply: ImportWrapperReply,
 }
 
 #[derive(Clone)]
@@ -29,7 +29,7 @@ pub(crate) struct ImportOutput {
 #[derive(Clone)]
 pub(crate) struct ImportError {
     pub context: Arc<ImportContext>,
-    pub error: SandboxResourceError,
+    pub error: WrapperResourceError,
 }
 
 /// Infrastructure failures are covered by the shared import context.

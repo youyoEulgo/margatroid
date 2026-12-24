@@ -15,7 +15,7 @@ workspace_core = { path = "../../workspace/core" }
 inference_core = { path = "../../inference/core" }
 mcl_core = { path = "../../mcl/core" }
 storage_core = { path = "../../storage/core" }
-sandbox_resource_core = { path = "../../sandbox_resource/core" }
+wrapper_resource_core = { path = "../../wrapper_resource/core" }
 tool_core = { path = "../../tool/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 margatroid_protocol = { path = "../../protocol" }

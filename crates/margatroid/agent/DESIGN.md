@@ -40,7 +40,7 @@ AgentUpdateContext：组件变化和实际来源生命周期探针，公开Resou
     scoped(&self, owner: Entity) -> Self
         行为：共享publish/public，为当前Entity取得独立存活scope；SourcesClosing和Removed时退休该scope。
     update_public(&self, owner: Entity, value: AgentPublicUpdate)
-        行为：scope仍存活才执行public回调，工具、沙箱、模型、Driver状态和通知通过此入口提交纯公共值，不借用World。
+        行为：scope仍存活才执行public回调，工具、包装器、模型、Driver状态和通知通过此入口提交纯公共值，不借用World。
     notify(&self, world: &mut World, owner: Entity, kind: AgentUpdateKind) -> Vec<AgentObservationWait>
         行为：调用装配方注入的回调，core不引用客户端或其他core；普通Changed及Removed不产生异步清理等待。
     impl Resource + Clone
@@ -315,7 +315,7 @@ AgentReadyState：Clone + Copy
     Pending | Ready | Closed
 
 AgentPublicUpdate
-    DriverState(Option<Value>) | Notification(Value) | MemoryChanged(u64) | Tools(Vec<PublicToolInfo>) | Sandboxes(Vec<(String, PathBuf)>) | Sandbox(Option<String>) | Model(Option<PublicModelInfo>)
+    DriverState(Option<Value>) | Notification(Value) | MemoryChanged(u64) | Tools(Vec<PublicToolInfo>) | Wrappers(Vec<(String, PathBuf)>) | Wrapper(Option<String>) | Model(Option<PublicModelInfo>)
 PublicToolInfo
     alias: String
     script_path: PathBuf

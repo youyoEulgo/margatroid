@@ -708,11 +708,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const abortedStreams = new Set<string>();
   // Tools are advertised by the Agent state and are read-only in this panel.
   const toolOptions = computed(() => selectedAgentState.value?.tools ?? []);
-  const sandboxOptions = computed(() => ({
-    options: selectedAgentState.value?.sandboxes ?? [],
-    activated: selectedAgentState.value?.sandbox ? [selectedAgentState.value.sandbox] : [],
+  const wrapperOptions = computed(() => ({
+    options: selectedAgentState.value?.wrappers ?? [],
+    activated: selectedAgentState.value?.wrapper ? [selectedAgentState.value.wrapper] : [],
     resources:
-      activeAgentInfos.value.find((info) => info.address === selectedAgent.value)?.sandboxes ?? [],
+      activeAgentInfos.value.find((info) => info.address === selectedAgent.value)?.wrappers ?? [],
   }));
   let socket: WebSocket | null = null;
   let registrationId = '';
@@ -1596,7 +1596,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       target.workspace,
       target.agent,
       selectedAgentState.value?.tools,
-      selectedAgentState.value?.sandboxes,
+      selectedAgentState.value?.wrappers,
     ]);
   }
   function assertTarget(target: Target, snapshot: string) {
@@ -2274,8 +2274,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       status: a.status,
       turn: turnStates.value.get(`${a.address}`) ?? null,
       tools: a.tools.map((t) => t.alias),
-      sandbox: a.sandbox,
-      sandboxes: a.sandboxes.map((sandbox) => sandbox.alias),
+      wrapper: a.wrapper,
+      wrappers: a.wrappers.map((wrapper) => wrapper.alias),
       model: a.model,
       error: a.error,
       driver_state: a.driver_state,
@@ -2986,7 +2986,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     importAgentTool,
     callAgentTools,
     toolOptions,
-    sandboxOptions,
+    wrapperOptions,
     clearLogs,
     handleServerMessage,
   };

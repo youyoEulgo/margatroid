@@ -34,7 +34,7 @@ pub(crate) struct ToolExecutionContext {
     pub trusted_path: Arc<Mutex<PathBuf>>,
     pub tool_entry: ToolEntry,
     pub world: std::sync::Weak<RuntimeEventSender>,
-    pub sandbox_path: Option<PathBuf>,
+    pub wrapper_path: Option<PathBuf>,
     pub project_root: PathBuf,
     pub runner_path: PathBuf,
     pub limits: ToolExecutionLimits,

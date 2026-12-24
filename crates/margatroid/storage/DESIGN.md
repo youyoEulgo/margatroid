@@ -39,14 +39,18 @@ PageStore::insert_batch(&self, messages: impl ExactSizeIterator<Item=Result<mess
 PageStore::index_changes(&self) -> Result<u64,StorageError>--只在同一持锁操作内比较指针库total_changes；相同引用替换不写行。
 PageStore::materialize(&self, refs: &MessageSequence<PageRef>) -> Result<MessageSequence, StorageError>
     行为：resolve用messages::decode解码为Arc<AgentMessage>，重复位置共享Arc，以MessageSequence::from_items返回。
+PageStore::with_reader<T>(&self, refs: &MessageSequence<PageRef>, operation: FnOnce(&mut Statement) -> Result<T, StorageError>) -> Result<T, StorageError>
+    行为：check_refs核对页池身份。pool处于自动提交且引用超过一条时BEGIN DEFERRED；prepare_cached复用按page_id查询的语句并执行operation。归还语句后仅对本次开启的事务调用finish_transaction，失败时回滚，外部事务不由此处结束。
 PageStore::values(refs) / resolve(refs, decode)
-    行为：values用恒等解码取得Vec<Value>。resolve经reader检查引用并准备查询，结果初始容量至多1024。HashMap按ID存首次结果下标和字节数；首次read_page写入sink并解码，重复时复制对应结果。charge按出现次数扣减64 MiB预算，超限InvalidRange，不返回部分结果。
+    行为：values用恒等解码取得Vec<Value>。resolve使用with_reader，结果初始容量至多1024。HashMap按ID存首次结果下标和字节数；首次read_page写入sink并解码，重复时复制对应结果。charge按出现次数扣减64 MiB预算，超限InvalidRange，不返回部分结果。
 PageStore::write_array(refs, writer)
-    行为：reader检查并准备查询，依次写左方括号、逗号分隔的各页和右方括号。逐位置read_page后charge，只对消息正文计费；不保留前页正文。
+    行为：with_reader检查并准备查询，依次写左方括号、逗号分隔的各页和右方括号。逐位置read_page后charge，只对消息正文计费；不保留前页正文。
 read_page(read, page, writer)
     行为：按ID查询，经messages::from_row和join重建Value，serde_json::to_writer通过CountBytes转写紧凑JSON并累计写入字节数，返回Value与字节数。
 PageStore::create_block(&self, name: &str) -> Result<(), StorageError>
-    行为：校验名称；index事务内按唯一name登记，新增时由实际inode创建block_N(position INTEGER PRIMARY KEY,page_id INTEGER NOT NULL CHECK(page_id>0))。同名不清空。
+    行为：传入单项切片调用create_blocks。
+PageStore::create_blocks(&self, names: &[impl AsRef<str>]) -> Result<(), StorageError>
+    行为：先校验所有名称；空批只检查开放状态。一次index写事务内逐项按唯一name登记，新增时由实际inode创建block_N(position INTEGER PRIMARY KEY,page_id INTEGER NOT NULL CHECK(page_id>0))。同名不清空，失败时整批回滚。
 PageStore::read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError>
     行为：query_refs(name,false,0,-1)读取完整有序页指针。
 PageStore::block_len(&self, name: &str) -> Result<usize, StorageError>
@@ -72,9 +76,13 @@ PageStore::copy_index(&self, destination: &mut Connection) -> Result<(), Storage
 PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageError>) -> Result<T,StorageError>
     行为：check拒绝已停用句柄，BEGIN IMMEDIATE后以finish_transaction确认提交或回滚，提交结果不明或回滚失败则停用句柄。
 
+PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>
+path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>, StorageError>
+    行为：短持注册表锁，升级规范路径的弱引用；未命中时清除无强引用的条目，插入新槽的弱引用并交付强引用。不得在全局锁下等待路径锁或执行IO。
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
 
+        absolute规范路径后从DATABASES取得OpenSlot，只持该槽的锁查询和初始化共享状态。现有状态在管理锁内确认物理关闭后才可替换；关闭失败、退役但仍有连接时返回错误。新库初始化成功后槽保存其Weak，DatabaseState持有槽。释放槽锁后从SETTINGS独立取得设置路径锁，在管理连接锁内完成设置创建及校验。
         新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非11版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
 
 get_agent_data(storage: &AgentStorage, key: &str, public_only: bool) -> Result<Option<serde_json::Value>, StorageError>
@@ -398,7 +406,9 @@ AgentStorage的Block：一个Block只对应一条有序消息序列
 
 公开：
 ```text
+OpenSlot = Mutex<Weak<DatabaseState>>
 DatabaseState：私有，定义于core/src/types.rs
+    _slot: Arc<OpenSlot>
     connection: Mutex<Option<Connection>>--管理库连接同时作为串行受理门；None表示已物理关闭
     retired: AtomicBool
     record_changes: tokio::sync::watch::Sender<RecordWatermarks>
@@ -530,6 +540,7 @@ PageStore
 Agent Entity
 └── AgentStorage
     ├── StorageDatabase
+    │   ├── Arc<OpenSlot> → Mutex<Weak<DatabaseState>>，DATABASES仅持槽的弱引用
     │   ├── 共享串行受理门及不可用标记
     │   ├── Agent管理库连接
     │   │   ├── main.pages及page_pool--不可变消息页及池身份

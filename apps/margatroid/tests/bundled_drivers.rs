@@ -78,7 +78,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
                     }
                     "wrapper" => {
                         assert!(path.ends_with("main.sh"));
-                        sandbox_resource_core::read_sandbox(&path, &Default::default()).unwrap();
+                        wrapper_resource_core::read_wrapper(&path, &Default::default()).unwrap();
                     }
                     _ => unreachable!(),
                 }
@@ -619,7 +619,7 @@ mod mailbox_compaction {
                 .unwrap();
             assert_eq!(unbound_agent["status"], "running");
             assert_eq!(unbound_agent["driver_state"]["phase"], "idle");
-            assert_eq!(unbound_agent["sandbox"], Value::Null);
+            assert_eq!(unbound_agent["wrapper"], Value::Null);
             let raw = request(
                 &mut socket,
                 "agent.config.read",
@@ -665,7 +665,7 @@ mod mailbox_compaction {
                     &mut seen,
                 )
                 .await;
-                assert_eq!(current["agents"][0]["sandbox"], json!(alias));
+                assert_eq!(current["agents"][0]["wrapper"], json!(alias));
                 let unchanged = request(
                     &mut socket,
                     "agent.config.read",
@@ -965,7 +965,7 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(restarted_agent["status"], "running");
-            assert_eq!(restarted_agent["sandbox"], Value::Null);
+            assert_eq!(restarted_agent["wrapper"], Value::Null);
             assert_eq!(
                 restarted_agent["model"]["id"], "offline",
                 "saved nonempty inference settings are activated during startup"
@@ -1965,6 +1965,7 @@ end}}}}
 margatroid.config={{get=function() return config end,set=function(_,path) assert(path=='inference') return true end}}
 margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=ok}}
+margatroid.block={{create=function(_,names) assert(type(names)=='table' and next(names)==nil) return true end}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias==nil) return true end}}
 margatroid.agent.ready=ok
 {initialize}
@@ -2013,6 +2014,7 @@ end}}}}
 margatroid.config={{get=function() return child end,set=set}}
 margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=set_model}}
+margatroid.block={{create=function(_,names) assert(type(names)=='table' and next(names)==nil) return true end}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias=='child-policy') return true end}}
 margatroid.agent.ready=function() return true end
 {initialize}
@@ -2077,9 +2079,9 @@ margatroid={{tools={{register=function(_,request)
 end}},agent={{info=function()error('main initialization does not query a parent')end}}}}
 margatroid.config={{get=function() return config end}}
 local created=0
-margatroid.block={{create=function(_,name,...)
+margatroid.block={{create=function(_,names,...)
  created=created+1
- assert(name==config.blocks[created] and select('#',...)==0)
+ assert(names==config.blocks and #names==4 and select('#',...)==0)
  return true
 end}}
 margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle' and not ready) return true end
@@ -2089,7 +2091,7 @@ margatroid.agent.ready=function() ready=true return true end
 {initialize}
 local ok,message=pcall(initialize)
 assert(ok,tostring(message))
-assert(ready and registered and model_calls=={expected} and created==4)
+assert(ready and registered and model_calls=={expected} and created==1)
 config.inference={{model='missing-route'}}
 ready=false
 registered=false

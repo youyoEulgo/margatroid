@@ -94,7 +94,7 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
     app.world_mut().insert_resource(bindings.workspace_binding);
     app.world_mut().insert_resource(bindings.agent);
     app.world_mut().insert_resource(bindings.models);
-    app.world_mut().insert_resource(bindings.sandboxes);
+    app.world_mut().insert_resource(bindings.wrappers);
     app.world_mut()
         .insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
     app.world_mut().insert_resource(clients);
@@ -105,7 +105,7 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         .add_plugin(config)
         .add_plugin(client_plugin::ClientPlugin::new())
         .add_plugin(tool_resource_plugin::ToolResourcePlugin::new())
-        .add_plugin(sandbox_resource_plugin::SandboxResourcePlugin::new())
+        .add_plugin(wrapper_resource_plugin::WrapperResourcePlugin::new())
         .add_plugin(inference)
         .add_plugin(
             tool_plugin::ToolPlugin::new()

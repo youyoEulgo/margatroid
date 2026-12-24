@@ -112,10 +112,10 @@ control::prepare(world: &mut World, target: Entity, storage: AgentStorage, sourc
         Send、DriverSend要求目标为Running，取得creator句柄后在阻塞线程构造批次。Send要求已物化、非空且全为User，逐条转JSON；DriverSend将单个Value装入批次。
         检查取消后调用句柄send_batch，保留投递错误类别；线程失败返回CommitUnknown。
         SetModel解析校验InferenceParameters和ModelRoutes，通过AgentInferenceConfig.set或ModelObserverFactory创建并发布当前配置。
-        SetWrapper检查已导入路径，缺失组件时经SandboxObserverFactory绑定，调用sandbox_select。None取消选择。不访问配置文件。导入交给import。
+        SetWrapper检查已导入路径，缺失组件时经WrapperObserverFactory绑定，调用wrapper_select。None取消选择。不访问配置文件。导入交给import。
         其余动作在有AgentUpdateContext时取得memory_notifier。spawn_blocking检查取消后调用data::execute并带回输出和changed；仅成功且changed时调用已有通知闭包。线程失败返回CommitUnknown。
 control::import(world: &World, owner: Entity, address: String, alias: String, wrapper: bool, cancel: CancellationToken) -> Result<Work, MessageFailure>
-    行为：验证别名、资源类型、根和现有登记冲突；阻塞线程resolve_file后检查取消，提交ImportTool或ImportSandbox并等真实oneshot。
+    行为：验证别名、资源类型、根和现有登记冲突；阻塞线程resolve_file后检查取消，提交ImportTool或ImportWrapper并等真实oneshot。
 data::deferred(storage: &AgentStorage, pages: MessageSequence<PageRef>) -> MessageSequence
     行为：克隆存储句柄，将页引用序列装入Arc<Batch>，按长度调用MessageSequence::deferred，不读取正文。
 data::pointers(storage: &AgentStorage, pages: &PageStore, messages: MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
@@ -126,7 +126,7 @@ data::save_effect(storage: &AgentStorage, result: MessageSequence) -> Result<Mes
         其余带usage的单条Assistant调用save_with_usage合并提交，其他结果经with_pages调用save。InvalidRecord转InvalidMessage并在单条Assistant时保留request_id，其他存储失败经failed返回，成功返回deferred封装的结果。
 data::execute(storage: &AgentStorage, action: HostAction, changed: &mut bool) -> Result<HostOutput, MessageFailure>
     行为：changed初值仅BlockEdit、Snapshot、Restore为真。局部write在一次with_pages内先读index_changes，失败则不执行操作；操作成功后再次读取，计数改变或复读失败时设置changed为真，否则为假。
-        Create、Set、Append、Insert、Remove、Clear、Move、Take经write执行。Create调用create_block；Set、Append、Insert先用pointers取得引用，再调用set、append、insert。
+        Create、Set、Append、Insert、Remove、Clear、Move、Take经write执行。Create把名称数组一次交给create_blocks，只有提交成功且有变更才通知一次；Set、Append、Insert先用pointers取得引用，再调用set、append、insert。
         Remove调用remove，Clear用空引用序列set，Move调用move_all。Take在一次with_pages内用first取首条，有首项才edit删除，返回deferred封装的零或一条消息。
         BlockRead调用read_block_versioned(storage, block)，交付{messages, revision}；BlockEdit只接受已物化的零或一条消息，经rows转JSON，调用edit_block_message按版本与零基下标替换或删除。
         Snapshot传可选名称给snapshot_block；Snapshots返回read_block_snapshots的值；Restore按id调用restore_block。范围均为目标Agent的全部Block。
@@ -216,7 +216,7 @@ Effect(Arc<[Arc<EffectStep>]>)
         行为：顺序传递每步返回值；首个错误携带阶段名与从1开始的序号返回。
 MessageAction = Evaluate(Expression) | Execute(Arc<EffectStep>, MessageSequence)
 HostAction = Send(MessageSequence) | DriverSend(Value) | SetDriverState(Option<Value>) | Notify(Value)
-    | Create{block:String} | Set{block,messages} | Append{block,messages} | Insert{block,index:i64,messages} | Remove{block,start:i64,end:i64}
+    | Create{blocks:Vec<String>} | Set{block,messages} | Append{block,messages} | Insert{block,index:i64,messages} | Remove{block,start:i64,end:i64}
     | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:MessageSequence}
     | Clear{block} | Move{from,to} | Take{block} | Snapshot{name:Option<String>} | Snapshots | Restore{id:u64}
     | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}

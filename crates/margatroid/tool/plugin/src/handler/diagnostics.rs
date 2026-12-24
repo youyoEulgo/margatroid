@@ -267,7 +267,7 @@ pub(super) async fn report_host_failure(context: &mut ToolExecutionContext, fail
             failure.kind,
             Kind::RunnerStartFailed
                 | Kind::RunnerProtocolFailed
-                | Kind::SandboxUnavailable
+                | Kind::WrapperUnavailable
                 | Kind::ExecutionFailed
                 | Kind::ReadFailed
                 | Kind::TaskPanicked

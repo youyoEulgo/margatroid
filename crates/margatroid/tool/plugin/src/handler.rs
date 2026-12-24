@@ -19,7 +19,7 @@ use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, Event, World};
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
-use sandbox_resource_core::{read_sandbox, SandboxReadLimits, Sandboxes, SelectedSandbox};
+use wrapper_resource_core::{read_wrapper, WrapperReadLimits, Wrappers, SelectedWrapper};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -182,15 +182,15 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
             validate_arguments(&entry.input_schema, &request.arguments)?;
             entry
         };
-        let sandbox_path = world
-            .get_component::<SelectedSandbox>(request.agent)
+        let wrapper_path = world
+            .get_component::<SelectedWrapper>(request.agent)
             .and_then(|s| s.alias.as_deref())
             .map(|alias| {
                 world
-                    .get_component::<Sandboxes>(request.agent)
+                    .get_component::<Wrappers>(request.agent)
                     .and_then(|s| s.get(alias))
                     .map(Path::to_owned)
-                    .ok_or_else(|| error(Kind::AliasMissing, "selected sandbox missing"))
+                    .ok_or_else(|| error(Kind::AliasMissing, "selected wrapper missing"))
             })
             .transpose()?;
         let workspace_id = workspace_of(world, request.agent).ok();
@@ -220,14 +220,14 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
             config,
             tasks,
             tool_entry,
-            sandbox_path,
+            wrapper_path,
             workspace,
             project_root,
             address,
             storage,
         ))
     })();
-    let (config, tasks, tool_entry, sandbox_path, workspace, project_root, agent_address, storage) =
+    let (config, tasks, tool_entry, wrapper_path, workspace, project_root, agent_address, storage) =
         match prepared {
             Ok(value) => value,
             Err(failure) => {
@@ -302,7 +302,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         request,
         tool_entry,
         world: weak,
-        sandbox_path,
+        wrapper_path,
         project_root,
         runner_path: config.runner_path,
         limits: config.limits,
@@ -458,9 +458,9 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
     let handle = context.handle.clone();
     let result = std::panic::AssertUnwindSafe(async {
         let entry = context.tool_entry.clone();
-        let sandbox_path = context.sandbox_path.clone();
+        let wrapper_path = context.wrapper_path.clone();
         let path_entry = context.path_entry;
-        let (program, sandbox_script, definition) = tokio::task::spawn_blocking(move || {
+        let (program, wrapper_script, definition) = tokio::task::spawn_blocking(move || {
             let definition = if path_entry {
                 Some(
                     tool_resource_core::read_tool(&entry.script_path)
@@ -473,14 +473,14 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
                 Some(input) => input.program.clone(),
                 None => read_program(&entry.script_path)?,
             };
-            let sandbox_script = sandbox_path
+            let wrapper_script = wrapper_path
                 .map(|path| {
-                    read_sandbox(&path, &SandboxReadLimits::default())
+                    read_wrapper(&path, &WrapperReadLimits::default())
                         .map(|input| input.origin)
                         .map_err(|failure| error(Kind::ReadFailed, failure.to_string()))
                 })
                 .transpose()?;
-            Ok::<_, ToolError>((program, sandbox_script, definition))
+            Ok::<_, ToolError>((program, wrapper_script, definition))
         })
         .await
         .map_err(|_| error(Kind::TaskPanicked, "tool resource reader failed"))??;
@@ -549,7 +549,7 @@ async fn supervise_tool(mut context: ToolExecutionContext) {
         {
             panic!("before runner");
         }
-        let result = run_runner(&mut context, request, sandbox_script).await;
+        let result = run_runner(&mut context, request, wrapper_script).await;
         #[cfg(test)]
         if context
             .request
@@ -1174,9 +1174,9 @@ fn filtered_environment(command: &mut tokio::process::Command) {
 }
 
 // Drain stderr with fixed memory while preserving the stdout protocol channel.
-const SANDBOX_DIAGNOSTIC_BYTES: usize = 8192;
+const WRAPPER_DIAGNOSTIC_BYTES: usize = 8192;
 async fn diagnostic_drain<R: AsyncRead + Unpin>(mut pipe: R) -> Result<(), ToolError> {
-    let mut chunk = [0u8; SANDBOX_DIAGNOSTIC_BYTES];
+    let mut chunk = [0u8; WRAPPER_DIAGNOSTIC_BYTES];
     loop {
         let count = pipe
             .read(&mut chunk)
@@ -1395,13 +1395,13 @@ fn resolve_services(
 async fn run_runner(
     context: &mut ToolExecutionContext,
     request: RunnerRequest,
-    sandbox_script: Option<PathBuf>,
+    wrapper_script: Option<PathBuf>,
 ) -> Result<(), ToolError> {
     let cancel = context.handle.cancel_token();
     let mut command = tokio::process::Command::new(&context.runner_path);
     command.arg("--margatroid-tool-supervisor");
-    if let Some(script) = sandbox_script {
-        command.arg("--sandbox").arg(script);
+    if let Some(script) = wrapper_script {
+        command.arg("--wrapper").arg(script);
     }
     filtered_environment(&mut command);
     command.current_dir(if request.context.project_root.as_os_str().is_empty() {
@@ -2074,10 +2074,10 @@ async fn shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
-    let sandbox = match args.as_slice() {
+    let wrapper = match args.as_slice() {
         [] => None,
         [mode] if mode == "--margatroid-tool-supervisor" => None,
-        [mode, flag, script] if mode == "--margatroid-tool-supervisor" && flag == "--sandbox" => {
+        [mode, flag, script] if mode == "--margatroid-tool-supervisor" && flag == "--wrapper" => {
             Some(script)
         }
         _ => return 2,
@@ -2102,7 +2102,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     let Ok(executable) = std::env::current_exe() else {
         return 3;
     };
-    if sandbox.is_some_and(|script| !Path::new(script).is_file()) {
+    if wrapper.is_some_and(|script| !Path::new(script).is_file()) {
         let frame = RunnerWire {
             protocol_version: 1,
             frame: RunnerFrame::Stopped {
@@ -2116,7 +2116,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
         let _ = write_json(&mut tokio::io::stdout(), &frame).await;
         return 0;
     }
-    let mut command = if let Some(script) = sandbox {
+    let mut command = if let Some(script) = wrapper {
         let mut command = tokio::process::Command::new("/bin/sh");
         command.arg(script).arg(&executable);
         command
@@ -3272,7 +3272,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
                 binding: None,
             },
             world: Arc::downgrade(&sender),
-            sandbox_path: None,
+            wrapper_path: None,
             project_root: PathBuf::from("/project"),
             runner_path: PathBuf::from("/runner"),
             limits: ToolExecutionLimits::default(),

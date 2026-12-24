@@ -49,7 +49,7 @@ fn prepare_root(root: &Path) {
     for name in [
         "tools",
         "prompts",
-        "sandboxes",
+        "wrappers",
         "skills",
         "workspaces",
         "project",
@@ -275,14 +275,11 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
     let saved = serde_json::from_value(json!([message])).unwrap();
     for action in [
         HostAction::Create {
-            block: "saved".into(),
+            blocks: vec!["saved".into(), "notes".into()],
         },
         HostAction::Append {
             block: "saved".into(),
             messages: saved,
-        },
-        HostAction::Create {
-            block: "notes".into(),
         },
         HostAction::Append {
             block: "notes".into(),

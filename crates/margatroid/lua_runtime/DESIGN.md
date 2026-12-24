@@ -518,7 +518,7 @@ namespace_methods()--连接NAMESPACE_METHODS与OPERATIONS，供方法注册、�
 args、integer、bounds--两种消息实现共用定长参数、整数索引、可空切片边界检查；message_failure统一构造错误对象。
 HostOperation--可序列化的小参数枚举；各变体对应上列block/config/inference/turn操作和tools导入、选择及agent就绪、状态、通知，不含消息、来源或目标。
 install_operations(lua, callbacks, call)--按OPERATIONS注册异步回调。operation严格解析参数，分离可选消息userdata；返回(value,nil)或(nil,error)。参数错误为InvalidArguments。
-    block.create仅一个字符串→Create{block}；snapshot无参、nil或字符串→Snapshot{name: Option<String>}；snapshots无参→Snapshots；restore仅一个非负整数→Restore{id: u64}。
+    block.create仅一个字符串或从1开始连续的字符串数组，检查全部键值和长度，不强制转换数字；按序构造HostOperation::Create(Vec<String>)，经decode_host_action!交付Create{blocks}；snapshot无参、nil或字符串→Snapshot{name: Option<String>}；snapshots无参→Snapshots；restore仅一个非负整数→Restore{id: u64}。
     agent.set_driver_state仅一个table或nil→SetDriverState(Option<Value>)；notify仅一个JSON对象→Notify(Value)；两者成功返回(true,nil)。set_model要求对象；set_wrapper接受字符串或nil。
     Driver要求Bound<MessageSequence>与目标Arc相同；decode_host_action!匹配操作与可选消息，复核状态为数组、对象或无值且通知为对象，构造HostAction后调用Host::host。
     HostOutput::Message重新绑定同一宿主；host_value将空值转true，其他值由data::to_lua转换。失败保留kind、message、retryable和可选details，stage为host。
@@ -599,7 +599,7 @@ NamespaceKind::Workspace
     agents()--异步，只在执行能力安装后提供，工具端经RunnerFrame::WorkspaceAgents请求实时成员
 margatroid.agent:info(address: String) -> Future<Output = Value>
     行为：执行阶段通过公共agent_info服务取得同Workspace目标Agent的一次实时快照；参数为完整Agent地址，工具worker及独立VM使用同一服务，具体读取由tool plugin组合领域组件。
-    返回：address、workspace、parent、task_id、project_root、state、turn；inference为实际激活参数或null，model为当前路由公共信息或null；tools包含描述和schema值及script_path，sandboxes为alias/path数组，sandbox与data_dir可为null。
+    返回：address、workspace、parent、task_id、project_root、state、turn；inference为实际激活参数或null，model为当前路由公共信息或null；tools包含描述和schema值及script_path，wrappers为alias/path数组，wrapper与data_dir可为null。
 margatroid.agent:data_dir(address: String) -> Future<Output = String>
     行为：必须提供实际Agent完整Address，通过公共agent_data_dir服务按确切执行身份和同Workspace边界查询AgentStorage::data_dir；不创建目录，不读取配置正文，不公开临时目录。
 margatroid.context.workspace

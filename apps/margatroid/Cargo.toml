@@ -28,7 +28,7 @@ agent_driver_core = { path = "../../crates/margatroid/agent_driver/core" }
 address = { path = "../../crates/margatroid/address" }
 tool_resource_core = { path = "../../crates/margatroid/tool_resource/core" }
 prompt_resource_core = { path = "../../crates/margatroid/prompt_resource/core" }
-sandbox_resource_core = { path = "../../crates/margatroid/sandbox_resource/core" }
+wrapper_resource_core = { path = "../../crates/margatroid/wrapper_resource/core" }
 mlua = { workspace = true }
 
 tempfile = "3"

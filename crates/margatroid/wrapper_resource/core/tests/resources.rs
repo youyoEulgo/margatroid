@@ -1,6 +1,6 @@
-use sandbox_resource_core::{
-    read_sandbox, ImportSandbox, SandboxReadLimits, SandboxResourceErrorKind as Kind, Sandboxes,
-    SelectedSandbox, WorldSandboxResourceExt,
+use wrapper_resource_core::{
+    read_wrapper, ImportWrapper, WrapperReadLimits, WrapperResourceErrorKind as Kind, Wrappers,
+    SelectedWrapper, WorldWrapperResourceExt,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "margatroid-sandbox-core-{}-{}",
+            "margatroid-wrapper-core-{}-{}",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -40,7 +40,7 @@ impl Drop for Fixture {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("margatroid-sandbox-core-")
+                .starts_with("margatroid-wrapper-core-")
         {
             let _ = fs::remove_dir_all(&self.0);
         }
@@ -49,7 +49,7 @@ impl Drop for Fixture {
 
 #[test]
 fn path_collections_replace_only_the_named_alias_and_borrow_without_io() {
-    let mut entries = Sandboxes::new(crate::test_probe());
+    let mut entries = Wrappers::new(crate::test_probe());
     let alpha = PathBuf::from("/missing/alpha");
     let beta = PathBuf::from("/missing/beta");
     assert_eq!(entries.insert("z".into(), alpha.clone()), None);
@@ -66,14 +66,14 @@ fn path_collections_replace_only_the_named_alias_and_borrow_without_io() {
     let mut world = World::new();
     let owner = world.spawn();
     world.insert_component(owner, entries);
-    world.insert_component(owner, SelectedSandbox::new(None, test_probe()));
-    assert_eq!(world.sandbox_path(owner, "z").unwrap(), beta.as_path());
+    world.insert_component(owner, SelectedWrapper::new(None, test_probe()));
+    assert_eq!(world.wrapper_path(owner, "z").unwrap(), beta.as_path());
     assert_eq!(
-        world.sandbox_path(owner, "missing").unwrap_err().kind,
+        world.wrapper_path(owner, "missing").unwrap_err().kind,
         Kind::AliasMissing
     );
     assert_eq!(
-        world.sandbox_path(owner, "").unwrap_err().kind,
+        world.wrapper_path(owner, "").unwrap_err().kind,
         Kind::InvalidAlias
     );
     world.despawn(owner);
@@ -81,11 +81,11 @@ fn path_collections_replace_only_the_named_alias_and_borrow_without_io() {
     assert_eq!(owner.index(), replacement.index());
     assert_ne!(owner.generation(), replacement.generation());
     assert_eq!(
-        world.sandbox_path(owner, "z").unwrap_err().kind,
+        world.wrapper_path(owner, "z").unwrap_err().kind,
         Kind::OwnerMissing
     );
     assert_eq!(
-        world.sandbox_path(replacement, "z").unwrap_err().kind,
+        world.wrapper_path(replacement, "z").unwrap_err().kind,
         Kind::AliasMissing
     );
 }
@@ -94,7 +94,7 @@ fn path_collections_replace_only_the_named_alias_and_borrow_without_io() {
 fn cloned_import_requests_share_a_single_reply() {
     let mut world = World::new();
     let (sender, mut receiver) = oneshot::channel();
-    let request = ImportSandbox {
+    let request = ImportWrapper {
         owner: world.spawn(),
         alias: "sample".into(),
         path: PathBuf::from("/sample"),
@@ -119,16 +119,16 @@ fn cloned_import_requests_share_a_single_reply() {
 fn reads_fresh_shell_source_without_interpreting_resource_policy() {
     let fixture = Fixture::new();
     let path = fixture.write("main.sh", "#!/bin/sh\nexec custom_backend \"$@\"\n");
-    let first = read_sandbox(&path, &SandboxReadLimits::default()).unwrap();
+    let first = read_wrapper(&path, &WrapperReadLimits::default()).unwrap();
     assert_eq!(first.origin, path.canonicalize().unwrap());
     fixture.write("main.sh", "exec \"$@\"");
-    let second = read_sandbox(&path, &SandboxReadLimits::default()).unwrap();
+    let second = read_wrapper(&path, &WrapperReadLimits::default()).unwrap();
     assert_eq!(second.script, "exec \"$@\"");
     assert!(first.script.contains("custom_backend"));
     assert_eq!(path, fixture.path("main.sh"));
     fs::remove_file(&path).unwrap();
     assert_eq!(
-        read_sandbox(&path, &SandboxReadLimits::default())
+        read_wrapper(&path, &WrapperReadLimits::default())
             .unwrap_err()
             .kind,
         Kind::FileMissing
@@ -139,9 +139,9 @@ fn reads_fresh_shell_source_without_interpreting_resource_policy() {
 fn validates_nonempty_script_utf8_and_exact_byte_budget() {
     let fixture = Fixture::new();
     let path = fixture.write("main.sh", "{}");
-    assert!(read_sandbox(&path, &SandboxReadLimits { script_bytes: 2 }).is_ok());
+    assert!(read_wrapper(&path, &WrapperReadLimits { script_bytes: 2 }).is_ok());
     assert_eq!(
-        read_sandbox(&path, &SandboxReadLimits { script_bytes: 1 })
+        read_wrapper(&path, &WrapperReadLimits { script_bytes: 1 })
             .unwrap_err()
             .kind,
         Kind::TooLarge
@@ -149,7 +149,7 @@ fn validates_nonempty_script_utf8_and_exact_byte_budget() {
     for source in ["", " ", "\n\t"] {
         fixture.write("main.sh", source);
         assert_eq!(
-            read_sandbox(&path, &SandboxReadLimits::default())
+            read_wrapper(&path, &WrapperReadLimits::default())
                 .unwrap_err()
                 .kind,
             Kind::InvalidDefinition
@@ -157,13 +157,13 @@ fn validates_nonempty_script_utf8_and_exact_byte_budget() {
     }
     fixture.write("main.sh", [0xff]);
     assert_eq!(
-        read_sandbox(&path, &SandboxReadLimits::default())
+        read_wrapper(&path, &WrapperReadLimits::default())
             .unwrap_err()
             .kind,
         Kind::InvalidUtf8
     );
     assert_eq!(
-        read_sandbox(&fixture.0, &SandboxReadLimits::default())
+        read_wrapper(&fixture.0, &WrapperReadLimits::default())
             .unwrap_err()
             .kind,
         Kind::InvalidPath
@@ -174,14 +174,14 @@ fn validates_nonempty_script_utf8_and_exact_byte_budget() {
 fn selecting_checks_registered_alias_but_does_not_open_script() {
     let mut world = World::new();
     let owner = world.spawn();
-    let mut entries = Sandboxes::new(crate::test_probe());
+    let mut entries = Wrappers::new(crate::test_probe());
     entries.insert("safe".into(), PathBuf::from("/missing/main.sh"));
     world.insert_component(owner, entries);
-    world.insert_component(owner, SelectedSandbox::new(None, test_probe()));
-    world.sandbox_select(owner, Some("safe".into())).unwrap();
+    world.insert_component(owner, SelectedWrapper::new(None, test_probe()));
+    world.wrapper_select(owner, Some("safe".into())).unwrap();
     assert_eq!(
         world
-            .get_component::<SelectedSandbox>(owner)
+            .get_component::<SelectedWrapper>(owner)
             .unwrap()
             .alias
             .as_deref(),
@@ -189,33 +189,33 @@ fn selecting_checks_registered_alias_but_does_not_open_script() {
     );
     assert_eq!(
         world
-            .sandbox_select(owner, Some("missing".into()))
+            .wrapper_select(owner, Some("missing".into()))
             .unwrap_err()
             .kind,
         Kind::AliasMissing
     );
     assert_eq!(
         world
-            .get_component::<SelectedSandbox>(owner)
+            .get_component::<SelectedWrapper>(owner)
             .unwrap()
             .alias
             .as_deref(),
         Some("safe")
     );
-    world.sandbox_select(owner, None).unwrap();
+    world.wrapper_select(owner, None).unwrap();
     assert_eq!(
-        world.get_component::<SelectedSandbox>(owner).unwrap().alias,
+        world.get_component::<SelectedWrapper>(owner).unwrap().alias,
         None
     );
     world.despawn(owner);
     let replacement = world.spawn();
     assert_eq!(owner.index(), replacement.index());
     assert_eq!(
-        world.sandbox_select(owner, None).unwrap_err().kind,
+        world.wrapper_select(owner, None).unwrap_err().kind,
         Kind::OwnerMissing
     );
     assert!(world
-        .get_component::<SelectedSandbox>(replacement)
+        .get_component::<SelectedWrapper>(replacement)
         .is_none());
 }
 

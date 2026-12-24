@@ -302,20 +302,20 @@ impl Fixture {
         }
     }
 
-    fn sandbox(&mut self, name: &str) {
-        use sandbox_resource_core::Sandboxes;
+    fn wrapper(&mut self, name: &str) {
+        use wrapper_resource_core::Wrappers;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../resources/wrappers/margatroid")
             .join(name)
             .join("dev/main.sh")
             .canonicalize()
             .unwrap();
-        let mut entries = Sandboxes::new(crate::test_probe());
+        let mut entries = Wrappers::new(crate::test_probe());
         entries.insert(name.into(), path);
         self.app.world_mut().insert_component(self.agent, entries);
         self.app.world_mut().insert_component(
             self.agent,
-            sandbox_resource_core::SelectedSandbox::new(Some(name.into()), crate::test_probe()),
+            wrapper_resource_core::SelectedWrapper::new(Some(name.into()), crate::test_probe()),
         );
     }
 }
@@ -688,7 +688,7 @@ fn actual_bash_resource_interacts_through_actual_task_control_tools() {
 fn real_workspace_write_and_read_only_sandboxes_enforce_file_access() {
     let mut f = Fixture::new();
     std::fs::write(f.root.path().join("original.txt"), "original").unwrap();
-    f.sandbox("workspace-write");
+    f.wrapper("workspace-write");
     assert!(
         !f.call(
             "write-file",
@@ -710,7 +710,7 @@ fn real_workspace_write_and_read_only_sandboxes_enforce_file_access() {
         json!({"path": outside_file, "content":"forbidden"})
     ));
     assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "untouched");
-    f.sandbox("read-only");
+    f.wrapper("read-only");
     assert!(!f.call("read-file", json!({"path":"original.txt"})).failed);
     assert!(f.fails(
         "write-file",
@@ -849,7 +849,7 @@ fn a_real_png_is_prepared_without_depending_on_extension() {
 #[test]
 fn workspace_sandbox_bash_handles_input_errors_and_tui_updates_then_closes() {
     let mut f = Fixture::new();
-    f.sandbox("workspace-write");
+    f.wrapper("workspace-write");
     f.bundle("bash");
     let reply = f.execute("sandbox-bash", "bash", json!({}));
     f.response(reply).unwrap();
@@ -901,7 +901,7 @@ fn workspace_sandbox_bash_handles_input_errors_and_tui_updates_then_closes() {
 #[test]
 fn one_shot_bash_supports_bash_syntax_stderr_failures_and_does_not_persist_state() {
     let mut f = Fixture::new();
-    f.sandbox("workspace-write");
+    f.wrapper("workspace-write");
     let result = f.call(
         "bash-exec",
         json!({"cmd":"values=(one two); printf '%s' \"${values[1]}\"; printf 'diagnostic' >&2"}),

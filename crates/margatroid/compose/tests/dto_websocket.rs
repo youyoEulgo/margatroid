@@ -120,7 +120,7 @@ impl Harness {
         app.world_mut().insert_resource(bindings.workspace);
         app.world_mut().insert_resource(bindings.agent);
         app.world_mut().insert_resource(bindings.models);
-        app.world_mut().insert_resource(bindings.sandboxes);
+        app.world_mut().insert_resource(bindings.wrappers);
         app.world_mut()
             .insert_resource(dto_plugin::TaskSyncInstaller(bindings.tasks));
         let workspace = app.world_mut().spawn();
@@ -700,21 +700,21 @@ fn abort_control_runs_next_frame_freezes_inference_and_only_cancels_unreturned_t
 
 #[test]
 fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
-    use sandbox_resource_core::{SandboxObserverFactory, Sandboxes, SelectedSandbox};
+    use wrapper_resource_core::{WrapperObserverFactory, Wrappers, SelectedWrapper};
 
     let mut h = Harness::new();
     let (entries, selection) = h
         .app
         .world()
-        .get_resource::<SandboxObserverFactory>()
+        .get_resource::<WrapperObserverFactory>()
         .unwrap()
         .for_owner(h.agent);
-    let mut wrappers = Sandboxes::new(entries);
+    let mut wrappers = Wrappers::new(entries);
     wrappers.insert("demo".into(), h.root.path().join("wrapper.sh"));
     h.app.world_mut().insert_component(h.agent, wrappers);
     h.app
         .world_mut()
-        .insert_component(h.agent, SelectedSandbox::new(None, selection));
+        .insert_component(h.agent, SelectedWrapper::new(None, selection));
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "config-client");
     let call = |h: &mut Harness, socket: &mut Socket, kind: &str, fields: Value| {
@@ -736,7 +736,7 @@ fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
         let selected = h
             .app
             .world()
-            .get_component::<SelectedSandbox>(h.agent)
+            .get_component::<SelectedWrapper>(h.agent)
             .unwrap();
         assert_eq!(selected.alias.as_deref(), alias);
         assert_eq!(
@@ -1220,8 +1220,8 @@ fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_sec
 }
 
 #[test]
-fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
-    use sandbox_resource_core::{Sandboxes, SelectedSandbox};
+fn agent_projection_reads_current_tools_wrappers_and_public_model_fields() {
+    use wrapper_resource_core::{Wrappers, SelectedWrapper};
     use tool_resource_core::{ToolEntry, Tools};
     let mut harness = Harness::new();
     let mut tools = Tools::new();
@@ -1251,16 +1251,16 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
             },
         )
         .unwrap();
-    let mut sandboxes = Sandboxes::new(
+    let mut wrappers = Wrappers::new(
         harness
             .app
             .world()
-            .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+            .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
             .unwrap()
             .for_owner(harness.agent)
             .0,
     );
-    sandboxes.insert(
+    wrappers.insert(
         "read_only".into(),
         harness.root.path().join("private/read-only/main.sh"),
     );
@@ -1271,11 +1271,11 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     harness
         .app
         .world_mut()
-        .insert_component(harness.agent, sandboxes);
+        .insert_component(harness.agent, wrappers);
     let selection_probe = harness
         .app
         .world()
-        .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+        .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
         .unwrap()
         .for_owner(harness.agent)
         .1;
@@ -1287,7 +1287,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
         .for_owner(harness.agent);
     harness.app.world_mut().insert_component(
         harness.agent,
-        sandbox_resource_core::SelectedSandbox::new(Some("read_only".into()), selection_probe),
+        wrapper_resource_core::SelectedWrapper::new(Some("read_only".into()), selection_probe),
     );
     harness.app.world_mut().insert_component(
         harness.agent,
@@ -1377,10 +1377,10 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
         assert!(tool["binding"].is_null());
     }
     assert_eq!(
-        agent["sandboxes"],
+        agent["wrappers"],
         json!([{"alias":"read_only","path":harness.root.path().join("private/read-only/main.sh")} ])
     );
-    assert_eq!(agent["sandbox"], "read_only");
+    assert_eq!(agent["wrapper"], "read_only");
     assert_eq!(
         agent["model"],
         json!({"id":"display-route","model":"display-model","provider":"openai","api_type":"responses","context_window_tokens":8192,"thinking":"enabled","reasoning_effort":"high"})
@@ -1397,17 +1397,17 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     harness.collect(&mut socket, 5);
     let changed_path = harness.root.path().join("changed/read-only.toml");
     let added_path = harness.root.path().join("changed/write.toml");
-    let sandboxes = harness
+    let wrappers = harness
         .app
         .world_mut()
-        .get_component_mut::<Sandboxes>(harness.agent)
+        .get_component_mut::<Wrappers>(harness.agent)
         .unwrap();
-    sandboxes.insert("read_only".into(), changed_path.clone());
-    sandboxes.insert("write".into(), added_path.clone());
+    wrappers.insert("read_only".into(), changed_path.clone());
+    wrappers.insert("write".into(), added_path.clone());
     harness
         .app
         .world_mut()
-        .get_component_mut::<SelectedSandbox>(harness.agent)
+        .get_component_mut::<SelectedWrapper>(harness.agent)
         .unwrap()
         .set(None);
     let config = harness
@@ -1432,10 +1432,10 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
             && value["agents"][0]["model"]["context_window_tokens"] == 16384
     });
     assert_eq!(
-        sync["agents"][0]["sandboxes"],
+        sync["agents"][0]["wrappers"],
         json!([{"alias":"read_only","path":changed_path},{"alias":"write","path":added_path}])
     );
-    assert!(sync["agents"][0]["sandbox"].is_null());
+    assert!(sync["agents"][0]["wrapper"].is_null());
     assert!(!sync.to_string().contains("private-model-key"));
     assert!(!sync.to_string().contains("private-provider-value"));
     assert!(!sync.to_string().contains("provider_config"));
@@ -1445,7 +1445,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     harness
         .app
         .world_mut()
-        .remove_component::<Sandboxes>(harness.agent);
+        .remove_component::<Wrappers>(harness.agent);
     harness
         .app
         .world_mut()
@@ -1453,7 +1453,7 @@ fn agent_projection_reads_current_tools_sandboxes_and_public_model_fields() {
     let waits = notify_changed(harness.app.world_mut(), harness.agent);
     assert!(waits.is_empty());
     let cleared = harness.next(&mut socket, |value| {
-        value["type"] == "agent.sync" && value["agents"][0]["sandboxes"] == json!([])
+        value["type"] == "agent.sync" && value["agents"][0]["wrappers"] == json!([])
     });
     assert!(cleared["agents"][0]["model"].is_null());
     harness.request(&mut socket, "agent.req", "cleared-resources", json!({}));
@@ -2120,7 +2120,7 @@ fn notify_sources(world: &mut World, owner: Entity, ui_path: Option<std::path::P
 
 #[test]
 fn turn_and_resource_mutations_publish_without_another_world_tick() {
-    use sandbox_resource_core::{Sandboxes, SelectedSandbox};
+    use wrapper_resource_core::{Wrappers, SelectedWrapper};
     use tool_resource_core::{ToolEntry, Tools};
     let mut harness = Harness::new();
     let mut socket = harness.connect();
@@ -2141,11 +2141,11 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
         .app
         .world_mut()
         .insert_component(harness.agent, tools);
-    let sandboxes = Sandboxes::new(
+    let wrappers = Wrappers::new(
         harness
             .app
             .world()
-            .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+            .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
             .unwrap()
             .for_owner(harness.agent)
             .0,
@@ -2153,13 +2153,13 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
     harness
         .app
         .world_mut()
-        .insert_component(harness.agent, sandboxes);
-    let selected = SelectedSandbox::new(
+        .insert_component(harness.agent, wrappers);
+    let selected = SelectedWrapper::new(
         None,
         harness
             .app
             .world()
-            .get_resource::<sandbox_resource_core::SandboxObserverFactory>()
+            .get_resource::<wrapper_resource_core::WrapperObserverFactory>()
             .unwrap()
             .for_owner(harness.agent)
             .1,
@@ -2195,10 +2195,10 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
     harness
         .app
         .world_mut()
-        .get_component_mut::<Sandboxes>(harness.agent)
+        .get_component_mut::<Wrappers>(harness.agent)
         .unwrap()
         .insert("probe".into(), path);
-    sandbox_resource_core::WorldSandboxResourceExt::sandbox_select(
+    wrapper_resource_core::WorldWrapperResourceExt::wrapper_select(
         harness.app.world_mut(),
         harness.agent,
         Some("probe".into()),
@@ -2216,7 +2216,7 @@ fn turn_and_resource_mutations_publish_without_another_world_tick() {
                 saw_turn |= value["type"] == "agent.turn.sync" && value["turn"] == turn;
                 saw_agent |= value["type"] == "agent.sync"
                     && value["agents"][0]["tools"][0]["alias"] == "live_tool"
-                    && value["agents"][0]["sandbox"] == "probe";
+                    && value["agents"][0]["wrapper"] == "probe";
             }
         })
         .await

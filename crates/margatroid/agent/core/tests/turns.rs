@@ -175,7 +175,7 @@ fn resource_probe_scope_is_retired_when_actual_agent_runtime_stops() {
     let old = context.scoped(owner);
     old.update_public(
         owner,
-        agent_core::AgentPublicUpdate::Sandbox(Some("old".into())),
+        agent_core::AgentPublicUpdate::Wrapper(Some("old".into())),
     );
     context.notify(
         &mut world,
@@ -184,12 +184,12 @@ fn resource_probe_scope_is_retired_when_actual_agent_runtime_stops() {
     );
     old.update_public(
         owner,
-        agent_core::AgentPublicUpdate::Sandbox(Some("stale".into())),
+        agent_core::AgentPublicUpdate::Wrapper(Some("stale".into())),
     );
     let current = context.scoped(owner);
     current.update_public(
         owner,
-        agent_core::AgentPublicUpdate::Sandbox(Some("current".into())),
+        agent_core::AgentPublicUpdate::Wrapper(Some("current".into())),
     );
     assert_eq!(values.lock().unwrap().len(), 2);
 }

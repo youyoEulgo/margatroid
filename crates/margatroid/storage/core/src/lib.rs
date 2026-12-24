@@ -107,14 +107,31 @@ fn absolute(path: &Path) -> Result<PathBuf, StorageError> {
     }
 }
 
+type PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>;
+static DATABASES: PathRegistry<types::OpenSlot> = OnceLock::new();
+static SETTINGS: PathRegistry<Mutex<()>> = OnceLock::new();
+
+// Only lookup and allocation happen under the registry lock. In particular,
+// neither waiting for a path nor any filesystem/SQLite work holds this lock.
+fn path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>, StorageError> {
+    let mut entries = registry
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|_| err(K::Closed, "path registry poisoned"))?;
+    if let Some(slot) = entries.get(path).and_then(Weak::upgrade) {
+        return Ok(slot);
+    }
+    entries.retain(|_, weak| weak.strong_count() != 0);
+    let slot = Arc::new(T::default());
+    entries.insert(path.to_owned(), Arc::downgrade(&slot));
+    Ok(slot)
+}
+
 pub fn open_storage(
     database_path: &Path,
     settings_path: &Path,
     default_settings: &str,
 ) -> Result<AgentStorage, StorageError> {
-    static DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<types::DatabaseState>>>> =
-        OnceLock::new();
-    static SETTINGS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
     let db_path = absolute(database_path)?;
     let settings_path = absolute(settings_path)?;
     if db_path == settings_path {
@@ -123,12 +140,11 @@ pub fn open_storage(
             "database and settings paths must differ",
         ));
     }
-    let mut registry = DATABASES
-        .get_or_init(Mutex::default)
+    let slot = path_slot(&DATABASES, &db_path)?;
+    let mut current = slot
         .lock()
-        .map_err(|_| err(K::Closed, "database registry poisoned"))?;
-    let existing = registry.get(&db_path).and_then(Weak::upgrade);
-    let existing = match existing {
+        .map_err(|_| err(K::Closed, "database open lock poisoned"))?;
+    let existing = match current.upgrade() {
         Some(shared) => {
             let guard = shared
                 .connection
@@ -139,7 +155,9 @@ pub fn open_storage(
             } else {
                 let db = open_connection(&shared, &guard)?;
                 if schema_version(db)? != SCHEMA_VERSION {
-                    return Err(schema_err(format!("expected schema version {SCHEMA_VERSION}")));
+                    return Err(schema_err(format!(
+                        "expected schema version {SCHEMA_VERSION}"
+                    )));
                 }
                 session_state(db)?;
                 load_usage(db)?;
@@ -165,6 +183,7 @@ pub fn open_storage(
         let (record_changes, _) =
             tokio::sync::watch::channel(pages::record_watermarks(&connection)?);
         let shared = Arc::new(types::DatabaseState {
+            _slot: slot.clone(),
             usage: tokio::sync::watch::channel(usage).0,
             record_changes,
             block_root,
@@ -173,24 +192,12 @@ pub fn open_storage(
             retired: AtomicBool::new(false),
             closing: AtomicBool::new(false),
         });
-        registry.insert(db_path, Arc::downgrade(&shared));
+        *current = Arc::downgrade(&shared);
         shared
     };
     let database = StorageDatabase { shared };
-    drop(registry);
-    let mut locks = SETTINGS
-        .get_or_init(Mutex::default)
-        .lock()
-        .map_err(|_| err(K::Closed, "settings registry poisoned"))?;
-    let settings_lock = locks
-        .get(&settings_path)
-        .and_then(Weak::upgrade)
-        .unwrap_or_else(|| {
-            let lock = Arc::new(Mutex::new(()));
-            locks.insert(settings_path.clone(), Arc::downgrade(&lock));
-            lock
-        });
-    drop(locks);
+    drop(current);
+    let settings_lock = path_slot(&SETTINGS, &settings_path)?;
     {
         let connection = database
             .shared

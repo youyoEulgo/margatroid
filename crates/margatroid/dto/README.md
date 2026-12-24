@@ -20,7 +20,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | --- | --- | --- |
 | 查询运行节点 | `workspace.req`、`agent.req` | Workspace与Agent状态 |
 | 启动或停止Agent | `agent.start`、`agent.stop` | Driver工具与创建任务 |
-| 消息、表达式、配置、模型、沙箱、Block、回合、Driver 输入和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.wrapper.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.driver.send`、`agent.tool.*` | `mcl_core::MessageGateway` |
+| 消息、表达式、配置、模型、包装器、Block、回合、Driver 输入和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.wrapper.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.driver.send`、`agent.tool.*` | `mcl_core::MessageGateway` |
 | 浏览日志 | `agent.log.req` | Agent存储 |
 | 查找资源 | `resource.req` | 当前资源目录 |
 

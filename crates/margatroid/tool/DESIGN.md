@@ -209,7 +209,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
         使用entry.input_schema校验arguments
         按entry.script_path读取实际脚本执行；
         owner_task_id属于宿主上下文，binding作为RunnerRequest的独立注册绑定传递
-        Registered变体从SelectedSandbox及Sandboxes取得可选脚本入口；Path仅使用发起者已具备的沙箱脚本，无此组件时直接启动worker，不扩张进程权限。
+        Registered变体从SelectedWrapper及Wrappers取得可选脚本入口；Path仅使用发起者已具备的包装器脚本，无此组件时直接启动worker，不扩张进程权限。
         模型参数不能覆盖宿主context标记
         固定本次工具、脚本路径和目录参数，准备owned执行材料，不跨await借用World。
         受理后ToolTask独立持有执行材料；之后Tools记录被删除不影响该任务。
@@ -237,7 +237,7 @@ handoff_tool(launch: &ToolLaunchGuard) -> Result<(), ToolError>
 supervise_tool(context: ToolExecutionContext) -> Future<Output = ()>
     行为：
         blocking worker读取程序；Registered变体使用受理时固定的ToolEntry及Schema，Path变体按main.lua入口读取同目录description.md、input.schema.json及脚本，不依赖Tools记录；
-        sandbox_resource_core::read_sandbox读取并校验沙箱脚本，取得规范入口路径。
+        wrapper_resource_core::read_wrapper读取并校验包装器脚本，取得规范入口路径。
         校验arguments与本入口的有效schema，后端策略由资源脚本处理；
         检查本任务取消状态后启动run_runner，动态入口不读取注册schema作回退。宿主快照包含owner_task_id及resource_dir；两个入口分别经entry_arguments构造本次调用参数和注册绑定，均不从脚本取回身份。
         接收runner的Return时通过共享句柄的原子return裁决交付结果，不结束runner；
@@ -266,9 +266,9 @@ supervise_tool执行结束收口
     行为：受保护执行Future正常返回代表runner和临时目录清理路径已真实结束，即使业务结果为Err；panic被转换为CleanupFailed且不置cleanup_proven。
         完成cleanup_owner后才设置context.cleanup_proven=true，drop执行材料并请求handle.finish；TaskFinish异步等待本监督真正退出，不循环等待自己。
 
-run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, sandbox_script: Option<PathBuf>) -> Future<Output = Result<(), ToolError>>
+run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, wrapper_script: Option<PathBuf>) -> Future<Output = Result<(), ToolError>>
     行为：
-        直接启动可信supervisor，传递执行材料及可选规范沙箱脚本路径；--sandbox后只跟脚本路径。
+        直接启动可信supervisor，传递执行材料及可选规范包装器脚本路径；--wrapper后只跟脚本路径。
         不建立内存cgroup、systemd scope或全局MemoryPool，不设置外部进程内存额度。
         独立writer任务串行写RunnerRequest和HostFrame，diagnostic_drain独立读取stderr；主select循环持续读取stdout及任务输入。
         仅配置通过且input_ready时从ToolTaskInput.recv_from取一条发HostFrame::Input{value,source}，置input_ready=false；收到RunnerFrame::InputConsumed才重新开放。worker_host_input用容量1的通道try_send，不阻塞其他响应；worker的task_receive取一条后异步回执。邮箱外至多一条在途输入。
@@ -316,8 +316,8 @@ MacProcessTracker：macOS已观察进程集合
 
 supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
     行为：
-        Linux与macOS入口建立SupervisorProcesses，解析可选sandbox参数，校验私有请求协议和Lua限额。
-        选中沙箱时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
+        Linux与macOS入口建立SupervisorProcesses，解析可选wrapper参数，校验私有请求协议和Lua限额。
+        选中包装器时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
         worker stderr独立piped并由diagnostic_drain按固定缓冲持续读取至EOF；等待后代清理、worker实际wait及管道结束，原错误经Stopped回复与日志链交付，后端专用stderr格式留给资源脚本管理。
         传递Configured与原host/worker协议，等待终结结果、取消或退出信号；交换期间每20ms调用poll，跟踪错误进入CleanupFailed清理流程。
         Linux扫描、终止并回收收养的全部后代；macOS终止并确认已观察身份与worker组成员退出，最后等待worker及输出管道结束。
@@ -461,7 +461,7 @@ margatroid.agent:info(address: String) -> Future<Value>
 agent_info(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>
     行为：读取Agent的workspace、parent、task_id、project_root、state和turn；相关节点地址要求实际存在。
         inference读取AgentInferenceConfig.parameters；model按当前路由生成安全公共字段，缺失配置或路由时对应字段为null。
-        tools读取登记描述、schema、script_path及任务绑定，sandboxes读取alias/path；sandbox读取当前选择，data_dir读取实际AgentStorage目录，可选组件缺失时分别交付空集合或null。
+        tools读取登记描述、schema、script_path及任务绑定，wrappers读取alias/path；wrapper读取当前选择，data_dir读取实际AgentStorage目录，可选组件缺失时分别交付空集合或null。
         同一次请求内完成快照读取，执行过程保持来源身份、配置、集合与游标原值。
 margatroid.agent:stop(target: String) -> Future<Value>
     行为：核对实际来源，调用agent_core::StopAgent定位目标创建任务；使用独立受监督请求并在调用者任务之外等待原reply，不能让目标Driver的execute等待自身所属任务finish。
@@ -645,7 +645,7 @@ ToolExecutionContext：plugin内部owned材料
     trusted_path: Arc<Mutex<PathBuf>>
     tool_entry: tool_resource_core::ToolEntry
     world: Weak<RuntimeEventSender>
-    sandbox_path: Option<PathBuf>
+    wrapper_path: Option<PathBuf>
     project_root: PathBuf--缺少真实工作根时为空路径，不制造Agent身份
     runner_path: PathBuf
     limits: ToolExecutionLimits
@@ -1051,7 +1051,7 @@ ToolError：工具执行错误
 
 ToolErrorKind：错误类别，公开枚举，Clone
     InvalidRequest | AgentMissing | TaskMissing | DuplicateTask | AliasMissing | InvalidArguments | InvalidDefinition
-    ReadFailed | Closed | SubmitFailed | SandboxUnavailable | RunnerStartFailed
+    ReadFailed | Closed | SubmitFailed | WrapperUnavailable | RunnerStartFailed
     RunnerProtocolFailed | ExecutionFailed | OutputTooLarge | Timeout | Cancelled
     TaskPanicked | CleanupFailed | AlreadyReturned | MissingReturn | InputClosed | InputFull | LogFailed
 
@@ -1069,13 +1069,13 @@ Agent Entity
 │       ├── 输出缓存、cursor、return状态与唯一结果回复端
 │       ├── Lua输入通道
 │       └── TaskScope → 精确注册撤销动作（Weak World）
-└── Sandboxes与SelectedSandbox（sandbox_resource_core）
+└── Wrappers与SelectedWrapper（wrapper_resource_core）
 
 mecs全局异步设施
 └── supervise_tool
     ├── ToolExecutionContext
     │   └── 与ToolTasks同一原子return及清理能力
-    ├── 本次工具及沙箱脚本入口
+    ├── 本次工具及包装器脚本入口
     └── runner监督能力
         ├── 可信supervisor
         ├── 受限worker及后代

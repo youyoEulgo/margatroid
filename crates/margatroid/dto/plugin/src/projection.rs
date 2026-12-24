@@ -79,21 +79,21 @@ pub(crate) fn agents(world: &World) -> Vec<AgentStateDto> {
                             .collect()
                     })
                     .unwrap_or_default(),
-                sandboxes: world
-                    .get_component::<sandbox_resource_core::Sandboxes>(entity)
-                    .map(|sandboxes| {
-                        sandboxes
+                wrappers: world
+                    .get_component::<wrapper_resource_core::Wrappers>(entity)
+                    .map(|wrappers| {
+                        wrappers
                             .iter()
-                            .map(|(alias, path)| AgentSandboxDto {
+                            .map(|(alias, path)| AgentWrapperDto {
                                 alias: alias.clone(),
                                 path: path.to_string_lossy().into_owned(),
                             })
                             .collect()
                     })
                     .unwrap_or_default(),
-                sandbox: world
-                    .get_component::<sandbox_resource_core::SelectedSandbox>(entity)
-                    .and_then(|sandbox| sandbox.alias.clone()),
+                wrapper: world
+                    .get_component::<wrapper_resource_core::SelectedWrapper>(entity)
+                    .and_then(|wrapper| wrapper.alias.clone()),
                 model: world
                     .get_component::<inference_core::AgentInferenceConfig>(entity)
                     .and_then(|config| {

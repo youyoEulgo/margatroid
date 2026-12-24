@@ -45,7 +45,7 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
         "inference",
         "tool_resource",
         "prompt_resource",
-        "sandbox_resource",
+        "wrapper_resource",
         "dto",
     ] {
         for layer in ["core", "plugin"] {
