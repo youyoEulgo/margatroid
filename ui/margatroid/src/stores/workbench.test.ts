@@ -5,6 +5,8 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, markRaw, nextTick } from 'vue';
+import '../lib/conversationDisplay.test';
+import { buildConversationDisplay, collapsedGroupSummary, thinkingPreview } from '../lib/conversationDisplay';
 import SidebarTree from '../components/SidebarTree.vue';
 import InfoPanel from '../shell/InfoPanel.vue';
 import { workspaceFileUrl } from '../lib/workspaceUrl';
@@ -1018,6 +1020,146 @@ test('Processing yields its transcript slot to thinking, text, tools and compact
   }
 });
 
+test('message times use send tags and matching successful inference audits, never view load time', async () => {
+  const e = await setup();
+  try {
+    const sent = 1780000000000;
+    const rows = [user('old'), { ...user('new'), tag: { created_at_ms: sent } },
+      assistant('same', 'other'), assistant('same', 'matched')];
+    await loadMemoryMessages(e, rows);
+    const query = e.sent.at(-1)!;
+    assert.equal(query.type, 'agent.mcl.req');
+    const record = (sequence: number, id: string, succeeded: boolean) => ({
+      sequence, created_at_ms: sent + sequence, source: workspace, turn: 't', content: 'inference',
+      payload: { id, succeeded },
+    });
+    e.receive({ type: 'agent.mcl.res', address, id: query.id, success: true,
+      records: [record(1, 'other', false), record(2, 'matched', true)],
+      next_before_sequence: null, next_after_sequence: null });
+    assert.deepEqual(e.store.visibleMessages.map((m) => m.timestamp), [0, sent, 0, sent + 2]);
+    assert.equal(e.store.selectedMclEntries.length, 0);
+    await loadMemoryMessages(e, rows);
+    assert.equal(e.sent.filter((m) => m.type === 'agent.mcl.req').length, 1);
+    assert.deepEqual(e.store.visibleMessages.map((m) => m.timestamp), [0, sent, 0, sent + 2]);
+    e.receive({ type: 'agent.mcl.sync', address, records: [record(3, 'other', true)] });
+    assert.equal(e.store.visibleMessages[2].timestamp, sent + 3);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, creator: { ...agent.creator, task_id: 'new-instance' } }] });
+    e.answerEvaluate([assistant('same', 'matched')]);
+    await e.tick();
+    assert.equal(e.store.visibleMessages[0].timestamp, 0);
+  } finally { e.cleanup(); }
+});
+
+test('untagged users recover the Driver append time from their own turn, including a tool-first reply', async () => {
+  const e = await setup();
+  try {
+    const time = 1780000000000;
+    await loadMemoryMessages(e, [user('one'), { ...partialAssistant('tool_calls'), request_id: 'first' },
+      user('two'), assistant('after continue', 'next'), user('three'), assistant('ok', 'third')]);
+    const query = e.sent.at(-1)!;
+    assert.equal(query.type, 'agent.mcl.req');
+    const audit = (n, content, turn = null, id = `op-${n}`, source = workspace) => ({
+      sequence: n, created_at_ms: time + n, source, turn, content, payload: { id, succeeded: true },
+    });
+    e.receive({ type: 'agent.mcl.res', id: query.id, address, success: true,
+      next_before_sequence: null, next_after_sequence: null, records: [
+        audit(1, 'block.append'), audit(2, 'turn.start'), audit(3, 'eval', 'turn-one'),
+        audit(4, 'inference', 'turn-one', 'first'), audit(5, 'turn.finish', 'turn-one'),
+        audit(6, 'turn.start'), audit(7, 'inference', 'turn-two', 'next'),
+        audit(8, 'block.append'), audit(9, 'eval', null, 'client-op', 'client:1:web'),
+        audit(10, 'turn.start'), audit(11, 'inference', 'turn-three', 'third'),
+      ] });
+    const rows = e.store.visibleMessages;
+    assert.equal(rows[0].timestamp, time + 1);
+    assert.equal(rows[2].timestamp, 0);
+    assert.equal(rows[4].timestamp, time + 8);
+    assert.equal(rows[5].timestamp, time + 11);
+  } finally { e.cleanup(); }
+});
+
+test('completion time survives the live to persisted handoff, even without a chunk', async () => {
+  const e = await setup();
+  try {
+    e.receive(chunk(1, 'begin', '', 'one'));
+    const before = Date.now();
+    e.receive(full('one', 'done'));
+    const completed = e.store.visibleMessages[0].timestamp;
+    assert.ok(completed >= before && completed <= Date.now());
+    e.receive(full('two', 'second'));
+    await loadMemoryMessages(e, [assistant('done', 'one'), assistant('second', 'two')]);
+    assert.equal(e.store.visibleMessages[0].timestamp, completed);
+    assert.ok(e.store.visibleMessages[1].timestamp >= before);
+  } finally { e.cleanup(); }
+});
+
+test('folded tool results stay in their own batch when the call id repeats', async () => {
+  const e = await setup();
+  try {
+    const call = { type: 'assistant', tool_calls: [{ id: 'x', tool_name: 'read', arguments: '{}' }] };
+    const result = (content: string, failed: boolean) => ({
+      type: 'tool_call', tool_call_id: 'x', tool_name: 'read', content, failed,
+    });
+    await loadMemoryMessages(e, [result('orphan', false), call, result('first', true),
+      assistant('boundary', 'b'), call, result('second', false)]);
+    const entries = e.store.visibleMessages;
+    assert.equal(entries.length, 4);
+    assert.equal(entries[0].content, 'orphan');
+    assert.equal(entries[1].toolResults.get('x').content, 'first');
+    assert.equal(entries[1].toolResults.get('x').failed, true);
+    assert.equal(entries[3].toolResults.get('x').content, 'second');
+    assert.equal(entries[3].toolResults.get('x').failed, false);
+  } finally { e.cleanup(); }
+});
+
+test('thinking previews follow stream sentences and return to the first sentence when finished', () => {
+  const text = '  开始检查。\r\nVersion 1.2 is ready! 还在继续';
+  assert.equal(thinkingPreview(text, true), '还在继续');
+  assert.equal(thinkingPreview(text, false), '开始检查。');
+  assert.equal(thinkingPreview('First. Second?!', true), 'Second?!');
+  assert.equal(thinkingPreview('First. Second?!', false), 'First.');
+  assert.equal(thinkingPreview('\n  ', true), '');
+});
+
+test('tool batches fold across turns without folding the answer, its metadata or new body', async () => {
+  const e = await setup();
+  try {
+    const request = (id: string, content: string) => ({
+      type: 'assistant', request_id: `r${id}`, content, stop_reason: 'tool_calls',
+      tool_calls: [{ id, tool_name: 'read', arguments: `{"path":"file-${id}"}` }],
+    });
+    const result = (id: string) => ({
+      type: 'tool_call', tool_call_id: id, tool_name: 'read', content: `result-${id}`, failed: false,
+    });
+    const history = [user('hello'), request('1', 'visible'), result('1'),
+      { ...request('2', ''), reasoning: 'Start. End.' }, result('2')];
+    await loadMemoryMessages(e, history);
+    const nodes = () => buildConversationDisplay(e.store.visibleMessages).nodes;
+    const first = nodes();
+    assert.deepEqual(first.map((row) => row.kind), ['content', 'meta', 'content', 'collapsed']);
+    const tail = first.at(-1)!;
+    assert.equal(tail.group.toolCount, 2);
+    assert.match(collapsedGroupSummary(tail.group), /file-2/);
+    assert.deepEqual(tail.group.rows.map((r) => r.kind), ['tool', 'thinking', 'tool']);
+    assert.equal(tail.group.rows[0].message.toolResults.get('1').content, 'result-1');
+    e.receive(chunk(1, '', 'First. Latest.', 'r3'));
+    const stream = nodes().at(-1)!;
+    assert.equal(stream.key, tail.key);
+    assert.equal(stream.group.preview.kind, 'thinking');
+    assert.match(stream.group.preview.text, /Latest/);
+    e.receive(chunk(2, 'reply', 'First. Latest.', 'r3'));
+    assert.equal(nodes().find((row) => row.key === tail.key)?.group.preview, null);
+    assert.equal(nodes().at(-1)?.kind, 'content');
+    e.receive(full('r3', 'reply'));
+    const final = nodes();
+    assert.equal(final.at(-1)?.kind, 'meta');
+    assert.equal(final.at(-2)?.message.content, 'reply');
+    assert.equal(collapsedGroupSummary(final.find((row) => row.key === tail.key)!.group), '2 tool calls');
+    await loadMemoryMessages(e, [...history, assistant('reply', 'r3'), user('new')]);
+    assert.equal(nodes().filter((row) => row.kind === 'collapsed').length, 1);
+    assert.equal(nodes().at(-1)?.role, 'user');
+  } finally { e.cleanup(); }
+});
+
 test('sliding duplicate messages keeps independent keys for surviving occurrences', async () => {
   const e = await setup();
   try {
@@ -1264,14 +1406,18 @@ test('reconnect rejects in-flight evaluate and requeries the view after state', 
 test('sendMessage sends one named user frame without wake or MCL wrappers', async () => {
   const e = await setup();
   try {
+    const before = Date.now();
     const pending = e.store.sendMessage('hello', [{ media_type: 'image/png', data: 'YWJj' }]);
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.message.send');
+    const sentAt = wire.message.messages[0].tag.created_at_ms;
+    assert.ok(sentAt >= before && sentAt <= Date.now());
     assert.deepEqual(wire.message, {
       address,
       messages: [
         {
           type: 'user',
+          tag: { created_at_ms: sentAt },
           content: 'hello',
           data: [{ media_type: 'image/png', data: 'YWJj' }],
         },

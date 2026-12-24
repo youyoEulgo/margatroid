@@ -171,6 +171,7 @@ interface PendingCommand {
 interface QueryContext extends Target {
   identity: string | null;
   connection: number;
+  timeWindow?: number;
 }
 interface AbortGuard extends Target {
   id: string;
@@ -301,6 +302,12 @@ function requestIdOfMessage(message: unknown): string | null {
 function requestIdOfEntry(entry: ConversationEntry): string | null {
   return requestIdOfMessage(entry.payload) ?? (entry.id && entry.kind === 'stream' ? entry.id : null);
 }
+function messageTime(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15
+    ? value
+    : 0;
+}
+
 // Window offsets move on every append once the window fills. Reuse one key per
 // occurrence, including duplicate messages, and hand off live keys to saved replies.
 function entriesFromMessages(view: MemoryView, messages: BasicAgentMessage[]): ConversationEntry[] {
@@ -338,36 +345,32 @@ function entriesFromMessages(view: MemoryView, messages: BasicAgentMessage[]): C
     used.add(key);
     return {
       ...decodeMessage(message), key, id, workspaceKey: view.workspace, agent: view.address,
-      timestamp: 0, kind: 'message', payload: message, source: null,
+      timestamp: messageTime(message.tag?.created_at_ms), kind: 'message', payload: message, source: null,
       messageType: message.type, sequence: null,
     };
   });
 }
 function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
-  const results = new Map<string, ToolResult>();
-  for (const entry of entries)
-    if (entry.role === 'tool' && entry.toolCallId)
-      results.set(entry.toolCallId, {
+  // IDs are unique within a call batch, not across a conversation. Pair only
+  // adjacent results, keeping a window that starts mid-batch readable.
+  const merged: ConversationEntry[] = [];
+  let pending: Set<string> | undefined;
+  let batch: ConversationEntry | undefined;
+  for (const entry of entries) {
+    if (entry.role !== 'tool') {
+      batch = entry.role === 'assistant' && entry.toolCalls.length ? { ...entry } : undefined;
+      pending = batch ? new Set(batch.toolCalls.map((call) => call.id)) : undefined;
+      merged.push(batch ?? entry);
+    } else if (batch && entry.toolCallId && pending?.delete(entry.toolCallId)) {
+      batch.toolResults ??= new Map();
+      batch.toolResults.set(entry.toolCallId, {
         content: entry.content,
         failed: entry.failed,
         images: entry.images,
       });
-  const callIds = new Set<string>();
-  const merged = entries.map((entry) => {
-    if (entry.role !== 'assistant' || !entry.toolCalls.length)
-      return entry;
-    const attached = new Map<string, ToolResult>();
-    for (const call of entry.toolCalls) {
-      callIds.add(call.id);
-      const result = results.get(call.id);
-      if (result) attached.set(call.id, result);
-    }
-    return attached.size ? { ...entry, toolResults: attached } : entry;
-  });
-  // A tool result belongs to its call row; only unpaired results stay standalone.
-  return merged.filter(
-    (entry) => !(entry.role === 'tool' && entry.toolCallId && callIds.has(entry.toolCallId)),
-  );
+    } else merged.push(entry);
+  }
+  return merged;
 }
 export function latestContextTokens(
   messages: readonly (BasicAgentMessage | ConversationEntry)[] | undefined,
@@ -686,6 +689,22 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     messageClock = Math.max(Date.now(), messageClock + 1);
     return messageClock;
   }
+  // AgentMessage has no standard wall clock. Never timestamp a historical row
+  // with the time the window happened to be loaded. Prefer a successful audit
+  // keyed by the host inference ID, falling back to live full receipt only.
+  const replyTimes = ref(new Map<string, Map<string, number>>());
+  // Older user pages have no timestamp or request ID. Associate a Driver's
+  // append -> turn.start only with that turn's first recorded assistant.
+  const userTimes = ref(new Map<string, Map<string, number>>());
+  const auditWindows = new Map<string, { limit: number; before?: number | null }>();
+  function rememberReplyTime(address: string, id: string, time: number, live = false) {
+    if (!id || !messageTime(time)) return;
+    if (!replyTimes.value.has(address)) replyTimes.value.set(address, new Map());
+    const times = replyTimes.value.get(address)!;
+    if (live && times.has(id)) return;
+    times.set(id, time);
+    if (times.size > MEMORY_MAX_WINDOW) times.delete(times.keys().next().value!);
+  }
   const streams = ref(new Map<string, StreamEntry>());
   const abortGuards = ref(new Map<string, AbortGuard>());
   const pending = new Map<string, PendingCommand>();
@@ -852,7 +871,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const view = selectedMemoryView.value;
     const address = selectedAgent.value;
     if (!view || !address || view.workspace !== selectedRuntimeWorkspace.value?.id) return [];
-    return view.entries;
+    const times = replyTimes.value.get(address);
+    const starts = userTimes.value.get(address);
+    if (!times && !starts) return view.entries;
+    return view.entries.map((entry, index) => {
+      if (entry.timestamp) return entry;
+      const next = view.entries[index + 1];
+      const timestamp = entry.role === 'user' && next?.role === 'assistant'
+        ? starts?.get(next.id)
+        : entry.role === 'assistant' ? times?.get(entry.id) : undefined;
+      return timestamp ? { ...entry, timestamp } : entry;
+    });
   });
   const visibleMessages = computed(() => {
     const base = selectedMemoryEntries.value;
@@ -1010,6 +1039,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     agentLogs.value = drop(agentLogs.value);
     logCursors.value = drop(logCursors.value);
     mclRecords.value = drop(mclRecords.value);
+    replyTimes.value.delete(address);
+    userTimes.value.delete(address);
+    auditWindows.delete(address);
     memoryViews.value = drop(memoryViews.value);
     driverNotifications.value = drop(driverNotifications.value);
     visibleDriverErrors.value = drop(visibleDriverErrors.value);
@@ -1138,6 +1170,37 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       } satisfies ClientMessage),
     );
   }
+  // At most one bounded audit page per expanded conversation window. Do not
+  // replay the entire audit trail or add records to the activity inspector.
+  function queryReplyTimes(target: Target, view: MemoryView) {
+    const previous = auditWindows.get(target.agent);
+    if (previous && (previous.limit >= view.limit || previous.before == null)) return;
+    const times = replyTimes.value.get(target.agent);
+    const starts = userTimes.value.get(target.agent);
+    const needsTime = view.messages.some((m, i) => {
+      if (m.type !== 'assistant' || !m.request_id) return false;
+      const previous = view.messages[i - 1];
+      if (previous?.type === 'user' && !messageTime(previous.tag?.created_at_ms) &&
+          !starts?.has(m.request_id)) return true;
+      return m.stop_reason === 'completed' && m.content?.trim() &&
+        !times?.has(m.request_id) && !messageTime(m.tag?.created_at_ms);
+    });
+    if (!needsTime) return;
+    const id = randomId();
+    auditWindows.set(target.agent, { limit: view.limit });
+    recordQueries.set(id, { ...queryContext(target), timeWindow: view.limit });
+    socket!.send(
+      serializeClientMessage({
+        type: 'agent.mcl.req',
+        id,
+        message: {
+          address: target.agent,
+          limit: MEMORY_PAGE_SIZE * 10,
+          ...(previous?.before ? { before_sequence: previous.before } : {}),
+        },
+      }),
+    );
+  }
   function memoryExpression(limit: number): string {
     return `(history + compact + recent)[-${limit}:]`;
   }
@@ -1234,6 +1297,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         next.entries = entriesFromMessages(current, next.messages);
         memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
         reconcileStreams();
+        // A failed optional timestamp lookup must not invalidate the transcript.
+        if (connected()) queryReplyTimes(target, next);
       })
       .catch((error) => {
         const current = memoryViews.value.get(target.agent);
@@ -1289,6 +1354,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     stateReady.value = false;
     agentStateReady.value = false;
     resourcesReset();
+    replyTimes.value.clear();
+    userTimes.value.clear();
+    auditWindows.clear();
     recordQueries.clear();
     logCursors.value.clear();
     memoryViews.value = new Map();
@@ -1363,6 +1431,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       completedStreams.clear();
       abortedStreams.clear();
       abortGuards.value.clear();
+      replyTimes.value.clear();
+      userTimes.value.clear();
+      auditWindows.clear();
       recordQueries.clear();
       memoryViews.value = new Map();
       blockSyncRevisions.clear();
@@ -2032,6 +2103,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const message: RequestAgentMessage = {
       type: 'user',
       content: content.trim(),
+      tag: { created_at_ms: Date.now() },
       data: images.map(({ media_type, data }) => ({ media_type, data })),
     };
     const result = await request(
@@ -2220,6 +2292,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     agentLogs.value = retain(agentLogs.value);
     logCursors.value = retain(logCursors.value);
     mclRecords.value = retain(mclRecords.value);
+    replyTimes.value = retain(replyTimes.value);
+    userTimes.value = retain(userTimes.value);
+    for (const address of auditWindows.keys()) if (!live.has(address)) auditWindows.delete(address);
     memoryViews.value = retain(memoryViews.value);
     driverNotifications.value = retain(driverNotifications.value);
     visibleDriverErrors.value = retain(visibleDriverErrors.value);
@@ -2381,6 +2456,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
       return;
     }
+    const completedAt = Date.now();
+    const requestId = requestIdOfMessage(event.message) ?? event.generation;
+    if (hasBody && event.message.stop_reason === 'completed')
+      rememberReplyTime(event.address, requestId, completedAt, true);
     // full only corrects an existing temporary stream; Block messages are
     // displayed from evaluate results, never appended from full.
     if (!old) return;
@@ -2395,6 +2474,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       agent: event.address,
       kind: 'stream',
       payload: event.message,
+      timestamp: messageTime(event.message.tag?.created_at_ms) ||
+        replyTimes.value.get(event.address)?.get(requestId) || completedAt,
       source: null,
       messageType: 'assistant',
       sequence: null,
@@ -2653,8 +2734,18 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         break;
       case 'agent.log.res':
       case 'agent.mcl.res': {
+        const window = recordQueries.get(event.id)?.timeWindow;
         const query = queryTarget(event.id, event.address);
         if (!query) break;
+        if (window !== undefined && event.type === 'agent.mcl.res') {
+          if (event.success) {
+            indexReplyTimes(query.agent, event.records);
+            auditWindows.set(query.agent, { limit: window, before: event.next_before_sequence });
+            const view = memoryViews.value.get(query.agent);
+            if (view && view.limit > window && connected()) queryReplyTimes(query, view);
+          } else addLog('WARN', event.error.message, 'ui.message-time');
+          break;
+        }
         if (!event.success) {
           addLog('ERROR', event.error.message);
           break;
@@ -2782,14 +2873,45 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       [...rows.values()].sort((a, b) => a.sequence - b.sequence),
     );
   }
+  function indexReplyTimes(address: string, records: AgentMclRecord[]) {
+    const creator = activeAgentInfos.value.find((a) => a.address === address)?.creator.address;
+    let append = 0;
+    let start = 0;
+    for (const { content, payload, created_at_ms, turn, source } of records) {
+      if (!isRecord(payload)) continue;
+      if (content === 'inference' && payload.succeeded === true && typeof payload.id === 'string')
+        rememberReplyTime(address, payload.id, created_at_ms);
+      if (source !== creator) continue;
+      // A continue request starts without an append. Never borrow a timestamp
+      // across an intervening operation, a tool batch or an earlier turn.
+      if (content === 'turn.start') {
+        start = payload.succeeded === true ? append : 0;
+      } else if (content === 'inference' && start && turn && payload.succeeded === true &&
+                 typeof payload.id === 'string') {
+        if (!userTimes.value.has(address)) userTimes.value.set(address, new Map());
+        const starts = userTimes.value.get(address)!;
+        starts.set(payload.id, start);
+        if (starts.size > MEMORY_MAX_WINDOW) starts.delete(starts.keys().next().value!);
+        start = 0;
+      } else if (content === 'turn.finish' || content === 'block.append' || content === 'toolcall') {
+        start = 0;
+      }
+      append = content === 'block.append' && turn === null && payload.succeeded === true
+        ? messageTime(created_at_ms) : 0;
+    }
+  }
   function mergeAudits(target: Pick<Target, 'agent'>, records: AgentMclRecord[]) {
     const key = targetKey(target);
     const rows = new Map((mclRecords.value.get(key) ?? []).map((r) => [r.sequence, r]));
     for (const row of records) rows.set(row.sequence, row);
-    mclRecords.value = new Map(mclRecords.value).set(
-      key,
-      [...rows.values()].sort((a, b) => a.sequence - b.sequence),
-    );
+    const ordered = [...rows.values()].sort((a, b) => a.sequence - b.sequence);
+    mclRecords.value = new Map(mclRecords.value).set(key, ordered);
+    // Live operations often arrive in separate sync frames. Include preceding
+    // operations without walking the entire audit history on each update.
+    if (records.some((record) => record.content === 'inference')) {
+      indexReplyTimes(target.agent, records);
+      indexReplyTimes(target.agent, ordered.slice(-MEMORY_PAGE_SIZE));
+    }
   }
   async function workspaceRequest(message: ClientMessage) {
     if (workspaceOperationPending.value)

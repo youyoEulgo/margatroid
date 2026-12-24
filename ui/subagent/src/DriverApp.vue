@@ -17,14 +17,11 @@ const driverBoot: DriverBootstrap | undefined = (
 ).__MARGATROID_DRIVER__;
 const driverMode = !!driverBoot;
 import { storeToRefs } from "pinia";
-import { isRecord } from "@/types/protocol";
 import {
   Activity,
   Archive,
-  Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   CloudOff,
   Command,
   ImagePlus,
@@ -39,7 +36,6 @@ import {
   UserRound,
   UsersRound,
   Wifi,
-  Wrench,
   X,
 } from "lucide-vue-next";
 
@@ -50,17 +46,16 @@ import {
   type ConversationEntry,
 } from "@/stores/workbench";
 import SidebarTree from "@/components/SidebarTree.vue";
+import TranscriptRow from "@/components/TranscriptRow.vue";
+import TranscriptGroup from "@/components/TranscriptGroup.vue";
 import ModelConfigPanel from "@/components/ModelConfigPanel.vue";
-import { formatToolPayload, inlineToolPayload } from "@/lib/format";
 import { useTranscript } from "@/lib/transcript";
-import { renderMarkdown } from "@/lib/markdown";
-import { groupProcessEntries, type TagGroupInfo } from "@/lib/processGroups";
+import { buildConversationMessages, buildTranscriptNodes } from "@/lib/conversationDisplay";
 import { formatRecordTime } from "@/lib/time";
 import { conversationStatus, driverStateLabel } from "@/lib/driverState";
 import {
   IMAGE_ACCEPT,
   importImage,
-  imageSource,
   validateImageBudget,
   wireImages,
   metadataText,
@@ -110,6 +105,14 @@ const processPlaceholder = computed(() =>
     selectedAgentWorking.value,
     visibleMessages.value.at(-1),
   ),
+);
+const conversationMessages = computed(() =>
+  buildConversationMessages(
+    visibleMessages.value.filter((message) => !isMcLRecord(message)),
+  ),
+);
+const conversationNodes = computed(() =>
+  buildTranscriptNodes(conversationMessages.value),
 );
 
 const draft = ref("");
@@ -389,7 +392,7 @@ const { onMessageScroll, onMessageWheel, resumeMessages, vMessageIn } =
       selectedDriverErrors.value.map((notice) => `${notice.id}:${notice.message}`).join("") +
       visibleMessages.value.map(
         (message) =>
-          `${message.key}:${message.thinking.length}:${message.content.length}:${message.toolResults?.size ?? 0}`,
+          `${message.key}:${message.thinking.length}:${message.content.length}:${message.toolCalls.length}:${message.toolResults?.size ?? 0}`,
       ).join("\n"),
     () => {
       if (memoryHasOlder.value && !store.selectedMemoryView?.loading)
@@ -614,151 +617,12 @@ async function copyMessage(message: ConversationEntry) {
   }, 1200);
 }
 
-function toolResult(message: ConversationEntry, id: string) {
-  return message.toolResults?.get(id) ?? null;
-}
-
-function toolState(
-  message: ConversationEntry,
-  id: string,
-): "pending" | "done" | "failed" {
-  const result = toolResult(message, id);
-  if (!result) return "pending";
-  return result.failed ? "failed" : "done";
-}
-
-// Tool name and arguments share one text run: same font, colour, size and
-// baseline, separated by two spaces, a dot and two spaces.
-function toolCallLabel(tool: {
-  tool_name: string;
-  arguments: unknown;
-}): string {
-  return `${tool.tool_name}\u00a0\u00a0·\u00a0\u00a0${inlineToolPayload(tool.arguments ?? {})}`;
-}
-
-function markdownContext(message: ConversationEntry) {
-  return {
-    workspace: message.workspaceKey,
-    endpoint: endpoint.value,
-  };
-}
 function isMcLRecord(message: ConversationEntry) {
   return message.role === "record" && message.kind === "mcl";
 }
 
 const mclRecords = computed(() => selectedMclEntries.value);
 
-type DisplayMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
-
-function tagGroupLabel(group: TagGroupInfo | undefined): string {
-  if (!group) return "";
-  if (group.status === "failed") return "Failed";
-  if (group.kind === "compact")
-    return group.status === "compacted" ? "Compact" : "Compacting";
-  if (group.status === "retrying")
-    return group.total === null
-      ? "Retrying"
-      : `Retrying ${group.attempt ?? 1}/${group.total}`;
-  return "Processing";
-}
-function tagGroupEntryText(entry: ConversationEntry): string {
-  if (entry.content.trim()) return entry.content;
-  if (entry.thinking.trim()) return entry.thinking;
-  if (entry.toolCalls.length)
-    return entry.toolCalls.map((call) => call.tool_name).join(", ");
-  return entry.messageType ?? entry.role;
-}
-
-const conversationMessages = computed<DisplayMessage[]>(() =>
-  groupProcessEntries(
-    visibleMessages.value.filter((message) => !isMcLRecord(message)),
-  ),
-);
-
-function stopReason(message: ConversationEntry): string | null {
-  const payload = message.payload;
-  if (!isRecord(payload)) return null;
-  if (typeof payload.stop_reason === "string") return payload.stop_reason;
-  if (
-    isRecord(payload.message) &&
-    typeof payload.message.stop_reason === "string"
-  )
-    return payload.message.stop_reason;
-  return null;
-}
-
-// Only a user message and a completed assistant reply carry timestamp and copy.
-function showsMeta(index: number): boolean {
-  const message = conversationMessages.value[index];
-  if (!message) return false;
-  if (message.role === "user") return true;
-  return message.role === "assistant" && stopReason(message) === "completed";
-}
-
-// The transcript is one flat block flow. A message is not one visual box: its
-// thinking, text and tool calls each become sibling blocks, so the gap between
-// them never depends on which message they came from.
-type RowKind =
-  | "images"
-  | "thinking"
-  | "content"
-  | "error"
-  | "tool"
-  | "toolResult"
-  | "recordData"
-  | "tagGroup"
-  | "meta";
-interface ConversationRow {
-  key: string;
-  role: ConversationEntry["role"];
-  kind: RowKind;
-  message: DisplayMessage;
-  tool?: ConversationEntry["toolCalls"][number];
-}
-const conversationRows = computed<ConversationRow[]>(() => {
-  const rows: ConversationRow[] = [];
-  conversationMessages.value.forEach((message, index) => {
-    const push = (
-      kind: RowKind,
-      tool?: ConversationEntry["toolCalls"][number],
-    ) =>
-      rows.push({
-        key: `${message.key}:${kind}${tool ? `:${tool.id}` : ""}`,
-        role: message.role,
-        kind,
-        message,
-        tool,
-      });
-    if (message.role === "user") {
-      if (message.images?.length) push("images");
-      if (message.content) push("content");
-      if (showsMeta(index)) push("meta");
-      return;
-    }
-    if (message.role === "tag") {
-      if (message.tagGroup) push("tagGroup");
-      return;
-    }
-    if (message.role === "assistant") {
-      if (message.thinking) push("thinking");
-      if (message.content) push("content");
-      for (const tool of message.toolCalls) push("tool", tool);
-      if (showsMeta(index)) push("meta");
-      return;
-    }
-    if (message.role === "tool") {
-      push("toolResult");
-      return;
-    }
-    if (message.role === "record") {
-      if (message.content) push("content");
-      if (message.payload !== null) push("recordData");
-      return;
-    }
-    if (message.content) push("content");
-  });
-  return rows;
-});
 </script>
 
 <template>
@@ -873,7 +737,7 @@ const conversationRows = computed<ConversationRow[]>(() => {
           <strong>Choose a workspace</strong>
         </div>
         <div
-          v-else-if="!conversationMessages.length && !processPlaceholder && !selectedDriverErrors.length"
+          v-else-if="!conversationNodes.length && !processPlaceholder && !selectedDriverErrors.length"
           class="empty-state empty-state--conversation"
         >
           <div class="empty-icon">
@@ -903,187 +767,26 @@ const conversationRows = computed<ConversationRow[]>(() => {
         </div>
 
         <div
-          v-if="conversationRows.length || processPlaceholder || selectedDriverErrors.length"
+          v-if="conversationNodes.length || processPlaceholder || selectedDriverErrors.length"
           class="message-flow"
         >
-          <template v-for="row in conversationRows" :key="row.key">
-            <article
+          <template v-for="node in conversationNodes" :key="node.key">
+            <TranscriptGroup
+              v-if="node.kind === 'collapsed'"
               v-message-in
-              :class="[
-                'message-row',
-                `message-row--${row.role}`,
-                `message-kind--${row.kind}`,
-              ]"
-            >
-              <div class="message-body">
-                <details
-                  v-if="row.kind === 'tagGroup'"
-                  :class="[
-                    'message-disclosure',
-                    'message-tag-group',
-                    row.message.tagGroup?.status === 'failed'
-                      ? 'message-tag-group--failed'
-                      : '',
-                  ]"
-                >
-                  <summary>
-                    <span>{{ tagGroupLabel(row.message.tagGroup) }}</span>
-                  </summary>
-                  <div class="tag-group-entries">
-                    <div
-                      v-for="entry in row.message.tagGroup?.entries ?? []"
-                      :key="entry.key"
-                      class="tag-group-entry"
-                    >
-                      <span class="tag-group-role">{{ entry.role }}</span>
-                      <span class="tag-group-text">{{
-                        tagGroupEntryText(entry)
-                      }}</span>
-                    </div>
-                  </div>
-                </details>
-                <div
-                  v-else-if="row.kind === 'images'"
-                  class="image-row history-image-row"
-                  aria-label="Message images"
-                >
-                  <img
-                    v-for="(image, index) in row.message.images ?? []"
-                    :key="index"
-                    :src="imageSource(image)"
-                    :alt="`Image ${index + 1}`"
-                    loading="lazy"
-                  />
-                </div>
-                <details
-                  v-else-if="row.kind === 'thinking'"
-                  class="message-disclosure message-thinking"
-                >
-                  <summary>Thinking</summary>
-                  <p>{{ row.message.thinking }}</p>
-                </details>
-                <div
-                  v-else-if="row.kind === 'error'"
-                  class="message-content message-content--plain"
-                >
-                  {{ row.message.content }}
-                </div>
-                <div
-                  v-else-if="row.kind === 'content'"
-                  class="message-content"
-                  v-html="
-                    renderMarkdown(
-                      row.message.content,
-                      markdownContext(row.message),
-                    )
-                  "
-                ></div>
-                <details
-                  v-else-if="row.kind === 'recordData'"
-                  class="message-disclosure"
-                >
-                  <summary>Record data</summary>
-                  <pre class="message-pre">{{
-                    metadataText(row.message.payload)
-                  }}</pre>
-                </details>
-                <details
-                  v-else-if="row.kind === 'toolResult'"
-                  :class="[
-                    'message-disclosure',
-                    'tool-call-row',
-                    row.message.failed
-                      ? 'tool-call-row--failed'
-                      : 'tool-call-row--done',
-                  ]"
-                >
-                  <summary>
-                    <Wrench :size="14" />
-                    <span>{{ row.message.toolName || "tool" }}</span>
-                  </summary>
-                  <pre v-if="row.message.content" class="message-pre">{{
-                    formatToolPayload(row.message.content)
-                  }}</pre>
-                  <div
-                    v-if="row.message.images?.length"
-                    class="image-row history-image-row"
-                    aria-label="Tool result images"
-                  >
-                    <img
-                      v-for="(image, index) in row.message.images"
-                      :key="index"
-                      :src="imageSource(image)"
-                      :alt="`Tool image ${index + 1}`"
-                      loading="lazy"
-                    />
-                  </div>
-                </details>
-                <details
-                  v-else-if="row.kind === 'tool' && row.tool"
-                  :class="[
-                    'message-disclosure',
-                    'tool-call-row',
-                    `tool-call-row--${toolState(row.message, row.tool.id)}`,
-                  ]"
-                >
-                  <summary>
-                    <Wrench :size="14" />
-                    <span>{{ toolCallLabel(row.tool) }}</span>
-                  </summary>
-                  <pre class="message-pre">{{
-                    formatToolPayload(row.tool.arguments ?? {})
-                  }}</pre>
-                  <template v-if="toolResult(row.message, row.tool.id)">
-                    <pre
-                      v-if="toolResult(row.message, row.tool.id)?.content"
-                      class="message-pre"
-                      >{{
-                        formatToolPayload(
-                          toolResult(row.message, row.tool.id)?.content,
-                        )
-                      }}</pre>
-                    <div
-                      v-if="
-                        toolResult(row.message, row.tool.id)?.images?.length
-                      "
-                      class="image-row history-image-row"
-                      aria-label="Tool result images"
-                    >
-                      <img
-                        v-for="(image, index) in toolResult(
-                          row.message,
-                          row.tool.id,
-                        )?.images ?? []"
-                        :key="index"
-                        :src="imageSource(image)"
-                        :alt="`Tool image ${index + 1}`"
-                        loading="lazy"
-                      />
-                    </div>
-                  </template>
-                </details>
-                <div v-else-if="row.kind === 'meta'" class="message-meta">
-                  <span v-if="row.message.timestamp > 0" class="message-time">{{
-                    formatTime(row.message.timestamp)
-                  }}</span>
-                  <button
-                    class="message-copy"
-                    type="button"
-                    :title="
-                      row.message.content ? 'Copy message' : 'Nothing to copy'
-                    "
-                    :aria-label="
-                      row.message.content ? 'Copy message' : 'Nothing to copy'
-                    "
-                    :disabled="!row.message.content"
-                    @click="copyMessage(row.message)"
-                  >
-                    <Check v-if="copiedKey === row.message.key" :size="13" />
-                    <Copy v-else :size="13" />
-                  </button>
-                </div>
-              </div>
-            </article>
+              :group="node.group"
+              :endpoint="endpoint"
+              :copied-key="copiedKey"
+              @copy="copyMessage"
+            />
+            <TranscriptRow
+              v-else
+              v-message-in
+              :row="node"
+              :endpoint="endpoint"
+              :copied-key="copiedKey"
+              @copy="copyMessage"
+            />
           </template>
           <article
             v-for="notice in selectedDriverErrors"

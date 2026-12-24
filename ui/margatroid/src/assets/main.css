@@ -816,10 +816,14 @@ textarea:focus-visible {
 }
 
 .message-time {
-  color: var(--mg-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  color: var(--mg-text-quaternary);
   font-family: var(--mg-font-mono);
   font-size: 11px;
   line-height: 22px;
+  white-space: nowrap;
 }
 
 .message-copy {
@@ -1067,6 +1071,57 @@ textarea:focus-visible {
   padding-right: 4px;
 }
 
+.message-delegation > details {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--mg-border);
+  border-radius: 12px;
+  background: var(--mg-bg-subtle);
+}
+
+.message-delegation summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  color: var(--mg-text-secondary);
+  font-size: 14px;
+  line-height: 22px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.message-delegation summary::-webkit-details-marker { display: none; }
+.message-delegation summary:hover { color: var(--mg-text-primary); }
+.message-delegation summary > svg,
+.message-delegation .delegation-title { flex: none; }
+.message-delegation details[open] .delegation-caret { transform: rotate(180deg); }
+
+.delegation-source {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--mg-text-tertiary);
+  font-size: 12px;
+}
+
+.delegation-body {
+  padding: 0 14px 8px 38px;
+  color: var(--mg-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.delegation-text {
+  max-height: min(240px, 40vh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* Collapsible transcript rows (thinking, tool calls, record data) share one
    summary style: same caret, size, weight and colour everywhere. */
 .message-disclosure {
@@ -1079,6 +1134,7 @@ textarea:focus-visible {
   line-height: 24px;
 }
 
+.message-collapse-bottom,
 .message-disclosure > .process-placeholder,
 .message-disclosure > summary {
   display: flex;
@@ -1100,6 +1156,7 @@ textarea:focus-visible {
   display: none;
 }
 
+.message-collapse-bottom::before,
 .message-disclosure > summary::before {
   content: '›';
   display: inline-block;
@@ -1115,6 +1172,11 @@ textarea:focus-visible {
 }
 
 /* Thinking body: same type scale as the tool rows. */
+.message-thinking[open] > summary > .thinking-preview,
+.message-thinking:not([open]) > summary > .thinking-expanded {
+  display: none;
+}
+
 .message-thinking > p {
   margin: 0;
   padding: 0 0 0 22px;
@@ -1125,13 +1187,9 @@ textarea:focus-visible {
   white-space: pre-wrap;
 }
 
-.tool-call-row > summary > svg {
-  flex: none;
-  color: var(--mg-brand);
-  transition: color 160ms var(--mg-ease);
-}
-
-.tool-call-row > summary > span {
+.message-thinking > summary > span,
+.tool-call-row > summary > span,
+.message-collapsed-group > summary > span {
   min-width: 0;
   flex: 1;
   overflow: hidden;
@@ -1140,6 +1198,26 @@ textarea:focus-visible {
   line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.message-collapsed-entries {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--mg-message-gap);
+  padding-top: 8px;
+}
+
+.message-collapse-bottom {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+}
+
+.message-collapse-bottom::before {
+  transform: rotate(-90deg);
 }
 
 /* Every expanded body in the transcript uses the same code block. */
@@ -1159,12 +1237,7 @@ textarea:focus-visible {
   word-break: break-word;
 }
 
-.tool-call-row--done summary > svg {
-  color: var(--mg-success);
-}
-
 .tool-call-row--failed > summary::before,
-.tool-call-row--failed > summary > svg,
 .tool-call-row--failed > summary > span,
 .tool-call-row--failed .message-pre {
   color: var(--mg-error);
