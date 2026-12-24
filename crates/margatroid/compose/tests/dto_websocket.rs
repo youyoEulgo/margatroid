@@ -840,14 +840,17 @@ fn block_edit_replaces_or_deletes_one_row_and_rejects_stale_reads() {
         reply
     };
     assert_eq!(call("agent.block.create", json!({}))["data"], true);
-    let first = json!({"type":"system","content":"keep"});
-    let second = json!({"type":"user","content":"old","data":[]});
-    let replacement = json!({"type":"user","content":"new","data":[]});
+    let mut first = json!({"type":"system","content":"keep"});
+    let mut second = json!({"type":"user","content":"old","created_at_ms":124,"data":[]});
+    let mut replacement = json!({"type":"user","content":"new","created_at_ms":124,"data":[]});
     assert_eq!(
         call("agent.block.set", json!({"messages":[first,second]}))["data"],
         true
     );
     let initial = call("agent.block.read", json!({}));
+    first["created_at_ms"] = initial["data"]["messages"][0]["created_at_ms"].clone();
+    second["created_at_ms"] = initial["data"]["messages"][1]["created_at_ms"].clone();
+    assert!(second["created_at_ms"].as_u64().unwrap() > 124);
     assert_eq!(initial["data"]["messages"], json!([first, second]));
     let revision = &initial["data"]["revision"];
     let invalid = call(
@@ -867,6 +870,8 @@ fn block_edit_replaces_or_deletes_one_row_and_rejects_stale_reads() {
     assert_eq!(stale["error"]["code"], "BlockConflict", "{stale}");
     assert!(stale.get("data").is_none());
     let current = call("agent.block.read", json!({}));
+    replacement["created_at_ms"] = current["data"]["messages"][1]["created_at_ms"].clone();
+    assert!(replacement["created_at_ms"].as_u64().unwrap() > 124);
     assert_eq!(current["data"]["messages"], json!([first, replacement]));
     assert_ne!(&current["data"]["revision"], revision);
     let deleted = call(
@@ -999,14 +1004,22 @@ fn operations_use_registered_target_and_return_unwrapped_values() {
             true
         );
     }
-    assert_eq!(
-        call("agent.evaluate", json!({"expression":"conversation"})),
-        json!([messages[0], messages[0]])
-    );
+    let rows = call("agent.evaluate", json!({"expression":"conversation"}));
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    for mut row in rows.as_array().unwrap().iter().cloned() {
+        assert!(
+            row.as_object_mut()
+                .unwrap()
+                .remove("created_at_ms")
+                .unwrap()
+                .is_u64()
+        );
+        assert_eq!(row, messages[0]);
+    }
     assert_eq!(call("agent.block.restore", json!({"id":id})), true);
     assert_eq!(
         call("agent.evaluate", json!({"expression":"conversation"})),
-        messages
+        json!([rows[0]])
     );
     assert_eq!(
         call("agent.evaluate", json!({"expression":"other"})),
@@ -1070,7 +1083,7 @@ fn repeated_window_exports_preserve_fragmented_metadata_and_release_each_respons
     let stress = std::env::var_os("MARGATROID_MEMORY_STRESS").is_some();
     let (count, rounds) = if stress { (1024, 20) } else { (32, 2) };
     let ranges = (0..count).map(|i| [i, 1]).collect::<Vec<_>>();
-    let entry = json!({"type":"assistant","content":"answer","reasoning":"x".repeat(count),"tool_calls":[],
+    let mut entry = json!({"type":"assistant","content":"answer","reasoning":"x".repeat(count),"tool_calls":[],
         "extension":{"first":ranges,"second":ranges}});
     let page = serde_json::from_value(json!([entry])).unwrap();
     storage_core::with_pages(storage, |pages| {
@@ -1093,7 +1106,12 @@ fn repeated_window_exports_preserve_fragmented_metadata_and_release_each_respons
         assert_eq!(frame["success"], true);
         let rows = frame["data"].as_array().unwrap();
         assert_eq!(rows.len(), 50);
-        assert!(rows.iter().all(|row| row == &entry));
+        for row in rows {
+            let time = row["created_at_ms"].as_u64().unwrap();
+            assert!(time > 0);
+            entry["created_at_ms"] = json!(time);
+            assert_eq!(row, &entry);
+        }
     }
     let server = h.app.world().get_resource::<AxumHandle>().unwrap().clone();
     server.request_shutdown();

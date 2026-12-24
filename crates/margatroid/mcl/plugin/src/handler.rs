@@ -420,6 +420,7 @@ fn dispatch_effect(
                     })
                     .collect();
                 Ok(MessageSequence::new(vec![AgentMessage::Assistant {
+                    created_at_ms: None,
                     tag,
                     extension: response.extension,
                     request_id: Some(id),
@@ -538,6 +539,7 @@ async fn message_tool_reply(
         _ => unreachable!("each tool has either a receiver or a local failure"),
     };
     Ok(AgentMessage::ToolCall {
+        created_at_ms: None,
         tag: None,
         extension: None,
         tool_call_id: call.id,
@@ -601,6 +603,7 @@ mod message_effect_tests {
 
     fn assistant(calls: &[(&str, &str)]) -> MessageSequence {
         MessageSequence::new(vec![AgentMessage::Assistant {
+            created_at_ms: None,
             request_id: None,
             reasoning: None,
             tag: None,
@@ -639,6 +642,7 @@ mod message_effect_tests {
         );
         let tag = serde_json::Map::from_iter([("token".into(), json!(1))]);
         let input = MessageSequence::new(vec![AgentMessage::User {
+            created_at_ms: None,
             tag: None,
             extension: Some(tag.clone()),
             content: "question".into(),

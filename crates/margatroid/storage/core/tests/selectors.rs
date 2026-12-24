@@ -9,6 +9,8 @@ fn mixed_message_sources_keep_literal_and_stored_order_without_losing_structure(
     create(&storage, "b");
     set(&storage, selector("a"), 1);
     set(&storage, selector("b"), 2);
+    let a = read_block_versioned(&storage, "a").unwrap().0.remove(0);
+    let b = read_block_versioned(&storage, "b").unwrap().0.remove(0);
     let literal = json!({"type":"system","content":"prompt","metadata":[null,true]});
     assert_eq!(
         execute_storage(
@@ -24,12 +26,7 @@ fn mixed_message_sources_keep_literal_and_stored_order_without_losing_structure(
             }
         )
         .unwrap(),
-        StorageValue::Messages(vec![
-            message(json!(1)),
-            literal,
-            message(json!(2)),
-            message(json!(1))
-        ])
+        StorageValue::Messages(vec![a.clone(), literal, b, a])
     );
     assert_eq!(
         execute_storage(
@@ -110,6 +107,19 @@ fn set(storage: &AgentStorage, target: MessageSelector, value: i64) {
     .unwrap();
 }
 
+fn without_time(mut row: serde_json::Value) -> serde_json::Value {
+    assert!(
+        row.as_object_mut()
+            .unwrap()
+            .remove("created_at_ms")
+            .unwrap()
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    row
+}
+
 fn message(value: serde_json::Value) -> serde_json::Value {
     json!({"type":"user","content":value.to_string()})
 }
@@ -133,6 +143,11 @@ fn versioned_edits_check_the_whole_block_and_preserve_snapshots() {
     let read = || read_block_versioned(&s, "a").unwrap();
     let edit = |rev, i, value| edit_block_message(&s, "a", rev, i, value);
     let before = read();
+    let mut original = original;
+    for (row, saved) in original.iter_mut().zip(&before.0) {
+        assert!(saved["created_at_ms"].as_u64().unwrap() > 0);
+        row["created_at_ms"] = saved["created_at_ms"].clone();
+    }
     assert_eq!(before.0, original);
     let digest = Sha256::digest(serde_json::to_vec(&original).unwrap());
     assert_eq!(before.1, format!("{digest:x}"));
@@ -159,6 +174,7 @@ fn versioned_edits_check_the_whole_block_and_preserve_snapshots() {
     let mut expected = original.clone();
     expected[1] = replacement;
     let after = read();
+    expected[1]["created_at_ms"] = after.0[1]["created_at_ms"].clone();
     assert_eq!(after.0, expected);
     assert_eq!(
         edit(&before.1, 0, None).unwrap_err().kind,
@@ -208,7 +224,11 @@ fn persistent_edit_uses_local_writes_and_rolls_back_a_failed_delete() {
     edit_block_message(&s, "a", &before.1, 1, None).unwrap();
     assert_eq!(
         read().0,
-        [message(json!(0)), message(json!(2)), message(json!(3))]
+        [
+            before.0[0].clone(),
+            before.0[2].clone(),
+            before.0[3].clone()
+        ]
     );
 }
 
@@ -228,18 +248,24 @@ fn move_preserves_order_and_snapshots() {
     assert_eq!(take_block_message::<Value>(&s, "src").unwrap(), None);
     for n in [0, 1] {
         assert_eq!(
-            take_block_message::<Value>(&s, "dst").unwrap(),
+            take_block_message::<Value>(&s, "dst")
+                .unwrap()
+                .map(without_time),
             Some(message(json!(n)))
         );
     }
     assert_eq!(take_block_message::<Value>(&s, "dst").unwrap(), None);
     restore_block(&s, 1).unwrap();
     assert_eq!(
-        take_block_message::<Value>(&s, "src").unwrap(),
+        take_block_message::<Value>(&s, "src")
+            .unwrap()
+            .map(without_time),
         Some(message(json!(1)))
     );
     assert_eq!(
-        take_block_message::<Value>(&s, "dst").unwrap(),
+        take_block_message::<Value>(&s, "dst")
+            .unwrap()
+            .map(without_time),
         Some(message(json!(0)))
     );
 }
@@ -267,7 +293,9 @@ fn failed_destination_commit_rolls_back_both_timelines() {
     drop(reader);
     for (name, n) in [("src", 1), ("dst", 2)] {
         assert_eq!(
-            take_block_message::<Value>(&s, name).unwrap(),
+            take_block_message::<Value>(&s, name)
+                .unwrap()
+                .map(without_time),
             Some(message(json!(n)))
         );
         assert_eq!(take_block_message::<Value>(&s, name).unwrap(), None);
@@ -306,7 +334,7 @@ fn concurrent_moves_appends_and_takes_deliver_each_message_once() {
     received.extend(std::iter::from_fn(take));
     received.sort_by_key(|v| v["content"].as_str().unwrap().parse::<i64>().unwrap());
     assert_eq!(
-        received,
+        received.into_iter().map(without_time).collect::<Vec<_>>(),
         (0..32).map(|n| message(json!(n))).collect::<Vec<_>>()
     );
 }

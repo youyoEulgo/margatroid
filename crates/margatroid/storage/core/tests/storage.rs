@@ -70,7 +70,20 @@ fn read(storage: &AgentStorage, block: &str) -> Vec<Value> {
     )
     .unwrap()
     {
-        StorageValue::Messages(v) => v,
+        StorageValue::Messages(mut v) => {
+            for row in &mut v {
+                assert!(
+                    row.as_object_mut()
+                        .unwrap()
+                        .remove("created_at_ms")
+                        .unwrap()
+                        .as_u64()
+                        .unwrap()
+                        > 0
+                );
+            }
+            v
+        }
         _ => panic!(),
     }
 }
@@ -391,6 +404,7 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
     let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
     create(&storage, "b");
     replace(&storage, "b", vec![message(json!(1)), message(json!(2))]);
+    let second = read_block_versioned(&storage, "b").unwrap().0[1].clone();
     let mut s = selector("b");
     s.selection = MessageSelection::Index(-1);
     assert_eq!(
@@ -401,7 +415,7 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
             }
         )
         .unwrap(),
-        StorageValue::Messages(vec![message(json!(2))])
+        StorageValue::Messages(vec![second.clone()])
     );
     execute_storage(
         &storage,
@@ -423,7 +437,10 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
             StorageOperation::ReadMessages { selectors: vec![s] }
         )
         .unwrap(),
-        StorageValue::Messages(vec![message(json!(2)), message(json!(3))])
+        StorageValue::Messages(vec![
+            second,
+            read_block_versioned(&storage, "b").unwrap().0[2].clone()
+        ])
     );
 }
 #[test]

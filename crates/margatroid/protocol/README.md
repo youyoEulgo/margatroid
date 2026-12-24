@@ -119,3 +119,5 @@ assistant的stop_reason仅表达completed、tool_calls、length和content_filter
 - [请求与响应示例](tests/protocol.rs)
 - [执行标签示例](tests/tags.rs)
 - [实现设计](DESIGN.md)
+
+四类消息均可带顶层 `created_at_ms`。它表示**当前不可变消息页的写入时间**（Unix 毫秒）。新建页时由宿主统一赋值，同批允许相同时间；编辑产生新页，传入的旧时间不会沿用。只移动或复用引用、快照及恢复不改变时间。旧页的 NULL 不输出字段，不从 `tag` 或审计回填，也不发给推理厂商。

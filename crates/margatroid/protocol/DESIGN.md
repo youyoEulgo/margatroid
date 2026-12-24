@@ -327,11 +327,11 @@ AgentTaskDto
 
 ```text
 AgentMessageDto：厂商无关消息枚举
-    System { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String }
-    User { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
-    Assistant { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
-    ToolCall { tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
-    行为：JSON type为system/user/assistant/tool_call；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象。deny_unknown_fields拒绝未知字段，包括值为null的sequence。
+    System { created_at_ms: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String }
+    User { created_at_ms: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, content: String, data: Vec<UserImageDto> }
+    Assistant { created_at_ms: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, request_id: Option<String>, reasoning: Option<String>, content: Option<String>, tool_calls: Vec<ToolCallDto>, usage: Option<TokenUsageDto>, stop_reason: Option<String> }
+    ToolCall { created_at_ms: Option<u64>, tag: Option<Map<String,Value>>, extension: Option<Map<String,Value>>, tool_call_id: String, tool_name: String, content: String, data: Vec<UserImageDto>, failed: bool }
+    行为：JSON type为system/user/assistant/tool_call；created_at_ms省略或null为None，None不输出；可选tag省略时使用None，提供时通过message_tag要求对象；每类extension可省略，提供时复用message_tag要求对象。deny_unknown_fields拒绝未知字段，包括值为null的sequence。
         标签对象内部按任意JSON值保存；客户端入站参数内的tag和extension受结构预算约束，服务端出站不累计此预算，载荷保持不透明。
         data为媒体数组，reasoning和content各保存一份。
 assistant_stop_reason(deserializer: D) -> Result<Option<String>,D::Error>

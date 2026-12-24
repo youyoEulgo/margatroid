@@ -30,6 +30,8 @@ pub struct TokenUsage {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentMessage {
     System {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -45,6 +47,8 @@ pub enum AgentMessage {
         content: String,
     },
     User {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -62,6 +66,8 @@ pub enum AgentMessage {
         data: Vec<Media>,
     },
     Assistant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -92,6 +98,8 @@ pub enum AgentMessage {
         stop_reason: Option<String>,
     },
     ToolCall {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -236,6 +244,15 @@ impl MessageSequence {
     }
 }
 impl AgentMessage {
+    pub fn created_at_ms(&self) -> Option<u64> {
+        match self {
+            Self::System { created_at_ms, .. }
+            | Self::User { created_at_ms, .. }
+            | Self::Assistant { created_at_ms, .. }
+            | Self::ToolCall { created_at_ms, .. } => *created_at_ms,
+        }
+    }
+
     /// Page admission is stricter than decoding transient model or tool inputs.
     pub fn validate_for_page(&self) -> Result<(), &'static str> {
         match self {

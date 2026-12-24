@@ -608,6 +608,18 @@ fn config(path: &str, value: Value) -> Host {
         value,
     }
 }
+fn page_contents(mut rows: Vec<Value>) -> Vec<Value> {
+    for row in &mut rows {
+        let ms = row
+            .as_object_mut()
+            .unwrap()
+            .remove("created_at_ms")
+            .unwrap();
+        assert!(ms.as_u64().unwrap() > 0);
+    }
+    rows
+}
+
 fn user(text: &str) -> Value {
     json!({"type":"user","content":text,"data":[]})
 }
@@ -717,7 +729,7 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
         }
         f.inference_submissions.lock().unwrap().clear();
     }
-    assert_eq!(f.read("fragmented[-1]").await, [original]);
+    assert_eq!(page_contents(f.read("fragmented[-1]").await), [original]);
 }
 
 #[tokio::test]
@@ -793,7 +805,11 @@ async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletio
         f.set("conversation", original.clone()).await;
         f.snapshot(snapshot_name).await;
         let before = f.value(read()).await;
-        assert_eq!(before["messages"], original);
+        assert_eq!(
+            page_contents(before["messages"].as_array().unwrap().clone()),
+            original.as_array().unwrap().clone()
+        );
+        let original = &before["messages"];
         let edit = |doc: &Value, rows: Value| Host::BlockEdit {
             block: block(),
             index: 1,
@@ -802,10 +818,9 @@ async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletio
         };
         f.value(edit(&before, json!([user("edited")]))).await;
         let after = f.value(read()).await;
-        assert_eq!(
-            after["messages"],
-            json!([original[0], user("edited"), original[2]])
-        );
+        let mut edited = user("edited");
+        edited["created_at_ms"] = json!(after["messages"][1]["created_at_ms"].as_u64().unwrap());
+        assert_eq!(after["messages"], json!([original[0], edited, original[2]]));
         assert_eq!(
             f.host(edit(&before, json!([]))).await.unwrap_err().kind,
             "BlockConflict"
@@ -820,7 +835,7 @@ async fn edit_one_context_message_preserves_neighbours_and_rejects_stale_deletio
         let snapshot = &snapshots["snapshots"][0];
         assert_eq!(snapshot["name"], snapshot_name.unwrap_or("snapshot_1"));
         f.restore(snapshot["snapshot_id"].as_u64().unwrap()).await;
-        assert_eq!(f.value(read()).await["messages"], original);
+        assert_eq!(f.value(read()).await["messages"], *original);
     }
 }
 
@@ -855,7 +870,7 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
     })
     .await;
     assert_eq!(
-        f.read("session").await,
+        page_contents(f.read("session").await),
         [
             user("a"),
             user("b"),
@@ -897,7 +912,10 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
         f.call(eval("session[3]")).await.unwrap_err().kind,
         "InvalidRange"
     );
-    assert_eq!(f.read("session").await, [user("a"), user("b"), user("c")]);
+    assert_eq!(
+        page_contents(f.read("session").await),
+        [user("a"), user("b"), user("c")]
+    );
     f.create("pending").await;
     f.set("pending", json!([user("first")])).await;
     f.value(Host::Move {
@@ -915,8 +933,19 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
     else {
         panic!("take")
     };
-    assert_eq!(json!(first.materialize().unwrap()), json!([user("first")]));
-    assert_eq!(f.read("pending").await, [user("a"), user("b"), user("c")]);
+    assert_eq!(
+        page_contents(
+            json!(first.materialize().unwrap())
+                .as_array()
+                .unwrap()
+                .clone()
+        ),
+        [user("first")]
+    );
+    assert_eq!(
+        page_contents(f.read("pending").await),
+        [user("a"), user("b"), user("c")]
+    );
     f.value(Host::Clear {
         block: "pending".into(),
     })
@@ -936,19 +965,19 @@ async fn blocks_and_snapshots_survive_agent_replacement() {
         let previous = f.agent().instance().to_owned();
         let _ready = f.vm(id);
         assert_ne!(f.agent().instance(), previous);
-        assert_eq!(f.read("session").await, [user("disk")]);
+        assert_eq!(page_contents(f.read("session").await), [user("disk")]);
         assert_eq!(f.snapshots().await, permanent);
     }
     f.set("session", json!([])).await;
     f.restore(1).await;
-    assert_eq!(f.read("session").await, [user("disk")]);
+    assert_eq!(page_contents(f.read("session").await), [user("disk")]);
 }
 
 async fn snapshot_write(f: &mut Fixture, block: &str, content: &str) {
     f.set(block, json!([user(content)])).await;
 }
 async fn snapshot_assert_message(f: &mut Fixture, block: &str, content: &str) {
-    assert_eq!(f.read(block).await, [user(content)]);
+    assert_eq!(page_contents(f.read(block).await), [user(content)]);
 }
 
 #[tokio::test]
@@ -1064,13 +1093,16 @@ async fn restore_recovers_original_page_refs_and_edits_do_not_rewrite_pages() {
     let mut edited = first.clone();
     edited[0]["content"] = json!("changed");
     f.set("session", edited.clone()).await;
-    assert_eq!(json!(f.read("session").await), edited);
+    assert_eq!(json!(page_contents(f.read("session").await)), edited);
     assert_ne!(refs(), original);
     let old = storage_core::with_pages(&storage, |pages| pages.materialize(&original)).unwrap();
-    assert_eq!(json!(old), first);
+    assert_eq!(
+        json!(page_contents(json!(old).as_array().unwrap().clone())),
+        first
+    );
     f.restore(1).await;
     assert_eq!(refs(), original);
-    assert_eq!(json!(f.read("session").await), first);
+    assert_eq!(json!(page_contents(f.read("session").await)), first);
 }
 
 #[tokio::test]
@@ -1729,7 +1761,18 @@ async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation(
     f.create("session").await;
     f.set("session", json!([user("stored")])).await;
     let action = "session + @message:scope/name:dev + session";
-    let first = f.read(action).await;
+    let mut first = f.read(action).await;
+    assert_eq!(first[0], first[2]);
+    for i in [0, 2] {
+        assert!(
+            first[i]
+                .as_object_mut()
+                .unwrap()
+                .remove("created_at_ms")
+                .unwrap()
+                .is_u64()
+        );
+    }
     fs::write(&file, "updated").unwrap();
     assert_eq!(
         first,
@@ -2823,6 +2866,16 @@ async fn real_driver_delegation_round_trip_and_target_exit() {
     drive(&mut f.app, a_driver.finish()).await.unwrap();
 }
 
+fn assert_driver_input(rows: &[Value], text: &str) {
+    assert_eq!(rows.len(), 1);
+    let time = rows[0]["created_at_ms"].as_u64().unwrap();
+    assert!(time > 0);
+    assert_eq!(
+        rows[0],
+        json!({"type":"user","content":text,"data":[],"created_at_ms":time})
+    );
+}
+
 async fn request_tool_round(f: &mut Fixture, calls: Vec<InferenceToolCall>) {
     f.value(Host::Send(
         serde_json::from_value(json!([user("run tools")])).unwrap(),
@@ -3109,7 +3162,7 @@ async fn real_driver_does_not_publish_partial_groups_on_missing_task_collection(
     );
     let db = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
     let rows = storage_core::read_block_versioned(&db, "recent").unwrap().0;
-    assert_eq!(rows, vec![user("run tools")]);
+    assert_driver_input(&rows, "run tools");
     let StorageValue::HistoryEntries(records) =
         execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
     else {
@@ -3156,9 +3209,9 @@ async fn real_driver_group_append_rolls_back_if_a_result_pointer_cannot_be_inser
     index.execute_batch("DROP TRIGGER fail_result").unwrap();
     drop(index);
     let db = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
-    assert_eq!(
-        storage_core::read_block_versioned(&db, "recent").unwrap().0,
-        vec![user("run tools")]
+    assert_driver_input(
+        &storage_core::read_block_versioned(&db, "recent").unwrap().0,
+        "run tools",
     );
     let StorageValue::HistoryEntries(records) =
         execute_storage(&db, StorageOperation::ReadMclRecords).unwrap()
@@ -3208,7 +3261,7 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
             fixture.agent().driver_state(),
             Some(json!({"phase":"inference"}))
         );
-        assert_eq!(fixture.read("recent").await, [user("hello")]);
+        assert_driver_input(&fixture.read("recent").await, "hello");
         let (active, release) = attach_worker(&mut fixture, &request);
         request
             .reply

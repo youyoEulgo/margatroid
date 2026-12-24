@@ -27,13 +27,15 @@ System分别列出请求事件、结果事件、任务提交及oneshot回复，�
 公开，定义于storage_core：
 ```text
 PageStore::create(pool: Connection, index: Connection) -> Result<Self, StorageError>
-    行为：要求两个连接均自动提交且无业务表。建立page_pool单行16字节随机身份及不可变pages表，字段page_id、role、content、data、tool_call、payload，触发器拒绝UPDATE和DELETE。index建立同身份和blocks(inode,name)，分别提交后调用open。
+    行为：要求两个连接均自动提交且无业务表。建立page_pool单行16字节随机身份及不可变pages表，字段page_id、role、content、data、tool_call、payload、created_at_ms（可空非负整数），触发器拒绝UPDATE和DELETE。index建立同身份和blocks(inode,name)，分别提交后调用open。
 PageStore::open(pool: Connection, index: Connection) -> Result<Self, StorageError>
     行为：核对自动提交、池所需DDL、索引精确DDL和pool_identity；依blocks中合法名称与正inode构造预期指针表结构。要求分页编号连续且每个指针都是池内的正整数。
 PageStore::save(&self, messages: &MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
     行为：拒绝延迟序列；先对整批逐条调用AgentMessage::validate_for_page，失败返回InvalidRecord；messages::split_typed逐条分列，save_batch经write批量追加。以真实插入行号和池身份构造引用，事务提交后返回。
 PageStore::save_values(values)
     行为：逐条移交messages::split验证并分列，交save_batch在同一批事务中写入。
+PageStore::save_batch(&self, messages: impl ExactSizeIterator<Item=Result<messages::MessageRow,StorageError>>) -> Result<MessageSequence<PageRef>,StorageError>
+    行为：在页池写事务中读取一次SystemTime相对UNIX_EPOCH的毫秒数并检查i64范围，逐行插入时用此值填写created_at_ms，不沿用调用方值；单条编辑也走新页写入。任一条失败整批回滚。
 PageStore::index_changes(&self) -> Result<u64,StorageError>--只在同一持锁操作内比较指针库total_changes；相同引用替换不写行。
 PageStore::materialize(&self, refs: &MessageSequence<PageRef>) -> Result<MessageSequence, StorageError>
     行为：resolve用messages::decode解码为Arc<AgentMessage>，重复位置共享Arc，以MessageSequence::from_items返回。
@@ -65,7 +67,7 @@ PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageErro
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库及Block工作文件及快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings不存在时以不覆盖方式写入默认模板，存在则读取并校验；全部必要初始化成功后返回已连接、可直接使用的AgentStorage；异常关闭本次部分连接并返回错误，不返回半初始化组件；不缓存消息正文；用已有持久记录的真实最大sequence初始化record_changes通知值。新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、非空文本identity及可空文本extension，不补行、不修复。
 
-        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非9版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
+        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version拒绝非10版本（SchemaMismatch），再校验会话及用量并沿用当前watch值。
 
 get_agent_data(storage: &AgentStorage, key: &str, public_only: bool) -> Result<Option<serde_json::Value>, StorageError>
     行为：validate_agent_data_key后调用agent_data_transaction(storage,false,...)，按key精确查询value；public_only时SQL仅匹配visibility='workspace'。无匹配返回None，否则将文本反序列化为Some(value)，含JSON null；查询或解码失败返回ReadFailed。
@@ -181,7 +183,7 @@ session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为非空文本、extension为NULL或文本，错误返回SchemaMismatch；不生成或修复数据。
 
 initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError>
-    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行MCL_RECORDS、AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置9，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
+    行为：IMMEDIATE事务内读取用户表结构和user_version。无业务结构且版本0时执行MCL_RECORDS、AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置10，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
 load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
     行为：要求agent_usage仅一行并读取id=1的totals，反序列化完整汇总，要求revision等于inference_count、已报告缓存的输入不超过总输入，错误返回SchemaMismatch。
 
@@ -243,15 +245,15 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     validate(message)
         行为：只接受system、user、assistant、tool_call。非assistant正文为文本；assistant的reasoning与content若存在只能为字符串或null，stop_reason可选completed、tool_calls、length、content_filter。可选tag和extension必须是对象；拒绝sequence、replay、images。
     split(message) -> MessageRow
-        行为：take_map暂取tag和extension对象并原位留空对象，非对象不变；用AgentMessage反序列化并调用validate_for_page后放回，validate后移出type、正文、data和tool_calls分列编码，assistant正文为reasoning与content构成的对象，保留缺省与显式null的区别，payload只存剩余元数据。
+        行为：take_map暂取tag和extension对象并原位留空对象，非对象不变；用AgentMessage反序列化并调用validate_for_page后放回，validate后移出type、正文、data和tool_calls分列编码，assistant正文为reasoning与content构成的对象，保留缺省与显式null的区别，移除顶层created_at_ms，payload只存剩余元数据。
     split_typed(message) -> MessageRow
         行为：按已通过写入检查的AgentMessage变体分列；借用tag、extension及文本，BTreeMap按键序编码payload和assistant正文，data与tool_calls通过局部Media、Call借用各字符串并按排序键写出，usage经Value保持嵌套键序。
     decode(value) -> AgentMessage
         行为：take_map取出tag和extension对象，剩余消息经serde_json::from_value解码，按变体移回两个对象。
     from_row(row) -> MessageRow<Payload>
-        行为：从role、content、data、tool_call、payload五列读取，Payload::column_result借用SQLite文本解析对象并保存解析结果。
+        行为：从role、content、data、tool_call、payload、created_at_ms六列读取，Payload::column_result借用SQLite文本解析对象并保存解析结果。
     join(row) -> Value
-        行为：检查payload解析结果并拒绝重复保留字段，按角色重建内部消息，借用调用validate，不生成sequence
+        行为：检查payload解析结果并拒绝重复保留字段（含created_at_ms），按角色重建内部消息，仅时间列非NULL时加入created_at_ms，借用调用validate，不生成sequence
     encode / take_json
         行为：序列化结构化内容，移出data及tool_calls避免payload重复
 
@@ -262,14 +264,14 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
             创建时插入唯一id=1行，identity为SQLite randomblob(32)的64字符小写十六进制值，独立于provider会话扩展；只更新extension，不参与Block快照和回档
         main.agent_usage：id INTEGER PRIMARY KEY CHECK(id=1)、totals TEXT NOT NULL，JSON对象仅保存AgentTokenUsage汇总
         main.page_pool：唯一id=1、identity为16字节随机BLOB
-        main.pages：page_id正整数主键、role、content、data、tool_call、payload，UPDATE和DELETE触发器拒绝修改
+        main.pages：page_id正整数主键、role、content、data、tool_call、payload、created_at_ms（可空非负整数），UPDATE和DELETE触发器拒绝修改
         main.mcl_records：sequence、source、turn、content、payload、created_at_ms--操作审计
         main.agent_logs：sequence、created_at_ms、level、source、stage、message、details_json、context_json、origin、raw_error、traceback
         main.block_snapshots：snapshot_id主键、name唯一、upstream_id可空外键，工作库为(0,'@')，快照ID为正，上游须为既有快照
         main.snapshot_intent：singleton=1、snapshot_id、name、target_id可空外键；新库插入(1,0,'@',NULL)，回档意图有目标ID
     指针库：管理库同级snapshots/@.sqlite及snapshots/<快照名>.sqlite
         page_pool与管理库同身份，blocks(inode,name)登记全部Block，block_N(position,page_id)按位置存有序页指针，不复制正文
-    行为：管理库user_version=9，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
+    行为：管理库user_version=10，不迁移、不备份、不兼容；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
 ```
 
 ## 类型
@@ -403,6 +405,7 @@ Mapping：私有，定义于core/src/blocks/snapshots.rs
     upstream: Option<i64>
 MessageRow<P = String>：私有，定义于core/src/messages.rs
     role: String
+    created_at_ms: Option<u64>--写入分列时为None，读列时保留SQL NULL
     content: Option<String>
     data: Option<String>
     tool_call: Option<String>

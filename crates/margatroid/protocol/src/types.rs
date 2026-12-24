@@ -1647,6 +1647,8 @@ pub struct AgentMclRecordDto {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentMessageDto {
     System {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1663,6 +1665,8 @@ pub enum AgentMessageDto {
         content: String,
     },
     User {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1681,6 +1685,8 @@ pub enum AgentMessageDto {
         data: Vec<UserImageDto>,
     },
     Assistant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1712,6 +1718,8 @@ pub enum AgentMessageDto {
         stop_reason: Option<String>,
     },
     ToolCall {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at_ms: Option<u64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

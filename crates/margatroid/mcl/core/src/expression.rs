@@ -286,6 +286,7 @@ mod tests {
         MessageSequence::new(
             text.chars()
                 .map(|c| AgentMessage::System {
+                    created_at_ms: None,
                     content: c.to_string(),
                     tag: None,
                     extension: None,

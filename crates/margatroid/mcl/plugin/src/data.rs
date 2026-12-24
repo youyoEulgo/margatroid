@@ -380,7 +380,9 @@ mod tests {
             name: Some("one".into()),
         });
         let head = output(call(Take { block: "a".into() }));
-        assert_eq!(head.materialize().unwrap(), msg);
+        let stamped = head.materialize().unwrap();
+        assert!(stamped.items()[0].created_at_ms().is_some());
+        assert_eq!(json!(stamped)[0]["content"], "a");
         call(Append {
             block: "b".into(),
             messages: head.clone(),
@@ -393,7 +395,7 @@ mod tests {
         call(Restore { id: 1 });
         assert_eq!(read("a"), refs);
         assert!(read("b").empty());
-        assert_eq!(head.materialize().unwrap(), msg);
+        assert_eq!(head.materialize().unwrap(), stamped);
         let other = tempfile::tempdir().unwrap();
         let dst = open(&other);
         execute(&dst, Create { block: "a".into() }).unwrap();

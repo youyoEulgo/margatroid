@@ -28,6 +28,7 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
         );
     }
     for (i, value) in values.iter_mut().enumerate() {
+        value["created_at_ms"] = json!(1000 + i);
         value["tag"] = json!({"compact":i,"nested":[true,null]});
         value["extension"] = json!({"opaque":{"id":i}});
     }
@@ -36,17 +37,29 @@ fn normalized_pages_round_trip_all_roles_tags_and_extensions_on_reopen() {
     close_storage(&storage).unwrap();
     let reopened = open(dir.path());
     let loaded = with_pages(&reopened, |p| p.materialize(&refs)).unwrap();
+    for (value, message) in values.iter_mut().zip(loaded.items()) {
+        let time = message.created_at_ms().unwrap();
+        assert!(
+            time > 10000,
+            "caller-supplied timestamps must not survive a new write"
+        );
+        value["created_at_ms"] = json!(time);
+    }
     assert_eq!(serde_json::to_value(loaded).unwrap(), json!(values));
     let db = Connection::open(dir.path().join("state.sqlite")).unwrap();
     let mut query = db
-        .prepare("SELECT role,content,data,tool_call,payload FROM pages ORDER BY page_id")
+        .prepare(
+            "SELECT role,content,data,tool_call,payload,created_at_ms FROM pages ORDER BY page_id",
+        )
         .unwrap();
     let mut rows = query.query([]).unwrap();
     for value in &values {
         let row = rows.next().unwrap().unwrap();
         let text: String = row.get(1).unwrap();
         let payload: Value = serde_json::from_str(&row.get::<_, String>(4).unwrap()).unwrap();
+        assert_eq!(row.get::<_, u64>(5).unwrap(), value["created_at_ms"]);
         let mut expected = value.as_object().unwrap().clone();
+        expected.remove("created_at_ms");
         for key in ["type", "content", "reasoning", "data", "tool_calls"] {
             expected.remove(key);
         }
@@ -139,6 +152,74 @@ fn invalid_assistants_never_create_pages_through_either_write_path() {
 }
 
 #[test]
+fn migrated_pages_keep_unknown_time_until_replaced_and_snapshots_keep_original_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open(dir.path());
+    with_pages(&storage, |pages| {
+        pages.create_block("recent")?;
+        let messages = serde_json::from_value(json!([{"type":"user","content":"old"}])).unwrap();
+        pages.append("recent", &pages.save(&messages)?)
+    })
+    .unwrap();
+    snapshot_block(&storage, Some("original")).unwrap();
+    close_storage(&storage).unwrap();
+    let path = dir.path().join("state.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE pages DROP COLUMN created_at_ms; PRAGMA user_version=9;")
+        .unwrap();
+    assert_eq!(
+        open_storage(&path, &dir.path().join("setting.toml"), "")
+            .err()
+            .unwrap()
+            .kind,
+        StorageErrorKind::SchemaMismatch
+    );
+    db.execute_batch("BEGIN EXCLUSIVE; ALTER TABLE pages ADD COLUMN created_at_ms INTEGER CHECK(created_at_ms IS NULL OR (typeof(created_at_ms)='integer' AND created_at_ms>=0)); PRAGMA user_version=10; COMMIT;").unwrap();
+    let storage = open(dir.path());
+    let read = || read_block_versioned(&storage, "recent").unwrap();
+    let old = read();
+    assert!(old.0[0].get("created_at_ms").is_none());
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let start = now();
+    let edit = |revision: &str, content: &str, time: u64| {
+        edit_block_message(
+            &storage,
+            "recent",
+            revision,
+            0,
+            Some(json!({"type":"user","content":content,"created_at_ms":time})),
+        )
+        .unwrap()
+    };
+    edit(&old.1, "new", 123);
+    let new = read();
+    let t = new.0[0]["created_at_ms"].as_u64().unwrap();
+    assert!((start..=now()).contains(&t));
+    snapshot_block(&storage, Some("edited")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    edit(&new.1, "newer", t);
+    assert!(read().0[0]["created_at_ms"].as_u64().unwrap() > t);
+    restore_block(&storage, 1).unwrap();
+    assert_eq!(read(), old);
+    restore_block(&storage, 2).unwrap();
+    assert_eq!(read(), new);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pages WHERE created_at_ms IS NULL",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn malformed_persisted_page_fields_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open(dir.path());
@@ -147,6 +228,7 @@ fn malformed_persisted_page_fields_are_rejected() {
     let messages = serde_json::from_value(json!([{"type":"assistant","content":"ok"}])).unwrap();
     let refs = with_pages(&storage, |p| p.save(&messages)).unwrap();
     for payload in [
+        json!({"created_at_ms":123}),
         json!({"content":"duplicate"}),
         json!({"reasoning":"duplicate"}),
         json!({"type":"error"}),

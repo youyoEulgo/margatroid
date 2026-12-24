@@ -69,6 +69,7 @@ fn python_bounds_and_shared_items() {
     let messages = MessageSequence::new(
         (0..3)
             .map(|i| AgentMessage::System {
+                created_at_ms: None,
                 tag: None,
                 extension: None,
                 content: i.to_string(),

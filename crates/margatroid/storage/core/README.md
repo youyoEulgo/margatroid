@@ -41,7 +41,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pages.create_block("session")?;
         let refs = pages.save(&messages)?;
         pages.append("session", &refs)?;
-        assert_eq!(pages.materialize(&refs)?, messages);
+        let stored = pages.materialize(&refs)?;
+        assert!(stored.items()[0].created_at_ms().is_some());
+        assert_eq!(serde_json::to_value(stored).unwrap()[0]["content"], "hello");
         Ok(())
     })?;
     close_storage(&storage)?;
@@ -83,8 +85,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
 
-管理库 schema 为 v9，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
-默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v8 等旧版本拒绝且不迁移。
+管理库 schema 为 v10，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v9 等旧版本拒绝且不迁移。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 不解析 JSON，也不将它放入消息页或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
 更新扩展不会替换 identity，不变值不执行 UPDATE，不推进记录水位。

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 #[derive(Debug)]
 pub(crate) struct MessageRow<P = String> {
     pub role: String,
+    pub created_at_ms: Option<u64>,
     pub content: Option<String>,
     pub data: Option<String>,
     pub tool_call: Option<String>,
@@ -146,7 +147,9 @@ pub(crate) fn split(mut message: Value) -> Result<MessageRow, StorageError> {
     };
     let data = take_json(&mut object, "data")?;
     let tool_call = take_json(&mut object, "tool_calls")?;
+    object.remove("created_at_ms");
     Ok(MessageRow {
+        created_at_ms: None,
         role,
         content,
         data,
@@ -197,12 +200,14 @@ pub(crate) fn split_typed(message: &AgentMessage) -> Result<MessageRow, StorageE
             tag,
             extension,
             content,
+            ..
         } => ("system", tag, extension, content.clone()),
         AgentMessage::User {
             tag,
             extension,
             content,
             data: media,
+            ..
         } => {
             data = Some(media_json(media)?);
             ("user", tag, extension, content.clone())
@@ -215,6 +220,7 @@ pub(crate) fn split_typed(message: &AgentMessage) -> Result<MessageRow, StorageE
             content,
             data: media,
             failed,
+            ..
         } => {
             payload.insert("tool_call_id", Field::Text(tool_call_id));
             payload.insert("tool_name", Field::Text(tool_name));
@@ -231,6 +237,7 @@ pub(crate) fn split_typed(message: &AgentMessage) -> Result<MessageRow, StorageE
             tool_calls,
             usage,
             stop_reason,
+            ..
         } => {
             if let Some(reason) = stop_reason {
                 payload.insert("stop_reason", Field::Text(reason));
@@ -271,6 +278,7 @@ pub(crate) fn split_typed(message: &AgentMessage) -> Result<MessageRow, StorageE
         payload.insert("extension", Field::Object(map));
     }
     Ok(MessageRow {
+        created_at_ms: None,
         role: role.into(),
         content: Some(content),
         data,
@@ -291,6 +299,7 @@ impl FromSql for Payload {
 
 pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<MessageRow<Payload>> {
     Ok(MessageRow {
+        created_at_ms: row.get(5)?,
         role: row.get(0)?,
         content: row.get(1)?,
         data: row.get(2)?,
@@ -303,6 +312,7 @@ pub(crate) fn join(row: MessageRow<Payload>) -> Result<Value, StorageError> {
     let reserved = [
         "type",
         "sequence",
+        "created_at_ms",
         "tool_calls",
         "data",
         "replay",
@@ -346,6 +356,9 @@ pub(crate) fn join(row: MessageRow<Payload>) -> Result<Value, StorageError> {
             "tool_calls".into(),
             serde_json::from_str(&calls).map_err(schema_err)?,
         );
+    }
+    if let Some(time) = row.created_at_ms {
+        object.insert("created_at_ms".into(), time.into());
     }
     object.insert("type".into(), Value::String(row.role));
     let value = Value::Object(object);

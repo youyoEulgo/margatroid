@@ -270,8 +270,8 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
         .unwrap()
         .clone();
     let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
-    let message = json!({"type":"user","content":"persistent content","tag":{"token":"first"},"extension":{"opaque":"message-state"},"data":[]});
-    let note = json!({"type":"system","content":"snapshot content"});
+    let mut message = json!({"type":"user","content":"persistent content","tag":{"token":"first"},"extension":{"opaque":"message-state"},"data":[]});
+    let mut note = json!({"type":"system","content":"snapshot content"});
     let saved = serde_json::from_value(json!([message])).unwrap();
     for action in [
         HostAction::Create {
@@ -310,6 +310,11 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
         .get_component::<AgentStorage>(entity)
         .unwrap()
         .clone();
+    message["created_at_ms"] = storage_core::read_block_versioned(&old_storage, "saved")
+        .unwrap()
+        .0[0]["created_at_ms"]
+        .clone();
+    assert!(message["created_at_ms"].is_u64());
     stop(&mut app, "/demo/coder").await;
     assert!(!old_storage.is_open());
     assert!(
@@ -383,6 +388,14 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
     drive_gateway(&mut app, host(HostAction::Restore { id }))
         .await
         .unwrap();
+    note["created_at_ms"] = storage_core::read_block_versioned(
+        app.world().get_component::<AgentStorage>(entity).unwrap(),
+        "notes",
+    )
+    .unwrap()
+    .0[0]["created_at_ms"]
+        .clone();
+    assert!(note["created_at_ms"].is_u64());
     for (block, expected) in [("saved", message), ("notes", note)] {
         let rows = drive_gateway(&mut app, evaluate(block)).await.unwrap();
         assert_eq!(

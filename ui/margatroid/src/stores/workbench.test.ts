@@ -701,6 +701,58 @@ test('server parser enforces operation results, block sync, driver notify and st
     message: { type: 'assistant', request_id: 'gen-1', content: 'hi', tool_calls: [] },
   };
   assert.ok(parseServerMessage(JSON.stringify(fullWire)));
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({ ...fullWire, message: { ...fullWire.message, created_at_ms: 1780000000000 } }),
+    ),
+  );
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({ ...fullWire, message: { ...fullWire.message, created_at_ms: null } }),
+    ),
+  );
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({ ...fullWire, message: { ...fullWire.message, created_at_ms: 0 } }),
+    ),
+  );
+  for (const created_at_ms of [-1, 1.5, '1', true, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(
+      parseServerMessage(
+        JSON.stringify({ ...fullWire, message: { ...fullWire.message, created_at_ms } }),
+      ),
+      null,
+    );
+  }
+  const typedMessages = [
+    { type: 'system', content: 'system' },
+    { type: 'user', content: 'user', data: [] },
+    { type: 'assistant', content: 'assistant', tool_calls: [] },
+    {
+      type: 'tool_call',
+      tool_call_id: 'call-1',
+      tool_name: 'read_file',
+      content: 'result',
+      failed: false,
+    },
+  ];
+  for (const message of typedMessages) {
+    assert.equal(isBasicAgentMessage({ ...message, created_at_ms: 1780000000000 }), true);
+    assert.equal(isBasicAgentMessage({ ...message, created_at_ms: null }), true);
+    assert.equal(isBasicAgentMessage(message), true);
+    for (const created_at_ms of [-1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1])
+      assert.equal(isBasicAgentMessage({ ...message, created_at_ms }), false);
+  }
+  assert.ok(
+    parseServerMessage(
+      JSON.stringify({
+        type: 'agent.evaluate.result',
+        id: 'op-1',
+        success: true,
+        data: [{ type: 'user', content: 'timed', data: [], created_at_ms: 1780000000000 }],
+      }),
+    ),
+  );
   assert.equal(
     parseServerMessage(JSON.stringify({ ...fullWire, generation: null })),
     null,
@@ -1020,76 +1072,100 @@ test('Processing yields its transcript slot to thinking, text, tools and compact
   }
 });
 
-test('message times use send tags and matching successful inference audits, never view load time', async () => {
+test('message timestamps use only top-level created_at_ms, never tags or view load time', async () => {
   const e = await setup();
   try {
-    const sent = 1780000000000;
-    const rows = [user('old'), { ...user('new'), tag: { created_at_ms: sent } },
-      assistant('same', 'other'), assistant('same', 'matched')];
+    const first = 1780000000100;
+    const second = 1780000000200;
+    const tagOnly = { created_at_ms: 1780000009999 };
+    const rows = [
+      user('old'),
+      { ...user('timed'), created_at_ms: first },
+      { ...partialAssistant('tool_calls'), request_id: 'r1', created_at_ms: second },
+      { ...assistant('null time', 'r2'), created_at_ms: null },
+      { ...assistant('tag only', 'r3'), tag: tagOnly },
+      { ...user('zero'), created_at_ms: 0 },
+    ];
     await loadMemoryMessages(e, rows);
-    const query = e.sent.at(-1)!;
-    assert.equal(query.type, 'agent.mcl.req');
-    const record = (sequence: number, id: string, succeeded: boolean) => ({
-      sequence, created_at_ms: sent + sequence, source: workspace, turn: 't', content: 'inference',
-      payload: { id, succeeded },
-    });
-    e.receive({ type: 'agent.mcl.res', address, id: query.id, success: true,
-      records: [record(1, 'other', false), record(2, 'matched', true)],
-      next_before_sequence: null, next_after_sequence: null });
-    assert.deepEqual(e.store.visibleMessages.map((m) => m.timestamp), [0, sent, 0, sent + 2]);
+    assert.deepEqual(
+      e.store.visibleMessages.map((message) => message.timestamp),
+      [0, first, second, 0, 0, 0],
+    );
+    assert.equal(e.sent.filter((wire) => wire.type === 'agent.mcl.req').length, 0);
     assert.equal(e.store.selectedMclEntries.length, 0);
-    await loadMemoryMessages(e, rows);
-    assert.equal(e.sent.filter((m) => m.type === 'agent.mcl.req').length, 1);
-    assert.deepEqual(e.store.visibleMessages.map((m) => m.timestamp), [0, sent, 0, sent + 2]);
-    e.receive({ type: 'agent.mcl.sync', address, records: [record(3, 'other', true)] });
-    assert.equal(e.store.visibleMessages[2].timestamp, sent + 3);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, creator: { ...agent.creator, task_id: 'new-instance' } }] });
-    e.answerEvaluate([assistant('same', 'matched')]);
-    await e.tick();
-    assert.equal(e.store.visibleMessages[0].timestamp, 0);
-  } finally { e.cleanup(); }
+    // Existing tags are retained verbatim and never interpreted as time.
+    assert.deepEqual(e.store.visibleMessages[4]?.payload?.tag, tagOnly);
+
+    const refreshed = [
+      user('old'),
+      { ...user('timed'), created_at_ms: first + 5 },
+      { ...partialAssistant('tool_calls'), request_id: 'r1', created_at_ms: null },
+      { ...assistant('null time', 'r2') },
+      { ...assistant('tag only', 'r3'), tag: tagOnly },
+      { ...user('zero'), created_at_ms: null },
+    ];
+    await loadMemoryMessages(e, refreshed);
+    assert.deepEqual(
+      e.store.visibleMessages.map((message) => message.timestamp),
+      [0, first + 5, 0, 0, 0, 0],
+    );
+    assert.equal(e.sent.filter((wire) => wire.type === 'agent.mcl.req').length, 0);
+    assert.deepEqual(e.store.visibleMessages[4]?.payload?.tag, tagOnly);
+  } finally {
+    e.cleanup();
+  }
 });
 
-test('untagged users recover the Driver append time from their own turn, including a tool-first reply', async () => {
+test('temporary full does not invent time; persisted page displays its own created_at_ms', async () => {
   const e = await setup();
   try {
-    const time = 1780000000000;
-    await loadMemoryMessages(e, [user('one'), { ...partialAssistant('tool_calls'), request_id: 'first' },
-      user('two'), assistant('after continue', 'next'), user('three'), assistant('ok', 'third')]);
-    const query = e.sent.at(-1)!;
-    assert.equal(query.type, 'agent.mcl.req');
-    const audit = (n, content, turn = null, id = `op-${n}`, source = workspace) => ({
-      sequence: n, created_at_ms: time + n, source, turn, content, payload: { id, succeeded: true },
-    });
-    e.receive({ type: 'agent.mcl.res', id: query.id, address, success: true,
-      next_before_sequence: null, next_after_sequence: null, records: [
-        audit(1, 'block.append'), audit(2, 'turn.start'), audit(3, 'eval', 'turn-one'),
-        audit(4, 'inference', 'turn-one', 'first'), audit(5, 'turn.finish', 'turn-one'),
-        audit(6, 'turn.start'), audit(7, 'inference', 'turn-two', 'next'),
-        audit(8, 'block.append'), audit(9, 'eval', null, 'client-op', 'client:1:web'),
-        audit(10, 'turn.start'), audit(11, 'inference', 'turn-three', 'third'),
-      ] });
-    const rows = e.store.visibleMessages;
-    assert.equal(rows[0].timestamp, time + 1);
-    assert.equal(rows[2].timestamp, 0);
-    assert.equal(rows[4].timestamp, time + 8);
-    assert.equal(rows[5].timestamp, time + 11);
-  } finally { e.cleanup(); }
+    e.receive(chunk(1, 'begin', '', 'gen-live'));
+    e.receive(full('gen-live', 'done'));
+    assert.equal(e.store.visibleMessages[0]?.timestamp, 0);
+
+    const hostTime = 1780000000456;
+    e.receive(chunk(1, 'second', '', 'gen-timed'));
+    e.receive(
+      full('gen-timed', 'done2', null, {
+        ...assistant('done2', 'gen-timed'),
+        created_at_ms: hostTime,
+      }),
+    );
+    assert.equal(e.store.visibleMessages.find((message) => message.id === 'gen-timed')?.timestamp, hostTime);
+
+    await loadMemoryMessages(e, [
+      { ...assistant('done', 'gen-live'), created_at_ms: 1780000000500 },
+      { ...assistant('done2', 'gen-timed'), created_at_ms: hostTime },
+    ]);
+    assert.equal(e.store.visibleMessages.length, 2);
+    assert.equal(e.store.visibleMessages[0]?.timestamp, 1780000000500);
+    assert.equal(e.store.visibleMessages[1]?.timestamp, hostTime);
+
+    await loadMemoryMessages(e, [assistant('untimed', 'gen-live')]);
+    assert.equal(e.store.visibleMessages[0]?.timestamp, 0);
+  } finally {
+    e.cleanup();
+  }
 });
 
-test('completion time survives the live to persisted handoff, even without a chunk', async () => {
+test('live streams keep monotonic ordering without using receipt time as message time', async () => {
   const e = await setup();
   try {
-    e.receive(chunk(1, 'begin', '', 'one'));
-    const before = Date.now();
-    e.receive(full('one', 'done'));
-    const completed = e.store.visibleMessages[0].timestamp;
-    assert.ok(completed >= before && completed <= Date.now());
-    e.receive(full('two', 'second'));
-    await loadMemoryMessages(e, [assistant('done', 'one'), assistant('second', 'two')]);
-    assert.equal(e.store.visibleMessages[0].timestamp, completed);
-    assert.ok(e.store.visibleMessages[1].timestamp >= before);
-  } finally { e.cleanup(); }
+    e.receive(chunk(1, 'first', '', 'gen-a'));
+    e.receive(chunk(1, 'second', '', 'gen-b'));
+    assert.deepEqual(
+      e.store.visibleMessages.map((message) => message.id),
+      ['gen-a', 'gen-b'],
+    );
+    e.receive(chunk(2, 'first more', '', 'gen-a'));
+    assert.deepEqual(
+      e.store.visibleMessages.map((message) => message.id),
+      ['gen-a', 'gen-b'],
+    );
+    assert.ok(e.store.visibleMessages.every((message) => message.timestamp === 0));
+  } finally {
+    e.cleanup();
+  }
 });
 
 test('folded tool results stay in their own batch when the call id repeats', async () => {
@@ -1406,23 +1482,21 @@ test('reconnect rejects in-flight evaluate and requeries the view after state', 
 test('sendMessage sends one named user frame without wake or MCL wrappers', async () => {
   const e = await setup();
   try {
-    const before = Date.now();
     const pending = e.store.sendMessage('hello', [{ media_type: 'image/png', data: 'YWJj' }]);
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.message.send');
-    const sentAt = wire.message.messages[0].tag.created_at_ms;
-    assert.ok(sentAt >= before && sentAt <= Date.now());
     assert.deepEqual(wire.message, {
       address,
       messages: [
         {
           type: 'user',
-          tag: { created_at_ms: sentAt },
           content: 'hello',
           data: [{ media_type: 'image/png', data: 'YWJj' }],
         },
       ],
     });
+    assert.equal('created_at_ms' in wire.message.messages[0], false);
+    assert.equal('tag' in wire.message.messages[0], false);
     e.receive({ type: 'agent.message.send.result', ...operationResult(wire.id) });
     assert.equal(await pending, true);
     assert.ok(!e.sent.some((x) => x.type === 'agent.wake' || x.type === 'mcl.execute'));
@@ -1924,6 +1998,48 @@ test('single-message edits use the read revision and never send neighbouring mes
       }
     }
     assert.equal(e.sent.length, mark + 2);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('editing messages preserves existing created_at_ms and never invents one', async () => {
+  const e = await setup();
+  try {
+    const block = 'recent';
+    const revision = 'd'.repeat(64);
+    const timed = { ...user('old'), created_at_ms: 1780000000600 };
+    const read = e.store.readAgentBlock(block);
+    const query = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.block.read.result',
+      ...operationResult(query.id, { messages: [timed], revision }),
+    });
+    assert.deepEqual(await read, { messages: [timed], revision });
+
+    const replacement = { type: 'user', content: 'edited', created_at_ms: timed.created_at_ms };
+    const write = e.store.editAgentBlockMessage(block, 0, revision, replacement);
+    const command = e.sent.at(-1)!;
+    assert.equal(command.type, 'agent.block.edit');
+    assert.deepEqual(command.message, {
+      address,
+      block,
+      index: 0,
+      revision,
+      messages: [replacement],
+    });
+    e.receive({ type: 'agent.block.edit.result', ...operationResult(command.id) });
+    assert.equal(await write, true);
+
+    // An untimed message stays untimed: the frontend adds neither field.
+    const untimed = { type: 'user', content: 'no time' };
+    const writeUntimed = e.store.editAgentBlockMessage(block, 0, revision, untimed);
+    const untimedCommand = e.sent.at(-1)!;
+    assert.deepEqual(untimedCommand.message.messages, [untimed]);
+    assert.equal('created_at_ms' in untimedCommand.message.messages[0], false);
+    assert.equal('tag' in untimedCommand.message.messages[0], false);
+    e.receive({ type: 'agent.block.edit.result', ...operationResult(untimedCommand.id) });
+    await writeUntimed;
   } finally {
     e.cleanup();
   }

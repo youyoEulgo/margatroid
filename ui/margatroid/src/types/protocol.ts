@@ -59,6 +59,7 @@ export interface UserImage {
   data: string;
 }
 interface AgentMessageBase {
+  created_at_ms?: number | null;
   tag?: AgentTag;
   extension?: Record<string, unknown>;
 }
@@ -696,6 +697,8 @@ const messageBase = (value: Record<string, unknown>, allowed: readonly string[])
   if ('extension' in value && !isRecord(value.extension)) return false;
   return Object.keys(value).every((key) => allowed.includes(key));
 };
+const optionalCreatedAt = (value: unknown): boolean =>
+  value === undefined || value === null || nonNegativeInt(value);
 const messageTokenUsage = (v: unknown): boolean => {
   if (!isRecord(v)) return false;
   if (!nonNegativeInt(v.input_tokens) || !nonNegativeInt(v.output_tokens)) return false;
@@ -722,10 +725,15 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
   if (!isRecord(value) || !string(value.type)) return false;
   switch (value.type) {
     case 'system':
-      return messageBase(value, ['type', 'content', 'tag', 'extension']) && string(value.content);
+      return (
+        messageBase(value, ['type', 'content', 'created_at_ms', 'tag', 'extension']) &&
+        optionalCreatedAt(value.created_at_ms) &&
+        string(value.content)
+      );
     case 'user':
       return (
-        messageBase(value, ['type', 'content', 'data', 'tag', 'extension']) &&
+        messageBase(value, ['type', 'content', 'created_at_ms', 'data', 'tag', 'extension']) &&
+        optionalCreatedAt(value.created_at_ms) &&
         string(value.content) &&
         images(value.data)
       );
@@ -733,8 +741,9 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
       return (
         messageBase(value, [
           'type', 'request_id', 'content', 'reasoning', 'tool_calls', 'usage', 'stop_reason',
-          'tag', 'extension',
+          'created_at_ms', 'tag', 'extension',
         ]) &&
+        optionalCreatedAt(value.created_at_ms) &&
         optionalNullableString(value.request_id) &&
         optionalNullableString(value.content) &&
         optionalNullableString(value.reasoning) &&
@@ -745,7 +754,11 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
       );
     case 'tool_call':
       return (
-        messageBase(value, ['type', 'data', 'tool_call_id', 'tool_name', 'content', 'failed', 'tag', 'extension']) &&
+        messageBase(value, [
+          'type', 'created_at_ms', 'data', 'tool_call_id', 'tool_name', 'content', 'failed',
+          'tag', 'extension',
+        ]) &&
+        optionalCreatedAt(value.created_at_ms) &&
         string(value.content) &&
         string(value.tool_call_id) &&
         string(value.tool_name) &&

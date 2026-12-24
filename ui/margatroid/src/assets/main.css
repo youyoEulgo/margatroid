@@ -1071,6 +1071,12 @@ textarea:focus-visible {
   padding-right: 4px;
 }
 
+/* Give user bubbles and task/delegation cards extra breathing room above. */
+.message-row--user,
+.message-delegation {
+  margin-top: 8px;
+}
+
 .message-delegation > details {
   width: 100%;
   min-width: 0;

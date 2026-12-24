@@ -35,7 +35,7 @@ use std::{
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 const AGENT_DATA: &str = "CREATE TABLE agent_data(
     key TEXT PRIMARY KEY NOT NULL,
     value TEXT NOT NULL CHECK(json_valid(value)),

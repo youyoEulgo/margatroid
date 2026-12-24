@@ -51,7 +51,9 @@ AgentMessage：单条消息，枚举--对象以type区分变体
         ToolCall结果的关联id和工具名非空白。其他变体沿用类型约束。
     into_json(self) -> Result<Value,String>--先take出tag和extension，序列化其余字段，存在时将对象分别移入结果。
     has_data/has_tool_calls/has_reasoning(&self) -> bool--分别检查单条消息的媒体、调用、思考是否非空。
-    四个变体各自先声明以下两个字段，直接位于消息对象内：
+    created_at_ms(&self) -> Option<u64>--读取当前变体的可选写页时间。
+    四个变体各自先声明以下三个字段，直接位于消息对象内：
+        created_at_ms: Option<u64>--Unix毫秒，缺省或null解码为None，None不序列化
         tag: Option<Map<String, Value>>--出现时调用object
         extension: Option<Map<String, Value>>--出现时调用object
     System (system)

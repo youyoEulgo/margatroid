@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::io::Write;
 
 pub(crate) const POOL: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
-CREATE TABLE pages(page_id INTEGER PRIMARY KEY CHECK(page_id>0),role TEXT NOT NULL CHECK(role IN ('system','user','assistant','tool_call')),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'));
+CREATE TABLE pages(page_id INTEGER PRIMARY KEY CHECK(page_id>0),role TEXT NOT NULL CHECK(role IN ('system','user','assistant','tool_call')),content TEXT NOT NULL,data TEXT,tool_call TEXT,payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object'), created_at_ms INTEGER CHECK(created_at_ms IS NULL OR (typeof(created_at_ms)='integer' AND created_at_ms>=0)));
 CREATE TRIGGER immutable_update BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT,'immutable page'); END;
 CREATE TRIGGER immutable_delete BEFORE DELETE ON pages BEGIN SELECT RAISE(ABORT,'immutable page'); END;";
 const INDEX: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
@@ -255,10 +255,14 @@ impl PageStore {
         messages: impl ExactSizeIterator<Item = Result<messages::MessageRow, StorageError>>,
     ) -> Result<MessageSequence<PageRef>, StorageError> {
         self.write(&self.pool, || {
+            // Time belongs to the immutable page, not the incoming message.
+            // A replacement uses this same path; moving a reference never does.
+            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)
+                .map_err(write_err)?.as_millis()).map_err(write_err)?;
             let mut insert = self
                 .pool
                 .prepare(
-                    "INSERT INTO pages(role,content,data,tool_call,payload) VALUES(?1,?2,?3,?4,?5)",
+                    "INSERT INTO pages(role,content,data,tool_call,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
                 )
                 .map_err(write_err)?;
             let mut refs = Vec::with_capacity(messages.len());
@@ -270,7 +274,8 @@ impl PageStore {
                         row.content,
                         row.data,
                         row.tool_call,
-                        row.payload
+                        row.payload,
+                        now
                     ])
                     .map_err(write_err)?;
                 refs.push(PageRef {
@@ -306,7 +311,7 @@ impl PageStore {
     ) -> Result<rusqlite::Statement<'_>, StorageError> {
         self.check_refs(refs)?;
         self.pool
-            .prepare("SELECT role,content,data,tool_call,payload FROM pages WHERE page_id=?1")
+            .prepare("SELECT role,content,data,tool_call,payload,created_at_ms FROM pages WHERE page_id=?1")
             .map_err(read_err)
     }
 
@@ -593,6 +598,16 @@ mod tests {
             {"type":"tool_call","content":"ok","tool_call_id":"1","tool_name":"test","failed":false}
         ]));
         let pages = pool.save(&original).unwrap();
+        let stamped = pool.materialize(&pages).unwrap();
+        assert!(stamped
+            .items()
+            .iter()
+            .all(|m| m.created_at_ms().is_some_and(|ms| ms > 0)));
+        let mut decoded = serde_json::to_value(&stamped).unwrap();
+        for message in decoded.as_array_mut().unwrap() {
+            message.as_object_mut().unwrap().remove("created_at_ms");
+        }
+        assert_eq!(decoded, serde_json::to_value(original).unwrap());
         pool.create_block("recent").unwrap();
         pool.create_block("history").unwrap();
         pool.append("recent", &pages).unwrap();
@@ -611,7 +626,7 @@ mod tests {
         );
         pool.set("recent", &MessageSequence::from_items(vec![]))
             .unwrap();
-        assert_eq!(pool.materialize(&pages).unwrap(), original);
+        assert_eq!(pool.materialize(&pages).unwrap(), stamped);
         assert_eq!(pool.materialize(&changed).unwrap().len(), 1);
         assert!(pool
             .pool
@@ -621,7 +636,7 @@ mod tests {
         drop(pool);
         let restored = PageStore::open(open("state.sqlite"), open("before.sqlite")).unwrap();
         assert_eq!(restored.read("recent").unwrap(), pages);
-        assert_eq!(restored.materialize(&pages).unwrap(), original);
+        assert_eq!(restored.materialize(&pages).unwrap(), stamped);
         assert_eq!(
             restored
                 .pool
@@ -693,7 +708,7 @@ mod tests {
     #[test]
     fn compact_budget_counts_escaped_bytes_and_each_reference() {
         let p = store();
-        let mut value = json!({"type":"user", "content":"中\n\"", "extension":{"pad":""}});
+        let mut value = json!({"type":"user", "created_at_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64, "content":"中\n\"", "extension":{"pad":""}});
         let size = READ_LIMIT / 1024;
         value["extension"]["pad"] = Value::String("x".repeat(size - value.to_string().len()));
         let one = p.save_values(vec![value]).unwrap();
