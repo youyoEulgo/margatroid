@@ -664,11 +664,11 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
     f.app
         .add_plugin(inference_plugin::InferencePlugin::open(&config).unwrap());
     let ranges = (0..512).map(|i| [i, 1]).collect::<Vec<_>>();
-    // SHA-256 of the empty content and 512 reasoning bytes, respectively.
-    let guard = json!({"calls":[],"content":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","reasoning":"64164443bb63e338ef1cfdb12a57117cd1212270cc935a798f6e8a665cdf4659"});
+    // SHA-256 of the answer content and 512 reasoning bytes, respectively.
+    let guard = json!({"calls":[],"content":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9","reasoning":"64164443bb63e338ef1cfdb12a57117cd1212270cc935a798f6e8a665cdf4659"});
     let extension = json!({"version":1,"provider":"openai","api":"responses","model":"m","scope":"scope","prefix":"prefix","guard":guard,
         "items":[{"type":"reasoning","reasoning_segments":ranges,"summary_parts":{"0":{"type":"summary_text","segments":ranges}}}]});
-    let original = json!({"type":"assistant","reasoning":"x".repeat(512),"tool_calls":[],"extension":extension});
+    let original = json!({"type":"assistant","content":"answer","reasoning":"x".repeat(512),"tool_calls":[],"extension":extension});
     let page = serde_json::from_value(json!([original])).unwrap();
     let (count, rounds) = if std::env::var_os("MARGATROID_MEMORY_STRESS").is_some() {
         (360, 20)
@@ -2852,6 +2852,132 @@ fn tool_request(id: &str, name: &str, arguments: Value) -> InferenceToolCall {
         name: name.into(),
         arguments,
     }
+}
+
+#[tokio::test]
+async fn real_driver_continues_after_interruptions_without_persisting_thinking_or_replaying_tools()
+{
+    let (mut f, driver, notifications) = real_driver().await;
+    let requests = f.inference.clone();
+    let db = rusqlite::Connection::open(f.storage().data_dir().join("state.sqlite")).unwrap();
+    let pages = || {
+        db.query_row(
+            "SELECT count(*) FROM pages WHERE role='assistant'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let resume = || Host::DriverSend(json!({"type":"continue"}));
+    f.value(resume()).await; // No persisted tail: ignored.
+    f.value(Host::Send(
+        serde_json::from_value(json!([user("one question")])).unwrap(),
+    ))
+    .await;
+    for (index, text) in [None, None, Some("partial answer")].into_iter().enumerate() {
+        tick_until(&mut f.app, || requests.lock().unwrap().len() > index).await;
+        let req = requests.lock().unwrap()[index].clone();
+        assert_eq!(req.messages.len(), 2);
+        let turn = req.turn.as_ref().unwrap();
+        if index != 1 {
+            f.app.world_mut().agent_abort_turn(f.owner, turn).unwrap();
+            req.cancel.cancel();
+        }
+        req.reply
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .send(Ok(InferenceResponse {
+                reasoning: Some("unfinished thinking".into()),
+                content: text.map(str::to_owned),
+                ..response()
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while f.agent().driver_state() != Some(json!({"phase":if index==1 {"failed"}else{"idle"}}))
+            || f.agent().turn().is_some()
+        {
+            f.app.tick();
+            tokio::task::yield_now().await;
+            assert!(Instant::now() < deadline);
+        }
+        let recent = f.read("recent").await;
+        assert_eq!(recent.len(), 1 + usize::from(text.is_some()));
+        assert_eq!(pages(), i64::from(text.is_some()));
+        if let Some(text) = text {
+            assert_eq!(recent[1]["content"], text);
+            assert!(recent[1].get("stop_reason").is_none());
+        }
+        f.value(resume()).await;
+    }
+    assert_eq!(notifications.lock().unwrap().len(), 1);
+    assert_eq!(notifications.lock().unwrap()[0].1["code"], "InvalidMessage");
+    tick_until(&mut f.app, || requests.lock().unwrap().len() == 4).await;
+    let resumed = requests.lock().unwrap()[3].clone();
+    assert_eq!(resumed.messages.len(), 3);
+    assert!(
+        matches!(resumed.messages.last(), Some(InferenceMessage::Assistant{content:Some(text),..}) if text=="partial answer")
+    );
+    resumed
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(InferenceResponse {
+            content: None,
+            tool_calls: vec![tool_request("one", "task_list", json!({}))],
+            stop_reason: InferenceStopReason::ToolCalls,
+            ..response()
+        }))
+        .unwrap();
+    tick_until(&mut f.app, || requests.lock().unwrap().len() == 5).await;
+    let next = requests.lock().unwrap()[4].clone();
+    assert_eq!(next.turn, resumed.turn);
+    assert!(
+        matches!(next.messages.last(),Some(InferenceMessage::Tool{call_id,failed:false,..}) if call_id=="one")
+    );
+    f.value(resume()).await; // Queued during inference: recheck after completed.
+    f.value(Host::Send(
+        serde_json::from_value(json!([user("next question")])).unwrap(),
+    ))
+    .await;
+    next.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    tick_until(&mut f.app, || requests.lock().unwrap().len() == 6).await;
+    let last = requests.lock().unwrap()[5].clone();
+    assert!(
+        matches!(last.messages.last(),Some(InferenceMessage::User{content,..}) if content=="next question")
+    );
+    assert_eq!(last.messages.len(), 7);
+    assert_eq!(pages(), 3);
+    assert_eq!(
+        f.audits()
+            .iter()
+            .filter(|r| r.content == "toolcall")
+            .count(),
+        1
+    );
+    last.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.agent().turn().is_some() {
+        f.app.tick();
+        tokio::task::yield_now().await;
+        assert!(Instant::now() < deadline);
+    }
+    drive(&mut f.app, driver.finish()).await.unwrap();
 }
 
 #[tokio::test]

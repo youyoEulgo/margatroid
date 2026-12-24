@@ -10,4 +10,6 @@
 
 `try_map_loaded` 可把每批最多 16 个分页引用直接投影成目标类型，无须先保留整个输入的消息树。投影前按原始消息检查预算。
 
+`AgentMessage::validate_for_page()` 约束写入分页的单条消息，不改变临时序列的解码。Assistant 需要非空白正文或有效工具调用；仅 reasoning、usage 或 extension 不能代替正文。`tool_calls` 结束原因要求至少一个调用。每条最多 256 个调用，ID 唯一且不超过 256 字节，名称不超过 64 字节，两者不能全空白，参数须编码 JSON 对象。工具结果保留非空白的调用 ID 与工具名。跨消息的调用配对仍由会话组织及推理入口检查。
+
 工作区测试：`cargo test -p margatroid_message`。`tests/message.rs` 覆盖四变体数组往返、缺省值、非法输入、内容检查、索引切片边界与引用共享。

@@ -118,12 +118,42 @@ pub(crate) fn save_effect(
 ) -> Result<MessageSequence, MessageFailure> {
     if let [one] = result.items()
         && let AgentMessage::Assistant {
-            usage: Some(usage), ..
+            usage,
+            content,
+            tool_calls,
+            reasoning,
+            stop_reason,
+            ..
         } = one.as_ref()
     {
-        storage_core::record_usage(storage, usage).map_err(failed)?;
+        if let Some(usage) = usage {
+            storage_core::record_usage(storage, usage).map_err(failed)?;
+        }
+        // Stale turns and ordinary cancellation can yield no usable output.
+        // Preserve the acknowledgement in memory only, never in the page pool.
+        if tool_calls.is_empty()
+            && content.as_deref().is_none_or(|s| s.trim().is_empty())
+            && (stop_reason.is_none()
+                || (reasoning.is_none()
+                    && usage.is_none()
+                    && content.is_none()
+                    && stop_reason.as_deref() == Some("completed")))
+        {
+            return Ok(result);
+        }
     }
-    let pages = storage_core::with_pages(storage, |p| p.save(&result)).map_err(failed)?;
+    let pages = storage_core::with_pages(storage, |p| p.save(&result)).map_err(|failure| {
+        if failure.kind != storage_core::StorageErrorKind::InvalidRecord {
+            return failed(failure);
+        }
+        let mut error = MessageFailure::new("InvalidMessage", failure.message);
+        if let [one] = result.items()
+            && let AgentMessage::Assistant { request_id, .. } = one.as_ref()
+        {
+            error.request_id = request_id.clone();
+        }
+        error
+    })?;
     Ok(deferred(storage, pages))
 }
 

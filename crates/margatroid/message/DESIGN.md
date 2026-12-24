@@ -45,6 +45,10 @@ TokenUsage：单次用量，结构体
     output_tokens: u64
     cache_hit_tokens: Option<u64>--None输出null
 AgentMessage：单条消息，枚举--对象以type区分变体
+    validate_for_page(&self) -> Result<(), &'static str>--仅分页写入调用，不改变反序列化和临时序列。
+        Assistant须有非空白正文或工具调用；stop_reason若有必须为四个标准值，tool_calls原因必须有调用。
+        每条Assistant最多256个调用；用BTreeSet核对本条内id唯一，id及工具名非空白且分别不超过256、64字节，arguments须解析为JSON对象。
+        ToolCall结果的关联id和工具名非空白。其他变体沿用类型约束。
     into_json(self) -> Result<Value,String>--先take出tag和extension，序列化其余字段，存在时将对象分别移入结果。
     has_data/has_tool_calls/has_reasoning(&self) -> bool--分别检查单条消息的媒体、调用、思考是否非空。
     四个变体各自先声明以下两个字段，直接位于消息对象内：

@@ -89,3 +89,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 不解析 JSON，也不将它放入消息页或 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
 更新扩展不会替换 identity，不变值不执行 UPDATE，不推进记录水位。
 Block 快照及恢复只影响 Block，不改变 Agent 会话状态。
+
+写页时，`PageStore::save` 在事务前校验整批已物化消息；`save_values` 在同一事务中对每条 JSON 先反序列化并调用同一 `AgentMessage::validate_for_page`，再分列插入，任一条非法则整批回滚。无有效正文和工具调用的 Assistant（包括只有思考的中止片段）不能写页。读取旧页、复用页引用和恢复索引不重写数据。`cargo test -p storage_core --test message_layout` 覆盖两条入口。

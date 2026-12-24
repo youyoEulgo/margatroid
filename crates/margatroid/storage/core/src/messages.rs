@@ -113,7 +113,10 @@ pub(crate) fn split(mut message: Value) -> Result<MessageRow, StorageError> {
     use serde::Deserialize;
     let tag = take_map(&mut message, "tag");
     let extension = take_map(&mut message, "extension");
-    AgentMessage::deserialize(&message).map_err(|e| err(K::InvalidRecord, e))?;
+    AgentMessage::deserialize(&message)
+        .map_err(|e| err(K::InvalidRecord, e))?
+        .validate_for_page()
+        .map_err(|e| err(K::InvalidRecord, e))?;
     if let Some(map) = tag {
         message["tag"] = Value::Object(map);
     }
@@ -230,9 +233,6 @@ pub(crate) fn split_typed(message: &AgentMessage) -> Result<MessageRow, StorageE
             stop_reason,
         } => {
             if let Some(reason) = stop_reason {
-                if !valid_stop_reason(reason) {
-                    return Err(err(K::InvalidRecord, "invalid assistant stop reason"));
-                }
                 payload.insert("stop_reason", Field::Text(reason));
             }
             if let Some(id) = request_id {

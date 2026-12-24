@@ -65,7 +65,7 @@ fn usage_counts_successes_not_pages_or_audit_and_survives_reopen() {
     assert!(updates.has_changed().unwrap());
     assert_eq!(*updates.borrow_and_update(), expected);
     append(&storage, vec![record("GET x")]).unwrap();
-    let seq = serde_json::from_value(json!([{"type":"assistant","usage":usage(Some(5))}])).unwrap();
+    let seq = serde_json::from_value(json!([{"type":"assistant","content":"answer","usage":usage(Some(5))}])).unwrap();
     with_pages(&storage, |p| p.save(&seq)).unwrap();
     restore_block(&storage, 1).unwrap();
     assert_eq!(token_usage(&storage), expected);

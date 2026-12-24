@@ -802,6 +802,35 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       selectedMemoryView.value.messages.length >= selectedMemoryView.value.limit,
   );
   const selectedMemoryError = computed(() => selectedMemoryView.value?.error ?? '');
+  const selectedCanContinue = computed(() => {
+    if (connectionStatus.value !== 'online' || !stateReady.value || !agentStateReady.value)
+      return false;
+    const target = currentTarget(false);
+    if (!target) return false;
+    const view = selectedMemoryView.value;
+    if (
+      !view ||
+      !view.loaded ||
+      view.loading ||
+      view.pending ||
+      view.error ||
+      view.workspace !== target.workspace ||
+      view.identity !== agentIdentity(target.agent)
+    )
+      return false;
+    if (!selectedAgentIdle.value) return false;
+    const phase = driverPhase(selectedDriverState.value);
+    if (
+      phase === 'inference' ||
+      phase === 'toolcall' ||
+      phase === 'retry' ||
+      phase === 'compact'
+    )
+      return false;
+    const last = view.messages.at(-1);
+    if (!last) return false;
+    return !(last.type === 'assistant' && last.stop_reason === 'completed');
+  });
   const selectedAbortGuard = computed(() =>
     [...abortGuards.value.values()].find(
       (guard) =>
@@ -1971,6 +2000,30 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     addLog('INFO', 'Compaction request enqueued', 'ui.compact');
     return confirmed;
   }
+  const pendingContinueAgents = new Set<string>();
+  async function continueAgent(): Promise<true> {
+    if (!selectedCanContinue.value) throw new Error('Continue is not available');
+    const target = currentTarget(false);
+    if (!target) throw new Error('Select a running agent explicitly');
+    if (pendingContinueAgents.has(target.agent))
+      throw new Error('Continue request is already in flight');
+    pendingContinueAgents.add(target.agent);
+    try {
+      const result = await request(
+        {
+          type: 'agent.driver.send',
+          id: randomId(),
+          message: { address: target.agent, value: { type: 'continue' } },
+        },
+        target,
+      );
+      const confirmed = requireTrue(result, 'agent.driver.send');
+      addLog('INFO', 'Continue request enqueued', 'ui.continue');
+      return confirmed;
+    } finally {
+      pendingContinueAgents.delete(target.agent);
+    }
+  }
   async function sendMessage(content: string, images: UserImage[] = []): Promise<true> {
     if (!content.trim() && !images.length) throw new Error('Message is empty');
     const target = currentTarget()!;
@@ -2315,6 +2368,19 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const key = `${event.address}:${event.generation}`;
     remember(completedStreams, key);
     const old = streams.value.get(key);
+    // Backend skips assistant messages without body or tool calls. A
+    // thinking-only or empty temporary full must not leave a stale row.
+    const hasBody =
+      typeof event.message.content === 'string' && event.message.content.trim().length > 0;
+    const hasTools = Array.isArray(event.message.tool_calls) && event.message.tool_calls.length > 0;
+    if (!hasBody && !hasTools) {
+      if (old) {
+        const next = new Map(streams.value);
+        next.delete(key);
+        streams.value = next;
+      }
+      return;
+    }
     // full only corrects an existing temporary stream; Block messages are
     // displayed from evaluate results, never appended from full.
     if (!old) return;
@@ -2843,10 +2909,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     updateModelConfig,
     selectModel,
     compactContext,
+    continueAgent,
     sendAgentDriver,
     selectedSessionLogs,
     selectedMemoryView,
     selectedMemoryError,
+    selectedCanContinue,
     memoryHasOlder,
     loadOlderHistory,
     refreshMemoryView,

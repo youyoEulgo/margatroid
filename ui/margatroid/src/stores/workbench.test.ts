@@ -258,6 +258,23 @@ function user(content: string) {
 function operationResult(id: string, data: unknown = true) {
   return { success: true, data, id };
 }
+function partialAssistant(stopReason?: 'length' | 'content_filter' | 'tool_calls') {
+  return {
+    type: 'assistant' as const,
+    content: 'partial',
+    reasoning: null,
+    tool_calls: [],
+    ...(stopReason ? { stop_reason: stopReason } : {}),
+  };
+}
+async function loadMemoryMessages(e, messages: BasicAgentMessage[]) {
+  const refresh = e.store.refreshAgentView();
+  const wire = e.sent.at(-1)!;
+  assert.equal(wire.type, 'agent.evaluate');
+  e.receive(evaluateReply(wire.id, messages));
+  await refresh;
+  await e.tick();
+}
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers                                                        */
@@ -1322,6 +1339,221 @@ test('compactContext surfaces delivery failure without retrying', async () => {
     });
     await assert.rejects(pending, /queue full/);
     assert.equal(e.sent.filter((x) => x.type === 'agent.driver.send').length, 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('continue availability follows only the latest persisted window message', async () => {
+  const e = await setup();
+  try {
+    assert.equal(e.store.selectedMemoryView?.loaded, true);
+    assert.equal(e.store.selectedMemoryView?.messages.length, 0);
+    assert.equal(e.store.selectedCanContinue, false);
+
+    const refresh = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.evaluate');
+    assert.equal(wire.message.expression, '(history + compact + recent)[-50:]');
+    e.receive(evaluateReply(wire.id, [user('hello')]));
+    await refresh;
+    await e.tick();
+    assert.equal(e.store.selectedCanContinue, true);
+
+    // Only an assistant with the exact completed stop reason blocks continuing.
+    await loadMemoryMessages(e, [user('hello'), assistant('done', 'req-1')]);
+    assert.equal(e.store.selectedCanContinue, false);
+
+    for (const stopReason of ['length', 'content_filter', 'tool_calls'] as const) {
+      await loadMemoryMessages(e, [user('hello'), partialAssistant(stopReason)]);
+      assert.equal(e.store.selectedCanContinue, true, `stop_reason=${stopReason}`);
+    }
+    await loadMemoryMessages(e, [user('hello'), partialAssistant()]);
+    assert.equal(e.store.selectedCanContinue, true);
+    await loadMemoryMessages(e, [
+      user('hello'),
+      { type: 'tool_call', tool_call_id: 'call-1', tool_name: 'read_file', content: 'x', failed: false },
+    ]);
+    assert.equal(e.store.selectedCanContinue, true);
+
+    // A temporary stream or notification never overrides the persisted tail.
+    await loadMemoryMessages(e, [user('hello'), assistant('done', 'req-2')]);
+    assert.equal(e.store.selectedCanContinue, false);
+    e.receive(chunk(1, 'partial text', '', 'gen-tail'));
+    e.receive({
+      type: 'agent.driver.notify',
+      address,
+      value: { type: 'error', message: 'not a continuation signal' },
+    });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    assert.equal(e.store.selectedCanContinue, false);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('continue is blocked while loading, failed to refresh, busy, compacting, or disconnected', async () => {
+  const e = await setup();
+  try {
+    await loadMemoryMessages(e, [user('hello')]);
+    assert.equal(e.store.selectedCanContinue, true);
+
+    // A refresh in flight is not trustworthy yet.
+    const refresh = e.store.refreshAgentView();
+    const wire = e.sent.at(-1)!;
+    assert.equal(e.store.selectedCanContinue, false);
+    e.receive({
+      type: 'agent.evaluate.result',
+      id: wire.id,
+      success: false,
+      error: { code: 'Rejected', message: 'context refresh failed' },
+    });
+    await refresh;
+    await e.tick();
+    assert.match(e.store.selectedMemoryError, /context refresh failed/);
+    // The old messages remain, but a failed refresh still forbids continuing.
+    assert.equal(e.store.selectedMemoryView?.messages.length, 1);
+    assert.equal(e.store.selectedCanContinue, false);
+
+    await loadMemoryMessages(e, [user('hello')]);
+    assert.equal(e.store.selectedCanContinue, true);
+
+    e.receive({ type: 'agent.turn.sync', address, turn: 'turn-1' });
+    assert.equal(e.store.selectedAgentIdle, false);
+    assert.equal(e.store.selectedCanContinue, false);
+    e.receive({ type: 'agent.turn.sync', address, turn: null });
+    assert.equal(e.store.selectedCanContinue, true);
+
+    for (const phase of ['inference', 'toolcall', 'retry', 'compact'] as const) {
+      e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase } }] });
+      assert.equal(e.store.selectedCanContinue, false, `phase=${phase}`);
+    }
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    // Leaving compact triggers a fresh window read; continue stays blocked until it lands.
+    assert.equal(e.store.selectedCanContinue, false);
+    const reload = e.sent.at(-1)!;
+    assert.equal(reload.type, 'agent.evaluate');
+    e.receive(evaluateReply(reload.id, [user('hello')]));
+    await e.tick();
+    await e.tick();
+    assert.equal(e.store.selectedCanContinue, true);
+
+    e.store.disconnect();
+    assert.equal(e.store.selectedCanContinue, false);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('continue sends only agent.driver.send continue and prevents duplicate sends', async () => {
+  const e = await setup();
+  try {
+    await assert.rejects(e.store.continueAgent(), /not available/);
+    assert.equal(e.sent.filter((wire) => wire.type === 'agent.driver.send').length, 0);
+
+    await loadMemoryMessages(e, [user('hello'), partialAssistant('length')]);
+    assert.equal(e.store.selectedCanContinue, true);
+    const mark = e.sent.length;
+    const pending = e.store.continueAgent();
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.driver.send');
+    assert.deepEqual(wire.message, { address, value: { type: 'continue' } });
+    assert.equal(e.sent.length, mark + 1);
+    assert.ok(!e.sent.slice(mark).some((item) => item.type === 'agent.message.send'));
+    assert.equal(e.store.selectedMemoryView?.messages.length, 2);
+
+    // A second click while the first request is in flight does not send again.
+    await assert.rejects(e.store.continueAgent(), /already in flight/);
+    assert.equal(e.sent.filter((item) => item.type === 'agent.driver.send').length, 1);
+
+    e.receive({ type: 'agent.driver.send.result', ...operationResult(wire.id) });
+    assert.equal(await pending, true);
+    assert.equal(e.store.selectedMemoryView?.messages.length, 2);
+    assert.equal(e.sent.filter((item) => item.type === 'agent.message.send').length, 0);
+
+    // A delivered completed assistant blocks any further continue request.
+    await loadMemoryMessages(e, [user('hello'), assistant('done', 'req-3')]);
+    assert.equal(e.store.selectedCanContinue, false);
+    const before = e.sent.length;
+    await assert.rejects(e.store.continueAgent(), /not available/);
+    assert.equal(e.sent.length, before);
+
+    // Delivery failure is surfaced without retrying.
+    await loadMemoryMessages(e, [user('again'), partialAssistant()]);
+    const failed = e.store.continueAgent();
+    const failedWire = e.sent.at(-1)!;
+    e.receive({
+      type: 'agent.driver.send.result',
+      id: failedWire.id,
+      success: false,
+      error: { code: 'Rejected', message: 'cannot continue now' },
+    });
+    await assert.rejects(failed, /cannot continue now/);
+    assert.equal(e.sent.filter((item) => item.type === 'agent.driver.send').length, 2);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('empty or thinking-only temporary full is discarded without affecting continue', async () => {
+  const e = await setup();
+  try {
+    await loadMemoryMessages(e, [user('hello')]);
+    assert.equal(e.store.selectedCanContinue, true);
+
+    // Thinking-only chunk followed by an empty full: backend skips persistence,
+    // and the temporary row must not remain visible.
+    e.receive(chunk(1, '', 'thinking only', 'gen-empty'));
+    assert.equal(e.store.visibleMessages.length, 2);
+    e.receive({
+      type: 'agent.message.full.sync',
+      address,
+      turn: 'turn-1',
+      generation: 'gen-empty',
+      tag: null,
+      message: {
+        type: 'assistant',
+        request_id: 'gen-empty',
+        content: '',
+        reasoning: 'thinking only',
+        tool_calls: [],
+        stop_reason: 'completed',
+      },
+    });
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.selectedCanContinue, true);
+    e.receive(chunk(2, 'late text', '', 'gen-empty'));
+    assert.equal(e.store.visibleMessages.length, 1);
+    assert.equal(e.store.selectedCanContinue, true);
+
+    // A full with tool calls but no text is real content and stays visible.
+    e.receive(chunk(1, '', 'planning tools', 'gen-tool'));
+    e.receive({
+      type: 'agent.message.full.sync',
+      address,
+      turn: 'turn-1',
+      generation: 'gen-tool',
+      tag: null,
+      message: {
+        type: 'assistant',
+        request_id: 'gen-tool',
+        content: '',
+        reasoning: '',
+        tool_calls: [{ id: 'call-1', tool_name: 'read_file', arguments: '{}' }],
+        stop_reason: 'tool_calls',
+      },
+    });
+    const toolRow = e.store.visibleMessages.find((message) => message.id === 'gen-tool');
+    assert.ok(toolRow);
+    assert.equal(toolRow?.toolCalls.length, 1);
+
+    // A thinking-only stream that settles without a persisted full is removed
+    // when the Driver leaves the active phase, without changing continue.
+    e.receive(chunk(1, '', 'aborted thinking', 'gen-aborted'));
+    assert.equal(e.store.visibleMessages.some((message) => message.id === 'gen-aborted'), true);
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    assert.equal(e.store.visibleMessages.some((message) => message.id === 'gen-aborted'), false);
+    assert.equal(e.store.selectedCanContinue, true);
   } finally {
     e.cleanup();
   }
@@ -2465,6 +2697,8 @@ test('same-address agent replacement clears memory, stream, notification and usa
     assert.equal(e.store.selectedDriverNotifications.length, 0);
     assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(e.store.selectedMemoryView?.messages.length, 0);
+    assert.equal(e.store.selectedCanContinue, false);
+    await assert.rejects(e.store.continueAgent(), /not available/);
     const fresh = [...e.sent].reverse().find((x) => x.type === 'agent.evaluate')!;
     assert.notEqual(fresh.id, stale.id);
     // The stale request id must not populate the new instance view.

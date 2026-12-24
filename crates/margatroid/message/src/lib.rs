@@ -236,6 +236,56 @@ impl MessageSequence {
     }
 }
 impl AgentMessage {
+    /// Page admission is stricter than decoding transient model or tool inputs.
+    pub fn validate_for_page(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Assistant {
+                content,
+                tool_calls,
+                stop_reason,
+                ..
+            } => {
+                if tool_calls.is_empty() && content.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                    return Err("assistant page requires content or tool calls");
+                }
+                match stop_reason.as_deref() {
+                    Some("tool_calls") if tool_calls.is_empty() => {
+                        return Err("tool_calls stop reason requires calls")
+                    }
+                    None | Some("completed" | "tool_calls" | "length" | "content_filter") => (),
+                    _ => return Err("invalid assistant stop reason"),
+                }
+                if tool_calls.len() > 256 {
+                    return Err("too many assistant tool calls");
+                }
+                let mut ids = std::collections::BTreeSet::new();
+                for call in tool_calls {
+                    if call.id.trim().is_empty()
+                        || call.id.len() > 256
+                        || call.tool_name.trim().is_empty()
+                        || call.tool_name.len() > 64
+                        || !ids.insert(&call.id)
+                    {
+                        return Err("invalid tool call id or name, or duplicate id");
+                    }
+                    if !serde_json::from_str::<Value>(&call.arguments).is_ok_and(|v| v.is_object())
+                    {
+                        return Err("tool call arguments must encode a JSON object");
+                    }
+                }
+            }
+            Self::ToolCall {
+                tool_call_id,
+                tool_name,
+                ..
+            } if tool_call_id.trim().is_empty() || tool_name.trim().is_empty() => {
+                return Err("tool result requires call id and tool name");
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
     pub fn has_tool_calls(&self) -> bool {
         matches!(self,Self::Assistant{tool_calls,..} if !tool_calls.is_empty())
     }

@@ -99,7 +99,7 @@ gateway::dispatch(world: &mut World, target: Entity)
     行为：只对队首try_start，Execute与FinishTurn用Concurrent，其余Serial；不能启动则登记QueueUnlocked回调并返回。
         取出已启动载荷，重验来源、许可令牌和AgentStorage；取动作名，Execute取步骤回合，其余取Agent当前回合。预先向AsyncRuntimeHandle提交监督Future，提交失败不启动领域工作。
         Evaluate捕获ResourceRoots并用默认读取限制调用evaluate_storage；Host将来源交control::prepare。
-        Execute调用handler::prepare_message_effect，步骤成功后spawn_blocking调用data::save_effect，保存或线程失败均返回CommitUnknown。
+        Execute调用handler::prepare_message_effect，步骤成功后spawn_blocking调用data::save_effect，确定的消息准入失败保留InvalidMessage，实际存储或线程失败返回CommitUnknown。
         经oneshot把准备结果、回复端及许可交给监督者并继续尝试队首；交接失败以CleanupFailed调用settle。
         Future等待准备结果；调用者或来源取消时取消操作令牌并继续等原工作，捕获panic为CleanupFailed。
         spawn_blocking调用execute_storage(AppendHistory)追加mcl审计：来源、回合、id、操作名、来源执行实例、成功标志、消息数或错误类别。无法确认则CommitUnknown。调用settle。
@@ -123,7 +123,8 @@ data::pointers(storage: &AgentStorage, pages: &PageStore, messages: MessageSeque
     行为：在调用方的with_pages内遍历entries。Stored来源必须可下转为Batch、same_database成立且偏移有效，直接取PageRef，否则InvalidRequest。
         Inline按Arc::as_ptr去重并记录新项下标；有新项才批量pages.save。按原次序合并已有引用和新页引用，保留重复位置，不重入存储锁。
 data::save_effect(storage: &AgentStorage, result: MessageSequence) -> Result<MessageSequence, MessageFailure>
-    行为：若结果为带usage的单条Assistant，先调用record_usage；再经with_pages调用save，返回deferred封装的结果。
+    行为：若结果为带usage的单条Assistant，先调用record_usage。若无调用且无非空白正文，且stop_reason缺省或为无正文、推理和用量的completed空回执，直接返回临时结果，不建页。
+        其余经with_pages调用save，InvalidRecord转InvalidMessage并在单条Assistant时保留request_id，其他存储失败经failed返回，成功返回deferred封装的结果。
 data::execute(storage: &AgentStorage, action: HostAction, changed: &mut bool) -> Result<HostOutput, MessageFailure>
     行为：changed初值仅BlockEdit、Snapshot、Restore为真。局部write在一次with_pages内先读index_changes，失败则不执行操作；操作成功后再次读取，计数改变或复读失败时设置changed为真，否则为假。
         Create、Set、Append、Insert、Remove、Clear、Move、Take经write执行。Create调用create_block；Set、Append、Insert先用pointers取得引用，再调用set、append、insert。
@@ -142,7 +143,7 @@ handler::prepare_message_effect(world: &mut World, id: &str, target: Entity, can
     行为：调用Dispatch::capture并复制请求id，返回Future。spawn_blocking中调用dispatch_effect；推理使用try_map_loaded，工具调用仅物化单条消息，按原始内容限制64 MiB。
         物化失败返回StorageFailed，线程失败返回CleanupFailed；成功取得步骤Future后在异步侧等待结果。
 handler::dispatch_effect(dispatch: Dispatch, id: &str, target: Entity, cancel: CancellationToken, step: Arc<EffectStep>, input: MessageSequence) -> Result<BoxFuture<Result<MessageSequence, MessageFailure>>, MessageFailure>
-    行为：先检查取消。Inference分批逐项检查取消，经Arc::unwrap_or_clone后project_message，调用已安装的InputPreparation处理独占消息，再次检查取消后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；领域失败经inference_failure转换后附宿主id，回复丢失返回CleanupFailed。
+    行为：先检查取消。Inference分批逐项检查取消，经Arc::unwrap_or_clone后project_message，调用已安装的InputPreparation处理独占消息，再次检查取消后submit_inference，等待回复；成功生成单条Assistant，保留请求id、tag、正文、推理、工具调用、扩展、用量和停止原因；共享请求取消令牌，收到成功回复时已取消且没有调用则省略停止原因；领域失败经inference_failure转换后附宿主id，回复丢失返回CleanupFailed。
         ToolCall要求单条Assistant，调用typed_calls、submit_tools后join_all等待全部message_tool_reply，清理错误优先，按输入顺序构造MessageSequence。
 handler::typed_calls(calls: &[ToolCall]) -> Result<Vec<(InferenceToolCall, Option<String>)>, MessageFailure>
     行为：调用id和工具名均不得为空白，id不得重复。parse_arguments解析JSON，失败时用Null占位并保留该项错误说明。

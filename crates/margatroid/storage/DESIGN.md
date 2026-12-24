@@ -31,7 +31,7 @@ PageStore::create(pool: Connection, index: Connection) -> Result<Self, StorageEr
 PageStore::open(pool: Connection, index: Connection) -> Result<Self, StorageError>
     行为：核对自动提交、池所需DDL、索引精确DDL和pool_identity；依blocks中合法名称与正inode构造预期指针表结构。要求分页编号连续且每个指针都是池内的正整数。
 PageStore::save(&self, messages: &MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
-    行为：拒绝延迟序列；messages::split_typed逐条分列，save_batch经write批量追加。以真实插入行号和池身份构造引用，事务提交后返回。
+    行为：拒绝延迟序列；先对整批逐条调用AgentMessage::validate_for_page，失败返回InvalidRecord；messages::split_typed逐条分列，save_batch经write批量追加。以真实插入行号和池身份构造引用，事务提交后返回。
 PageStore::save_values(values)
     行为：逐条移交messages::split验证并分列，交save_batch在同一批事务中写入。
 PageStore::index_changes(&self) -> Result<u64,StorageError>--只在同一持锁操作内比较指针库total_changes；相同引用替换不写行。
@@ -243,9 +243,9 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     validate(message)
         行为：只接受system、user、assistant、tool_call。非assistant正文为文本；assistant的reasoning与content若存在只能为字符串或null，stop_reason可选completed、tool_calls、length、content_filter。可选tag和extension必须是对象；拒绝sequence、replay、images。
     split(message) -> MessageRow
-        行为：take_map暂取tag和extension对象并原位留空对象，非对象不变；用AgentMessage反序列化校验后放回，validate后移出type、正文、data和tool_calls分列编码，assistant正文为reasoning与content构成的对象，保留缺省与显式null的区别，payload只存剩余元数据。
+        行为：take_map暂取tag和extension对象并原位留空对象，非对象不变；用AgentMessage反序列化并调用validate_for_page后放回，validate后移出type、正文、data和tool_calls分列编码，assistant正文为reasoning与content构成的对象，保留缺省与显式null的区别，payload只存剩余元数据。
     split_typed(message) -> MessageRow
-        行为：按AgentMessage变体分列，校验assistant的stop_reason；借用tag、extension及文本，BTreeMap按键序编码payload和assistant正文，data与tool_calls通过局部Media、Call借用各字符串并按排序键写出，usage经Value保持嵌套键序。
+        行为：按已通过写入检查的AgentMessage变体分列；借用tag、extension及文本，BTreeMap按键序编码payload和assistant正文，data与tool_calls通过局部Media、Call借用各字符串并按排序键写出，usage经Value保持嵌套键序。
     decode(value) -> AgentMessage
         行为：take_map取出tag和extension对象，剩余消息经serde_json::from_value解码，按变体移回两个对象。
     from_row(row) -> MessageRow<Payload>

@@ -366,6 +366,9 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                             .map_err(|e| MessageFailure::new("CommitUnknown", e.to_string()))?
                             .map(HostOutput::Message)
                             .map_err(|e| {
+                                if e.kind == "InvalidMessage" {
+                                    return e;
+                                }
                                 MessageFailure::new(
                                     "CommitUnknown",
                                     format!("effect completed but storage failed: {}", e.message),

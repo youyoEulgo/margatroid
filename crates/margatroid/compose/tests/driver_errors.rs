@@ -358,7 +358,7 @@ impl Fixture {
                             Reference::Block(name) => {
                                 assert!(matches!(
                                     name.as_str(),
-                                    "compact" | "compact_saved" | "recent"
+                                    "history" | "compact" | "compact_saved" | "recent"
                                 ));
                                 ("eval block", json!(state.block(name)))
                             }
@@ -1136,6 +1136,39 @@ async fn fatal_second_call_never_exposes_a_partial_group_in_either_driver_mode()
                 );
             }
             assert!(state.receipts.is_empty());
+        }
+        fixture.close(Some(instance)).await;
+    }
+}
+
+#[tokio::test]
+async fn continue_uses_the_tail_without_appending_or_dispatching_historical_calls() {
+    for tail in [
+        current_user(),
+        json!({"type":"assistant","content":"partial"}),
+        json!({"type":"assistant","content":"cut","stop_reason":"length"}),
+        json!({"type":"assistant","content":"filtered","stop_reason":"content_filter"}),
+        tool_request(),
+        json!({"type":"tool_call","tool_call_id":"prev","tool_name":"test","content":"output","failed":false}),
+    ] {
+        let mut fixture = Fixture::new();
+        let commands = fixture.commands.clone();
+        commands
+            .lock()
+            .unwrap()
+            .blocks
+            .insert("recent".into(), vec![tail.clone()]);
+        let instance = fixture.start(ASSISTANT).await.unwrap();
+        fixture.send(json!({"type":"continue"}));
+        fixture
+            .drive(|| (commands.lock().unwrap().finished == 1).then_some(()))
+            .await;
+        {
+            let state = commands.lock().unwrap();
+            assert_eq!(state.model(), [tail, completed_summary("done")]);
+            assert_eq!(state.inference_turns.len(), 1);
+            assert!(state.receipts.is_empty());
+            assert!(!state.calls.iter().any(|name| name.starts_with("toolcall ")));
         }
         fixture.close(Some(instance)).await;
     }

@@ -230,6 +230,11 @@ impl PageStore {
         if !messages.is_materialized() {
             return Err(err(K::InvalidRequest, "cannot save deferred messages"));
         }
+        // Reject the entire typed batch before opening the write transaction.
+        for item in messages.items() {
+            item.validate_for_page()
+                .map_err(|e| err(K::InvalidRecord, e))?;
+        }
         self.save_batch(
             messages
                 .items()
@@ -705,7 +710,7 @@ mod tests {
         let p = store();
         let refs = p
             .save_values(vec![
-                json!({"type":"assistant", "content":null, "tag":{}, "extension":{
+                json!({"type":"assistant", "content":null, "tool_calls":[{"id":"x","tool_name":"read","arguments":"{}"}], "tag":{}, "extension":{
                     "nested":[null, 1.25, {"type":"\n\"中", "sequence":4}]
                 }}),
                 json!({"type":"user", "content":"\\\t"}),

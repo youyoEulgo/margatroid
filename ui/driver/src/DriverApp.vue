@@ -31,6 +31,7 @@ import {
   Menu,
   MessageSquare,
   PanelRight,
+  Play,
   Plus,
   Send,
   Square,
@@ -95,6 +96,7 @@ const {
   selectedAgentWorking,
   selectedDriverState,
   selectedDriverErrors,
+  selectedCanContinue,
   sidebarTree,
   toolOptions,
   visibleMessages,
@@ -143,6 +145,7 @@ watch(
     composerError.value = "";
     importingImages.value = false;
     submittingMessage.value = false;
+    continuing.value = false;
     uploadMenuOpen.value = false;
     modelMenuOpen.value = false;
     if (imagePicker.value) imagePicker.value.value = "";
@@ -156,6 +159,7 @@ const canEditComposer = computed(
     stateReady.value &&
     selectedAgentIdle.value &&
     !submittingMessage.value &&
+    !continuing.value &&
     !compacting.value,
 );
 async function compactContext() {
@@ -243,6 +247,7 @@ function pasteImages(event: ClipboardEvent) {
 }
 
 const submittingMessage = ref(false);
+const continuing = ref(false);
 const draftInput = ref<HTMLTextAreaElement | null>(null);
 const messageList = ref<HTMLElement | null>(null);
 const conversationPane = ref<HTMLElement | null>(null);
@@ -515,6 +520,38 @@ async function submitMessage() {
     if (generation === draftGeneration) {
       submittingMessage.value = false;
       }
+  }
+}
+
+const showContinueButton = computed(
+  () =>
+    !selectedAgentWorking.value &&
+    !draft.value.trim() &&
+    !draftImages.value.length &&
+    selectedCanContinue.value,
+);
+
+async function continueGeneration() {
+  if (
+    !showContinueButton.value ||
+    !canEditComposer.value ||
+    importingImages.value ||
+    continuing.value
+  )
+    return;
+  const generation = draftGeneration;
+  continuing.value = true;
+  composerError.value = "";
+  try {
+    await store.continueAgent();
+    if (generation !== draftGeneration) return;
+    resumeMessages();
+  } catch (error) {
+    if (generation === draftGeneration)
+      composerError.value =
+        error instanceof Error ? error.message : "Continue failed";
+  } finally {
+    if (generation === draftGeneration) continuing.value = false;
   }
 }
 
@@ -1354,6 +1391,17 @@ const conversationRows = computed<ConversationRow[]>(() => {
               @click="abortTurn"
             >
               <Square :size="14" :stroke-width="0" fill="currentColor" />
+            </button>
+            <button
+              v-else-if="showContinueButton"
+              class="send-button"
+              type="button"
+              title="Continue generation"
+              aria-label="Continue generation"
+              :disabled="!canEditComposer || importingImages || continuing"
+              @click="continueGeneration"
+            >
+              <Play :size="15" fill="currentColor" :stroke-width="0" />
             </button>
             <button
               v-else

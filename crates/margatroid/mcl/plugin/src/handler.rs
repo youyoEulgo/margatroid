@@ -395,7 +395,7 @@ fn dispatch_effect(
                 turn,
                 tag.clone().map(Value::Object),
                 messages,
-                cancel,
+                cancel.clone(),
             )
             .map_err(message_failure)?;
             Ok(async move {
@@ -407,6 +407,9 @@ fn dispatch_effect(
                         err.request_id = Some(id.clone());
                         err
                     })?;
+                // Ordinary turn abort freezes accepted text. Do not persist
+                // the domain's Completed acknowledgement as a final answer.
+                let stopped = cancel.is_cancelled() && response.tool_calls.is_empty();
                 let tool_calls = response
                     .tool_calls
                     .into_iter()
@@ -428,7 +431,7 @@ fn dispatch_effect(
                         output_tokens: usage.output_tokens,
                         cache_hit_tokens: usage.cache_hit_tokens,
                     }),
-                    stop_reason: Some(response.stop_reason.as_str().to_owned()),
+                    stop_reason: (!stopped).then(|| response.stop_reason.as_str().to_owned()),
                 }]))
             }
             .boxed())

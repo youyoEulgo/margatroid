@@ -244,6 +244,99 @@ mod mailbox_compaction {
             .any(|f| f["type"] == "agent.message.full.sync" && f["address"] == address));
     }
 
+    async fn wait_for_frame(
+        socket: &mut Socket,
+        seen: &mut Vec<Value>,
+        start: usize,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(frame) = seen[start..].iter().find(|frame| matches(frame)) {
+                    return frame.clone();
+                }
+                if let tokio_tungstenite::tungstenite::Message::Text(text) =
+                    socket.next().await.unwrap().unwrap()
+                {
+                    seen.push(serde_json::from_str(&text).unwrap());
+                }
+            }
+        })
+        .await
+        .expect("missing stream or Driver state")
+    }
+
+    async fn assert_abort_and_continue(socket: &mut Socket, seen: &mut Vec<Value>, address: &str) {
+        for (prompt, partial) in [("abort thinking", false), ("abort content", true)] {
+            let before = evaluate(socket, seen, address, "recent")
+                .await
+                .as_array()
+                .unwrap()
+                .len();
+            let start = seen.len();
+            request(
+                socket,
+                "agent.message.send",
+                prompt,
+                json!({"address":address,"messages":[{"type":"user","content":prompt}]}),
+                seen,
+            )
+            .await;
+            let chunk = wait_for_frame(socket, seen, start, |f| {
+                f["type"] == "agent.message.chunk.sync" && f["address"] == address
+            })
+            .await;
+            assert_eq!(
+                chunk[if partial { "content" } else { "reasoning" }],
+                "accepted"
+            );
+            request(
+                socket,
+                "agent.turn.abort",
+                &format!("stop-{prompt}"),
+                json!({"address":address,"turn":chunk["turn"]}),
+                seen,
+            )
+            .await;
+            let idle =
+                |f: &Value| {
+                    f["type"] == "agent.sync"
+                        && f["agents"].as_array().unwrap().iter().any(|a| {
+                            a["address"] == address && a["driver_state"]["phase"] == "idle"
+                        })
+                };
+            wait_for_frame(socket, seen, start, idle).await;
+            let rows = evaluate(socket, seen, address, "recent").await;
+            assert_eq!(
+                rows.as_array().unwrap().len(),
+                before + 1 + usize::from(partial)
+            );
+            assert_eq!(rows[before]["content"], prompt);
+            if partial {
+                assert_eq!(rows[before + 1]["content"], "accepted");
+                assert!(rows[before + 1].get("stop_reason").is_none());
+            }
+            let start = seen.len();
+            request(
+                socket,
+                "agent.driver.send",
+                &format!("continue-{prompt}"),
+                json!({"address":address,"value":{"type":"continue"}}),
+                seen,
+            )
+            .await;
+            wait_for_frame(socket, seen, start, idle).await;
+            let resumed = evaluate(socket, seen, address, "recent").await;
+            assert_eq!(
+                resumed.as_array().unwrap().len(),
+                rows.as_array().unwrap().len() + 1
+            );
+            let last = resumed.as_array().unwrap().last().unwrap();
+            assert_eq!(last["content"], "manual summary");
+            assert_eq!(last["stop_reason"], "completed");
+        }
+    }
+
     #[tokio::test]
     async fn driver_send_compacts_without_a_turn_and_preserves_subagent_lifecycle() {
         let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -281,6 +374,7 @@ mod mailbox_compaction {
             let entered = child_entered.clone();
             let release = child_release.clone();
             let model = std::thread::spawn(move || {
+                let mut interrupted = std::collections::HashSet::new();
                 while !stopped.load(Ordering::Acquire) {
                     let (mut socket, _) = match listener.accept() {
                         Ok(value) => value,
@@ -314,6 +408,17 @@ mod mailbox_compaction {
                     let attempt = observed_attempts.fetch_add(1, Ordering::AcqRel);
                     let messages = body["messages"].as_array().unwrap();
                     let last = messages.last().unwrap();
+                    if let Some(prompt @ ("abort thinking" | "abort content")) = last["content"].as_str() {
+                        if interrupted.insert(prompt.to_owned()) {
+                            let key = if prompt == "abort thinking" { "reasoning_content" } else { "content" };
+                            let fragment = json!({"choices":[{"index":0,"delta":{"role":"assistant",(key):"accepted"}}]});
+                            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {fragment}\n\n").unwrap();
+                            // Hold the SSE response open until the real abort closes it.
+                            socket.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+                            let _ = socket.read(&mut [0u8; 1]);
+                            continue;
+                        }
+                    }
                     if last["content"] == "quota probe" {
                         let error = json!({"error": {
                             "code":"insufficient_quota",
@@ -1560,6 +1665,7 @@ mod mailbox_compaction {
                 before_config["initialization"]["custom"]
             );
             assert_quota_notification(&mut socket, &mut seen, &address).await;
+            assert_abort_and_continue(&mut socket, &mut seen, &address).await;
             request(
                 &mut socket,
                 "agent.archive",

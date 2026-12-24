@@ -1070,7 +1070,7 @@ fn repeated_window_exports_preserve_fragmented_metadata_and_release_each_respons
     let stress = std::env::var_os("MARGATROID_MEMORY_STRESS").is_some();
     let (count, rounds) = if stress { (1024, 20) } else { (32, 2) };
     let ranges = (0..count).map(|i| [i, 1]).collect::<Vec<_>>();
-    let entry = json!({"type":"assistant","reasoning":"x".repeat(count),"tool_calls":[],
+    let entry = json!({"type":"assistant","content":"answer","reasoning":"x".repeat(count),"tool_calls":[],
         "extension":{"first":ranges,"second":ranges}});
     let page = serde_json::from_value(json!([entry])).unwrap();
     storage_core::with_pages(storage, |pages| {

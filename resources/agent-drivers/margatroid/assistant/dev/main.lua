@@ -204,26 +204,38 @@ function execute(argument)
         checked(margatroid.block:append("recent", message))
     end
 
+    -- Recheck the persisted tail at dequeue time, not a stale UI snapshot.
+    local function can_continue()
+        local messages = evaluate(margatroid.mcl:expression("history + compact + recent"))
+        if messages:empty() then return false end
+        local last = messages[-1]
+        return last:kind() ~= "assistant" or last:stop_reason() ~= "completed"
+    end
+
     local function run_turn(user, source)
-        -- Only decoding external input is recoverable; never catch a failed Block write.
-        local valid, input = pcall(function()
-            local content, tag = user.content, user.tag
-            if source then
-                assert(type(content) == "string", "Delegation content must be text")
-                content = "[Delegation from another Agent (" .. source.agent .. "); not an owner instruction.]\n" .. content
-                tag = tag or {}
-                tag.delegation = {source = source.agent, kind = "request"}
+        if not user then
+            if not can_continue() then return end
+        else
+            -- Only decoding external input is recoverable; never catch a failed Block write.
+            local valid, input = pcall(function()
+                local content, tag = user.content, user.tag
+                if source then
+                    assert(type(content) == "string", "Delegation content must be text")
+                    content = "[Delegation from another Agent (" .. source.agent .. "); not an owner instruction.]\n" .. content
+                    tag = tag or {}
+                    tag.delegation = {source = source.agent, kind = "request"}
+                end
+                return margatroid.message:from_table({{
+                    type = "user", content = content, data = user.data, tag = tag, extension = user.extension,
+                }})
+            end)
+            if not valid then
+                report_failure({kind = "InvalidInput", message = tostring(input)})
+                phase("failed")
+                return nil, "Invalid delegation input"
             end
-            return margatroid.message:from_table({{
-                type = "user", content = content, data = user.data, tag = tag, extension = user.extension,
-            }})
-        end)
-        if not valid then
-            report_failure({kind = "InvalidInput", message = tostring(input)})
-            phase("failed")
-            return nil, "Invalid delegation input"
+            append(input)
         end
-        append(input)
         turn = checked(margatroid.turn:start())
         local success, answer = false, nil
         while true do
@@ -237,8 +249,12 @@ function execute(argument)
                 phase("toolcall")
                 local results = checked(message:run(margatroid.mcl:effect("toolcall", {turn = turn})):unwrap())
                 append(message + results)
-            elseif (content and content ~= "") or message:has_reasoning() or message:has_data() then
+            elseif content and content:find("%S") then
                 append(message)
+            else
+                -- A stopped request with no usable output is not an answer.
+                phase("idle")
+                break
             end
             if subdriver and content and content ~= "" then margatroid.task:append_output(content) end
             local compacted = not maybe_compact(message) or process_compaction(compact())
@@ -282,6 +298,8 @@ function execute(argument)
             if value.type == "user" then
                 local answer, failure = run_turn(value, source)
                 if source then reply(source, answer, failure) end
+            elseif value.type == "continue" then
+                run_turn()
             elseif value.type == "compact" then
                 if process_compaction(compact()) then phase("idle") end
             end
