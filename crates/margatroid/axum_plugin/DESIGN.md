@@ -102,10 +102,12 @@ axum_result_system(world: &mut World)
 
 私有：
 ```text
+low_latency(listener: TcpListener) -> TapIo<TcpListener, impl FnMut(&mut TcpStream)>
+    行为：ListenerExt::tap_io 对每条新接入的服务端 TCP 流调用 set_nodelay(true)，失败用 tracing::warn 记录错误并继续交付连接。
 run_axum(context: AxumContext) -> Future<Output = Result<AxumStopped, AxumTaskError>>
     行为：
         取出CompletionOwner，捕获serve(context)的panic并转为Panicked。serve内TcpListener::bind；成功取得真实SocketAddr写入共享句柄并发送AxumStarted。
-        将AxumLifetime作为Extension注入Router，运行axum::serve(...).with_graceful_shutdown(...)。
+        将AxumLifetime作为Extension注入Router，运行axum::serve(low_latency(listener), ...).with_graceful_shutdown(...)。
         收到停止请求或serve错误时取消共享shutdown；各插件handler自行响应并关闭连接。
         停止接收后等待普通HTTP请求和升级注册收口；关闭connections tracker并等待已登记Future全部退出，只有此后确认AxumStopped。
         Axum升级回调不会自动受HTTP graceful shutdown等待，因此guard必须在on_upgrade注册前建立，再移入回调；socket在回调时才可用，不在升级前调用需要socket的serve_connection。握手失败释放预登记guard，避免关闭时遗漏或永久等待。
@@ -151,7 +153,7 @@ Margatroid App
 └── UiPlugin--提供静态Router
 
 异步任务run_axum
-├── TcpListener + 合并后的原生Router
+├── TapIo<TcpListener, ...> + 合并后的原生Router
 ├── graceful shutdown Future
 └── AxumLifetime
     ├── shutdown token

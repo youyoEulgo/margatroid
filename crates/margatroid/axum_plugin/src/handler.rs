@@ -1,8 +1,11 @@
 use std::panic::AssertUnwindSafe;
 
-use axum::Extension;
+use axum::{
+    serve::{ListenerExt, TapIo},
+    Extension,
+};
 use futures_util::FutureExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::types::{AxumContext, AxumStarted, AxumStopped, AxumTaskError};
 use crate::{AxumError, AxumErrorKind, AxumHandle};
@@ -32,6 +35,16 @@ pub(crate) async fn run_axum(mut context: AxumContext) -> Result<AxumStopped, Ax
     result.map(|()| AxumStopped).map_err(AxumTaskError)
 }
 
+// Configure the server side before HTTP handling or a WebSocket upgrade.
+// A failed latency optimization must not terminate the listener.
+fn low_latency(listener: TcpListener) -> TapIo<TcpListener, impl FnMut(&mut TcpStream)> {
+    listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::warn!(%error, "failed to set TCP_NODELAY on incoming connection");
+        }
+    })
+}
+
 async fn serve(context: AxumContext) -> Result<(), AxumError> {
     let listener = TcpListener::bind(context.bind)
         .await
@@ -44,7 +57,7 @@ async fn serve(context: AxumContext) -> Result<(), AxumError> {
     let lifetime = context.handle.lifetime();
     let shutdown = lifetime.shutdown.clone();
     axum::serve(
-        listener,
+        low_latency(listener),
         context
             .router
             .layer(Extension(lifetime))
@@ -64,6 +77,25 @@ impl Drop for CompletionOwner {
                 AxumErrorKind::Cancelled,
                 "Axum service task dropped before cleanup completed",
             )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::serve::Listener;
+
+    #[tokio::test]
+    async fn nodelay_is_enabled_on_every_accepted_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut listener = low_latency(listener);
+        for _ in 0..3 {
+            let client = TcpStream::connect(address).await.unwrap();
+            let (server, peer) = listener.accept().await;
+            assert_eq!(peer, client.local_addr().unwrap());
+            assert!(server.nodelay().unwrap());
         }
     }
 }

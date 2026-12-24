@@ -36,6 +36,8 @@ fn main() {
 
 handler 沿用 Axum 的响应、State、Extension 与提取器接口。服务通过 `ConnectInfo<SocketAddr>` 提供真实对端地址，并将 `AxumLifetime` 注入 Extension。
 
+监听器在每次接受 TCP 连接后、HTTP 请求处理前启用 `TCP_NODELAY`，减少连续小帧等待确认的延迟。HTTP 和升级后的 WebSocket 共用这一设置，不影响出站连接。若系统拒绝设置，记录警告并继续服务。`cargo test -p axum_plugin` 覆盖服务端连接选项与服务生命周期。
+
 ## 关闭 HTTP 与升级连接
 
 通过 World 取得并克隆 `AxumHandle`，调用 `request_shutdown()` 广播停止信号。普通 HTTP 请求完成后，服务继续等待已登记的工作；`wait_stopped().await` 返回最终 `Result<(), AxumError>`，同步调用方可查询 `is_stopped()` 与 `result()`。
