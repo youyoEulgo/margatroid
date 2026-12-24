@@ -108,3 +108,58 @@ fn rollback_never_publishes_or_retains_usage() {
     close_storage(&storage).unwrap();
     assert_eq!(token_usage(&open(dir.path())), expected);
 }
+
+#[test]
+fn inference_pages_and_usage_commit_together_but_rejected_pages_still_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open(dir.path());
+    let db = Connection::open(dir.path().join("state.sqlite")).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let count = || {
+        db.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, u64>(0))
+            .unwrap()
+    };
+    let mut updates = subscribe_usage(&storage);
+    let message = |content| {
+        serde_json::from_value(
+            json!([{"type":"assistant","content":content,"usage":usage(Some(2))}]),
+        )
+        .unwrap()
+    };
+    let before = version();
+    let refs = save_with_usage(&storage, &message("ok"), &usage(Some(2))).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(count(), 1);
+    assert_eq!(version(), before + 1);
+    assert_eq!(updates.borrow_and_update().revision, 1);
+    assert_eq!(
+        save_with_usage(&storage, &message(" "), &usage(None))
+            .unwrap_err()
+            .kind,
+        StorageErrorKind::InvalidRecord
+    );
+    assert_eq!(updates.borrow_and_update().revision, 2);
+    for (i, action) in ["FAIL", "ROLLBACK"].iter().enumerate() {
+        db.execute_batch(&format!("CREATE TRIGGER reject_page AFTER INSERT ON pages BEGIN SELECT RAISE({action},'reject page'); END;")).unwrap();
+        let failure = save_with_usage(&storage, &message("fails"), &usage(None)).unwrap_err();
+        assert!(failure.message.contains("reject page"));
+        assert_eq!(count(), 1);
+        assert_eq!(updates.borrow_and_update().revision, 3 + i as u64);
+        db.execute_batch("DROP TRIGGER reject_page").unwrap();
+    }
+    db.execute_batch("CREATE TRIGGER reject_usage AFTER UPDATE ON agent_usage BEGIN SELECT RAISE(ABORT,'reject usage'); END;").unwrap();
+    assert!(save_with_usage(&storage, &message("reject"), &usage(None)).is_err());
+    assert_eq!(count(), 1);
+    assert!(!updates.has_changed().unwrap());
+    db.execute_batch("DROP TRIGGER reject_usage").unwrap();
+    close_storage(&storage).unwrap();
+    let reopened = open(dir.path());
+    let total = token_usage(&reopened);
+    assert_eq!(
+        (total.revision, total.input_tokens, total.cache_hit_tokens),
+        (4, 40, 2)
+    );
+}

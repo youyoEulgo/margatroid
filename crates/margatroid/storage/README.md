@@ -44,7 +44,7 @@ Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用�
 
 `StorageRequest` 由 [plugin](plugin/README.md) 调用 `AsyncRuntimeHandle::spawn` 提交。运行时拒绝提交时，原 oneshot 收到 `WorkerFailed`。提交成功不代表写入已完成；后台任务等待 blocking worker 真实退出后直接回复原 oneshot，无需额外一帧。
 
-每次推理成功时，调用方将 `margatroid_message::TokenUsage` 交给 `record_usage` 一次。管理库只更新一行累计值，不按消息页计费。`token_usage` 读取当前汇总，`subscribe_usage` 订阅确认提交后的完整汇总。回档不改变用量。
+推理用量和结果页通过 `save_with_usage` 一次提交；只有用量时调用 `record_usage`，二者不能重复计量。管理库只更新一行累计值，不按消息页计费。`token_usage` 读取当前汇总，`subscribe_usage` 订阅确认提交后的完整汇总。回档不改变用量。
 
 同一开放管理库的重复打开与句柄克隆共享连接、页池、当前指针库和受理锁。设置使用额外的文件锁协调读改写。关闭使全部共享句柄退休，等待持锁操作结束并关闭 PageStore 及管理连接；成功后重开建立独立共享状态。
 

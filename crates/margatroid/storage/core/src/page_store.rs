@@ -36,6 +36,44 @@ pub struct PageStore {
     retired: AtomicBool,
 }
 
+/// Commit inference accounting and its immutable pages on the same pool connection.
+/// A rejected page never cancels billable usage. Never retry an ambiguous commit.
+pub fn save_with_usage(
+    storage: &AgentStorage,
+    messages: &MessageSequence,
+    usage: &margatroid_message::TokenUsage,
+) -> Result<MessageSequence<PageRef>, StorageError> {
+    with_pages(storage, |pages| {
+        let validation = PageStore::validate_batch(messages);
+        let mut updated = false;
+        let saved = pages.write(&pages.pool, || {
+            let total = update_usage(&pages.pool, usage)?;
+            updated = true;
+            // Invalid messages are not inserted, but their usage must commit.
+            let result = match validation {
+                Ok(()) => Ok(pages.insert_typed(messages)?),
+                Err(error) => Err(error),
+            };
+            Ok((total, result))
+        });
+        match saved {
+            Ok((total, result)) => {
+                publish_usage(&storage.database.shared, total);
+                result
+            }
+            Err(error) => {
+                // The page insert or COMMIT failed after the counter update. Only
+                // a confirmed rollback permits a fresh accounting-only transaction.
+                if updated && !pages.is_retired() && pages.pool.is_autocommit() {
+                    let total = pages.write(&pages.pool, || update_usage(&pages.pool, usage))?;
+                    publish_usage(&storage.database.shared, total);
+                }
+                Err(error)
+            }
+        }
+    })
+}
+
 const READ_LIMIT: usize = 64 * 1024 * 1024;
 
 struct CountBytes<W> {
@@ -222,11 +260,7 @@ impl PageStore {
         result
     }
 
-    /// Publish IDs only after the entire page batch has committed.
-    pub fn save(
-        &self,
-        messages: &MessageSequence,
-    ) -> Result<MessageSequence<PageRef>, StorageError> {
+    fn validate_batch(messages: &MessageSequence) -> Result<(), StorageError> {
         if !messages.is_materialized() {
             return Err(err(K::InvalidRequest, "cannot save deferred messages"));
         }
@@ -235,7 +269,23 @@ impl PageStore {
             item.validate_for_page()
                 .map_err(|e| err(K::InvalidRecord, e))?;
         }
-        self.save_batch(
+        Ok(())
+    }
+
+    /// Publish IDs only after the entire page batch has committed.
+    pub fn save(
+        &self,
+        messages: &MessageSequence,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        Self::validate_batch(messages)?;
+        self.write(&self.pool, || self.insert_typed(messages))
+    }
+
+    fn insert_typed(
+        &self,
+        messages: &MessageSequence,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        self.insert_batch(
             messages
                 .items()
                 .iter()
@@ -247,44 +297,49 @@ impl PageStore {
         &self,
         values: Vec<serde_json::Value>,
     ) -> Result<MessageSequence<PageRef>, StorageError> {
-        self.save_batch(values.into_iter().map(messages::split))
+        self.write(&self.pool, || {
+            self.insert_batch(values.into_iter().map(messages::split))
+        })
     }
 
-    fn save_batch(
+    fn insert_batch(
         &self,
         messages: impl ExactSizeIterator<Item = Result<messages::MessageRow, StorageError>>,
     ) -> Result<MessageSequence<PageRef>, StorageError> {
-        self.write(&self.pool, || {
-            // Time belongs to the immutable page, not the incoming message.
-            // A replacement uses this same path; moving a reference never does.
-            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)
-                .map_err(write_err)?.as_millis()).map_err(write_err)?;
-            let mut insert = self
-                .pool
-                .prepare(
-                    "INSERT INTO pages(role,content,data,tool_call,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
-                )
+        // Time belongs to the immutable page, not the incoming message.
+        // A replacement uses this same path; moving a reference never does.
+        let now = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(write_err)?
+                .as_millis(),
+        )
+        .map_err(write_err)?;
+        let mut insert = self
+            .pool
+            .prepare(
+                "INSERT INTO pages(role,content,data,tool_call,payload,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+            )
+            .map_err(write_err)?;
+        let mut refs = Vec::with_capacity(messages.len());
+        for item in messages {
+            let row = item?;
+            let id = insert
+                .insert(params![
+                    row.role,
+                    row.content,
+                    row.data,
+                    row.tool_call,
+                    row.payload,
+                    now
+                ])
                 .map_err(write_err)?;
-            let mut refs = Vec::with_capacity(messages.len());
-            for item in messages {
-                let row = item?;
-                let id = insert
-                    .insert(params![
-                        row.role,
-                        row.content,
-                        row.data,
-                        row.tool_call,
-                        row.payload,
-                        now
-                    ])
-                    .map_err(write_err)?;
-                refs.push(PageRef {
-                    pool: self.identity,
-                    id,
-                });
-            }
-            Ok(MessageSequence::from_items(refs))
-        })
+            refs.push(PageRef {
+                pool: self.identity,
+                id,
+            });
+        }
+        Ok(MessageSequence::from_items(refs))
     }
 
     /// Resolve each distinct ID once per call; the store retains no materialized data.
@@ -399,16 +454,55 @@ impl PageStore {
         })
     }
 
-    pub fn read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError> {
+    pub fn block_len(&self, name: &str) -> Result<usize, StorageError> {
         let inode = self.inode(name)?;
+        self.index
+            .query_row(&format!("SELECT count(*) FROM block_{inode}"), [], |r| {
+                r.get(0)
+            })
+            .map_err(read_err)
+    }
+
+    pub fn read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError> {
+        self.query_refs(name, false, 0, -1)
+    }
+
+    /// `len` is the count from the same locked view. Positions can have gaps.
+    pub fn read_range(
+        &self,
+        name: &str,
+        len: usize,
+        range: std::ops::Range<usize>,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        if range.start > range.end || range.end > len {
+            return Err(err(K::InvalidRange, "invalid Block range"));
+        }
+        let tail = len - range.end;
+        let count = i64::try_from(range.len()).map_err(read_err)?;
+        let refs = self.query_refs(name, tail < range.start, tail.min(range.start), count)?;
+        if refs.len() != range.len() {
+            return Err(read_err("incomplete Block range"));
+        }
+        Ok(refs)
+    }
+
+    fn query_refs(
+        &self,
+        name: &str,
+        backwards: bool,
+        skip: usize,
+        count: i64,
+    ) -> Result<MessageSequence<PageRef>, StorageError> {
+        let inode = self.inode(name)?;
+        let order = if backwards { "DESC" } else { "ASC" };
         let mut stmt = self
             .index
             .prepare(&format!(
-                "SELECT page_id FROM block_{inode} ORDER BY position"
+                "SELECT page_id FROM block_{inode} ORDER BY position {order} LIMIT ?1 OFFSET ?2"
             ))
             .map_err(read_err)?;
-        let refs = stmt
-            .query_map([], |r| {
+        let mut refs = stmt
+            .query_map(params![count, skip], |r| {
                 Ok(PageRef {
                     pool: self.identity,
                     id: r.get(0)?,
@@ -417,7 +511,14 @@ impl PageStore {
             .map_err(read_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(read_err)?;
+        if backwards {
+            refs.reverse();
+        }
         Ok(MessageSequence::from_items(refs))
+    }
+
+    pub fn first(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError> {
+        self.query_refs(name, false, 0, 1)
     }
 
     pub fn append(&self, name: &str, refs: &MessageSequence<PageRef>) -> Result<(), StorageError> {
@@ -584,6 +685,32 @@ mod tests {
     }
     fn messages(value: Value) -> MessageSequence {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn bounded_reads_use_logical_offsets_even_after_deletions() {
+        let store = store();
+        store.create_block("a").unwrap();
+        let input = messages(json!([{"type":"user","content":"a"},{"type":"user","content":"b"}]));
+        let ids = store.save(&input).unwrap();
+        for _ in 0..5 {
+            store.append("a", &ids).unwrap();
+        }
+        store.edit("a", 6, None).unwrap();
+        store.edit("a", 2, None).unwrap();
+        let all = store.read("a").unwrap();
+        let len = store.block_len("a").unwrap();
+        assert_eq!(len, 8);
+        for start in 0..=len {
+            for end in start..=len {
+                assert_eq!(
+                    store.read_range("a", len, start..end).unwrap().items(),
+                    &all.items()[start..end]
+                );
+            }
+        }
+        assert!(store.read_range("a", len, 0..len + 1).is_err());
+        assert!(store.block_len("missing").is_err());
     }
 
     #[test]

@@ -1443,22 +1443,106 @@ test('stream replacement matches request_id and not identical content', async ()
   }
 });
 
-test('loading older context expands the evaluate window', async () => {
+test('older pages request only missing positions and preserve duplicate suffix keys', async () => {
   const e = await setup();
   try {
     const first = e.store.refreshAgentView();
-    const wire = e.sent.at(-1)!;
     const fifty = Array.from({ length: 50 }, (_, i) => user(`m${i}`));
-    e.receive(evaluateReply(wire.id, fifty));
+    e.receive(evaluateReply(e.sent.at(-1)!.id, fifty));
     await first;
-    assert.equal(e.store.memoryHasOlder, true);
+    const keys = e.store.visibleMessages.map((m) => m.key);
     e.store.loadOlderHistory();
     const next = e.sent.at(-1)!;
-    assert.equal(next.type, 'agent.evaluate');
-    assert.match(String(next.message.expression), /\[-100:\]/);
+    assert.equal(next.message.expression, '(history + compact + recent)[-100:-50]');
+    e.store.loadOlderHistory();
+    assert.equal(e.sent.at(-1)!.id, next.id);
     e.receive(evaluateReply(next.id, fifty));
     await e.tick();
+    assert.equal(e.store.visibleMessages.length, 100);
+    assert.deepEqual(e.store.visibleMessages.slice(50).map((m) => m.key), keys);
+    assert.equal(new Set(e.store.visibleMessages.map((m) => m.key)).size, 100);
+    e.store.loadOlderHistory();
+    const last = e.sent.at(-1)!;
+    assert.equal(last.message.expression, '(history + compact + recent)[-150:-100]');
+    e.receive(evaluateReply(last.id, [user('oldest')]));
+    await e.tick();
     assert.equal(e.store.memoryHasOlder, false);
+    assert.equal(e.store.visibleMessages.length, 101);
+    assert.equal(e.store.visibleMessages[0]!.content, 'oldest');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('twenty uninterrupted history pages transfer exactly one thousand positions', async () => {
+  const e = await setup();
+  try {
+    for (let i = 0; i < 20; i++) {
+      if (i) e.store.loadOlderHistory();
+      else void e.store.refreshAgentView();
+      const wire = e.sent.at(-1)!;
+      const start = 1000 - 50 * (i + 1);
+      const end = i ? String(-50 * i) : '';
+      assert.equal(wire.message.expression, `(history + compact + recent)[${start - 1000}:${end}]`);
+      e.receive(evaluateReply(wire.id, Array.from({ length: 50 }, (_, j) => user(`m${start + j}`))));
+      await e.tick();
+    }
+    assert.deepEqual(e.store.visibleMessages.map((m) => m.content),
+      Array.from({ length: 1000 }, (_, i) => `m${i}`));
+    e.receive(blockSync(1));
+    const refresh = e.sent.at(-1)!;
+    assert.equal(refresh.message.expression, '(history + compact + recent)[-1000:]');
+    e.receive(evaluateReply(refresh.id, [user('after restore')]));
+    await e.tick();
+    assert.equal(e.store.visibleMessages.length, 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('older page failure can retry the same range and an empty page ends pagination', async () => {
+  const e = await setup();
+  try {
+    const first = e.store.refreshAgentView();
+    e.receive(evaluateReply(e.sent.at(-1)!.id, Array.from({ length: 50 }, () => user('same'))));
+    await first;
+    e.store.loadOlderHistory();
+    const failed = e.sent.at(-1)!;
+    e.receive({ type: 'agent.evaluate.result', id: failed.id, success: false,
+      error: { code: 'StorageFailed', message: 'failed' } });
+    await e.tick();
+    assert.equal(e.store.memoryHasOlder, true);
+    e.store.loadOlderHistory();
+    const retry = e.sent.at(-1)!;
+    assert.notEqual(retry.id, failed.id);
+    assert.equal(retry.message.expression, failed.message.expression);
+    e.receive(evaluateReply(retry.id, []));
+    await e.tick();
+    assert.equal(e.store.visibleMessages.length, 50);
+    assert.equal(e.store.memoryHasOlder, false);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('block changes during an older page invalidate the splice and refresh the snapshot', async () => {
+  const e = await setup();
+  try {
+    const first = e.store.refreshAgentView();
+    e.receive(evaluateReply(e.sent.at(-1)!.id, Array.from({ length: 50 }, () => user('existing'))));
+    await first;
+    e.store.loadOlderHistory();
+    const stale = e.sent.at(-1)!;
+    e.receive(blockSync(3));
+    e.receive(blockSync(4));
+    e.receive(evaluateReply(stale.id, [user('stale')]));
+    await e.tick();
+    const refresh = e.sent.at(-1)!;
+    assert.equal(refresh.message.expression, '(history + compact + recent)[-50:]');
+    assert.equal(e.store.visibleMessages.length, 50);
+    e.receive(evaluateReply(refresh.id, [user('restored')]));
+    await e.tick();
+    assert.deepEqual(e.store.visibleMessages.map((m) => m.content), ['restored']);
   } finally {
     e.cleanup();
   }

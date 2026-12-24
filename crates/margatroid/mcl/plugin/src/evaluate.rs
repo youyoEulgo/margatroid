@@ -12,32 +12,72 @@ pub async fn evaluate_storage(
     cancel: CancellationToken,
     storage: storage_core::AgentStorage,
 ) -> Result<MessageSequence, MclError> {
-    let names = expression.references();
-    let token = cancel.clone();
-    let mut blocks = tokio::task::spawn_blocking(move || {
-        storage_core::with_pages(&storage, |pages| {
-            let mut result = std::collections::BTreeMap::new();
-            for key in names {
-                if token.is_cancelled() {
-                    break;
-                }
-                if let Reference::Block(name) = key {
-                    let refs = pages.read(&name)?;
-                    result.insert(name, crate::data::deferred(&storage, refs));
-                }
+    tokio::task::spawn_blocking(move || {
+        // Resource I/O must not hold the Agent storage gate. Freeze the Block
+        // counts and every selected page ID together under a single gate below.
+        let mut resources = std::collections::BTreeMap::new();
+        let mut budget = Budget(64 * 1024 * 1024);
+        check(&cancel)?;
+        for source in expression.references() {
+            if let Reference::Resource(address) = source {
+                check(&cancel)?;
+                let messages = resource(&roots, &limits, &address)?;
+                budget.charge(&messages)?;
+                resources.insert(address, messages);
             }
-            Ok(result)
+        }
+        let failed = |e: storage_core::StorageError| {
+            MclError::new(MclErrorKind::StorageFailed, e.to_string())
+        };
+        let result = storage_core::with_pages(&storage, |pages| {
+            Ok(expression.eval_ranges(
+                |key| {
+                    check(&cancel)?;
+                    match key {
+                        Reference::Block(name) => pages.block_len(name).map_err(failed),
+                        Reference::Resource(address) => Ok(resources[address].len()),
+                    }
+                },
+                |key, len, range| {
+                    check(&cancel)?;
+                    match key {
+                        Reference::Block(name) => {
+                            let refs = pages.read_range(name, len, range).map_err(failed)?;
+                            Ok(crate::data::deferred(&storage, refs))
+                        }
+                        Reference::Resource(address) => Ok(resources[address]
+                            .slice(Some(range.start as i64), Some(range.end as i64))),
+                    }
+                },
+            ))
         })
+        .map_err(failed)??;
+        check(&cancel)?;
+        Ok(result)
     })
     .await
     .map_err(|e| MclError::new(MclErrorKind::CleanupFailed, e.to_string()))?
-    .map_err(|e| MclError::new(MclErrorKind::StorageFailed, e.to_string()))?;
-    evaluate(expression, roots, limits, cancel, move |name| {
-        blocks
-            .remove(name)
-            .ok_or_else(|| MclError::new(MclErrorKind::StorageFailed, "missing Block"))
-    })
-    .await
+}
+
+fn check(cancel: &CancellationToken) -> Result<(), MclError> {
+    if cancel.is_cancelled() {
+        return Err(MclError::new(
+            MclErrorKind::Cancelled,
+            "evaluation cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn resource(
+    roots: &ResourceRoots,
+    limits: &PromptReadLimits,
+    address: &str,
+) -> Result<MessageSequence, MclError> {
+    let path = resolve_file(&roots.message, address)
+        .map_err(|e| MclError::new(MclErrorKind::SourceInvalid, e.to_string()))?;
+    read_message_resource(&path, limits)
+        .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))
 }
 
 /// Resolve one snapshot on a blocking worker. The caller supplies the target's
@@ -50,39 +90,20 @@ pub async fn evaluate(
     mut read_block: impl FnMut(&str) -> Result<MessageSequence, MclError> + Send + 'static,
 ) -> Result<MessageSequence, MclError> {
     tokio::task::spawn_blocking(move || {
-        let check = || {
-            if cancel.is_cancelled() {
-                return Err(MclError::new(
-                    MclErrorKind::Cancelled,
-                    "evaluation cancelled",
-                ));
-            }
-            Ok(())
-        };
-        let mut bytes = 64 * 1024 * 1024usize;
-        check()?;
+        let mut budget = Budget(64 * 1024 * 1024);
+        check(&cancel)?;
         let result = expression.eval_with(|key| {
-            check()?;
+            check(&cancel)?;
             let value = match key {
                 Reference::Block(name) => read_block(name)?,
-                Reference::Resource(address) => {
-                    let path = resolve_file(&roots.message, address)
-                        .map_err(|e| MclError::new(MclErrorKind::SourceInvalid, e.to_string()))?;
-                    read_message_resource(&path, &limits)
-                        .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))?
-                }
+                Reference::Resource(address) => resource(&roots, &limits, address)?,
             };
-            if !value.is_materialized() {
-                return Ok(value);
+            if value.is_materialized() {
+                budget.charge(&value)?;
             }
-            let mut budget = Budget(bytes);
-            serde_json::to_writer(&mut budget, &value).map_err(|_| {
-                MclError::new(MclErrorKind::InvalidRange, "input message budget exceeded")
-            })?;
-            bytes = budget.0;
             Ok(value)
         })?;
-        check()?;
+        check(&cancel)?;
         Ok(result)
     })
     .await
@@ -90,6 +111,12 @@ pub async fn evaluate(
 }
 
 struct Budget(usize);
+impl Budget {
+    fn charge(&mut self, value: &MessageSequence) -> Result<(), MclError> {
+        serde_json::to_writer(self, value)
+            .map_err(|_| MclError::new(MclErrorKind::InvalidRange, "input message budget exceeded"))
+    }
+}
 impl std::io::Write for Budget {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0 = self
@@ -106,6 +133,53 @@ impl std::io::Write for Budget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn storage_ranges_keep_resources_and_validate_skipped_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let roots = ResourceRoots::new(root);
+        let folder = roots.message.join("example/sys/dev");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("message.toml"),
+            "[[messages]]\ntype='system'\ncontent='sys'\n",
+        )
+        .unwrap();
+        let db =
+            storage_core::open_storage(&root.join("state.sqlite"), &root.join("setting.toml"), "")
+                .unwrap();
+        storage_core::with_pages(&db,|p| {
+            p.create_block("recent")?;
+            let items=serde_json::from_value(serde_json::json!([{"type":"user","content":"first"},{"type":"user","content":"last"}])).unwrap();
+            p.append("recent", &p.save(&items)?)
+        }).unwrap();
+        let eval = |text| {
+            evaluate_storage(
+                Expression::parse(text).unwrap(),
+                roots.clone(),
+                Default::default(),
+                CancellationToken::new(),
+                db.clone(),
+            )
+        };
+        let out = eval("(recent + @message:example/sys:dev + recent)[-4:-1]")
+            .await
+            .unwrap();
+        let rows = serde_json::to_value(out.materialize().unwrap()).unwrap();
+        assert_eq!(
+            [
+                &rows[0]["content"],
+                &rows[1]["content"],
+                &rows[2]["content"]
+            ],
+            ["last", "sys", "first"]
+        );
+        assert_eq!(
+            eval("(missing + recent)[-1:]").await.unwrap_err().kind,
+            MclErrorKind::StorageFailed
+        );
+    }
+
     #[tokio::test]
     async fn eval_freezes_page_identity_and_reports_closed_pool() {
         let dir = tempfile::tempdir().unwrap();

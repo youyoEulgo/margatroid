@@ -108,9 +108,10 @@ pub fn take_block_message<T: DeserializeOwned>(
     name: &str,
 ) -> Result<Option<T>, StorageError> {
     with_pages(storage, |pages| {
-        let Some(first) = pages.read(name)?.index(0) else {
+        let first = pages.first(name)?;
+        if first.empty() {
             return Ok(None);
-        };
+        }
         let value = decode(&pages.values(&first)?[0])?;
         pages.edit(name, 0, None)?;
         Ok(Some(value))
@@ -146,12 +147,12 @@ fn selected(
     pages: &PageStore,
     selector: MessageSelector,
 ) -> Result<MessageSequence<PageRef>, StorageError> {
-    let refs = pages.read(&selector.block)?;
-    let (a, b) = range(selector.selection, refs.len(), false)?;
-    if a == 0 && b == refs.len() {
-        return Ok(refs);
+    if selector.selection == MessageSelection::All {
+        return pages.read(&selector.block);
     }
-    Ok(refs.slice(Some(a as i64), Some(b as i64)))
+    let len = pages.block_len(&selector.block)?;
+    let (start, end) = range(selector.selection, len, false)?;
+    pages.read_range(&selector.block, len, start..end)
 }
 
 fn source_values(
@@ -186,7 +187,7 @@ pub(crate) fn execute(
         }
         StorageOperation::ReadMessageSources { sources } => return source_values(pages, sources),
         StorageOperation::ReplaceMessages { sources, target } => {
-            range(target.selection, pages.read(&target.block)?.len(), true)?;
+            range(target.selection, pages.block_len(&target.block)?, true)?;
             // Resolve stored inputs before publishing any literal. Self-references
             // reuse the original IDs, even when a source occurs multiple times.
             let mut literals = Vec::new();

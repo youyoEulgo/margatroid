@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## 按任务查接口
 
 - Block 创建、读取和替换：向 `execute_storage` 传入 `StorageOperation::CreateBlock { name }` 创建 Block。读取和替换使用 `MessageSelector { block, selection }`，`MessageSelection::All`、`Index` 和 `Range` 直接作用于该 Block 的唯一消息序列，见 [选择器测试](tests/selectors.rs)。
-- 原子取首条：`take_block_message::<T>(&storage, name, None)` 返回 `Option<T>`。空序列返回 `None`，首条不能解码为 `T` 时保留原序列。`T` 需实现 `DeserializeOwned`，解码在锁内执行，不应再次访问存储。
+- 原子取首条：`take_block_message::<T>(&storage, name)` 返回 `Option<T>`。空序列返回 `None`，首条不能解码为 `T` 时保留原序列。`T` 需实现 `DeserializeOwned`，解码在锁内执行，不应再次访问存储。
 - 单条原地编辑：`read_block_versioned` 返回全块消息和内容摘要；`edit_block_message` 用该摘要校验后按零基位置删除（`None`）或完整替换（`Some`，不得携带或继承 sequence）。`BlockConflict` 时重读确认位置，越界返回 `InvalidRange`。见[选择器测试](tests/selectors.rs)。
 - 整段移动：`move_block_messages::<T>(&storage, from, to, None)` 要求不同名且两端已存在，校验两端消息均能解码为 `T`，把源消息按原顺序追加到目标并清空源。只移动指针，不重写正文。并发操作和提交失败回滚见 [选择器测试](tests/selectors.rs)。
 - 快照与回档：`snapshot_block(&storage, name)`、`read_block_snapshots(&storage)`、`restore_block(&storage, id)` 作用于全部 Block 的指针库，见 [快照测试](tests/snapshots.rs)。
@@ -69,15 +69,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   - `get_agent_data(&storage, key, public_only)` 返回 `Option<serde_json::Value>`，不存在为 `None`，JSON `null` 为 `Some(Value::Null)`。`list_agent_data(&storage, public_only)` 按键升序返回 `Vec<String>`。两者传 `true` 时仅可见 `workspace`，传 `false` 时包含私有键。
   - `delete_agent_data(&storage, key)` 删除单键，不存在也成功。写删不更新同步状态、记录水位或用量；数据独立于 Block 快照和回档。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
-- 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`save` 不修改 Block；`materialize` 按引用顺序加载消息。
+- 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包不得重入。`block_len` 与 `read_range` 在同一闭包内配对使用，区间按逻辑位置而非 SQLite 行号计算；`first` 只取一条。`save` 不修改 Block；`materialize` 按引用顺序加载消息。
 - 日志：`append_agent_log`、`read_agent_logs`，见 [日志测试](tests/agent_logs.rs)。
 - 分页：`read_agent_log_page`，见 [分页测试](tests/pages.rs)。
 - 提交观察：先 `subscribe_record_changes`，再读取基线与增量；通知允许合并，按水位追齐实际记录。
 - 用量：`token_usage(&storage)` 复制当前汇总；`subscribe_usage(&storage)` 返回 watch 接收器，当前值及后续通知均为完整汇总，不能相加。
 
-每次推理成功后调用一次 `record_usage(&storage, &usage)`，参数是 `&margatroid_message::TokenUsage`。单行汇总与页写入、回档互相独立，`revision` 和 `inference_count` 从零同步递增；所有 token 计数按 u64 饱和相加。
+推理产生消息页时用 `save_with_usage(&storage, &messages, &usage)` 同库提交页面和用量，无需另记统计。仅计量时使用 `record_usage(&storage, &usage)`。校验拒绝或写页确认回滚后仍记录用量；提交不明时不重试。回档不影响单行汇总，`revision` 和 `inference_count` 从零同步递增；所有 token 计数按 u64 饱和相加。
 `cache_reported_input_tokens` 只累计明确报告 `cache_hit_tokens` 的输入量，报告 0 也计入，缺失或 null 不计入。
-`record_usage` 的提交、回滚与重开行为见[用量测试](tests/history_entries.rs)。
+`save_with_usage`、`record_usage` 的提交、回滚与重开行为见[用量测试](tests/history_entries.rs)。
 
 `RecordRange.limit` 要求正数，双界要求 `after_sequence < before_sequence`，
 数值要求位于 SQLite 整数范围；范围错误返回 `InvalidRange`。

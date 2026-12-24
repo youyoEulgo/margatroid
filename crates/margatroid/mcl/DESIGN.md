@@ -122,19 +122,19 @@ data::pointers(storage: &AgentStorage, pages: &PageStore, messages: MessageSeque
     行为：在调用方的with_pages内遍历entries。Stored来源必须可下转为Batch、same_database成立且偏移有效，直接取PageRef，否则InvalidRequest。
         Inline按Arc::as_ptr去重并记录新项下标；有新项才批量pages.save。按原次序合并已有引用和新页引用，保留重复位置，不重入存储锁。
 data::save_effect(storage: &AgentStorage, result: MessageSequence) -> Result<MessageSequence, MessageFailure>
-    行为：若结果为带usage的单条Assistant，先调用record_usage。若无调用且无非空白正文，且stop_reason缺省或为无正文、推理和用量的completed空回执，直接返回临时结果，不建页。
-        其余经with_pages调用save，InvalidRecord转InvalidMessage并在单条Assistant时保留request_id，其他存储失败经failed返回，成功返回deferred封装的结果。
+    行为：对单条Assistant，若无调用且无非空白正文，且stop_reason缺省或为无正文、推理和用量的completed空回执，有usage则单独调用record_usage，返回临时结果，不建页。
+        其余带usage的单条Assistant调用save_with_usage合并提交，其他结果经with_pages调用save。InvalidRecord转InvalidMessage并在单条Assistant时保留request_id，其他存储失败经failed返回，成功返回deferred封装的结果。
 data::execute(storage: &AgentStorage, action: HostAction, changed: &mut bool) -> Result<HostOutput, MessageFailure>
     行为：changed初值仅BlockEdit、Snapshot、Restore为真。局部write在一次with_pages内先读index_changes，失败则不执行操作；操作成功后再次读取，计数改变或复读失败时设置changed为真，否则为假。
         Create、Set、Append、Insert、Remove、Clear、Move、Take经write执行。Create调用create_block；Set、Append、Insert先用pointers取得引用，再调用set、append、insert。
-        Remove调用remove，Clear用空引用序列set，Move调用move_all。Take在一次with_pages内read后取index(0)，有首项才edit删除，返回deferred封装的零或一条消息。
+        Remove调用remove，Clear用空引用序列set，Move调用move_all。Take在一次with_pages内用first取首条，有首项才edit删除，返回deferred封装的零或一条消息。
         BlockRead调用read_block_versioned(storage, block)，交付{messages, revision}；BlockEdit只接受已物化的零或一条消息，经rows转JSON，调用edit_block_message按版本与零基下标替换或删除。
         Snapshot传可选名称给snapshot_block；Snapshots返回read_block_snapshots的值；Restore按id调用restore_block。范围均为目标Agent的全部Block。
         ConfigRead读取原文和版本并返回{content,revision}，ConfigUpdate将完整原文及期望版本交存储校验并替换，不激活配置。
         ConfigGet读表转JSON，ConfigSet转换为TOML，ConfigDelete按路径删除；无数据成功返回true，非数据动作返回UnsupportedAction。
 evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage) -> Future<Result<MessageSequence, MclError>>
-    行为：取expression.references()，spawn_blocking在一次with_pages内遍历去重来源，遇取消停止预读。仅对Block调用pages.read，按名称将data::deferred结果存入BTreeMap。
-        解锁后调用evaluate，读Block的闭包按名remove预读值。缺项或存储错误返回StorageFailed，线程失败返回CleanupFailed。
+    行为：一次spawn_blocking内先按expression.references()读取去重的Resource，resource解析路径并读文件，Budget::charge按JSON累计扣减64 MiB，不持有存储锁。
+        在一次with_pages内调用expression.eval_ranges。长度闭包取pages.block_len或资源长度；读取闭包仅对命中区间调用pages.read_range并data::deferred，资源按区间slice。求值前后和每次来源访问前check取消。存储错误返回StorageFailed，线程失败返回CleanupFailed。
 evaluate(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, read_block: FnMut(&str) -> Result<MessageSequence, MclError> + Send + 'static) -> Future<Result<MessageSequence, MclError>>
     行为：spawn_blocking调用expression.eval_with，求值前后及读取各来源前检查取消。Block调用闭包；Resource从roots.message解析路径后调用read_message_resource，分别映射SourceInvalid、InvalidMessage。
         仅已物化来源用serde_json::to_writer累计扣减64 MiB预算，超额返回InvalidRange；延迟序列原样传递。线程失败返回CleanupFailed。
@@ -202,6 +202,11 @@ Expression { node: Arc<Node>, depth: usize, nodes: usize, bytes: usize }
     eval<T: Clone>(&self, inputs: &BTreeMap<Reference, MessageSequence<T>>) -> Result<MessageSequence<T>, MclError>
         行为：仅操作序列，不读取消息体。缺来源返回SourceInvalid，索引越界或超预算返回InvalidRange。
             Read按来源长度、Concat按两侧总长、Index按1、Slice按切片前长度计费；单次最多65536，累计最多其16倍。
+    eval_ranges<T: Clone>(&self, length: FnMut(&Reference) -> Result<usize, MclError>, read: FnMut(&Reference, usize, Range<usize>) -> Result<MessageSequence<T>, MclError>) -> Result<MessageSequence<T>, MclError>
+        行为：同一快照下按references取得全部来源长度，合计上限65536。与eval共用layout，按原逻辑长度和工作量校验，包括被上层切掉的分支。
+            按来源和起点排序区间副本，同一来源的重叠或相邻区间合并，每段读取一次，返回长度不符报StorageFailed。按原区间查找覆盖窗口，select截取局部序列，保留重复项与次序。
+Layout<'a> { len: usize, spans: Vec<(&'a Reference, Range<usize>)> }
+    行为：Expression::layout递归生成有序半开来源区间；Read取得长度，Concat连接两侧，Index按i128换算负下标并校验，Slice裁到[0,len]。clip逐段求交并平移到来源下标，丢弃空段。resolve平衡拼接各段，空结果返回空序列。
 EffectStep = Inference { turn: Option<String>, tag: Option<Map<String, Value>> } | ToolCall { turn: Option<String> }
     name(&self) -> &'static str -- 返回阶段名
 Effect(Arc<[Arc<EffectStep>]>)

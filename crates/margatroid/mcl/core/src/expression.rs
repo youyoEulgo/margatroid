@@ -1,6 +1,7 @@
-use crate::{MclError, MclErrorKind, invalid, validate_identifier};
+use crate::{invalid, validate_identifier, MclError, MclErrorKind};
 use margatroid_message::MessageSequence;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 const MAX_BYTES: usize = 16 * 1024;
@@ -119,46 +120,155 @@ impl Expression {
         &self,
         inputs: &BTreeMap<Reference, MessageSequence<T>>,
     ) -> Result<MessageSequence<T>, MclError> {
-        let mut remaining = MAX_WORK;
-        self.evaluate(inputs, &mut remaining)
+        let mut work = MAX_WORK;
+        let layout = self.layout(&|key| inputs.get(key).map(MessageSequence::len), &mut work)?;
+        Ok(layout.resolve(&|key, range| select(&inputs[key], range)))
     }
 
-    fn evaluate<T: Clone>(
+    /// Charge the original logical expression before reading only the surviving spans.
+    /// Both callbacks must observe the same snapshot.
+    pub fn eval_ranges<T: Clone>(
         &self,
-        inputs: &BTreeMap<Reference, MessageSequence<T>>,
-        remaining: &mut usize,
+        mut length: impl FnMut(&Reference) -> Result<usize, MclError>,
+        mut read: impl FnMut(&Reference, usize, Range<usize>) -> Result<MessageSequence<T>, MclError>,
     ) -> Result<MessageSequence<T>, MclError> {
+        let mut lengths = BTreeMap::new();
+        let mut remaining = MAX_ITEMS;
+        for key in self.references() {
+            let n = length(&key)?;
+            charge(&mut remaining, n)?;
+            lengths.insert(key, n);
+        }
+        let mut work = MAX_WORK;
+        let layout = self.layout(&|k| lengths.get(k).copied(), &mut work)?;
+        // Union overlapping requests, without changing output order or multiplicity.
+        let mut spans = layout.spans.clone();
+        spans.sort_unstable_by_key(|(k, r)| (*k, r.start));
+        let mut windows = BTreeMap::new();
+        let mut iter = spans.into_iter().peekable();
+        while let Some((key, mut range)) = iter.next() {
+            while let Some((_, next)) = iter.next_if(|(k, r)| *k == key && r.start <= range.end) {
+                range.end = range.end.max(next.end);
+            }
+            let value = read(key, lengths[key], range.clone())?;
+            if value.len() != range.len() {
+                return Err(MclError::new(
+                    MclErrorKind::StorageFailed,
+                    "incomplete source range",
+                ));
+            }
+            windows.insert((key, range.start), value);
+        }
+        Ok(layout.resolve(&|key, range| {
+            let ((_, start), source) = windows
+                .range(..=(key, range.start))
+                .next_back()
+                .expect("planned source span");
+            select(source, range.start - start..range.end - start)
+        }))
+    }
+
+    fn layout<'a>(
+        &'a self,
+        length: &impl Fn(&Reference) -> Option<usize>,
+        work: &mut usize,
+    ) -> Result<Layout<'a>, MclError> {
         match self.node.as_ref() {
-            Node::Empty => Ok(MessageSequence::from_items(Vec::new())),
+            Node::Empty => Ok(Layout::default()),
             Node::Read(key) => {
-                let value = inputs.get(key).ok_or_else(|| {
+                let len = length(key).ok_or_else(|| {
                     MclError::new(
                         MclErrorKind::SourceInvalid,
                         format!("missing input: {key:?}"),
                     )
                 })?;
-                charge(remaining, value.len())?;
-                Ok(value.clone())
+                charge(work, len)?;
+                let mut spans = Vec::new();
+                if len != 0 {
+                    spans.push((key, 0..len));
+                }
+                Ok(Layout { len, spans })
             }
             Node::Concat(a, b) => {
-                let left = a.evaluate(inputs, remaining)?;
-                let right = b.evaluate(inputs, remaining)?;
-                charge(remaining, left.len() + right.len())?;
-                Ok(left.concat(&right))
+                let mut left = a.layout(length, work)?;
+                let right = b.layout(length, work)?;
+                left.len += right.len;
+                charge(work, left.len)?;
+                left.spans.extend(right.spans);
+                Ok(left)
             }
             Node::Index(a, i) => {
-                let value = a.evaluate(inputs, remaining)?;
-                charge(remaining, 1)?;
-                value.index(*i).ok_or_else(|| {
-                    MclError::new(MclErrorKind::InvalidRange, "message index out of bounds")
-                })
+                let value = a.layout(length, work)?;
+                charge(work, 1)?;
+                let i = value.offset(*i);
+                if i < 0 || i >= value.len as i128 {
+                    return Err(MclError::new(
+                        MclErrorKind::InvalidRange,
+                        "message index out of bounds",
+                    ));
+                }
+                Ok(value.clip(i as usize..i as usize + 1))
             }
             Node::Slice(a, start, end) => {
-                let value = a.evaluate(inputs, remaining)?;
-                charge(remaining, value.len())?;
-                Ok(value.slice(*start, *end))
+                let value = a.layout(length, work)?;
+                charge(work, value.len)?;
+                let bound = |n| value.offset(n).clamp(0, value.len as i128) as usize;
+                let start = start.map_or(0, bound);
+                let end = end.map_or(value.len, bound);
+                Ok(value.clip(start..end.max(start)))
             }
         }
+    }
+}
+
+fn select<T: Clone>(source: &MessageSequence<T>, range: Range<usize>) -> MessageSequence<T> {
+    if range == (0..source.len()) {
+        source.clone()
+    } else {
+        source.slice(Some(range.start as i64), Some(range.end as i64))
+    }
+}
+
+#[derive(Default)]
+struct Layout<'a> {
+    len: usize,
+    spans: Vec<(&'a Reference, Range<usize>)>,
+}
+impl<'a> Layout<'a> {
+    fn offset(&self, i: i64) -> i128 {
+        i128::from(i) + if i < 0 { self.len as i128 } else { 0 }
+    }
+    fn clip(mut self, window: Range<usize>) -> Self {
+        let mut pos = 0;
+        self.spans.retain_mut(|(_, range)| {
+            let start = window.start.saturating_sub(pos).min(range.len());
+            let end = window.end.saturating_sub(pos).min(range.len());
+            pos += range.len();
+            *range = range.start + start..range.start + end;
+            start < end
+        });
+        self.len = window.len();
+        self
+    }
+    fn resolve<T: Clone>(
+        &self,
+        read: &impl Fn(&'a Reference, Range<usize>) -> MessageSequence<T>,
+    ) -> MessageSequence<T> {
+        // Balanced concatenation avoids copying a growing prefix for every span.
+        fn join<'a, T: Clone>(
+            spans: &[(&'a Reference, Range<usize>)],
+            read: &impl Fn(&'a Reference, Range<usize>) -> MessageSequence<T>,
+        ) -> MessageSequence<T> {
+            match spans {
+                [] => MessageSequence::from_items(vec![]),
+                [(key, range)] => read(key, range.clone()),
+                _ => {
+                    let (a, b) = spans.split_at(spans.len() / 2);
+                    join(a, read).concat(&join(b, read))
+                }
+            }
+        }
+        join(&self.spans, read)
     }
 }
 
@@ -316,6 +426,114 @@ mod tests {
     }
 
     #[test]
+    fn plans_only_live_ranges_and_reuses_overlapping_inputs() {
+        let inputs = BTreeMap::from([
+            (Reference::Block("history".into()), messages("abcd")),
+            (Reference::Block("compact".into()), messages("ef")),
+            (Reference::Block("recent".into()), messages("ghijk")),
+        ]);
+        for (expr, expected, ranges) in [
+            (
+                "(history + compact + recent)[-3:]",
+                "ijk",
+                vec![("recent", 2..5)],
+            ),
+            (
+                "(history + compact + recent)[-7:-3]",
+                "efgh",
+                vec![("compact", 0..2), ("recent", 0..2)],
+            ),
+            (
+                "(history + recent)[1:-1][2:4]",
+                "dg",
+                vec![("history", 3..4), ("recent", 0..1)],
+            ),
+            (
+                "recent[-1] + recent[0] + recent[0:2]",
+                "kggh",
+                vec![("recent", 0..2), ("recent", 4..5)],
+            ),
+            ("recent[4:2] + compact[:0]", "", vec![]),
+        ] {
+            let mut reads = vec![];
+            let out = Expression::parse(expr)
+                .unwrap()
+                .eval_ranges(
+                    |k| Ok(inputs[k].len()),
+                    |k, _, r| {
+                        let Reference::Block(name) = k else {
+                            unreachable!()
+                        };
+                        reads.push((name.clone(), r.clone()));
+                        Ok(select(&inputs[k], r))
+                    },
+                )
+                .unwrap();
+            assert_eq!(out, messages(expected), "{expr}");
+            assert_eq!(
+                reads,
+                ranges
+                    .into_iter()
+                    .map(|(k, r)| (k.to_string(), r))
+                    .collect::<Vec<_>>(),
+                "{expr}"
+            );
+        }
+        for (expr, n) in [
+            ("(a+b)[-1:]", MAX_ITEMS),
+            ("a[-1:]", MAX_ITEMS + 1),
+            ("(a+a)[0]", MAX_ITEMS),
+            ("(a[3]+b)[-1:]", 3),
+        ] {
+            assert_eq!(
+                Expression::parse(expr)
+                    .unwrap()
+                    .eval_ranges::<u8>(|_| Ok(n), |_, _, _| panic!("must fail before read"))
+                    .unwrap_err()
+                    .kind,
+                MclErrorKind::InvalidRange
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_spans_match_materialized_slices() {
+        let a = messages("abc");
+        let b = messages("defg");
+        let inputs = BTreeMap::from([
+            (Reference::Block("a".into()), a.clone()),
+            (Reference::Block("b".into()), b.clone()),
+        ]);
+        let base = Expression::parse("a+b+a").unwrap();
+        let seq = a.concat(&b).concat(&a);
+        let bounds = [
+            None,
+            Some(i64::MIN),
+            Some(-11),
+            Some(-7),
+            Some(-1),
+            Some(0),
+            Some(3),
+            Some(7),
+            Some(11),
+            Some(i64::MAX),
+        ];
+        for start in bounds {
+            for end in bounds {
+                let expr = base
+                    .slice(start, end)
+                    .unwrap()
+                    .slice(Some(1), Some(-1))
+                    .unwrap();
+                assert_eq!(
+                    expr.eval(&inputs).unwrap(),
+                    seq.slice(start, end).slice(Some(1), Some(-1))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selections_and_builders() {
         let inputs = BTreeMap::from([(Reference::Block("a".into()), messages("abcd"))]);
         let a = Expression::parse("a").unwrap();
@@ -380,14 +598,12 @@ mod tests {
     #[test]
     fn construction_limits_also_apply_to_shared_subtrees() {
         assert!(Expression::parse(&"a".repeat(MAX_BYTES + 1)).is_err());
-        assert!(
-            Expression::parse(&format!(
-                "{}a{}",
-                "(".repeat(MAX_DEPTH + 1),
-                ")".repeat(MAX_DEPTH + 1)
-            ))
-            .is_err()
-        );
+        assert!(Expression::parse(&format!(
+            "{}a{}",
+            "(".repeat(MAX_DEPTH + 1),
+            ")".repeat(MAX_DEPTH + 1)
+        ))
+        .is_err());
         let long = Expression::parse(&"a".repeat(MAX_BYTES)).unwrap();
         assert!(long.concat(&long).is_err());
         let mut deep = Expression::parse("a").unwrap();
@@ -410,12 +626,10 @@ mod tests {
         }
         let inputs = BTreeMap::from([(Reference::Block("a".into()), value)]);
         assert!(Expression::parse("a").unwrap().eval(&inputs).is_ok());
-        assert!(
-            Expression::parse("(a+a)[0]")
-                .unwrap()
-                .eval(&inputs)
-                .is_err()
-        );
+        assert!(Expression::parse("(a+a)[0]")
+            .unwrap()
+            .eval(&inputs)
+            .is_err());
         let repeated = format!("a{}", "[:]".repeat(MAX_WORK / MAX_ITEMS));
         assert!(Expression::parse(&repeated).unwrap().eval(&inputs).is_err());
     }

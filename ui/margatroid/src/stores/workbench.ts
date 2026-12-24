@@ -133,6 +133,8 @@ interface MemoryView {
   messages: BasicAgentMessage[];
   entries: ConversationEntry[];
   limit: number;
+  /** undefined: invalid; null: no sync observed yet; bigint: last observed sync. */
+  revision: bigint | null | undefined;
   loading: boolean;
   pending: boolean;
   loaded: boolean;
@@ -311,14 +313,25 @@ function messageCreatedAt(message: BasicAgentMessage): number {
 
 // Window offsets move on every append once the window fills. Reuse one key per
 // occurrence, including duplicate messages, and hand off live keys to saved replies.
-function entriesFromMessages(view: MemoryView, messages: BasicAgentMessage[]): ConversationEntry[] {
+function entriesFromMessages(
+  view: MemoryView,
+  messages: BasicAgentMessage[],
+  prepend = false,
+): ConversationEntry[] {
   function identity(message: BasicAgentMessage): string {
     if (message.type === 'assistant' && message.request_id) return `reply:${message.request_id}`;
     if (message.type === 'tool_call') return `tool:${message.tool_call_id}`;
     return `${message.type}:${message.content ?? ''}`;
   }
   const oldKeys = new Map<string, string[]>();
+  // An older page cannot replace any existing occurrence, even if its content
+  // or request ID is identical. Reserve the retained suffix's keys instead.
+  const used = new Set<string>();
   for (let i = 0; i < view.messages.length; i++) {
+    if (prepend) {
+      used.add(view.entries[i]!.key);
+      continue;
+    }
     const id = identity(view.messages[i]!);
     const keys = oldKeys.get(id) ?? [];
     keys.push(view.entries[i]!.key);
@@ -338,7 +351,6 @@ function entriesFromMessages(view: MemoryView, messages: BasicAgentMessage[]): C
     if (!count) continue;
     available.set(id, count < keys.length ? keys.slice(keys.length - count) : [...keys]);
   }
-  const used = new Set<string>();
   return messages.map((message) => {
     const id = requestIdOfMessage(message) ?? '';
     let key = available.get(identity(message))?.shift() ?? (id ? `${view.address}:${id}` : '');
@@ -1115,10 +1127,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       } satisfies ClientMessage),
     );
   }
-  function memoryExpression(limit: number): string {
-    return `(history + compact + recent)[-${limit}:]`;
+  function memoryExpression(limit: number, skip: number): string {
+    return `(history + compact + recent)[-${limit}:${skip ? -skip : ''}]`;
   }
-  function refreshMemoryView(targetOverride?: Target, resetWindow = false): Promise<void> {
+  function refreshMemoryView(
+    targetOverride?: Target,
+    mode: 'refresh' | 'reset' | 'older' = 'refresh',
+  ): Promise<void> {
     const target = targetOverride ?? currentTarget(false);
     if (!target || !connected()) return Promise.resolve();
     const state = agentStates.value.find(
@@ -1144,6 +1159,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         messages: [],
         entries: [],
         limit: MEMORY_PAGE_SIZE,
+        revision: undefined,
         loading: false,
         pending: false,
         loaded: false,
@@ -1152,7 +1168,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       };
     } else {
       view = { ...existing };
-      if (resetWindow) view.limit = MEMORY_PAGE_SIZE;
+      if (mode === 'reset') view.limit = MEMORY_PAGE_SIZE;
     }
     if (view.loading) {
       view.pending = true;
@@ -1161,6 +1177,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     const requestId = randomId();
     const requestedRevision = blockSyncRevisions.get(target.agent) ?? null;
+    // A sync only invalidates the snapshot. Never splice a page across a
+    // revision change, failed full refresh, compaction or Agent replacement.
+    const older = mode === 'older';
+    const limit = older ? Math.min(MEMORY_MAX_WINDOW, view.limit + MEMORY_PAGE_SIZE) : view.limit;
+    const skip =
+      older && !view.pending && view.revision === requestedRevision && view.messages.length === view.limit
+        ? view.limit
+        : 0;
     view.loading = true;
     view.pending = false;
     view.requestId = requestId;
@@ -1170,7 +1194,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       {
         type: 'agent.evaluate',
         id: requestId,
-        message: { address: target.agent, expression: memoryExpression(view.limit) },
+        message: { address: target.agent, expression: memoryExpression(limit, skip) },
       },
       target,
       true,
@@ -1207,22 +1231,30 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           void refreshMemoryView(target);
           return;
         }
-        next.messages = data as BasicAgentMessage[];
-        next.entries = entriesFromMessages(current, next.messages);
+        const page = data as BasicAgentMessage[];
+        if (skip && page.length > limit - skip) throw new Error('Oversized history page');
+        const entries = entriesFromMessages(current, page, skip > 0);
+        next.messages = skip ? page.concat(current.messages) : page;
+        next.entries = skip ? entries.concat(current.entries) : entries;
+        next.limit = limit;
+        next.revision = requestedRevision;
         memoryViews.value = new Map(memoryViews.value).set(target.agent, next);
         reconcileStreams();
       })
       .catch((error) => {
         const current = memoryViews.value.get(target.agent);
         if (!current || current.requestId !== requestId) return;
+        const retry = current.pending || requestedRevision !== (blockSyncRevisions.get(target.agent) ?? null);
         memoryViews.value = new Map(memoryViews.value).set(target.agent, {
           ...current,
           loading: false,
           pending: false,
           requestId: null,
           loaded: true,
+          revision: skip && !retry ? current.revision : undefined,
           error: error instanceof Error ? error.message : String(error),
         });
+        if (retry && previousDriverPhases.get(target.agent) !== 'compact') void refreshMemoryView(target);
       });
   }
   function markMemoryDirty(address: string) {
@@ -1239,12 +1271,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function loadOlderHistory() {
     const target = currentTarget(false);
     const view = target ? memoryViews.value.get(target.agent) : null;
-    if (!target || !view || !memoryHasOlder.value) return;
-    memoryViews.value = new Map(memoryViews.value).set(target.agent, {
-      ...view,
-      limit: Math.min(MEMORY_MAX_WINDOW, view.limit + MEMORY_PAGE_SIZE),
-    });
-    void refreshMemoryView(target);
+    if (!target || !view || !memoryHasOlder.value || view.loading) return;
+    if (previousDriverPhases.get(target.agent) === 'compact') return;
+    void refreshMemoryView(target, 'older');
   }
   function rejectPending(message: string) {
     for (const command of pending.values()) {
@@ -1387,7 +1416,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: selectedAgent.value };
       if (target.workspace) {
         queryAgentDetails(target);
-        void refreshMemoryView(target, true);
+        void refreshMemoryView(target, 'reset');
       }
     }
     reconcileAgentUsage();
@@ -1402,7 +1431,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: accepted };
       if (target.workspace) {
         queryAgentDetails(target);
-        void refreshMemoryView(target, true);
+        void refreshMemoryView(target, 'reset');
       }
     }
     requestAgentUi(accepted);
@@ -1478,7 +1507,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       const target = { workspace: selectedRuntimeWorkspace.value?.id ?? '', agent: members[0]! };
       if (target.workspace) {
         queryAgentDetails(target);
-        void refreshMemoryView(target, true);
+        void refreshMemoryView(target, 'reset');
       }
     }
   }
@@ -2312,7 +2341,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           (!view.loading && !view.loaded)
         ) {
           queryAgentDetails(target);
-          void refreshMemoryView(target, changedInstances.includes(selected));
+          void refreshMemoryView(target, changedInstances.includes(selected) ? 'reset' : 'refresh');
         }
       }
     }

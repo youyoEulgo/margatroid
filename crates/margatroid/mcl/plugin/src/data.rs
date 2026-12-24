@@ -116,7 +116,7 @@ pub(crate) fn save_effect(
     storage: &AgentStorage,
     result: MessageSequence,
 ) -> Result<MessageSequence, MessageFailure> {
-    if let [one] = result.items()
+    let usage = if let [one] = result.items()
         && let AgentMessage::Assistant {
             usage,
             content,
@@ -126,9 +126,6 @@ pub(crate) fn save_effect(
             ..
         } = one.as_ref()
     {
-        if let Some(usage) = usage {
-            storage_core::record_usage(storage, usage).map_err(failed)?;
-        }
         // Stale turns and ordinary cancellation can yield no usable output.
         // Preserve the acknowledgement in memory only, never in the page pool.
         if tool_calls.is_empty()
@@ -139,10 +136,20 @@ pub(crate) fn save_effect(
                     && content.is_none()
                     && stop_reason.as_deref() == Some("completed")))
         {
+            if let Some(usage) = usage {
+                storage_core::record_usage(storage, usage).map_err(failed)?;
+            }
             return Ok(result);
         }
+        usage.as_ref()
+    } else {
+        None
+    };
+    let pages = match usage {
+        Some(usage) => storage_core::save_with_usage(storage, &result, usage),
+        None => storage_core::with_pages(storage, |p| p.save(&result)),
     }
-    let pages = storage_core::with_pages(storage, |p| p.save(&result)).map_err(|failure| {
+    .map_err(|failure| {
         if failure.kind != storage_core::StorageErrorKind::InvalidRecord {
             return failed(failure);
         }
@@ -233,10 +240,10 @@ pub(crate) fn execute(
         Move { from, to } => write(storage, changed, |p| p.move_all(&from, &to)).map_err(failed)?,
         Take { block } => {
             let refs = write(storage, changed, |p| {
-                let Some(head) = p.read(&block)?.index(0) else {
-                    return Ok(MessageSequence::from_items(vec![]));
-                };
-                p.edit(&block, 0, None)?;
+                let head = p.first(&block)?;
+                if !head.empty() {
+                    p.edit(&block, 0, None)?;
+                }
                 Ok(head)
             })
             .map_err(failed)?;

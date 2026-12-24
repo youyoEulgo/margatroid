@@ -4,7 +4,7 @@ mod blocks;
 mod logs;
 mod messages;
 mod page_store;
-pub use page_store::{PageRef, PageStore};
+pub use page_store::{save_with_usage, PageRef, PageStore};
 
 pub use blocks::{
     edit_block_message, move_block_messages, read_block_snapshots, read_block_versioned,
@@ -437,35 +437,39 @@ pub fn record_usage(
         .map_err(|_| err(K::Closed, "database lock poisoned"))?;
     let db = open_connection(state, &guard)?;
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
-    let outcome = (|| {
-        let mut total = load_usage(db)?;
-        total.revision = total
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| write_err("usage revision exhausted"))?;
-        total.inference_count = total.revision;
-        total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
-        total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
-        if let Some(hits) = usage.cache_hit_tokens {
-            total.cache_hit_tokens = total.cache_hit_tokens.saturating_add(hits);
-            total.cache_reported_input_tokens = total
-                .cache_reported_input_tokens
-                .saturating_add(usage.input_tokens);
-        }
-        let changed = db
-            .execute(
-                "UPDATE agent_usage SET totals=?1 WHERE id=1",
-                [serde_json::to_string(&total).map_err(write_err)?],
-            )
-            .map_err(write_err)?;
-        if changed != 1 {
-            return Err(write_err("usage totals were not updated"));
-        }
-        Ok(total)
-    })();
-    let committed = finish_transaction(db, &state.retired, outcome)?;
+    let committed = finish_transaction(db, &state.retired, update_usage(db, usage))?;
     publish_usage(state, committed);
     Ok(())
+}
+
+fn update_usage(
+    db: &Connection,
+    usage: &margatroid_message::TokenUsage,
+) -> Result<AgentTokenUsage, StorageError> {
+    let mut total = load_usage(db)?;
+    total.revision = total
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| write_err("usage revision exhausted"))?;
+    total.inference_count = total.revision;
+    total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+    if let Some(hits) = usage.cache_hit_tokens {
+        total.cache_hit_tokens = total.cache_hit_tokens.saturating_add(hits);
+        total.cache_reported_input_tokens = total
+            .cache_reported_input_tokens
+            .saturating_add(usage.input_tokens);
+    }
+    let changed = db
+        .execute(
+            "UPDATE agent_usage SET totals=?1 WHERE id=1",
+            [serde_json::to_string(&total).map_err(write_err)?],
+        )
+        .map_err(write_err)?;
+    if changed != 1 {
+        return Err(write_err("usage totals were not updated"));
+    }
+    Ok(total)
 }
 
 fn session_state(db: &Connection) -> Result<AgentSessionState, StorageError> {

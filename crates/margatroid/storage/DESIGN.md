@@ -31,10 +31,10 @@ PageStore::create(pool: Connection, index: Connection) -> Result<Self, StorageEr
 PageStore::open(pool: Connection, index: Connection) -> Result<Self, StorageError>
     行为：核对自动提交、池所需DDL、索引精确DDL和pool_identity；依blocks中合法名称与正inode构造预期指针表结构。要求分页编号连续且每个指针都是池内的正整数。
 PageStore::save(&self, messages: &MessageSequence) -> Result<MessageSequence<PageRef>, StorageError>
-    行为：拒绝延迟序列；先对整批逐条调用AgentMessage::validate_for_page，失败返回InvalidRecord；messages::split_typed逐条分列，save_batch经write批量追加。以真实插入行号和池身份构造引用，事务提交后返回。
+    行为：调用validate_batch拒绝延迟序列并逐条调用AgentMessage::validate_for_page，失败返回InvalidRecord；write在页池事务中调用insert_typed，后者将messages::split_typed的逐行结果交给insert_batch。以真实插入行号和池身份构造引用，事务提交后返回。
 PageStore::save_values(values)
-    行为：逐条移交messages::split验证并分列，交save_batch在同一批事务中写入。
-PageStore::save_batch(&self, messages: impl ExactSizeIterator<Item=Result<messages::MessageRow,StorageError>>) -> Result<MessageSequence<PageRef>,StorageError>
+    行为：逐条移交messages::split验证并分列，write在同一页池事务中交insert_batch写入。
+PageStore::insert_batch(&self, messages: impl ExactSizeIterator<Item=Result<messages::MessageRow,StorageError>>) -> Result<MessageSequence<PageRef>,StorageError>
     行为：在页池写事务中读取一次SystemTime相对UNIX_EPOCH的毫秒数并检查i64范围，逐行插入时用此值填写created_at_ms，不沿用调用方值；单条编辑也走新页写入。任一条失败整批回滚。
 PageStore::index_changes(&self) -> Result<u64,StorageError>--只在同一持锁操作内比较指针库total_changes；相同引用替换不写行。
 PageStore::materialize(&self, refs: &MessageSequence<PageRef>) -> Result<MessageSequence, StorageError>
@@ -48,7 +48,15 @@ read_page(read, page, writer)
 PageStore::create_block(&self, name: &str) -> Result<(), StorageError>
     行为：校验名称；index事务内按唯一name登记，新增时由实际inode创建block_N(position INTEGER PRIMARY KEY,page_id INTEGER NOT NULL CHECK(page_id>0))。同名不清空。
 PageStore::read(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError>
-    行为：inode查名，按position升序只读page_id，绑定当前池身份。
+    行为：query_refs(name,false,0,-1)读取完整有序页指针。
+PageStore::block_len(&self, name: &str) -> Result<usize, StorageError>
+    行为：inode查名，在对应指针表执行COUNT(*)；position允许有空洞，不能用最大位置作为长度。
+PageStore::first(&self, name: &str) -> Result<MessageSequence<PageRef>, StorageError>
+    行为：query_refs(name,false,0,1)，空表返回空序列。
+PageStore::read_range(&self, name: &str, len: usize, range: Range<usize>) -> Result<MessageSequence<PageRef>, StorageError>
+    行为：调用方持同一with_pages锁取得len并传入零基半开区间，拒绝反向或越界。比较start与len-end，选择偏移较小的一端，调用query_refs，返回数量必须与区间长度一致。
+PageStore::query_refs(&self, name: &str, backwards: bool, skip: usize, count: i64) -> Result<MessageSequence<PageRef>, StorageError>
+    行为：按inode选择表，SELECT page_id按position升序或降序LIMIT count OFFSET skip，绑定当前池身份，降序结果在返回前反转。
 PageStore::append(&self, name: &str, refs: &MessageSequence<PageRef>) -> Result<(), StorageError>
 PageStore::set(&self, name: &str, refs: &MessageSequence<PageRef>) -> Result<(), StorageError>
     行为：分别调用put(name,refs,false/true)，先check_refs，在单个index事务中按replace选择是否清空，再按原序插入page_id。
@@ -101,8 +109,13 @@ execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<S
         SetConfig补齐缺少的父表，DeleteConfig缺父表或末键时直接返回Unit不写文件；中间段非表返回ConfigTypeMismatch。修改结果重新校验TOML后调用atomic_write(replace=true)，返回Unit。
         Block操作通过with_pages调用blocks::execute，不重复取得管理锁。
 
+save_with_usage(storage: &AgentStorage, messages: &MessageSequence, usage: &margatroid_message::TokenUsage) -> Result<MessageSequence<PageRef>, StorageError>
+    行为：在with_pages内先validate_batch。用PageStore::write在同一pool连接内调用update_usage，校验通过则insert_typed；校验失败只提交用量并返回校验错误。确认提交后在锁内publish_usage，再交付结果。
+        已更新累计值而写页或提交失败时，只有事务已回滚且页池未退役才单独用write提交一次用量，确认后发布并返回原错误。提交未知、清理失败或更新未成功不重试。
 record_usage(storage: &AgentStorage, usage: &margatroid_message::TokenUsage) -> Result<(), StorageError>
-    行为：持管理连接锁检查开放状态，IMMEDIATE事务中load_usage读取单行累计值；revision加一，溢出失败，inference_count同步等于revision。输入和输出token按u64饱和相加；仅cache_hit_tokens为Some时饱和累计命中数及对应输入，含显式0。序列化并UPDATE id=1，要求命中一行。finish_transaction确认提交后在锁内publish_usage；失败不通知，不改变记录水位。
+    行为：持管理连接锁检查开放状态，IMMEDIATE事务内调用update_usage，finish_transaction确认提交后在锁内publish_usage；失败不通知，不改变记录水位。
+update_usage(db: &Connection, usage: &margatroid_message::TokenUsage) -> Result<AgentTokenUsage, StorageError>
+    行为：在调用方事务内load_usage读取单行累计值；revision加一，溢出失败，inference_count同步等于revision。输入和输出token按u64饱和相加；仅cache_hit_tokens为Some时饱和累计命中数及对应输入，含显式0。序列化并UPDATE id=1，要求命中一行，返回尚未提交的累计值。
 
 append_agent_log(storage: &AgentStorage, record: AgentLogRecord) -> Result<StoredAgentLog, StorageError>
     行为：
@@ -148,7 +161,7 @@ edit_block_message(storage: &AgentStorage, name: &str, revision: &str, index: u6
     行为：with_pages中读取全块指针，write_array流式写入Sha256，核对小写十六进制摘要，不同返回BlockConflict；零基位置越界返回InvalidRange。Some先save_values取新指针，None表示删除；调用PageStore::edit。
 
 take_block_message<T: DeserializeOwned>(storage: &AgentStorage, name: &str) -> Result<Option<T>, StorageError>
-    行为：with_pages中取首个指针，空返回None。values后解码为T，成功才edit删除第0项并返回Some。
+    行为：with_pages中以first取首个指针，空返回None。values后解码为T，成功才edit删除第0项并返回Some。
 
 move_block_messages<T: DeserializeOwned>(storage: &AgentStorage, from: &str, to: &str) -> Result<(), StorageError>
     行为：with_pages中逐项验证两端消息可解码为T，调用move_all移动指针。
@@ -209,7 +222,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
     block_revision(values) / decode<T>(value)
         行为：分别返回紧凑消息数组JSON的SHA256小写十六进制摘要、T反序列化值（失败InvalidRecord）。
     selected(pages, selector) / source_values(pages, sources)
-        行为：前者read并按range切片，全选直接返回原指针序列；后者按顺序拼接Stored选中的页正文和Literal字面量，空结果直接接管下一组Vec，返回Messages。
+        行为：前者全选直接read，其余以block_len和range换算下标后调用read_range；后者按顺序拼接Stored选中的页正文和Literal字面量，空结果直接接管下一组Vec，返回Messages。
     execute(pages, op)
         行为：CreateBlock调用create_block；ReadMessages将选择器转为Stored，与ReadMessageSources同走source_values。ReplaceMessages先校验目标范围，解析全部Stored为原指针，汇总Literal并保留占位，save_values一次写入新页后填回占位，splice更新目标。页与指针分别提交。
 
