@@ -24,7 +24,6 @@ import {
   ChevronDown,
   ChevronRight,
   CloudOff,
-  Command,
   ImagePlus,
   Menu,
   MessageSquare,
@@ -694,9 +693,7 @@ async function copyMessage(message: ConversationEntry) {
       :class="['workspace-sidebar', { 'workspace-sidebar--open': sidebarOpen }]"
     >
       <div class="brand-row">
-        <div class="brand-mark">
-          <Command :size="16" :stroke-width="2.4" />
-        </div>
+        <img class="brand-mark" src="@/assets/brand.png" alt="" />
         <div class="brand-copy">
           <strong>margatroid</strong>
           <span>{{ connectionLabel }}</span>

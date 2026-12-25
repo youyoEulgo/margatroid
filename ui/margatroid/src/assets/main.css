@@ -236,14 +236,10 @@ textarea:focus-visible {
 }
 
 .brand-mark {
-  display: grid;
   width: 28px;
   height: 28px;
   flex: 0 0 28px;
-  place-items: center;
   border-radius: 50%;
-  color: var(--mg-text-primary);
-  background: transparent;
 }
 
 .brand-row strong {

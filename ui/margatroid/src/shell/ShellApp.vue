@@ -4,7 +4,6 @@ import { storeToRefs } from 'pinia';
 import {
   Bot,
   Boxes,
-  Command,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -355,7 +354,7 @@ onBeforeUnmount(() => {
         <PanelLeft :size="17" />
       </button>
       <div class="shell-brand">
-        <div class="brand-mark"><Command :size="16" :stroke-width="2.4" /></div>
+        <img class="brand-mark" src="@/assets/brand.png" alt="" />
         <div class="brand-copy">
           <strong>margatroid</strong>
           <span>{{ connectionLabel }}</span>
