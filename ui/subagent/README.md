@@ -1,19 +1,11 @@
 # Margatroid Subagent UI
 
-Read-only subagent interface loaded by the platform shell through `agent.ui`.
+The subagent view shows conversation history, status, and activity in read-only mode. The `@` alias points to `../margatroid/src`.
 
-This project is copied from the Driver UI and keeps the same message rendering,
-history, status and Activity behavior. The composer and every bottom-bar
-control are removed; there is no send, upload, model selector, tool manager,
-compaction action or advanced editor.
+```sh
+(cd ../margatroid && bun install --frozen-lockfile)
+bun run build
+```
 
-- Shared protocol/store/components: `../margatroid/src` (aliased as `@`)
-- Entry: `src/main.ts` and `src/DriverApp.vue`
-- Build: `bun run build`
-- Output:
-  - `../../resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html`
-
-The project reuses `../margatroid/node_modules` (created as a symlink by the build) so
-Vue, Pinia and the shared modules resolve to one runtime copy. `ui/driver`
-builds only the full Driver UI; this project builds only the assistant subagent UI
-resource.
+`install.sh` copies `dist/index.html` to
+`$MARGATROID_HOME/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html`.

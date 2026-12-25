@@ -1,15 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "dist");
-const target = resolve(
-  root,
-  "../../resources/agent-drivers/margatroid/assistant/dev/ui/index.html",
-);
 const dependencies = join(root, "node_modules");
 
 // The Driver UI shares the platform protocol, stores and dependencies. Link the
@@ -22,19 +17,21 @@ if (
 )
   throw new Error("ui/driver/node_modules must contain the ui dependencies");
 
-const build = spawnSync("bun", ["x", "vite", "build"], {
-  cwd: root,
-  stdio: "inherit",
-});
-if (build.status !== 0) process.exit(build.status ?? 1);
-
-let html = await readFile(join(output, "index.html"), "utf8");
-const inline = async (src) => {
-  const path = join(output, src.replace(/^\//, ""));
-  const content = await readFile(path, "utf8");
-  return path.endsWith(".css")
-    ? `<style>${content}</style>`
-    : `<script type="module">${content.replaceAll("</script", "<\\/script")}</script>`;
+// Keep intermediate chunks in memory. Only publish the complete, self-contained page.
+const { build } = await import(Bun.resolveSync("vite", resolve(root, "../margatroid")));
+const result = await build({ root, build: { write: false } });
+const assets = new Map(result.output.map((file) => [file.fileName, file]));
+function content(path) {
+  const file = assets.get(path.replace(/^\//, ""));
+  if (!file) throw new Error(`Missing UI build output: ${path}`);
+  return file.type === "chunk" ? file.code : Buffer.from(file.source).toString();
+}
+let html = content("index.html");
+const inline = (src) => {
+  const text = content(src);
+  return src.endsWith(".css")
+    ? `<style>${text}</style>`
+    : `<script type="module">${text.replaceAll("</script", "<\\/script")}</script>`;
 };
 
 for (const match of html.matchAll(/<link[^>]+rel="modulepreload"[^>]*>/g))
@@ -42,20 +39,21 @@ for (const match of html.matchAll(/<link[^>]+rel="modulepreload"[^>]*>/g))
 for (const match of html.matchAll(
   /<script[^>]*src="([^"]+)"[^>]*><\/script>/g,
 )) {
-  const value = await inline(match[1]);
+  const value = inline(match[1]);
   html = html.replace(match[0], () => value);
 }
 for (const match of html.matchAll(
   /<link[^>]+rel="stylesheet"[^>]*href="([^"]+)"[^>]*>/g,
 )) {
-  const value = await inline(match[1]);
+  const value = inline(match[1]);
   html = html.replace(match[0], () => value);
 }
 
 if (/<script[^>]*src=|<link[^>]+rel="stylesheet"/.test(html))
   throw new Error("Driver UI still references external assets");
-await mkdir(dirname(target), { recursive: true });
-await writeFile(target, html);
-
-await rm(output, { recursive: true, force: true });
-console.log(`driver ui written: ${target} (${Buffer.byteLength(html)} bytes)`);
+await mkdir(output, { recursive: true });
+const target = join(output, "index.html");
+const temporary = `${target}.${process.pid}.tmp`;
+await writeFile(temporary, html, { flag: "wx" });
+await rename(temporary, target);
+console.log(`UI written: ${target} (${Buffer.byteLength(html)} bytes)`);

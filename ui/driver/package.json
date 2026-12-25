@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "bun --no-install scripts/build.mjs",
     "type-check": "vue-tsc --noEmit -p tsconfig.json"
   }
 }

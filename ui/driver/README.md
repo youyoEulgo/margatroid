@@ -1,26 +1,19 @@
 # Margatroid Driver UI
 
-Central agent interface loaded by the platform shell through `agent.ui`.
+The Assistant Driver handles conversation, tool selection, and configuration. The `@` alias points to `../margatroid/src`.
 
-- Shared protocol/store/components: `../margatroid/src` (aliased as `@`)
-- Entry: `src/main.ts` and `src/DriverApp.vue`
-- Build: `bun run build`
-- Output: `../../resources/agent-drivers/margatroid/assistant/dev/ui/index.html`
+```sh
+(cd ../margatroid && bun install --frozen-lockfile)
+bun run build
+```
 
-The project reuses `../margatroid/node_modules` (created as a symlink by the build) so
-Vue, Pinia and the shared modules resolve to one runtime copy.
+`install.sh` copies `dist/index.html` to
+`$MARGATROID_HOME/agent-drivers/margatroid/assistant/dev/ui/index.html`.
 
-Resources → Sandbox switches the active wrapper first (`agent.wrapper.set`). Only
-after confirmation does Assistant save its own `execution.wrapper` key, or delete
-the key for No Sandbox. Existing tasks keep their launch settings. A failed save
-does not undo a confirmed switch. Selecting the same option can retry the choice.
+## Runtime and saved settings
 
-Advanced → Configuration edits the current Agent's `setting.toml`, including
-`initialization.custom`. Save validates TOML and checks the last read revision.
-On conflict, copy the draft before reloading. Saving does not restart the Driver
-or activate a model or wrapper. Keep `[execution]` even when omitting `wrapper`.
+**Resources → Sandbox** switches the active wrapper via `agent.wrapper.set`, then saves `execution.wrapper` for future starts. Choosing **No Sandbox** removes the key. Running tasks keep their launch settings. If saving fails, the selected wrapper stays active. Select it again to retry the save.
 
-Advanced → Context reads `conversation` together with its revision. Select a row
-to edit its text or JSON in place, or confirm deletion. The change affects live
-context only. If the block changed, reload and select the row again. Slices and
-combined expressions are read-only; their indices are not block positions.
+**Advanced → Configuration** saves the full `setting.toml` against its last read revision. On conflict, copy the draft before reloading. Model and wrapper activation use their respective controls.
+
+**Advanced → Context** edits or deletes a row in `recent` using its block index and revision. Reload the block after a revision conflict. Slices and combined expressions provide read-only previews.

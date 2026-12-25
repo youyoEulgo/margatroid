@@ -4,7 +4,6 @@ set -euo pipefail
 PROJECT_ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 LANDSTRIP_VERSION=0.22.5
 SKIP_BUILD=0
-BUILD_UI=0
 SKIP_LANDSTRIP=0
 UPDATE_RESOURCES=0
 WORK_DIR=''
@@ -41,21 +40,19 @@ fail() { printf '\033[31mERROR\033[0m: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 用法：./install.sh [选项...]
-默认编译 Rust release，使用已有 UI 产物，保留已安装的同名资源。
+每次安装更新可执行文件和两个 Driver 页面，其他同名资源默认保留。
 
-  -h, --help          显示帮助并退出，不构建、不安装
-  --build-ui          用 Bun 按锁文件安装共享依赖并构建三个 UI，覆盖两个 Driver UI 入口
-  --skip-build        使用已有 Rust release；即使构建 UI，也不会重新嵌入工作台
-  --skip-landstrip    跳过 Landstrip 检查与安装
+  -h, --help          显示帮助
+  --skip-build        使用已有 release 二进制和两个 Driver 的 dist/index.html
+  --skip-landstrip    使用自行管理的 Landstrip
   --update-resources  覆盖安装目录内的同名资源（包括本地修改）
 
 路径：主程序安装到 $HOME/.local/bin/margatroid。
-MARGATROID_HOME 指定数据和资源目录（绝对路径，默认 $HOME/.margatroid），不改变主程序路径。
+数据和资源目录由 MARGATROID_HOME 指定（绝对路径，默认 $HOME/.margatroid）。
 
 示例：
-  ./install.sh                         # 使用仓库内的 UI，无需 Bun 或 Node.js
-  ./install.sh --build-ui              # 需要 Bun 和 Node.js，首次安装依赖可能联网
-  ./install.sh --build-ui --update-resources
+  ./install.sh
+  ./install.sh --update-resources
   ./install.sh --skip-build --skip-landstrip
 HELP
 }
@@ -63,7 +60,6 @@ while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --skip-build) SKIP_BUILD=1 ;;
-        --build-ui) BUILD_UI=1 ;;
         --skip-landstrip) SKIP_LANDSTRIP=1 ;;
         --update-resources) UPDATE_RESOURCES=1 ;;
         *) printf 'Unknown option: %s (see ./install.sh --help)\n' "$1" >&2; exit 2 ;;
@@ -195,7 +191,7 @@ reject_symlinks "$DATA_ROOT"
 check_destination "$COMMAND_BIN_DIR/margatroid"
 
 # Keep the failing command, working directory and exit status visible even if a
-# package script exits silently. Only the explicit --build-ui path needs Bun.
+# package script exits silently.
 ui_step() {
     local directory="$PROJECT_ROOT/ui/$1" status command_line
     INSTALL_STAGE="Frontend $1: $2"
@@ -212,44 +208,29 @@ ui_step() {
                    printf 'Check registry access, cache permissions and whether package.json matches bun.lock.\n' >&2
                fi ;;
         esac
-        printf 'To use the prebuilt UI instead, omit --build-ui.\n' >&2
         exit "$status"
     }
 }
 
-if (( BUILD_UI )); then
-    INSTALL_STAGE='Frontend dependency checks'
-    command -v bun >/dev/null || fail 'Install Bun or omit --build-ui to use the prebuilt UI.'
-    command -v node >/dev/null || fail 'Install Node.js or omit --build-ui to use the prebuilt UI.'
+if (( ! SKIP_BUILD )); then
+    INSTALL_STAGE='Build dependency checks'
+    command -v cargo >/dev/null || fail 'Install the Rust toolchain first'
+    command -v bun >/dev/null || fail 'Install Bun to build the UI projects.'
     UI_ROOT="$PROJECT_ROOT/ui/margatroid"
     [[ -f "$UI_ROOT/bun.lock" && -f "$UI_ROOT/package.json" ]] || fail "Missing bun.lock or package.json in $UI_ROOT. Restore both from the same checkout."
-    bun_version=$(bun --version) || fail 'Cannot run bun --version. Check the Bun installation and PATH.'
-    node_version=$(node -p 'process.versions.node') || fail 'Cannot run Node.js. Check the Node.js installation and PATH.'
-    printf 'UI toolchain: %s/%s, Bun %s (%s), Node.js %s (%s)\n' \
-        "$PLATFORM" "$(uname -m)" "$bun_version" "$(command -v bun)" "$node_version" "$(command -v node)"
-    (CDPATH='' cd -- "$UI_ROOT" && UI_NODE_VERSION="$node_version" bun -e '
-        const required = require("./package.json").engines.node;
-        if (!Bun.semver.satisfies(process.env.UI_NODE_VERSION, required)) {
-            console.error(`Unsupported Node.js ${process.env.UI_NODE_VERSION}; ui/margatroid requires ${required}.`);
-            process.exit(1);
-        }
-    ') || fail 'Check Node.js against engines.node in ui/margatroid/package.json and use a recent Bun.'
+    printf 'UI toolchain: %s/%s, Bun %s (%s)\n' "$PLATFORM" "$(uname -m)" "$(bun --version)" "$(command -v bun)"
     ui_step margatroid 'install shared development dependencies' env NODE_ENV=development bun install --frozen-lockfile
     INSTALL_STAGE='Frontend local tool checks'
     for tool in vue-tsc vite; do
         [[ -x "$UI_ROOT/node_modules/.bin/$tool" ]] ||
             fail "Missing or non-executable $UI_ROOT/node_modules/.bin/$tool after install. Check permissions and Bun settings for skipped devDependencies or disabled bin links."
     done
-    # Equivalent to the two workbench build tasks without the run-p wrapper.
-    ui_step margatroid 'type check' bun run type-check
-    ui_step margatroid 'Vite build' bun run build-only
-    for frontend in driver subagent; do
-        ui_step "$frontend" 'Vite build and HTML inlining' bun run build
+    for frontend in margatroid driver subagent; do
+        ui_step "$frontend" 'build' bun run build
+        entry="$PROJECT_ROOT/ui/$frontend/dist/index.html"
+        [[ -s "$entry" && -f "$entry" && ! -L "$entry" ]] || fail "Missing UI build: $entry"
     done
-fi
-INSTALL_STAGE='Compilation'
-if (( ! SKIP_BUILD )); then
-    command -v cargo >/dev/null || fail 'Install the Rust toolchain first'
+    INSTALL_STAGE='Compilation'
     printf 'Building Margatroid...\n'
     BUILD_STATE='in progress'
     (cd -- "$PROJECT_ROOT" && cargo build --locked --release -p margatroid -p tool_plugin -p shell-client -p mcp-client --bins)
@@ -261,8 +242,16 @@ INSTALL_STAGE='Build artifact checks'
 for binary in margatroid tool_runner shell-client mcp-client; do
     [[ -f "$PROJECT_ROOT/target/release/$binary" && -x "$PROJECT_ROOT/target/release/$binary" ]] || fail "Missing executable build: $binary"
 done
-for entry in ui/margatroid/dist/index.html resources/agent-drivers/margatroid/assistant/dev/ui/index.html resources/agent-drivers/margatroid/assistant/dev/subagent-ui/index.html; do
-    [[ -f "$PROJECT_ROOT/$entry" ]] || fail "Missing precompiled UI: $entry"
+# The workbench is already embedded in the release executable. Only the two
+# single-file Driver bundles are needed at installation time.
+DRIVER_DIR="$DATA_ROOT/agent-drivers/margatroid/assistant/dev"
+for frontend in driver subagent; do
+    entry="$PROJECT_ROOT/ui/$frontend/dist/index.html"
+    [[ -s "$entry" && -f "$entry" && ! -L "$entry" ]] || fail "Missing Driver UI build: $entry"
+done
+for entry in "$DRIVER_DIR/ui/index.html" "$DRIVER_DIR/subagent-ui/index.html"; do
+    check_destination "$entry"
+    [[ ! -e "$entry" || -f "$entry" ]] || fail "Installation target is not a regular file: $entry"
 done
 # Validate destination paths before downloading or writing any installed files.
 INSTALL_STAGE='Installation destination checks (before executable replacement)'
@@ -341,13 +330,10 @@ shopt -s dotglob nullglob
 for directory in agent-drivers messages wrappers tools; do
     copy_resources "$PROJECT_ROOT/resources/$directory" "$DATA_ROOT/$directory"
 done
-if (( BUILD_UI )); then
-    INSTALL_STAGE='Built frontend resource installation'
-    for frontend in ui subagent-ui; do
-        install_file "$PROJECT_ROOT/resources/agent-drivers/margatroid/assistant/dev/$frontend/index.html" \
-            "$DATA_ROOT/agent-drivers/margatroid/assistant/dev/$frontend/index.html" "$(file_mode "$PROJECT_ROOT/resources/agent-drivers/margatroid/assistant/dev/$frontend/index.html")"
-    done
-fi
+INSTALL_STAGE='Driver UI installation'
+install_file "$PROJECT_ROOT/ui/driver/dist/index.html" "$DRIVER_DIR/ui/index.html" 644
+install_file "$PROJECT_ROOT/ui/subagent/dist/index.html" "$DRIVER_DIR/subagent-ui/index.html" 644
+INSTALL_STAGE='MCP client installation'
 install_file "$PROJECT_ROOT/target/release/mcp-client" "$DATA_ROOT/tools/margatroid/mcp-register/dev/bin/mcp-client" executable
 make_directory "$DATA_ROOT/workspaces"
 printf 'Installation complete. Start %s/margatroid\n' "$COMMAND_BIN_DIR"

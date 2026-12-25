@@ -5,3 +5,8 @@ compose.toml
 .DS_Store
 CLAUDE.md
 .claude
+
+# Generated UI bundles stay with their source projects.
+/ui/margatroid/dist/
+/ui/driver/dist/
+/ui/subagent/dist/
