@@ -407,7 +407,7 @@ entry_arguments(lua: &Lua, argument: &serde_json::Value, binding: Option<&serde_
 Margatroid::install(lua: &Lua, definition: HostDefinition) -> Result<AnyUserData, LuaError>
     行为：
         两种运行时复用同一userdata、字段getter和值转换，各plugin独立调用共享实现
-        宿主元数据须为对象，含argument、arguments或binding时报错；强制context.kind匹配宿主身份，getter每次返回独立副本
+        宿主元数据须为对象，含argument、arguments或binding时报错；强制context.kind匹配宿主身份，用编译目标OS、ARCH、FAMILY和MAIN_SEPARATOR_STR写入context.platform的os、arch、family、separator，getter每次返回独立副本
         files、data、text、process、http、mcl、message、block、config、inference、turn、agent、workspace、tools、task均为固定子对象，enable前调用方法均报错
         data.null保留空值身份，根对象的字段集排除version、arguments和null
         安装时排除旧全局mcl、wait、agent_info、顶层文件编解码方法和tool命名空间

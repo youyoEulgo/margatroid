@@ -14,7 +14,7 @@ method(arguments) -> ReturnType
 ```text
 # types   src/main.rs   Request与Frame
 # handler src/main.rs   Exec与协议输出
-# pty     src/pty.rs    Terminal与PTY读写
+# pty     src/pty.rs；src/windows.rs    Terminal与PTY/ConPTY读写
 # output  src/output.rs TerminalOutput
 ```
 
@@ -44,7 +44,8 @@ frame(tx: &Frames, value: Value) -> Result<()>
 exec(input: &mut Input, tx: &Frames, script: String, maximum: usize, terminal: bool) -> Result<()>
     行为：
         持有child、stdout、stderr及可选PTY master
-        command = /bin/sh -c script
+        Unix直接启动bash --noprofile --norc -c script
+        Windows通过powershell()解析SystemRoot下的Windows PowerShell，powershell_args(script)构造无配置非交互参数、UTF-8输出和退出码处理。pty=true交给windows::exec。
         并发等待child退出并排空stdout、stderr或PTY master
         捕获各流前maximum字节，超出部分继续排空
         正常完成：输出Result
@@ -54,6 +55,11 @@ exec(input: &mut Input, tx: &Frames, script: String, maximum: usize, terminal: b
 # pty
 
 ```text
+windows::run(input: &mut Input, tx: &Frames, args: Vec<String>, maximum: usize, interactive: bool) -> io::Result<()>
+    行为：terminal与exec共享80×24 ConPTY。以两个匿名管道连接控制台。launch用进程属性同时绑定伪控制台和KILL_ON_JOB_CLOSE作业，标准流与父进程JSONL隔离。
+        pump独立排空终端，交互会话先发ready，controls接收write并将换行归一到CR，TerminalOutput生成增量或替换输出；一次性exec按maximum截取合并流。
+        根进程退出或取消时释放作业并等待进程退出，关闭控制台并等待输出读取结束；交互返回Exit，一次执行正常完成返回Result。
+
 INITIAL_ROWS: u16 = 24
 INITIAL_COLS: u16 = 80
 

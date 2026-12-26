@@ -230,7 +230,7 @@ handle_start_workspace(world: &mut World, event: StartWorkspace)
 create_workspace(w: &mut World, r: CreateWorkspace)
     行为：在异步任务内通过blocking worker，根据CreateWorkspace创建Workspace目录及数据库文件，写入address、alias、project_root。
         Workspace地址仅限根下单段/name，独占创建管理目录root/name。创建workspace.sqlite和agents/normal、temporary、archived并初始化Schema。
-        等待实际写入提交及目录同步完成，构造以空Agent列表为初始changes快照的数据库句柄，通过events直接发送携带address、alias、project_root、database及Some(event.reply)的StartWorkspace。
+        等待实际写入提交和同步完成（Windows使用可写数据库句柄，其他平台同时同步父目录），构造以空Agent列表为初始changes快照的数据库句柄，通过events直接发送携带address、alias、project_root、database及Some(event.reply)的StartWorkspace。
         目标已存在或写入失败时保留已有Workspace，通过原reply返回错误并跳过启动事件；只回收本次独占创建且仍待发布的目录，回收失败在原错误中保留路径。
         实体创建及组件挂载由启动流程负责。
 

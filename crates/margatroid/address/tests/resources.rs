@@ -21,7 +21,7 @@ impl Fixture {
             "driver" => "main.lua",
             "tool" => "main.lua",
             "message" => "message.toml",
-            "wrapper" => "main.sh",
+            "wrapper" => if cfg!(windows) { "main.ps1" } else { "main.sh" },
             _ => unreachable!(),
         };
         let path = roots
@@ -128,6 +128,9 @@ fn wrapper_resources_expose_only_the_launch_script_entry() {
     let policy_only = f.roots().wrapper.join("a/policy-only/dev");
     std::fs::create_dir_all(&policy_only).unwrap();
     std::fs::write(policy_only.join("policy.json"), "{}").unwrap();
+    let foreign = if cfg!(windows) { "main.sh" } else { "main.ps1" };
+    std::fs::write(policy_only.join(foreign), "other platform only").unwrap();
+    std::fs::write(script.with_file_name(foreign), "other platform").unwrap();
     std::fs::write(script.with_file_name("private-policy.json"), "opaque").unwrap();
     let values = query_resources(
         &f.roots(),

@@ -9,7 +9,9 @@ pub(super) fn root_dir(root: &Path, create: bool) -> Result<(), StorageError> {
         Ok(m) if m.is_dir() => Ok(()),
         Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(root).map_err(write_err)?;
-            sync(parent(root))
+            #[cfg(not(windows))]
+            sync_directory(parent(root))?;
+            Ok(())
         }
         _ => Err(schema_err("missing or unsafe snapshots directory")),
     }
@@ -147,16 +149,30 @@ pub(super) fn validate(pool: &Connection, path: &Path) -> Result<(), StorageErro
     index.close().map_err(|(_, e)| err(K::CloseFailed, e))
 }
 
-fn sync(path: &Path) -> Result<(), StorageError> {
+#[cfg(not(windows))]
+fn sync_directory(path: &Path) -> Result<(), StorageError> {
     File::open(path)
         .and_then(|f| f.sync_all())
         .map_err(|e| err(K::CommitUnknown, e))
 }
 
+fn sync_published(dest: &Path) -> Result<(), StorageError> {
+    #[cfg(windows)]
+    {
+        OpenOptions::new()
+            .write(true)
+            .open(dest)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| err(K::CommitUnknown, e))
+    }
+    #[cfg(not(windows))]
+    sync_directory(parent(dest))
+}
+
 pub(super) fn rename(source: &Path, dest: &Path) -> Result<(), StorageError> {
     vacant(dest)?;
     fs::rename(source, dest).map_err(write_err)?;
-    sync(parent(dest))
+    sync_published(dest)
 }
 
 pub(super) fn staging(pool: &Connection, root: &Path) -> Result<PathBuf, StorageError> {
@@ -188,7 +204,7 @@ pub(super) fn publish(
                 return Err(schema_err("unexpected snapshot destination"));
             }
         }
-        return sync(parent(dest));
+        return sync_published(dest);
     }
     vacant(dest)?;
     sidecars(&temp, source.is_none())?;

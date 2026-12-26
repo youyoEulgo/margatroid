@@ -24,7 +24,7 @@ pub use types::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -852,7 +852,15 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<(), StorageE
             }
             fs::remove_file(&temp).map_err(|e| err(K::CleanupFailed, e))?;
         }
-        File::open(parent(path))
+        // FlushFileBuffers requires a writable file handle on Windows.
+        #[cfg(windows)]
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| err(K::CommitUnknown, e))?;
+        #[cfg(not(windows))]
+        fs::File::open(parent(path))
             .and_then(|f| f.sync_all())
             .map_err(|e| err(K::CommitUnknown, e))?;
         Ok(())
@@ -901,7 +909,7 @@ mod package_tests {
 
     fn package() -> tempfile::TempDir {
         let dir = tempfile::Builder::new()
-            .prefix("agent %3f? #")
+            .prefix(if cfg!(windows) { "agent %3f #" } else { "agent %3f? #" })
             .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap();
         let root = dir.path();

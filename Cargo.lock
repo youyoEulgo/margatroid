@@ -2412,6 +2412,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2768,6 +2769,7 @@ dependencies = [
  "tool_core",
  "tool_resource_core",
  "tracing",
+ "windows-sys 0.61.2",
  "workspace_core",
  "wrapper_resource_core",
 ]

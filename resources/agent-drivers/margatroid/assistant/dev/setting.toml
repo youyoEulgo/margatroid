@@ -19,12 +19,19 @@ write_file = "tool:margatroid/write-file:dev"
 edit = "tool:margatroid/edit:dev"
 grep = "tool:margatroid/grep:dev"
 glob = "tool:margatroid/glob:dev"
-bash = "tool:margatroid/bash:dev"
-bash_exec = "tool:margatroid/bash-exec:dev"
 task_finish = "tool:margatroid/task-finish:dev"
 task_send = "tool:margatroid/task-send:dev"
 task_read = "tool:margatroid/task-read:dev"
 task_list = "tool:margatroid/task-list:dev"
+
+# Imported by this Driver only for the current host family.
+[platform_tools.unix]
+bash = "tool:margatroid/bash:dev"
+bash_exec = "tool:margatroid/bash-exec:dev"
+
+[platform_tools.windows]
+pwsh = "tool:margatroid/pwsh:dev"
+pwsh_exec = "tool:margatroid/pwsh-exec:dev"
 
 [wrappers]
 workspace_write = "wrapper:margatroid/workspace-write:dev"

@@ -1341,12 +1341,18 @@ pub(crate) fn model_config_file(path: std::path::PathBuf) -> inference_core::Mod
                                 "model configuration could not be written",
                             )
                         })?;
-                    temporary.persist(&path).map_err(|_| {
+                    let published = temporary.persist(&path).map_err(|_| {
                         error(
                             Kind::InvalidModelRoute,
                             "model configuration could not be replaced",
                         )
                     })?;
+                    #[cfg(windows)]
+                    published.sync_all().map_err(|_| {
+                        error(Kind::CleanupFailed, "model configuration file commit failed")
+                    })?;
+                    drop(published);
+                    #[cfg(not(windows))]
                     std::fs::File::open(parent)
                         .and_then(|directory| directory.sync_all())
                         .map_err(|_| {

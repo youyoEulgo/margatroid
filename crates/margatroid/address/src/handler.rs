@@ -10,6 +10,9 @@ pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
         "driver" => "main.lua",
         "tool" => "main.lua",
         "message" => "message.toml",
+        #[cfg(windows)]
+        "wrapper" => "main.ps1",
+        #[cfg(not(windows))]
         "wrapper" => "main.sh",
         _ => return Err(AddressError::InvalidPart),
     };
@@ -111,20 +114,17 @@ fn resource_directories(
     parent: &Path,
     filter: Option<&str>,
 ) -> Result<Vec<(String, PathBuf)>, AddressError> {
-    let candidates = if let Some(name) = filter {
-        vec![(name.to_owned(), parent.join(name))]
-    } else {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(parent)? {
-            let entry = entry?;
-            if let Some(name) = entry.file_name().to_str() {
-                entries.push((name.to_owned(), entry.path()));
-            }
-        }
-        entries
-    };
     let mut directories = Vec::new();
-    for (name, path) in candidates {
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        // A direct lookup can match a differently cased name on NTFS and APFS.
+        if filter.is_some_and(|expected| expected != name) {
+            continue;
+        }
+        let path = entry.path();
         // Validate a resource segment before accessing its descendants.
         if ParsedAddress::parse(&format!("tool:{name}/placeholder:dev")).is_err() {
             continue;

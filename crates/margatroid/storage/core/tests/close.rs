@@ -19,7 +19,7 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
     let reopened_clone = open_storage(&database, &settings, "ignored = true\n").unwrap();
     assert!(storage.same_database(&reopened_clone));
     assert!(storage.is_open());
-    assert_eq!(storage.settings_path(), settings);
+    assert_eq!(storage.settings_path(), settings.canonicalize().unwrap());
     execute_storage(
         &storage,
         StorageOperation::CreateBlock {

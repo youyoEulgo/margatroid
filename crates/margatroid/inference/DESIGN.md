@@ -156,7 +156,7 @@ load_model_routes(path: &Path) -> Result<ModelRoutes,InferenceError>
     行为：read_model_config后parse_model_routes，路由取自本次读取。
 model_config_file(path: PathBuf) -> ModelConfigFile
     行为：构造read/load/replace异步能力，read和load每次spawn_blocking真实读来源文件。
-        replace按同来源async Mutex串行化，锁随真实blocking worker持有；先预算和完整parse校验，再同目录NamedTempFile写入、继承原权限、sync_all、persist原路径并同步父目录；只持久化目标文件，校验失败时原文件保持原样。
+        replace按同来源async Mutex串行化，锁随真实blocking worker持有；先预算和完整parse校验，再同目录NamedTempFile写入、继承原权限、sync_all、persist原路径；Windows同步发布后的可写文件句柄，其余平台同步父目录；只持久化目标文件，校验失败时原文件保持原样。
 validate_execution_tag(tag: Option<&serde_json::Value>) -> Result<(), InferenceError>
     行为：None与对象值合法，其他JSON值返回InvalidParameters；对象内部字段由Driver定义。
 

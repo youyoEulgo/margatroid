@@ -6,10 +6,12 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod output;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pty;
+#[cfg(windows)]
+mod windows;
 
 type Input = BufReader<tokio::io::Stdin>;
 type Frames = mpsc::Sender<Value>;
@@ -73,8 +75,8 @@ async fn shutdown() -> io::Result<()> {
     std::future::pending().await
 }
 
+#[cfg(unix)]
 fn group(command: &mut Command) {
-    #[cfg(unix)]
     unsafe {
         command.pre_exec(|| {
             if nix::libc::setsid() == -1 {
@@ -83,8 +85,6 @@ fn group(command: &mut Command) {
             Ok(())
         });
     }
-    #[cfg(not(unix))]
-    let _ = command;
 }
 
 async fn cleanup(child: &mut Child, pid: u32) -> io::Result<()> {
@@ -96,6 +96,8 @@ async fn cleanup(child: &mut Child, pid: u32) -> io::Result<()> {
             nix::sys::signal::Signal::SIGKILL,
         );
     }
+    #[cfg(not(unix))]
+    let _ = pid;
     let _ = child.start_kill();
     child.wait().await?;
     Ok(())
@@ -136,6 +138,32 @@ fn result(
         "signal":signal, "truncated":truncated, "terminal":terminal})
 }
 
+#[cfg(windows)]
+fn powershell() -> io::Result<std::path::PathBuf> {
+    let root = std::env::var_os("SystemRoot").ok_or_else(|| failure("SystemRoot is missing"))?;
+    Ok(std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+}
+
+#[cfg(windows)]
+fn powershell_args(script: &str) -> Vec<String> {
+    // PowerShell 5.1 defaults to an OEM code page for redirected output.
+    // Capture $? immediately. A native failure should retain its actual code.
+    let command = format!(
+        r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
+$global:LASTEXITCODE = 0
+{script}
+if (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}
+"#
+    );
+    let mut args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
+        .map(String::from)
+        .to_vec();
+    args.push(command);
+    args
+}
+
 async fn exec(
     input: &mut Input,
     tx: &Frames,
@@ -146,14 +174,27 @@ async fn exec(
     if script.trim().is_empty() {
         return Err(failure("shell command is empty"));
     }
-    #[cfg(not(unix))]
-    return Err(failure("shell execution requires Unix"));
+    #[cfg(windows)]
+    if terminal {
+        return windows::exec(input, tx, script, maximum).await;
+    }
+    #[cfg(windows)]
+    let mut command = {
+        let mut cmd = Command::new(powershell()?);
+        cmd.args(powershell_args(&script));
+        cmd
+    };
     #[cfg(unix)]
+    let mut command = {
+        let mut cmd = Command::new("bash");
+        cmd.args(["--noprofile", "--norc", "-c"]).arg(script);
+        cmd
+    };
+    #[cfg(not(any(unix, windows)))]
+    return Err(failure("unsupported shell platform"));
+    #[cfg(any(unix, windows))]
     {
-        let mut command = Command::new("/bin/sh");
         command
-            .arg("-c")
-            .arg(script)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -165,7 +206,7 @@ async fn exec(
             group(&mut command);
             None
         };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
         if terminal {
             return Err(failure("PTY requires Linux or macOS"));
         } else {
@@ -220,7 +261,11 @@ async fn run(input: &mut Input, tx: &Frames) -> io::Result<()> {
             {
                 pty::terminal(input, tx, max_output_bytes).await
             }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(windows)]
+            {
+                windows::terminal(input, tx, max_output_bytes).await
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             {
                 let _ = max_output_bytes;
                 Err(failure("PTY requires Linux or macOS"))

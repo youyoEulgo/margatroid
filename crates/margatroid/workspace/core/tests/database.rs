@@ -2,11 +2,16 @@ use rusqlite::{params, Connection};
 use serde_json::json;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Barrier},
     time::Duration,
 };
 use workspace_core::*;
+
+fn absolute(path: &str) -> PathBuf {
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    PathBuf::from(root).join(path)
+}
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -23,7 +28,7 @@ impl Fixture {
             WorkspaceMetadata {
                 address: "/demo".into(),
                 alias: "Demo".into(),
-                project_root: PathBuf::from("/srv/project"),
+                project_root: absolute("srv/project"),
             },
         )
         .unwrap();
@@ -33,7 +38,7 @@ impl Fixture {
         &self,
         op: &WorkspaceOperation,
         node: Option<&str>,
-        driver: &str,
+        driver: PathBuf,
         args: serde_json::Value,
     ) -> WorkspaceAgent {
         self.db
@@ -42,7 +47,7 @@ impl Fixture {
                 "/demo".into(),
                 node.map(str::to_owned),
                 Some("Coder".into()),
-                driver.into(),
+                driver,
                 args,
             )
             .unwrap()
@@ -52,7 +57,7 @@ impl Fixture {
         let rec = self.prepare(
             &op,
             Some(node),
-            "/tools/driver/main.lua",
+            absolute("tools/driver/main.lua"),
             json!({"node_name":node}),
         );
         fs::create_dir(self.db.agent_directory(&rec).unwrap()).unwrap();
@@ -71,7 +76,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
     let rec = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/main.lua",
+        absolute("tools/driver/main.lua"),
         json!({"node_name":"coder"}),
     );
     assert!(!watch.has_changed().unwrap());
@@ -87,7 +92,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
     let unchanged = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/main.lua",
+        absolute("tools/driver/main.lua"),
         json!({"node_name":"coder"}),
     );
     f.db.commit_agent(&op, unchanged).unwrap();
@@ -100,7 +105,7 @@ fn snapshots_only_publish_confirmed_registration_and_actual_changes() {
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/driver/main.lua".into(),
+            absolute("tools/driver/main.lua"),
             json!({"node_name":"coder","path":"src"}),
         )
         .unwrap();
@@ -122,12 +127,12 @@ fn different_driver_parent_or_materials_cannot_take_over_existing_node() {
     for (parent, driver, expected) in [
         (
             "/demo",
-            "/tools/other/main.lua",
+            absolute("tools/other/main.lua"),
             WorkspaceErrorKind::DriverMismatch,
         ),
         (
             "/demo/parent",
-            "/tools/driver/main.lua",
+            absolute("tools/driver/main.lua"),
             WorkspaceErrorKind::ParentMismatch,
         ),
     ] {
@@ -138,7 +143,7 @@ fn different_driver_parent_or_materials_cannot_take_over_existing_node() {
                 parent.into(),
                 Some("coder".into()),
                 None,
-                driver.into(),
+                driver,
                 json!({})
             )),
             expected
@@ -148,10 +153,10 @@ fn different_driver_parent_or_materials_cannot_take_over_existing_node() {
     let mut candidate = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/main.lua",
+        absolute("tools/driver/main.lua"),
         json!({"changed":true}),
     );
-    candidate.tool_path = "/tools/other/main.lua".into();
+    candidate.tool_path = absolute("tools/other/main.lua");
     assert_eq!(
         kind(f.db.commit_agent(&op, candidate)),
         WorkspaceErrorKind::InvalidRequest
@@ -169,19 +174,19 @@ fn operations_are_database_bound_and_single_preparation_is_enforced() {
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/a".into(),
+            absolute("tools/a"),
             json!({})
         )),
         WorkspaceErrorKind::InvalidRequest
     );
-    a.prepare(&op, Some("coder"), "/tools/a", json!({}));
+    a.prepare(&op, Some("coder"), absolute("tools/a"), json!({}));
     assert_eq!(
         kind(a.db.prepare_agent(
             &op,
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/a".into(),
+            absolute("tools/a"),
             json!({})
         )),
         WorkspaceErrorKind::Busy
@@ -255,7 +260,7 @@ fn already_admitted_create_can_settle_after_admission_closes() {
     let f = Fixture::new();
     let op = f.db.try_operation("coder").unwrap();
     f.db.close_admission();
-    let rec = f.prepare(&op, Some("coder"), "/tools/a", json!({}));
+    let rec = f.prepare(&op, Some("coder"), absolute("tools/a"), json!({}));
     fs::create_dir(f.db.agent_directory(&rec).unwrap()).unwrap();
     f.db.commit_agent(&op, rec).unwrap();
     assert_eq!(kind(f.db.close()), WorkspaceErrorKind::Busy);
@@ -269,7 +274,7 @@ fn temporary_agents_have_independent_records_and_runtime_nodes() {
     for _ in 0..2 {
         let key = f.db.temporary_operation_key().unwrap();
         let op = f.db.try_operation(&key).unwrap();
-        let rec = f.prepare(&op, None, "/tools/a", json!({}));
+        let rec = f.prepare(&op, None, absolute("tools/a"), json!({}));
         assert_eq!(rec.runtime_name, key);
         assert_eq!(rec.directory_name, rec.id);
         assert_eq!(rec.category, AgentCategory::Temporary);
@@ -293,7 +298,7 @@ fn unknown_existing_directory_is_never_silently_registered() {
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/a".into(),
+            absolute("tools/a"),
             json!({})
         )),
         WorkspaceErrorKind::UnregisteredDirectory
@@ -307,7 +312,7 @@ fn rejected_commit_does_not_publish_or_overwrite_registration() {
     let mut watch = f.db.subscribe_changes();
     watch.borrow_and_update();
     let op = f.db.try_operation("coder").unwrap();
-    let rec = f.prepare(&op, Some("coder"), "/tools/a", json!({}));
+    let rec = f.prepare(&op, Some("coder"), absolute("tools/a"), json!({}));
     fs::create_dir(f.db.agent_directory(&rec).unwrap()).unwrap();
     let external = Connection::open(f.db.path()).unwrap();
     external.execute_batch("CREATE TRIGGER reject_insert BEFORE INSERT ON agents BEGIN SELECT RAISE(ABORT,'injected registration failure'); END;").unwrap();
@@ -524,7 +529,7 @@ fn invalid_node_parent_arguments_and_directory_paths_are_rejected() {
                 parent.into(),
                 Some("coder".into()),
                 None,
-                "/tools/a".into(),
+                absolute("tools/a"),
                 json!({})
             )
             .is_err(),
@@ -550,7 +555,7 @@ fn invalid_node_parent_arguments_and_directory_paths_are_rejected() {
             "/demo".into(),
             Some("coder".into()),
             None,
-            "/tools/a".into(),
+            absolute("tools/a"),
             json!([])
         )
         .is_err());
@@ -581,7 +586,7 @@ fn public_events_retain_original_reply_without_business_core_dependencies() {
     let entity = world.spawn();
     world.insert_component(
         entity,
-        Workspace::new(Path::new("/srv/project").into(), f.db),
+        Workspace::new(absolute("srv/project"), f.db),
     );
     let notifications = Arc::new(Mutex::new(vec![]));
     let target = notifications.clone();
@@ -594,7 +599,7 @@ fn public_events_retain_original_reply_without_business_core_dependencies() {
     let reply = Arc::new(Mutex::new(Some(sender)));
     let event = StartWorkspaceAgent::New {
         workspace: entity,
-        tool_path: "/tools/a".into(),
+        tool_path: absolute("tools/a"),
         arguments: json!({"node_name":"coder"}),
         reply: reply.clone(),
     };
@@ -692,7 +697,7 @@ fn alias_updates_cover_temporary_archived_and_missing_records() {
     let f = Fixture::new();
     let key = "~temporary-0123456789abcdef0123456789abcdef";
     let op = f.db.try_operation(key).unwrap();
-    let temporary = f.prepare(&op, None, "/tools/driver/main.lua", json!({}));
+    let temporary = f.prepare(&op, None, absolute("tools/driver/main.lua"), json!({}));
     fs::create_dir(f.db.agent_directory(&temporary).unwrap()).unwrap();
     f.db.commit_agent(&op, temporary.clone()).unwrap();
     drop(op);
@@ -743,7 +748,7 @@ fn alias_update_cannot_race_a_prepared_registration_or_archive() {
     let prepared = f.prepare(
         &op,
         Some("coder"),
-        "/tools/driver/main.lua",
+        absolute("tools/driver/main.lua"),
         record.tool_arguments.clone(),
     );
     assert_eq!(

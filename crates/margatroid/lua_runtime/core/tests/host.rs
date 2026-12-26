@@ -18,6 +18,22 @@ fn host(kind: HostKind) -> (Lua, AnyUserData) {
 }
 
 #[test]
+fn platform_is_a_fresh_host_snapshot_for_both_entry_kinds() {
+    for kind in [HostKind::Driver, HostKind::Tool] {
+        let (lua, _) = host(kind);
+        let fields: (String, String, String, String) = lua.load(r#"
+            margatroid.context.platform.family = 'spoof'
+            local p = margatroid.context.platform
+            return p.os, p.arch, p.family, p.separator
+        "#).eval().unwrap();
+        assert_eq!(fields.0, std::env::consts::OS);
+        assert_eq!(fields.1, std::env::consts::ARCH);
+        assert_eq!(fields.2, std::env::consts::FAMILY);
+        assert_eq!(fields.3, std::path::MAIN_SEPARATOR_STR);
+    }
+}
+
+#[test]
 fn task_send_requires_explicit_source_and_pins_only_trusted_peers() {
     let (lua, _) = host(HostKind::Tool);
     let peer = |execution| json!({"agent":"/a","task_id":"t","execution_id":execution});

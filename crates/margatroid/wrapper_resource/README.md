@@ -14,9 +14,10 @@
 | `WrapperObserverFactory` | 为 owner 提供列表和选择变化回调 |
 | `ImportWrapper` | 导入请求与唯一回复协议 |
 
-一个包装器资源以 `main.sh` 为唯一标准入口，文件采用 UTF-8 Shell 源码，去除首尾空白后至少保留一个字符。
+一个包装器目录可同时提供 Unix 的 `main.sh` 和 Windows 的 `main.ps1`。宿主只解析目标平台的入口，文件采用 UTF-8 源码，去除首尾空白后至少保留一个字符。
 `Wrappers` 保存规范脚本路径，`SelectedWrapper` 保存 alias；导入和每次执行分别读取并核对脚本。
-执行方使用 `/bin/sh main.sh <worker绝对路径> --margatroid-tool-worker`，脚本通过 `exec ... "$@"` 包装原始命令。
+Unix 执行方使用 `/bin/sh main.sh <worker绝对路径> --margatroid-tool-worker`，脚本通过 `exec ... "$@"` 包装原始命令。
+Windows 使用系统 Windows PowerShell 的 `-NoLogo -NoProfile -NonInteractive -File`，依次传递脚本、worker 绝对路径和 `--margatroid-tool-worker`。脚本继承系统执行策略，标准输出保留给协议。内置脚本要求应用 `bin` 下的 Landstrip 0.22.5，按工作区读写权限生成任务私有的 Windows 策略。脚本或沙箱不可用时启动失败，选中的包装器保持不变。
 策略格式、辅助文件和后端选择属于资源。脚本可显式 `export PATH="${MARGATROID_HOME:?}/bin${PATH:+:$PATH}"` 使用私有依赖。
 本次返回的 `WrapperInput` 用于入口验证；脚本按实际路径启动，文件编辑作用于后续读取和启动。
 

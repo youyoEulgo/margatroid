@@ -17,6 +17,7 @@ impl TerminalOutput {
         }
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn resize(&mut self, rows: u16, cols: u16) -> std::io::Result<()> {
         if rows == 0 || cols == 0 {
             return Err(std::io::Error::new(

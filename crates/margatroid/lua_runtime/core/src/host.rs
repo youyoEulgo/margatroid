@@ -828,6 +828,15 @@ impl Margatroid {
             )));
         }
         context.insert("kind".into(), definition.kind.as_str().into());
+        context.insert(
+            "platform".into(),
+            json!({
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "family": std::env::consts::FAMILY,
+                "separator": std::path::MAIN_SEPARATOR_STR,
+            }),
+        );
         let callbacks = Arc::new(Mutex::new(None));
         let namespaces = NamespaceKind::ALL
             .into_iter()

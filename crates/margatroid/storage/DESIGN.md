@@ -82,7 +82,7 @@ path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>,
 validate_package_storage(dir: &Path) -> Result<(), String>
     行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。management_ddl提供与initialize共用的管理库结构；检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
-    行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings缺失时以独占创建方式写入默认模板，存在则读取并校验。
+    行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings缺失时以独占创建方式写入默认模板，存在则读取并校验。配置与快照文件发布前刷新文件；发布后在Windows刷新目标文件的可写句柄，其他平台同步父目录。
         用已有持久记录的真实最大sequence初始化record_changes通知值。消息正文按需读取。仅在初始化全部成功后返回已连接的AgentStorage，异常时关闭本次已开的连接并返回错误。
         新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、长度大于零的文本identity及可空文本extension，缺行或结构错误时直接报错并保留原库。
 

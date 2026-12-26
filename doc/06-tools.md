@@ -23,6 +23,10 @@
 | 阅读文本文件 | `read_file` |
 | 替换文件里的一段文字 | `edit` |
 | 新建文件或替换整份内容 | `write_file` |
+| 执行一条命令 | Linux、macOS 用 `bash_exec`，Windows 用 `pwsh_exec` |
+| 打开持续交互的终端 | Linux、macOS 用 `bash`，Windows 用 `pwsh` |
+
+工具列表跟随运行助手的电脑。比如从 Mac 浏览器连接 Windows 服务，助手使用的是 Windows PowerShell 5.1。通过 `.mga` 导入助手时，平台工具由目标电脑的 Driver 提供。
 
 选了 `read_only`，列表里依然有 `write_file`。接下来试试调用它会发生什么。
 

@@ -1,6 +1,16 @@
 use margatroid_protocol::*;
 use serde_json::{Value, json};
 
+fn absolute(path: &str) -> String {
+    if cfg!(windows) {
+        format!(r"C:\{}", path.replace('/', r"\"))
+    } else {
+        format!("/{path}")
+    }
+}
+
+const WRAPPER_ENTRY: &str = if cfg!(windows) { "main.ps1" } else { "main.sh" };
+
 fn parse(kind: &str, message: Value) -> Result<ClientMessage, ProtocolError> {
     parse_client_message(&json!({"type":kind,"id":"request-1","message":message}).to_string())
 }
@@ -24,7 +34,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
         ("resource.req", json!({})),
         (
             "workspace.create",
-            json!({"address":"/demo","alias":"Demo","project_root":"/project"}),
+            json!({"address":"/demo","alias":"Demo","project_root":absolute("project")}),
         ),
         ("workspace.delete", json!({"address":"/demo"})),
         (
@@ -422,7 +432,7 @@ fn retired_types_fields_and_invalid_envelopes_are_not_accepted() {
         assert!(!failure.to_string().contains("PRIVATE"));
     }
     assert!(parse("workspace.stop", json!({"workspace":"/demo"})).is_err());
-    assert!(parse("agent.start",json!({"workspace":"/demo","name":"coder","parameters":{"driver":"driver:margatroid/coder:dev","home_root":"/tmp"}})).is_err());
+    assert!(parse("agent.start",json!({"workspace":"/demo","name":"coder","parameters":{"driver":"driver:margatroid/coder:dev","home_root":absolute("tmp")}})).is_err());
     for name in ["", ".", "..", "../x", "a\\b", "a:b"] {
         assert!(parse("agent.start", json!({"workspace":"/demo","name":name})).is_err());
     }
@@ -623,13 +633,13 @@ fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
     let workspace = workspace_snapshot();
     let message: ServerMessage = serde_json::from_value(workspace.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), workspace);
-    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","wrappers":[],"wrapper":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":"/tools/read/main.lua","owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
+    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","wrappers":[],"wrapper":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":absolute("tools/read/main.lua"),"owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
     let message: ServerMessage = serde_json::from_value(agent.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), agent);
     for path in [
         json!(null),
         json!("relative/main.lua"),
-        json!("/tools/../main.lua"),
+        json!(absolute("tools/../main.lua")),
     ] {
         let mut bad = agent.clone();
         bad["agents"][0]["tools"][0]["script_path"] = path;
@@ -758,7 +768,7 @@ fn public_targets_reject_internal_vm_identity_fields() {
 
 #[test]
 fn agent_resources_and_public_model_fields_are_strict_and_nullable() {
-    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"wrappers":[{"alias":"read_only","path":"/wrappers/example/read-only/dev/main.sh"}],"wrapper":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
+    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"wrappers":[{"alias":"read_only","path":absolute(&format!("wrappers/example/read-only/dev/{WRAPPER_ENTRY}"))}],"wrapper":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
     let message: ServerMessage = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), value);
     let mut state = value["agents"][0].clone();
@@ -1089,11 +1099,11 @@ fn model_file_requests_and_replies_keep_content_and_do_not_accept_a_client_path(
         parse("model.config.update", json!({"content":"[[models]]"})).unwrap(),
         ClientMessage::ModelConfigUpdate { .. }
     ));
-    assert!(parse("model.config.req", json!({"path":"/tmp/other.toml"})).is_err());
+    assert!(parse("model.config.req", json!({"path":absolute("tmp/other.toml")})).is_err());
     assert!(
         parse(
             "model.config.update",
-            json!({"content":"text","path":"/tmp/other.toml"})
+            json!({"content":"text","path":absolute("tmp/other.toml")})
         )
         .is_err()
     );
@@ -1166,9 +1176,9 @@ fn creator_cannot_be_null_or_missing() {
 
 fn workspace_snapshot() -> Value {
     json!({"type":"workspace.sync","workspaces":[{
-        "address":"/demo","alias":"Demo","project_root":"/project","status":"running",
+        "address":"/demo","alias":"Demo","project_root":absolute("project"),"status":"running",
         "agents":[{"id":"agent-1","parent_node":"/demo","node_name":"coder","alias":"Coder",
-        "category":"normal","tool_path":"/tools/coder/main.lua","tool_arguments":{"node_name":"coder","path":"."},
+        "category":"normal","tool_path":absolute("tools/coder/main.lua"),"tool_arguments":{"node_name":"coder","path":"."},
         "previous_node_name":null,"previous_alias":null}]
     }]})
 }
@@ -1237,7 +1247,7 @@ fn retired_workspace_lifecycle_requests_and_results_are_rejected() {
 #[test]
 fn agent_start_variants_are_mutually_exclusive_and_driver_arguments_are_opaque() {
     let existing = json!({"mode":"existing","workspace":"/demo","node_name":"coder"});
-    let new = json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder/main.lua","arguments":{"node_name":"coder","alias":"Coder","path":".","custom":{"type":"assistant","replay":"driver-owned"}}});
+    let new = json!({"mode":"new","workspace":"/demo","tool_path":absolute("tools/coder/main.lua"),"arguments":{"node_name":"coder","alias":"Coder","path":".","custom":{"type":"assistant","replay":"driver-owned"}}});
     assert!(matches!(
         parse("agent.start", existing.clone()).unwrap(),
         ClientMessage::AgentStart {
@@ -1249,12 +1259,12 @@ fn agent_start_variants_are_mutually_exclusive_and_driver_arguments_are_opaque()
     assert_eq!(serde_json::to_value(parsed).unwrap()["message"], new);
     for invalid in [
         json!({"mode":"existing","workspace":"/demo","node_name":"coder","arguments":{}}),
-        json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder","arguments":{},"node_name":"coder"}),
+        json!({"mode":"new","workspace":"/demo","tool_path":absolute("tools/coder"),"arguments":{},"node_name":"coder"}),
         json!({"mode":"new","workspace":"/demo","tool_path":"relative","arguments":{}}),
-        json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder","arguments":[]}),
+        json!({"mode":"new","workspace":"/demo","tool_path":absolute("tools/coder"),"arguments":[]}),
         json!({"mode":"existing","workspace":"/demo","node_name":"/demo/coder"}),
         json!({"mode":"existing","workspace":"/demo","node_name":"~temporary-id"}),
-        json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder","arguments":{"node_name":""}}),
+        json!({"mode":"new","workspace":"/demo","tool_path":absolute("tools/coder"),"arguments":{"node_name":""}}),
         json!({"mode":"unknown","workspace":"/demo","node_name":"coder"}),
     ] {
         assert!(parse("agent.start", invalid.clone()).is_err(), "{invalid}");
@@ -1262,7 +1272,7 @@ fn agent_start_variants_are_mutually_exclusive_and_driver_arguments_are_opaque()
     assert!(
         parse(
             "agent.start",
-            json!({"mode":"new","workspace":"/demo","tool_path":"/tools/coder","arguments":{}})
+            json!({"mode":"new","workspace":"/demo","tool_path":absolute("tools/coder"),"arguments":{}})
         )
         .is_ok()
     );
@@ -1273,14 +1283,14 @@ fn workspace_creation_is_a_single_root_node_and_rejects_old_definition_shape() {
     assert!(
         parse(
             "workspace.create",
-            json!({"address":"/demo","alias":"Demo","project_root":"/project"})
+            json!({"address":"/demo","alias":"Demo","project_root":absolute("project")})
         )
         .is_ok()
     );
     for message in [
-        json!({"address":"/demo","definition":{"project_root":"/project","agents":[]}}),
-        json!({"address":"/demo/child","alias":"Demo","project_root":"/project"}),
-        json!({"address":"/","alias":"Demo","project_root":"/project"}),
+        json!({"address":"/demo","definition":{"project_root":absolute("project"),"agents":[]}}),
+        json!({"address":"/demo/child","alias":"Demo","project_root":absolute("project")}),
+        json!({"address":"/","alias":"Demo","project_root":absolute("project")}),
         json!({"address":"/demo","alias":"Demo","project_root":"project"}),
     ] {
         assert!(parse("workspace.create", message).is_err());
@@ -1393,9 +1403,9 @@ fn resource(kind: &str) -> Value {
         "driver" => "main.lua",
         "tool" => "main.lua",
         "message" => "message.toml",
-        _ => "main.sh",
+        _ => WRAPPER_ENTRY,
     };
-    let path = format!("/resources/{kind}/margatroid/sample/dev/{entry}");
+    let path = absolute(&format!("resources/{kind}/margatroid/sample/dev/{entry}"));
     json!({"address":format!("{kind}:margatroid/sample:dev"),"type":kind,"scope":"margatroid","name":"sample","tag":"dev","path":path,"tool_path":if kind=="tool"{Value::String(path)}else{Value::Null}})
 }
 #[test]
@@ -1418,7 +1428,7 @@ fn resource_response_roundtrip_enforces_entry_kind_and_nullable_presence() {
             ("name", json!("a/b")),
             ("tag", json!("")),
             ("path", json!("relative/main.lua")),
-            ("path", json!("/resources/../main.lua")),
+            ("path", json!(absolute("resources/../main.lua"))),
             ("address", json!("tool:wrong/sample:dev")),
             ("tool_path", json!("relative/main.lua")),
         ] {
@@ -1431,7 +1441,7 @@ fn resource_response_roundtrip_enforces_entry_kind_and_nullable_presence() {
         }
     }
     let mut driver = resource("driver");
-    driver["tool_path"] = json!("/resources/driver/margatroid/sample/dev/main.lua");
+    driver["tool_path"] = json!(absolute("resources/driver/margatroid/sample/dev/main.lua"));
     assert!(
         serde_json::from_value::<ServerMessage>(
             json!({"type":"resource.res","id":"r","success":true,"resources":[driver]})
@@ -1455,8 +1465,8 @@ fn resources_use_tuple_order_and_allow_canonical_symlink_targets() {
     let mut first = resource("driver");
     first["name"] = json!("a");
     first["address"] = json!("driver:margatroid/a:dev");
-    first["path"] = json!("/resources/shared/actual.lua");
-    first["tool_path"] = json!("/resources/entries/coder-manifest.toml");
+    first["path"] = json!(absolute("resources/shared/actual.lua"));
+    first["tool_path"] = json!(absolute("resources/entries/coder-manifest.toml"));
     let mut second = resource("driver");
     second["name"] = json!("a-");
     second["address"] = json!("driver:margatroid/a-:dev");

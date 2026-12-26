@@ -130,6 +130,8 @@ worker 会话首次求值或执行时固定目标实体及 Agent 实例。后续
 
 ## 平台与后续导航
 
+Windows 宿主在交付任务前将监督进程加入独立 Job Object。结束时终止整个 Job，确认活动进程归零并等候直接子进程与管道任务退出。Job 管理进程生命周期；文件和网络访问由 Windows 包装器与本机隔离后端控制。
+
 Linux 监督器使用 subreaper 回收收养的后代。默认直接运行 worker，选中包装器时通过 `/bin/sh main.sh <worker命令及参数>` 启动。资源脚本自行选择隔离后端与策略。
 
 内置脚本显式 export 应用 bin 到 PATH 后使用 Landstrip 0.22.5，Linux 选择 container。嵌入方安装 ToolPlugin 时为需要应用私有依赖的脚本提供 MARGATROID_HOME。插件保持调用环境的 PATH。

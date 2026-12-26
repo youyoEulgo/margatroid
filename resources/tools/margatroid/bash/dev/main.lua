@@ -4,7 +4,8 @@ end
 
 function execute()
     local context = margatroid.context
-    local client = dofile(context.resource_dir .. "/shell.lua")(context)
+    assert(context.platform.family == "unix", "this tool requires unix")
+    local client = dofile(context.resource_dir .. context.platform.separator .. "shell.lua")(context)
     local terminal = client.terminal()
     margatroid.task:return_result({ task_id = context.task_id })
     while true do

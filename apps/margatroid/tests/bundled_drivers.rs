@@ -55,6 +55,15 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
                 format!("tool:margatroid/{}:dev", alias.replace('_', "-"))
             );
         }
+        for (family, shell) in [("unix", "bash"), ("windows", "pwsh")] {
+            for alias in [shell.to_owned(), format!("{shell}_exec")] {
+                assert!(settings["tools"].get(&alias).is_none());
+                let locator = settings["platform_tools"][family][&alias].as_str().unwrap();
+                let path = address::resolve_file(&root.join("tools"), locator).unwrap();
+                let tool = tool_resource_core::read_tool(&path).unwrap();
+                mlua::Lua::new().load(&tool.program).into_function().unwrap();
+            }
+        }
         for kind in ["tool", "message", "wrapper"] {
             let directory = format!("{kind}s");
             let aliases = settings[&directory].as_object().unwrap();
@@ -77,7 +86,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
                             .unwrap();
                     }
                     "wrapper" => {
-                        assert!(path.ends_with("main.sh"));
+                        assert!(path.ends_with(if cfg!(windows) { "main.ps1" } else { "main.sh" }));
                         wrapper_resource_core::read_wrapper(&path, &Default::default()).unwrap();
                     }
                     _ => unreachable!(),
@@ -384,6 +393,8 @@ mod mailbox_compaction {
                         }
                         Err(error) => panic!("{error}"),
                     };
+                    // Darwin can inherit O_NONBLOCK from the listening socket.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
@@ -1591,7 +1602,7 @@ mod mailbox_compaction {
                 "---\nname: persisted-skill\ndescription: Startup registration fixture.\n---\nFixture instructions.\n",
             )
             .unwrap();
-            let register_arguments = json!({"path":skill_dir.join("SKILL.md")});
+            let register_arguments = json!({"path":skill_dir.join("SKILL.md").canonicalize().unwrap()});
             for iteration in 0..2 {
                 let registered = request(
                     &mut socket,
@@ -1879,7 +1890,7 @@ fn subdriver_creates_fresh_agent_from_default_config_before_returning_task_id() 
         let lua = mlua::Lua::new();
         lua.load(r#"
 argument={instructions="delegated objective",path="src",alias="Child"}
-margatroid={agent={},context={kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
+margatroid={agent={},context={platform={family="unix",separator="/"},kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
 function margatroid.agent:create(options)
  assert(options.node_name==nil and options.alias=="Child" and options.project_root=="/project/src" and options.config_path=="/driver/setting.toml" and options.ui_path=="/driver/subagent-ui")
  return {address="/probe/assistant/~temporary-task"}
@@ -1904,7 +1915,7 @@ fn top_level_driver_uses_explicit_node_alias_and_relative_work_directory() {
         let lua = mlua::Lua::new();
         lua.load(r#"
 argument={node_name="assistant",alias="Assistant",path="src"}
-margatroid={agent={},context={kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
+margatroid={agent={},context={platform={family="unix",separator="/"},kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
 function margatroid.agent:create(options)
  assert(options.node_name=="assistant" and options.alias=="Assistant" and options.project_root=="/project/src")
  assert(options.ui_path=="/driver/ui" and options.config_path=="/driver/setting.toml")
@@ -1925,6 +1936,27 @@ end
                 .is_err()
         );
     }
+}
+
+#[test]
+fn windows_driver_keeps_verbatim_roots_and_rejects_foreign_work_directories() {
+    let source = include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
+    let prefix = source.split("    local turn").next().unwrap();
+    let lua = mlua::Lua::new();
+    lua.load(format!(r#"
+margatroid={{context={{platform={{family="windows",separator=[[\]]}},project_root=[[\\?\C:\project]], resource_dir=[[\\?\C:\driver]]}},agent={{}}}}
+function margatroid.agent:create(options) return options end
+{prefix}
+return agent
+end
+local options=execute({{path=[[.\src/ui]]}})
+assert(options.project_root==[[\\?\C:\project\src\ui]])
+assert(options.config_path==[[\\?\C:\driver\setting.toml]])
+assert(options.ui_path==[[\\?\C:\driver\ui]])
+for _,path in ipairs({{[[..\escape]],[[D:\other]],[[C:other]],[[\root]],[[\\host\share]]}}) do
+ assert(not pcall(execute,{{path=path}}))
+end
+"#)).exec().unwrap();
 }
 
 #[test]
@@ -1949,10 +1981,10 @@ fn driver_and_subagent_schemas_expose_separate_arguments() {
         assert!(subagent["properties"].get("alias").is_none());
         assert_eq!(subagent["additionalProperties"], false);
         let source = std::fs::read_to_string(root.join("main.lua")).unwrap();
-        assert!(source.contains("/subagent.schema.json"));
+        assert!(source.contains(r#"resource_prefix .. "subagent.schema.json""#));
         assert!(!source.contains("subagent_schema.required ="));
-        assert!(source.contains("/main.lua"));
-        assert!(source.contains("/subagent-description.md"));
+        assert!(source.contains(r#"resource_prefix .. "main.lua""#));
+        assert!(source.contains(r#"resource_prefix .. "subagent-description.md""#));
     }
 }
 
@@ -1960,6 +1992,32 @@ fn assistant_initializer() -> &'static str {
     let source = include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
     &source[source.find("    local function checked(").unwrap()
         ..source.find("    local conversation =").unwrap()]
+}
+
+#[test]
+fn driver_imports_only_local_family_tools_after_common_tools() {
+    let lua = mlua::Lua::new();
+    let initialize = assistant_initializer();
+    lua.load(format!(r#"
+local subdriver = false
+local resource_prefix = '/driver/'
+local agent = {{address='/demo/a'}}
+local context = {{platform={{}}}}
+local tools = {{unix={{bash='unix'}}, windows={{pwsh='windows'}}}}
+local config = {{tools={{read_file='common'}},platform_tools=tools,wrappers={{}},execution={{}}}}
+local function ok() return true end
+local imports
+margatroid={{config={{get=function()return config end}},block={{create=ok}},
+ agent={{ready=ok,set_driver_state=ok}},tools={{register=ok,set_wrapper=ok,
+ import=function(_,locator,alias) table.insert(imports,alias..':'..locator);return true end}}}}
+{initialize}
+for family, expected in pairs({{unix='read_file:common,bash:unix', windows='read_file:common,pwsh:windows', other='read_file:common'}}) do
+ imports={{}}
+ context.platform.family=family
+ initialize()
+ assert(table.concat(imports,',')==expected)
+end
+"#)).exec().unwrap();
 }
 
 #[test]
@@ -2079,6 +2137,7 @@ fn main_driver_initialization_clears_only_missing_model_routes() {
             r#"
 local subdriver=false
 local agent={{address='/demo/assistant'}}
+local resource_prefix='/driver/'
 local context={{resource_dir='/driver',workspace={{address='/demo'}},task_id='driver'}}
 local config={{inference={inference},blocks={{'history','compact','compact_saved','recent'}},tools={{}},wrappers={{}},execution={{}},initialization={{custom={{}}}}}}
 local ready=false

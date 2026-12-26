@@ -5,20 +5,33 @@ end
 function execute(argument)
     local context = margatroid.context
     local subdriver = argument.instructions ~= nil
+    local work_root = context.project_root
+    local windows = context.platform.family == "windows"
+    local sep = context.platform.separator
+    assert(type(work_root) == "string" and (work_root:sub(1, 1) == "/" or
+        (windows and (work_root:match("^%a:[/\\]") or work_root:sub(1, 2) == "\\\\"))),
+        "creator project_root must be absolute")
     local relative_work = argument.path or "."
-    assert(type(relative_work) == "string" and relative_work ~= "" and relative_work:sub(1, 1) ~= "/", "path must be relative")
+    assert(type(relative_work) == "string" and relative_work ~= "", "path must be relative")
+    if windows then
+        relative_work = relative_work:gsub("\\", "/")
+        assert(not relative_work:find(":", 1, true), "path must be relative")
+    end
+    assert(relative_work:sub(1, 1) ~= "/", "path must be relative")
     for part in relative_work:gmatch("[^/]+") do
         assert(part ~= "..", "path must remain inside the creator work directory")
+        if part ~= "." then
+            if work_root:sub(-1) ~= sep then work_root = work_root .. sep end
+            work_root = work_root .. part
+        end
     end
-    local work_root = context.project_root
-    assert(type(work_root) == "string" and work_root:sub(1, 1) == "/", "creator project_root must be absolute")
-    if relative_work ~= "." then work_root = work_root:gsub("/+$", "") .. "/" .. relative_work end
+    local resource_prefix = context.resource_dir .. sep
     local agent = margatroid.agent:create({
         node_name = argument.node_name,
         alias = argument.alias,
         project_root = work_root,
-        config_path = context.resource_dir .. "/setting.toml",
-        ui_path = context.resource_dir .. (subdriver and "/subagent-ui" or "/ui"),
+        config_path = resource_prefix .. "setting.toml",
+        ui_path = resource_prefix .. (subdriver and "subagent-ui" or "ui"),
     })
     local turn
 
@@ -58,8 +71,14 @@ function execute(argument)
             end
         end
         checked(margatroid.block:create(config.blocks))
-        for alias, address in pairs(config.tools) do
-            checked(margatroid.tools:import(address, alias))
+        local function import_tools(tools)
+            for alias, address in pairs(tools) do
+                checked(margatroid.tools:import(address, alias))
+            end
+        end
+        import_tools(config.tools)
+        if config.platform_tools then
+            import_tools(config.platform_tools[context.platform.family] or {})
         end
         for alias, address in pairs(config.wrappers) do
             checked(margatroid.tools:import_wrapper(address, alias))
@@ -76,9 +95,9 @@ function execute(argument)
         if not subdriver then
             margatroid.tools:register({agent = agent.address, tools = {{
                 alias = "subagent",
-                description_path = context.resource_dir .. "/subagent-description.md",
-                schema_path = context.resource_dir .. "/subagent.schema.json",
-                script_path = context.resource_dir .. "/main.lua",
+                description_path = resource_prefix .. "subagent-description.md",
+                schema_path = resource_prefix .. "subagent.schema.json",
+                script_path = resource_prefix .. "main.lua",
             }}})
         end
         checked(margatroid.agent:set_driver_state({phase = "idle"}))

@@ -125,6 +125,13 @@ end
 
 当前执行的独立上下文快照。
 
+`context.platform` 包含编译目标的 `os`、`arch`、`family` 和路径分隔符 `separator`，Driver 和工具在 `configure` 与 `execute` 中均可读取。Windows 示例为 `windows`、`x86_64`、`windows`、`\`；Apple Silicon Mac 示例为 `macos`、`aarch64`、`unix`、`/`。修改 Lua 副本只影响该副本。
+
+```lua
+local ctx = margatroid.context
+local entry = ctx.resource_dir .. ctx.platform.separator .. "main.lua"
+```
+
 读取：
 
 ```lua

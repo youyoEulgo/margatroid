@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "properties": {
+    "cmd": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Windows PowerShell 5.1 command to execute."
+    }
+  },
+  "required": [
+    "cmd"
+  ],
+  "additionalProperties": false
+}

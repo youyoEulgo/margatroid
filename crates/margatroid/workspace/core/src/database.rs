@@ -5,7 +5,7 @@ use crate::{
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -130,9 +130,13 @@ impl WorkspaceDatabase {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
-        File::open(&path)
+        OpenOptions::new()
+            .read(true)
+            .write(cfg!(windows))
+            .open(&path)
             .and_then(|f| f.sync_all())
             .map_err(db_error)?;
+        #[cfg(not(windows))]
         sync_dir(path.parent().unwrap()).map_err(db_error)?;
         Self::from_connection(path, metadata, conn)
     }
@@ -685,6 +689,7 @@ impl WorkspaceDatabase {
                     .with_directory(source));
             }
         }
+        #[cfg(not(windows))]
         sync_dir(source.parent().unwrap())
             .and_then(|_| sync_dir(destination.parent().unwrap()))
             .map_err(|e| {
@@ -1185,6 +1190,10 @@ fn reject_symlinks(p: &Path) -> Result<(), WorkspaceError> {
     let mut current = PathBuf::new();
     for segment in p.components() {
         current.push(segment.as_os_str());
+        // A drive/UNC prefix is not a directory until RootDir is appended.
+        if matches!(segment, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(m) if m.file_type().is_symlink() => {
                 return Err(
@@ -1217,8 +1226,9 @@ fn directory_exists(p: &Path) -> Result<bool, WorkspaceError> {
         Err(e) => Err(db_error(e)),
     }
 }
+#[cfg(not(windows))]
 fn sync_dir(p: &Path) -> std::io::Result<()> {
-    File::open(p)?.sync_all()
+    fs::File::open(p)?.sync_all()
 }
 fn path_text(p: &Path) -> Result<&str, WorkspaceError> {
     p.to_str()
@@ -1250,7 +1260,7 @@ mod alias_admission_tests {
             WorkspaceMetadata {
                 address: "/demo".into(),
                 alias: "Demo".into(),
-                project_root: "/project".into(),
+                project_root: directory.path().to_owned(),
             },
         )
         .unwrap();

@@ -4,9 +4,9 @@ end
 
 function execute(argument)
     local context = margatroid.context
-    local quote = "'" .. argument.cmd:gsub("'", "'\\''") .. "'"
-    local client = dofile(context.resource_dir .. "/shell.lua")(context)
-    local result = client.exec("bash --noprofile --norc -c " .. quote, { max_output_bytes = 64 * 1024 })
+    assert(context.platform.family == "unix", "this tool requires unix")
+    local client = dofile(context.resource_dir .. context.platform.separator .. "shell.lua")(context)
+    local result = client.exec(argument.cmd, { max_output_bytes = 64 * 1024 })
     local content = result.stdout
     if result.stderr ~= "" then
         if content ~= "" and content:sub(-1) ~= "\n" then content = content .. "\n" end

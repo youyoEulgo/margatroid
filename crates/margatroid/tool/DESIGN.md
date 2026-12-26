@@ -280,7 +280,7 @@ run_runner(context: &mut ToolExecutionContext, request: RunnerRequest, wrapper_s
         主循环同时受cancel及lifetime_expired驱动；取消pending Host调用的等待后，create_agent独立spawn的创建监督继续运行，finish_task仍等待实际创建watch。
         取消或超时向supervisor发送终止请求，继续等待真实后代回收证明、supervisor退出和两端管道收口。
         清理失败或调用方丢弃Future后继续监督。Return仅交付调用结果。
-        执行清理证明要求Stopped(cleanup_proven=true)、child.wait及writer/diagnostics实际join全部完成。持续监督至取得证明后才可complete_cleanup。
+        Linux/macOS清理证明要求Stopped(cleanup_proven=true)，Windows由宿主确认Job内活动进程数为零；各平台等待child.wait及writer/diagnostics实际join全部完成。持续监督至取得证明后才可complete_cleanup。
 
 diagnostic_drain<R: AsyncRead + Unpin>(pipe: R) -> Future<Output = Result<(), ToolError>>
     行为：以8192字节固定缓冲并发排空真实stderr至EOF，读取失败返回RunnerProtocolFailed；等待真实管道结束，后端专有诊断格式由资源脚本管理。
@@ -318,10 +318,17 @@ MacProcessTracker：macOS已观察进程集合
         行为：poll并复核存活集合；空集合返回true。按身份逐项SIGSTOP、补扫、SIGKILL，每次信号前复核unique；每10ms重查，读取或信号错误返回false供外层继续监督。
     平台范围：macOS清理证明覆盖已观察身份及可枚举worker进程组；快速fork、退出与重归属存在系统跟踪竞态。
 
+windows_job::Job(OwnedHandle)：仅Windows，宿主持有不可继承的Job句柄
+    attach(child: &tokio::process::Child) -> io::Result<Self>
+        行为：创建匿名Job并设置KILL_ON_JOB_CLOSE；在写出RunnerRequest前绑定可信监督进程，失败时宿主终止并等待该进程。
+    terminate_and_check(&self) -> io::Result<bool>
+        行为：查询ActiveProcesses，归零才返回true；否则请求TerminateJobObject并由调用方等待后复查，失败保留监督。
+
 supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
     行为：
         Linux与macOS入口建立SupervisorProcesses，解析可选wrapper参数，校验私有请求协议和Lua限额。
-        选中包装器时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
+        Windows复用请求校验与帧转发，在宿主Job内执行，选中包装器时构造系统powershell.exe -NoLogo -NoProfile -NonInteractive -File <script> <current_exe> --margatroid-tool-worker，MARGATROID_TASK_TEMP指向本任务临时目录。通过Done交付执行结果，由宿主终止Job并复核退出。
+        以下为Linux和macOS分支。选中包装器时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
         worker stderr独立piped并由diagnostic_drain按固定缓冲持续读取至EOF；等待后代清理、worker实际wait及管道结束，原错误经Stopped回复与日志链交付，后端专用stderr格式留给资源脚本管理。
         传递Configured与原host/worker协议，等待终结结果、取消或退出信号；交换期间每20ms调用poll，跟踪错误进入CleanupFailed清理流程。
         Linux扫描、终止并回收收养的全部后代；macOS终止并确认已观察身份与worker组成员退出，最后等待worker及输出管道结束。

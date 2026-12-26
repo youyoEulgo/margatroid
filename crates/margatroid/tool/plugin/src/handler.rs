@@ -19,7 +19,6 @@ use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
 use core_plugin::{Entity, Event, World};
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
-use wrapper_resource_core::{read_wrapper, WrapperReadLimits, Wrappers, SelectedWrapper};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -34,6 +33,7 @@ use tool_core::{
 };
 use tool_resource_core::{RegisterToolsRequest, RegistrationId, TaskReference, ToolEntry, Tools};
 use workspace_core::Workspace;
+use wrapper_resource_core::{read_wrapper, SelectedWrapper, WrapperReadLimits, Wrappers};
 
 use crate::types::{
     HostFrame, HostWire, NoExternalSchema, RunnerFrame, RunnerRequest, RunnerWire, SharedBridge,
@@ -1188,6 +1188,74 @@ async fn diagnostic_drain<R: AsyncRead + Unpin>(mut pipe: R) -> Result<(), ToolE
     }
 }
 
+#[cfg(windows)]
+mod windows_job {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::JobObjects::*;
+
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        // The trusted supervisor cannot spawn a worker until the host sends
+        // RunnerRequest. Assign it first so all descendants join atomically.
+        pub(super) fn attach(child: &tokio::process::Child) -> io::Result<Self> {
+            let process = child
+                .raw_handle()
+                .ok_or_else(|| io::Error::other("runner exited"))?;
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: unnamed, non-inheritable handle owned only by this host;
+            // child and buffers are alive throughout these calls.
+            unsafe {
+                let raw = CreateJobObjectW(null(), null());
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Self(OwnedHandle::from_raw_handle(raw));
+                if SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                ) == 0
+                    || AssignProcessToJobObject(raw, process) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+
+        pub(super) fn terminate_and_check(&self) -> io::Result<bool> {
+            let mut stats = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let handle = self.0.as_raw_handle();
+            // SAFETY: both calls borrow the owned job and a correctly sized buffer.
+            unsafe {
+                if QueryInformationJobObject(
+                    handle,
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut stats).cast(),
+                    std::mem::size_of_val(&stats) as u32,
+                    null_mut(),
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if stats.ActiveProcesses == 0 {
+                    return Ok(true);
+                }
+                if TerminateJobObject(handle, 1) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn signal_runner(pid: u32) {
     #[cfg(unix)]
     {
@@ -1426,6 +1494,22 @@ async fn run_runner(
     let mut child = command
         .spawn()
         .map_err(|_| error(Kind::RunnerStartFailed, "tool runner could not start"))?;
+    #[cfg(windows)]
+    let job = match windows_job::Job::attach(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            drop(child.stdin.take());
+            let _ = child.start_kill();
+            while child.wait().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            return Err(error(
+                Kind::RunnerStartFailed,
+                format!("cannot assign runner to Windows job: {e}"),
+            ));
+        }
+    };
+    #[cfg(not(windows))]
     let pid = child.id().expect("spawned runner has a process id");
     let mut stdin = child.stdin.take().expect("runner stdin piped");
     let mut stdout = BufReader::new(child.stdout.take().expect("runner stdout piped"));
@@ -1452,6 +1536,7 @@ async fn run_runner(
     let lifetime = context.handle.clone();
     let messages = message::Session::new(context);
     let mut pending_messages = futures_util::stream::FuturesUnordered::new();
+    #[cfg(not(windows))]
     let mut proven = false;
     let mut result = {
         let exchange = async {
@@ -1476,6 +1561,9 @@ async fn run_runner(
                             continue;
                         }
                         if matches!(frame.frame, RunnerFrame::InputConsumed) { input_ready = true; continue; }
+                        #[cfg(windows)]
+                        if let RunnerFrame::Done { result } = frame.frame { return result; }
+                        #[cfg(not(windows))]
                         if let RunnerFrame::Stopped { result, cleanup_proven } = frame.frame {
                             if cleanup_proven { proven = true; return result; }
                             if let Err(failure) = result {
@@ -1537,6 +1625,16 @@ async fn run_runner(
     if let Err(failure) = cleanup_owner(context).await {
         result = Err(failure);
     }
+    #[cfg(windows)]
+    loop {
+        match job.terminate_and_check() {
+            Ok(true) => break,
+            Ok(false) => (),
+            Err(_) => record_cleanup_failure(context, "Windows job cleanup pending"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    #[cfg(not(windows))]
     if !proven {
         signal_runner(pid);
         if result
@@ -1584,6 +1682,7 @@ async fn run_runner(
     drop(host);
     while child.wait().await.is_err() {
         record_cleanup_failure(context, "runner has not exited; supervision retained");
+        #[cfg(not(windows))]
         signal_runner(pid);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1596,6 +1695,7 @@ async fn run_runner(
         .map_err(|_| error(Kind::RunnerProtocolFailed, "runner diagnostic task failed"));
     writer_result??;
     diagnostic_result??;
+    #[cfg(not(windows))]
     if !proven {
         result = Err(error(Kind::CleanupFailed, "runner cleanup unproven"));
     }
@@ -2072,7 +2172,12 @@ async fn shutdown_signal() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+async fn shutdown_signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     let wrapper = match args.as_slice() {
         [] => None,
@@ -2082,6 +2187,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
         }
         _ => return 2,
     };
+    #[cfg(not(windows))]
     let Ok(mut processes) = SupervisorProcesses::new() else {
         return 3;
     };
@@ -2103,20 +2209,41 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
         return 3;
     };
     if wrapper.is_some_and(|script| !Path::new(script).is_file()) {
-        let frame = RunnerWire {
-            protocol_version: 1,
-            frame: RunnerFrame::Stopped {
-                result: Err(error(
-                    Kind::RunnerStartFailed,
-                    "restricted worker could not start",
-                )),
-                cleanup_proven: true,
-            },
-        };
-        let _ = write_json(&mut tokio::io::stdout(), &frame).await;
-        return 0;
+        #[cfg(windows)]
+        return send_windows_result(
+            &mut tokio::io::stdout(),
+            Err(error(Kind::RunnerStartFailed, "wrapper unavailable")),
+        )
+        .await;
+        #[cfg(not(windows))]
+        {
+            let frame = RunnerWire {
+                protocol_version: 1,
+                frame: RunnerFrame::Stopped {
+                    result: Err(error(
+                        Kind::RunnerStartFailed,
+                        "restricted worker could not start",
+                    )),
+                    cleanup_proven: true,
+                },
+            };
+            let _ = write_json(&mut tokio::io::stdout(), &frame).await;
+            return 0;
+        }
     }
     let mut command = if let Some(script) = wrapper {
+        #[cfg(windows)]
+        let mut command = {
+            let Some(root) = std::env::var_os("SystemRoot") else {
+                return 3;
+            };
+            let shell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            let mut cmd = tokio::process::Command::new(shell);
+            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"]);
+            cmd.env("MARGATROID_TASK_TEMP", &request.context.temp_dir);
+            cmd
+        };
+        #[cfg(not(windows))]
         let mut command = tokio::process::Command::new("/bin/sh");
         command.arg(script).arg(&executable);
         command
@@ -2146,6 +2273,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
             "restricted worker could not start",
         )),
         Ok(mut worker) => {
+            #[cfg(not(windows))]
             if let Some(pid) = worker.id() {
                 // A failed first sample is retried by the active tracker and cleanup loop.
                 if let Err(failure) = processes.started(pid as i32) {
@@ -2164,7 +2292,13 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
                 loop {
                     tokio::select! {
                         frame = read_json::<RunnerWire, _>(&mut worker_output) => {
-                            let frame = frame?.ok_or_else(|| error(Kind::ExecutionFailed, "worker exited without terminal frame"))?;
+                            let frame = frame?.ok_or_else(|| {
+                                #[cfg(windows)]
+                                if wrapper.is_some() && configuration.is_none() {
+                                    return error(Kind::RunnerStartFailed, "PowerShell wrapper exited before configuration; check script execution policy and sandbox dependencies");
+                                }
+                                error(Kind::ExecutionFailed, "worker exited without terminal frame")
+                            })?;
                             if frame.protocol_version != 1 { return Err(error(Kind::RunnerProtocolFailed, "worker protocol version mismatch")); }
                             match frame.frame {
                                 RunnerFrame::Configured { configuration: value } => {
@@ -2193,6 +2327,12 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
                     }
                 }
             };
+            #[cfg(windows)]
+            let result = tokio::select! {
+                result = exchange => result,
+                _ = &mut shutdown => Err(error(Kind::Cancelled, "supervisor shutdown requested")),
+            };
+            #[cfg(not(windows))]
             let result = {
                 tokio::pin!(exchange);
                 loop {
@@ -2209,47 +2349,78 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
                 }
             };
             drop(worker_input);
-            while !processes.cleanup().await {
-                let frame = RunnerWire {
-                    protocol_version: 1,
-                    frame: RunnerFrame::Stopped {
-                        result: Err(error(Kind::CleanupFailed, "supervisor cleanup pending")),
-                        cleanup_proven: false,
-                    },
-                };
-                let _ = write_json(&mut output, &frame).await;
+            #[cfg(windows)]
+            {
+                // The host owns the job, including this supervisor. Tell it
+                // the result before it drains the job and both host pipes.
+                diagnostics.abort();
+                let _ = diagnostics.await;
+                result
             }
-            let _ = worker.wait().await;
-            let _ = tokio::io::copy(&mut worker_output, &mut tokio::io::sink()).await;
-            let _ = diagnostics.await;
-            result
+            #[cfg(not(windows))]
+            {
+                while !processes.cleanup().await {
+                    let frame = RunnerWire {
+                        protocol_version: 1,
+                        frame: RunnerFrame::Stopped {
+                            result: Err(error(Kind::CleanupFailed, "supervisor cleanup pending")),
+                            cleanup_proven: false,
+                        },
+                    };
+                    let _ = write_json(&mut output, &frame).await;
+                }
+                let _ = worker.wait().await;
+                let _ = tokio::io::copy(&mut worker_output, &mut tokio::io::sink()).await;
+                let _ = diagnostics.await;
+                result
+            }
         }
     };
-    while !processes.cleanup().await {
+    #[cfg(windows)]
+    {
+        send_windows_result(&mut output, result).await
+    }
+    #[cfg(not(windows))]
+    {
+        while !processes.cleanup().await {
+            let frame = RunnerWire {
+                protocol_version: 1,
+                frame: RunnerFrame::Stopped {
+                    result: Err(error(Kind::CleanupFailed, "supervisor cleanup pending")),
+                    cleanup_proven: false,
+                },
+            };
+            let _ = write_json(&mut output, &frame).await;
+        }
         let frame = RunnerWire {
             protocol_version: 1,
             frame: RunnerFrame::Stopped {
-                result: Err(error(Kind::CleanupFailed, "supervisor cleanup pending")),
-                cleanup_proven: false,
+                result,
+                cleanup_proven: true,
             },
         };
-        let _ = write_json(&mut output, &frame).await;
+        if write_json(&mut output, &frame).await.is_ok() {
+            0
+        } else {
+            3
+        }
     }
+}
+
+#[cfg(windows)]
+async fn send_windows_result(output: &mut tokio::io::Stdout, result: Result<(), ToolError>) -> i32 {
     let frame = RunnerWire {
         protocol_version: 1,
-        frame: RunnerFrame::Stopped {
-            result,
-            cleanup_proven: true,
-        },
+        frame: RunnerFrame::Done { result },
     };
-    if write_json(&mut output, &frame).await.is_ok() {
+    if write_json(output, &frame).await.is_ok() {
         0
     } else {
         3
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 async fn supervisor_main(_: Vec<std::ffi::OsString>) -> i32 {
     3
 }

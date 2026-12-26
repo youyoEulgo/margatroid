@@ -1,6 +1,7 @@
-#![cfg(unix)]
 use serde_json::{json, Value};
-use std::{io, process::Stdio, time::Duration};
+#[cfg(unix)]
+use std::io;
+use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -49,6 +50,7 @@ impl Client {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn real_pipes_keep_sh_syntax_stderr_and_exit_status() {
     let mut client = Client::new();
@@ -60,16 +62,18 @@ async fn real_pipes_keep_sh_syntax_stderr_and_exit_status() {
     client.success().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn bash_script_is_passed_through_sh_unchanged() {
+async fn bash_syntax_works_without_a_nested_shell() {
     let mut client = Client::new();
-    client.send(json!({"operation":"exec", "command":"bash --noprofile --norc -c 'a=(one two); printf \"%s\" \"${a[1]}\"'", "max_output_bytes":1024})).await;
+    client.send(json!({"operation":"exec", "command":"a=(one two); printf \"%s\" \"${a[1]}\"", "max_output_bytes":1024})).await;
     let result = client.recv().await;
     assert_eq!(result["stdout"], "two");
     assert_eq!(result["exit_code"], 0);
     client.success().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn excessive_output_is_drained_after_truncation() {
     let mut client = Client::new();
@@ -295,6 +299,7 @@ async fn malformed_initial_request_emits_error() {
     assert!(!client.child.wait().await.unwrap().success());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn parent_eof_cleans_up_child_group() {
     let mut client = Client::new();
@@ -311,6 +316,7 @@ async fn parent_eof_cleans_up_child_group() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn normal_completion_preserves_detached_child() -> io::Result<()> {
     let mut client = Client::new();
@@ -372,5 +378,106 @@ async fn terminal_tracks_real_stty_resizes_and_preserves_tui_rows() {
             break;
         }
     }
+    client.success().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_exec_preserves_unicode_streams_and_exit_status() {
+    for (cmd, code, stdout, stderr) in [
+        (
+            r#"[Console]::Write("你好 '世界'"); [Console]::Error.Write('错误'); exit 7"#,
+            7,
+            "你好 '世界'",
+            "错误",
+        ),
+        ("cmd.exe /c exit 17", 17, "", ""),
+        ("Write-Error 'oops'", 1, "", "oops"),
+        ("[Console]::Write('ok')", 0, "ok", ""),
+    ] {
+        let mut client = Client::new();
+        client
+            .send(json!({"operation":"exec", "command":cmd, "max_output_bytes":2048}))
+            .await;
+        let result = client.recv().await;
+        assert_eq!(result["exit_code"], code, "{result}");
+        assert_eq!(result["stdout"], stdout, "{result}");
+        assert!(
+            result["stderr"].as_str().unwrap().contains(stderr),
+            "{result}"
+        );
+        client.success().await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_terminal_preserves_session_and_exits() {
+    let mut client = Client::new();
+    client
+        .send(json!({"operation":"terminal", "max_output_bytes":65536}))
+        .await;
+    assert_eq!(client.recv().await["type"], "ready");
+    client
+        .send(json!({"operation":"write", "text":"$n = 40\r"}))
+        .await;
+    client
+        .send(json!({"operation":"write", "text":"Write-Output ('answer:' + ($n+2)); exit 6\r"}))
+        .await;
+    let mut screen = String::new();
+    loop {
+        let resp = client.recv().await;
+        if resp["type"] == "exit" {
+            assert_eq!(resp["exit_code"], 6, "{resp}");
+            break;
+        }
+        assert_eq!(resp["type"], "output", "{resp}");
+        if resp["replace"] == true {
+            screen.clear();
+        }
+        screen.push_str(resp["text"].as_str().unwrap());
+    }
+    assert!(screen.contains("answer:42"), "{screen}");
+    client.success().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_pty_exec_and_explicit_close() {
+    let mut once = Client::new();
+    once.send(json!({"operation":"exec", "command":"Write-Output 'tty-marker'; exit 5", "pty":true, "max_output_bytes":8192})).await;
+    let result = once.recv().await;
+    assert_eq!(result["exit_code"], 5, "{result}");
+    assert_eq!(result["terminal"], true);
+    assert!(
+        result["stdout"].as_str().unwrap().contains("tty-marker"),
+        "{result}"
+    );
+    once.success().await;
+    let mut terminal = Client::new();
+    terminal
+        .send(json!({"operation":"terminal","max_output_bytes":65536}))
+        .await;
+    assert_eq!(terminal.recv().await["type"], "ready");
+    terminal.send(json!({"operation":"close"})).await;
+    loop {
+        let event = terminal.recv().await;
+        if event["type"] == "exit" {
+            break;
+        }
+        assert_eq!(event["type"], "output");
+    }
+    terminal.success().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_drains_both_streams_past_the_budget() {
+    let mut client = Client::new();
+    client.send(json!({"operation":"exec", "command":"[Console]::Write('a' * 100000); [Console]::Error.Write('b' * 100000)", "max_output_bytes":17})).await;
+    let result = client.recv().await;
+    assert_eq!(result["stdout"], "a".repeat(17));
+    assert_eq!(result["stderr"], "b".repeat(17));
+    assert_eq!(result["truncated"], true);
     client.success().await;
 }

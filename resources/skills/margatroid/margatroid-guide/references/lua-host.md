@@ -2,6 +2,8 @@
 
 Use `local m = margatroid` in `execute(argument,binding)`. Verify the execution's installed callbacks, target Agent and selected wrapper. `configure` returns `{timeout_ms=...}` before execution, with 0 for long-lived tasks. Use `ctx=m.context` for `kind`, `task_id`, `resource_dir` and optional `project_root`, `call_id`, `alias`, `agent_info`, `workspace`, `turn`, `owner_agent`, `owner_task_id`. Tool inputs and registration binding are separate arguments. Methods below typically return direct Lua values or raise. Config, Block, turn and model operations return `value,err`; `eval/run/to_table` return a result object with `:unwrap()`.
 
+`ctx.platform` is a host snapshot available even during `configure`. Fields are `os` (e.g. `macos`), `arch` (e.g. `aarch64`), `family` (`unix` or `windows` on desktop) and `separator`. Join paths with `ctx.resource_dir .. ctx.platform.separator .. "main.lua"`.
+
 ## Tasks and replies
 
 `target` is a local task ID or `{agent=address,task_id=id}` in this workspace. Use host-issued peer references for replies to a specific execution.
