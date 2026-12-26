@@ -4,7 +4,7 @@
 并通过请求携带的原始 oneshot 返回 `Result<StorageValue, StorageError>`。
 领域概念见 [Storage](../README.md)，同步文件与数据库接口见 [storage_core](../core/README.md)。
 
-`storage_system` 只订阅 `StorageRequest`。请求受理后，回复不经过 ECS 事件，也不需要额外的 `tick`。
+`storage_system` 只订阅 `StorageRequest`。请求受理后，结果就绪后立即通过原 oneshot 回复，`tick` 仅驱动受理。
 
 ## 接入对象
 
@@ -45,7 +45,7 @@ app.add_plugin(RuntimePlugin::default())
 2. 创建 oneshot，把 sender 包装进 `StorageReply`，随 `StorageRequest` 发给 World。
 3. Handler 领取 sender，按 Entity 代际取得组件克隆，检查取消并构造 `StorageContext`。
 4. Handler 通过 `AsyncRuntimeHandle::spawn` 提交监督 Future。监督者等待内部 Tokio 任务，遇到 `JoinError` 时尝试回复 `WorkerFailed`。
-5. 内部 `storage_task` 在 `spawn_blocking` 中调用 `execute_storage`，等待 worker 真实退出后直接向原 oneshot 交付结果，不再查询 owner。
+5. 内部 `storage_task` 在 `spawn_blocking` 中调用 `execute_storage`，等待 worker 真实退出后直接向原 oneshot 交付结果，owner 查询仅在受理时执行。
 
 创建 Block 时，`StorageRequest.operation` 使用 `StorageOperation::CreateBlock { name }`。读写请求中的 `MessageSelector { block, selection }` 直接选择该 Block 的消息序列范围，由 core 执行。
 完整的组件挂载、`CreateBlock` 请求、tick 驱动及结果接收示例见
@@ -57,16 +57,16 @@ app.add_plugin(RuntimePlugin::default())
 owner 查找失败返回 `OwnerMissing`；执行前观察到取消返回 `Cancelled`。
 操作已经提交时，以实际提交结果完成回复。
 worker panic 或结果丢失返回 `CommitUnknown`，任务提交故障返回 `WorkerFailed`。
-Future 清理期间，原 `PendingReply` 处理尚未提交的请求；已提交 worker 由原 `WorkerGuard` 等待真实退出并交付结果。
+Future 清理期间，原 `PendingReply` 处理待提交的请求；已提交 worker 由原 `WorkerGuard` 等待退出并交付结果。
 所有路径通过同一 `Mutex<Option<Sender>>` 领取一次回复。
 对应案例见 [plugin 测试](tests/plugin.rs) 中的取消、写入错误和 shutdown 测试。
 
 Handler 保留 `Arc<PendingReply>` 到提交完成。句柄缺失、运行时停止接收或提交 panic 时，
-先回复 `WorkerFailed`，防止清理时误报 `Cancelled`。缺失和拒绝两条路径均有单次 tick 测试。
+在 `PendingReply` 清理并尝试回复 `Cancelled` 前先回复 `WorkerFailed`。句柄缺失和运行时停止接收两条路径均有单次 tick 测试。
 `wait_without_tick` 仅等待原 oneshot，覆盖受理后移除 owner、写入成功与写入错误。Unix 下的 shutdown 测试用 FIFO 阻塞已开始的配置读取，验证关闭等待 worker 退出、回复成功且配置落盘。
 
 Agent 的创建、存储打开和显式关闭由所属生命周期组织。
-关闭流程先等待请求、日志和文件 worker 收口，再在 blocking worker 调用 core 的 `close_storage`。
-Agent 数据的 `get_agent_data`、`list_agent_data`、`set_agent_data`、`delete_agent_data` 不经 `StorageRequest`，也不产生同步事件。
+关闭流程先等待请求、日志和文件 worker 退出，再在 blocking worker 调用 core 的 `close_storage`。
+Agent 数据的 `get_agent_data`、`list_agent_data`、`set_agent_data`、`delete_agent_data` 均由调用方直接同步执行，结果仅通过返回值交付。
 这些同步函数与日志、分页和快照调用一样使用 [core API](../core/README.md)，
 各调用方持有句柄并等待其实际执行结果。

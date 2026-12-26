@@ -4,7 +4,7 @@
 它协调 workspace、agent、tool 的 core 能力与 mecs 运行设施。
 领域概念见 [Workspace](../README.md)，登记库接入见 [workspace_core](../core/README.md)。
 
-`load_workspace_system` 用 `.always()` 在 `STARTUP` 加载一次，不读取事件。`UPDATE` 按创建、启动、删除、启动 Agent、归档的顺序处理各自声明的请求。`WorkspaceWorkCompleted` 和 `WorkspaceCleanupResult` 还可分别触发启动和删除系统，无需等待新请求。
+`load_workspace_system` 由 `.always()` 在 `STARTUP` 直接触发一次。`UPDATE` 按创建、启动、删除、启动 Agent、归档的顺序处理各自声明的请求。`WorkspaceWorkCompleted` 和 `WorkspaceCleanupResult` 可分别独立触发启动和删除系统。
 
 ## 接入对象
 
@@ -21,7 +21,9 @@
 
 ## 安装与创建请求
 
-`root` 要求绝对路径，每个 App 安装一次插件，安装时要求异步运行时已就绪。直接调用 `AsyncRuntimeHandle::spawn` 被拒时，扫描记录错误，创建和归档回复失败，未受理的任务释放所持凭证。删除被拒时保留实体、数据库和目录，将状态改为 `Error` 并回复 `CloseFailed`。
+`root` 要求绝对路径，每个 App 安装一次插件，安装时要求异步运行时已就绪。
+
+`AsyncRuntimeHandle::spawn` 提交失败时，任务释放所持凭证。扫描记录错误，创建和归档回复失败。删除任务提交失败时保留实体、数据库和目录，将状态改为 `Error` 并回复 `CloseFailed`。
 下例中的项目路径由调用方准备为实际目录，管理根与项目目录各自独立：
 
 ```rust

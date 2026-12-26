@@ -162,7 +162,7 @@ mod tests {
                 db.clone(),
             )
         };
-        let out = eval("(recent + @message:example/sys:dev + recent)[-4:-1]")
+        let out = eval("(recent + @message:example/sys:dev + recent)[len-4:len-1]")
             .await
             .unwrap();
         let rows = serde_json::to_value(out.materialize().unwrap()).unwrap();
@@ -175,7 +175,7 @@ mod tests {
             ["last", "sys", "first"]
         );
         assert_eq!(
-            eval("(missing + recent)[-1:]").await.unwrap_err().kind,
+            eval("(missing + recent)[len-1:len]").await.unwrap_err().kind,
             MclErrorKind::StorageFailed
         );
     }
@@ -200,7 +200,7 @@ mod tests {
         set("first");
         let read = || {
             evaluate_storage(
-                Expression::parse("recent + recent[-1]").unwrap(),
+                Expression::parse("recent + recent[len-1]").unwrap(),
                 ResourceRoots::new(root),
                 Default::default(),
                 CancellationToken::new(),

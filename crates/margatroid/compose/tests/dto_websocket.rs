@@ -1032,7 +1032,7 @@ fn repeated_window_exports_preserve_fragmented_metadata_and_release_each_respons
             &mut socket,
             "agent.evaluate",
             &id,
-            json!({"expression":"recent[-50:]"}),
+            json!({"expression":"recent[len-50:len]"}),
         );
         let frame = h.next(&mut socket, |v| v["id"] == id);
         assert_eq!(frame["success"], true);

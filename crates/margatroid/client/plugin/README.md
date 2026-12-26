@@ -1,7 +1,7 @@
 # client_plugin
 
 `client_plugin` 在 mecs 中安装客户端登记与断连系统。
-它使用client_core的共享Clients槽位，为成功登记的连接保存不可变ClientIdentity。
+登记成功后，`client_core` 的共享 `Clients` 槽位保存该连接的 `ClientIdentity`，身份在连接期间固定。
 
 `RegisterClient` 触发登记，`ClientDisconnected` 触发断连。同帧收到两类事件时先登记再断连。
 

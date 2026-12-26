@@ -17,7 +17,7 @@ TypeName：中文类型名，可见性类型--类型说明
             行为：
                 标准库trait的简单行为用一句话说明
 
-函数：使用二级标题，按私有、crate公开和公开分组，只放置不属于某个类型的操作
+函数：使用二级标题，按私有、crate公开和公开分组，只列模块级自由函数
 function_name<Generic>(parameter: ParameterType) -> ReturnType
     中文函数名：可见性函数，解释参数和用途
     约束：使用标准Rust where约束；单个约束写在同一行
@@ -26,7 +26,7 @@ function_name<Generic>(parameter: ParameterType) -> ReturnType
 
 逻辑：使用二级标题，按执行顺序描述对象之间的调用关系
 注释：字段注释使用--，类型、方法和函数的说明直接写在标题中
-属性：不写Rust Attribute，实现时自行判断
+属性：Rust Attribute仅在实现时按需添加
 边界：对外使用泛型和具体类型，内部使用类型擦除
 ```
 
@@ -42,8 +42,8 @@ RuntimeMode：运行模式，公开枚举
 
 RuntimeState：运行状态，公开枚举
     Working--存在待处理事件或使用固定帧模式，Runtime推进App
-    Sleeping--事件驱动模式且当前没有待处理事件，Runtime阻塞等待唤醒通知
-    Closed--保留占位；当前没有公开转换入口，不得用它作为业务停止完成的判据
+    Sleeping--事件驱动模式且待处理事件数为0，Runtime阻塞等待唤醒通知
+    Closed--仅作占位；公开运行流程只在Working与Sleeping之间转换，业务停止完成由应用确认
 
 RuntimeError：Runtime错误，公开枚举--描述Runtime公开API能够识别的配置错误与运行错误
     InvalidFrameRate {
@@ -102,7 +102,7 @@ RuntimeHandle：Runtime句柄，公开结构体--可克隆并交给其他Plugin�
         构造Runtime句柄：crate公开关联函数
         行为：保存唤醒通知发送端
     wake(&self)
-        唤醒：公开方法，向Runtime发送一次非阻塞唤醒通知
+        唤醒：公开方法，尝试向Runtime发送一次唤醒通知并立即返回
         行为：
             通道已有通知时直接返回
             通道断开时终止并报告RuntimeError::WakeChannelDisconnected
@@ -147,11 +147,11 @@ AppRunExt：App运行扩展，公开trait--由RuntimePlugin为App提供运行入
             行为：
                 按trait定义执行
 
-WorldEventExt：World事件扩展，公开trait--提供会唤醒Runtime的事件发送入口，不替换Core原有事件方法
+WorldEventExt：World事件扩展，公开trait--提供会唤醒Runtime的事件发送入口，保留Core原有事件方法
     event_sender(&self) -> RuntimeEventSender
         获取Runtime事件发送器：公开方法
         行为：
-            获取RuntimeHandle和World的EventEmitter并构造发送器；RuntimeHandle不存在时报告RuntimePluginMissing
+            获取RuntimeHandle和World的EventEmitter并构造发送器；缺少RuntimeHandle时报告RuntimePluginMissing
     send_event<E>(&self, event: E)
         发送事件：公开泛型方法，event是立即发送的事件
         约束：E: Event
@@ -200,7 +200,7 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
             FixedFrame -> Working
             EventDriven且normal_event_count大于0 -> Working
             EventDriven且normal_event_count等于0 -> Sleeping
-            Closed暂不参与判断
+            Closed仅作占位
     wait(wake_receiver: &Receiver<()>)
         等待唤醒：私有关联函数，wake_receiver接收唤醒通知
         行为：
@@ -217,8 +217,8 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
         事件驱动运行：私有方法，按事件快照驱动app
         行为：
             每轮循环开始检查should_stop，为true时返回
-            初始帧尚未执行时执行初始帧并进入下一轮
-            同步事件快照后，有排队事件则快进到最近事件帧并推进App，无事件则阻塞等待Runtime唤醒
+            初始帧待执行时，运行该帧并进入下一轮
+            同步事件快照后，有排队事件则快进到最近事件帧并推进App，队列为空则阻塞等待Runtime唤醒
             等待唤醒后回到循环开始处重新检查停止条件
     run_initial_frame(&mut self, app: &mut App)
         执行初始帧：私有方法，在事件驱动循环开始前调用app.tick并同步EventSnapshot
@@ -231,8 +231,8 @@ RuntimeControl：Runtime控制器，crate公开结构体--配置阶段由World�
 错误边界：
 ```text
 Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
-保持链式调用和运行控制方法遇到RuntimeError时终止并报告对应错误
-锁中毒和Runtime内部状态不一致属于不变量破坏，直接panic且不进入RuntimeError
+链式调用和运行控制方法遇到RuntimeError时终止并报告对应错误
+锁中毒或Runtime内部状态冲突时直接panic，独立于RuntimeError处理
 ```
 
 ## 逻辑
@@ -243,10 +243,10 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
     -> 挂载RuntimePlugin时，依次注册STARTUP、PRE_UPDATE、UPDATE、POST_UPDATE
     -> World暂存RuntimeControl并保留RuntimeHandle
     -> 调用AppRunExt::run
-    -> 从World移出RuntimeControl，避免同时借用World内部Resource与整个App
+    -> 从World移出RuntimeControl，分开取得内部Resource的所有权和整个App的可变借用
     -> RuntimeControl独占驱动App并进入运行循环
     -> 同一Schedule按注册顺序执行本帧已激活的System；PRE_UPDATE同步状态修改先于UPDATE生效
-    -> PRE_UPDATE内发送的新事件仍在下一帧可读；取消等控制System由应用显式挂载，不由Runtime解释
+    -> PRE_UPDATE内发送的新事件仍在下一帧可读；取消等控制System由应用显式挂载并解释其控制语义
 
 固定帧运行循环：
     循环：
@@ -262,10 +262,10 @@ Runtime的配置错误与可识别运行错误使用RuntimeError统一描述
                 返回
 
 事件驱动运行循环：
-    初始帧标记为尚未执行
+    初始帧标记为待执行
     循环：
         should_stop为true时返回
-        初始帧尚未执行时，调用run_initial_frame、清除标记并进入下一轮
+        初始帧标记为待执行时，调用run_initial_frame、清除标记并进入下一轮
         同步EventSnapshot
         分流：RuntimeState
             Working：

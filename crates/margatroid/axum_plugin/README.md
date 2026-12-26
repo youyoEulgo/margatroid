@@ -4,7 +4,7 @@
 
 ## 装配一个 HTTP 入口
 
-`start_axum_system` 不读事件，在 `STARTUP` 用 `.always()` 执行一次。`UPDATE` 中的 `axum_result_system` 通过 `.on::<AxumStarted>().on::<AxumFinished>()` 声明输入，任一事件即可触发。未声明的事件读取会 panic，`.always()` 也不授予读取权限。
+`start_axum_system` 在 `STARTUP` 用 `.always()` 执行一次，事件输入为空。`UPDATE` 中的 `axum_result_system` 通过 `.on::<AxumStarted>().on::<AxumFinished>()` 声明输入，任一事件即可触发。`.always()` 只控制调度，读取声明范围外的事件会 panic。
 
 ```rust
 use app_runtime_plugin::{AppRunExt, RuntimePlugin};
@@ -23,7 +23,7 @@ fn main() {
 }
 ```
 
-在首次 tick 前完成路由装配。STARTUP 取走合并后的 Router，直接调用 `AsyncRuntimeHandle::spawn` 启动服务。提交被拒绝时记录错误，释放任务持有的 `CompletionOwner`，停止信号和 `Cancelled` 结果无需后续 tick 即可观察。监听成功后，`AxumHandle::local_address()` 提供实际监听地址；绑定端口为 `0` 时，可由此取得系统分配的端口。
+首次 tick 前完成路由装配。STARTUP 取走合并后的 Router，调用 `AsyncRuntimeHandle::spawn` 启动服务。提交失败时记录错误并释放任务持有的 `CompletionOwner`，停止信号和 `Cancelled` 结果立即可见。监听成功后，`AxumHandle::local_address()` 返回实际监听地址。绑定端口为 `0` 时，该地址包含系统分配的端口。
 
 ## 服务对象
 
@@ -36,7 +36,7 @@ fn main() {
 
 handler 沿用 Axum 的响应、State、Extension 与提取器接口。服务通过 `ConnectInfo<SocketAddr>` 提供真实对端地址，并将 `AxumLifetime` 注入 Extension。
 
-监听器在每次接受 TCP 连接后、HTTP 请求处理前启用 `TCP_NODELAY`，减少连续小帧等待确认的延迟。HTTP 和升级后的 WebSocket 共用这一设置，不影响出站连接。若系统拒绝设置，记录警告并继续服务。`cargo test -p axum_plugin` 覆盖服务端连接选项与服务生命周期。
+监听器接受 TCP 连接后、处理 HTTP 请求前启用 `TCP_NODELAY`，减少连续小帧等待确认的延迟。设置仅作用于入站 HTTP 和升级后的 WebSocket 连接。设置失败时记录警告并继续服务。`cargo test -p axum_plugin` 覆盖服务端连接选项与服务生命周期。
 
 ## 关闭 HTTP 与升级连接
 
@@ -44,7 +44,7 @@ handler 沿用 Axum 的响应、State、Extension 与提取器接口。服务通
 
 WebSocket handler 在 `on_upgrade` 前调用 `lifetime.track()`，将 guard 移入升级回调，并持有到 socket 读写与子任务实际结束。工作可通过 `lifetime.cancelled().await` 接收停止信号。HTTP graceful shutdown 和全部 guard 释放共同构成服务完成条件。
 
-App 释放时请求服务停止。应用级关闭流程保持 World 推进，等待领域任务与服务实际收口后释放资源。完整的请求、升级连接及停止示例见[生命周期测试](tests/lifecycle.rs)。
+App 释放时请求服务停止。应用级关闭流程保持 World 推进，等待领域任务和服务退出后释放资源。完整的请求、升级连接及停止示例见[生命周期测试](tests/lifecycle.rs)。
 
 ## 继续阅读
 

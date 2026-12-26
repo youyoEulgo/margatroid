@@ -948,7 +948,7 @@ onMounted(() => {
         <form class="context-query" @submit.prevent="loadSession()">
           <label for="context-expression">Message expression</label>
           <input id="context-expression" v-model="sessionExpression" class="field-input"
-            spellcheck="false" placeholder="recent[-10:]" aria-label="Message expression" />
+            spellcheck="false" placeholder="recent[len-10:len]" aria-label="Message expression" />
           <button type="submit" class="secondary-button" :disabled="sessionLoading || busy || !sessionExpression.trim()">
             {{ sessionLoading ? 'Loading…' : sessionExpression.trim() === BLOCK ? 'Reload' : 'Evaluate' }}
           </button>

@@ -1128,7 +1128,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   function memoryExpression(limit: number, skip: number): string {
-    return `(history + compact + recent)[-${limit}:${skip ? -skip : ''}]`;
+    return `(history + compact + recent)[len-${limit}:${skip ? `len-${skip}` : 'len'}]`;
   }
   function refreshMemoryView(
     targetOverride?: Target,

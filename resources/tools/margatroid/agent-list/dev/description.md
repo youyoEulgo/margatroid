@@ -1,1 +1,1 @@
-List Agents in this Workspace, including those without introductions. Returns {agents: [...]} sorted by address with a self flag and short description. Pass an address to get one Agent's details including its Markdown delegation guide, or null if the Agent is absent. Missing introduction fields are null.
+List every Agent in this Workspace, sorted by address. Each entry includes a self flag and a short description. Supply an address for a single Agent's details and Markdown delegation guide. Missing Agents and missing introduction fields return null.

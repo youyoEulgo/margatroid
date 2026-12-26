@@ -15,7 +15,7 @@ TypeName：中文类型名，可见性类型--类型说明
             中文方法名：解释参数和用途
             行为：标准库trait的简单行为用一句话说明
 
-函数：使用二级标题，按私有和公开分组，只放置不属于某个类型的操作
+函数：使用二级标题，按私有和公开分组，只列模块级自由函数
 function_name<Generic>(parameter: ParameterType) -> ReturnType
     中文函数名：可见性函数，解释参数和用途
     约束：使用标准Rust where约束；单个约束写在同一行
@@ -23,7 +23,7 @@ function_name<Generic>(parameter: ParameterType) -> ReturnType
 
 逻辑：使用二级标题，按执行顺序描述对象之间的调用关系
 注释：字段注释使用--，类型、方法和函数的说明直接写在标题中
-属性：不写Rust Attribute，实现时自行判断
+属性：Rust Attribute仅在实现时按需添加
 边界：对外使用泛型和具体类型，内部使用类型擦除
 ```
 
@@ -53,7 +53,7 @@ CoreError：Core错误，公开枚举--描述core公开API能够识别的配置�
 错误边界：
     可由调用者输入或当前公开状态判断的错误，使用CoreError统一描述
     保持链式调用的配置方法遇到CoreError时终止并报告对应错误
-    锁中毒、类型擦除不一致和内部计数不一致属于core不变量破坏，直接panic且不进入CoreError
+    锁中毒、擦除类型错配或内部计数冲突时直接panic，独立于CoreError处理
 ```
 
 # Component
@@ -64,7 +64,7 @@ ErasedSparseColumn：擦除稀疏集合列，私有trait--擦除组件列的具�
     继承：Any + Send + Sync + 'static
     remove_entity(&mut self, entity: Entity)
         移除实体：私有方法
-        行为：移除并丢弃该Entity在当前列中的组件，不存在时不执行操作
+        行为：移除并丢弃该Entity在当前列中的组件，组件缺失时直接返回
     as_any(&self) -> &dyn Any
         转换为Any只读引用：私有方法
         行为：返回当前组件列的&dyn Any
@@ -93,7 +93,7 @@ SparseColumn<C: Component>：稀疏集合列，crate公开结构体--连续存�
         定位稠密位置：私有方法
         行为：
             使用Entity索引查找稀疏索引中的稠密位置
-            如果位置不存在，返回空
+            如果位置缺失，返回空
             比较稠密位置中Entity的代数
             如果代数相同，返回稠密位置，否则返回空
     insert(&mut self, entity: Entity, component: C)
@@ -105,10 +105,10 @@ SparseColumn<C: Component>：稀疏集合列，crate公开结构体--连续存�
             将Entity和组件追加到对应稠密数组
     get(&self, entity: Entity) -> Option<&C>
         读取组件：crate公开方法
-        行为：返回dense_index定位的组件只读引用，无法定位时返回空
+        行为：返回dense_index定位的组件只读引用，定位失败时返回空
     get_mut(&mut self, entity: Entity) -> Option<&mut C>
         可变读取组件：crate公开方法
-        行为：返回dense_index定位的组件可变引用，无法定位时返回空
+        行为：返回dense_index定位的组件可变引用，定位失败时返回空
     iter(&self) -> impl Iterator<Item = (&Entity, &C)>
         迭代组件：crate公开方法
         行为：按稠密数组顺序成对迭代Entity和组件的只读引用
@@ -129,16 +129,16 @@ SparseColumn<C: Component>：稀疏集合列，crate公开结构体--连续存�
         as_any_mut(&mut self) -> &mut dyn Any
             转换为Any可变引用：返回自身的&mut dyn Any
 
-ComponentRegistry：组件注册表，crate公开结构体--管理所有组件类型C对应的SparseColumn，不负责检查Entity是否存活
+ComponentRegistry：组件注册表，crate公开结构体--管理所有组件类型C对应的SparseColumn，Entity存活检查由World调用实体分配器完成
     columns: HashMap<TypeId, Box<dyn ErasedSparseColumn>>--组件列
     new() -> Self
         构造：crate公开方法
-        行为：创建不包含任何组件列的注册表
+        行为：创建组件列集合为空的注册表
     insert<C: Component>(&mut self, entity: Entity, component: C)
         插入组件：crate公开泛型方法
         行为：
             获取C的TypeId
-            获取对应的擦除稀疏集合列，不存在时创建并擦除稀疏集合列<C>
+            获取对应的擦除稀疏集合列，缺失时创建并擦除稀疏集合列<C>
             将擦除稀疏集合列恢复为稀疏集合列<C>可变引用
             调用稀疏集合列<C>::insert
     get<C: Component>(&self, entity: Entity) -> Option<&C>
@@ -147,24 +147,24 @@ ComponentRegistry：组件注册表，crate公开结构体--管理所有组件�
             获取对应的擦除稀疏集合列
             将其恢复为稀疏集合列<C>只读引用
             返回稀疏集合列<C>::get的结果
-            如果组件列不存在，返回空
+            如果组件列缺失，返回空
     get_mut<C: Component>(&mut self, entity: Entity) -> Option<&mut C>
         可变读取组件：crate公开泛型方法
         行为：
             获取对应的擦除稀疏集合列
             将其恢复为稀疏集合列<C>可变引用
             返回稀疏集合列<C>::get_mut的结果
-            如果组件列不存在，返回空
+            如果组件列缺失，返回空
     iter<C: Component>(&self) -> impl Iterator<Item = (&Entity, &C)>
         迭代组件：crate公开泛型方法
-        行为：恢复对应的稀疏集合列<C>并返回其只读迭代器，组件列不存在时返回空迭代器
+        行为：恢复对应的稀疏集合列<C>并返回其只读迭代器，组件列缺失时返回空迭代器
     remove<C: Component>(&mut self, entity: Entity) -> Option<C>
         移除组件：crate公开泛型方法
         行为：
             获取对应的擦除稀疏集合列
             将其恢复为稀疏集合列<C>可变引用
             返回稀疏集合列<C>::remove的结果
-            如果组件列不存在，返回空
+            如果组件列缺失，返回空
     contains<C: Component>(&self, entity: Entity) -> bool
         检查组件：crate公开泛型方法
         行为：对应稀疏集合列<C>存在且能够定位该Entity时返回真，否则返回假
@@ -173,10 +173,10 @@ ComponentRegistry：组件注册表，crate公开结构体--管理所有组件�
         行为：遍历所有擦除稀疏集合列并调用擦除稀疏集合列::remove_entity
     column<C: Component>(&self) -> Option<&SparseColumn<C>>
         恢复只读组件列：私有泛型方法
-        行为：按C的TypeId取得擦除列并恢复为SparseColumn<C>，不存在时返回None
+        行为：按C的TypeId取得擦除列并恢复为SparseColumn<C>，缺失时返回None
     column_mut<C: Component>(&mut self) -> Option<&mut SparseColumn<C>>
         恢复可变组件列：私有泛型方法
-        行为：按C的TypeId取得擦除列并恢复为可变SparseColumn<C>，不存在时返回None
+        行为：按C的TypeId取得擦除列并恢复为可变SparseColumn<C>，缺失时返回None
 ```
 
 # Entity
@@ -190,8 +190,8 @@ EntitySlot：实体槽位，私有结构体--记录一个Entity索引的当前�
 
 公开：
 ```text
-Entity：实体标识，公开元组结构体--带代数的实体标识，避免索引复用后旧标识指向新实体
-    0: u64--标识，私有，高32位为代数，低32位为索引；仅在所属World内使用，不是持久化业务ID
+Entity：实体标识，公开元组结构体--带代数的实体标识，通过代数区分复用同一索引的新旧实体
+    0: u64--标识，私有，高32位为代数，低32位为索引；仅在所属World内使用，持久化业务ID由业务层另行定义
     new(index: u32, generation: u32) -> Self
         构造：crate公开方法
         行为：将代数和索引组合为实体标识
@@ -215,9 +215,9 @@ EntityAllocator：实体分配器，crate公开结构体--分配和回收Entity�
     allocate(&mut self) -> Entity
         分配：crate公开方法
         行为：
-            如果空闲索引非空，弹出索引并将对应槽位标记为存活
+            如果存在空闲索引，弹出索引并将对应槽位标记为存活
             否则，使用槽位数量作为新索引
-                如果新索引无法表示为u32，终止并报告CoreError::EntityCapacityExhausted
+                如果新索引超过u32上限，终止并报告CoreError::EntityCapacityExhausted
                 追加代数为0且存活的槽位
             存活数量加1
             返回使用该索引和槽位当前代数构造的Entity
@@ -225,7 +225,7 @@ EntityAllocator：实体分配器，crate公开结构体--分配和回收Entity�
         回收：crate公开方法
         行为：
             如果is_alive返回假，返回假
-            将对应槽位标记为不存活
+            将对应槽位的alive设为假
             存活数量减1
             如果代数可以加1，推进代数并将索引推入空闲索引
             如果代数已达上限，永久退役该索引
@@ -246,7 +246,7 @@ EntityAllocator：实体分配器，crate公开结构体--分配和回收Entity�
 ## 类型
 公开：
 ```text
-Resource：资源，公开trait--当前World按类型持有的单例数据类型，不代表进程全局单例
+Resource：资源，公开trait--按类型保存的单例数据，作用域限于当前World
     继承：Send + Sync + 'static
     实现：由开发者为World内单例类型显式实现
 ```
@@ -257,19 +257,19 @@ ResourceRegistry：资源注册表，crate公开结构体--在当前World内按R
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>--资源
     new() -> Self
         构造：crate公开方法
-        行为：创建不包含任何资源的注册表
+        行为：创建空资源注册表
     insert<R: Resource>(&mut self, resource: R)
         插入资源：crate公开泛型方法
         行为：擦除资源具体类型并按TypeId插入；已有同类型资源时替换旧资源
     get<R: Resource>(&self) -> Option<&R>
         读取资源：crate公开泛型方法
-        行为：获取对应的类型擦除资源，恢复为&R并返回，不存在时返回空
+        行为：获取对应的类型擦除资源，恢复为&R并返回，缺失时返回空
     get_mut<R: Resource>(&mut self) -> Option<&mut R>
         可变读取资源：crate公开泛型方法
-        行为：获取对应的类型擦除资源，恢复为&mut R并返回，不存在时返回空
+        行为：获取对应的类型擦除资源，恢复为&mut R并返回，缺失时返回空
     remove<R: Resource>(&mut self) -> Option<R>
         移除资源：crate公开泛型方法
-        行为：移除对应的类型擦除资源，恢复为具体R并返回，不存在时返回空
+        行为：移除对应的类型擦除资源，恢复为具体R并返回，缺失时返回空
     contains<R: Resource>(&self) -> bool
         检查资源：crate公开泛型方法
         行为：对应R的TypeId存在时返回真，否则返回假
@@ -310,7 +310,7 @@ EventReadStorage<E: Event>：事件读取存储，私有结构体--持有单一�
         as_any_mut(&mut self) -> &mut dyn Any
             转换为Any可变引用：返回自身
 
-ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有不同事件类型的读取存储
+ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有各事件类型的读取存储
     继承：Any + Send + Sync + 'static
     required_name(&self) -> Option<&'static str>
         查询要求订阅的事件类型名：私有方法
@@ -325,7 +325,7 @@ ErasedEventReadStorage：擦除事件读取存储，私有trait--统一持有不
 crate公开：
 ```text
 EventReadStorageRegistry：事件读取存储注册表，crate公开结构体--由World持有
-    active: Vec<TypeId>--本帧非空读取存储的类型，crate公开
+    active: Vec<TypeId>--本帧读取存储中有事件的类型，crate公开
     storages: HashMap<TypeId, Box<dyn ErasedEventReadStorage>>--按事件TypeId索引的读取存储
     required_name(&self, id: &TypeId) -> Option<&'static str>
         按类型查找存储并调用required_name，缺失时返回None
@@ -350,11 +350,11 @@ EventSnapshot：事件快照，公开结构体--事件队列状态的只读克�
     peak_event_count: usize--队列长度历史峰值
     total_enqueued: u64--累计入队数
     total_delivered: u64--累计移入ready的事件数
-    normal_event_count: usize--已排队且未进入读取存储的事件数，包含延迟事件
+    normal_event_count: usize--队列中等待装入读取存储的事件数，包含延迟事件
     nearest_normal_event_delay: Option<u64>--到下一事件帧最近事件的剩余延迟
 
-EventQueue：事件队列，公开结构体--由World持有，对外不暴露字段
-    queued: VecDeque<QueuedEvent>--已发送但尚未装入读取存储的普通事件
+EventQueue：事件队列，公开结构体--由World持有，字段仅供内部使用
+    queued: VecDeque<QueuedEvent>--已发送、待装入读取存储的普通事件
     snapshot: EventSnapshot--在事件队列锁内同步维护的队列快照
     new() -> Self
         构造队列：创建空队列、0个事件且最近延迟为空的快照
@@ -379,7 +379,7 @@ EventEmitter：事件发射器，公开可克隆结构体--跨线程把已构造
         延迟发出事件：获取队列写锁并调用send_event_after
 
 EventReader<'a, E: Event>：事件读取器，公开结构体--System临时持有的本次更新事件共享视图
-    events: &'a [E]--当前更新此类型的事件切片，类型从未出现时为空切片
+    events: &'a [E]--当前更新此类型的事件切片，首次出现该类型前返回空切片
     len(&self) -> usize
         读取数量：返回事件数
     is_empty(&self) -> bool
@@ -396,26 +396,26 @@ EventReader<'a, E: Event>：事件读取器，公开结构体--System临时持�
     World::emit_event(event)                 -> 将完整event排入队列
     World::emit_event_after(event, frames)   -> 将完整event排入队列并附延迟帧数
     跨线程发出事件通过EventEmitter，运行时需要唤醒时使用RuntimeEventSender
-    每个事件只表达已经发生的通知或结果；事件不会以待完成状态占据队列
+    队列只接收完整事件，每个事件表达已经发生的通知或结果
 
 读取和推进事件：
     World::event_reader<E>()读取本次更新已装入存储的&E，同一批事件可由多个System读取
     每次tick先调用EventQueue::pull_events固定本帧到期批次，再在锁外清空上次读取存储
     到期事件按队列顺序转移到对应读取存储
-    未到期事件推进其延迟帧并保持在队列
+    仍有延迟的事件递减延迟帧数并留在队列
     新发事件在后续tick装入读取存储
     fast_forward_tick将最近到期时间前移后执行一次正常tick
 
 结果事件：
     操作结果由定义该操作的领域事件类型表达，按普通事件入队和读取
     结果事件按领域需要携带关联标识以及结果数据
-    事件队列不区分请求、结果或其他事件，不持有跨事件关联状态
+    事件队列统一处理请求、结果和其他事件，领域层维护跨事件关联状态
 
 性能及并发边界：
-    EventQueue只保存已构造事件，不逐事件维护共享状态Mutex
+    EventQueue只保存完整事件，共享状态统一由队列锁保护，省去逐事件的Mutex
     EventEmitter与World共享一个队列锁，事件入队后即释放锁
-    EventSnapshot在队列锁保护下与入队、出队同步更新，不设置独立队列状态锁或重复计数
-    读取切片只借用World本次更新的类型化存储，不消费普通事件
+    EventSnapshot与队列共用同一把锁和同一组计数，随入队、出队同步更新
+    读取切片共享借用World本次更新的类型化存储，普通事件保留至下次更新
 ```
 
 # World
@@ -498,7 +498,7 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
         查询包含组件的Entity：公开泛型方法
         行为：将&World传给Query::with并返回初始查询结果
     query_without<C: Component>(&self) -> QueryResult<'_>
-        查询不包含组件的Entity：公开泛型方法
+        查询缺少指定组件的Entity：公开泛型方法
         行为：将&World传给Query::without并返回初始查询结果
 
     --资源
@@ -531,7 +531,7 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
     event_reader<E: Event>(&self) -> EventReader<'_, E>
         获取事件读取器：公开泛型方法
         行为：
-            system_reads为Some且不含E时panic，否则通过&World访问事件读取存储注册表
+            system_reads为Some且权限列表缺少E时panic，否则通过&World访问事件读取存储注册表
             调用事件读取存储注册表::reader获取指定E
             返回事件读取器
     active_events(&self) -> &[TypeId]
@@ -551,14 +551,14 @@ World：ECS世界，公开结构体--统一持有并协调ECS数据
         跨事件帧：公开方法
         行为：system_reads为Some时panic，否则调用World::tick
         说明：本帧写入的事件在下一帧才可读，这是tick在System运行前完成的事；
-            不运行Schedule而直接调用System的测试需要它来跨越帧边界
+            直接调用System的测试通过它在Schedule外跨越帧边界
 
     tick(&mut self)
         更新事件：crate公开方法
         行为：
             条件：通过&mut World调用
             获取事件队列写锁，锁中毒时终止并报告错误
-            调用事件队列::pull_events将到期事件移入ready_events，推进未到期事件的倒计时
+            调用事件队列::pull_events将到期事件移入ready_events，递减队列中其余事件的倒计时
             释放事件队列写锁
             调用事件读取存储注册表::clear，析构旧事件；析构期间新发事件留待后续帧
             顺序drain ready_events，逐项调用push_into装入读取存储，保留缓冲区容量
@@ -579,7 +579,7 @@ QueryResult<'world>：查询结果，公开结构体--持有World共享借用和
     without<C: Component>(mut self) -> Self
         排除过滤：公开泛型方法
         行为：
-            保留查询结果中不拥有过滤组件类型C的Entity
+            从查询结果中排除拥有过滤组件类型C的Entity
             返回更新后的QueryResult
     result(self) -> Vec<Entity>
         取出结果：公开方法
@@ -588,16 +588,16 @@ QueryResult<'world>：查询结果，公开结构体--持有World共享借用和
 
 crate公开：
 ```text
-Query：查询器，crate公开单元结构体--由World持有的无状态只读查询器
+Query：查询器，crate公开单元结构体--由World持有的只读查询器，状态全部来自World
     new() -> Self
         构造：crate公开方法
-        行为：构造无状态Query
+        行为：构造单元结构体Query
     with<'world, C: Component>(&self, world: &'world World) -> QueryResult<'world>
         包含过滤：crate公开泛型方法
         行为：通过World::query_iter收集所有拥有组件类型C的Entity并构造QueryResult
     without<'world, C: Component>(&self, world: &'world World) -> QueryResult<'world>
         排除过滤：crate公开泛型方法
-        行为：通过World::entity_iter收集所有不拥有组件类型C的存活Entity并构造QueryResult
+        行为：通过World::entity_iter收集所有缺少组件类型C的存活Entity并构造QueryResult
 ```
 
 ## 逻辑
@@ -615,7 +615,7 @@ Query：查询器，crate公开单元结构体--由World持有的无状态只读
 
 继续过滤只读查询：
     QueryResult::with<C>保留拥有该组件的Entity
-    QueryResult::without<C>保留不拥有该组件的Entity
+    QueryResult::without<C>排除拥有该组件的Entity
     每次过滤消耗旧QueryResult并返回更新后的QueryResult
 
 取出只读查询结果：
@@ -640,9 +640,9 @@ SystemInput：系统输入，公开结构体，实现Default和Clone
     events: Vec<TypeId>--初始为空，crate公开
     always: bool--初始为假，crate公开
     on<E: Event>(&mut self) -> &mut Self
-        若always为真则panic，否则追加尚未登记的E类型并返回自身可变引用
+        若always为真则panic，否则按类型去重登记E并返回自身可变引用
     always(&mut self) -> &mut Self
-        若events非空则panic，否则设置always为真并返回自身可变引用
+        若events已有声明则panic，否则设置always为真并返回自身可变引用
 
 system<F: FnMut(&mut World) + Send + 'static>(f: F) -> FunctionSystem<F>
     公开函数：用f与默认输入构造包装器
@@ -671,8 +671,8 @@ FunctionSystem<F>：同步函数包装器，公开结构体
 
 约束：
     System只执行同步逻辑
-    System不持有World
-    System不负责Stage、排序、循环、帧推进、错误策略和领域流程
+    System仅在执行期间借用World
+    Stage、排序、循环、帧推进、错误策略和领域流程由System外部组织
 ```
 
 # Schedule
@@ -689,7 +689,7 @@ SchedulePlan：计划表，crate公开结构体--由App持有，组织单次Sche
     run_plan: RunPlan--执行逻辑，初始指向first_run
     new() -> Self
         构造：crate公开方法
-        行为：构造三个数组均为空、尚未启动且执行逻辑指向first_run的计划表
+        行为：构造三个数组均为空、started为假且执行逻辑指向first_run的计划表
     add_schedule(&mut self, name: String) -> bool
         添加阶段：crate公开方法
         行为：
@@ -749,7 +749,7 @@ Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
     systems: Vec<RegisteredSystem>--已注册系统，私有
     once: bool--是否为单次阶段，私有
     by_event: HashMap<TypeId, Vec<usize>>--事件类型到系统下标的索引，私有
-    unconditional: Vec<usize>--无事件条件的系统下标，私有
+    unconditional: Vec<usize>--每次阶段运行都激活的系统下标，私有
     active: Vec<usize>--复用的激活下标缓冲区，私有
     new() -> Self
         构造：公开方法
@@ -757,7 +757,7 @@ Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
     add_system<S: System>(&mut self, system: S) -> &mut Self
         添加System：公开泛型方法
         行为：调用一次system.input填充默认SystemInput，以systems长度为下标
-            无事件时要求once或always为真，否则panic；通过后将下标追加至unconditional
+            事件声明为空时要求once或always为真，否则panic；通过后将下标追加至unconditional
             有事件时将下标追加至by_event中各声明类型对应的数组
             将装箱的System与声明类型的共享切片追加至systems，返回Schedule可变引用
     run(&mut self, world: &mut World)
@@ -793,7 +793,7 @@ Schedule：调度阶段，公开结构体--按注册顺序持有并执行System
 
 约束：
     Schedule只按注册顺序串行执行System
-    Schedule不负责Stage、循环、帧推进、排序依赖、并行执行、panic捕获和执行报告
+    Stage、循环、帧推进、排序依赖、并行执行、panic捕获和执行报告属于Schedule外部职责
 ```
 
 # App
@@ -846,14 +846,14 @@ App：应用，公开结构体--持有World和计划表的ECS组合根
         行为：
             调用计划表::schedule_mut查找阶段
             如果计划表已经启动，终止并报告CoreError::AppAlreadyStarted
-            如果阶段不存在，终止并报告CoreError::ScheduleNotFound
+            如果阶段缺失，终止并报告CoreError::ScheduleNotFound
             调用Schedule::add_system转移System所有权，成功后递增计划表的snapshot.registered_systems
             返回App可变引用
 
     has_listener<E: Event>(&self) -> bool
         查询订阅：公开方法，以TypeId::of::<E>()调用计划表::has_listener
     check_listener<E: Event>(&self) -> Result<(), &'static str>
-        检查订阅：公开方法，E::REQUIRES_LISTENER为真且没有订阅时返回Err(type_name::<E>())，否则返回Ok(())
+        检查订阅：公开方法，E::REQUIRES_LISTENER为真且订阅数为0时返回Err(type_name::<E>())，否则返回Ok(())
     schedule_snapshot(&self) -> ScheduleSnapshot
         获取调度快照：公开方法，复制计划表的snapshot
 
@@ -911,10 +911,10 @@ Plugin：插件，公开trait--在App启动前完成一组功能配置的一次�
     如果App已经启动，终止并报告CoreError::AppAlreadyStarted
     调用Plugin::build并传入App可变引用
     Plugin通过App公开API注册Schedule、System以及World数据
-    build返回后销毁Plugin，App不保存Plugin
+    build返回后销毁Plugin，App保留装配结果
 
 约束：
     Plugin只负责启动前配置
-    Plugin不参与每帧执行
-    Plugin不负责依赖排序、卸载和运行时生命周期回调
+    每帧由调度器执行已注册的System
+    依赖排序、卸载和运行时生命周期回调属于Plugin外部职责
 ```

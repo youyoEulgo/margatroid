@@ -43,6 +43,7 @@ import { formatToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
 import { buildDriverDocument } from '../lib/driverUi';
+import { Marked } from 'marked';
 import {
   validateImageBudget,
   wireImages,
@@ -578,13 +579,70 @@ test('Workspace Markdown resources map to the encoded HTTP file route', async ()
   );
   assert.equal(
     workspaceFileUrl('a b/%E4%B8%AD.png', context),
-    'http://127.0.0.1:3939/%2Fdemo/a%20b/%25E4%25B8%25AD.png',
+    'http://127.0.0.1:3939/%2Fdemo/a%20b/%E4%B8%AD.png',
   );
+  assert.equal(
+    workspaceFileUrl('assets/a b.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/a%20b.png',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/a%20b.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/a%20b.png',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/中文.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/%E4%B8%AD%E6%96%87.png',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/100%.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/100%25.png',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/a%2520b.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/a%2520b.png',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/a%20b.png?x=1#frag', context),
+    'http://127.0.0.1:3939/%2Fdemo/assets/a%20b.png?x=1#frag',
+  );
+  assert.equal(
+    workspaceFileUrl('assets/%2E%2E/mikuji.png', context),
+    'http://127.0.0.1:3939/%2Fdemo/mikuji.png',
+  );
+  assert.equal(workspaceFileUrl('%2E%2E/%2E%2E/escape.png', context), undefined);
+  assert.equal(workspaceFileUrl('assets/%2Fescape.png', context), undefined);
+  assert.equal(workspaceFileUrl('assets/%5Cescape.png', context), undefined);
   assert.equal(workspaceFileUrl('https://example.test/a.png', context), undefined);
   assert.equal(workspaceFileUrl('data:image/png;base64,AA==', context), undefined);
   assert.equal(workspaceFileUrl('/absolute.png', context), undefined);
   assert.equal(workspaceFileUrl('../../escape.png', context), undefined);
   assert.equal(workspaceFileUrl('./mikuji.png', { workspace: context.workspace }), undefined);
+});
+
+test('Markdown image and link paths encode once through the workspace route', async () => {
+  const context = { workspace: '/project', endpoint: 'ws://127.0.0.1:3939/ws' };
+  const parser = new Marked({ gfm: true, breaks: true });
+  const base = 'http://127.0.0.1:3939/%2Fproject/';
+  const cases = [
+    ['![图](assets/test.png)', 'src', `${base}assets/test.png`],
+    ['![图](<assets/a b.png>)', 'src', `${base}assets/a%20b.png`],
+    ['![图](assets/a%20b.png)', 'src', `${base}assets/a%20b.png`],
+    ['![图](assets/中文.png)', 'src', `${base}assets/%E4%B8%AD%E6%96%87.png`],
+    ['<img src="assets/a b.png">', 'src', `${base}assets/a%20b.png`],
+    ['[文件](<assets/a b.md>)', 'href', `${base}assets/a%20b.md`],
+    ['[文件](assets/a%20b.md)', 'href', `${base}assets/a%20b.md`],
+    ['[文件](assets/中文.md)', 'href', `${base}assets/%E4%B8%AD%E6%96%87.md`],
+  ] as const;
+  for (const [source, attribute, expected] of cases) {
+    const html = parser.parse(source) as string;
+    const value = new RegExp(`${attribute}="([^"]*)"`, 'u').exec(html)?.[1];
+    assert.ok(value, source);
+    assert.equal(workspaceFileUrl(value, context), expected, source);
+  }
+  const external = parser.parse('[外链](https://example.test/a%20b.png?x=1)') as string;
+  const externalHref = /href="([^"]*)"/u.exec(external)?.[1];
+  assert.ok(externalHref);
+  assert.equal(workspaceFileUrl(externalHref, context), undefined);
 });
 
 test('Driver UI documents inline entry assets and inject the selected agent', async () => {
@@ -975,7 +1033,10 @@ test('registration queries Workspace and active Agents without history or global
     assert.ok(!e.sent.some((x) => x.type === 'agent.history.req'));
     assert.ok(!e.sent.some((x) => x.type === 'agent.history.sync'));
     assert.ok(e.initialEvaluate);
-    assert.match(String(e.initialEvaluate?.message.expression), /history \+ compact \+ recent/);
+    assert.equal(
+      e.initialEvaluate?.message.expression,
+      '(history + compact + recent)[len-50:len]',
+    );
     assert.equal(e.store.visibleMessages.length, 0);
   } finally {
     e.cleanup();
@@ -1468,7 +1529,7 @@ test('older pages request only missing positions and preserve duplicate suffix k
     const keys = e.store.visibleMessages.map((m) => m.key);
     e.store.loadOlderHistory();
     const next = e.sent.at(-1)!;
-    assert.equal(next.message.expression, '(history + compact + recent)[-100:-50]');
+    assert.equal(next.message.expression, '(history + compact + recent)[len-100:len-50]');
     e.store.loadOlderHistory();
     assert.equal(e.sent.at(-1)!.id, next.id);
     e.receive(evaluateReply(next.id, fifty));
@@ -1478,7 +1539,7 @@ test('older pages request only missing positions and preserve duplicate suffix k
     assert.equal(new Set(e.store.visibleMessages.map((m) => m.key)).size, 100);
     e.store.loadOlderHistory();
     const last = e.sent.at(-1)!;
-    assert.equal(last.message.expression, '(history + compact + recent)[-150:-100]');
+    assert.equal(last.message.expression, '(history + compact + recent)[len-150:len-100]');
     e.receive(evaluateReply(last.id, [user('oldest')]));
     await e.tick();
     assert.equal(e.store.memoryHasOlder, false);
@@ -1497,8 +1558,10 @@ test('twenty uninterrupted history pages transfer exactly one thousand positions
       else void e.store.refreshAgentView();
       const wire = e.sent.at(-1)!;
       const start = 1000 - 50 * (i + 1);
-      const end = i ? String(-50 * i) : '';
-      assert.equal(wire.message.expression, `(history + compact + recent)[${start - 1000}:${end}]`);
+      const limit = 50 * (i + 1);
+      const skip = 50 * i;
+      const end = skip ? `len-${skip}` : 'len';
+      assert.equal(wire.message.expression, `(history + compact + recent)[len-${limit}:${end}]`);
       e.receive(evaluateReply(wire.id, Array.from({ length: 50 }, (_, j) => user(`m${start + j}`))));
       await e.tick();
     }
@@ -1506,7 +1569,7 @@ test('twenty uninterrupted history pages transfer exactly one thousand positions
       Array.from({ length: 1000 }, (_, i) => `m${i}`));
     e.receive(blockSync(1));
     const refresh = e.sent.at(-1)!;
-    assert.equal(refresh.message.expression, '(history + compact + recent)[-1000:]');
+    assert.equal(refresh.message.expression, '(history + compact + recent)[len-1000:len]');
     e.receive(evaluateReply(refresh.id, [user('after restore')]));
     await e.tick();
     assert.equal(e.store.visibleMessages.length, 1);
@@ -1553,7 +1616,7 @@ test('block changes during an older page invalidate the splice and refresh the s
     e.receive(evaluateReply(stale.id, [user('stale')]));
     await e.tick();
     const refresh = e.sent.at(-1)!;
-    assert.equal(refresh.message.expression, '(history + compact + recent)[-50:]');
+    assert.equal(refresh.message.expression, '(history + compact + recent)[len-50:len]');
     assert.equal(e.store.visibleMessages.length, 50);
     e.receive(evaluateReply(refresh.id, [user('restored')]));
     await e.tick();
@@ -1701,7 +1764,7 @@ test('continue availability follows only the latest persisted window message', a
     const refresh = e.store.refreshAgentView();
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.evaluate');
-    assert.equal(wire.message.expression, '(history + compact + recent)[-50:]');
+    assert.equal(wire.message.expression, '(history + compact + recent)[len-50:len]');
     e.receive(evaluateReply(wire.id, [user('hello')]));
     await refresh;
     await e.tick();
@@ -1957,10 +2020,10 @@ test('tool calls return result messages, including business failures and empty c
 test('evaluate, config and whole-agent block operations use named direct data', async () => {
   const e = await setup();
   try {
-    const evalPending = e.store.evaluateAgent('recent[-10:]');
+    const evalPending = e.store.evaluateAgent('recent[len-10:len]');
     const evalWire = e.sent.at(-1)!;
     assert.equal(evalWire.type, 'agent.evaluate');
-    assert.deepEqual(evalWire.message, { address, expression: 'recent[-10:]' });
+    assert.deepEqual(evalWire.message, { address, expression: 'recent[len-10:len]' });
     e.receive(evaluateReply(evalWire.id, [user('x')]));
     assert.equal((await evalPending).length, 1);
 

@@ -8,7 +8,7 @@
 | 对象 | 用途与入口 |
 | --- | --- |
 | `Tools` | `new` 创建集合，`observe` 绑定变化回调，`get` / `iter` 查询可用条目 |
-| `ToolEntry` | 保存script_path、描述、schema、任务归属和注册者提供的上下文参数 binding（不是调用参数或宿主上下文），字段见 [types](src/types.rs) |
+| `ToolEntry` | 保存 script_path、描述、schema、任务归属和注册者提供的上下文参数 binding。binding 与调用参数、宿主上下文各自独立，字段见 [types](src/types.rs) |
 | `ToolInput` | `read_tool` 返回的临时读取材料，包含程序文本 |
 | `RegistrationId` / `RegistrationBinding` | 唯一注册凭证、guard 和可用性回调 |
 | `RegisterToolsRequest` | 动态工具请求；每项 `lifetime` 用 `TaskReference` 指定任务 |

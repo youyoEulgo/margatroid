@@ -40,7 +40,7 @@ let (lua, host) = create_environment(
 
 `configuration_globals`、`load_program` 与 `enable_execution` 的顺序见 [环境构建实现](src/environment.rs)。
 `Margatroid::enable` 固定该次执行的回调表，context getter 每次返回独立值。
-`host::entry_arguments(&lua, &argument, binding.as_ref())` 在每次调用入口前分别构造调用参数和注册绑定，不将它们装入 `HostDefinition`。
+`host::entry_arguments(&lua, &argument, binding.as_ref())` 在每次调用入口前分别构造调用参数和注册绑定。`HostDefinition` 仅保存 kind 和 context。
 `HostKind` 用于来源展示，执行能力取决于真实安装的回调。
 
 ## 从脚本能力找到实现

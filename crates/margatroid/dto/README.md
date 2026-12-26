@@ -24,9 +24,9 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 浏览日志 | `agent.log.req` | Agent存储 |
 | 查找资源 | `resource.req` | 当前资源目录 |
 
-网关操作回复 `<请求名>.result`，成功 `data` 为裸结果，无返回值用 `true`，消息用数组，回合用字符串。`agent.tool.call` 只执行显式工具调用，不代为推理、写记忆或管理回合。
+网关以 `<请求名>.result` 回复。成功时 `data` 直接承载结果：仅确认成功用 `true`，消息用数组，回合用字符串。`agent.tool.call` 只执行显式工具调用。推理、记忆写入和回合管理各自由调用方发起。
 
-`agent.config.read` 返回配置原文和版本，`agent.config.update` 按版本替换全文。DTO 不解释配置字段。`agent.wrapper.set` 只改变运行时选择，显式传 `alias: null` 清除选择，不更新配置文件。
+`agent.config.read` 返回配置原文和版本，`agent.config.update` 按版本替换全文。DTO 原样转发配置。`agent.wrapper.set` 只改变运行时选择，显式传 `alias: null` 清除选择。配置文件保持原样。
 
 ## 接收状态变化
 
@@ -40,11 +40,13 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 推理分片与成功生成结果 | generation和tag |
 | Driver 状态 | `agent.res`、`agent.sync` 每项必有 `driver_state`，可为 `null` |
 | Driver 通知 | `agent.driver.notify` 按地址一次性交付 `value` |
-| 记忆变更 | `agent.block.sync` 按地址通知 `revision`，不附带消息 |
+| 记忆变更 | `agent.block.sync` 只按地址通知 `revision` |
 | 日志 | 实际提交序号 |
 | Driver UI与模型配置 | 实际文件来源及读取结果 |
 
-WebSocket 连接在 Server 内完成身份检查、地址解析和 DTO 转换。网关操作绑定目标实体后直接调用 `MessageGateway`，其他领域事件使用 `RuntimeEventSender` 投递。主动查询与同步复用生命周期探针和已提交数据来源。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。状态来源的关闭会撤销对应读取与投递能力，并等待监控任务完成。记录流沿提交序号递增，推理文本沿同一 generation 累积。标准消息不携带 `sequence`，推理分片顶层保留递增的 `sequence`。
+Server 在 WebSocket 连接内检查身份、解析地址并转换 DTO。网关操作绑定目标实体后直接调用 `MessageGateway`，其他领域事件通过 `RuntimeEventSender` 投递。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。
+
+主动查询与同步复用生命周期探针和已提交数据来源。来源关闭时撤销读取与投递能力，等待监控任务完成。记录流按提交序号递增，推理文本按 generation 累积。标准消息省略 `sequence`，推理分片顶层保留递增的 `sequence`。
 
 ## 文件读取
 

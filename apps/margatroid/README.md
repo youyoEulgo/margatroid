@@ -12,7 +12,9 @@ cargo build --locked --release -p margatroid
 ./target/release/margatroid
 ```
 
-`MARGATROID_HOME` 默认为 `~/.margatroid`。服务启动时补齐目录和配置，将解析后的绝对路径传给子进程。监听地址、允许的来源和日志配置见 [config.example.toml](config.example.toml)。端口设为 `0` 时，启动日志显示系统分配的端口。
+`MARGATROID_HOME` 默认为 `~/.margatroid`。服务启动时补齐目录和配置，将解析后的绝对路径传给子进程。
+
+监听地址、允许的来源和日志配置见 [config.example.toml](config.example.toml)。端口设为 `0` 时，启动日志显示系统分配的端口。
 
 Linux/glibc 下，服务默认使用 2 个分配区，mmap 阈值为 256 KiB。`MALLOC_*`、`LD_PRELOAD` 或 `GLIBC_TUNABLES` 中的 `glibc.malloc.*` 配置优先。
 
@@ -36,7 +38,10 @@ Linux/glibc 下，服务默认使用 2 个分配区，mmap 阈值为 256 KiB。`
 | `ui/driver/dist/index.html` | `agent-drivers/margatroid/assistant/dev/ui/index.html` |
 | `ui/subagent/dist/index.html` | `agent-drivers/margatroid/assistant/dev/subagent-ui/index.html` |
 
-每次安装都会更新四个可执行文件和两个 Driver 页面。其他同名资源默认保留，`--update-resources` 使用仓库版本覆盖。`--skip-build` 使用 `target/release/` 和两个 Driver 的 `dist/index.html`。
+每次安装更新四个可执行文件和两个 Driver 页面，保留其他同名资源。
+
+- `--update-resources`：用仓库版本覆盖同名资源。
+- `--skip-build`：使用 `target/release/` 和两个 Driver 的 `dist/index.html`。
 
 安装脚本复用版本匹配的 Landstrip 0.22.5，下载时校验 SHA-256。自行管理 Landstrip 时使用 `--skip-landstrip`。
 

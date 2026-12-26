@@ -1,6 +1,8 @@
 # Margatroid
 
-Margatroid 是一个 Agent 运行框架。它提供 Workspace、Agent 生命周期、消息与存储、模型推理、工具进程、包装器以及 WebSocket API；具体 Agent 如何组织上下文、推进回合、调用工具和压缩会话，由 Lua 驱动。
+Margatroid 是一个 Agent 运行框架。框架管理工作区、Agent 生命周期、消息存储、推理和工具进程。Lua Driver 负责组织上下文、推进回合、调用工具和压缩对话。客户端通过 WebSocket API 与服务通信。
+
+[快速上手](doc/README.md#快速上手) · [开发文档](doc/README.md#开发文档) · [接口参考](doc/README.md#接口参考)
 
 ## 构建
 
@@ -26,6 +28,7 @@ $MARGATROID_HOME/
 ├── agent-drivers/
 ├── messages/
 ├── wrappers/
+├── skills/
 └── tools/
 ```
 

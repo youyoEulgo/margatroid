@@ -3,7 +3,7 @@
 本 crate 将 `ImportTool` 转为异步文件校验，再向 owner 的 `Tools` 发布完整定义。
 资源地址解析、资源种类检查和跨类别 alias 协调由调用入口完成。
 
-`tool_resource_system` 声明 `ImportTool` 和私有 `ImportResult`，异步校验完成后无需新的导入请求即可处理结果。
+`tool_resource_system` 声明 `ImportTool` 和私有 `ImportResult`，校验完成后由结果事件独立触发处理。
 
 ## 主要对象
 
@@ -40,11 +40,11 @@ Handler 先认领回复端，在 `spawn_blocking` 中规范化路径并调用 `r
 成功回复发生在集合发布之后，失败保留原有条目。
 
 Handler 从 World 取得 `AsyncRuntimeHandle` 和 `event_sender()`，直接 `spawn` 监督 Future。
-句柄缺失、运行时拒绝提交或提交 panic 时，Handler 在当前 tick 通过原 oneshot 回复带原路径的 `WorkerFailed`。
+句柄缺失、运行时提交失败或提交 panic 时，Handler 在当前 tick 通过原 oneshot 回复带原路径的 `WorkerFailed`。
 
 监督 Future 等待 `tokio::spawn(validate_import(...))` 完成，通过私有 `ImportResult` 事件交回结果。
-校验任务和结果事件副本共享 `Arc<ImportContext>`。校验任务的 `JoinError` 映射为 `Runtime`，System 不再重复回复。
-若任务异常退出或结果在发布前被丢弃，最后一个上下文释放时向尚未使用的回复端发送 `WorkerFailed`。
+校验任务和结果事件副本共享 `Arc<ImportContext>`。校验任务的 `JoinError` 映射为 `Runtime`，由 `ImportContext::drop` 负责唯一回复。
+若任务异常退出或结果在发布前被丢弃，最后一个上下文释放时向仍持有的回复端发送 `WorkerFailed`。
 
 ## 接口参考
 

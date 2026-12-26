@@ -1,0 +1,14 @@
+# Trace a single observable behavior
+
+Lead with the concrete symptom and the first boundary that can explain it. Choose the relevant route below and inspect that source plus the nearest test. Use paths relative to the checkout; Rust domain paths below start at `crates/margatroid/`.
+
+- **Startup or shutdown:** `apps/margatroid/src/main.rs` → `compose/src/handler.rs` (`install`, `shutdown_application`). `crates/mecs/` owns World, Entity, Component, Resource, Event and System. Plugins install resources and event handlers. A scheduled System receives batches of its subscribed events. Runtime sleeps between events when idle.
+- **Which instance?** `workspace/plugin/src/handler.rs::start_agent` starts the Driver task. `agent:create` binds an Agent to the creator. Compare registration ID, runtime address, entity generation and `creator.address/task_id`. Same-address restarts have fresh execution identity. Check `agent.res` for `running`.
+- **Send:** `protocol/src/lib.rs::parse_routed_message` → `dto/plugin/src/handler.rs` (`prepare_request`, `agent_operation`) binds a registered connection and target. `agent.message.send` becomes `HostAction::Send`; `agent.driver.send` delivers one custom JSON value. Match the result by connection and request ID.
+- **Two queues:** `mcl/plugin/src/gateway.rs` (`accept`, `dispatch`) queues operations per target. `system.rs::mcl_command_system` reacts to `Incoming` and `QueueUnlocked`. Reads and ordinary host actions serialize. Effects and turn finish can overlap later reads. `control.rs` checks creator identity and `send_batch` enqueues user inputs for the Driver. One batch acknowledgment can correspond to multiple `task:receive()` calls.
+- **Driver:** `resources/agent-drivers/margatroid/assistant/dev/main.lua` (`initialize`, `run_turn`, `infer`) saves the user, starts the turn, runs inference and commits complete request/result groups. `mcl/plugin/src/handler.rs` submits `InferenceRequest` and `ToolExecuteRequest::Registered`. A custom Driver may instead respond locally.
+- **Stale view:** `mcl/plugin/src/data.rs` writes indexes. `control.rs` publishes changes; `dto/plugin/src/probes.rs` maps `MemoryChanged` to `agent.block.sync`. The sending client receives a private result, while registered UIs can refresh independently. Compare `agent.evaluate` with the Driver's actual write order; Lua and WebSocket use `mcl/plugin/src/evaluate.rs::evaluate_storage`.
+
+## Prove the boundary
+
+From the repo root, `cargo test --locked -p compose --test mcl_commands ready_and_send_use_the_bound_creator_mailbox_without_a_vm` checks delivery to the creator queue. Use `compose/tests/dto_websocket.rs` for protocol interactions and `apps/margatroid/tests/bundled_drivers.rs` for runtime behavior. For UI symptoms use a disposable Agent and two tabs: send once, compare both sync addresses and rendered rows, and check the other draft. Report observed stages, code locations, verified outcomes and remaining assumptions.

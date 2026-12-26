@@ -13,8 +13,8 @@
 
 ## 构造配置并检查请求
 
-示例可放入依赖 `config_core` 的包。网络适配把实际 peer、Origin 与 Host
-组成 IngressRequest，再调用策略的 evaluate 方法。
+在依赖 `config_core` 的包中，网络适配层将实际 peer、Origin 与 Host
+组成 `IngressRequest`，再调用入口策略的 `evaluate` 方法。
 
 ```rust
 use config_core::{IngressRequest, LogLevel, MargatroidConfig};

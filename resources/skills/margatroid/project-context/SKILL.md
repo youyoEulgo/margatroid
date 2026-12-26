@@ -5,6 +5,6 @@ description: Read project structure and local design documents before making cha
 
 # Project Context Guidance
 
-Read the project structure and local design documents before taking an action.
+Read the project structure and documents before taking an action.
 
 (〜￣д￣)〜

@@ -15,7 +15,7 @@ Tool 领域把一次工具调用组织为可回复、可交互、可清理的任
 | `ToolExecuteResponse` | 把调用标识、文字、图片和失败状态交给调用者 |
 
 任务类型及结果结构见 [公开类型](core/src/types.rs)，请求入口见 [事件定义](core/src/events.rs)。
-注册工具调用使用 `Registered`，按main.lua脚本路径执行使用 `Path`。
+注册工具调用使用 `Registered`，按 `main.lua` 脚本路径执行使用 `Path`。
 
 ## 跟随一次调用
 
@@ -47,9 +47,14 @@ end
 
 `append_output` 追加结构化值，`replace_output` 用新值替换窗口并重置读取游标。
 `read_output` 消费当前游标后的值并返回 `replaced/output/error`；相邻字符串在本次读取中拼接。
-`task:send(target, value, source)` 的第三参必填，显式传 `nil` 或 `margatroid.task.self`。`task:receive()` 返回值与可选的宿主来源；成功投递只表示入队。来源引用可直接回复，绑定执行代际，不能用同名新任务替换。`task:wait_closed(peer)` 只观察关闭，不代替 `finish`。
+`task:send(target, value, source)` 的第三参必填，显式传 `nil` 或 `margatroid.task.self`。投递成功表示输入已入队。
+`task:receive()` 返回值与可选的宿主来源。来源引用可直接用于回复，只指向发送时的执行代际。同名新任务拥有独立的执行代际。
+`task:wait_closed(peer)` 只观察关闭，清理由 `finish` 发起。
 
-内置 `agent_introduce` 一次发布简介与指南，`agent_list` 按地址列出同 Workspace 的简介，指定地址再读取指南。`agent_delegate` 向目标创建任务发送带来源的用户输入，入队后返回任务 ID，等待真实目标回执或关闭，向发起方 Driver 转发无来源的结果，然后只结束委托任务。`task_send` 不附带来源，消息正文和 tag 不能选择回执目标。
+`agent_introduce` 一次发布简介与指南。`agent_list` 按地址列出同 Workspace 的简介，指定地址后可读取指南。
+
+`agent_delegate` 向目标的创建任务发送带来源的用户输入，入队后返回任务 ID。收到目标回执或观察到目标关闭后，它向发起方 Driver 转发来源为空的结果，然后只结束委托任务。
+`task_send` 的来源为空。宿主仅按来源引用确定回执目标，消息正文和 tag 只承载内容。
 `finish` 等待目标清理，自身 finish 交由外层监督器结束执行。
 `list` 返回调用 Agent 中已回复且仍活动的任务摘要，保留输出游标与替换标记。
 `task-list` 资源把该摘要作为普通工具结果交付，示例见 [资源集成测试](plugin/tests/bundled.rs)。

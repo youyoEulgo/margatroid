@@ -1,6 +1,6 @@
 # Prompt Resource
 
-`prompt_resource_core` 同步读取消息资源，按清单顺序返回 `margatroid_message::MessageSequence`。调用方负责定位清单，读取器不登记路径、不分配历史序号。
+`prompt_resource_core` 同步读取消息资源，按清单顺序返回 `margatroid_message::MessageSequence`。调用方定位清单。读取器只解析本次消息，路径登记和历史编号由读取器外部管理。
 
 ## 核心对象与文件结构
 
@@ -28,7 +28,7 @@ content = "你好。"
 
 1. 调用方解析资源地址，取得 `message.toml` 的路径。
 2. 用 `PromptReadLimits` 指定清单和载荷预算，调用 `read_message_resource`。异步调用方应在 blocking worker 上读取并等待实际结束。
-3. 成功时使用完整消息序列；任一条失败时处理 `PromptResourceError`，不接收部分结果。
+3. 成功时使用完整消息序列；任一条失败时整组返回 `PromptResourceError`。
 
 ## 接口导航
 

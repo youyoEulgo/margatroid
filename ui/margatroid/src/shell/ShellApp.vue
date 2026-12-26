@@ -354,7 +354,6 @@ onBeforeUnmount(() => {
         <PanelLeft :size="17" />
       </button>
       <div class="shell-brand">
-        <img class="brand-mark" src="@/assets/brand.png" alt="" />
         <div class="brand-copy">
           <strong>margatroid</strong>
           <span>{{ connectionLabel }}</span>

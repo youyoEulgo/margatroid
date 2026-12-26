@@ -3,10 +3,10 @@ Margatroid领域实现契约；网络由领域原生handler处理，mecs仅提�
 # 伪代码格式
 
 ```text
-板块使用一级标题，一行注明文件，无内容不建空模块。
+板块使用一级标题，每行注明文件，仅列出实际模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
 Resource写在lib板块；持有关系在文末使用树形图。
-不写独立逻辑段、进度、计划或验证记录。
+行为写在对应接口下，进度、计划及验证记录写入README。
 ```
 
 # 板块格式
@@ -31,7 +31,7 @@ MargatroidConfig：全局配置，公开Resource
     log_filter: Option<String>
     tools: FileToolConfig
     new(server_bind:SocketAddr,log_level:LogLevel,log_filter:Option<String>) -> Result<Self,ConfigError>
-        行为：校验可选日志filter非空，初始化默认入口及工具配置；不包含出站目标配置。
+        行为：可选日志filter须含有效字符；初始化默认入口及工具配置。配置范围限于服务器入口、日志及工具预算。
     with_tools(tools: FileToolConfig) -> Result<Self, ConfigError>
     tools(&self) -> &FileToolConfig
     impl Resource for MargatroidConfig
@@ -47,7 +47,7 @@ ConfigPlugin：全局配置安装插件
         行为：借用已加载配置，供应用装配监听与日志设施。
     impl Plugin for ConfigPlugin
         build(self, app: &mut App)
-            行为：拒绝重复安装，将config插入World；不安装System或事件。
+            行为：仅将config插入World，重复安装触发panic；System与事件注册表保持原状。
 ```
 
 # handler
@@ -58,10 +58,10 @@ ConfigPlugin：全局配置安装插件
 ```text
 read_config(path: &Path) -> Result<MargatroidConfig, ConfigError>
     行为：
-        有界读取UTF-8 TOML；拒绝未知字段；校验监听地址、入口策略、日志和工具预算。
-        解析server、log及可选tools；outbound属于未知字段，明确拒绝；入口解析localhost/all及原地址别名或CIDR数组。
-        tools三字段省略项保留None，正整数校验由自有配置类型执行，compose补工具默认值并完成运行时约束校验；旧tools.limits及memory/cache严格拒绝。
-        只产出config_core自有数据，不实现服务器框架的握手trait；DTO在自己的/ws handler调用IngressPolicy::evaluate。
+        在64 KiB预算内读取UTF-8 TOML；额外字段返回DecodeFailed；校验监听地址、入口策略、日志和工具预算。
+        解析server、log及可选tools；outbound属于额外字段。入口接受localhost/all、对应地址别名或IP/CIDR数组。
+        tools省略项保留None，自有配置类型校验正整数，compose补齐工具默认值并校验运行时约束；旧tools.limits及memory/cache返回DecodeFailed。
+        只产出config_core自有数据；服务器握手由DTO在自己的/ws handler调用IngressPolicy::evaluate处理。
 ```
 
 # types pub
@@ -70,22 +70,22 @@ read_config(path: &Path) -> Result<MargatroidConfig, ConfigError>
 
 公开：
 ```text
-FileToolConfig：可持久化工具预算覆盖，serde严格拒绝未知字段
+FileToolConfig：可持久化工具预算覆盖，serde遇到额外字段时报错
     lua_vm_memory_limit: Option<usize>--单工具Lua VM分配器上限
     task_output_buffer_window: Option<usize>--每任务宿主输出窗口，自动滚出旧内容
     两字段配置使用容量字符串，内部保存换算后字节数；缺省None
     validate(&self) -> Result<(), ConfigError>
-        行为：两字段拒绝显式零值并报告tools字段路径，不依赖工具领域也不复制默认值；Lua限额只作用于工具VM分配器，不限制Rust及外部进程；输出窗口不限制返回结果容量；工具timeout保持原义。
+        行为：任一字段显式为零时报告对应tools字段路径。校验只使用配置值，默认值由工具领域提供。Lua限额仅约束工具VM分配器，输出窗口仅约束宿主缓存；Rust、外部进程、返回结果容量及工具timeout沿用各自规则。
 
 capacity::parse(text: &str) -> Result<usize, String>
     行为：
-        解析正整数容量字符串，K/M/G/T大小写不敏感，按1024进制换算
-        接受B及KiB等后缀，无后缀按字节处理
-        零、负数、小数、未知单位与溢出返回明确错误
+        解析正整数容量字符串，K/M/G/T兼容大小写，按1024进制换算
+        接受B及KiB等后缀，省略后缀时按字节处理
+        零、负数、小数、单位错误与溢出均返回具体错误
 
 capacity::format(bytes: usize) -> String
     行为：
-        选择可无损表达的最大T/G/M/K单位，否则输出B
+        选择可精确表达的最大T/G/M/K单位，否则输出B
         序列化配置时保留可读容量字符串
 
 IngressPolicy：入口策略，公开枚举
@@ -93,14 +93,14 @@ IngressPolicy：入口策略，公开枚举
     Any
     Addresses(Vec<CidrBlock>)
     evaluate(&self, request: &IngressRequest) -> Result<(), String>
-        行为：检查request.peer；无Origin时按非浏览器请求处理，有Origin时核对Host同源，拒绝null或非法authority。
-        行为：只接收自有owned数据，由DTO握手handler直接调用；不依赖Axum或服务器trait。
+        行为：检查request.peer；省略Origin时仅检查对端，提供Origin时核对Host同源，null或authority格式错误时返回错误。
+        行为：DTO握手handler直接传入自有owned数据，Axum及服务器trait留在网络层。
 
 IngressRequest：入口检查输入，公开结构体
     peer: SocketAddr--真实对端地址
     origin: Option<String>--owned Origin值
     host: Option<String>--owned Host值
-    行为：DTO从原生请求提取并构造，不持有Request、HeaderMap或框架引用。
+    行为：DTO从原生Request与HeaderMap提取数据，结构体仅持有自有值。
 
 CidrBlock：网络地址段
     network: IpAddr

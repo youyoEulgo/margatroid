@@ -13,7 +13,9 @@ AgentDriver 领域负责读取 Lua 程序材料、校验初始配置，以及读
 
 ## 一次材料加载
 
-调用方先解析程序资源地址，取得实际 `main.lua` 文件路径，再调用read_driver。Driver与工具执行共享该脚本入口；静态工具的描述和参数Schema分别来自同目录的 `description.md` 与 `input.schema.json`。
+调用方先解析程序资源地址，取得实际 `main.lua` 文件路径，再调用 read_driver。
+
+Driver 与工具执行共享该脚本入口。静态工具的描述和参数 Schema分别来自同目录的 `description.md` 与 `input.schema.json`。
 需要初始化配置时单独调用 read_initial_settings 校验 TOML 文本，
 随后由存储领域把初值写入 Agent 持久配置。
 程序与配置的路径分别由调用方指定。
@@ -40,6 +42,6 @@ MIME 类型与字节数据；内容 revision 由路径、类型和数据共同�
 | [设计](DESIGN.md) | 文件类型与观察调用关系 |
 
 程序读取使用同步文件 API，异步宿主把读取安排到 blocking worker。
-UI monitor 已将扫描安排到 Tokio blocking worker，并在结束时等待扫描收口。
+UI monitor 在 Tokio blocking worker 中扫描，退出前等待扫描完成。
 
 运行 `cargo test -p agent_driver_core` 验证材料读取、UI 状态与监控生命周期。

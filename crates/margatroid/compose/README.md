@@ -22,9 +22,11 @@ fn create_backend(
 
 应用启动入口负责创建初始目录，安装器负责部署配置及资源。[主程序](../../../apps/margatroid/src/main.rs)展示了创建目录、运行应用、打印地址和响应退出信号的完整流程。
 
-`build_app` 在安装插件前初始化进程级 `tracing`，以紧凑格式写入 stderr。`config.toml` 中的 `log.filter` 优先于 `log.level`。同一进程重复装配须使用相同的级别与过滤配置；过滤指令无效、配置冲突或已有其他全局 subscriber 时返回 `ComposeError`。绑定 Agent 的日志仍走 Agent 存储与提交探针。
+`build_app` 在安装插件前初始化进程级 `tracing`，以紧凑格式写入 stderr。`config.toml` 中的 `log.filter` 优先于 `log.level`。绑定 Agent 的日志沿用 Agent 存储与提交探针。
 
-各领域显式注册 System 的事件输入，直接用 `AsyncRuntimeHandle::spawn` 提交异步工作。需要 World 处理的请求通过 `RuntimeEventSender` 发送具名事件，一次性结果可直接回复。关闭时先等待业务生产者收口，再停止提交；执行器回收任务期间 World 继续处理剩余请求，线程回收且事件队列为空才正常退出。
+同一进程重复装配须使用相同的级别与过滤配置。过滤指令解析失败、配置冲突或已有其他全局 subscriber 时返回 `ComposeError`。
+
+各领域显式注册 System 的事件输入，直接用 `AsyncRuntimeHandle::spawn` 提交异步工作。需要 World 处理的请求通过 `RuntimeEventSender` 发送具名事件，一次性结果可直接回复。关闭时先等待各模块完成任务提交，再停止提交；执行器回收任务期间 World 继续处理剩余请求，线程回收且事件队列为空才正常退出。
 
 ## 运行与退出
 
@@ -44,7 +46,7 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 
 `shutdown_app` 关闭HTTP受理门，持续推进World，依次等待初始化加载、Workspace与Agent创建交接、工具和推理监督、来源监控及数据库关闭。返回的 `ComposeError` 包含领域、路径和错误说明，宿主可据此呈现退出状态并继续监督清理。
 
-退出时先执行一次普通 `tick`，即使宿主尚未运行首帧，也不会把延迟事件提前交给启动系统。之后按 `EventDriven` 的方式快进到最近的事件帧，处理退出前已排队、退出期间异步提交的事件及其后续事件。延迟帧数不会转化为逐帧等待时间；快进不跳过业务清理，也不缩短实际任务和数据库操作的等待时间。
+退出时先执行一次普通 `tick`。宿主首次推进也遵循启动帧时序，延迟事件留到目标帧处理。之后按 `EventDriven` 方式直接快进到最近的事件帧，处理退出前排队、退出期间异步提交的事件及其后续事件。快进仅跨过空闲帧，业务清理、任务和数据库操作均等待实际完成。
 
 ## 装配中的对象关系
 
@@ -63,6 +65,8 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 - [MCL集成示例](tests/mcl_commands.rs)
 - [实现设计](DESIGN.md)
 
-内存回归：`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test mcl_commands fragmented_history_projects` 使用临时库内 360 个独立消息页，每页含两组各 512 个连续区间，重复 20 轮 MCL 推理投影。受控接收端校验事件及原始分页，逐轮清除捕获的请求，不连接实际模型。默认测试缩小到 33 页、2 轮。测量 RSS 时请先构建，再单独运行测试二进制，排除编译器占用。
+内存回归：`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test mcl_commands fragmented_history_projects` 在临时库中创建 360 个独立消息页，每页含两组各 512 个连续区间，执行 20 轮 MCL 推理投影。受控接收端代替实际模型，校验事件及原始分页，每轮清除捕获的请求。默认测试使用 33 页、2 轮。
+
+测量 RSS 时先完成构建，再单独运行测试二进制，只统计测试进程占用。
 
 `MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test dto_websocket repeated_window_exports` 在本机临时端口上重复 20 次读取 50 条消息，每条包含两组各 1024 个区间。校验客户端逐行收到完整扩展并等待服务退出。客户端和服务端在同一进程中，RSS 包含客户端解码成本。

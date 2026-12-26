@@ -10,7 +10,7 @@
 | --- | --- |
 | `ToolTasks` | 执行宿主持有的共享组件，登记和查询活动任务 |
 | `ToolTaskHandle` | 每次执行创建的共享控制句柄，持有回复、缓存、输入与取消能力 |
-| `TaskSource` | 消息发送方的 `agent/task_id/execution_id` 字符串快照，不持有任务句柄 |
+| `TaskSource` | 仅保存发送方 `agent/task_id/execution_id` 的字符串快照 |
 | `TaskReadResult` | 消费式读取返回的 `replaced/output/error` |
 | `TaskListEntry` | 已回复活动任务的 `task_id/tool_name/has_unread_output/error` |
 | `ToolTaskSnapshot` | 任务身份、回复状态及完整保留输出窗口的纯值投影 |
@@ -39,8 +39,13 @@ assert!(tasks.list_returned().is_empty());
 assert!(tasks.snapshot().is_empty());
 ```
 
-包含真实句柄、回复端和 finish 回调的完整构造见 [任务测试](tests/tasks.rs) 的 `handle_for`，
-`bind_child` 返回不可克隆的 `TaskChildBinding`，由子实体持有，不延长父任务寿命。同一实体不能重复绑定。子实体独立关闭时，移除前取出凭证，实际清理及移除成功后调用 `confirm_closed()`，凭证析构自动解绑。未经确认就丢弃凭证时，父任务仍保留关闭回调。父任务主动关闭时，`finish_children()` 仍等待各项关闭，失败项保留供重试。创建交接失败时可用 `retain_child_for_cleanup` 保留补偿回调。
+真实句柄、回复端和 finish 回调的完整构造见 [任务测试](tests/tasks.rs) 的 `handle_for`。
+
+`bind_child` 为每个实体绑定一次，返回由子实体独占的 `TaskChildBinding`。凭证通过弱引用关联父任务。重复绑定同一实体返回 `InvalidRequest`。
+
+子实体独立关闭时，先取出凭证，清理并移除实体后调用 `confirm_closed()`。确认后凭证析构时自动解绑；直接丢弃凭证时，父任务保留关闭回调。
+
+父任务主动关闭时，`finish_children()` 等待各项关闭，并保留失败项供重试。创建交接失败时可用 `retain_child_for_cleanup` 保留补偿回调。
 
 异步子资源与补偿清理见 [通用任务测试](tests/generic_tasks.rs)。
 
@@ -49,9 +54,13 @@ assert!(tasks.snapshot().is_empty());
 `write` 追加值，`replace` 替换窗口并重置游标；`read` 推进共享游标并消费替换标记。
 读取时相邻字符串拼接，结构化值保留顺序；窗口超限时滚出旧值，超长字符串保留合法 UTF-8 尾部。
 
-`ToolTaskHandle::send_from(value, source)` 发送一条带来源的输入；`send` 和 `send_batch` 不附来源。三者共用同一 FIFO 邮箱，一批值一次入队，失败不会留下前缀。`ToolTaskInput::recv_from().await` 依次返回 `Some((值, 可选来源))`，无来源时内层为 `None`，通道断开且读尽后外层为 `None`。`recv` 和 `try_recv` 仍只返回值，忽略来源。
+`ToolTaskHandle::send_from(value, source)` 发送一条带来源的输入。`send` 和 `send_batch` 将来源设为 `None`。三者共用同一 FIFO 邮箱，整批原子入队，失败时邮箱保持原状。
 
-每任务最多暂存 1024 条、合计 64 MiB。每条按值的紧凑 JSON 字节数计费，有来源时再加上 `TaskSource` 的紧凑 JSON 字节数。满时立即返回 `InputFull`，不丢弃旧消息；三种读取方式都按条归还完整额度。返回调用结果不会关闭邮箱；入队成功不代表执行程序已处理。
+`ToolTaskInput::recv_from().await` 依次返回 `Some((值, 可选来源))`。来源为空时内层为 `None`，通道断开且读尽后外层为 `None`。`recv` 和 `try_recv` 只返回值。
+
+每任务最多暂存 1024 条、合计 64 MiB。每条按值的紧凑 JSON 字节数计费，有来源时再加上 `TaskSource` 的紧凑 JSON 字节数。邮箱满时立即返回 `InputFull` 并保留旧消息。三种读取方式都按条归还完整额度。
+
+返回调用结果后邮箱保持开放。发送成功仅表示入队，执行程序随后按序接收。
 
 `list` 取得活动句柄；`list_returned` 取得已回复活动任务摘要，并保留缓存正文、游标与替换标记。
 `snapshot` 返回完整保留窗口的纯值，适合任务展示；`snapshot_source` 为观察者提供版本与投影。
@@ -59,7 +68,9 @@ assert!(tasks.snapshot().is_empty());
 
 ## 回复和生命周期接口
 
-`ToolTaskHandle::wait_closed().await` 在任务作用域关闭、取消令牌触发或执行监督器退出时返回，已关闭时可直接等待。它不发起取消、不等待调用回复，也不把 `return_result` 当作关闭。多个等待者可并发等待或中途退出。该通知不证明资源清理完成；需要等待清理结果时使用 `finish`。
+`ToolTaskHandle::wait_closed().await` 只观察关闭。任务作用域关闭、取消令牌触发或执行监督器退出时，它立即返回。多个等待者可并发等待或中途退出。
+
+调用回复与关闭通知相互独立。`return_result` 交付回复后任务保持活动。使用 `finish` 请求取消并等待资源清理结果。
 
 `abort_unreturned(turn)` 为匹配回合且等待回复的调用交付中止结果，并请求取消；已回复任务继续按自身生命周期运行。
 正常回复与中止回复通过共享状态裁决唯一交付，重复回复产生 `AlreadyReturned`。

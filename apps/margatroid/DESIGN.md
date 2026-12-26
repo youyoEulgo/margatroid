@@ -1,13 +1,13 @@
 # 伪代码格式
 
 ```text
-板块使用一级标题，一行注明文件，无内容不建空模块。
+板块使用一级标题，一行注明文件。只列出有内容的模块。
 类型、函数使用二级标题；方法签名下写行为块。
 method(arguments) -> ReturnType
     行为：
         执行逻辑
 Resource写在lib板块；持有关系在文末使用树形图。
-不写独立逻辑段、进度、计划或验证记录。
+函数行为写在对应签名下，实施与验证记录写入 README。
 ```
 
 # 板块定义
@@ -44,7 +44,10 @@ initialize_home(root: &Path) -> IoResult<()>
         config初值为server.bind=127.0.0.1:3939；models初值为models=[]
         已存在普通文件保留原始内容，由各领域加载器校验；路径为目录等类型时返回InvalidInput
 
-configure_allocator()--仅Linux GNU主程序，若环境已有MALLOC_*、LD_PRELOAD或GLIBC_TUNABLES中的glibc.malloc.*则不设置；否则单线程启动期调用mallopt，以2个arena和256KiB mmap阈值作为默认值，不影响Runner入口。
+configure_allocator()--仅用于 Linux GNU 主程序
+    行为：
+        环境包含 MALLOC_*、LD_PRELOAD 或 GLIBC_TUNABLES 中的 glibc.malloc.* 时，沿用环境设置。
+        默认在单线程启动期调用 mallopt，设置 2 个 arena 和 256 KiB 的 mmap 阈值。
 
 run() -> Result<(), Error>
     行为：
@@ -55,12 +58,13 @@ run() -> Result<(), Error>
         创建信号监听运行时，安装listen_for_shutdown
         app.run_until(stopping.load)
         await compose::shutdown_app(&mut app)，持续推进ECS及真实清理
-        清理未确认: tracing输出原错误并继续监督
+        清理返回 Axum 错误: 结束清理循环，保留错误
+        清理返回其他错误: tracing 输出原错误，等待 10 ms 后继续监督
         清理完成: 结束信号监听，释放App；输出tracing关闭诊断，返回实际退出码
 
 listen_for_shutdown(stopping: Arc<AtomicBool>, handle: RuntimeHandle) -> Result<JoinHandle<()>, IoError>
     行为：
-        Unix监听SIGINT、SIGTERM；非Unix监听Ctrl+C
+        Unix 监听 SIGINT、SIGTERM；其他平台监听 Ctrl+C
         每次收到信号调用request_shutdown；监听保留至清理完成
 
 request_shutdown(stopping: &AtomicBool, handle: &RuntimeHandle)

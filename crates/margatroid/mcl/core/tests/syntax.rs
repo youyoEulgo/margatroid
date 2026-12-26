@@ -17,7 +17,7 @@ fn commands_are_not_expressions() {
 }
 #[test]
 fn resource_and_block_references_are_distinct() {
-    let ctx = Expression::parse("@message:org/sys:v1 + sys + sys[-1]").unwrap();
+    let ctx = Expression::parse("@message:org/sys:v1 + sys + sys[len-1]").unwrap();
     assert_eq!(
         ctx.references(),
         vec![

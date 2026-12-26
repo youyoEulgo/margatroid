@@ -3,7 +3,9 @@
 `agent_core` 提供 Agent 组件、生命周期请求、句柄与状态操作。
 包依赖 mecs 的 `core_plugin` 和通用库，供生命周期编排、MCL 和观察适配使用。
 
-每个 Agent 持有独立的 `AgentQueue`。先 `admit` 取得不可复制的凭证，队首通过 `try_start` 申请串行或并发执行。未获准时保留凭证，等待一次唤醒后重试。并发操作让出后续分派权，但仍参与排空。操作和清理都完成后才调用 `finish`；未结算就丢弃凭证会留下清理错误。停止时先 `close` 再在 World 外等待 `drain`。
+每个 Agent 持有独立的 `AgentQueue`。先 `admit` 取得独占凭证，队首通过 `try_start` 申请串行或并发执行。返回 false 时保留凭证，等待一次唤醒后重试。并发操作让出后续分派权，仍参与排空。
+
+操作和清理都完成后才调用 `finish`；结算前丢弃凭证会留下清理错误。停止时先 `close` 再在 World 外等待 `drain`。
 
 ## 核心对象
 
@@ -13,9 +15,11 @@
 - `AgentHandle` 将实体引用、ready 通知和异步关闭函数交给创建任务。
 - `AgentUpdateContext` 管理来源安装/关闭通知与公共信息更新，`scoped` 产生实例作用域。
 
-`WorldAgentExt::agent_set_driver_state(entity, state)` 是调用方验证创建任务身份后的写入口。`Agent::new` 本身没有创建任务执行 ID，不能把缺失身份当作验证通过。`Some(Value::Null)` 与清除用的 `None` 不同，`driver_state()` 返回副本，仅实际变化发布 `DriverState`。`agent_notify(entity, value)` 每次调用发布 `Notification`，相同内容也不合并，不写入 Agent。
+`WorldAgentExt::agent_set_driver_state(entity, state)` 是调用方验证创建任务身份后的写入口。`Agent::new` 将创建任务执行 ID 置为 None，身份缺失时验证失败。
 
-两个入口都要求 Starting 或 Running 且已安装 `AgentUpdateContext`。JSON 最多嵌套 32 层对象或数组，紧凑序列化后最多 64 KiB（含引号、转义和 UTF-8 字节）。超限返回 `InvalidRequest`，不改变状态、不投递。边界、去重和关闭拒绝见 `tests/turns.rs`。
+`Some(Value::Null)` 保存 JSON 空值，`None` 清除状态。`driver_state()` 返回副本，仅实际变化发布 `DriverState`。`agent_notify(entity, value)` 仅实时发布 `Notification`，相同内容也逐次投递。
+
+两个入口都要求 Starting 或 Running 且已安装 `AgentUpdateContext`。JSON 最多嵌套 32 层对象或数组，紧凑序列化后最多 64 KiB（含引号、转义和 UTF-8 字节）。超限时在状态更新和投递前返回 `InvalidRequest`。边界、去重和关闭时的错误见 `tests/turns.rs`。
 
 ## 操作一个 Agent 的回合
 
@@ -48,9 +52,11 @@ fn main() -> Result<(), agent_core::AgentError> {
 `agent_abort_turn` 要求匹配当前 turn；`agent_finish_turn` 接受匹配值，
 也接受中止后已经清空的回合。Closing 状态下的回合操作返回 `StateRejected`。
 
-`Agent::session_identity()`读取独立于运行`instance()`的稳定缓存身份，`session_extension()`读取可选的不透明会话字符串。`Agent::new`为独立内存使用生成新的会话身份，扩展初值为None。plugin在发布前通过`with_session_state`安装已恢复的身份、扩展和`AgentSessionPersistence`回调；core不依赖Storage。
+`Agent::session_identity()` 读取独立于运行实例 `instance()` 的稳定缓存身份。`session_extension()` 读取可选的会话字符串原值。`Agent::new` 为内存实例生成新会话身份，扩展初值为 None。
 
-更新使用`world.agent_set_session_extension(entity, instance, value)`，先校验当前实例及Starting/Running状态；实际变化时先执行提交回调，成功后才改变内存并发布。回调失败保留原内存且不发布。None清除，Some空字符串原样保存，相同值不提交、不发布。持久消息的extension仍由Storage管理。
+plugin 接入 Storage，在发布前通过 `with_session_state` 安装恢复的身份、扩展和 `AgentSessionPersistence` 回调。
+
+`world.agent_set_session_extension(entity, instance, value)` 校验当前实例及 Starting/Running 状态。扩展变化时先执行提交回调，成功后才更新内存并发布。回调失败时保留原内存并返回错误。None 清除，Some 空字符串原样保存，相同值直接返回。Storage 管理持久消息的 extension。
 
 ## 继续阅读
 

@@ -1,6 +1,6 @@
 # Wrapper Resource
 
-包装器资源将 Shell 启动脚本登记为实体上的 alias，并维护当前选择。包装器不等同于沙箱；是否实施隔离由脚本决定。
+包装器资源将 Shell 启动脚本登记为实体上的 alias，并维护当前选择。脚本决定是否启用沙箱隔离。
 开发入口分为 [core](core/README.md) 的集合、选择与读取接口，以及 [plugin](plugin/README.md) 的异步导入。
 
 ## 核心对象与文件
@@ -14,8 +14,8 @@
 | `WrapperObserverFactory` | 为 owner 提供列表和选择变化回调 |
 | `ImportWrapper` | 导入请求与唯一回复协议 |
 
-一个包装器资源以 `main.sh` 为唯一标准入口，文件采用非空UTF-8 Shell源码。
-`Wrappers` 保存规范脚本路径，`SelectedWrapper` 保存alias；导入和每次执行分别读取并核对脚本。
+一个包装器资源以 `main.sh` 为唯一标准入口，文件采用 UTF-8 Shell 源码，去除首尾空白后至少保留一个字符。
+`Wrappers` 保存规范脚本路径，`SelectedWrapper` 保存 alias；导入和每次执行分别读取并核对脚本。
 执行方使用 `/bin/sh main.sh <worker绝对路径> --margatroid-tool-worker`，脚本通过 `exec ... "$@"` 包装原始命令。
 策略格式、辅助文件和后端选择属于资源。脚本可显式 `export PATH="${MARGATROID_HOME:?}/bin${PATH:+:$PATH}"` 使用私有依赖。
 本次返回的 `WrapperInput` 用于入口验证；脚本按实际路径启动，文件编辑作用于后续读取和启动。
@@ -25,7 +25,7 @@
 1. 调用入口完成资源地址解析、资源种类和跨类别 alias 检查。
 2. 装配运行时、`WrapperObserverFactory` 与 `WrapperResourcePlugin`。
 3. 为存活 owner 发送 `ImportWrapper`，提供合法 alias、绝对路径、取消令牌和回复端。
-4. plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。拒绝提交时回复 `WorkerFailed`；受理后由 blocking worker 调用 `read_wrapper`，完成后由 ECS 登记规范路径并回复。
+4. plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。提交失败时回复 `WorkerFailed`；受理后由 blocking worker 调用 `read_wrapper`，完成后由 ECS 登记规范路径并回复。
 5. 为 owner 装配 `SelectedWrapper`，通过 `wrapper_select` 选择已登记 alias。
 6. 活动创建方按登记路径调用 `read_wrapper`，取得规范脚本入口。
 

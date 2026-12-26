@@ -1,6 +1,6 @@
 # Margatroid Subagent UI
 
-The subagent view shows conversation history, status, and activity in read-only mode. The `@` alias points to `../margatroid/src`.
+The subagent view shows conversation history, status, and activity in read-only mode. The `@` alias maps to `../margatroid/src`.
 
 ```sh
 (cd ../margatroid && bun install --frozen-lockfile)

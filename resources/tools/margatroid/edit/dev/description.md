@@ -1,1 +1,1 @@
-Edit an existing UTF-8 text file using an exact literal replacement. The old text must occur exactly once unless replace_all is true; matches do not overlap. Empty replacement text deletes matches. Input and resulting files are limited to 16 MiB. Read the file first.
+Read the file first. Replace an exact literal string in an existing UTF-8 file. By default the old text occurs exactly once. Set replace_all=true to replace every disjoint match. An empty replacement deletes the matched text. The size limit is 16 MiB each for the input file and the result.

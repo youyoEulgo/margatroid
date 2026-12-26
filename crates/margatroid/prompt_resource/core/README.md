@@ -31,7 +31,7 @@ fn load(entry: &Path) -> Result<MessageSequence, PromptResourceError> {
 ## 消息资源元数据
 
 `read_message_resource(manifest: &Path, limits: &PromptReadLimits) -> Result<margatroid_message::MessageSequence, PromptResourceError>`
-直接接收清单文件路径。`message.toml` 根表只含非空 `messages` 数组，例如：
+直接接收清单文件路径。`message.toml` 根表只含 `messages` 数组，数组至少含一条消息，例如：
 
 ```toml
 [[messages]]
@@ -44,29 +44,29 @@ content = "描述这张图。"
 data = [{ media_type = "image/png", file = "assets/view.png" }]
 ```
 
-每条必须声明 `type`，可带对象 `tag`、`extension`。禁止 `sequence`、未知字段、别名和非 JSON 值（日期时间、非有限浮点数）。
+每条消息用 `type` 声明类型，可带对象 `tag`、`extension`。字段名只接受此处列出的原名，值须兼容 JSON。`sequence`、额外字段、别名、日期时间、NaN 和 ±Infinity均触发 `InvalidDefinition`。
 
 | type | 其他必填字段 | 其他可选字段 |
 | --- | --- | --- |
-| `system` | `content` | 无 |
+| `system` | `content` | — |
 | `user` | `content` | `data` |
-| `assistant` | 无 | `request_id`、`reasoning`、`content`、`tool_calls`、`usage`、`stop_reason` |
+| `assistant` | — | `request_id`、`reasoning`、`content`、`tool_calls`、`usage`、`stop_reason` |
 | `tool_call` | `tool_call_id`、`tool_name`、`content`、布尔 `failed` | `data` |
 
-`tool_calls` 每项为字符串 `id`、`tool_name`、`arguments`。`usage` 含无符号整数 `input_tokens`、`output_tokens`，可带 `cache_hit_tokens`。
+`tool_calls` 每项为字符串 `id`、`tool_name`、`arguments`。`usage` 必填 `input_tokens`、`output_tokens`，可带 `cache_hit_tokens`，三者均为 `u64`。
 `stop_reason` 只接受 `completed`、`tool_calls`、`length`、`content_filter`。除特别说明外文本字段均为字符串。
 
 `content` 可直接写字符串，或只提供 `file` 读取 UTF-8 原文。`data` 每项严格为字符串 `media_type`、`file`，
 读取后保留 `media_type`，以标准 Base64 字符串 `data` 替换 `file`。按原序交给 `AgentMessage` 反序列化校验，
-全部成功才构造 `MessageSequence`；失败返回可用 `Display` 显示的错误，不交付部分结果。
+全部成功才构造 `MessageSequence`；任一步失败时整组只返回可用 `Display` 显示的错误。
 
-清单和载荷均须为普通文件。引用以清单父目录为根，使用相对路径，不允许绝对路径、`..`、反斜杠、冒号或符号链接。
+清单和载荷均须为普通文件。引用以清单父目录为根，使用相对路径。绝对路径、`..`、反斜杠、冒号或符号链接会触发路径校验错误。
 `manifest_bytes` 限制清单原始字节；`content_bytes` 是整组消息共享的额度，累计内联及外部正文的 UTF-8 字节和编码前的媒体字节，重复引用重复计费。
 
 ## 集合与文件语义
 
-每次调用都重新读取清单和引用文件。修改或删除文件只影响之后的读取，不改变已返回的消息序列。
-文件缺失、路径非法、超限、非 UTF-8、定义非法和其他读取失败分别对应 `FileMissing`、`InvalidPath`、`TooLarge`、`InvalidUtf8`、`InvalidDefinition` 和 `ReadFailed`。
+每次调用都重新读取清单和引用文件。修改或删除文件只影响之后的读取，已返回的消息序列保持原值。
+文件缺失、路径错误、超限、UTF-8 解码失败、定义错误和其他读取失败分别对应 `FileMissing`、`InvalidPath`、`TooLarge`、`InvalidUtf8`、`InvalidDefinition` 和 `ReadFailed`。
 
 ## 接口参考
 

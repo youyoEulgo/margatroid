@@ -15,7 +15,7 @@ TypeName：中文类型名，可见性类型--类型说明
             中文方法名：解释参数和用途
             行为：标准库trait的简单行为用一句话说明
 
-函数：使用二级标题，按私有、crate公开和公开分组，只放置不属于某个类型的操作
+函数：使用二级标题，按私有、crate公开和公开分组，只列模块级自由函数
 function_name<Generic>(parameter: ParameterType) -> ReturnType
     中文函数名：可见性函数，解释参数和用途
     约束：使用标准Rust where约束；单个约束写在同一行
@@ -23,13 +23,13 @@ function_name<Generic>(parameter: ParameterType) -> ReturnType
 
 逻辑：使用二级标题，按执行顺序描述对象之间的调用关系
 注释：字段注释使用--，类型、方法和函数的说明直接写在标题中
-属性：不写Rust Attribute，实现时自行判断
+属性：Rust Attribute仅在实现时按需添加
 边界：对外使用泛型和具体类型，内部使用类型擦除
 ```
 
 # AsyncRuntimePlugin
 
-AsyncRuntimePlugin启动专用线程及Tokio Runtime，提供owned Future执行器。不接收ECS事件、不构造回复、不定义Future上下文或全局等待模式。
+AsyncRuntimePlugin启动专用线程及Tokio Runtime，提供owned Future执行器。调用方接收ECS事件、构造回复并决定Future上下文和等待方式。
 
 ## 类型
 
@@ -61,8 +61,8 @@ Reply<T>(Arc<Mutex<Option<oneshot::Sender<T>>>>)：Clone共享一次发送权
 AsyncRuntimeState：Running、Draining、Closed
 AsyncRuntimeSnapshot：执行器快照，公开结构体，字段均公开
     state: AsyncRuntimeState--句柄生命周期状态
-    queued_tasks: usize--已受理尚未转入活动的任务数
-    active_tasks: usize--已启动尚未回收的任务数
+    queued_tasks: usize--已受理且仍在排队的任务数
+    active_tasks: usize--已启动且待回收的任务数
     submitted_tasks: u64--累计受理数
     completed_tasks: u64--累计正常返回并回收数
     panicked_tasks: u64--累计panic并回收数
@@ -73,16 +73,16 @@ AsyncRuntimeHandle：异步Runtime句柄，公开结构体--提交调用方构�
     abort: Option<oneshot::Sender<()>>--异常退出信号
     new(sender: UnboundedSender<ErasedExecutionTask>, thread: JoinHandle<()>, abort: oneshot::Sender<()>, counts: Arc<Mutex<TaskCounts>>) -> Self
         构造：保存任务发送端、执行器线程、异常退出信号和共享计数
-    snapshot(&self) -> AsyncRuntimeSnapshot：公开方法，在同一计数锁内调用state()并复制五项计数，不参与受理或排空判断
+    snapshot(&self) -> AsyncRuntimeSnapshot：公开方法，在同一计数锁内调用state()并复制五项计数，仅供观察；受理和排空独立判断
     state(&self) -> AsyncRuntimeState：线程句柄已回收为Closed，仅发送端已移除为Draining，否则Running
     begin_drain(&mut self)：移除唯一提交端，保留所有已受理工作
-    try_join(&mut self) -> Result<bool,AsyncRuntimeError>：线程未退出返回false，已退出则取走句柄join，成功返回true，线程panic返回ExecutorPanicked
+    try_join(&mut self) -> Result<bool,AsyncRuntimeError>：线程仍在运行时返回false，已退出则取走句柄join，成功返回true，线程panic返回ExecutorPanicked
     spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<(),AsyncRuntimeError>
         发送端已关闭返回NotAccepting，成功只表示已入队
-        提交任务：公开方法，装箱后在计数锁内发送擦除类型的Future，仅成功时将queued和submitted各加一；解锁后处理发送结果，断开时报告ExecutorDisconnected；不等待Future
+        提交任务：公开方法，装箱后在计数锁内发送擦除类型的Future，仅成功时将queued和submitted各加一；解锁后处理发送结果，断开时报告ExecutorDisconnected；提交后立即返回，Future由执行器运行
     impl Drop for AsyncRuntimeHandle
         drop(&mut self)
-            异常回收：发出abort、关闭发送端并join尚未回收的线程，线程panic写tracing
+            异常回收：发出abort、关闭发送端并join待回收的线程，线程panic写tracing
     impl Resource for AsyncRuntimeHandle
         Resource：公开trait实现
 ```
@@ -121,7 +121,7 @@ run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_send
 ```text
 安装：
     App::add_plugin(AsyncRuntimePlugin)
-        -> 检查AsyncRuntimeHandle尚未安装
+        -> 检查AsyncRuntimeHandle，重复安装时报告AsyncRuntimePluginAlreadyInstalled
         -> start_executor
         -> 将句柄作为World Resource插入
 
@@ -134,17 +134,17 @@ run_executor(task_receiver: UnboundedReceiver<ErasedExecutionTask>, startup_send
     工作期间ECS主循环继续根据自身事件和运行模式推进
 
 回收：
-    begin_drain关闭提交端，调用方维持必要的World进度直到try_join回收线程；未完成正常关闭时Drop执行异常回收
+    begin_drain关闭提交端，调用方维持必要的World进度直到try_join回收线程；正常关闭完成前触发Drop时执行异常回收
 ```
 
 ## 职责
 
 ```text
 AsyncRuntimePlugin：启动并持有专用异步执行线程及Tokio Runtime
-AsyncRuntimeHandle：提交owned Future，不约定Future输入、输出或通知形式
+AsyncRuntimeHandle：提交owned Future，调用方定义Future的业务输入、输出及通知形式
 调用方：决定异步上下文、结果事件、取消策略及任务清理
-Core事件：仅承载调用方定义的普通通知和结果，不预留待完成节点
-Runtime：仅因运行模式、事件和外部唤醒休眠或推进，不被单个Future关闭帧推进
+Core事件：仅在通知或结果构造完成后入队，内容由调用方定义
+Runtime：按运行模式、事件和外部唤醒休眠或推进，帧推进独立于单个Future的等待状态
 ```
 
 ## 持有关系

@@ -17,7 +17,7 @@
 
 ## 最小读取流程
 
-准备非空UTF-8 Shell脚本，然后调用同步入口：
+准备 UTF-8 Shell 脚本，去除首尾空白后至少保留一个字符。调用同步入口：
 
 ```rust
 use std::path::Path;
@@ -42,7 +42,7 @@ fn load(entry: &Path) -> Result<WrapperInput, WrapperResourceError> {
 
 `wrapper_select` 要求 owner 存活且已装配 `SelectedWrapper`；`Some(alias)` 先验证集合条目，
 `None` 清空选择。`wrapper_path` 借用登记路径，`read_wrapper` 取得当前文件内容。
-两者分别承担集合查找与文件读取，便于调用方确定读取时机。
+调用方决定文件读取时机。
 
 ## 接口参考
 

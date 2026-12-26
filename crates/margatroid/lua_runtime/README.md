@@ -97,13 +97,13 @@ Process                            - Process
 
 ## 程序阶段
 
-`configure(argument, binding)` 和 `execute(argument, binding)` 的两个实参来自不同来源：
+`configure(argument, binding)` 和 `execute(argument, binding)` 的实参来源如下：
 
-- `argument` 是调用方为**这一次调用**提交的参数。工具请求和工具调用记录中的字段仍叫 `arguments`。
-- `binding` 是注册者通过 `tools:register` 为**这个工具**绑定的上下文参数，直接传入原值，不合并宿主字段。未设置时为 `nil`；静态路径调用和独立 VM 没有注册绑定。`binding` 可通过工具信息查询，不用于保存秘密。
-- `margatroid` 提供宿主能力，`margatroid.context` 只提供宿主执行信息。当前任务 ID 取 `margatroid.context.task_id`；若注册者定义了 `binding.task_id`，它只表示注册者约定的值。`lifetime` 决定注册何时失效，不等于 `binding`。
+- `argument` 是调用方为**这一次调用**提交的参数。工具请求和工具调用记录使用字段 `arguments`。
+- `binding` 是注册者通过 `tools:register` 为**这个工具**绑定的上下文参数。宿主原样传入注册值。省略绑定、静态路径调用和独立 VM 均传入 `nil`。工具信息查询会显示 `binding`，仅适合存放公开数据。
+- `margatroid` 提供宿主能力，`margatroid.context` 只提供宿主执行信息。当前任务 ID 取 `margatroid.context.task_id`。`binding.task_id` 的含义由注册者约定。`lifetime` 单独指定注册失效时间。
 
-两个阶段各自获得新的 Lua 参数副本。修改 `configure` 的参数表不会修改注册记录或 `execute` 的参数。入口实参不是全局变量，宿主快照中不再有 `arguments` 或 `binding`。
+宿主仅通过入口实参传递调用参数和注册绑定。`arguments` 和 `binding` 独立于 Lua 全局和宿主快照。两个阶段各自获得新的 Lua 副本，`configure` 中的修改仅作用于本阶段的副本。注册记录和 `execute` 的参数保留原值。
 
 ```lua
 function configure(argument, binding)
@@ -214,7 +214,7 @@ margatroid:log(level, message, details)
 
 ## margatroid:wait
 
-等待同一Workspace内目标Agent的唤醒通知。
+等待同一 Workspace内目标Agent的唤醒通知。
 
 Lua -> host
 
@@ -508,7 +508,7 @@ local preview = margatroid.data:image_prepare(content, options)
 
 object，字段见 [ImagePreview](#imagepreview)。
 
-透明图编码为无损WebP，其余图编码为JPEG；按最长边和目标体积调整质量及尺寸，较小图片保持原尺寸上限。
+图片含透明像素时采用 WebP 的 lossless 模式，其余图片采用 JPEG。编码器按最长边和目标体积调整质量与尺寸，小图以原尺寸为上限。
 
 ## margatroid.text:search
 
@@ -560,7 +560,7 @@ local process = margatroid.process:start(program, arguments)
 
 Process userdata，句柄方法见目录的Process分组。
 
-进程以project_root为工作目录并继承执行环境。需要按PATH选择程序时，由脚本先确定实际可执行文件路径。执行收口时registry等待全部持有的直接进程结束；工具监督器按各平台的管理范围处理后代。
+进程以 `project_root` 为工作目录，继承执行环境。脚本负责按 `PATH` 解析可执行文件路径。执行结束时，registry 等待所有直接子进程退出；工具监督器按各平台的管理范围处理后代。
 
 ## process:write
 
@@ -692,7 +692,12 @@ local response = margatroid.http:request(options)
 
 object，字段见 [HttpResponse](#httpresponse)。
 
-HTTP采用直连与单次请求策略。重定向由脚本根据返回值显式处理，响应正文按传输字节交付，压缩内容由调用方解释。每次执行最多8个在途请求；请求正文最大8MiB，请求与响应头分别受128项和64KiB预算约束。Host、Content-Length、Transfer-Encoding、Connection、Upgrade、Proxy-Authorization、Proxy-Connection、Keep-Alive、TE、Trailer由传输层管理。超时、传输、容量和取消通过Lua错误交付。
+每次调用直连目标并发送一次请求。脚本处理重定向，响应正文保留传输字节，压缩内容由调用方解码。
+
+- 每次执行最多 8 个在途请求，请求正文最大 8 MiB。
+- 请求头和响应头各限 128 项、64 KiB。
+- 传输层管理 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Upgrade`、`Proxy-Authorization`、`Proxy-Connection`、`Keep-Alive`、`TE` 和 `Trailer`。
+- 超时、传输错误、容量超限和取消均抛出 Lua 错误。
 
 example:
 
@@ -707,13 +712,13 @@ local response = margatroid.http:request({
 
 ## 消息与宿主操作
 
-`margatroid.message:from_table(rows)` 从消息数组构造不可变 MessageSequence，不接受显式 `sequence`。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
+`margatroid.message:from_table(rows)` 从消息数组构造只读 MessageSequence。显式指定 `sequence` 会报错。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
 
-表达式求值保留惰性消息引用。`msg:len()`、`msg:empty()`、拼接、索引和切片不读取正文。`local rows, err = msg:to_table():unwrap()` 成功返回有序消息数组和 `nil`，转换失败返回 `nil, err`，可读取 `err.message`。修改数组不影响原消息。
+表达式求值保留惰性消息引用。`msg:len()`、`msg:empty()`、拼接、索引和切片只操作引用。`local rows, err = msg:to_table():unwrap()` 成功返回独立的有序消息数组和 `nil`，转换失败返回 `nil, err`，错误说明见 `err.message`。修改数组时原消息保持原值。
 
-单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`；`msg:content()` 和 `msg:tag()` 返回正文和标签，字段不存在时返回 `nil`。多条消息请先索引，首条为 `msg[0]`。这些属性、Assistant 的 `:stop_reason()`、`:usage()` 和序列的 `:has_data()`、`:has_reasoning()`、`:has_tool_calls()` 都先异步物化，读取失败直接抛出 Lua 错误。
+单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`。`msg:content()` 和 `msg:tag()` 返回正文和标签，字段缺失时返回 `nil`。多条消息先按索引取单条，首条为 `msg[0]`。这些属性、Assistant 的 `:stop_reason()`、`:usage()` 和序列的 `:has_data()`、`:has_reasoning()`、`:has_tool_calls()` 都先异步物化，读取失败直接抛出 Lua 错误。
 
-以下操作直接返回 `value, nil`（无值成功为 `true, nil`）或 `nil, err`，不需要 `unwrap()`。`err` 包含 `stage="host"`、`kind`、`message`、`retryable` 和可选 `details`。目标由当前执行身份确定，不能通过参数改选 Agent。
+`unwrap()` 用于上面的结果对象。以下操作直接返回 `value, nil`（仅确认成功时为 `true, nil`）或 `nil, err`。`err` 包含 `stage="host"`、`kind`、`message`、`retryable` 和可选 `details`。目标 Agent 由当前执行身份唯一确定。
 
 ```lua
 local msg, err = margatroid.block:take("inbox")
@@ -726,8 +731,8 @@ end
 
 | 对象 | 调用形式与约束 |
 | --- | --- |
-| `margatroid.block` | `:create(name)` 或 `:create(names)`（连续字符串数组，整批创建，已有块不清空）、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息必须是 MessageSequence，索引为整数。 |
-| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 MessageSequence；`:snapshot()` 或 `:snapshot(name)` 创建快照，名称指快照而非 Block；`:snapshots()` 列出快照，`:restore(id)` 按非负整数 ID 恢复。 |
+| `margatroid.block` | `:create(name)` 或 `:create(names)`（连续字符串数组，整批创建，已有块保留原内容）、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息类型为 MessageSequence，索引为整数。 |
+| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 MessageSequence；`:snapshot()` 或 `:snapshot(name)` 创建快照，名称仅指快照，独立于 Block 名称；`:snapshots()` 列出快照，`:restore(id)` 按大于等于零的整数 ID 恢复。 |
 | `margatroid.config` | `:get()`、`:set(path, value)`、`:delete(path)`，路径为字符串。 |
 | `margatroid.inference` | `:set_model(table)`，参数为对象。 |
 | `margatroid.turn` | `:start()`、`:finish(turn)`，结束时传回合字符串。 |
@@ -736,10 +741,10 @@ end
 
 ## Agent 数据及创建任务
 
-`margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。它可能属于 Workspace 或父 Agent，不能把任务所属地址当作被创建 Agent 的地址。以下方法直接返回值，错误抛出 Lua 异常。
+`margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。引用中的任务所属地址指向 Workspace 或父 Agent，`address` 指向被创建的 Agent。以下方法直接返回值，错误抛出 Lua 异常。
 
-- `agent:set_data(key, value[, options])` 或 `agent:set_data({key=value,...}[, options])` 原子写入自身，`agent:delete_data(key)` 删除自身键。成功返回 `true`。每次写入默认 `private`，显式 `{visibility="workspace"}` 才允许同 Workspace 读取。键不超过 128 UTF-8 字节，不能全空白或含控制字符；批量至多 64 键，单值 JSON 至多 64 KiB。
-- `agent:get_data(key[, {agent=address}])` 返回值，缺失或不可见为 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。默认读取自身，不能跨 Workspace。数据保存在 v11 管理库，不随 Block 回档或写入配置文件。
+- `agent:set_data(key, value[, options])` 或 `agent:set_data({key=value,...}[, options])` 原子写入自身，`agent:delete_data(key)` 删除自身键。成功返回 `true`。每次写入默认 `private`，显式 `{visibility="workspace"}` 才允许同 Workspace 读取。键最多 128 UTF-8 字节，至少含一个空白以外的字符。含控制字符的键会报错。批量至多 64 键，单值 JSON 至多 64 KiB。
+- `agent:get_data(key[, {agent=address}])` 返回值，键缺失或访问权限受限时返回 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。读取范围限于同一 Workspace，默认读取自身。数据仅保存在 v11 管理库，独立于 Block 回档和配置文件。
 
 ## margatroid.agent:info
 
@@ -756,7 +761,7 @@ local info = margatroid.agent:info(address)
 参数：
 
 - `address` : string · required <br>
-  同一Workspace内目标Agent的绝对节点地址。
+  同一 Workspace内目标Agent的绝对节点地址。
 
 返回：
 
@@ -815,13 +820,13 @@ local result = margatroid.agent:stop(address)
 参数：
 
 - `address` : string · required <br>
-  同一Workspace内目标Agent的绝对节点地址。
+  同一 Workspace内目标Agent的绝对节点地址。
 
 返回：
 
 object，空对象 `{}`。
 
-目标创建任务及其绑定Agent由独立监督继续完成关闭。需要等待业务关闭的调用方使用相应任务或生命周期接口观察实际收口。
+监督任务负责关闭创建任务及其绑定的 Agent。调用方通过任务或生命周期接口确认关闭完成。
 
 ## margatroid.agent:data_dir
 
@@ -838,7 +843,7 @@ local path = margatroid.agent:data_dir(address)
 参数：
 
 - `address` : string · required <br>
-  同一Workspace内目标Agent的绝对节点地址。
+  同一 Workspace内目标Agent的绝对节点地址。
 
 返回：
 
@@ -846,7 +851,7 @@ string，实际存储目录的路径。
 
 ## margatroid.workspace:agents
 
-列出本次执行Workspace中的当前Agent实体。
+列出本次执行Workspace中的当前 Agent实体。
 
 Lua -> host
 
@@ -885,7 +890,7 @@ margatroid.tools:register(registration)
 
 EffectResult。
 
-描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，已受理调用继续由各自监督收口。
+描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，监督任务继续等待已受理的调用结束。
 
 example:
 
@@ -1008,13 +1013,13 @@ margatroid.task:send(target, value, source)
 参数：
 
 - `target` : TaskReference | string · required <br>
-  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。`receive` 或 `agent:creator` 返回的可信引用只向原执行代际投递回复。同名重建的任务属于新代际。
 
 - `value` : Value · required <br>
-  由目标执行程序解释的输入值。目标也可用 `receive` 或 `agent:creator` 返回的可信引用，此时同名重建的任务不能收到旧回复。
+  由目标执行程序解释的输入值。
 
 - `source` : nil | margatroid.task.self · required <br>
-  `nil` 表示无来源；`margatroid.task.self` 由宿主附加实际任务身份。不可省略、传入其他任务引用或用表伪造。
+  显式传入 `nil` 或 `margatroid.task.self`。前者省略来源信息，后者由宿主附加实际任务身份。传入其他任务引用或 Lua 表会报错。
 
 返回：
 
@@ -1042,7 +1047,7 @@ margatroid.task:receive()
 
 `value, source`。值保留 JSON null 及数组、对象身份。来源为 `nil` 或只读引用，暴露 `agent`、`task_id`，`==` 还比较隐藏的执行代际。仅接收首个返回值仍只取得原输入。
 
-`margatroid.task:wait_closed(source)` 等待有效引用的作用域关闭、取消或监督退出，返回 `true`，不触发清理、不证明清理成功；已移除或被替换的目标在定位时抛错。`return_result` 不代表任务关闭。
+`margatroid.task:wait_closed(source)` 仅等待有效引用的作用域关闭、取消或监督退出，返回 `true`。清理触发和成功确认由监督者单独处理。定位时目标已移除或被替换会抛错。`return_result` 只交付结果，任务关闭由作用域决定。
 
 输入关闭或执行取消进入Lua错误路径。
 
@@ -1311,7 +1316,7 @@ Agent实际生效的通用推理参数。
   API格式标识。
 
 - `context_window_tokens` : integer · required <br>
-  上下文窗口token数。
+  上下文窗口的 token 数。
 
 - `thinking` : string · required · nullable <br>
   路由思考选项或JSON null。
@@ -1389,14 +1394,14 @@ Agent创建参数。
   绑定的真实任务作用域，使用对象形式。
 
 - `binding` : Value · optional <br>
-  注册时绑定到工具的上下文参数。作为 configure、execute 的第二个实参交付，不属于宿主执行上下文。
+  注册时绑定到工具的上下文参数。宿主将它作为 configure、execute 的第二个实参单独传入，与宿主执行上下文分开。
 
 ## TaskReference
 
 任务定位对象；任务方法也接受当前来源的ID字符串。
 
 - `agent` : string · optional <br>
-  同一Workspace内的显式来源地址；省略时为当前调用来源。
+  同一 Workspace内的显式来源地址；省略时为当前调用来源。
 
 - `task_id` : string · required <br>
   目标任务ID。

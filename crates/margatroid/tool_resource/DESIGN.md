@@ -1,9 +1,9 @@
 # 伪代码格式
 ```text
-板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
+板块使用一级标题，一行注明core与plugin文件，只为有内容的板块建立模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
 System区分请求事件、结果事件、任务提交与oneshot回复，使用Rust名称，空项为None。
-不写独立逻辑段；持有关系使用树形图。
+逻辑写入对应函数或方法的行为；持有关系使用树形图。
 方法使用下列层级；--仅承载简短说明，执行逻辑写入行为。
 method(args) -> xxx
     行为：
@@ -31,7 +31,7 @@ method(args) -> xxx
 WorldToolResourceExt：工具入口扩展，公开trait
     tool_entry(&self, owner: Entity, alias: &str) -> Result<&ToolEntry, ToolResourceError>
         行为：
-            从该Agent的Tools按alias借用记录，不跨Agent查询。
+            仅从该Agent的Tools按alias借用记录。
     tool_path(&self, owner: Entity, alias: &str) -> Result<&Path, ToolResourceError>
         行为：
             借用同一ToolEntry.script_path。
@@ -45,7 +45,7 @@ ToolResourcePlugin：工具路径登记插件
     impl Plugin for ToolResourcePlugin
         build(self, app: &mut App)
             行为：
-                检查异步设施，拒绝重复安装；
+                检查异步设施，重复安装触发断言；
                 注册system(tool_resource_system).on::<ImportTool>().on::<ImportResult>()。
 ```
 
@@ -57,9 +57,9 @@ read_tool(path: &Path) -> Result<ToolInput, ToolResourceError>
     行为：
         path是main.lua入口；规范化脚本并核对入口目录，解析同目录description.md与input.schema.json后调用read_tool_files。
 read_injected_definition(definition: &InjectedToolDefinition) -> Result<(String,Value), ToolResourceError>
-    行为：校验script_path为绝对路径；description与description_path恰有一个、input_schema与schema_path恰有一个；直接值检查或读取对应文件，返回有效描述和schema；文件路径要求绝对且无父跳转。
+    行为：校验script_path为绝对路径；description与description_path恰有一个、input_schema与schema_path恰有一个；直接值检查或读取对应文件，返回有效描述和schema；文件路径须为绝对路径，父目录跳转报错。
 read_tool_files(description_path: &Path, schema_path: &Path, script_path: &Path) -> Result<ToolInput, ToolResourceError>
-    行为：要求三个显式路径绝对且无父目录跳转；分别规范化普通文件路径，可来自不同目录。读取描述与schema，通过read_tool_definition校验，再读取UTF-8脚本，返回完整临时材料。
+    行为：三个显式路径须为绝对路径，父目录跳转报错；分别规范化普通文件路径，目录可各自指定。读取描述与schema，通过read_tool_definition校验，再读取UTF-8脚本，返回完整临时材料。
 read_description(path: &Path) -> Result<String, ToolResourceError>
     行为：读取完整UTF-8文本，空白描述返回InvalidDefinition。
 read_input_schema(path: &Path) -> Result<Value, ToolResourceError>
@@ -78,11 +78,11 @@ read_tool_definition(description_path: &Path, schema_path: &Path) -> Result<(Str
 Tools：通用工具集合，tool_resource_core公开组件
     entries: BTreeMap<String, ToolEntry>
     registrations: BTreeMap<String, BoundRegistration>--私有alias记录
-    updates: Option<Arc<dyn Fn(Vec<(String, ToolEntry)>) + Send + Sync>>--通用变更回调，不绑定对象或客户端
+    updates: Option<Arc<dyn Fn(Vec<(String, ToolEntry)>) + Send + Sync>>--通用变更回调，对象和客户端由plugin绑定
     new() -> Self
-        行为：同步创建空entries、registrations及None观察回调，不要求对象、同步探针、文件读取或组件挂载。
+        行为：仅在内存中同步创建空entries、registrations及None观察回调。对象、同步探针、文件读取和组件挂载均独立于构造过程。
     observe(&mut self, changed: impl Fn(Vec<(String, ToolEntry)>) + Send + Sync + 'static)
-        行为：登记通用变更回调；对象及客户端同步由plugin装配，未登记时不影响工具集合使用。
+        行为：登记通用变更回调；对象及客户端同步由plugin装配，回调为None时集合可独立使用。
     get(&self, alias: &str) -> Option<&ToolEntry>
         行为：
             return entries.get(alias)
@@ -91,13 +91,13 @@ Tools：通用工具集合，tool_resource_core公开组件
             调用同一insert_batch入口，成功后publish_current。
     insert_batch(&mut self, entries: Vec<(String, ToolEntry)>) -> Result<(), ToolResourceError>
         行为：
-            同一入口校验整批描述/schema/脚本路径/alias后原子提交；非空成功批次调用publish_current，失败不修改集合。
+            同一入口校验整批描述/schema/脚本路径/alias后原子提交；成功提交至少一项时调用publish_current，失败保留原集合。
     insert_registered_batch(&mut self, entries: Vec<(String, ToolEntry)>, registrations: Vec<RegistrationBinding>) -> Result<(), ToolResourceError>
         行为：insert_batch复用此入口；整批校验alias、script_path绝对路径、描述/schema及绑定可用性，再同时提交entries与凭证并发布完整公共列表一次。
     remove(&mut self, alias: &str) -> Option<ToolEntry>
-        行为：删除指定项并释放凭证，实际变化才发布，不扫描任务owner。
+        行为：只按alias删除指定项并释放凭证，实际变化才发布。
     revoke(&mut self, alias: &str, id: RegistrationId)
-        行为：仅匹配当前实际注册id才删除，迟到撤销不能删除同alias新注册。
+        行为：仅匹配当前实际注册id才删除，迟到撤销保留同alias的新注册。
     iter(&self) -> impl Iterator<Item = (&String, &ToolEntry)>
         行为：
             return entries.iter()
@@ -147,12 +147,12 @@ handle_import(world: &mut World, request: ImportTool)
         认领reply
         validate owner、alias、cancel
         保留Arc<ImportContext>副本；在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
-        句柄缺失、提交被拒或提交panic时调用respond回复带原路径的WorkerFailed。
+        句柄缺失、提交失败或提交panic时调用respond回复带原路径的WorkerFailed。
         Future等待tokio::spawn(validate_import(context))，校验错误包装为Validation，JoinError映射为Runtime，发送ImportResult。
 
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
     行为：
-        require owner有效且未cancel
+        require owner有效且cancel.is_cancelled()为false
         success: Tools.insert(alias, ToolEntry{description, input_schema, script_path, owner_task_id=None, owner_agent=None, binding=None})
         reply 登记结果
 ```
@@ -174,7 +174,7 @@ validate_import(context: Arc<ImportContext>) -> Future<Output = Result<ImportOut
 
 私有：
 ```text
-ImportConfig：impl Resource；空安装标记，用于拒绝重复安装
+ImportConfig：impl Resource；空安装标记，用于检测重复安装
 ImportContext：导入上下文--owner、alias、path、cancel和原reply
 ImportOutput：校验成功载荷--Arc<ImportContext>、规范化script_path、description和input_schema；脚本正文在校验后释放
 ImportError：校验失败载荷--Arc<ImportContext>及ToolResourceError
@@ -203,7 +203,7 @@ InjectedToolDefinition：注入项
     input_schema: Option<Value>
     schema_path: Option<PathBuf>
     script_path: PathBuf
-    lifetime: Option<TaskReference>--省略不绑定发起者，指定实际任务作用域
+    lifetime: Option<TaskReference>--省略时独立于发起者，提供时指定实际任务作用域
     binding: Option<serde_json::Value>
     行为：
         script_path必填；描述与schema分别在直接值及文件路径中选择一个来源，注册时物化定义；owner_task_id/owner_agent由lifetime实际解析得到
@@ -217,7 +217,7 @@ ToolInput：本次工具材料
     schema_path: PathBuf
     script_path: PathBuf
 Tools::publish_current(&self)
-    行为：从同一entries克隆完整公开记录后调用已登记的updates回调；None时不发布，不影响集合操作。core不依赖client_core、不发事件或借用World。
+    行为：从同一entries克隆完整公开记录后调用已登记的updates回调；None时仅执行集合操作。core只通过回调交付数据，client_core、事件和World由外部管理。
 
 RegisterToolsRequest：Serialize + Deserialize，deny_unknown_fields
     agent: Option<String>
@@ -232,7 +232,7 @@ BoundRegistration
     id: RegistrationId
     _guard: Box<dyn Send + Sync>
     available: Box<dyn Fn() -> bool + Send + Sync>
-    行为：Tools销毁/移除释放guard解除任务登记；get/iter检查available拒绝已关闭作用域，物理删除由任务主动撤销。
+    行为：Tools销毁/移除释放guard解除任务登记；get/iter通过available仅返回作用域开放的条目，物理删除由任务主动撤销。
 
 
 ```

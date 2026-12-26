@@ -9,9 +9,9 @@
 
 ## 围绕这些对象接入
 
-独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。有网关时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调，仍由 `Margatroid::enable` 在 configure 完成后统一开放。没有网关时不注册这些回调。
+独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。仅在网关存在时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调。`Margatroid::enable` 在 configure 完成后统一开放这些回调。
 
-`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。Block、历史、配置、模型、回合、就绪、唤醒和工具导入等[宿主操作](../README.md#消息与宿主操作)通过 `MessageGateway::host` 直接提交，不经 `LuaServices`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
+`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。Block、历史、配置、模型、回合、就绪、唤醒和工具导入等[宿主操作](../README.md#消息与宿主操作)通过 `MessageGateway::host` 直接提交，独立于 `LuaServices`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |
@@ -52,28 +52,28 @@ fn install_lua_runtime(app: &mut App) {
 1. 启动处理校验 owner、Workspace、地址与环境，为本次执行建立唯一 start_id。
 2. owner 挂载 `DriverLuaVm`，`VmThreads` 保存受监督线程，线程内建立当前线程 Tokio Runtime 和 LocalSet。
 3. Lua 加载程序并调用 configure，配置确认后开放宿主方法并运行 execute。
-4. ready 等待完成后交付启动实例；启动超时或失败进入取消与真实收口。
-5. 停止处理关闭 wake 并请求取消，等待 ended、进程与日志收口，以及线程 join。
-6. 收口完成后移除组件和线程记录；自然退出沿同一收口路径处理。
+4. ready 等待完成后交付启动实例；启动超时或失败时，取消任务并等待退出。
+5. 停止处理关闭 wake 并请求取消，等待 ended、进程退出、日志提交及线程 join。
+6. 清理完成后移除组件和线程记录。自然退出沿用同一流程。
 
 启停事件与内部结果的调度入口见 [system](src/system.rs)，处理流程见 [handler](src/handler.rs)，线程监督见 [types](src/types.rs)。
-多个线程等待者共享 join 结果；收口失败时组件和控制能力继续由监督者持有。
+多个线程等待者共享 join 结果；清理失败时组件和控制能力继续由监督者持有。
 
-启停处理直接调用 `AsyncRuntimeHandle::spawn`。启动与 join 监督均受理后才创建线程；拒绝时撤销组件并回复 `Closed`。停止提交若在运行时排空期间被拒绝，已受理的 join 监督接管停止上下文，仍须确认 ended 和线程 join 才能回复成功。
+启停处理直接调用 `AsyncRuntimeHandle::spawn`。启动与 join 监督均受理后才创建线程；任一提交失败时撤销组件并回复 `Closed`。停止提交若在运行时排空期间失败，已受理的 join 监督接管停止上下文，确认 ended 和线程 join 才能回复成功。
 内部 Tokio 任务返回原领域 Result，
 监督者通过 `RuntimeEventSender` 发送私有 `StartResult` / `StopResult` 事件，原启停 System 读取并回复。
-内部任务 panic/cancel 的 `JoinError` 转为 `CleanupFailed`，保留实例和原 reply；启动失败仍取消并等待停止清理，停止失败仍等待真实线程 join。
-日志通过 `Reply::channel()` 创建一次回复，发送私有事件 `LookupDriverTurn`。系统核对 owner 和 start_id，再读取 Agent 当前 turn；实例不匹配或没有 Agent 时返回 `None`。等待回复和排空运行时期间仍须驱动 `with_schedule` 指定的调度。
+内部任务 panic/cancel 的 `JoinError` 转为 `CleanupFailed`，保留实例和原 reply；启动失败取消并等待停止清理，停止失败等待线程 join。
+日志通过 `Reply::channel()` 创建一次回复，发送私有事件 `LookupDriverTurn`。系统核对 owner 和 start_id，再读取 Agent 当前 turn；实例已失效或 Agent 缺失 时返回 `None`。等待回复和排空运行时期间须驱动 `with_schedule` 指定的调度。
 
 ## 业务身份怎样保留
 
 owner 表示实际执行宿主，`LuaExecutionIdentity` 固定 source、workspace、address、instance 和取消 token。
-业务服务据此验证来源；`margatroid.context` 提供资源目录与任务地址。`LuaEnvironment.globals` 中的 `argument` 在执行前单独取出，缺省为空对象，不注入 Lua 全局。独立 VM 没有工具注册，两个入口的第二个参数为 nil。
+业务服务据此验证来源；`margatroid.context` 提供资源目录与任务地址。`LuaEnvironment.globals` 中的 `argument` 在安装 Lua 全局前取出，仅作为入口实参，默认值为空对象。独立 VM 直接调用两个入口，工具注册绑定参数均为 `nil`。
 只有 owner 的真实任务集合中 execution_id 匹配本次执行时，plugin 才捕获任务能力，
 并通过 `execution_finished` 等待其任务创建交接与子 Agent 清理。
 独立 VM 自身的 ready/wake 服务于嵌入入口，业务 Agent 等待由 `LuaServices` 转交实际 AgentWakeSlot。
 
-`cargo test -p lua_runtime_plugin --test runtime` 覆盖运行时排空时的启动拒绝和停止收口、日志回合查询、宿主 panic、重复停止、自然退出及真实线程/进程收口。
+`cargo test -p lua_runtime_plugin --test runtime` 覆盖运行时排空时的启动提交失败和停止清理、日志回合查询、宿主 panic、重复停止、自然退出及线程和进程回收。
 
 ## 继续查接口与示例
 

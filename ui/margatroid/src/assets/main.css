@@ -235,13 +235,6 @@ textarea:focus-visible {
   margin-bottom: 8px;
 }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  border-radius: 50%;
-}
-
 .brand-row strong {
   display: block;
   color: var(--mg-text-primary);

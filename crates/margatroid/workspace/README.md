@@ -1,7 +1,7 @@
 # Workspace
 
 Workspace 把项目目录、Agent 持久登记和运行实体组织在同一管理域中。
-首次接入可从 [workspace_plugin](plugin/README.md) 的 App 安装和创建事件开始；
+[workspace_plugin](plugin/README.md) 介绍 App 安装和创建事件；
 直接操作登记库时，阅读 [workspace_core](core/README.md)。
 结构、持有关系和函数行为见 [DESIGN](DESIGN.md)。
 
@@ -44,7 +44,7 @@ Agent 目录内的存储由 [Storage](../storage/README.md) 负责。
 5. `Existing` 使用已登记 Driver 入口和调用参数，按当前 node_name、alias 整理启动参数。
 
 创建、启动、删除与归档的完整运行案例见 [生命周期测试](plugin/tests/lifecycle.rs)。
-数据库 schema 要求 v1，打开时完成校验与已登记归档意图恢复后提供句柄。
+打开数据库时先校验 v1 schema，再恢复已登记的归档意图，最后返回句柄。
 
 ## 提交、归档与关闭
 
@@ -53,7 +53,7 @@ Agent 目录内的存储由 [Storage](../storage/README.md) 负责。
 展示别名修改使用 `rename_workspace_alias` 与 `rename_agent_alias`；
 Agent 别名为 `None` 时表示清空，节点身份和目录继续沿用登记值。
 
-归档先等待对应任务与 Agent 收口，再持久登记归档意图、移动数据目录和提交 Archived。
+归档先等待对应任务与 Agent 关闭，再持久登记归档意图、移动数据目录和提交 Archived。
 目录移动后的提交故障返回 `ArchivePending`，后续恢复沿同一意图继续。
 删除先进入 Deleting 并关闭受理，等待任务与数据库操作完成，
 再关闭数据库、移除运行实体并删除管理目录；项目目录保持原有归属。

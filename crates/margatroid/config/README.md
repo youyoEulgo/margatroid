@@ -32,7 +32,7 @@ task_output_buffer_window = "128M"
 请求带 Origin 时按 HTTP(S) 协议、主机名与有效端口检查同源。
 
 日志级别默认 info，支持 off、error、warn、info、debug、trace。
-filter 采用含有效字符的字符串，tracing 表达式语法由应用日志装配校验。
+filter 须含有效字符，应用装配日志时校验 tracing 表达式语法。
 工具容量使用正整数容量字符串，K/M/G/T 按 1024 进制，可附 B 或 iB。
 工具默认值由工具领域提供：Lua VM 2 GiB，任务输出窗口 128 MiB。
 前者约束工具 VM 分配器，后者控制宿主保存的任务输出窗口。

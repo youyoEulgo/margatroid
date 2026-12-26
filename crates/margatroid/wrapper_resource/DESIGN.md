@@ -1,10 +1,10 @@
 # 伪代码格式
 
 ```text
-板块使用一级标题，一行注明core与plugin文件，无内容不建空模块。
+板块使用一级标题，一行注明core与plugin文件，只为有内容的板块建立模块。
 类型、函数使用二级标题，列出字段、签名及直接行为。
 System区分请求事件、结果事件、任务提交与oneshot回复，使用Rust名称，空项为None。
-不写独立逻辑段；持有关系使用树形图。
+逻辑写入对应函数或方法的行为；持有关系使用树形图。
 ```
 
 # 设计范围
@@ -32,9 +32,9 @@ core提供包装器读取、路径集合与选择；plugin通过mecs异步运行
 ```text
 WorldWrapperResourceExt：包装器路径扩展，公开trait
     wrapper_path(&self, owner: Entity, alias: &str) -> Result<&Path, WrapperResourceError>
-        行为：从Wrappers借用路径，不读取文件。
+        行为：只从Wrappers借用登记路径。
     wrapper_select(&mut self, owner: Entity, alias: Option<String>) -> Result<(), WrapperResourceError>
-        行为：校验目标和alias已登记，调用已装配SelectedWrapper::set，不读取策略或产生ECS同步事件。
+        行为：校验目标和alias已登记，仅调用已装配的SelectedWrapper::set，通过回调同步选择，策略由脚本管理。
     impl WorldWrapperResourceExt for World
 ```
 
@@ -45,7 +45,7 @@ WrapperResourcePlugin
     limits: WrapperReadLimits
     impl Plugin
         build(self, app: &mut App)
-            行为：检查运行设施并拒绝重复安装，注册system(wrapper_resource_system).on::<ImportWrapper>().on::<ImportResult>()；导入创建集合时从core的WrapperObserverFactory取得通用回调，不依赖其他plugin类型。
+            行为：检查运行设施和安装次数，重复安装触发断言，注册system(wrapper_resource_system).on::<ImportWrapper>().on::<ImportResult>()；导入创建集合时只通过core的WrapperObserverFactory绑定通用回调。
 ```
 
 ## 函数
@@ -53,7 +53,7 @@ WrapperResourcePlugin
 公开，定义于wrapper_resource_core：
 ```text
 read_wrapper(path: &Path, limits: &WrapperReadLimits) -> Result<WrapperInput, WrapperResourceError>
-    行为：有界读取main.sh并校验UTF-8及非空源码，返回WrapperInput {script, origin}；策略格式及具体后端由资源脚本管理。
+    行为：有界读取main.sh并校验UTF-8，要求源码trim后至少一个字符，返回WrapperInput {script, origin}；策略格式及具体后端由资源脚本管理。
 ```
 
 # components
@@ -64,7 +64,7 @@ read_wrapper(path: &Path, limits: &WrapperReadLimits) -> Result<WrapperInput, Wr
 ```text
 Wrappers：包装器路径集合，公开组件
     entries: BTreeMap<String, PathBuf>--私有alias到规范路径
-    updates: Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>--core通用值回调，不引用client_core
+    updates: Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>--core通用值回调，client_core由装配方对接
     new(updates: impl Fn(Vec<(String, PathBuf)>) + Send + Sync + 'static) -> Self
     get(&self, alias: &str) -> Option<&Path>
         行为：借用路径。
@@ -77,15 +77,15 @@ Wrappers：包装器路径集合，公开组件
     impl Component for Wrappers
 
 SelectedWrapper：当前选择，Component + Clone + Debug
-    data: SelectedWrapperData--不实现DerefMut
+    data: SelectedWrapperData--只实现Deref，写入统一用set代替DerefMut
     updates: Arc<dyn Fn(Option<String>) + Send + Sync>--core通用值回调
     new(alias: Option<String>, updates: impl Fn(Option<String>) + Send + Sync + 'static) -> Self
     set(&mut self, alias: Option<String>)
-        行为：实际改变alias后publish；重复值不发布。
+        行为：仅在alias实际改变后publish。
     publish_current(&self)
 SelectedWrapperData
     alias: Option<String>
-    行为：仅只读Deref访问，无法直接赋值旁路同步。
+    行为：通过Deref只读访问，赋值统一经set同步。
 
 ```
 
@@ -129,7 +129,7 @@ handle_import(world: &mut World, request: ImportWrapper)
     行为：
         认领reply；校验完整owner、alias和取消状态，读取ImportConfig.limits，构造Arc<ImportContext>。
         保留上下文副本；在catch_unwind内从World取得AsyncRuntimeHandle和event_sender()，直接spawn监督Future。
-        句柄缺失、提交被拒或提交panic时调用respond回复带原路径的WorkerFailed。
+        句柄缺失、提交失败或提交panic时调用respond回复带原路径的WorkerFailed。
         Future等待tokio::spawn(validate_import(context))，校验错误包装为Validation，JoinError映射为Runtime，发送ImportResult。
 
 handle_import_result(world: &mut World, result: Result<ImportOutput, ImportError>)
@@ -150,9 +150,9 @@ validate_import(context: Arc<ImportContext>) -> Future<Output = Result<ImportOut
 
 私有：
 ```text
-ImportConfig：impl Resource；limits: WrapperReadLimits，用于拒绝重复安装
+ImportConfig：impl Resource；limits: WrapperReadLimits，用于检测重复安装
 ImportContext：导入上下文--owner、alias、path、cancel、读取预算和原reply
-ImportOutput：校验成功载荷--Arc<ImportContext>及规范入口路径，不包含正文
+ImportOutput：校验成功载荷--Arc<ImportContext>及规范入口路径，正文仅用于校验
 ImportError：校验失败载荷--Arc<ImportContext>及WrapperResourceError
 ImportTaskError：Validation(ImportError) | Runtime；impl From<tokio::task::JoinError>映射Runtime
 ImportResult(Result<ImportOutput, ImportTaskError>)：Clone，impl Event，crate私有结果事件
@@ -169,16 +169,16 @@ WrapperSelectionChanged = Arc<dyn Fn(Option<String>) + Send + Sync>
 WrapperObserverFactory：core通用回调构造能力
     bind: Arc<dyn Fn(Entity) -> (WrapperChanged, WrapperSelectionChanged) + Send + Sync>
     for_owner(&self, owner: Entity) -> (WrapperChanged, WrapperSelectionChanged)
-        行为：调用注入构造函数，不依赖client_core或其他业务core。
+        行为：仅调用注入的构造函数，client_core及其他业务core由装配方对接。
     impl Resource + Clone
 WrapperInput：本次包装器脚本材料
-    script: String--非空UTF-8源码
+    script: String--UTF-8源码，trim后至少一个字符
     origin: PathBuf
 
 WrapperReadLimits：读取预算
     script_bytes: usize
 Wrappers::publish_current(&self)
-    行为：克隆同一entries的完整alias/path后调用updates通用回调，不读取策略、不发ECS事件。
+    行为：克隆同一entries的完整alias/path后仅通过updates通用回调发布路径，策略由脚本管理。
 
 ```
 

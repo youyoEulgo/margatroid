@@ -42,14 +42,14 @@ read_driver 读取给定文件为 UTF-8 文本；read_initial_settings 额外校
 UI 默认 raw_bytes 预算为 32 MiB，计入相对路径、MIME 类型和文件数据。
 两次扫描得到同一集合后返回稳定 bundle；读取期间变化返回 Unstable。
 UI 目录缺失返回 `Ok(None)`，存在目录缺少 index.html 返回 EntryMissing。
-规范路径约束在 UI 根目录内，非法路径返回 PathInvalid。
+规范路径须位于 UI 根目录内，路径校验失败返回 PathInvalid。
 
 ## 持续观察
 
 `open_driver_ui_watch(path, callback)` 返回 `(watch, monitor)`。
 在 Tokio 中运行 `run_driver_ui_monitor(monitor)`，通过 `watch.state()` 读取当前状态。
 notify 变化经过 100ms 安静窗口后重新扫描，实际状态变化调用 callback。
-停止时调用 `watch.cancel()` 并等待监控 Future 完成，文件 worker 随之收口。
+停止时调用 `watch.cancel()` 并等待监控 Future 完成，文件 worker 随之退出。
 完整可运行调用与取消验证见 [UI 测试](tests/ui.rs)。
 
 ## 查阅与验证

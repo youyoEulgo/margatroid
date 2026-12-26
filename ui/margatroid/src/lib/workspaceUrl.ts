@@ -7,6 +7,37 @@ export interface MarkdownResourceContext {
   baseDir?: string;
 }
 
+const percentRun = /(?:%[0-9A-Fa-f]{2})+/gu;
+
+// Marked percent-encodes spaces and non-ASCII URL characters before the
+// DOMPurify hook sees them. Decode each URL segment once so the HTTP route
+// receives one valid encoding rather than a doubly encoded path.
+function decodeSegment(segment: string): string {
+  return segment.replace(percentRun, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+function addSegment(raw: string, normalized: string[], decode: boolean): boolean {
+  if (!raw) return true;
+  const part = decode ? decodeSegment(raw) : raw;
+  if (!part || part === '.') return true;
+  if (part === '..') {
+    if (!normalized.length) return false;
+    normalized.pop();
+    return true;
+  }
+  // Keep encoded path separators and control characters out of a segment so
+  // normalization and the server-side path boundary stay aligned.
+  if (part.includes('/') || part.includes('\\') || part.includes('\0')) return false;
+  normalized.push(encodeURIComponent(part));
+  return true;
+}
+
 /**
  * Resolve a Markdown resource URL against a Workspace's HTTP file route:
  * /{encodeURIComponent(workspace.address)}/{relative path}.
@@ -21,18 +52,17 @@ export function workspaceFileUrl(
   if (!context.workspace || !context.endpoint) return undefined;
   if (value.includes('\\')) return undefined;
 
-  const [pathPart, suffix = ''] = value.split(/(?=[?#])/u);
+  const separator = value.search(/[?#]/u);
+  const pathPart = separator < 0 ? value : value.slice(0, separator);
+  const suffix = separator < 0 ? '' : value.slice(separator);
   if (!pathPart) return undefined;
-  const parts = [...(context.baseDir ?? '').split('/').filter(Boolean), ...pathPart.split('/')];
+
   const normalized: string[] = [];
-  for (const part of parts) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      if (!normalized.length) return undefined;
-      normalized.pop();
-      continue;
-    }
-    normalized.push(encodeURIComponent(part));
+  for (const part of (context.baseDir ?? '').split('/')) {
+    if (!addSegment(part, normalized, false)) return undefined;
+  }
+  for (const part of pathPart.split('/')) {
+    if (!addSegment(part, normalized, true)) return undefined;
   }
   if (!normalized.length) return undefined;
 

@@ -73,7 +73,7 @@ terminal(input: &mut Input, tx: &Frames, maximum: usize) -> Result<()>
             child.wait：等待直接子进程退出
         child退出：
             取得master当前可读字节数
-            将尚未提交的Output送入帧队列
+            将待提交的 Output 送入帧队列
             排出这部分已有尾部字节，每次调用render同步实际尺寸并输出Output
             输出Exit
         EOF、close、信号或失败：终止进程组，等待child回收
@@ -93,10 +93,10 @@ TerminalOutput
         行为：以实际行列数初始化VT100解析器；滚动观察队列容量为usize::from(rows)*2，延迟按实际滚动分配单元格。
 
     resize(&mut self, rows: u16, cols: u16) -> io::Result<()>
-        行为：校验非零尺寸，尺寸变化时调整parser.screen及set_scrollback_len(usize::from(rows)*2)，立即裁掉超额滚屏，保留同一parser状态并记录resized。
+        行为：校验行列数均为正数，尺寸变化时调整parser.screen及set_scrollback_len(usize::from(rows)*2)，立即裁掉超额滚屏，保留同一parser状态并记录resized。
 
     vt100::Screen::set_scrollback_len(rows: usize)
-        行为：本地vt100补丁仅调整主屏grid滚屏容量，裁掉最旧超额行、夹紧观察位置并收缩队列；备用屏保持上游零滚屏，不重建parser、屏幕、光标或未完成转义状态。
+        行为：本地vt100补丁仅调整主屏grid滚屏容量，裁掉最旧超额行、夹紧观察位置并收缩队列；备用屏的滚屏容量保持为零。保留 parser、屏幕、光标和解析中的转义序列。
 
     process(bytes) -> Result<(text, replace)>
         行为：

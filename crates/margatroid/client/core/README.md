@@ -12,7 +12,7 @@
 
 ## 分配连接并交付一帧
 
-下面展示传输适配的最小生命周期。实际应用通过 client_plugin 处理注册身份。
+传输适配的最小生命周期如下。实际应用通过 client_plugin 登记身份。
 示例函数可放入依赖 `client_core` 的包，并由 Tokio runtime 调用。
 
 ```rust
@@ -34,14 +34,14 @@ async fn deliver() {
 
 `allocate` 创建容量为 128 的连接队列；`adopt` 可接入调用方创建的 sender。
 `claim` 返回在途请求 ticket，最后一个 ticket 释放时删除对应请求标识。
-通过选择器交付业务帧前，连接应完成身份登记。ClientIdentity包含connection_id、client_type和name；commit_registration核对连接一致性、webui类型、有效且唯一的名称，并在同一注册表提交。
+连接先登记身份，再通过选择器交付业务帧。`ClientIdentity` 包含 `connection_id`、`client_type` 和 `name`。`commit_registration` 核对连接标识、`webui` 类型、名称格式和唯一性，在同一注册表提交身份。
 
 ## 发布当前状态
 
 接入时为对象创建 SyncContext：快照回调返回 `(revision, owned_snapshot)`，
 编码回调把快照转成共享 ClientFrame。实际写入后调用 `publish(revision)`，
 来源结束时调用 `close()`。完整代码见 [共享状态测试](tests/shared.rs)。
-测试也演示后加入连接获得最新状态、来源替换和 receiver 等待 worker 收口。
+测试也演示后加入连接获得最新状态、来源替换和 receiver 等待 worker 退出。
 日志与流片段使用 `Clients::send_ordered` 保留具体帧的次序。
 
 ## 查阅与验证

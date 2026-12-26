@@ -70,7 +70,7 @@ async fn compress_reuses_retained_pages_and_only_persists_the_summary_once() {
         assert_eq!(evaluate(context), summary.concat(&retained));
         assert_eq!(evaluate(display), visible.concat(&summary));
         assert_eq!(
-            evaluate("compact_saved[-1] + compact_saved[-1]"),
+            evaluate("compact_saved[len-1] + compact_saved[len-1]"),
             retained
                 .index(-1)
                 .unwrap()

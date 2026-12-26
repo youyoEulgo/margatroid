@@ -255,7 +255,7 @@ for entry in "$DRIVER_DIR/ui/index.html" "$DRIVER_DIR/subagent-ui/index.html"; d
 done
 # Validate destination paths before downloading or writing any installed files.
 INSTALL_STAGE='Installation destination checks (before executable replacement)'
-for directory in bin workspaces agent-drivers messages wrappers tools; do check_destination "$DATA_ROOT/$directory"; done
+for directory in bin workspaces agent-drivers messages wrappers tools skills; do check_destination "$DATA_ROOT/$directory"; done
 
 INSTALL_STAGE='Landstrip dependency check, download and verification'
 if (( ! SKIP_LANDSTRIP )); then
@@ -327,7 +327,7 @@ for binary in tool_runner shell-client; do
 done
 INSTALL_STAGE='Resource installation'
 shopt -s dotglob nullglob
-for directory in agent-drivers messages wrappers tools; do
+for directory in agent-drivers messages wrappers tools skills; do
     copy_resources "$PROJECT_ROOT/resources/$directory" "$DATA_ROOT/$directory"
 done
 INSTALL_STAGE='Driver UI installation'

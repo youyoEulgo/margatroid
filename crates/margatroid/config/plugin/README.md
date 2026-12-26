@@ -39,7 +39,7 @@ log 与 tools 可省略，allow 默认为 localhost，日志级别默认为 info
 
 读取预算为 64 KiB。读取失败返回携带路径的 ReadFailed，超预算返回 TooLarge，
 UTF-8 或 TOML 解码失败返回 DecodeFailed。
-配置结构包含 server、log、tools，额外字段由严格反序列化返回 DecodeFailed。
+配置结构包含 server、log、tools。反序列化遇到额外字段时返回 DecodeFailed。
 SocketAddr、日志级别、入口策略和容量经过各自的值校验。
 
 allow 接受 localhost、all 或 IP/CIDR 数组；字符串形式同时接受对应的

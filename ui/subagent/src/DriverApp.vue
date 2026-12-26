@@ -620,7 +620,6 @@ async function copyMessage(message: ConversationEntry) {
       :class="['workspace-sidebar', { 'workspace-sidebar--open': sidebarOpen }]"
     >
       <div class="brand-row">
-        <img class="brand-mark" src="@/assets/brand.png" alt="" />
         <div class="brand-copy">
           <strong>margatroid</strong>
           <span>{{ connectionLabel }}</span>

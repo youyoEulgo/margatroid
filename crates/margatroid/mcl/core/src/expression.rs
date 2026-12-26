@@ -29,8 +29,58 @@ enum Node {
     Empty,
     Read(Reference),
     Concat(Expression, Expression),
-    Index(Expression, i64),
-    Slice(Expression, Option<i64>, Option<i64>),
+    Index(Expression, Position),
+    Slice(Expression, Position, Position),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Position {
+    Absolute(u64),
+    Relative(i128),
+}
+
+impl Position {
+    fn parse(text: &str) -> Result<Self, MclError> {
+        let text = text.trim();
+        let Some(rest) = text.strip_prefix("len") else {
+            return Self::number(text).map(Self::Absolute);
+        };
+        let rest = rest.trim_start();
+        let offset = if rest.is_empty() {
+            0
+        } else if let Some(n) = rest.strip_prefix('-') {
+            -i128::from(Self::number(n.trim_start())?)
+        } else if let Some(n) = rest.strip_prefix('+') {
+            i128::from(Self::number(n.trim_start())?)
+        } else {
+            return Err(invalid("expected len, len-N or len+N"));
+        };
+        Ok(Self::Relative(offset))
+    }
+
+    fn number(digits: &str) -> Result<u64, MclError> {
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid("expected a nonnegative integer"));
+        }
+        digits.parse().map_err(|_| invalid("position too large"))
+    }
+
+    fn resolve(self, len: usize) -> i128 {
+        match self {
+            Self::Absolute(n) => i128::from(n),
+            Self::Relative(offset) => len as i128 + offset,
+        }
+    }
+}
+
+impl From<i64> for Position {
+    fn from(value: i64) -> Self {
+        if value < 0 {
+            Self::Relative(i128::from(value))
+        } else {
+            Self::Absolute(value as u64)
+        }
+    }
 }
 
 impl Expression {
@@ -74,11 +124,15 @@ impl Expression {
     }
 
     pub fn index(&self, index: i64) -> Result<Self, MclError> {
-        Self::build(Node::Index(self.clone(), index))
+        Self::build(Node::Index(self.clone(), index.into()))
     }
 
     pub fn slice(&self, start: Option<i64>, end: Option<i64>) -> Result<Self, MclError> {
-        Self::build(Node::Slice(self.clone(), start, end))
+        Self::build(Node::Slice(
+            self.clone(),
+            start.unwrap_or(0).into(),
+            end.map_or(Position::Relative(0), Position::from),
+        ))
     }
 
     pub fn references(&self) -> Vec<Reference> {
@@ -200,7 +254,7 @@ impl Expression {
             Node::Index(a, i) => {
                 let value = a.layout(length, work)?;
                 charge(work, 1)?;
-                let i = value.offset(*i);
+                let i = i.resolve(value.len);
                 if i < 0 || i >= value.len as i128 {
                     return Err(MclError::new(
                         MclErrorKind::InvalidRange,
@@ -212,9 +266,9 @@ impl Expression {
             Node::Slice(a, start, end) => {
                 let value = a.layout(length, work)?;
                 charge(work, value.len)?;
-                let bound = |n| value.offset(n).clamp(0, value.len as i128) as usize;
-                let start = start.map_or(0, bound);
-                let end = end.map_or(value.len, bound);
+                let bound = |p: Position| p.resolve(value.len).clamp(0, value.len as i128) as usize;
+                let start = bound(*start);
+                let end = bound(*end);
                 Ok(value.clip(start..end.max(start)))
             }
         }
@@ -235,9 +289,6 @@ struct Layout<'a> {
     spans: Vec<(&'a Reference, Range<usize>)>,
 }
 impl<'a> Layout<'a> {
-    fn offset(&self, i: i64) -> i128 {
-        i128::from(i) + if i < 0 { self.len as i128 } else { 0 }
-    }
     fn clip(mut self, window: Range<usize>) -> Self {
         let mut pos = 0;
         self.spans.retain_mut(|(_, range)| {
@@ -327,33 +378,26 @@ impl<'a> Parser<'a> {
             Expression::build(Node::Read(self.reference()?))?
         };
         while self.take('[') {
-            let start = self.bound()?;
-            result = if self.take(':') {
-                result.slice(start, self.bound()?)?
+            let (selection, rest) = self
+                .0
+                .split_once(']')
+                .ok_or_else(|| invalid("unclosed selection"))?;
+            self.0 = rest;
+            result = if let Some((start, end)) = selection.split_once(':') {
+                Expression::build(Node::Slice(
+                    result,
+                    Position::parse(start)?,
+                    Position::parse(end)?,
+                ))?
             } else {
-                result.index(start.ok_or_else(|| invalid("missing index"))?)?
+                let position = Position::parse(selection)?;
+                if matches!(position, Position::Absolute(n) if n > i64::MAX as u64) {
+                    return Err(invalid("index too large"));
+                }
+                Expression::build(Node::Index(result, position))?
             };
-            self.expect(']')?;
         }
         Ok(result)
-    }
-
-    fn bound(&mut self) -> Result<Option<i64>, MclError> {
-        self.0 = self.0.trim_start();
-        if self.0.starts_with([':', ']']) {
-            return Ok(None);
-        }
-        let end = self
-            .0
-            .find([':', ']'])
-            .ok_or_else(|| invalid("unclosed selection"))?;
-        let (number, rest) = self.0.split_at(end);
-        self.0 = rest;
-        number
-            .trim_end()
-            .parse()
-            .map(Some)
-            .map_err(|_| invalid("invalid selection bound"))
     }
 
     fn reference(&mut self) -> Result<Reference, MclError> {
@@ -410,7 +454,7 @@ mod tests {
         let block = Reference::Block("_a-1".into());
         let resource = Reference::Resource("message:local/name:v1".into());
         let expr = Expression::parse(
-            "([] + _a-1 + @message:local/name:v1)[1:] + _a-1[-1] + @message:local/name:v1[:1]",
+            "([] + _a-1 + @message:local/name:v1)[1:len] + _a-1[len-1] + @message:local/name:v1[0:1]",
         )
         .unwrap();
         assert_eq!(expr.references(), vec![block.clone(), resource.clone()]);
@@ -434,26 +478,26 @@ mod tests {
         ]);
         for (expr, expected, ranges) in [
             (
-                "(history + compact + recent)[-3:]",
+                "(history + compact + recent)[len-3:len]",
                 "ijk",
                 vec![("recent", 2..5)],
             ),
             (
-                "(history + compact + recent)[-7:-3]",
+                "(history + compact + recent)[len-7:len-3]",
                 "efgh",
                 vec![("compact", 0..2), ("recent", 0..2)],
             ),
             (
-                "(history + recent)[1:-1][2:4]",
+                "(history + recent)[1:len-1][2:4]",
                 "dg",
                 vec![("history", 3..4), ("recent", 0..1)],
             ),
             (
-                "recent[-1] + recent[0] + recent[0:2]",
+                "recent[len-1] + recent[0] + recent[0:2]",
                 "kggh",
                 vec![("recent", 0..2), ("recent", 4..5)],
             ),
-            ("recent[4:2] + compact[:0]", "", vec![]),
+            ("recent[4:2] + compact[0:0]", "", vec![]),
         ] {
             let mut reads = vec![];
             let out = Expression::parse(expr)
@@ -480,10 +524,10 @@ mod tests {
             );
         }
         for (expr, n) in [
-            ("(a+b)[-1:]", MAX_ITEMS),
-            ("a[-1:]", MAX_ITEMS + 1),
+            ("(a+b)[len-1:len]", MAX_ITEMS),
+            ("a[len-1:len]", MAX_ITEMS + 1),
             ("(a+a)[0]", MAX_ITEMS),
-            ("(a[3]+b)[-1:]", 3),
+            ("(a[3]+b)[len-1:len]", 3),
         ] {
             assert_eq!(
                 Expression::parse(expr)
@@ -546,19 +590,39 @@ mod tests {
             .unwrap();
         assert_eq!(expr.eval(&inputs).unwrap(), messages("babcd"));
         for (text, expected) in [
-            ("a[ -3 : 3 ][0] + a", "babcd"),
-            ("a[:-1]", "abc"),
+            ("a[ len - 3 : 3 ][0] + a", "babcd"),
+            ("a[0:len-1]", "abc"),
             ("a[3:1]", ""),
-            ("a[:][:]", "abcd"),
+            ("a[len - 1]", "d"),
+            ("a[1:3][len-1]", "c"),
+            ("(a+a)[len-5]", "d"),
+            ("a[len-1:len + 1]", "d"),
+            ("a[len+1:len]", ""),
+            ("a[0:len+18446744073709551615]", "abcd"),
+            ("a[len-3:len-1]", "bc"),
+            ("a[len-5:len]", "abcd"),
+            ("a[0:len-5]", ""),
+            ("a[1:3][len-1:len]", "c"),
+            ("[][len-1:len]", ""),
+            ("a[len:len]", ""),
+            ("a[0:len][0:len]", "abcd"),
             ("[]", ""),
-            ("a[-9223372036854775808:9223372036854775807]", "abcd"),
+            ("a[len-9223372036854775808:9223372036854775807]", "abcd"),
         ] {
             assert_eq!(
                 Expression::parse(text).unwrap().eval(&inputs).unwrap(),
                 messages(expected)
             );
         }
-        for text in ["a[4]", "a[-5]", "[][0]", "a[-9223372036854775808]"] {
+        for text in [
+            "a[4]",
+            "a[len-5]",
+            "[][0]",
+            "a[len]",
+            "a[len+1]",
+            "a[len-9223372036854775808]",
+            "a[len+18446744073709551615]",
+        ] {
             assert!(Expression::parse(text).unwrap().eval(&inputs).is_err());
         }
     }
@@ -579,6 +643,25 @@ mod tests {
             "a[]",
             "a[1,2]",
             "a[::]",
+            "a[:]",
+            "a[:2]",
+            "a[0:]",
+            "a[-3:-1]",
+            "a[-1:len]",
+            "a[0:-1]",
+            "a[-0:len]",
+            "a[0:len-]",
+            "a[len--1:len]",
+            "a[len-+1:len]",
+            "a[-1]",
+            "a[-0]",
+            "a[+1]",
+            "a[len+]",
+            "a[len+-1]",
+            "a[len-1+1]",
+            "a[len--1]",
+            "a[len+18446744073709551616]",
+            "a[0:len-18446744073709551616]",
             "a[1:2:3]",
             "a[9223372036854775808]",
             "a[1",
@@ -630,7 +713,7 @@ mod tests {
             .unwrap()
             .eval(&inputs)
             .is_err());
-        let repeated = format!("a{}", "[:]".repeat(MAX_WORK / MAX_ITEMS));
+        let repeated = format!("a{}", "[0:len]".repeat(MAX_WORK / MAX_ITEMS));
         assert!(Expression::parse(&repeated).unwrap().eval(&inputs).is_err());
     }
 }

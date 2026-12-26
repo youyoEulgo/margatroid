@@ -1,7 +1,7 @@
 # workspace_core
 
 `workspace_core` 提供 Workspace 组件、生命周期事件和 SQLite Agent 登记库。
-项目内依赖为 mecs 的 `core_plugin`；数据库操作使用同步 API，等待操作收口使用异步通知。
+项目内依赖为 mecs 的 `core_plugin`；数据库操作使用同步 API，调用方通过异步通知等待操作完成。
 领域身份和目录布局见 [Workspace](../README.md)，运行调度见 [workspace_plugin](../plugin/README.md)。
 
 ## 核心对象
@@ -48,7 +48,7 @@ fn register(database: &WorkspaceDatabase)
 }
 ```
 
-该例针对 `/demo` 下新建的普通 Agent；实际 Driver 流程在 commit 前完成 Agent 文件准备，
+示例在 `/demo` 下新建普通 Agent。Driver 在 commit 前准备 Agent 文件，
 并把 operation 保持到 StartAgent 回复及子任务绑定完成。
 跨 worker 持有凭证时使用 `Arc<WorkspaceOperation>`，最后一个 Arc 释放操作键。
 临时 Agent 使用 `temporary_operation_key()` 受理操作，并传入 `node_name=None`。
@@ -57,7 +57,7 @@ fn register(database: &WorkspaceDatabase)
 ## 连接生命周期与提交观察
 
 `WorkspaceDatabase::clone()` 共享连接与受理状态；`same_connection()` 判断共享来源。
-同一操作键并发受理返回 `Busy`，凭证要求由当前数据库签发。
+当前数据库签发操作凭证。同一操作键并发受理时返回 `Busy`。
 关闭顺序为 `close_admission()`、`wait_idle().await`、`close()`。
 `close()` 在凭证存续时返回 `Busy`，成功关闭后向 watch 发布 `None`。
 SQLite 关闭故障返回 `CloseFailed` 并保留连接供重试。
@@ -65,7 +65,7 @@ SQLite 关闭故障返回 `CloseFailed` 并保留连接供重试。
 `subscribe_changes()` 提供确认快照，登记、归档与别名的实际提交变化推进 revision。
 `rename_workspace_alias(String)` 修改 Workspace 展示名；
 `rename_agent_alias(id, Option<String>)` 按持久 id 修改或清空 Agent 展示名。
-`archive_agent(&operation, id)` 要求运行任务已经收口，具体恢复与错误阶段见 [database](src/database.rs)。
+`archive_agent(&operation, id)` 要求运行任务已结束，具体恢复与错误阶段见 [database](src/database.rs)。
 
 异步调用方把 SQLite 和目录操作交给 blocking worker 并等待结果。
 [提交与关闭测试](tests/database.rs) 演示快照、凭证、归档恢复与共享连接行为。

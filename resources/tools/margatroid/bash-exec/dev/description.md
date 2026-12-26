@@ -1,1 +1,1 @@
-Execute one Bash command in the project directory and return stdout, stderr and exit status after it finishes. Each output stream is capped at 64 KiB with an explicit truncation marker. This does not open a persistent terminal; use bash for an interactive session.
+Run one Bash command in the project directory. Return stdout, stderr and exit status when the command finishes. Each output stream has a 64 KiB limit and a truncation marker. Use bash for a persistent interactive session.

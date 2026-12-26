@@ -3,7 +3,7 @@
 本 crate 异步校验 `ImportWrapper` 指定的Shell启动脚本，并向 owner 的 `Wrappers` 发布规范路径。
 调用入口负责地址解析、资源种类检查及跨类别 alias 协调。
 
-`wrapper_resource_system` 声明 `ImportWrapper` 和私有 `ImportResult`，异步校验完成后无需新的导入请求即可处理结果。
+`wrapper_resource_system` 声明 `ImportWrapper` 和私有 `ImportResult`，校验完成后由结果事件独立触发处理。
 
 ## 主要对象
 
@@ -33,7 +33,7 @@
 ## 校验与完成语义
 
 导入 alias 首字符为 ASCII 字母或下划线，后续支持 ASCII 字母、数字、下划线和短横线。
-入口采用绝对路径，父目录跳转返回 `InvalidPath`。脚本支持非空UTF-8源码，
+入口采用绝对路径，父目录跳转返回 `InvalidPath`。脚本采用 UTF-8 编码，去除首尾空白后至少保留一个字符。
 读取预算及错误分类见 [core 文档](../core/README.md)。
 
 Handler 认领回复端后提交异步服务，blocking worker 规范化路径并调用 `read_wrapper`。
@@ -43,11 +43,11 @@ Handler 认领回复端后提交异步服务，blocking worker 规范化路径�
 选择与后续活动读取使用 core 的独立接口。
 
 Handler 从 World 取得 `AsyncRuntimeHandle` 和 `event_sender()`，直接 `spawn` 监督 Future。
-句柄缺失、运行时拒绝提交或提交 panic 时，Handler 在当前 tick 通过原 oneshot 回复带原路径的 `WorkerFailed`。
+句柄缺失、运行时提交失败或提交 panic 时，Handler 在当前 tick 通过原 oneshot 回复带原路径的 `WorkerFailed`。
 
 监督 Future 等待 `tokio::spawn(validate_import(...))` 完成，通过私有 `ImportResult` 事件交回结果。
-校验任务和结果事件副本共享 `Arc<ImportContext>`。校验任务的 `JoinError` 映射为 `Runtime`，System 不再重复回复。
-若任务异常退出或结果在发布前被丢弃，最后一个上下文释放时向尚未使用的回复端发送 `WorkerFailed`。
+校验任务和结果事件副本共享 `Arc<ImportContext>`。校验任务的 `JoinError` 映射为 `Runtime`，由 `ImportContext::drop` 负责唯一回复。
+若任务异常退出或结果在发布前被丢弃，最后一个上下文释放时向仍持有的回复端发送 `WorkerFailed`。
 
 ## 接口参考
 

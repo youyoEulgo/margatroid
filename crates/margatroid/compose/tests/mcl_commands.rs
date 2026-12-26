@@ -720,7 +720,7 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
         }
         f.inference_submissions.lock().unwrap().clear();
     }
-    assert_eq!(page_contents(f.read("fragmented[-1]").await), [original]);
+    assert_eq!(page_contents(f.read("fragmented[len-1]").await), [original]);
 }
 
 #[tokio::test]
@@ -833,7 +833,7 @@ async fn block_edits_reopen_move_and_take_preserve_order_and_failed_writes_are_a
             external(),
             f.owner,
             Default::default(),
-            eval("session[-1] + session[:2]"),
+            eval("session[len-1] + session[0:2]"),
         ),
     )
     .await
