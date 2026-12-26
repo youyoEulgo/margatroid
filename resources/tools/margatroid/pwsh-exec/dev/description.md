@@ -1,1 +1,1 @@
-Run one Windows PowerShell 5.1 command in the Agent working directory without a profile. Use PowerShell syntax, not Bash or PowerShell 7 operators such as && and ||. Returns stdout, stderr (64 KiB each) and exit status. Use pwsh for an interactive session.
+Run one PowerShell command in the Agent working directory without a profile. Returns stdout, stderr (64 KiB each) and exit status. Use pwsh for an interactive session.

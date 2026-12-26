@@ -108,7 +108,7 @@ Entries：双向映射，私有结构，impl Default
 resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
     行为：
         解析type:scope/name:tag，tag须显式填写且长度为正。
-        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，message入口为message.toml，wrapper入口按编译目标选择（Windows为main.ps1，其余为main.sh）；类型对应根目录由调用方提供。
+        按资源类型的磁盘布局解析真实入口文件，driver和tool入口均为main.lua，message入口为message.toml，wrapper入口按编译目标选择（Windows为main.cmd，其余为main.sh）；类型对应根目录由调用方提供。
         规范化root与候选路径，要求候选仍位于root内且为真实普通文件。
         返回规范绝对路径；格式错误、路径越界、入口缺失或入口类型有误时返回错误。
 

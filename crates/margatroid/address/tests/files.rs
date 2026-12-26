@@ -54,7 +54,7 @@ fn all_four_global_layouts_resolve_to_real_absolute_entries() {
         ("driver", "agent-drivers", "main.lua"),
         ("tool", "tools", "main.lua"),
         ("message", "messages", "message.toml"),
-        ("wrapper", "wrappers", if cfg!(windows) { "main.ps1" } else { "main.sh" }),
+        ("wrapper", "wrappers", if cfg!(windows) { "main.cmd" } else { "main.sh" }),
     ] {
         let expected = fixture.file(&format!(
             ".margatroid/{directory}/margatroid/sample/dev/{entry}"

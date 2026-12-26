@@ -86,7 +86,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
                             .unwrap();
                     }
                     "wrapper" => {
-                        assert!(path.ends_with(if cfg!(windows) { "main.ps1" } else { "main.sh" }));
+                        assert!(path.ends_with(if cfg!(windows) { "main.cmd" } else { "main.sh" }));
                         wrapper_resource_core::read_wrapper(&path, &Default::default()).unwrap();
                     }
                     _ => unreachable!(),

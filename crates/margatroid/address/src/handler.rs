@@ -11,7 +11,7 @@ pub fn resolve_file(root: &Path, address: &str) -> Result<PathBuf, AddressError>
         "tool" => "main.lua",
         "message" => "message.toml",
         #[cfg(windows)]
-        "wrapper" => "main.ps1",
+        "wrapper" => "main.cmd",
         #[cfg(not(windows))]
         "wrapper" => "main.sh",
         _ => return Err(AddressError::InvalidPart),

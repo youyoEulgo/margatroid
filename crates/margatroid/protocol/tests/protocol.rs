@@ -9,7 +9,7 @@ fn absolute(path: &str) -> String {
     }
 }
 
-const WRAPPER_ENTRY: &str = if cfg!(windows) { "main.ps1" } else { "main.sh" };
+const WRAPPER_ENTRY: &str = if cfg!(windows) { "main.cmd" } else { "main.sh" };
 
 fn parse(kind: &str, message: Value) -> Result<ClientMessage, ProtocolError> {
     parse_client_message(&json!({"type":kind,"id":"request-1","message":message}).to_string())

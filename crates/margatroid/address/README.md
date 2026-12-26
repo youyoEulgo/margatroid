@@ -53,7 +53,7 @@ World 首次注册或获取索引时安装私有 `AddressRegistry`。注册要�
 | `driver` | `agent-drivers` | `main.lua` |
 | `tool` | `tools` | `main.lua` |
 | `message` | `messages` | `message.toml` |
-| `wrapper` | `wrappers` | Windows：`main.ps1`；Unix：`main.sh` |
+| `wrapper` | `wrappers` | Windows：`main.cmd`；Unix：`main.sh` |
 
 例如，工具地址 `tool:margatroid/task-list:dev` 对应工具根目录下的 `margatroid/task-list/dev/main.lua`。文件解析逐层检查真实路径与资源根的包含关系。
 

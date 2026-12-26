@@ -327,7 +327,7 @@ windows_job::Job(OwnedHandle)：仅Windows，宿主持有不可继承的Job句�
 supervisor_main(args: Vec<OsString>) -> Future<Output = i32>
     行为：
         Linux与macOS入口建立SupervisorProcesses，解析可选wrapper参数，校验私有请求协议和Lua限额。
-        Windows复用请求校验与帧转发，在宿主Job内执行，选中包装器时构造系统powershell.exe -NoLogo -NoProfile -NonInteractive -File <script> <current_exe> --margatroid-tool-worker，MARGATROID_TASK_TEMP指向本任务临时目录。通过Done交付执行结果，由宿主终止Job并复核退出。
+        Windows复用请求校验与帧转发，在宿主Job内执行，选中包装器时构造系统cmd.exe /d /v:off /s /c，固定命令模板使用引号包围的MARGATROID_WRAPPER和MARGATROID_WORKER环境变量传递入口及可执行路径，末参数为--margatroid-tool-worker，MARGATROID_TASK_TEMP指向本任务临时目录。通过Done交付执行结果，由宿主终止Job并复核退出。
         以下为Linux和macOS分支。选中包装器时构造/bin/sh <script> <current_exe> --margatroid-tool-worker，脚本包装该原始命令；其余情况直接current_exe --margatroid-tool-worker。macOS启动前setpgid建立独立组。
         worker stderr独立piped并由diagnostic_drain按固定缓冲持续读取至EOF；等待后代清理、worker实际wait及管道结束，原错误经Stopped回复与日志链交付，后端专用stderr格式留给资源脚本管理。
         传递Configured与原host/worker协议，等待终结结果、取消或退出信号；交换期间每20ms调用poll，跟踪错误进入CleanupFailed清理流程。

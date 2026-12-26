@@ -22,7 +22,7 @@ Linux/glibc 下，服务默认使用 2 个分配区，mmap 阈值为 256 KiB。`
 
 ## 工具进程
 
-`ApplicationOptions.runner_path` 指向当前可执行文件。`--margatroid-tool-supervisor` 和 `--margatroid-tool-worker` 将入口切换到 `tool_plugin::runner_main`。监督进程按宿主平台使用包装器：Linux 和 macOS 选择 `main.sh`，Windows 选择 `main.ps1`。Windows 的工具进程树由宿主 Job Object 管理。
+`ApplicationOptions.runner_path` 指向当前可执行文件。`--margatroid-tool-supervisor` 和 `--margatroid-tool-worker` 将入口切换到 `tool_plugin::runner_main`。监督进程按宿主平台使用包装器：Linux 和 macOS 选择 `main.sh`，Windows 选择 `main.cmd`。Windows 的工具进程树由宿主 Job Object 管理。
 
 - [进程监督与通信协议](../../crates/margatroid/tool/plugin/src/handler.rs)
 - [独立 tool_runner 入口](../../crates/margatroid/tool/plugin/src/bin/tool_runner.rs)

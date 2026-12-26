@@ -469,7 +469,7 @@ server -> client
       资源版本标签。
 
     - `path` : string · required <br>
-      入口文件的绝对路径。`driver` 和 `tool` 使用 `main.lua`，`message` 使用 `message.toml`，`wrapper` 在 Windows 使用 `main.ps1`，在 Unix 使用 `main.sh`。
+      入口文件的绝对路径。`driver` 和 `tool` 使用 `main.lua`，`message` 使用 `message.toml`，`wrapper` 在 Windows 使用 `main.cmd`，在 Unix 使用 `main.sh`。
 
     - `tool_path` : string · required · nullable <br>
       `driver` 和 `tool` 的启动路径，值同 `path`。`message` 和 `wrapper` 取 `null`。
@@ -1232,7 +1232,7 @@ server -> client
           wrapper 资源别名。
 
         - `path` : string · required <br>
-          wrapper 入口的绝对路径（Windows 为 `main.ps1`，Unix 为 `main.sh`）。
+          wrapper 入口的绝对路径（Windows 为 `main.cmd`，Unix 为 `main.sh`）。
 
     - `wrapper` : string · required · nullable <br>
       当前选中的 wrapper 别名，默认值为 `null`。
@@ -1415,7 +1415,7 @@ server -> client
           wrapper 资源别名。
 
         - `path` : string · required <br>
-          wrapper 入口的绝对路径（Windows 为 `main.ps1`，Unix 为 `main.sh`）。
+          wrapper 入口的绝对路径（Windows 为 `main.cmd`，Unix 为 `main.sh`）。
 
     - `wrapper` : string · required · nullable <br>
       当前选中的 wrapper 别名，默认值为 `null`。

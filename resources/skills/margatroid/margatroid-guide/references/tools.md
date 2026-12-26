@@ -4,7 +4,7 @@
 
 Resolve the user's goal, Agent, working directory and approved scope from context. Choose the tool yourself unless the user has specified one. Preserve the user's sandbox choice. For a walkthrough, start with ordinary language, then explain the recorded call.
 
-Use the exposed pair: `bash_exec` / `bash` on Unix or `pwsh_exec` / `pwsh` on Windows. The latter uses Windows PowerShell 5.1, so use its syntax and cmdlets. Single commands take `{"cmd":"..."}`; interactive tools take `{}` and return a task ID for `task_send`, `task_read` and `task_finish`. The Assistant loads `[tools]` and the local `[platform_tools.<family>]` group. Package export omits the platform groups; import restores the destination Driver defaults.
+Use the exposed pair: `bash_exec` / `bash` on Unix or `pwsh_exec` / `pwsh` on Windows. Use PowerShell syntax on Windows. If a command depends on the version, check `$PSVersionTable.PSVersion` first. Single commands take `{"cmd":"..."}`; interactive tools take `{}` and return a task ID for `task_send`, `task_read` and `task_finish`. The Assistant loads `[tools]` and the local `[platform_tools.<family>]` group. Package export omits the platform groups; import restores the destination Driver defaults.
 
 ### Inspect before writing
 
@@ -19,7 +19,7 @@ Use the exposed pair: `bash_exec` / `bash` on Unix or `pwsh_exec` / `pwsh` on Wi
 - `workspace_write`: edit inside the current working directory and permitted temporary locations such as `/tmp`; network access follows the policy. Both built-in wrappers allow some reads outside the project.
 - `No Sandbox`: use the service account's operating-system permissions directly. Leave this choice to the user after explaining the scope.
 
-Wrapper locators are portable. Unix resolves `main.sh`; Windows resolves `main.ps1` under the same tag. Check local PowerShell execution policy and the installed sandbox before diagnosing a Windows wrapper failure. Job Objects track process lifetime only.
+Wrapper locators are portable. Unix resolves `main.sh`; Windows resolves `main.cmd` under the same tag. The CMD wrapper runs independently of PowerShell selection. Check the wrapper, its policy and the local sandbox installation. Job Objects track process lifetime only.
 
 Check the path, OS permissions, wrapper policy and task launch time. Existing terminals keep their launch policy. Ask before closing an active task or retrying a write. A checkmark confirms the active choice. `saved for restart` confirms persistence. If saving fails, compare the active wrapper with `execution.wrapper`; selecting the same entry retries the save. Report the concrete result and the smallest next check.
 

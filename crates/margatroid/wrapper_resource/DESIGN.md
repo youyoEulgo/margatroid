@@ -53,7 +53,7 @@ WrapperResourcePlugin
 公开，定义于wrapper_resource_core：
 ```text
 read_wrapper(path: &Path, limits: &WrapperReadLimits) -> Result<WrapperInput, WrapperResourceError>
-    行为：有界读取所选入口（main.sh或main.ps1）并校验UTF-8，要求源码trim后至少一个字符，返回WrapperInput {script, origin}；策略格式及具体后端由资源脚本管理。
+    行为：有界读取所选入口（main.sh或main.cmd）并校验UTF-8，要求源码trim后至少一个字符，返回WrapperInput {script, origin}；策略格式及具体后端由资源脚本管理。
 ```
 
 # components

@@ -140,8 +140,62 @@ fn result(
 
 #[cfg(windows)]
 fn powershell() -> io::Result<std::path::PathBuf> {
-    let root = std::env::var_os("SystemRoot").ok_or_else(|| failure("SystemRoot is missing"))?;
-    Ok(std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+    let executable = select_powershell(std::env::var_os, |path| path.is_file());
+    executable.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no PowerShell executable available",
+        )
+    })
+}
+
+#[cfg(windows)]
+fn select_powershell(
+    get: impl Fn(&'static str) -> Option<std::ffi::OsString>,
+    available: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    use std::{env, path::PathBuf};
+    let mut candidates = Vec::new();
+    if let Some(programs) = get("ProgramFiles") {
+        candidates.push(PathBuf::from(programs).join(r"PowerShell\7\pwsh.exe"));
+    }
+    if let Some(paths) = get("PATH") {
+        candidates.extend(
+            env::split_paths(&paths)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("pwsh.exe")),
+        );
+    }
+    if let Some(root) = get("SystemRoot") {
+        candidates
+            .push(PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_absolute() && available(path))
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn powershell_selection_uses_only_absolute_candidates_in_priority_order() {
+    let env = |key| {
+        Some(std::ffi::OsString::from(match key {
+            "ProgramFiles" => r"C:\Program Files",
+            "PATH" => r#".;relative;;"D:\My PowerShell""#,
+            "SystemRoot" => r"C:\Windows",
+            _ => return None,
+        }))
+    };
+    let expected = [
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"D:\My PowerShell\pwsh.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    ]
+    .map(std::path::PathBuf::from);
+    for i in 0..=expected.len() {
+        let found = select_powershell(env, |path| !expected[..i].iter().any(|p| p == path));
+        assert_eq!(found.as_ref(), expected.get(i));
+    }
 }
 
 #[cfg(windows)]

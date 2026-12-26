@@ -7,9 +7,17 @@
 | 宿主 | 一次执行 | 交互终端 | 解释器 |
 | --- | --- | --- | --- |
 | Linux、macOS | [bash_exec](../../resources/tools/margatroid/bash-exec/dev/main.lua) | [bash](../../resources/tools/margatroid/bash/dev/main.lua) | Bash + PTY |
-| Windows | [pwsh_exec](../../resources/tools/margatroid/pwsh-exec/dev/main.lua) | [pwsh](../../resources/tools/margatroid/pwsh/dev/main.lua) | Windows PowerShell 5.1 + ConPTY |
+| Windows | [pwsh_exec](../../resources/tools/margatroid/pwsh-exec/dev/main.lua) | [pwsh](../../resources/tools/margatroid/pwsh/dev/main.lua) | PowerShell + ConPTY |
 
-`pwsh` 是工具别名，实际启动系统的 `powershell.exe`。平台工具由本机 Driver 模板提供，`.mga` 只迁移存储和 Driver 定位符，所有配置由目标端重新生成。已有节点使用自己的 `setting.toml`，升级时把 `[tools]` 里的 Bash 条目移到 `[platform_tools.unix]`，再从新模板复制 `[platform_tools.windows]`。
+`pwsh` 是工具别名。Windows 的一次性命令和交互终端按同一顺序寻找解释器：
+
+1. `%ProgramFiles%\PowerShell\7\pwsh.exe`。
+2. `PATH` 中绝对目录内的 `pwsh.exe`。
+3. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`。
+
+选定第一个可见的普通文件后只启动一次。可通过 `$PSVersionTable.PSVersion` 确认实际版本。
+
+平台工具由本机 Driver 模板提供，`.mga` 只迁移存储和 Driver 定位符，所有配置由目标端重新生成。已有节点使用自己的 `setting.toml`，升级时把 `[tools]` 里的 Bash 条目移到 `[platform_tools.unix]`，再从新模板复制 `[platform_tools.windows]`。
 
 ## 构建与协议入口
 
@@ -33,7 +41,7 @@ Unix 安装器将 `target/release/shell-client` 部署到 `$MARGATROID_HOME/bin/
 ```
 
 Unix 的 `exec` 直接通过 `bash --noprofile --norc -c` 执行原始命令，继承工作目录与环境。
-Windows 使用系统 Windows PowerShell 5.1 的 `-NoLogo -NoProfile -NonInteractive -Command`，设置 UTF-8 输出和 `$ErrorActionPreference = 'Stop'`，末条原生命令失败时保留 `$LASTEXITCODE`。例如把 `command` 改为 `[Console]::Write('hello')`。
+Windows 使用所选 PowerShell 的 `-NoLogo -NoProfile -NonInteractive -Command`，设置 UTF-8 输出和 `$ErrorActionPreference = 'Stop'`，末条原生命令失败时保留 `$LASTEXITCODE`。例如把 `command` 改为 `[Console]::Write('hello')`。
 完成后返回一行结果并退出：
 
 ```json
@@ -54,7 +62,7 @@ stdout、stderr 各保留至多 `max_output_bytes` 个原始字节，超限部�
 {"operation":"write","text":"printf hello; exit\r"}
 ```
 
-Windows 的 ConPTY 为 24 行 × 80 列，运行 `powershell.exe -NoLogo -NoProfile -NoExit`，例如写入 `Write-Output hello; exit\r`。输入中的 LF、CRLF 归一为 CR。
+Windows 的 ConPTY 为 24 行 × 80 列，使用 `-NoLogo -NoProfile -NoExit` 启动所选解释器，例如写入 `Write-Output hello; exit\r`。输入中的 LF、CRLF 归一为 CR。
 
 Linux 与 macOS 终端以 24 行 × 80 列的 PTY 启动 `bash --noprofile --norc -i +H`，采用字面输入模式并设置 `TERM=xterm-256color`。macOS 设置 `BASH_SILENCE_DEPRECATION_WARNING=1`，保持程序化终端输出。
 输出帧为 `{"type":"output","text":"…","replace":false}`；调用方在 `replace: true`

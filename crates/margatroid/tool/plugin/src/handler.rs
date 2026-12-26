@@ -2233,24 +2233,41 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
     }
     let mut command = if let Some(script) = wrapper {
         #[cfg(windows)]
-        let mut command = {
+        {
+            use std::os::windows::process::CommandExt;
             let Some(root) = std::env::var_os("SystemRoot") else {
                 return 3;
             };
-            let shell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            let mut cmd = tokio::process::Command::new(shell);
-            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"]);
-            cmd.env("MARGATROID_TASK_TEMP", &request.context.temp_dir);
+            let mut cmd =
+                tokio::process::Command::new(PathBuf::from(root).join(r"System32\cmd.exe"));
+            // The command line is constant. Expand quoted paths once, with
+            // delayed expansion and AutoRun disabled, even for % and ! in names.
+            let Some(path) = Path::new(script).to_str() else {
+                return 3;
+            };
+            let path = path
+                .strip_prefix(r"\\?\")
+                .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+                .unwrap_or(path);
+            cmd.env("MARGATROID_WRAPPER", path)
+                .env("MARGATROID_WORKER", &executable)
+                .env("MARGATROID_TASK_TEMP", &request.context.temp_dir);
+            cmd.as_std_mut().raw_arg(r#"/d /v:off /s /c ""%MARGATROID_WRAPPER%" "%MARGATROID_WORKER%" --margatroid-tool-worker""#);
             cmd
-        };
+        }
         #[cfg(not(windows))]
-        let mut command = tokio::process::Command::new("/bin/sh");
-        command.arg(script).arg(&executable);
-        command
+        {
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.arg(script)
+                .arg(&executable)
+                .arg("--margatroid-tool-worker");
+            cmd
+        }
     } else {
-        tokio::process::Command::new(&executable)
+        let mut cmd = tokio::process::Command::new(&executable);
+        cmd.arg("--margatroid-tool-worker");
+        cmd
     };
-    command.arg("--margatroid-tool-worker");
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2295,7 +2312,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
                             let frame = frame?.ok_or_else(|| {
                                 #[cfg(windows)]
                                 if wrapper.is_some() && configuration.is_none() {
-                                    return error(Kind::RunnerStartFailed, "PowerShell wrapper exited before configuration; check script execution policy and sandbox dependencies");
+                                    return error(Kind::RunnerStartFailed, "CMD wrapper exited before configuration; check the wrapper and sandbox dependencies");
                                 }
                                 error(Kind::ExecutionFailed, "worker exited without terminal frame")
                             })?;

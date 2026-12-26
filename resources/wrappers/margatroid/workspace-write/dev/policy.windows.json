@@ -1,0 +1,5 @@
+{
+  "filesystem": { "allowRead": ["."], "allowWrite": ["."] },
+  "network": { "allowNetwork": true, "allowLocalBinding": false },
+  "windows": { "appContainerMode": "lpac", "allowLoopback": false, "allowAdditiveGrants": false }
+}

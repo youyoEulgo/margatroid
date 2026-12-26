@@ -45,7 +45,7 @@ exec(input: &mut Input, tx: &Frames, script: String, maximum: usize, terminal: b
     行为：
         持有child、stdout、stderr及可选PTY master
         Unix直接启动bash --noprofile --norc -c script
-        Windows通过powershell()解析SystemRoot下的Windows PowerShell，powershell_args(script)构造无配置非交互参数、UTF-8输出和退出码处理。pty=true交给windows::exec。
+        Windows通过powershell()调用select_powershell，依次选择ProgramFiles/PowerShell/7、PATH绝对目录中的pwsh.exe及系统powershell.exe，命令只执行一次，powershell_args(script)构造无配置非交互参数、UTF-8输出和退出码处理。pty=true交给windows::exec。
         并发等待child退出并排空stdout、stderr或PTY master
         捕获各流前maximum字节，超出部分继续排空
         正常完成：输出Result
