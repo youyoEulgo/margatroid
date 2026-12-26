@@ -22,6 +22,8 @@ For DeepSeek Chat, `thinking = "enabled"` uses `reasoning_effort = "high"` or `"
 
 ## Activate and prove
 
+When a saved route is absent at startup, the main Assistant removes `inference.model` and starts unbound. Choose a local route in **Select model**. Other inference settings and conversation history remain intact.
+
 1. Select the route on the target Agent. Verify **Info → Model**, **Provider / API** and **Thinking / effort**. For programmatic persistence, use `agent.config.set` with path `inference.model`, then `agent.config.get` and `agent.model.set` with `parameters` equal to `data.inference`. Check each result separately.
 2. For a requested live check, confirm what will be sent and the cost, then send a short prompt. Compare Usage deltas. A tool loop can add several successful inferences; switching routes keeps the cumulative counters.
 3. Save succeeded but activation failed: reread the saved choice and the running Agent. Check route ID, API format, endpoint and model name. Inspect Activity for status and request ID. Report saved, active and tested states separately, including whether verification used a live provider or a fixture.

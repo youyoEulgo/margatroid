@@ -5,6 +5,7 @@ import {
   Bot,
   ChevronRight,
   CornerDownRight,
+  Download,
   Ellipsis,
   FolderKanban,
   Pause,
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   stopAgent: [address: string];
   renameAgent: [workspace: string, agentId: string, alias: string | null];
   archiveAgent: [workspace: string, nodeName: string];
+  exportAgent: [workspace: string, agentId: string, name: string];
 }>();
 
 const menuAddress = ref('');
@@ -88,6 +90,11 @@ function toggleAgentRun(workspace: SidebarWorkspace, agent: SidebarAgent) {
 function archiveAgent(workspace: SidebarWorkspace, agent: SidebarAgent) {
   if (!agent.nodeName) return;
   emit('archiveAgent', workspace.address, agent.nodeName);
+  closeMenus();
+}
+function exportAgent(workspace: SidebarWorkspace, agent: SidebarAgent) {
+  if (!agent.registrationId) return;
+  emit('exportAgent', workspace.address, agent.registrationId, agent.name);
   closeMenus();
 }
 onMounted(() => {
@@ -249,6 +256,18 @@ onBeforeUnmount(() => {
                 <template v-if="agentMode === 'menu'">
                   <button type="button" @click="agentMode = 'rename'">
                     <Pencil :size="13" /> Rename alias
+                  </button>
+                  <button
+                    v-if="
+                      agent.category === 'normal' &&
+                      agent.nodeName &&
+                      agent.registrationId &&
+                      !agent.running
+                    "
+                    type="button"
+                    @click="exportAgent(workspace, agent)"
+                  >
+                    <Download :size="13" /> Export agent…
                   </button>
                   <button
                     v-if="agent.category === 'normal' && agent.nodeName"

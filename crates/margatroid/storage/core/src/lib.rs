@@ -271,12 +271,42 @@ fn schema_version(db: &Connection) -> Result<i64, StorageError> {
         .map_err(schema_err)
 }
 
-fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
-    let ddl = format!(
+fn management_ddl() -> String {
+    format!(
         "{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{AGENT_DATA}{}{}",
         page_store::POOL,
         blocks::SCHEMA
-    );
+    )
+}
+
+/// Check a stopped or privately unpacked Agent without initialization or recovery.
+/// The caller must keep the directory stable throughout validation.
+pub fn validate_package_storage(dir: &Path) -> Result<(), String> {
+    check_package(dir).map_err(|e| e.to_string())
+}
+
+fn check_package(dir: &Path) -> Result<(), StorageError> {
+    let db = blocks::package_connection(&dir.join("state.sqlite"), SCHEMA_VERSION)?;
+    if schema(&db)? != expected(&management_ddl())? {
+        return Err(schema_err("invalid AgentStorage schema"));
+    }
+    session_state(&db)?;
+    load_usage(&db)?;
+    // The pool also retains pages no longer referenced by any Block.
+    let mut pages = db
+        .prepare("SELECT role,content,data,tool_call,payload,created_at_ms FROM pages")
+        .map_err(schema_err)?;
+    for row in pages
+        .query_map([], messages::from_row)
+        .map_err(schema_err)?
+    {
+        messages::join(row.map_err(schema_err)?)?;
+    }
+    blocks::validate_package_snapshots(&db, &dir.join("snapshots"))
+}
+
+fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
+    let ddl = management_ddl();
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
     let outcome = (|| {
         let actual = schema(db)?;
@@ -864,3 +894,86 @@ fn publish_record_changes(database: &types::DatabaseState, committed: RecordWate
 
 #[cfg(test)]
 mod close_tests;
+
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+
+    fn package() -> tempfile::TempDir {
+        let dir = tempfile::Builder::new()
+            .prefix("agent %3f? #")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let s = open_storage(&root.join("state.sqlite"), &root.join("setting.toml"), "").unwrap();
+        with_pages(&s, |pages| {
+            pages.create_block("a")?;
+            let messages = serde_json::from_str(r#"[{"type":"user","content":"hello"}]"#).unwrap();
+            let refs = pages.save(&messages)?;
+            pages.append("a", &refs)
+        })
+        .unwrap();
+        snapshot_block(&s, Some("初版")).unwrap();
+        restore_block(&s, 1).unwrap();
+        close_storage(&s).unwrap();
+        fs::remove_file(root.join("setting.toml")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn closed_package_only_reads_catalogued_storage() {
+        let dir = package();
+        let root = dir.path();
+        let state = root.join("state.sqlite");
+        let snapshots = root.join("snapshots");
+        let timeline = snapshots.join("@.sqlite");
+        let before = fs::read(&state).unwrap();
+        fs::write(root.join("state.sqlite-journal"), b"unrelated").unwrap();
+        validate_package_storage(root).unwrap();
+        assert_eq!(before, fs::read(&state).unwrap());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        let extra = snapshots.join("extra.sqlite");
+        fs::copy(&timeline, &extra).unwrap();
+        assert!(validate_package_storage(root).is_err());
+        fs::remove_file(extra).unwrap();
+        fs::remove_file(&timeline).unwrap();
+        assert!(validate_package_storage(root).is_err());
+        assert!(!timeline.exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("初版.sqlite", timeline).unwrap();
+            assert!(validate_package_storage(root).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_or_corrupt_storage_without_recovery() {
+        for (file, sql) in [
+            ("state.sqlite", "PRAGMA user_version=10"),
+            ("state.sqlite", "DROP TABLE agent_logs"),
+            (
+                "state.sqlite",
+                "INSERT INTO snapshot_intent VALUES(1,3,'next',NULL)",
+            ),
+            (
+                "state.sqlite",
+                "UPDATE block_snapshots SET upstream_id=NULL WHERE snapshot_id=0",
+            ),
+            (
+                "snapshots/@.sqlite",
+                "UPDATE page_pool SET identity=randomblob(16)",
+            ),
+            ("snapshots/初版.sqlite", "UPDATE block_1 SET page_id=42"),
+        ] {
+            let dir = package();
+            let path = dir.path().join(file);
+            Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            let before = fs::read(&path).unwrap();
+            assert!(validate_package_storage(dir.path()).is_err(), "{sql}");
+            assert_eq!(before, fs::read(&path).unwrap());
+        }
+        let dir = package();
+        fs::write(dir.path().join("snapshots/@.sqlite"), b"not sqlite").unwrap();
+        assert!(validate_package_storage(dir.path()).is_err());
+    }
+}

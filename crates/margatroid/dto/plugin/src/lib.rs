@@ -1,4 +1,6 @@
 mod handler;
+mod package;
+mod transfer;
 mod probes;
 mod workspaces;
 pub use probes::{
@@ -105,6 +107,7 @@ impl Plugin for DtoPlugin {
         app.add_axum_routes(
             axum::Router::new()
                 .route("/ws", axum::routing::get(handler::ws_handler))
+                .route("/agent-package/{action}", axum::routing::post(transfer::handle))
                 .route(
                     "/{workspace}/{*path}",
                     axum::routing::get(handler::workspace_file_handler),

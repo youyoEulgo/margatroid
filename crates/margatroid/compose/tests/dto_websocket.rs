@@ -2320,6 +2320,16 @@ struct FileHttpResponse {
 }
 impl Harness {
     fn file_http(&mut self, method: &str, target: &str, headers: &str) -> FileHttpResponse {
+        self.http_body(method, target, headers, &[])
+    }
+    fn http_body(
+        &mut self,
+        method: &str,
+        target: &str,
+        headers: &str,
+        body: &[u8],
+    ) -> FileHttpResponse {
+        let body = body.to_vec();
         let server = self.server;
         let request = format!(
             "{method} {target} HTTP/1.1\r\nHost: {server}\r\nConnection: close\r\n{headers}\r\n"
@@ -2328,6 +2338,7 @@ impl Harness {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let mut socket = tokio::net::TcpStream::connect(server).await.unwrap();
             socket.write_all(request.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
             let mut bytes = Vec::new();
             tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut bytes))
                 .await
@@ -3723,4 +3734,86 @@ fn alias_requests_reject_missing_records_invalid_aliases_old_agent_addresses_and
         false
     );
     assert_eq!(workspace_database(&h).metadata().unwrap().alias, "demo");
+}
+
+#[test]
+fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
+    let mut h = Harness::new();
+    let db = workspace_database(&h);
+    let driver = h.root.path().join("agent-drivers/margatroid/new/dev");
+    for (name, text) in [
+        ("description.md", "Test driver"),
+        ("input.schema.json", r#"{"type":"object"}"#),
+        ("main.lua", "function execute() end"),
+        ("setting.toml", "[execution]"),
+    ] {
+        std::fs::write(driver.join(name), text).unwrap();
+    }
+    let operation = db.try_operation("source").unwrap();
+    let record = db
+        .prepare_agent(
+            &operation,
+            "/demo".into(),
+            Some("source".into()),
+            Some("Original".into()),
+            driver.join("main.lua"),
+            json!({"node_name":"source","path":"obsolete"}),
+        )
+        .unwrap();
+    let src = db.agent_directory(&record).unwrap();
+    std::fs::create_dir(&src).unwrap();
+    let storage = open_storage(&src.join("state.sqlite"), &src.join("setting.toml"),
+        "[web.deepseek]\napi_key='excluded'\n[initialization]\ncustom=[{tool='local',arguments='excluded'}]\n[inference]\ntemperature=0.4").unwrap();
+    storage_core::snapshot_block(&storage, Some("初版")).unwrap();
+    storage_core::close_storage(&storage).unwrap();
+    let record = db.commit_agent(&operation, record).unwrap();
+    drop(operation);
+    let export = format!(
+        "/agent-package/export?workspace=%2Fdemo&agent_id={}",
+        record.id
+    );
+    assert_eq!(h.file_http("POST", &export, "").status, 403);
+    let auth = "X-Margatroid-Package: 1\r\n";
+    let exported = h.file_http("POST", &export, auth);
+    assert_eq!(
+        exported.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&exported.body)
+    );
+    let mut post = |path: &str, data: &[u8]| {
+        h.http_body(
+            "POST",
+            path,
+            &format!(
+                "{auth}Content-Type: application/octet-stream\r\nContent-Length: {}\r\n",
+                data.len()
+            ),
+            data,
+        )
+    };
+    let inspected = post("/agent-package/inspect", &exported.body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&inspected.body).unwrap(),
+        json!({"format":"margatroid-agent","version":1,"driver":"driver:margatroid/new:dev"})
+    );
+    let url =
+        "/agent-package/import?workspace=%2Fdemo&node_name=target&alias=New&path=agent-drivers";
+    assert_eq!(post(url, &exported.body[..100]).status, 400);
+    assert_eq!(db.list_agents().unwrap().len(), 1);
+    assert_eq!(post(url, &exported.body).status, 200);
+    assert_eq!(post(url, &exported.body).status, 400);
+    let imported = db.agent_by_node("target").unwrap();
+    assert_ne!(imported.id, record.id);
+    assert_eq!(imported.alias.as_deref(), Some("New"));
+    assert_eq!(
+        imported.tool_arguments,
+        json!({"node_name":"target","alias":"New","path":"agent-drivers"})
+    );
+    let dest = db.agent_directory(&imported).unwrap();
+    let settings = std::fs::read_to_string(dest.join("setting.toml")).unwrap();
+    assert!(!settings.contains("excluded"));
+    assert!(settings.contains("temperature = 0.4"));
+    assert!(dest.join("snapshots/初版.sqlite").is_file());
+    storage_core::validate_package_storage(&dest).unwrap();
 }

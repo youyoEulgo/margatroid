@@ -3,9 +3,10 @@ mod snapshots;
 
 use super::*;
 use margatroid_message::MessageSequence;
+pub(crate) use publication::package_connection;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-pub(crate) use snapshots::{initialize, SCHEMA};
+pub(crate) use snapshots::{initialize, validate_package_snapshots, SCHEMA};
 pub use snapshots::{read_block_snapshots, restore_block, snapshot_block};
 
 pub(super) fn valid_name(name: &str) -> Result<(), StorageError> {

@@ -2878,6 +2878,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   ) {
     return request({ type: 'resource.req', id: randomId(), message });
   }
+  function refreshWorkspaceState() {
+    sendQuery('workspace.req');
+    sendQuery('agent.req');
+  }
   function clearLogs() {
     logs.value = [];
   }
@@ -2934,6 +2938,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     stopAgent,
     archiveAgent,
     queryResources,
+    refreshWorkspaceState,
     sidebarTree,
     toggleWorkspace,
     selectedWorkspaceKey,

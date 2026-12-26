@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import {
   Bot,
   Boxes,
+  CircleCheck,
+  FileArchive,
+  LoaderCircle,
+  Upload,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -20,6 +24,15 @@ import { buildDriverDocument } from '@/lib/driverUi';
 import InfoPanel from './InfoPanel.vue';
 import type { ResourceItem } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
+import {
+  agentPackageFileName,
+  exportAgentPackage,
+  findAgentPackageDriver,
+  importAgentPackage,
+  importedAgentStartFailure,
+  inspectAgentPackage,
+  type AgentPackageInfo,
+} from '@/lib/agentPackage';
 
 const store = useWorkbenchStore();
 const {
@@ -79,11 +92,31 @@ const addAgentError = ref('');
 const addAgentTemporary = ref(false);
 const addAgentNodeTouched = ref(false);
 const addAgentAliasTouched = ref(false);
+const addAgentPackageInput = ref<HTMLInputElement | null>(null);
+const addAgentImportFile = shallowRef<File | null>(null);
+const packageDragging = ref(false);
+const packageError = ref('');
+const packageSize = computed(() => {
+  const bytes = addAgentImportFile.value?.size ?? 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+});
+const addAgentImportInfo = ref<AgentPackageInfo | null>(null);
+const addAgentImported = ref<{ workspace: string; nodeName: string } | null>(null);
+const exportingAgent = ref('');
 const driverOptions = computed(() =>
   resources.value
     .filter((resource) => resource.tool_path)
     .map((resource) => ({ value: resource.tool_path!, label: resource.address })),
 );
+const addAgentSubmitLabel = computed(() => {
+  if (addAgentBusy.value)
+    return addAgentImportFile.value || addAgentImported.value ? 'Working…' : 'Starting…';
+  if (addAgentImported.value) return 'Start imported agent';
+  if (addAgentImportFile.value) return 'Import and start';
+  return 'Start Agent';
+});
 
 const connectionLabel = computed(() => {
   if (connectionStatus.value === 'online') return 'Connected';
@@ -241,6 +274,28 @@ function archiveSidebarAgent(workspace: string, nodeName: string) {
     workspaceNotice.value = 'Agent archive failed';
   });
 }
+async function exportSidebarAgent(workspace: string, agentId: string, name: string) {
+  if (exportingAgent.value) {
+    workspaceNotice.value = 'Another agent export is already in progress';
+    return;
+  }
+  exportingAgent.value = `${workspace}:${agentId}`;
+  workspaceNotice.value = '';
+  try {
+    const result = await exportAgentPackage({
+      endpoint: endpoint.value,
+      workspace,
+      agentId,
+      fileName: agentPackageFileName(name),
+    });
+    if (result !== 'cancelled') workspaceNotice.value = 'Agent exported.';
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    workspaceNotice.value = `Export failed: ${detail}`;
+  } finally {
+    exportingAgent.value = '';
+  }
+}
 function renameWorkspaceAlias(address: string, alias: string) {
   void store.renameWorkspaceAlias(address, alias).catch(() => {
     workspaceNotice.value = 'Workspace rename failed';
@@ -277,6 +332,7 @@ function openAgentDialog(workspaceAddress: string) {
   newAgentAlias.value = '';
   newAgentPath.value = '.';
   newAgentTool.value = '';
+  resetAgentPackageImport();
   void loadResources().then(() => applyAgentDefaults());
 }
 function applyAgentDefaults() {
@@ -287,11 +343,108 @@ function applyAgentDefaults() {
     newAgentNode.value = uniqueNodeForWorkspace(addAgentWorkspace.value, base);
   if (!addAgentAliasTouched.value) newAgentAlias.value = newAgentNode.value;
 }
+function resetAgentPackageImport() {
+  packageDragging.value = false;
+  packageError.value = '';
+  addAgentImportFile.value = null;
+  addAgentImportInfo.value = null;
+  addAgentImported.value = null;
+  if (addAgentPackageInput.value) addAgentPackageInput.value.value = '';
+}
+function clearImportPackage() {
+  resetAgentPackageImport();
+  addAgentError.value = '';
+}
+function dropImportPackage(event: DragEvent) {
+  packageDragging.value = false;
+  const files = event.dataTransfer?.files;
+  if (!files?.length || addAgentBusy.value) return;
+  if (files.length !== 1) {
+    packageError.value = 'Choose one .mga package at a time.';
+    return;
+  }
+  void selectImportPackage(files[0]);
+}
+async function selectImportPackage(file?: File) {
+  if (!file || addAgentBusy.value) return;
+  clearImportPackage();
+  if (!/\.mga$/i.test(file.name) || !file.size || file.size > 1024 ** 3) {
+    packageError.value = 'Choose a non-empty .mga file up to 1 GB.';
+    return;
+  }
+  addAgentImportFile.value = file;
+  addAgentBusy.value = true;
+  try {
+    const info = await inspectAgentPackage(endpoint.value, file);
+    if (addAgentImportFile.value !== file) return;
+    if (!findAgentPackageDriver(resources.value, info.driver)) await loadResources();
+    if (addAgentImportFile.value !== file) return;
+    const toolPath = findAgentPackageDriver(resources.value, info.driver)?.tool_path;
+    if (!toolPath) throw new Error(`No local Driver resource matches ${info.driver}`);
+    addAgentImportInfo.value = info;
+    newAgentTool.value = toolPath;
+    addAgentTemporary.value = false;
+    applyAgentDefaults();
+  } catch (error) {
+    if (addAgentImportFile.value !== file) return;
+    packageError.value = error instanceof Error ? error.message : 'Agent package inspection failed';
+  } finally {
+    if (addAgentImportFile.value === file) {
+      addAgentBusy.value = false;
+      if (packageError.value) addAgentImportFile.value = null;
+    }
+  }
+}
+async function startImportedAgent(imported: { workspace: string; nodeName: string }) {
+  try {
+    await store.startAgentExisting(imported.workspace, imported.nodeName);
+    addAgentError.value = '';
+    workspaceNotice.value = 'Agent imported and start requested.';
+    return true;
+  } catch (error) {
+    addAgentError.value = importedAgentStartFailure(error);
+    workspaceNotice.value = addAgentError.value;
+    return false;
+  }
+}
 async function startNewAgentFromDialog() {
   if (!newAgentTool.value || addAgentBusy.value) return;
   addAgentBusy.value = true;
   addAgentError.value = '';
   try {
+    const pendingImport = addAgentImported.value;
+    if (pendingImport) {
+      if (await startImportedAgent(pendingImport)) addAgentOpen.value = false;
+      return;
+    }
+    const importFile = addAgentImportFile.value;
+    if (importFile) {
+      if (!addAgentImportInfo.value)
+        throw new Error('Inspect the agent package before importing');
+      if (addAgentTemporary.value) throw new Error('Imported agents must be normal agents');
+      const nodeName = newAgentNode.value.trim();
+      if (!nodeName) throw new Error('Node name is required');
+      const alias = newAgentAlias.value.trim();
+      const path = newAgentPath.value.trim() || '.';
+      const imported = await importAgentPackage(
+        endpoint.value,
+        {
+          workspace: addAgentWorkspace.value,
+          nodeName,
+          ...(alias ? { alias } : {}),
+          path,
+        },
+        importFile,
+      );
+      const importedTarget = {
+        workspace: addAgentWorkspace.value,
+        nodeName: imported.node_name,
+      };
+      addAgentImported.value = importedTarget;
+      store.refreshWorkspaceState();
+      if (await startImportedAgent(importedTarget)) addAgentOpen.value = false;
+      return;
+    }
     const args: Record<string, unknown> = {
       path: newAgentPath.value.trim() || '.',
       ...(newAgentAlias.value.trim() ? { alias: newAgentAlias.value.trim() } : {}),
@@ -424,6 +577,7 @@ onBeforeUnmount(() => {
             @stop-agent="stopSidebarAgent"
             @rename-agent="renameSidebarAgent"
             @archive-agent="archiveSidebarAgent"
+            @export-agent="exportSidebarAgent"
           />
         </nav>
         <div v-if="workspaceNotice" class="sidebar-footnote" role="status">
@@ -616,7 +770,7 @@ onBeforeUnmount(() => {
         <FormSelect
           v-model="newAgentTool"
           :options="driverOptions"
-          :disabled="addAgentBusy"
+          :disabled="addAgentBusy || !!addAgentImportFile || !!addAgentImported"
           @change="applyAgentDefaults"
         />
         <div class="workspace-create-auto">
@@ -641,14 +795,19 @@ onBeforeUnmount(() => {
           <label class="field-label add-agent-node-label">
             <span>Node name</span>
             <span class="add-agent-temporary"
-              ><input v-model="addAgentTemporary" type="checkbox" @change="applyAgentDefaults" />
+              ><input
+                v-model="addAgentTemporary"
+                type="checkbox"
+                :disabled="addAgentBusy || !!addAgentImportFile || !!addAgentImported"
+                @change="applyAgentDefaults"
+              />
               Temporary agent</span
             >
           </label>
           <input
             v-model="newAgentNode"
             class="field-input"
-            :disabled="addAgentBusy || addAgentTemporary"
+            :disabled="addAgentBusy || addAgentTemporary || !!addAgentImported"
             @input="
               addAgentNodeTouched = true;
               if (!addAgentAliasTouched) newAgentAlias = newAgentNode;
@@ -658,7 +817,7 @@ onBeforeUnmount(() => {
           <input
             v-model="newAgentAlias"
             class="field-input"
-            :disabled="addAgentBusy"
+            :disabled="addAgentBusy || !!addAgentImported"
             @input="addAgentAliasTouched = true"
           />
           <label class="field-label">Sub working directory</label>
@@ -666,8 +825,61 @@ onBeforeUnmount(() => {
             v-model="newAgentPath"
             class="field-input"
             placeholder="."
-            :disabled="addAgentBusy"
+            :disabled="addAgentBusy || !!addAgentImported"
           />
+          <div class="add-agent-package">
+            <span class="field-label">Import agent package</span>
+            <input
+              id="add-agent-package"
+              ref="addAgentPackageInput"
+              hidden
+              type="file"
+              accept=".mga"
+              :disabled="addAgentBusy || !!addAgentImported"
+              @change="selectImportPackage(($event.target as HTMLInputElement).files?.[0])"
+            />
+            <button
+              v-if="!addAgentImportFile"
+              class="package-drop"
+              :class="{ 'is-dragging': packageDragging, 'has-error': packageError }"
+              type="button"
+              :disabled="addAgentBusy"
+              @click="addAgentPackageInput?.click()"
+              @dragover.prevent="packageDragging = true"
+              @dragleave="packageDragging = false"
+              @drop.prevent="dropImportPackage"
+            >
+              <Upload :size="20" aria-hidden="true" />
+              <span>{{ packageDragging ? 'Drop to import' : 'Choose a file' }}</span>
+              <span v-if="!packageDragging">or drop a .mga package here</span>
+            </button>
+            <div v-else class="package-file" role="status">
+              <FileArchive class="package-file-icon" :size="22" />
+              <div class="package-details">
+                <strong :title="addAgentImportFile.name">{{ addAgentImportFile.name }}</strong>
+                <span :title="addAgentImportInfo?.driver">
+                  {{ packageSize }} · {{ addAgentImportInfo?.driver ?? 'Checking package…' }}
+                </span>
+              </div>
+              <LoaderCircle v-if="addAgentBusy" class="package-spinner" :size="18" />
+              <CircleCheck v-else class="package-check" :size="18" aria-label="Verified" />
+              <button
+                v-if="!addAgentImported"
+                type="button"
+                class="icon-button"
+                title="Remove package"
+                :disabled="addAgentBusy"
+                @click="clearImportPackage"
+              >
+                <X :size="16" />
+              </button>
+            </div>
+            <p v-if="packageError" class="form-error" role="alert">{{ packageError }}</p>
+            <p class="field-hint">
+              Only import trusted packages. History may contain sensitive data. Credentials and
+              startup items stay on the original device.
+            </p>
+          </div>
         </div>
         <p v-if="addAgentError" class="form-error">{{ addAgentError }}</p>
         <div class="dialog-actions">
@@ -676,10 +888,14 @@ onBeforeUnmount(() => {
           </button>
           <button
             class="primary-button"
-            :disabled="addAgentBusy || !newAgentTool"
+            :disabled="
+              addAgentBusy ||
+              !newAgentTool ||
+              (!!addAgentImportFile && !addAgentImportInfo)
+            "
             @click="startNewAgentFromDialog"
           >
-            {{ addAgentBusy ? 'Starting…' : 'Start Agent' }}
+            {{ addAgentSubmitLabel }}
           </button>
         </div>
       </section>

@@ -1,5 +1,7 @@
 General-purpose Assistant Driver for persistent Agents and temporary child Agents.
 
+On startup, the main Assistant clears only `inference.model` if the saved route is absent locally. It starts without a model and keeps other inference settings for the next selection. Other activation errors stop startup.
+
 `setting.toml` declares Blocks, message resources, tools and wrappers. After selecting the wrapper, the Driver runs `initialization.custom` in order. Each entry supplies a tool alias and a JSON argument string, for example `{ tool = "list_dir", arguments = '{"path":"."}' }`. A failed call stops startup. The Agent becomes ready after initialization succeeds.
 
 `agent.driver.send` delivers a JSON `value` to the Driver. `agent.message.send` delivers ordinary user messages to the same queue. The Driver finishes the current turn, including tools and retries, before reading the next input.

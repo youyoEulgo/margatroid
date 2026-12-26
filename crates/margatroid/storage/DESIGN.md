@@ -79,6 +79,8 @@ PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageErro
 PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>
 path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>, StorageError>
     行为：短持注册表锁，升级规范路径的弱引用；升级失败或路径缺失时清除强引用数为零的条目，插入新槽的弱引用并交付强引用。等待路径锁和执行IO均在释放全局锁后进行。
+validate_package_storage(dir: &Path) -> Result<(), String>
+    行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。management_ddl提供与initialize共用的管理库结构；检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings缺失时以独占创建方式写入默认模板，存在则读取并校验。
         用已有持久记录的真实最大sequence初始化record_changes通知值。消息正文按需读取。仅在初始化全部成功后返回已连接的AgentStorage，异常时关闭本次已开的连接并返回错误。

@@ -11,7 +11,7 @@ System列出处理事件、提交任务、产出事件及回复；实施状态�
 ```text
 # lib         plugin/src/lib.rs；plugin/src/probes.rs；plugin/src/workspaces.rs  插件、同步入口及工作区绑定
 # system      plugin/src/system.rs  请求和结果路由
-# handler     plugin/src/handler.rs；plugin/src/projection.rs；plugin/src/ui.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs  请求处理、状态投影、同步投递与监控
+# handler     plugin/src/handler.rs；plugin/src/projection.rs；plugin/src/ui.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs；plugin/src/package.rs；plugin/src/transfer.rs  请求处理、状态投影、同步投递与监控
 # types       plugin/src/types.rs；plugin/src/lib.rs；plugin/src/handler.rs；plugin/src/monitor.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs  请求与回复、同步绑定、监控完成凭证、观察槽位及视图
 ```
 
@@ -29,7 +29,7 @@ DtoPlugin：零字段，Default
                 取得装配层提供的WorkspaceUpdateContext与AgentUpdateContext，复用World唯一Clients，初始化公共视图和SyncObservations；存在ModelConfigFile时安装其原有来源监控。
                 对安装前已有实体初始化一次探针来源；后续只由实际Installed、SourcesInstalled、Changed、Closing及Removed回调驱动。
                 Workspace登记仅来自workspace_core数据库确认提交通知；Workspace初始化System负责目录加载，workspace.yaml属于定义文件。
-                注册GET /ws及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，业务System及公共事件保持原样。
+                注册GET /ws、POST /agent-package/{action}及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，业务System及公共事件保持原样。
                 DtoState.events直接使用world.event_sender()；插件依次注册：
                 PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
                 PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
@@ -84,6 +84,11 @@ abort_control_system(world: &mut World)
 
 crate公开：
 ```text
+transfer::handle(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Route(action): Route<String>, headers: HeaderMap, options: Result<Query<Options>, QueryRejection>, body: Body) -> Future<Output = Response>
+    行为：校验ingress和X-Margatroid-Package；以AddressIndex及WorkspaceSyncBinding在上传前绑定运行中的WorkspaceDatabase。upload限量接收临时文件，带AxumWorkGuard的blocking工作执行transfer。
+    export：按登记ID取得普通Agent，持有try_operation并排除活动地址。query_resources反查Driver，portable提取设置，validate_package_storage只读验证；package::encode生成临时包，HTTP流式下载。
+    inspect：在隔离目录调用unpack，package::decode检查zstd帧、tar文件清单与SHA-256，校验存储并解析目标机Driver及依赖；返回format、version、driver。
+    import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing。
 workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: OriginalUri, method: Method, path: Result<Path<(String, String)>, PathRejection>) -> Future<Output = Response>
     行为：GET/HEAD只读访问，独立于Agent、turn、MCL和WebSocket注册。按现有ingress策略检查peer、Host和可选Origin；省略Origin时仍须通过peer和Host检查。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；仅完整节点路径有效，展示名称、定义文件路径、主机绝对路径或其他kind均触发校验错误。

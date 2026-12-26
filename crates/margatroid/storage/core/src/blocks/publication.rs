@@ -75,6 +75,72 @@ pub(super) fn connection(path: &Path, writable: bool) -> Result<Connection, Stor
     Ok(db)
 }
 
+/// Never consult or create sidecars, even for a foreign SQLite file. The
+/// package is a closed, standalone database, not a live SQLite connection.
+pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection, StorageError> {
+    use std::fmt::Write;
+    use std::io::Read;
+
+    if !exists(path)? {
+        return Err(schema_err("missing package database"));
+    }
+    let mut file = File::open(path).map_err(read_err)?;
+    let mut header = [0; 20];
+    file.read_exact(&mut header).map_err(schema_err)?;
+    // immutable=1 bypasses SQLite journal discovery, so check the on-disk
+    // read/write versions explicitly (rollback journal, not WAL).
+    if &header[..16] != b"SQLite format 3\0" || header[18..] != [1, 1] {
+        return Err(schema_err("invalid package database header"));
+    }
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'/' | b':' => uri.push(byte as char),
+            _ => write!(uri, "%{byte:02X}").unwrap(),
+        }
+    }
+    uri.push_str("?immutable=1");
+    let db = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(schema_err)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")
+        .map_err(schema_err)?;
+    if schema_version(&db)? != version {
+        return Err(schema_err(format!(
+            "expected package database version {version}"
+        )));
+    }
+    let size: u64 = db
+        .query_row(
+            "SELECT page_size * page_count FROM pragma_page_size, pragma_page_count",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(schema_err)?;
+    if file.metadata().map_err(read_err)?.len() != size {
+        return Err(schema_err("invalid package database length"));
+    }
+    let check: String = db
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(schema_err)?;
+    if check != "ok" {
+        return Err(schema_err(check));
+    }
+    if db
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(schema_err)?
+        .exists([])
+        .map_err(schema_err)?
+    {
+        return Err(schema_err("invalid package foreign key"));
+    }
+    Ok(db)
+}
+
 pub(super) fn validate(pool: &Connection, path: &Path) -> Result<(), StorageError> {
     let index = connection(path, false)?;
     PageStore::validate_index(pool, &index)?;

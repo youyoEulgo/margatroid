@@ -2,6 +2,8 @@
 
 `dto_plugin` 为应用安装WebSocket入口、Workspace文件读取和状态同步。它连接 [protocol](../../protocol/README.md) 中的消息类型与各领域的执行能力。
 
+Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Margatroid-Package: 1`，接受与工作区文件相同的来源限制。归档使用标准 GNU tar 和单帧 zstd。压缩文件上限 1 GiB，解压内容合计 4 GiB，单库 2 GiB，清单最多 8192 项。传输先用临时文件承接数据，预检和导入分别校验。仅导出已停止的普通节点。导入使用本机具名 Driver、默认执行策略和新的工作区登记，启动项由目标端重新配置。历史和数据库并未脱敏。
+
 ## 接入应用
 
 `PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统。连接处理函数转换普通 WebSocket 请求，`DtoPayload` 仅在 Server 内使用，ECS 队列接收领域事件。

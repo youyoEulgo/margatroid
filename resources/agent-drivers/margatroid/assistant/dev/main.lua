@@ -47,8 +47,15 @@ function execute(argument)
             config.inference = inherited
         end
         assert(config.inference == nil or type(config.inference) == "table", "inference configuration must be an object")
-        if config.inference and next(config.inference) ~= nil then
-            checked(margatroid.inference:set_model(config.inference))
+        local model = config.inference and config.inference.model
+        if subdriver or (model ~= nil and model ~= "") then
+            local ok, err = margatroid.inference:set_model(config.inference)
+            -- A saved route belongs to the installation, not the conversation.
+            if not subdriver and err and err.kind == "StateRejected" and err.message == "model route missing" then
+                checked(margatroid.config:delete("inference.model"))
+            else
+                checked(ok, err)
+            end
         end
         checked(margatroid.block:create(config.blocks))
         for alias, address in pairs(config.tools) do

@@ -3973,6 +3973,116 @@ textarea:focus-visible {
   min-height: 90px;
 }
 
+.add-agent-package {
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.package-drop,
+.package-file {
+  display: flex;
+  width: 100%;
+  min-height: 74px;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--mg-border);
+  border-radius: 14px;
+  background: var(--mg-bg-subtle);
+  font-size: 13px;
+}
+
+.package-drop {
+  justify-content: center;
+  gap: 5px;
+  color: var(--mg-brand);
+  border: 1px dashed var(--mg-border-focus);
+  cursor: pointer;
+  font-weight: 500;
+  transition: background 120ms, border-color 120ms;
+}
+
+.package-drop > * {
+  pointer-events: none;
+}
+
+.package-drop svg {
+  margin-right: 5px;
+}
+
+.package-drop span + span {
+  color: var(--mg-text-secondary);
+  font-weight: 400;
+}
+
+.package-drop:hover,
+.package-drop.is-dragging,
+.package-drop:focus-visible {
+  background: var(--mg-brand-soft);
+  border-color: var(--mg-brand);
+}
+
+.package-drop:focus-visible {
+  outline: 3px solid var(--mg-brand-ring);
+}
+
+.package-drop.has-error {
+  border-color: var(--mg-error);
+}
+
+.package-file-icon,
+.package-spinner {
+  color: var(--mg-brand);
+  flex: none;
+}
+
+.package-details {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.package-details strong,
+.package-details span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.package-details strong {
+  font-weight: 500;
+}
+
+.package-details span,
+.add-agent-package .field-hint {
+  font-size: 12px;
+  color: var(--mg-text-secondary);
+}
+
+.package-check {
+  flex: none;
+  color: var(--mg-success);
+}
+
+.add-agent-package .form-error {
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .package-spinner { animation: package-checking 1s linear infinite; }
+}
+
+@keyframes package-checking {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 500px) {
+  .package-drop { flex-direction: column; }
+  .package-drop svg { margin-right: 0; }
+  .package-file { padding: 10px; gap: 7px; }
+}
+
 .agent-actions {
   position: relative;
   flex: none;

@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 原子取首条：`take_block_message::<T>(&storage, name)` 返回 `Option<T>`。空序列返回 `None`，首条解码为 `T` 失败时保留原序列。`T` 需实现 `DeserializeOwned`，解码在锁内执行，存储访问限于外层调用。
 - 单条原地编辑：`read_block_versioned` 返回全块消息和内容摘要；`edit_block_message` 用该摘要校验后按零基位置删除（`None`）或完整替换（`Some`，携带 sequence 时报错，替换仅使用新消息字段）。`BlockConflict` 时重读确认位置，越界返回 `InvalidRange`。见[选择器测试](tests/selectors.rs)。
 - 整段移动：`move_block_messages::<T>(&storage, from, to, None)` 要求两端均已存在且名称相异，校验两端消息均能解码为 `T`，把源消息按原顺序追加到目标并清空源。只移动指针，正文保持原样。并发操作和提交失败回滚见 [选择器测试](tests/selectors.rs)。
+- Agent 包存储校验：`validate_package_storage(dir)` 同步只读检查已停止或私有隔离且校验期间保持不变的目录。存储部分只归档 `state.sqlite`（v11）、`snapshots/@.sqlite` 和 `block_snapshots` 登记的其余 `snapshots/<name>.sqlite`。检查 SQLite 完整性、结构、会话与用量、消息页、时间线和页引用；拒绝未完成的快照、缺失或多余的快照目录项及符号链接，不初始化、不恢复。忽略根目录其他文件，包括 `setting.toml`。校验不脱敏：消息页（含已无引用的页）、日志、私有 Agent 数据及会话扩展可能含敏感信息。
 - 快照与回档：`snapshot_block(&storage, name)`、`read_block_snapshots(&storage)`、`restore_block(&storage, id)` 作用于全部 Block 的指针库，见 [快照测试](tests/snapshots.rs)。
 - Agent 数据：直接调用 [core 同步函数](src/lib.rs)，见 [约束、回滚与回档测试](tests/schema.rs)。键按原文精确匹配，去掉首尾空白后长度须大于零，限可打印字符，最多 128 个 UTF-8 字节。
   - `set_agent_data(&storage, entries)` 一次原子写入最多 64 个 `(String, serde_json::Value, bool)`，同名已有键同时替换值与可见性。`true` 表示 `workspace`，`false` 表示 `private`。单值按紧凑 JSON 编码计入引号与转义，最多 64 KiB。键校验失败、批内重复或超限时整批返回 `InvalidRequest`，保留原数据。

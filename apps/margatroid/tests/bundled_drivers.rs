@@ -814,6 +814,14 @@ mod mailbox_compaction {
                 &mut seen,
             )
             .await;
+            let stale = request(
+                &mut socket,
+                "agent.config.set",
+                "route-from-another-installation",
+                json!({"address":address,"path":"inference","value":{"model":"missing-route","temperature":0.4}}),
+                &mut seen,
+            ).await;
+            assert_eq!(stale["success"], true, "{stale}");
             request(
                 &mut socket,
                 "agent.stop",
@@ -852,7 +860,7 @@ mod mailbox_compaction {
             let restarted_without_model = request(
                 &mut socket,
                 "agent.req",
-                "empty-inference-after-restart",
+                "missing-route-after-restart",
                 json!({}),
                 &mut seen,
             )
@@ -865,6 +873,14 @@ mod mailbox_compaction {
                 .unwrap();
             assert_eq!(restarted_without_model["status"], "running");
             assert!(restarted_without_model["model"].is_null());
+            let cleared = request(
+                &mut socket,
+                "agent.config.get",
+                "missing-route-cleared",
+                json!({"address":address}),
+                &mut seen,
+            ).await;
+            assert_eq!(cleared["data"]["inference"], json!({"temperature":0.4}));
             let saved_model = request(&mut socket, "agent.config.set", "persist-model-for-next-start", json!({"address":address,"path":"inference","value":{"model":"offline","temperature":0.4}}), &mut seen).await;
             assert_eq!(saved_model["success"], true);
             request(
@@ -2049,11 +2065,13 @@ assert(child.inference.model=='resource-default')
 }
 
 #[test]
-fn main_driver_initialization_applies_only_nonempty_inference_configuration() {
+fn main_driver_initialization_clears_only_missing_model_routes() {
     let initialize = assistant_initializer();
     for (inference, expected) in [
         ("nil", 0),
         ("{}", 0),
+        ("{temperature=0.4}", 0),
+        ("{model='',temperature=0.4}", 0),
         ("{model='selected-route',temperature=0.4}", 1),
     ] {
         let lua = mlua::Lua::new();
@@ -2092,14 +2110,28 @@ margatroid.agent.ready=function() ready=true return true end
 local ok,message=pcall(initialize)
 assert(ok,tostring(message))
 assert(ready and registered and model_calls=={expected} and created==1)
-config.inference={{model='missing-route'}}
+config.inference={{model='missing-route',temperature=0.4}}
 ready=false
 registered=false
 margatroid.inference.set_model=function()
- return nil,{{kind='EffectFailed',message='model route missing'}}
+ return nil,{{kind='StateRejected',message='model route missing'}}
+end
+margatroid.config.delete=function(_,path)
+ assert(path=='inference.model')
+ config.inference.model=nil
+ return true
+end
+initialize()
+assert(ready and registered and config.inference.model==nil and config.inference.temperature==0.4)
+config.inference.model='valid-route'
+ready=false
+registered=false
+margatroid.inference.set_model=function()
+ return nil,{{kind='StateRejected',message='invalid temperature'}}
 end
 ok,message=pcall(initialize)
-assert(not ok and tostring(message):find('model route missing',1,true))
+assert(not ok and tostring(message):find('invalid temperature',1,true))
+assert(config.inference.model=='valid-route')
 assert(not ready and not registered)
 config.inference='invalid-scalar'
 ok,message=pcall(initialize)

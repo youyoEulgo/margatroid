@@ -47,6 +47,20 @@ import { buildDriverDocument } from '../lib/driverUi';
 import { Marked } from 'marked';
 import { fitImagePreview, previewImageFromTarget } from '../lib/imagePreview';
 import {
+  AGENT_PACKAGE_HEADER,
+  AgentPackageError,
+  agentPackageFileName,
+  agentPackageOrigin,
+  exportAgentPackage,
+  fetchAgentPackageExport,
+  findAgentPackageDriver,
+  importAgentPackage,
+  importedAgentStartFailure,
+  inspectAgentPackage,
+  parseAgentPackageImportResult,
+  parseAgentPackageInfo,
+} from '../lib/agentPackage';
+import {
   validateImageBudget,
   wireImages,
   imageMediaType,
@@ -810,6 +824,277 @@ test('image preview dialog closes from its backdrop, close button and Escape', a
   }
 });
 
+test('agent package HTTP requests use the WS origin, POST headers, raw files and JSON errors', async () => {
+  assert.equal(agentPackageOrigin('ws://127.0.0.1:3939/ws'), 'http://127.0.0.1:3939');
+  assert.equal(agentPackageOrigin('wss://example.test/ws'), 'https://example.test');
+  assert.equal(agentPackageOrigin('http://example.test/ws'), null);
+  assert.equal(agentPackageFileName('My / Agent?.mga'), 'My - Agent.mga');
+  assert.equal(agentPackageFileName('  '), 'agent.mga');
+  assert.equal(
+    parseAgentPackageInfo({ format: 'margatroid-agent', version: 1, driver: 'driver:a/b:c' })?.driver,
+    'driver:a/b:c',
+  );
+  assert.equal(parseAgentPackageInfo({ format: 'other', version: 1, driver: 'driver:a/b:c' }), null);
+  assert.equal(parseAgentPackageInfo({ format: 'margatroid-agent', version: 2, driver: 'd' }), null);
+  assert.deepEqual(
+    parseAgentPackageImportResult({ agent_id: 'id-1', node_name: 'abc' }),
+    { agent_id: 'id-1', node_name: 'abc' },
+  );
+  assert.equal(parseAgentPackageImportResult({ agent_id: '', node_name: 'abc' }), null);
+  assert.equal(
+    findAgentPackageDriver(
+      [
+        {
+          address: 'driver:margatroid/assistant:dev',
+          type: 'driver',
+          scope: 'margatroid',
+          name: 'assistant',
+          tag: 'dev',
+          path: '/driver',
+          tool_path: '/driver/main.lua',
+        },
+        {
+          address: 'driver:margatroid/missing:dev',
+          type: 'driver',
+          scope: 'margatroid',
+          name: 'missing',
+          tag: 'dev',
+          path: '/missing',
+          tool_path: null,
+        },
+      ],
+      'driver:margatroid/assistant:dev',
+    )?.tool_path,
+    '/driver/main.lua',
+  );
+  assert.equal(findAgentPackageDriver([], 'driver:margatroid/assistant:dev'), null);
+  assert.equal(importedAgentStartFailure(new Error('queue full')), 'Agent imported, but start failed: queue full');
+
+  const file = new File(['package-bytes'], 'demo.mga', { type: 'application/octet-stream' });
+  const calls: { url: string; init: RequestInit }[] = [];
+  let respond: () => Response = () => new Response();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init: init ?? {} });
+    return respond();
+  }) as typeof fetch;
+  try {
+    respond = () =>
+      new Response(
+        JSON.stringify({
+          format: 'margatroid-agent',
+          version: 1,
+          driver: 'driver:margatroid/assistant:dev',
+        }),
+        { status: 200 },
+      );
+    assert.deepEqual(await inspectAgentPackage('ws://127.0.0.1:3939/ws', file), {
+      format: 'margatroid-agent',
+      version: 1,
+      driver: 'driver:margatroid/assistant:dev',
+    });
+    assert.equal(calls[0]!.url, 'http://127.0.0.1:3939/agent-package/inspect');
+    assert.equal(calls[0]!.init.method, 'POST');
+    assert.equal(calls[0]!.init.body, file);
+    assert.equal((calls[0]!.init.headers as Record<string, string>)[AGENT_PACKAGE_HEADER], '1');
+    assert.equal(
+      (calls[0]!.init.headers as Record<string, string>)['Content-Type'],
+      'application/octet-stream',
+    );
+
+    respond = () =>
+      new Response(JSON.stringify({ agent_id: 'imported-1', node_name: 'assistant-2' }), {
+        status: 200,
+      });
+    assert.deepEqual(
+      await importAgentPackage(
+        'ws://127.0.0.1:3939/ws',
+        { workspace: '/demo', nodeName: 'assistant-2', alias: 'My Assistant', path: 'sub' },
+        file,
+      ),
+      { agent_id: 'imported-1', node_name: 'assistant-2' },
+    );
+    assert.equal(
+      calls[1]!.url,
+      'http://127.0.0.1:3939/agent-package/import?workspace=%2Fdemo&node_name=assistant-2&alias=My+Assistant&path=sub',
+    );
+    assert.equal(calls[1]!.init.body, file);
+    assert.equal((calls[1]!.init.headers as Record<string, string>)[AGENT_PACKAGE_HEADER], '1');
+
+    respond = () =>
+      new Response(JSON.stringify({ agent_id: 'imported-2', node_name: 'abc' }), { status: 200 });
+    await assert.rejects(
+      () => importAgentPackage('/wrong', { workspace: '/demo', nodeName: 'abc' }, file),
+      (error: unknown) => error instanceof AgentPackageError,
+    );
+    await importAgentPackage('ws://127.0.0.1:3939/ws', { workspace: '/demo', nodeName: 'abc' }, file);
+    assert.equal(
+      calls[2]!.url,
+      'http://127.0.0.1:3939/agent-package/import?workspace=%2Fdemo&node_name=abc&path=.',
+    );
+
+    respond = () => new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    const exported = await fetchAgentPackageExport('wss://example.test/ws', {
+      workspace: '/demo',
+      agentId: 'agent-1',
+    });
+    assert.equal(
+      calls[3]!.url,
+      'https://example.test/agent-package/export?workspace=%2Fdemo&agent_id=agent-1',
+    );
+    assert.equal(calls[3]!.init.method, 'POST');
+    assert.equal((calls[3]!.init.headers as Record<string, string>)[AGENT_PACKAGE_HEADER], '1');
+    assert.equal('Content-Type' in (calls[3]!.init.headers as Record<string, string>), false);
+    assert.deepEqual([...new Uint8Array(await exported.arrayBuffer())], [1, 2, 3]);
+
+    respond = () => new Response(JSON.stringify({ error: 'package is not valid' }), { status: 400 });
+    await assert.rejects(
+      () => inspectAgentPackage('ws://127.0.0.1:3939/ws', file),
+      (error: unknown) =>
+        error instanceof AgentPackageError && error.message === 'package is not valid',
+    );
+    await assert.rejects(
+      () =>
+        importAgentPackage('ws://127.0.0.1:3939/ws', { workspace: '/demo', nodeName: 'abc' }, file),
+      (error: unknown) => error instanceof AgentPackageError && error.message === 'package is not valid',
+    );
+    respond = () => new Response(JSON.stringify({ error: 'export denied' }), { status: 403 });
+    await assert.rejects(
+      () =>
+        fetchAgentPackageExport('ws://127.0.0.1:3939/ws', {
+          workspace: '/demo',
+          agentId: 'agent-1',
+        }),
+      (error: unknown) => error instanceof AgentPackageError && error.message === 'export denied',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('agent package export streams into the chosen file and cancels cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = (globalThis as Record<string, unknown>).window;
+  const chunks: number[][] = [];
+  let closed = false;
+  let fetched = 0;
+  globalThis.fetch = (async () => {
+    fetched += 1;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2]));
+          controller.enqueue(new Uint8Array([3]));
+          controller.close();
+        },
+      }),
+    );
+  }) as typeof fetch;
+  (globalThis as Record<string, unknown>).window = {
+    showSaveFilePicker: async (options: { suggestedName?: string }) => {
+      assert.equal(options.suggestedName, 'agent.mga');
+      return {
+        createWritable: async () => ({
+          write: async (chunk: Uint8Array) => {
+            chunks.push([...chunk]);
+          },
+          close: async () => {
+            closed = true;
+          },
+          abort: async () => {},
+        }),
+      };
+    },
+  };
+  try {
+    assert.equal(
+      await exportAgentPackage({
+        endpoint: 'ws://127.0.0.1:3939/ws',
+        workspace: '/demo',
+        agentId: 'agent-1',
+        fileName: 'agent.mga',
+      }),
+      'file',
+    );
+    assert.deepEqual(chunks, [[1, 2], [3]]);
+    assert.equal(closed, true);
+    assert.equal(fetched, 1);
+
+    (globalThis as Record<string, unknown>).window = {
+      showSaveFilePicker: async () => {
+        throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+      },
+    };
+    assert.equal(
+      await exportAgentPackage({
+        endpoint: 'ws://127.0.0.1:3939/ws',
+        workspace: '/demo',
+        agentId: 'agent-1',
+        fileName: 'agent.mga',
+      }),
+      'cancelled',
+    );
+    assert.equal(fetched, 1);
+
+    const originalDocument = (globalThis as Record<string, unknown>).document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    let downloaded = '';
+    let linked = '';
+    let clicked = false;
+    let appended = false;
+    (globalThis as Record<string, unknown>).window = {};
+    (globalThis as Record<string, unknown>).document = {
+      createElement: () => ({
+        style: {},
+        set href(value: string) {
+          linked = value;
+        },
+        set download(value: string) {
+          downloaded = value;
+        },
+        click: () => {
+          clicked = true;
+        },
+        remove: () => {},
+      }),
+      body: {
+        appendChild: () => {
+          appended = true;
+        },
+      },
+    };
+    URL.createObjectURL = () => 'blob:package';
+    URL.revokeObjectURL = () => {};
+    globalThis.fetch = (async () => new Response(new Uint8Array([4, 5]))) as typeof fetch;
+    try {
+      assert.equal(
+        await exportAgentPackage({
+          endpoint: 'ws://127.0.0.1:3939/ws',
+          workspace: '/demo',
+          agentId: 'agent-1',
+          fileName: 'agent.mga',
+        }),
+        'download',
+      );
+      assert.equal(appended, true);
+      assert.equal(clicked, true);
+      assert.equal(linked, 'blob:package');
+      assert.equal(downloaded, 'agent.mga');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      if (originalDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = originalDocument;
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = originalWindow;
+  }
+});
+
 test('Driver UI documents inline entry assets and inject the selected agent', async () => {
   const document = buildDriverDocument(
     {
@@ -1203,6 +1488,19 @@ test('registration queries Workspace and active Agents without history or global
       '(history + compact + recent)[len-50:len]',
     );
     assert.equal(e.store.visibleMessages.length, 0);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('refreshWorkspaceState requeries workspace and active Agent lists', async () => {
+  const e = await setup();
+  try {
+    const mark = e.sent.length;
+    e.store.refreshWorkspaceState();
+    const sent = e.sent.slice(mark);
+    assert.equal(sent.filter((wire) => wire.type === 'workspace.req').length, 1);
+    assert.equal(sent.filter((wire) => wire.type === 'agent.req').length, 1);
   } finally {
     e.cleanup();
   }
@@ -2436,6 +2734,26 @@ test('wrapper and config document operations send only the requested command', a
   }
 });
 
+test('imported Agent start uses the ordinary existing mode', async () => {
+  const e = await setup();
+  try {
+    const pending = e.store.startAgentExisting(workspace, 'assistant-2');
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.start');
+    assert.deepEqual(wire.message, {
+      mode: 'existing',
+      workspace,
+      node_name: 'assistant-2',
+    });
+    const mark = e.sent.length;
+    e.receive({ type: 'agent.start.result', id: wire.id, success: true });
+    await pending;
+    assert.deepEqual(e.sent.slice(mark).map((request) => request.type), ['workspace.req', 'agent.req']);
+  } finally {
+    e.cleanup();
+  }
+});
+
 test('wrapper requires alias and config document requires a bare lowercase hex revision', async () => {
   const e = await setup();
   try {
@@ -3640,10 +3958,22 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     driver_state: null,
   };
   const temporaryAddress = '/demo/temp-1';
+  const stoppedRegistration: WorkspaceSnapshot['agents'][number] = {
+    id: 'stopped-1',
+    parent_node: workspace,
+    node_name: 'idle',
+    alias: 'Idle Agent',
+    category: 'normal',
+    tool_path: '/tools/assistant/main.lua',
+    tool_arguments: {},
+    previous_node_name: null,
+    previous_alias: null,
+  };
   const temporaryWorkspace: WorkspaceSnapshot = {
     ...ws,
     agents: [
       ...ws.agents,
+      stoppedRegistration,
       {
         id: 'temp-1',
         parent_node: workspace,
@@ -3693,6 +4023,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
         onStartAgent: (...args: unknown[]) => events.push(args),
         onStopAgent: (...args: unknown[]) => events.push(args),
         onArchiveAgent: (...args: unknown[]) => events.push(args),
+        onExportAgent: (...args: unknown[]) => events.push(args),
       }),
   });
   try {
@@ -3736,6 +4067,40 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     assert.ok(temporaryActions.some((action) => action.props.title === 'Agent actions'));
     (temporaryButton.props.onClick as () => void)();
     assert.deepEqual(events[1], [temporaryAddress, workspace]);
+
+    const stoppedButton = nodes.find(
+      (node) =>
+        node.type === 'button' &&
+        String(node.props.class).includes('tree-main--agent') &&
+        String(node.props.title).includes('/demo/idle'),
+    )!;
+    assert.ok(stoppedButton);
+    const stoppedActions = descendants(stoppedButton.parent!).filter(
+      (node) => node.type === 'button' && String(node.props.class).includes('tree-action'),
+    );
+    const stoppedMenuButton = stoppedActions.find(
+      (action) => action.props.title === 'Agent actions',
+    )!;
+    (stoppedMenuButton.props.onClick as () => void)();
+    await nextTick();
+    const exportButton = descendants(stoppedButton.parent!).find(
+      (node) => node.type === 'button' && text(node).includes('Export agent'),
+    )!;
+    assert.ok(exportButton);
+    (exportButton.props.onClick as () => void)();
+    assert.deepEqual(events.at(-1), [workspace, 'stopped-1', 'Idle Agent']);
+
+    const runningMenuButton = descendants(button.parent!).find(
+      (node) => node.type === 'button' && node.props.title === 'Agent actions',
+    )!;
+    (runningMenuButton.props.onClick as () => void)();
+    await nextTick();
+    assert.equal(
+      descendants(button.parent!).some(
+        (node) => node.type === 'button' && text(node).includes('Export agent'),
+      ),
+      false,
+    );
   } finally {
     app.unmount();
   }

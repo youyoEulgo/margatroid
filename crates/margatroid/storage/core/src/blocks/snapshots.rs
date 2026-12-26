@@ -166,6 +166,34 @@ fn finish(
     })
 }
 
+pub(crate) fn validate_package_snapshots(db: &Connection, root: &Path) -> Result<(), StorageError> {
+    files::root_dir(root, false)?;
+    let all = catalog(db)?;
+    if all.is_empty() || intent(db)?.is_some() {
+        return Err(schema_err("incomplete package timeline"));
+    }
+    // The first snapshot starts the chain. Every subsequent publication
+    // archives a timeline that already has an upstream, including restores.
+    if all[0].upstream.is_some() != (all.len() > 1)
+        || all.iter().skip(2).any(|m| m.upstream.is_none())
+    {
+        return Err(schema_err("missing snapshot ancestry"));
+    }
+    let mut expected: HashSet<_> = all.iter().map(|m| m.path(root)).collect();
+    for entry in fs::read_dir(root).map_err(read_err)? {
+        let path = entry.map_err(read_err)?.path();
+        if !expected.remove(&path) {
+            return Err(schema_err("unexpected snapshot entry"));
+        }
+        let index = files::package_connection(&path, 0)?;
+        PageStore::validate_index(db, &index)?;
+    }
+    if !expected.is_empty() {
+        return Err(schema_err("missing snapshot file"));
+    }
+    Ok(())
+}
+
 fn open_pages(root: &Path, db_path: &Path) -> Result<PageStore, StorageError> {
     let pool = Connection::open_with_flags(
         db_path,
