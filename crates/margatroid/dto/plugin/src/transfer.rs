@@ -130,6 +130,13 @@ fn text(e: impl ToString) -> String {
     e.to_string()
 }
 
+// SQLite NOFOLLOW checks every component. macOS commonly exposes its
+// temporary root via /var -> /private/var. Resolve only the system prefix,
+// before creating the private directory or reading any package paths.
+fn inspection_dir(base: &Path) -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir_in(base.canonicalize()?)
+}
+
 fn transfer(
     state: &DtoState,
     db: Option<WorkspaceDatabase>,
@@ -148,7 +155,7 @@ fn transfer(
             options.agent_id.as_deref().ok_or("agent_id required")?,
         ),
         (None, Some(mut file)) => {
-            let tmp = tempfile::tempdir().map_err(text)?;
+            let tmp = inspection_dir(&std::env::temp_dir()).map_err(text)?;
             let (driver, _) = unpack(&mut file, tmp.path(), roots)?;
             Ok(
                 Json(json!({"format":"margatroid-agent","version":1,"driver":driver}))
@@ -397,4 +404,23 @@ fn import(
         text(e)
     })?;
     Ok(Json(json!({"agent_id":saved.id,"node_name":node})).into_response())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn inspect_through_macos_style_temp_root_keeps_sqlite_nofollow() {
+    let root = tempfile::tempdir().unwrap();
+    let physical = root.path().join("private/var/folders/example/T");
+    fs::create_dir_all(&physical).unwrap();
+    std::os::unix::fs::symlink("private/var", root.path().join("var")).unwrap();
+    let tmp = inspection_dir(&root.path().join("var/folders/example/T")).unwrap();
+    assert_eq!(tmp.path(), tmp.path().canonicalize().unwrap());
+    let storage = storage_core::open_storage(
+        &tmp.path().join("state.sqlite"),
+        &tmp.path().join("setting.toml"),
+        "",
+    )
+    .unwrap();
+    storage_core::close_storage(&storage).unwrap();
+    storage_core::validate_package_storage(tmp.path()).unwrap();
 }

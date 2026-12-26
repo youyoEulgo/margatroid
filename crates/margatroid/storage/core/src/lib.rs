@@ -902,7 +902,7 @@ mod package_tests {
     fn package() -> tempfile::TempDir {
         let dir = tempfile::Builder::new()
             .prefix("agent %3f? #")
-            .tempdir()
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap();
         let root = dir.path();
         let s = open_storage(&root.join("state.sqlite"), &root.join("setting.toml"), "").unwrap();
