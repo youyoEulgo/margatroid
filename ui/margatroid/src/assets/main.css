@@ -2433,6 +2433,67 @@ textarea:focus-visible {
   width: 160px;
   height: 128px;
 }
+.message-row img {
+  cursor: zoom-in;
+}
+
+/* Full-screen image preview keeps the transcript untouched underneath. */
+.image-preview {
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: calc(56px + env(safe-area-inset-top, 0px))
+    calc(16px + env(safe-area-inset-right, 0px))
+    calc(20px + env(safe-area-inset-bottom, 0px))
+    calc(16px + env(safe-area-inset-left, 0px));
+  background: rgba(15, 17, 21, 0.8);
+  backdrop-filter: blur(4px);
+  overscroll-behavior: contain;
+}
+.image-preview-close {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(15, 17, 21, 0.56);
+  cursor: pointer;
+}
+.image-preview-close:hover {
+  background: rgba(15, 17, 21, 0.8);
+}
+.image-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--mg-bg-elevated);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+  cursor: default;
+  user-select: none;
+}
+@media (max-width: 760px) {
+  .image-preview {
+    padding: calc(52px + env(safe-area-inset-top, 0px))
+      calc(12px + env(safe-area-inset-right, 0px))
+      calc(16px + env(safe-area-inset-bottom, 0px))
+      calc(12px + env(safe-area-inset-left, 0px));
+  }
+  .image-preview-image {
+    border-radius: 6px;
+  }
+}
 .draft-image-row {
   width: 100%;
 }

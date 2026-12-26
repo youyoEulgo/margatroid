@@ -13,6 +13,8 @@ import { formatToolPayload } from '@/lib/format';
 import { renderMarkdown } from '@/lib/markdown';
 import { formatRecordTime } from '@/lib/time';
 import { imageSource } from '@/lib/images';
+import ImagePreview from '@/components/ImagePreview.vue';
+import { previewImageFromTarget, type PreviewImage } from '@/lib/imagePreview';
 
 const props = defineProps<{
   row: TranscriptRow;
@@ -21,6 +23,7 @@ const props = defineProps<{
 }>();
 
 const delegationOpen = ref(false);
+const preview = ref<PreviewImage | null>(null);
 const emit = defineEmits<{ copy: [message: ConversationEntry] }>();
 
 function formatTime(timestamp: number) {
@@ -47,12 +50,21 @@ function markdownContext(message: ConversationEntry) {
 function copyMessage(message: ConversationEntry) {
   emit('copy', message);
 }
+
+function openImagePreview(event: MouseEvent) {
+  const image = previewImageFromTarget(event.target);
+  if (!image) return;
+  event.preventDefault();
+  event.stopPropagation();
+  preview.value = image;
+}
 </script>
 
 <template>
   <article
     v-if="row.kind === 'delegation' && row.delegation"
     class="message-row message-delegation"
+    @click="openImagePreview"
   >
     <details @toggle="delegationOpen = ($event.currentTarget as HTMLDetailsElement).open">
       <summary>
@@ -93,8 +105,18 @@ function copyMessage(message: ConversationEntry) {
         </button>
       </div>
     </details>
+    <ImagePreview
+      v-if="preview"
+      :src="preview.src"
+      :alt="preview.alt"
+      @close="preview = null"
+    />
   </article>
-  <article v-else :class="['message-row', `message-row--${row.role}`, `message-kind--${row.kind}`]">
+  <article
+    v-else
+    :class="['message-row', `message-row--${row.role}`, `message-kind--${row.kind}`]"
+    @click="openImagePreview"
+  >
     <div class="message-body">
       <details
         v-if="row.kind === 'tagGroup'"
@@ -222,5 +244,11 @@ function copyMessage(message: ConversationEntry) {
         }}</span>
       </div>
     </div>
+    <ImagePreview
+      v-if="preview"
+      :src="preview.src"
+      :alt="preview.alt"
+      @close="preview = null"
+    />
   </article>
 </template>

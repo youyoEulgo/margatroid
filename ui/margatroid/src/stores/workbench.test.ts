@@ -9,6 +9,7 @@ import '../lib/conversationDisplay.test';
 import { buildConversationDisplay, collapsedGroupSummary, thinkingPreview } from '../lib/conversationDisplay';
 import SidebarTree from '../components/SidebarTree.vue';
 import InfoPanel from '../shell/InfoPanel.vue';
+import ImagePreview from '../components/ImagePreview.vue';
 import { workspaceFileUrl } from '../lib/workspaceUrl';
 import {
   parseModelConfig,
@@ -44,6 +45,7 @@ import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
 import { buildDriverDocument } from '../lib/driverUi';
 import { Marked } from 'marked';
+import { fitImagePreview, previewImageFromTarget } from '../lib/imagePreview';
 import {
   validateImageBudget,
   wireImages,
@@ -643,6 +645,169 @@ test('Markdown image and link paths encode once through the workspace route', as
   const externalHref = /href="([^"]*)"/u.exec(external)?.[1];
   assert.ok(externalHref);
   assert.equal(workspaceFileUrl(externalHref, context), undefined);
+});
+
+test('image preview fits the viewport proportionally and resolves the clicked image', () => {
+  assert.deepEqual(
+    fitImagePreview({ width: 400, height: 200 }, { width: 1000, height: 800 }),
+    { width: 968, height: 484 },
+  );
+  assert.deepEqual(
+    fitImagePreview({ width: 300, height: 1200 }, { width: 1000, height: 800 }),
+    { width: 178, height: 712 },
+  );
+  // Small inline icons scale up too.
+  assert.deepEqual(
+    fitImagePreview({ width: 16, height: 16 }, { width: 390, height: 844 }),
+    { width: 358, height: 358 },
+  );
+  assert.equal(fitImagePreview({ width: 0, height: 10 }, { width: 1000, height: 800 }), null);
+  assert.equal(fitImagePreview({ width: 10, height: 10 }, { width: 0, height: 800 }), null);
+
+  const attributes: Record<string, string> = {
+    src: 'assets/original.png',
+    alt: '图',
+  };
+  const image = {
+    currentSrc: 'http://127.0.0.1:3939/%2Fproject/assets/original.png',
+    src: 'http://127.0.0.1:3939/%2Fproject/assets/original.png',
+    getAttribute: (name: string) => attributes[name] ?? null,
+  };
+  const clickedImage = {
+    closest: (selector: string) => (selector === 'img' ? image : null),
+  };
+  assert.deepEqual(previewImageFromTarget(clickedImage), {
+    src: 'http://127.0.0.1:3939/%2Fproject/assets/original.png',
+    alt: '图',
+  });
+  assert.deepEqual(
+    previewImageFromTarget({
+      closest: (selector: string) => (selector === 'img' ? { src: 'data:image/png;base64,AA==', getAttribute: () => null } : null),
+    }),
+    { src: 'data:image/png;base64,AA==', alt: '' },
+  );
+  // Normal links and non-image clicks are ignored.
+  assert.equal(
+    previewImageFromTarget({
+      closest: (selector: string) => (selector === 'img' ? null : { href: 'https://example.test' }),
+    }),
+    null,
+  );
+  assert.equal(previewImageFromTarget(null), null);
+  assert.equal(previewImageFromTarget('text'), null);
+});
+
+test('image preview dialog closes from its backdrop, close button and Escape', async () => {
+  class Host {
+    parent: Host | null = null;
+    children: Host[] = [];
+    props: Record<string, unknown> = {};
+    text = '';
+    constructor(public type: unknown) {
+      markRaw(this);
+    }
+  }
+  const makeRenderer = (body: Host) =>
+    createRenderer<Host, Host>({
+      createElement: (type) => new Host(type),
+      createText: (value) => Object.assign(new Host('text'), { text: value }),
+      createComment: (value) => Object.assign(new Host('comment'), { text: value }),
+      setText: (node, value) => {
+        node.text = value;
+      },
+      setElementText: (node, value) => {
+        node.text = value;
+        node.children = [];
+      },
+      parentNode: (node) => node.parent,
+      nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+      patchProp: (node, key, _old, value) => {
+        node.props[key] = value;
+      },
+      insert: (node, parent, anchor) => {
+        if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+        node.parent = parent;
+        const index = anchor ? parent.children.indexOf(anchor) : -1;
+        if (index < 0) parent.children.push(node);
+        else parent.children.splice(index, 0, node);
+      },
+      remove: (node) => {
+        if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+        node.parent = null;
+      },
+      querySelector: (selector) => (selector === 'body' ? body : null),
+    });
+  const descendants = (node: Host): Host[] =>
+    node.children.flatMap((child) => [child, ...descendants(child)]);
+  const listeners: ((event: unknown) => void)[] = [];
+  const previousDocument = (globalThis as Record<string, unknown>).document;
+  const previousWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).document = {
+    addEventListener: (type: string, listener: (event: unknown) => void) => {
+      if (type === 'keydown') listeners.push(listener);
+    },
+    removeEventListener: (type: string, listener: (event: unknown) => void) => {
+      const index = listeners.indexOf(listener);
+      if (type === 'keydown' && index >= 0) listeners.splice(index, 1);
+    },
+  };
+  (globalThis as Record<string, unknown>).window = {
+    innerWidth: 1000,
+    innerHeight: 800,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const body = new Host('body');
+  const root = new Host('root');
+  const renderer = makeRenderer(body);
+  let closed = 0;
+  const app = renderer.createApp({
+    render: () =>
+      h(ImagePreview, {
+        src: 'data:image/png;base64,AA==',
+        alt: '图',
+        onClose: () => {
+          closed += 1;
+        },
+      }),
+  });
+  try {
+    app.mount(root);
+    await nextTick();
+    await nextTick();
+    const overlay = descendants(body).find(
+      (node) => node.type === 'div' && String(node.props.class).includes('image-preview'),
+    )!;
+    assert.ok(overlay);
+    assert.equal(overlay.props.role, 'dialog');
+    const close = descendants(body).find(
+      (node) => node.type === 'button' && node.props['aria-label'] === 'Close image preview',
+    )!;
+    assert.ok(close);
+    (close.props.onClick as (event: unknown) => void)({
+      target: close,
+      currentTarget: close,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+    assert.equal(closed, 1);
+    const click = overlay.props.onClick as (event: unknown) => void;
+    click({ target: overlay, currentTarget: overlay });
+    assert.equal(closed, 2);
+    assert.equal(listeners.length, 1);
+    listeners[0]!({
+      key: 'Escape',
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    });
+    assert.equal(closed, 3);
+  } finally {
+    app.unmount();
+    if (previousDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = previousDocument;
+    if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = previousWindow;
+  }
 });
 
 test('Driver UI documents inline entry assets and inject the selected agent', async () => {
