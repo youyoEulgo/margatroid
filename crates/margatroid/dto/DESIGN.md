@@ -86,9 +86,9 @@ crate公开：
 ```text
 transfer::handle(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Route(action): Route<String>, headers: HeaderMap, options: Result<Query<Options>, QueryRejection>, body: Body) -> Future<Output = Response>
     行为：校验ingress和X-Margatroid-Package；以AddressIndex及WorkspaceSyncBinding在上传前绑定运行中的WorkspaceDatabase。upload限量接收临时文件，带AxumWorkGuard的blocking工作执行transfer。
-    export：按登记ID取得普通Agent，持有try_operation并排除活动地址。query_resources反查Driver，portable提取设置，validate_package_storage只读验证；package::encode生成临时包，HTTP流式下载。
-    inspect：inspection_dir 先解析系统临时目录的真实路径，再创建私有隔离目录并调用unpack，package::decode检查zstd帧、tar文件清单与SHA-256，校验存储并解析目标机Driver及依赖；返回format、version、driver。
-    import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing。
+    export：按登记ID取得普通Agent，持有try_operation并排除活动地址。query_resources反查Driver，validate_package_storage只读验证；package::encode生成临时包，HTTP流式下载。
+    inspect：inspection_dir 先解析系统临时目录的真实路径，再创建私有隔离目录并调用unpack，package::decode检查zstd帧、tar文件清单与SHA-256，校验存储并解析目标机Driver入口；返回format、version、driver。
+    import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing，首次agent:create依据目标Driver的config_path生成配置，使用已导入的管理库和快照。
 workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: OriginalUri, method: Method, path: Result<Path<(String, String)>, PathRejection>) -> Future<Output = Response>
     行为：GET/HEAD只读访问，独立于Agent、turn、MCL和WebSocket注册。按现有ingress策略检查peer、Host和可选Origin；省略Origin时仍须通过peer和Host检查。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；仅完整节点路径有效，展示名称、定义文件路径、主机绝对路径或其他kind均触发校验错误。

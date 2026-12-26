@@ -9,7 +9,7 @@
 | Linux、macOS | [bash_exec](../../resources/tools/margatroid/bash-exec/dev/main.lua) | [bash](../../resources/tools/margatroid/bash/dev/main.lua) | Bash + PTY |
 | Windows | [pwsh_exec](../../resources/tools/margatroid/pwsh-exec/dev/main.lua) | [pwsh](../../resources/tools/margatroid/pwsh/dev/main.lua) | Windows PowerShell 5.1 + ConPTY |
 
-`pwsh` 是工具别名，实际启动系统的 `powershell.exe`。平台工具由本机 Driver 模板提供，`.mga` 导出省略 `platform_tools`。已有节点使用自己的 `setting.toml`，升级时把 `[tools]` 里的 Bash 条目移到 `[platform_tools.unix]`，再从新模板复制 `[platform_tools.windows]`。
+`pwsh` 是工具别名，实际启动系统的 `powershell.exe`。平台工具由本机 Driver 模板提供，`.mga` 只迁移存储和 Driver 定位符，所有配置由目标端重新生成。已有节点使用自己的 `setting.toml`，升级时把 `[tools]` 里的 Bash 条目移到 `[platform_tools.unix]`，再从新模板复制 `[platform_tools.windows]`。
 
 ## 构建与协议入口
 

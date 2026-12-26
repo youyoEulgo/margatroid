@@ -12,7 +12,6 @@ pub(crate) const MAX_UPLOAD: u64 = 1024 * 1024 * 1024;
 const MAX_TOTAL: u64 = 4 * MAX_UPLOAD;
 const MAX_FILES: usize = 8192;
 const MANIFEST: &str = "manifest.json";
-const SETTINGS: &str = "setting.toml";
 const STATE: &str = "state.sqlite";
 const WORK: &str = "snapshots/@.sqlite";
 const CHECKS: &str = "checksums.json";
@@ -44,7 +43,12 @@ impl Inventory {
     fn check(&mut self, name: &str, size: u64) -> io::Result<()> {
         let limit = match name {
             MANIFEST => 64 * 1024,
-            SETTINGS => 8 * 1024 * 1024,
+            "setting.toml" => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "package contains source settings; re-export with the updated server",
+                ));
+            }
             STATE | WORK => 2 * MAX_UPLOAD,
             _ => {
                 let stem = name
@@ -76,7 +80,7 @@ impl Inventory {
     }
 
     fn checksums(&self) -> io::Result<Vec<u8>> {
-        if ![MANIFEST, SETTINGS, STATE, WORK]
+        if ![MANIFEST, STATE, WORK]
             .iter()
             .all(|name| self.hashes.contains_key(*name))
         {
@@ -239,16 +243,11 @@ impl Directory {
     }
 }
 
-pub(crate) fn encode(
-    dir: &Path,
-    driver: &str,
-    settings: &str,
-    output: &mut File,
-) -> Result<(), String> {
-    pack(dir, driver, settings, output).map_err(|e| e.to_string())
+pub(crate) fn encode(dir: &Path, driver: &str, output: &mut File) -> Result<(), String> {
+    pack(dir, driver, output).map_err(|e| e.to_string())
 }
 
-fn pack(dir: &Path, driver: &str, settings: &str, output: &mut File) -> io::Result<()> {
+fn pack(dir: &Path, driver: &str, output: &mut File) -> io::Result<()> {
     let root = Directory::open(dir)?;
     let snaps = root.snapshots(false)?;
     if driver.is_empty() || driver.len() > 65536 {
@@ -274,7 +273,6 @@ fn pack(dir: &Path, driver: &str, settings: &str, output: &mut File) -> io::Resu
         Ok(())
     };
     add(MANIFEST, manifest.len() as u64, &mut manifest.as_slice())?;
-    add(SETTINGS, settings.len() as u64, &mut settings.as_bytes())?;
     let mut state = root.source(STATE)?;
     add(STATE, state.metadata()?.len(), &mut state)?;
     for item in fs::read_dir(&snaps.path)? {
@@ -410,7 +408,7 @@ mod tests {
         for (path, bytes) in [
             (STATE, "database"),
             (WORK, "timeline"),
-            (SETTINGS, "secret"),
+            ("setting.toml", "secret"),
             ("other.sqlite", "secret"),
             ("snapshots/@.sqlite-wal", "secret"),
         ] {
@@ -420,7 +418,7 @@ mod tests {
     }
     fn package(dir: &Path) -> File {
         let mut file = tempfile().unwrap();
-        encode(dir, DRIVER, "safe = true", &mut file).unwrap();
+        encode(dir, DRIVER, &mut file).unwrap();
         file
     }
     fn reject(bytes: &[u8]) {
@@ -433,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_only_allowed_files_and_sanitized_settings() {
+    fn roundtrip_only_storage_and_driver_metadata() {
         let src = source();
         let long = format!("snapshots/{}.sqlite", "版".repeat(66));
         let data = vec![7; 150_000];
@@ -447,11 +445,8 @@ mod tests {
                 fs::read(dest.path().join(name)).unwrap()
             );
         }
-        assert_eq!(
-            fs::read(dest.path().join(SETTINGS)).unwrap(),
-            b"safe = true"
-        );
-        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 3);
+        assert!(!dest.path().join("setting.toml").exists());
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 2);
         file.rewind().unwrap();
         let mut archive = tar::Archive::new(zstd::Decoder::new(file).unwrap());
         let mut entries = BTreeMap::new();
@@ -462,7 +457,8 @@ mod tests {
             entry.read_to_end(&mut bytes).unwrap();
             assert!(entries.insert(name, bytes).is_none());
         }
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 5);
+        assert!(!entries.contains_key("setting.toml"));
         assert_eq!(entries[&long], data);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&entries[MANIFEST]).unwrap(),
@@ -512,7 +508,7 @@ mod tests {
         ] {
             let mut tar = Vec::new();
             let mut inv = Inventory::default();
-            for (name, text) in [(MANIFEST, meta), (SETTINGS, ""), (STATE, "s"), (WORK, "w")] {
+            for (name, text) in [(MANIFEST, meta), (STATE, "s"), (WORK, "w")] {
                 let digest = append(&mut tar, name, text.len() as u64, text.as_bytes()).unwrap();
                 inv.hashes.insert(name.to_owned(), digest);
             }
@@ -527,6 +523,7 @@ mod tests {
     fn rejects_bad_paths_types_duplicates_and_limits() {
         let mut inv = Inventory::default();
         for name in [
+            "setting.toml",
             "../state.sqlite",
             "/state.sqlite",
             "snapshots/../x.sqlite",
@@ -566,8 +563,8 @@ mod tests {
         let src = source();
         let mut file = package(src.path());
         let dest = tempdir().unwrap();
-        let secret = src.path().join(SETTINGS);
-        symlink(&secret, dest.path().join(SETTINGS)).unwrap();
+        let secret = src.path().join("setting.toml");
+        symlink(&secret, dest.path().join(STATE)).unwrap();
         assert!(decode(&mut file, dest.path()).is_err());
         assert_eq!(fs::read(&secret).unwrap(), b"secret");
         for name in [STATE, WORK, "snapshots"] {
@@ -575,9 +572,9 @@ mod tests {
             let path = dir.path().join(name);
             fs::rename(&path, dir.path().join("original")).unwrap();
             symlink(src.path().join(name), &path).unwrap();
-            assert!(encode(dir.path(), DRIVER, "", &mut file).is_err());
+            assert!(encode(dir.path(), DRIVER, &mut file).is_err());
         }
         fs::hard_link(&secret, src.path().join("snapshots/x.sqlite")).unwrap();
-        assert!(encode(src.path(), DRIVER, "", &mut file).is_err());
+        assert!(encode(src.path(), DRIVER, &mut file).is_err());
     }
 }

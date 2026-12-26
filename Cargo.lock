@@ -540,7 +540,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "toml",
  "tool_core",
  "tool_resource_core",
  "tracing",

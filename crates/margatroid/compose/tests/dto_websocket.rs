@@ -3745,7 +3745,7 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
         ("description.md", "Test driver"),
         ("input.schema.json", r#"{"type":"object"}"#),
         ("main.lua", "function execute() end"),
-        ("setting.toml", "[execution]"),
+        ("setting.toml", "[inference]\ntemperature=0.8\n"),
     ] {
         std::fs::write(driver.join(name), text).unwrap();
     }
@@ -3764,8 +3764,11 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
     std::fs::create_dir(&src).unwrap();
     let storage = open_storage(&src.join("state.sqlite"), &src.join("setting.toml"),
         "[web.deepseek]\napi_key='excluded'\n[initialization]\ncustom=[{tool='local',arguments='excluded'}]\n[inference]\ntemperature=0.4").unwrap();
+    storage_core::set_agent_data(&storage, vec![("example".into(), json!(42), false)]).unwrap();
     storage_core::snapshot_block(&storage, Some("初版")).unwrap();
     storage_core::close_storage(&storage).unwrap();
+    // Even an unreadable source configuration is irrelevant to export.
+    std::fs::write(src.join("setting.toml"), "invalid toml [").unwrap();
     let record = db.commit_agent(&operation, record).unwrap();
     drop(operation);
     let export = format!(
@@ -3811,9 +3814,13 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
         json!({"node_name":"target","alias":"New","path":"agent-drivers"})
     );
     let dest = db.agent_directory(&imported).unwrap();
-    let settings = std::fs::read_to_string(dest.join("setting.toml")).unwrap();
-    assert!(!settings.contains("excluded"));
-    assert!(settings.contains("temperature = 0.4"));
-    assert!(dest.join("snapshots/初版.sqlite").is_file());
+    assert!(!dest.join("setting.toml").exists());
+    for relative in ["state.sqlite", "snapshots/@.sqlite", "snapshots/初版.sqlite"] {
+        assert_eq!(
+            std::fs::read(src.join(relative)).unwrap(),
+            std::fs::read(dest.join(relative)).unwrap(),
+            "{relative} must transfer unchanged"
+        );
+    }
     storage_core::validate_package_storage(&dest).unwrap();
 }

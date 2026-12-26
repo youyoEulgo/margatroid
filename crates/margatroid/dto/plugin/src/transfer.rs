@@ -167,63 +167,6 @@ fn transfer(
     }
 }
 
-fn resource(roots: &ResourceRoots, kind: &str, locator: &str) -> Result<PathBuf, String> {
-    if address::ParsedAddress::parse(locator).map_err(text)?.kind != kind {
-        return Err(format!("expected {kind} locator"));
-    }
-    address::resolve_file(roots.root(kind).map_err(text)?, locator)
-        .map_err(|_| format!("missing local resource: {locator}"))
-}
-
-// Whitelist portable settings in both directions. Never copy web credentials,
-// custom startup calls or the source machine's execution policy.
-fn portable(dir: &Path) -> Result<toml::Table, String> {
-    let path = dir.join("setting.toml");
-    if !path.symlink_metadata().map_err(text)?.is_file() {
-        return Err("invalid Agent settings file".into());
-    }
-    let raw = agent_driver_core::read_initial_settings(&path, 1024 * 1024).map_err(text)?;
-    let mut table = raw.parse::<toml::Table>().map_err(|_| "invalid settings")?;
-    table.retain(|name, _| {
-        matches!(
-            name,
-            "blocks" | "tools" | "wrappers" | "messages" | "compaction" | "inference"
-        )
-    });
-    for (name, keys) in [
-        (
-            "inference",
-            &["model", "top_p", "temperature", "max_output_tokens", "stop"][..],
-        ),
-        ("compaction", &["threshold", "keep_messages"][..]),
-    ] {
-        if let Some(section) = table.get_mut(name) {
-            section
-                .as_table_mut()
-                .ok_or("invalid settings section")?
-                .retain(|k, _| keys.contains(&k));
-        }
-    }
-    for (section, kind) in [
-        ("messages", "message"),
-        ("tools", "tool"),
-        ("wrappers", "wrapper"),
-    ] {
-        if let Some(v) = table.get(section) {
-            for locator in v.as_table().ok_or("invalid resource table")?.values() {
-                if address::ParsedAddress::parse(locator.as_str().ok_or("invalid locator")?)
-                    .map_err(text)?
-                    .kind
-                    != kind
-                {
-                    return Err(format!("expected {kind} locator"));
-                }
-            }
-        }
-    }
-    Ok(table)
-}
-
 fn export(
     state: &DtoState,
     db: &WorkspaceDatabase,
@@ -261,10 +204,9 @@ fn export(
             return Err("close and recover the Agent database before exporting".into());
         }
     }
-    let settings = toml::to_string(&portable(&dir)?).map_err(text)?;
     storage_core::validate_package_storage(&dir)?;
     let mut file = tempfile::tempfile().map_err(text)?;
-    package::encode(&dir, &driver, &settings, &mut file)?;
+    package::encode(&dir, &driver, &mut file)?;
     let length = file.metadata().map_err(text)?.len();
     file.rewind().map_err(text)?;
     let stream = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
@@ -279,61 +221,15 @@ fn export(
 
 fn unpack(file: &mut File, dir: &Path, roots: &ResourceRoots) -> Result<(String, PathBuf), String> {
     let driver = package::decode(file, dir)?;
-    let path = resource(roots, "driver", &driver)?;
+    if address::ParsedAddress::parse(&driver).map_err(text)?.kind != "driver" {
+        return Err("expected driver locator".into());
+    }
+    let path = address::resolve_file(&roots.driver, &driver)
+        .map_err(|_| format!("missing local Driver: {driver}"))?;
     tool_resource_core::read_tool(&path).map_err(text)?;
     storage_core::validate_package_storage(dir)?;
-    let mut settings = portable(dir)?;
-    let defaults =
-        agent_driver_core::read_initial_settings(&path.with_file_name("setting.toml"), 1024 * 1024)
-            .map_err(text)?;
-    let local = defaults
-        .parse::<toml::Table>()
-        .map_err(|_| "invalid local Driver settings")?;
-    for (key, value) in local {
-        if key == "initialization" {
-            continue;
-        }
-        if key == "wrappers" {
-            settings
-                .entry(key)
-                .or_insert_with(|| toml::Value::Table(Default::default()))
-                .as_table_mut()
-                .ok_or("invalid wrappers")?
-                .extend(value.as_table().ok_or("invalid local wrappers")?.clone());
-        } else {
-            settings.entry(key).or_insert(value);
-        }
-    }
-    settings.insert(
-        "initialization".into(),
-        toml::Value::Table(toml::Table::from_iter([(
-            "custom".into(),
-            toml::Value::Array(vec![]),
-        )])),
-    );
-    let mut missing = Vec::new();
-    for (key, kind) in [
-        ("tools", "tool"),
-        ("messages", "message"),
-        ("wrappers", "wrapper"),
-    ] {
-        if let Some(section) = settings.get(key) {
-            for locator in section.as_table().ok_or("invalid resource table")?.values() {
-                let locator = locator.as_str().ok_or("invalid locator")?;
-                if resource(roots, kind, locator).is_err() {
-                    missing.push(locator)
-                }
-            }
-        }
-    }
-    if !missing.is_empty() {
-        return Err(format!("missing local resources: {}", missing.join(", ")));
-    }
-    let settings = toml::to_string(&settings).map_err(text)?;
-    if settings.len() > 1024 * 1024 {
-        return Err("settings too large".into());
-    }
-    fs::write(dir.join("setting.toml"), settings).map_err(text)?;
+    // Leave setting.toml absent. On first start the local Driver supplies its
+    // config_path to agent:create, exactly as for a newly created Agent.
     Ok((driver, path))
 }
 
