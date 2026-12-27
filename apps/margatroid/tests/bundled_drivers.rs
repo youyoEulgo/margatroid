@@ -2073,6 +2073,11 @@ local options=execute({{path=[[.\src/ui]]}})
 assert(options.project_root==[[\\?\C:\project\src\ui]])
 assert(options.config_path==[[\\?\C:\driver\setting.toml]])
 assert(options.ui_path==[[\\?\C:\driver\ui]])
+margatroid.context.project_root = options.project_root
+local child=execute({{instructions='child', path=[[下级/deep\文档]]}})
+assert(child.project_root==[[\\?\C:\project\src\ui\下级\deep\文档]])
+assert(child.ui_path==[[\\?\C:\driver\subagent-ui]])
+assert(child.config_path==options.config_path)
 for _,path in ipairs({{[[..\escape]],[[D:\other]],[[C:other]],[[\root]],[[\\host\share]]}}) do
  assert(not pcall(execute,{{path=path}}))
 end

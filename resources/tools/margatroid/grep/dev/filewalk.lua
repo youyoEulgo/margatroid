@@ -53,6 +53,8 @@ local function add_rules(rules, directory, filename, priority, source)
 end
 local function global_ignore()
     local home = os.getenv("HOME")
+    if windows and (not home or home == "") then home = os.getenv("USERPROFILE") end
+    if home == "" then home = nil end
     local xdg = os.getenv("XDG_CONFIG_HOME")
     if not xdg or xdg == "" then xdg = home and join(home, ".config") end
     local configured
