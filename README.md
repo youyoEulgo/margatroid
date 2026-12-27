@@ -24,12 +24,20 @@ cd margatroid
 & "$env:USERPROFILE\.margatroid\bin\margatroid.exe"
 ```
 
-自定义 `MARGATROID_HOME` 时请指定本机绝对路径，使用安装完成时打印的路径启动。看到 `Webui` 地址后用浏览器打开。更新前先停止服务。
+自定义 `MARGATROID_HOME` 时请指定本机绝对路径，使用安装完成时打印的路径启动。看到 `Webui` 地址后用浏览器打开。
+
+开发时在仓库根目录运行：
+
+```powershell
+.\install.cmd --update-resources
+```
+
+脚本构建工作台、两个 Driver 页面和 Rust release 程序，更新程序及同名资源（会覆盖资源的本地修改）。看到 `Installation complete` 后，在原服务终端按 `Ctrl+C`，再运行上面的启动命令。更新期间请暂停新任务。运行中的旧程序会暂时改名，在重启后的下一次安装时清理。若已完成构建，可加 `--skip-build`。
 
 | 选项 | 用途 |
 | --- | --- |
 | `--skip-build` | 复用 `target\release` 下的四个程序及两个 Driver 的 `dist\index.html`，安装脚本仍需要 Bun |
-| `--mxc-archive <文件>` | 使用本地 `mxc-sdk-1.3.0.tgz`。默认从官方包仓库下载，安装前校验归档和程序的 SHA-256 并探测主机支持 |
+| `--mxc-archive <文件>` | 使用本地 `mxc-sdk-1.3.0.tgz`。未指定时复用通过 SHA-256 校验的 MXC 程序及许可证，缺失或不匹配时从官方包仓库下载。每次均探测主机支持 |
 | `--update-resources` | 覆盖同名资源及其本地修改。升级旧版 Windows Wrapper 时用此选项成套更新脚本与策略 |
 | `--help` | 查看用法 |
 
