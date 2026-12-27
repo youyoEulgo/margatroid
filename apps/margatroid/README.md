@@ -52,3 +52,4 @@ Linux/glibc 下，服务默认使用 2 个分配区，mmap 阈值为 256 KiB。`
 - [bundled_drivers.rs](tests/bundled_drivers.rs)：随包 Driver、资源及模型文件 API。
 - [mcp_update.rs](tests/mcp_update.rs)：MCP 注册更新与初始化指令保存。
 - [web_tools.rs](tests/web_tools.rs)：随包 Web 工具请求与结果处理。
+- [extensions.mjs](tests/extensions.mjs)：用临时主目录和本地 stdio 回显服务验证中文 Skill、MCP 注册、更新和 Agent 重启恢复。构建 `margatroid` 和 `mcp-client` 后，从仓库根运行 `bun apps/margatroid/tests/extensions.mjs`，可追加二进制目录（默认 `target/release`）。测试仅在临时配置中关闭 Wrapper，无需模型或外部 MCP 服务。

@@ -1,3 +1,5 @@
+#[path = "../../../tests/fixture.rs"]
+mod fixture;
 use super::*;
 use std::time::Duration;
 
@@ -7,6 +9,9 @@ fn setup() -> (Lua, ProcessRegistry) {
 
 fn setup_at(root: std::path::PathBuf) -> (Lua, ProcessRegistry) {
     let lua = Lua::new();
+    lua.globals()
+        .set("fixture", fixture::program().to_str().unwrap())
+        .unwrap();
     let (registry, process_start) = install_process(&lua, root.clone()).unwrap();
     let object = crate::host::Margatroid::install(
         &lua,
@@ -25,14 +30,17 @@ fn setup_at(root: std::path::PathBuf) -> (Lua, ProcessRegistry) {
     (lua, registry)
 }
 
-async fn python(lua: &Lua, code: &str) -> ProcessSession {
-    let arguments = vec!["-u", "-c", code];
+async fn run(lua: &Lua, args: &[&str]) -> ProcessSession {
+    spawn(lua, fixture::program().to_str().unwrap(), args).await
+}
+
+async fn spawn(lua: &Lua, program: &str, args: &[&str]) -> ProcessSession {
     let constructor: mlua::Function = lua
         .load("return function(program, args) return margatroid.process:start(program, args) end")
         .eval()
         .unwrap();
     let userdata: mlua::AnyUserData = constructor
-        .call_async(("/usr/bin/python3", arguments))
+        .call_async((program, args.to_vec()))
         .await
         .unwrap();
     userdata.borrow::<ProcessSession>().unwrap().clone()
@@ -56,11 +64,11 @@ async fn drain<R: AsyncRead + Unpin>(
 async fn constructor_requires_program_and_argument_vector() {
     let (lua, registry) = setup();
     for expression in [
-        "margatroid.process:start({program='/bin/true', arguments={}})",
-        "margatroid.process:start('/bin/true')",
+        "margatroid.process:start({program=fixture, arguments={}})",
+        "margatroid.process:start(fixture)",
         "margatroid.process:start('', {})",
-        "margatroid.process:start('/bin/true' .. string.char(0), {})",
-        "margatroid.process:start('/bin/true', {string.char(0)})",
+        "margatroid.process:start(fixture .. string.char(0), {})",
+        "margatroid.process:start(fixture, {string.char(0)})",
     ] {
         assert!(
             lua.load(expression).exec_async().await.is_err(),
@@ -100,7 +108,7 @@ async fn real_echo_output_survives_wait_before_read() {
     let (lua, registry) = setup();
     lua.load(
         r#"
-        local p=margatroid.process:start('/bin/echo', {'hello process'})
+        local p=margatroid.process:start(fixture, {'print', 'hello process\n'})
         assert(p:wait().exit_code==0)
         local out=''
         while true do local r=p:read(); out=out..r.data; if r.eof then break end end
@@ -118,7 +126,7 @@ async fn real_echo_output_survives_wait_before_read() {
 #[tokio::test]
 async fn binary_echo_and_stderr_are_independent_and_wait_is_concurrent() {
     let (lua, registry) = setup();
-    let session = python(&lua, "import sys\nn=65536\ndata=sys.stdin.buffer.read(n)\nsys.stdout.buffer.write(data)\nsys.stdout.buffer.flush()\nsys.stderr.buffer.write(bytes(range(256))*256)\nsys.stderr.buffer.flush()\nsys.exit(7)").await;
+    let session = run(&lua, &["bulk"]).await;
     let bytes: Vec<u8> = (0..65536).map(|n| n as u8).collect();
     let (written, stdout, stderr, status) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
@@ -141,9 +149,11 @@ async fn binary_echo_and_stderr_are_independent_and_wait_is_concurrent() {
 #[tokio::test]
 async fn lua_userdata_preserves_invalid_utf8_nuls_eof_and_status() {
     let (lua, registry) = setup();
-    tokio::time::timeout(Duration::from_secs(5), lua.load(r#"
-        local p = margatroid.process:start('/usr/bin/python3', {'-u','-c',
-            'import sys; b=sys.stdin.buffer.read(4); sys.stdout.buffer.write(b); sys.stderr.buffer.write(b)'})
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        lua.load(
+            r#"
+        local p = margatroid.process:start(fixture, {'binary'})
         local expected = string.char(0,255,128,10)
         p:write(expected)
         local out, err = '', ''
@@ -154,7 +164,13 @@ async fn lua_userdata_preserves_invalid_utf8_nuls_eof_and_status() {
         assert(status.exit_code==0 and status.signal==nil)
         assert(p:read().eof and p:read_stderr().eof)
         p:close(); p:close()
-    "#).exec_async()).await.unwrap().unwrap();
+    "#,
+        )
+        .exec_async(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     registry.cleanup().await.unwrap();
 }
 
@@ -168,7 +184,8 @@ async fn cancelled_partial_write_resumes_same_frame_and_rejects_different_bytes(
         "import fcntl,os,sys,time\nfcntl.fcntl(sys.stdin.fileno(),fcntl.F_SETPIPE_SZ,4096)\nsys.stdout.buffer.write(b'ready'); sys.stdout.buffer.flush()\nwhile not os.path.exists({:?}): time.sleep(0.001)\ndata=sys.stdin.buffer.read(131072)\nsys.stdout.buffer.write(data); sys.stdout.buffer.flush()",
         gate.to_str().unwrap()
     );
-    let session = python(&lua, &code).await;
+    // F_SETPIPE_SZ is specific to this Linux-only partial-write test.
+    let session = spawn(&lua, "/usr/bin/python3", &["-u", "-c", &code]).await;
     let (ready, eof) = read_pipe(&session.inner.stdout, &session.inner.close)
         .await
         .unwrap();
@@ -228,9 +245,11 @@ async fn cancelled_partial_write_resumes_same_frame_and_rejects_different_bytes(
 #[tokio::test]
 async fn lua_wait_any_concurrently_reads_stderr_waits_and_writes_one_session() {
     let (lua, registry) = setup();
-    let result = tokio::time::timeout(Duration::from_secs(5), lua.load(r#"
-        local p=margatroid.process:start('/usr/bin/python3', {'-u','-c',
-            'import sys; b=sys.stdin.buffer.read(4); sys.stdout.buffer.write(b); sys.stderr.buffer.write(b)'})
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        lua.load(
+            r#"
+        local p=margatroid.process:start(fixture, {'binary'})
         local bytes=string.char(0,255,128,10)
         local operations={
             stdout=function() return p:read() end,
@@ -247,7 +266,11 @@ async fn lua_wait_any_concurrently_reads_stderr_waits_and_writes_one_session() {
         assert(got.stdout.data==bytes and got.stderr.data==bytes)
         assert(got.wait.exit_code==0 and got.write)
         p:close()
-    "#).exec_async()).await;
+    "#,
+        )
+        .exec_async(),
+    )
+    .await;
     registry.cleanup().await.unwrap();
     result.unwrap().unwrap();
 }
@@ -255,12 +278,20 @@ async fn lua_wait_any_concurrently_reads_stderr_waits_and_writes_one_session() {
 #[tokio::test]
 async fn close_interrupts_concurrent_wait_read_and_backpressured_write() {
     let (lua, registry) = setup();
-    let session = python(&lua, "import time; time.sleep(60)").await;
+    let session = run(&lua, &["hold"]).await;
     let bytes = vec![0; 1024 * 1024];
     let (read, write, status, closed) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
             read_pipe(&session.inner.stdout, &session.inner.close),
-            session.write(&bytes),
+            async {
+                // Windows can buffer a whole write before the child consumes it.
+                // Keep feeding bounded frames until the pipe applies backpressure.
+                loop {
+                    if let Err(error) = session.write(&bytes).await {
+                        break error;
+                    }
+                }
+            },
             session.wait(),
             async {
                 tokio::task::yield_now().await;
@@ -271,8 +302,10 @@ async fn close_interrupts_concurrent_wait_read_and_backpressured_write() {
     .await
     .unwrap();
     assert_eq!(read.unwrap_err().kind, Kind::Closed);
-    assert_eq!(write.unwrap_err().kind, Kind::Closed);
+    assert_eq!(write.kind, Kind::Closed);
     closed.unwrap();
+    #[cfg(windows)]
+    assert!(!status.unwrap().success());
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -284,8 +317,8 @@ async fn close_interrupts_concurrent_wait_read_and_backpressured_write() {
 #[tokio::test]
 async fn worker_cleanup_after_cancelled_lua_reaps_every_session_and_closes_admission() {
     let (lua, registry) = setup();
-    let first = python(&lua, "import time; time.sleep(60)").await;
-    let second = python(&lua, "import time; time.sleep(60)").await;
+    let first = run(&lua, &["hold"]).await;
+    let second = run(&lua, &["hold"]).await;
     lua.globals()
         .set("p", lua.create_userdata(first.clone()).unwrap())
         .unwrap();
@@ -298,15 +331,19 @@ async fn worker_cleanup_after_cancelled_lua_reaps_every_session_and_closes_admis
         .await
         .unwrap()
         .unwrap();
-    assert!(first.wait().await.unwrap().code().is_none());
-    assert!(second.wait().await.unwrap().code().is_none());
+    for session in [&first, &second] {
+        let status = session.wait().await.unwrap();
+        assert!(!status.success());
+        #[cfg(unix)]
+        assert!(status.code().is_none());
+    }
     let input = first.inner.stdin.lock().await;
     assert!(input.stdin.is_none());
     assert!(input.pending.is_none());
     drop(input);
     assert!(second.inner.stdout.lock().await.is_none());
     assert!(
-        lua.load("margatroid.process:start('/bin/true', {})")
+        lua.load("margatroid.process:start(fixture, {})")
             .exec_async()
             .await
             .is_err()
@@ -317,12 +354,8 @@ async fn worker_cleanup_after_cancelled_lua_reaps_every_session_and_closes_admis
 #[tokio::test]
 async fn output_is_preserved_across_sessions_and_delayed_reads() {
     let (lua, registry) = setup();
-    let first = python(
-        &lua,
-        "import sys; sys.stdout.write('a'*256); sys.stderr.write('b'*256)",
-    )
-    .await;
-    let second = python(&lua, "print('second', end='')").await;
+    let first = run(&lua, &["split"]).await;
+    let second = run(&lua, &["print", "second"]).await;
     assert_eq!(first.wait().await.unwrap().code(), Some(0));
     assert_eq!(second.wait().await.unwrap().code(), Some(0));
     assert_eq!(
@@ -345,17 +378,20 @@ async fn program_path_and_argv_are_literal_and_cwd_is_project_root() {
     let directory = tempfile::tempdir().unwrap();
     let (lua, registry) = setup_at(directory.path().to_owned());
     lua.globals()
-        .set("expected", directory.path().to_str().unwrap())
+        .set(
+            "expected",
+            directory.path().canonicalize().unwrap().to_str().unwrap(),
+        )
         .unwrap();
     lua.load(
         r#"
-        local p=margatroid.process:start('/usr/bin/python3', {'-c',
-            'import os,sys; print(os.getcwd()); print(sys.argv[1])', '$(echo unsafe); *'})
+        local p=margatroid.process:start(fixture, {'cwd', '$(echo unsafe); *'})
         local out=''
         while true do local r=p:read(); out=out..r.data; if r.eof then break end end
         assert(out==expected..'\n$(echo unsafe); *\n')
         assert(p:wait().exit_code==0)
-        assert(not pcall(function() margatroid.process:start('python3', {}) end))
+        local name = margatroid.context.platform.family == 'windows' and 'cmd.exe' or 'sh'
+        assert(not pcall(function() margatroid.process:start(name, {}) end))
     "#,
     )
     .exec_async()

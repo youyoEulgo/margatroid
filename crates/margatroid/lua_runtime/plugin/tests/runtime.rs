@@ -1,3 +1,5 @@
+#[path = "../../tests/fixture.rs"]
+mod process_fixture;
 use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
 use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
@@ -1075,22 +1077,30 @@ async fn automatic_lua_can_finish_without_agent_storage() {
 #[tokio::test]
 async fn driver_can_use_shared_data_files_processes_and_wait_any() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
-    let instance = fixture.start(r#"
+    let mut environment = fixture.environment();
+    environment.globals.insert(
+        "fixture".into(),
+        LuaBinding::Value(LuaValue::String(
+            process_fixture::program().to_str().unwrap().into(),
+        )),
+    );
+    let mut reply = fixture.start_request(r#"
         local value = margatroid.data:decode('json', '{"hello":"world"}')
         assert(value.hello == 'world')
         assert(margatroid.data:decode('base64', margatroid.data:encode('base64', 'payload')) == 'payload')
         margatroid.files:write('driver.txt', 'content')
         assert(margatroid.files:read('driver.txt') == 'content')
-        local process = margatroid.process:start('/usr/bin/printf', {'process works'})
+        local process = margatroid.process:start(fixture, {'print', 'process works'})
         local winner, output = margatroid:wait_any({stdout=function() return process:read() end})
         assert(winner == 'stdout' and output.data == 'process works')
         assert(process:wait().exit_code == 0)
-        local running = margatroid.process:start('/bin/cat', {})
+        local running = margatroid.process:start(fixture, {'stream'})
         running:write('still running')
         assert(running:read().data == 'still running')
         assert(margatroid.agent:ready())
         margatroid:wait('/test/runtime')
-    "#).await.unwrap();
+    "#, environment);
+    let instance = drive(&mut fixture.app, &mut reply).await.unwrap();
     fixture.stop(instance).await.unwrap();
     fixture.close().await;
 }
@@ -1247,7 +1257,8 @@ async fn standalone_entries_receive_fresh_argument_and_no_registration_binding()
         ),
     );
     environment.globals.insert("argument".into(),LuaBinding::Value(LuaValue::from_json(json!({
-        "node_name":"runtime","alias":"Fixture","path":".","nested":{"value":42},"binding":"caller"
+        "node_name":"runtime","alias":"Fixture","path":".","nested":{"value":42},"binding":"caller",
+        "expected_root":fixture._directory.path()
     })).unwrap()));
     let (sender, mut reply) = oneshot::channel();
     fixture.app.world().send_event(StartDriverLuaVm {
@@ -1259,7 +1270,7 @@ async fn standalone_entries_receive_fresh_argument_and_no_registration_binding()
             function configure(argument, binding)
                 assert(binding == nil and argument.binding == 'caller')
                 assert(argument.node_name=='runtime' and argument.nested.value==42)
-                assert(margatroid.context.project_root:sub(1,1)=='/')
+                assert(margatroid.context.project_root == argument.expected_root)
                 assert(margatroid.context.arguments == nil and margatroid.context.binding == nil)
                 argument.nested.value=0
                 return {timeout_ms=0}
