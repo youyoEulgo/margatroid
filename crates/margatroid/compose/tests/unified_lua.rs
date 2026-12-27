@@ -104,6 +104,7 @@ impl Harness {
             std::fs::create_dir_all(root.path().join(directory)).unwrap();
         }
         let mut app = build_app(ApplicationOptions {
+            resource_root: root.path().into(),
             data_root: root.path().into(),
             runner_path,
         })

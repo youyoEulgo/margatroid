@@ -71,6 +71,7 @@ async fn fixture() -> (tempfile::TempDir, App, Entity) {
     let root = tempfile::tempdir().unwrap();
     prepare_root(root.path());
     let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
         data_root: root.path().into(),
         runner_path: runner(),
     })
@@ -221,6 +222,7 @@ async fn shutdown_fast_forwards_delayed_events_after_startup_and_drains_follow_u
     let root = tempfile::tempdir().unwrap();
     prepare_root(root.path());
     let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
         data_root: root.path().into(),
         runner_path: runner(),
     })
@@ -381,6 +383,7 @@ async fn shutdown_before_first_tick_waits_startup_load_and_keeps_existing_data()
     .unwrap();
     database.close().unwrap();
     let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
         data_root: root.path().into(),
         runner_path: runner(),
     })
@@ -410,6 +413,7 @@ async fn shutdown_settles_already_queued_create_before_closing_its_new_entity() 
     let root = tempfile::tempdir().unwrap();
     prepare_root(root.path());
     let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
         data_root: root.path().into(),
         runner_path: runner(),
     })

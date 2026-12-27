@@ -48,7 +48,7 @@ usage() {
   --update-resources  覆盖安装目录内的同名资源（包括本地修改）
 
 路径：主程序安装到 $HOME/.local/bin/margatroid。
-数据和资源目录由 MARGATROID_HOME 指定（绝对路径，默认 $HOME/.margatroid）。
+资源目录由 MARGATROID_HOME 指定（默认 $HOME/.margatroid），数据目录由 MARGATROID_DATA 指定（默认跟随资源目录）。
 
 示例：
   ./install.sh
@@ -335,5 +335,5 @@ install_file "$PROJECT_ROOT/ui/driver/dist/index.html" "$DRIVER_DIR/ui/index.htm
 install_file "$PROJECT_ROOT/ui/subagent/dist/index.html" "$DRIVER_DIR/subagent-ui/index.html" 644
 INSTALL_STAGE='MCP client installation'
 install_file "$PROJECT_ROOT/target/release/mcp-client" "$DATA_ROOT/tools/margatroid/mcp-register/dev/bin/mcp-client" executable
-make_directory "$DATA_ROOT/workspaces"
+if [[ ! ${MARGATROID_DATA+x} ]]; then make_directory "$DATA_ROOT/workspaces"; fi
 printf 'Installation complete. Start %s/margatroid\n' "$COMMAND_BIN_DIR"

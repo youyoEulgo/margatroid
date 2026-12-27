@@ -4,7 +4,7 @@ Identify the serving machine, intended clients and any proxy. Use known values f
 
 ## Make the smallest change
 
-Use the startup log's `data directory` to find `config.toml`; default `~/.margatroid`, overridden by absolute `MARGATROID_HOME`. Request only the redacted `[server]` section. Preserve unrelated settings. Confirm authorization for edits and the interruption before restarting.
+Use the startup log's `data directory` to find `config.toml`; default `~/.margatroid` for source installs or `%APPDATA%\Margatroid` for packaged Windows, overridden by absolute `MARGATROID_DATA`. Request only the redacted `[server]` section. Preserve unrelated settings. Confirm authorization for edits and the interruption before restarting.
 
 Local default:
 

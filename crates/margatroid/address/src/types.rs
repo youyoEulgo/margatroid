@@ -70,8 +70,8 @@ pub struct ResourceRoots {
     pub wrapper: PathBuf,
 }
 impl ResourceRoots {
-    pub fn new(data_root: impl AsRef<Path>) -> Self {
-        let root = data_root.as_ref();
+    pub fn new(resource_root: impl AsRef<Path>) -> Self {
+        let root = resource_root.as_ref();
         Self {
             driver: root.join("agent-drivers"),
             tool: root.join("tools"),

@@ -34,12 +34,12 @@ main()
 
 私有：
 ```text
-margatroid_home() -> Result<PathBuf, Error>
-    行为：显式MARGATROID_HOME要求绝对路径；省略时读取HOME或Windows USERPROFILE并拼接.margatroid，结果要求绝对路径。
+Layout::resolve(exe, desktop) -> IoResult<Layout>
+    行为：资源根与数据根均要求绝对路径。Windows 发行版按可执行文件位置和 APPDATA 定位，源码版默认共用用户目录下的 .margatroid。
 
-initialize_home(root: &Path) -> IoResult<()>
+initialize_home(resources: &Path, root: &Path) -> IoResult<()>
     行为：
-        create_dir_all创建根、bin、workspaces、agent-drivers、messages、wrappers、tools
+        在数据根创建workspaces；仅在两根相同时补齐bin、agent-drivers、messages、wrappers、tools、skills
         对config.toml、models.toml分别以create_new创建；Unix使用0600权限，写入后sync_all
         config初值为server.bind=127.0.0.1:3939；models初值为models=[]
         已存在普通文件保留原始内容，由各领域加载器校验；路径为目录等类型时返回InvalidInput
@@ -52,8 +52,8 @@ configure_allocator()--仅用于 Linux GNU 主程序
 run() -> Result<(), Error>
     行为：
         Linux GNU先调用configure_allocator；其他平台保持系统分配器默认设置。
-        在运行时和App线程创建前解析margatroid_home并设置进程MARGATROID_HOME；PATH保持启动环境。构造ApplicationOptions，data_root取该根，runner_path取current_exe
-        initialize_home(data_root)仅补齐缺失运行结构和最小配置
+        在运行时和App线程创建前设置进程MARGATROID_HOME和MARGATROID_DATA；PATH保持启动环境。构造ApplicationOptions，分别传入资源根、数据根和current_exe
+        initialize_home(resource_root, data_root)仅补齐缺失运行结构和最小配置
         app = compose::build_app(options)；启动和退出诊断直接走tracing，遵守配置级别与过滤
         创建信号监听运行时，安装listen_for_shutdown
         app.run_until(stopping.load)

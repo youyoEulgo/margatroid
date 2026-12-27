@@ -86,6 +86,7 @@ fn daemon_initializes_missing_models_and_runtime_directories_with_default_home()
             if cfg!(windows) { "USERPROFILE" } else { "HOME" },
             home.path(),
         )
+        .env_remove("MARGATROID_DATA")
         .env_remove("MARGATROID_HOME");
     let root = home.path().join(".margatroid");
     start_and_wait(&mut command, &root);
@@ -98,6 +99,7 @@ fn daemon_uses_explicit_application_home_without_requiring_user_home() {
     let root = directory.path().join("application");
     let mut command = Command::new(env!("CARGO_BIN_EXE_margatroid"));
     command
+        .env_remove("MARGATROID_DATA")
         .env("MARGATROID_HOME", &root)
         .env_remove("HOME")
         .env_remove("USERPROFILE");
@@ -113,6 +115,7 @@ fn daemon_preserves_invalid_existing_configuration_and_reports_the_error() {
     let invalid = "[invalid TOML document";
     std::fs::write(root.join("config.toml"), invalid).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
+        .env_remove("MARGATROID_DATA")
         .env("MARGATROID_HOME", &root)
         .output()
         .unwrap();
@@ -129,6 +132,7 @@ fn daemon_rejects_relative_application_home_before_creating_directories() {
     let directory = tempfile::tempdir().unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
         .current_dir(directory.path())
+        .env_remove("MARGATROID_DATA")
         .env("MARGATROID_HOME", "relative")
         .output()
         .unwrap();
@@ -136,4 +140,62 @@ fn daemon_rejects_relative_application_home_before_creating_directories() {
     assert!(String::from_utf8_lossy(&result.stderr)
         .contains("MARGATROID_HOME must be an absolute path"));
     assert!(!directory.path().join("relative").exists());
+}
+
+#[test]
+fn relative_data_is_rejected_before_initializing_either_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_margatroid"))
+        .current_dir(temp.path())
+        .env("MARGATROID_HOME", temp.path().join("resources"))
+        .env("MARGATROID_DATA", "relative")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("MARGATROID_DATA must be an absolute path"));
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn packaged_server_initializes_only_the_roaming_data_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let install = temp.path().join("自选位置/Program Files/Margatroid");
+    let roaming = temp.path().join("用户/Roaming");
+    let data = roaming.join("Margatroid");
+    std::fs::create_dir_all(install.join("bin")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let exe = install.join("bin/margatroid-server.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_margatroid"), &exe).unwrap();
+    std::fs::write(data.join("config.toml"), "[server]\nbind='127.0.0.1:0'\n").unwrap();
+    let mut child = Daemon(
+        Command::new(exe)
+            .arg("--desktop-parent")
+            .current_dir(temp.path())
+            .env_remove("MARGATROID_HOME")
+            .env_remove("MARGATROID_DATA")
+            .env("APPDATA", &roaming)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !data.join("models.toml").is_file() {
+        assert!(child.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(data.join("workspaces").is_dir());
+    assert_eq!(std::fs::read_dir(&data).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(&install).unwrap().count(), 1);
+    drop(child.0.stdin.take());
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }

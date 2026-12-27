@@ -72,6 +72,7 @@ async fn fixture() -> (tempfile::TempDir, App, Entity) {
     let root = tempfile::tempdir().unwrap();
     prepare_root(root.path());
     let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
         data_root: root.path().into(),
         runner_path: runner(),
     })

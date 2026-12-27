@@ -1,11 +1,10 @@
+#[path = "../../layout.rs"]
+mod layout;
 use app_runtime_plugin::{AppRunExt, RuntimeHandle};
 use compose::{build_app, ApplicationOptions};
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 fn main() {
     if std::env::args().nth(1).is_some_and(|arg| {
@@ -25,36 +24,25 @@ fn main() {
         std::process::exit(1);
     }
 }
-fn margatroid_home() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
-    let root = match std::env::var_os("MARGATROID_HOME") {
-        Some(value) => PathBuf::from(value),
-        None => {
-            let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            PathBuf::from(
-                std::env::var_os(variable).ok_or_else(|| format!("{variable} is not set"))?,
-            )
-            .join(".margatroid")
-        }
-    };
-    if !root.is_absolute() {
-        return Err("MARGATROID_HOME must be an absolute path".into());
-    }
-    Ok(root)
-}
-
-fn initialize_home(root: &std::path::Path) -> std::io::Result<()> {
+fn initialize_home(resources: &std::path::Path, root: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
-    for directory in [
-        "",
-        "bin",
-        "workspaces",
-        "agent-drivers",
-        "messages",
-        "wrappers",
-        "tools",
-    ] {
-        std::fs::create_dir_all(root.join(directory))?;
+    if resources == root {
+        for directory in [
+            "bin",
+            "agent-drivers",
+            "messages",
+            "wrappers",
+            "tools",
+            "skills",
+        ] {
+            std::fs::create_dir_all(resources.join(directory))?;
+        }
+    } else if !resources.is_dir() {
+        return Err(std::io::Error::other(
+            "MARGATROID_HOME must be an existing resource directory",
+        ));
     }
+    std::fs::create_dir_all(root.join("workspaces"))?;
     for (name, content) in [
         ("config.toml", "[server]\nbind = \"127.0.0.1:3939\"\n"),
         ("models.toml", "models = []\n"),
@@ -120,20 +108,23 @@ fn configure_allocator() {
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     configure_allocator();
-    let data_root = margatroid_home()?;
-    // Startup is still single-threaded; children inherit the resolved root, with PATH unchanged.
-    std::env::set_var("MARGATROID_HOME", &data_root);
+    let runner_path = std::env::current_exe()?;
+    let roots = layout::Layout::resolve(&runner_path, false)?;
+    // Publish both roots before any worker threads start.
+    std::env::set_var("MARGATROID_HOME", &roots.resources);
+    std::env::set_var("MARGATROID_DATA", &roots.data);
+    initialize_home(&roots.resources, &roots.data)?;
     let options = ApplicationOptions {
-        data_root,
-        runner_path: std::env::current_exe()?,
+        resource_root: roots.resources,
+        data_root: roots.data,
+        runner_path,
     };
-    let data_root = options.data_root.clone();
-    initialize_home(&data_root)?;
-    let mut app = build_app(options)?;
+    let mut app = build_app(options.clone())?;
     tracing::info!(
         "margatroid: starting (data directory: {})",
-        data_root.display()
+        options.data_root.display()
     );
+    tracing::info!("resource directory: {}", options.resource_root.display());
     let server = app
         .world()
         .get_resource::<axum_plugin::AxumHandle>()
@@ -150,9 +141,24 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .get_resource::<RuntimeHandle>()
         .expect("application runtime installed")
         .clone();
+    // Only an explicitly managed child watches its private stdin pipe. The
+    // desktop closes the write end on quit (also on crash); normal CLI and
+    // worker processes keep their existing stdin and signal semantics.
+    let desktop =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-parent"));
+    if desktop {
+        let stop = stopping.clone();
+        let wake = handle.clone();
+        std::thread::Builder::new()
+            .name("desktop-parent".into())
+            .spawn(move || {
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                request_shutdown(&stop, &wake);
+            })?;
+    }
     let listener = {
         let _entered = runtime.enter();
-        listen_for_shutdown(stopping.clone(), handle)?
+        listen_for_shutdown(stopping.clone(), handle.clone())?
     };
     app.run_until(|| {
         if stopping.load(Ordering::Acquire) || server.is_stopped() {
@@ -171,6 +177,16 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             tracing::info!("margatroid: started successfully (listening on {address})");
             tracing::info!("Webui:  http://{browser_address}/");
             tracing::info!("WebSocket: ws://{browser_address}/ws");
+            if desktop {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                if writeln!(out, "MARGATROID_READY {browser_address}")
+                    .and_then(|_| out.flush())
+                    .is_err()
+                {
+                    request_shutdown(&stopping, &handle);
+                }
+            }
             reported.set(true);
         }
         false
@@ -254,7 +270,7 @@ mod tests {
     fn initial_home_contains_empty_routes_and_only_runtime_structure() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("application");
-        initialize_home(&root).unwrap();
+        initialize_home(&root, &root).unwrap();
         for directory in [
             "bin",
             "workspaces",
@@ -293,14 +309,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let custom = "[server]\nbind='127.0.0.1:0'\n";
         std::fs::write(root.path().join("config.toml"), custom).unwrap();
-        initialize_home(root.path()).unwrap();
+        initialize_home(root.path(), root.path()).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.path().join("config.toml")).unwrap(),
             custom
         );
         let invalid = "existing invalid model document";
         std::fs::write(root.path().join("models.toml"), invalid).unwrap();
-        initialize_home(root.path()).unwrap();
+        initialize_home(root.path(), root.path()).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.path().join("models.toml")).unwrap(),
             invalid
@@ -313,7 +329,9 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             std::fs::create_dir(root.path().join(name)).unwrap();
             assert_eq!(
-                initialize_home(root.path()).unwrap_err().kind(),
+                initialize_home(root.path(), root.path())
+                    .unwrap_err()
+                    .kind(),
                 std::io::ErrorKind::InvalidInput
             );
             assert!(root.path().join(name).is_dir());

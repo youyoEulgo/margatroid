@@ -6,6 +6,7 @@ fn assembly_reports_domain_and_path_before_starting_services() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("workspaces")).unwrap();
     let options = ApplicationOptions {
+        resource_root: root.path().to_owned(),
         data_root: root.path().to_owned(),
         runner_path: std::env::current_exe().unwrap(),
     };

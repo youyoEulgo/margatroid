@@ -55,7 +55,7 @@ install_tracing(level: LogLevel, filter: Option<&str>) -> Result<(), String>
 
 install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
     行为：以配置的log_level和log_filter调用install_tracing，失败映射为config领域及数据根下config.toml路径。
-        仅按options.data_root构造address::ResourceRoots并作为Resource插入World。
+        仅按options.resource_root构造address::ResourceRoots并作为Resource插入World。
         创建唯一Clients，只调用一次dto_plugin::sync_bindings(clients.clone())，取得共享AgentUpdateContext衍生的通用绑定包；WorkspaceSyncBinding与任务来源分别持有自己的视图。
         将唯一Clients、WorkspaceUpdateContext、AgentUpdateContext及推理和包装器core定义的ObserverFactory作为Resource插入同一World。DTO plugin持有网络探针和集合绑定状态，其他plugin仅使用core通用入口或装配方注入的回调。
         ClientPlugin和DtoPlugin复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
@@ -99,6 +99,7 @@ shutdown_application(app: &mut App) -> Future<Output = Result<(), ComposeError>>
 公开：
 ```text
 ApplicationOptions：应用装配参数
+    resource_root: PathBuf
     data_root: PathBuf
     runner_path: PathBuf
 ```

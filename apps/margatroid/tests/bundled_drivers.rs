@@ -182,6 +182,7 @@ async fn windows_mxc_wrapper_shell_smoke() {
         let mut child = command
             .env("MGA_TEST_SCRIPT", task.path().join("main.cmd"))
             .env("MGA_TEST_WORKER", &worker)
+            .env_remove("MARGATROID_DATA")
             .env("MARGATROID_HOME", &app)
             .env("MARGATROID_TASK_TEMP", task.path())
             .current_dir(&project)
@@ -721,6 +722,7 @@ mod mailbox_compaction {
                         .unwrap_or_else(|| env!("CARGO_BIN_EXE_margatroid").into()),
                 )
                 .env("HOME", home.path())
+                .env_remove("MARGATROID_DATA")
                 .env_remove("MARGATROID_HOME")
                 .stdout(output.try_clone().unwrap())
                 .stderr(output)
@@ -1933,6 +1935,7 @@ mod mailbox_compaction {
                     .unwrap_or_else(|| env!("CARGO_BIN_EXE_margatroid").into()),
             )
             .env("HOME", home.path())
+            .env_remove("MARGATROID_DATA")
             .env_remove("MARGATROID_HOME")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

@@ -63,6 +63,7 @@ fn original_websocket_reads_registered_workspaces_and_no_agents_after_real_task_
     if let Some(root) = std::env::var_os(CHILD_ROOT) {
         let root = PathBuf::from(root);
         let mut app = build_app(ApplicationOptions {
+            resource_root: root.clone(),
             data_root: root.clone(),
             runner_path: runner(),
         })

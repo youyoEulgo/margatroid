@@ -49,6 +49,8 @@ async function check() {
   const exe = process.platform === 'win32' ? '.exe' : '';
   const temp = fs.mkdtempSync(join(tmpdir(), 'margatroid-ext-'));
   const home = join(temp, '应用 home & !');
+  const data = join(temp, '用户数据');
+  fs.mkdirSync(data);
   const project = join(temp, '项目');
   const address = '/check/assistant';
   let daemon,
@@ -100,9 +102,9 @@ async function check() {
     await once(listener, 'listening');
     const host = `127.0.0.1:${listener.address().port}`;
     await new Promise((done) => listener.close(done));
-    fs.writeFileSync(join(home, 'config.toml'), `[server]\nbind='${host}'\n`);
+    fs.writeFileSync(join(data, 'config.toml'), `[server]\nbind='${host}'\n`);
     daemon = Bun.spawn([join(bin, `margatroid${exe}`)], {
-      env: { ...process.env, MARGATROID_HOME: home },
+      env: { ...process.env, MARGATROID_HOME: home, MARGATROID_DATA: data },
       stdout: 'ignore',
       stderr: 'inherit',
     });
@@ -135,6 +137,11 @@ async function check() {
       await call('demo-skill', { path: 'references/详情.md' }, '资源读取正常');
       await call('next_echo', { text: '中文回显' }, '中文回显');
       await request('agent.stop', { address });
+    }
+    assert.deepEqual(fs.readdirSync(data).sort(), ['config.toml', 'models.toml', 'workspaces']);
+    assert(fs.existsSync(join(data, 'workspaces/check/workspace.sqlite')));
+    for (const name of ['config.toml', 'models.toml', 'workspaces']) {
+      assert(!fs.existsSync(join(home, name)));
     }
     console.log('Skill and MCP registration, update and restart passed');
   } finally {

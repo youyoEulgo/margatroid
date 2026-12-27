@@ -131,8 +131,8 @@ ResourceRoots：文件资源根配置，Resource + Clone
     tool: PathBuf
     message: PathBuf
     wrapper: PathBuf
-    new(data_root: impl AsRef<Path>) -> Self
-        行为：仅以compose显式注入的data_root在内存中拼接agent-drivers/tools/messages/wrappers目录，路径独立于HOME。
+    new(resource_root: impl AsRef<Path>) -> Self
+        行为：仅以compose显式注入的resource_root在内存中拼接agent-drivers/tools/messages/wrappers目录，路径独立于HOME。
     root(&self, kind: &str) -> Result<&Path, AddressError>
         行为：返回四类根之一，其他类型返回InvalidPart。
 ResourceQuery：资源筛选，Clone + Default

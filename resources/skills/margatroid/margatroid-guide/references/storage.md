@@ -32,7 +32,7 @@ Start with the requested scope: a message version, project file, node setting or
 
 ### Map paths and references
 
-The service's startup `data directory` identifies `MARGATROID_HOME` (default `~/.margatroid`). For `/project/counter`, the workspace registration is `workspaces/project/workspace.sqlite`; ordinary node files are in `workspaces/project/agents/normal/counter/`. `setting.toml` here is persistent. Driver resources supply initial settings. Record the program version, project root and absolute Driver path.
+The service's startup `data directory` identifies `MARGATROID_DATA` (defaults to the resource root for source installs, `%APPDATA%\Margatroid` for packaged Windows). For `/project/counter`, the workspace registration is `workspaces/project/workspace.sqlite`; ordinary node files are in `workspaces/project/agents/normal/counter/`. `setting.toml` here is persistent. Driver resources supply initial settings. Record the program version, project root and absolute Driver path.
 
 `state.sqlite` stores immutable message pages plus snapshot mappings. `snapshots/@.sqlite` stores ordered Block indexes. Each named snapshot copies the complete index database, sharing this Agent's pool. Example: `recent=[1,2,3,4]`, `excerpt=[1,2]`. Replace the first recent message and only its pointer changes to page 5. Delete it and the pool still contains page 5. Restoring a snapshot archives the current index, then copies the saved index into the working position. A new message continues the existing pool. Disk cost includes old pages, media and copied indexes; compaction reduces model input.
 

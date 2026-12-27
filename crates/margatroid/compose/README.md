@@ -1,26 +1,29 @@
 # compose
 
-`compose` 把Margatroid各领域装配成完整后端。嵌入应用、开发新的启动入口或编写端到端测试时，可通过这个crate创建应用并管理退出。
+`compose` 负责创建和关闭 Margatroid 后端。要把服务嵌入其他应用，或编写端到端测试，可以直接调用 `build_app`。
 
 ## 创建后端
 
-`ApplicationOptions` 提供两个路径：`data_root` 指向准备好的数据目录，`runner_path` 指向实际工具运行器。主程序将自身作为运行器，独立的 `tool_runner` 也实现相同的私有进程入口。
+调用前，先准备好三个路径：
+
+- `resource_root`：存放 Driver、工具、提示词和包装器的目录。
+- `data_root`：存放 `config.toml`、`models.toml` 和 `workspaces/` 的目录。它可以和 `resource_root` 指向同一目录。
+- `runner_path`：运行工具的可执行文件。主程序使用自身，也可以指定独立的 `tool_runner`。
 
 ```rust,no_run
 use compose::{build_app, ApplicationOptions};
 use std::path::PathBuf;
 
 fn create_backend(
+    resource_root: PathBuf,
     data_root: PathBuf,
     runner_path: PathBuf,
 ) -> Result<core_plugin::App, compose::ComposeError> {
-    build_app(ApplicationOptions { data_root, runner_path })
+    build_app(ApplicationOptions { resource_root, data_root, runner_path })
 }
 ```
 
-装配读取 `config.toml` 和 `models.toml`，取得监听配置、工具预算及模型路由，再安装运行时、HTTP服务、领域插件和Web UI。数据目录中的资源根分别指向Driver、工具、提示词和包装器目录。
-
-应用启动入口负责创建初始目录，安装器负责部署配置及资源。[主程序](../../../apps/margatroid/src/main.rs)展示了创建目录、运行应用、打印地址和响应退出信号的完整流程。
+`build_app` 读取服务和模型配置，不会替你创建配置文件或安装资源。[主程序](../../../apps/margatroid/src/main.rs) 展示了如何在首次启动时创建数据目录、写入默认配置，以及在退出时关闭服务。
 
 `build_app` 在安装插件前初始化进程级 `tracing`，以紧凑格式写入 stderr。`config.toml` 中的 `log.filter` 优先于 `log.level`。绑定 Agent 的日志沿用 Agent 存储与提交探针。
 

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use workspace_plugin::WorkspacePlugin;
 #[derive(Clone, Debug)]
 pub struct ApplicationOptions {
+    pub resource_root: PathBuf,
     pub data_root: PathBuf,
     pub runner_path: PathBuf,
 }

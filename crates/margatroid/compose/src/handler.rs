@@ -8,6 +8,11 @@ use std::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
 pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, ComposeError> {
+    let resource_root = std::fs::canonicalize(&options.resource_root)
+        .map_err(|e| ComposeError::new("resources", &options.resource_root, e.to_string()))?;
+    if !resource_root.is_dir() {
+        return Err(ComposeError::new("resources", resource_root, "expected a resource directory"));
+    }
     let data_root = std::fs::canonicalize(&options.data_root)
         .map_err(|e| ComposeError::new("root", &options.data_root, e.to_string()))?;
     let runner_path = std::fs::canonicalize(&options.runner_path)
@@ -33,6 +38,7 @@ pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, 
     };
     Ok(ApplicationParts {
         options: ApplicationOptions {
+            resource_root,
             data_root,
             runner_path,
         },
@@ -85,7 +91,7 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
     install_tracing(config.config().log_level(), config.config().log_filter())
         .map_err(|e| ComposeError::new("config", options.data_root.join("config.toml"), e))?;
     app.world_mut()
-        .insert_resource(address::ResourceRoots::new(&options.data_root));
+        .insert_resource(address::ResourceRoots::new(&options.resource_root));
     let clients = client_core::Clients::default();
     let bindings = dto_plugin::sync_bindings(clients.clone());
     let agent_sync = bindings.agent.clone();
@@ -362,6 +368,7 @@ mod tool_limit_tests {
             )
             .unwrap();
             let error = crate::build_app(ApplicationOptions {
+                resource_root: root.path().to_owned(),
                 data_root: root.path().to_owned(),
                 runner_path: std::env::current_exe().unwrap(),
             })
