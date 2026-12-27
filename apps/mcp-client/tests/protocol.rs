@@ -254,3 +254,77 @@ async fn malformed_inputs_and_failed_registration_are_explicit_errors() {
     assert!(host.receive().await.get("error").is_some());
     host.close().await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_stdio_reaps_descendants_on_eof_and_failed_registration() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // Start a bounded child before replying to initialize. The PID is carried in
+    // the error message or the tool name so we can wait on that exact process.
+    let script = r#"
+$ErrorActionPreference='Stop'
+$child=$null
+while ($null -ne ($line=[Console]::ReadLine())) {
+    $req=ConvertFrom-Json -InputObject $line
+    if ($null -eq $req.id) { continue }
+    $reply=@{jsonrpc='2.0'; id=$req.id}
+    if ($req.method -eq 'initialize') {
+        $child=Start-Process -PassThru -WindowStyle Hidden -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep 15'
+        if ($env:FAIL_INIT -eq 'yes') {
+            $reply.error=@{code=-32001;message=[string]$child.Id}
+        } else {
+            $reply.result=@{protocolVersion='2025-06-18';capabilities=@{tools=@{}};serverInfo=@{name='fixture';version='1'}}
+        }
+    } else {
+        $reply.result=@{tools=@(@{name=[string]$child.Id;inputSchema=@{type='object'}})}
+    }
+    [Console]::WriteLine((ConvertTo-Json -InputObject $reply -Compress -Depth 8))
+}
+"#;
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    for fail in [false, true] {
+        let mut host = Host::start();
+        host.send(json!({"id":"register","operation":"register","server":{
+            "transport":"stdio", "command":shell, "args":["-NoProfile","-NonInteractive","-Command",script],
+            "env":{"FAIL_INIT":if fail {"yes"} else {"no"}}
+        }})).await;
+        let response = host.receive().await;
+        let pid = if fail {
+            assert_eq!(response["error"]["code"], -32001, "{response}");
+            &response["error"]["message"]
+        } else {
+            &response["result"]["tools"][0]["name"]
+        }
+        .as_str()
+        .expect("missing fixture pid")
+        .parse::<u32>()
+        .unwrap();
+        // SAFETY: own the synchronization handle once; it may already be gone
+        // following an initialization failure.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if raw.is_null() {
+            let error = std::io::Error::last_os_error();
+            assert!(fail && error.raw_os_error() == Some(87), "{error}");
+            host.close().await;
+            continue;
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if !fail {
+            host.close().await;
+        }
+        // SAFETY: process remains open for the duration of the wait.
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 3000) },
+            WAIT_OBJECT_0
+        );
+        if fail {
+            host.close().await;
+        }
+    }
+}

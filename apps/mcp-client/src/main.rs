@@ -93,10 +93,49 @@ async fn frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Result<Optio
         }
     }
 }
+
+// The MCP client may also run without Margatroid's outer worker job. Own a
+// separate job for this server, so a failed session releases descendants too.
+#[cfg(windows)]
+fn server_job(child: &tokio::process::Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::io::Error;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use std::ptr::null;
+    use windows_sys::Win32::System::JobObjects::*;
+
+    let process = child
+        .raw_handle()
+        .ok_or_else(|| Error::other("MCP server exited"))?;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: the unnamed handle is non-inheritable and owned exactly once.
+    // Both the child handle and the limits buffer remain live during the calls.
+    unsafe {
+        let raw = CreateJobObjectW(null(), null());
+        if raw.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(raw, process) == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 impl Session {
     async fn open(server: Server) -> Result<Arc<Self>> {
         let (stop, _) = tokio::sync::watch::channel(false);
         let mut child_io = None;
+        #[cfg(windows)]
+        let mut job = None;
         let transport = match server {
             Server::Stdio { command, args, env } => {
                 let mut cmd = Command::new(command);
@@ -109,6 +148,17 @@ impl Session {
                 #[cfg(unix)]
                 cmd.process_group(0);
                 let mut child = cmd.spawn().map_err(io_error)?;
+                #[cfg(windows)]
+                {
+                    // Attach before sending initialize or starting any pipe tasks.
+                    match server_job(&child) {
+                        Ok(handle) => job = Some(handle),
+                        Err(err) => {
+                            let _ = child.kill().await;
+                            return Err(io_error(format!("MCP server job: {err}")));
+                        }
+                    }
+                }
                 let input = child.stdin.take().unwrap();
                 let output = child.stdout.take().unwrap();
                 let (tx, rx) = mpsc::channel(MAX_PENDING);
@@ -215,6 +265,8 @@ impl Session {
                         libc::kill(-(pid as i32), libc::SIGKILL);
                     }
                 }
+                #[cfg(windows)]
+                drop(job);
                 let _ = child.start_kill();
                 let _ = child.wait().await;
             });

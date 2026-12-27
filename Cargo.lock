@@ -1477,6 +1477,7 @@ dependencies = [
  "tool_core",
  "tool_plugin",
  "tool_resource_core",
+ "windows-sys 0.61.2",
  "workspace_core",
 ]
 
