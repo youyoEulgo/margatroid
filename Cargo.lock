@@ -1463,6 +1463,7 @@ dependencies = [
  "agent_core",
  "app_runtime_plugin",
  "async_runtime_plugin",
+ "axum",
  "client_core",
  "core_plugin",
  "futures-util",

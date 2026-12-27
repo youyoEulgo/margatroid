@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+#[cfg(windows)]
+use std::path::PathBuf;
+use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -7,9 +9,8 @@ use tokio::{
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
-fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py")
-}
+#[path = "fixtures/build.rs"]
+mod fixture;
 struct Host {
     child: Child,
     input: Option<ChildStdin>,
@@ -76,7 +77,7 @@ impl Host {
     }
 }
 fn stdio() -> Value {
-    json!({"transport":"stdio","command":"python3","args":[fixture()],"env":{"MCP_FIXTURE_ENV":"present"}})
+    json!({"transport":"stdio","command":fixture::server(),"env":{"MCP_FIXTURE_ENV":"present"}})
 }
 
 #[tokio::test]
@@ -192,9 +193,9 @@ async fn remote_exit_fails_every_pending_request() {
 
 #[tokio::test]
 async fn http_json_sse_headers_and_concurrent_out_of_order() {
-    let mut server = Command::new("python3")
-        .arg(fixture())
+    let mut server = Command::new(fixture::server())
         .arg("http")
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true)
@@ -219,8 +220,15 @@ async fn http_json_sse_headers_and_concurrent_out_of_order() {
     )
     .await;
     let second = host.receive().await;
-    let first = host.receive().await;
     assert_eq!(second["id"], "b");
+    server
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"1")
+        .await
+        .unwrap();
+    let first = host.receive().await;
     assert_eq!(first["id"], "a");
     host.send(
         json!({"id":3,"operation":"call","tool":"echo","arguments":{"json":true,"error":true}}),

@@ -21,10 +21,10 @@ cargo build --release -p mcp-client
 ## 一次注册与调用
 
 先发送 `register`，等待对应响应后再发送 `call`。以下输入使用
-[测试服务](tests/fixtures/server.py)，路径相对仓库根目录：
+[测试服务](tests/fixtures/server.rs)。先在仓库根运行 `cargo build -p mcp-client --example mcp-fixture`，Windows 下给命令名加 `.exe`：
 
 ```json
-{"id":"register","operation":"register","server":{"transport":"stdio","command":"python3","args":["apps/mcp-client/tests/fixtures/server.py"],"env":{"MCP_FIXTURE_ENV":"present"}}}
+{"id":"register","operation":"register","server":{"transport":"stdio","command":"target/debug/examples/mcp-fixture","env":{"MCP_FIXTURE_ENV":"present"}}}
 ```
 
 注册依次执行 `initialize`、`notifications/initialized` 和完整分页 `tools/list`，
@@ -67,8 +67,8 @@ Unix 下同时终止专属进程组。Windows 在发送初始化请求前将 std
 
 - [main.rs](src/main.rs)：`Server` 描述传输；`Session` 管理连接、请求映射、初始化与关闭；`operation` 分派注册和调用，`main` 管理 JSON Lines。
 - [protocol.rs](tests/protocol.rs)：真实子进程管道、分页工具发现、并发乱序响应、远端错误、HTTP JSON/SSE 和 EOF 清理。
-- [server.py](tests/fixtures/server.py)：Python 标准库实现的 stdio 与 HTTP 测试服务。
+- [server.rs](tests/fixtures/server.rs)：独立的 Rust stdio 与 HTTP 测试服务，不随正式程序安装。
 - [host_integration.rs](tests/host_integration.rs)：Linux 下通过真实 Lua 资源和 ToolPlugin 验证并发路由与 owner 清理。
 
-协议测试使用 `cargo test -p mcp-client --test protocol`，测试服务依赖 `python3`。
+协议测试使用 `cargo test -p mcp-client --test protocol`，测试自动构建本地服务，无需 Python。
 传输规范参考 [MCP transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)。

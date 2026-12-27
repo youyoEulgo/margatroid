@@ -1,5 +1,10 @@
 //! This test executable also serves as its own tool runner. Cargo's libtest
 //! harness is disabled so supervisor/worker protocol stdout stays untouched.
+#[cfg(target_os = "linux")]
+#[path = "fixtures/build.rs"]
+mod fixture;
+
+#[cfg(target_os = "linux")]
 #[path = "../../../crates/margatroid/tool/plugin/tests/support/storage.rs"]
 mod storage_fixture;
 
@@ -203,13 +208,13 @@ mod linux {
     }
     pub fn large_catalog() {
         let mut f = Fixture::new();
-        let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+        let server = super::fixture::server();
         let registration = f.execute(
             "catalog-owner",
             "mcp_register",
             json!({
                 "alias_prefix":"large_", "server": {
-                    "transport":"stdio", "command":"python3", "args":[server],
+                    "transport":"stdio", "command":server,
                     "env":{"MCP_FIXTURE_TRACE":f.trace,"MCP_FIXTURE_LARGE_CATALOG":"1"},
                 }
             }),
@@ -368,13 +373,13 @@ mod linux {
     }
     pub fn result_formatting() {
         let mut f = Fixture::new();
-        let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+        let server = super::fixture::server();
         let registration = f.execute(
             "format-owner",
             "mcp_register",
             json!({
                 "alias_prefix":"format_", "server": {
-                    "transport":"stdio", "command":"python3", "args":[server],
+                    "transport":"stdio", "command":server,
                 }
             }),
         );
@@ -463,13 +468,13 @@ mod linux {
 
     pub fn run() {
         let mut f = Fixture::new();
-        let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+        let server = super::fixture::server();
         let registration = f.execute(
             "owner",
             "mcp_register",
             json!({
                 "alias_prefix":"e2e_", "server": {
-                    "transport":"stdio", "command":"python3", "args":[server],
+                    "transport":"stdio", "command":server,
                     "env":{"MCP_FIXTURE_TRACE":f.trace,"MCP_FIXTURE_ENV":"end-to-end"},
                 }
             }),
