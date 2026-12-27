@@ -8,7 +8,7 @@
 bun packaging/windows/build.ts
 ```
 
-构建完成后，`target/dist/` 中会有安装程序 `Margatroid-<版本>-windows-x64-setup.exe` 和对应的 `.sha256` 校验文件。版本号取自 [桌面端 Cargo.toml](../../apps/desktop/Cargo.toml)。
+脚本只生成 Windows 开发快照：`target/dist/Margatroid-nightly-windows-x64-setup.exe` 和对应的 `.sha256` 校验文件。它不会创建版本标签或发布到 GitHub。
 
 ## 构建选项
 

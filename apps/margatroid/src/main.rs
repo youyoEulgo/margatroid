@@ -7,6 +7,10 @@ use std::sync::{
     Arc,
 };
 fn main() {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("Margatroid Nightly");
+        return;
+    }
     if std::env::args().nth(1).is_some_and(|arg| {
         matches!(
             arg.as_str(),
@@ -121,7 +125,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     let mut app = build_app(options.clone())?;
     tracing::info!(
-        "margatroid: starting (data directory: {})",
+        "margatroid: starting Nightly (data directory: {})",
         options.data_root.display()
     );
     tracing::info!("resource directory: {}", options.resource_root.display());

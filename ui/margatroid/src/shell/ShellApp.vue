@@ -75,6 +75,22 @@ const createName = ref('');
 const createAlias = ref('');
 const createRoot = ref('');
 const createBusy = ref(false);
+const folderPicker = (globalThis as typeof globalThis & {
+  margatroidPickFolder?: () => Promise<string | null>;
+}).margatroidPickFolder;
+const canPickFolder = computed(() =>
+  !!folderPicker && endpoint.value === `ws://${window.location.host}/ws`,
+);
+let formGeneration = 0;
+async function browseWorkspace() {
+  if (!folderPicker || !canPickFolder.value || createBusy.value) return;
+  const generation = formGeneration;
+  const folder = await folderPicker();
+  if (!folder || !createOpen.value || !canPickFolder.value || generation !== formGeneration) return;
+  createRoot.value = folder;
+  createError.value = '';
+  refreshCreateDefaults();
+}
 const createError = ref('');
 const createAdvanced = ref(false);
 const createNameTouched = ref(false);
@@ -205,6 +221,7 @@ function refreshCreateDefaults() {
   if (!createAliasTouched.value) createAlias.value = createName.value;
 }
 function openCreateWorkspace() {
+  formGeneration++;
   createName.value = '';
   createAlias.value = '';
   createRoot.value = '';
@@ -702,14 +719,25 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <label class="field-label" for="create-workspace-root">Workspace directory</label>
-        <input
-          id="create-workspace-root"
-          v-model="createRoot"
-          class="field-input"
-          placeholder="C:\Projects\demo or /home/user/demo"
-          :disabled="createBusy"
-          @input="refreshCreateDefaults"
-        />
+        <div class="workspace-folder-input">
+          <input
+            id="create-workspace-root"
+            v-model="createRoot"
+            class="field-input"
+            placeholder="C:\Projects\demo or /home/user/demo"
+            :disabled="createBusy"
+            @input="refreshCreateDefaults"
+          />
+          <button
+            v-if="canPickFolder"
+            class="secondary-button"
+            type="button"
+            :disabled="createBusy"
+            @click="browseWorkspace"
+          >
+            Browse…
+          </button>
+        </div>
         <div class="workspace-create-auto">
           <div>
             <span>Node name</span><code>{{ createName || 'auto from directory' }}</code>

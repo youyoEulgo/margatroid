@@ -5,7 +5,7 @@ Unicode true
 !include "FileFunc.nsh"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Margatroid"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-Name "Margatroid"
+Name "Margatroid Nightly"
 
 !ifdef TEST_ONLY
   OutFile "Fixture.exe"
@@ -18,10 +18,11 @@ Name "Margatroid"
 !endif
 InstallDir "$PROGRAMFILES64\Margatroid"
 SetCompressor /SOLID lzma
-VIProductVersion "${VERSION}.0"
+VIProductVersion "0.0.0.0"
+VIAddVersionKey "ProductVersion" "Nightly"
 VIAddVersionKey "ProductName" "Margatroid"
 VIAddVersionKey "FileDescription" "Margatroid Setup"
-VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "Nightly"
 VIAddVersionKey "LegalCopyright" "Margatroid contributors"
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
@@ -121,8 +122,8 @@ Section "Margatroid"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 !ifndef TEST_ONLY
-  WriteRegStr HKLM "${KEY}" "DisplayName" "Margatroid"
-  WriteRegStr HKLM "${KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${KEY}" "DisplayName" "Margatroid Nightly"
+  WriteRegStr HKLM "${KEY}" "DisplayVersion" "Nightly"
   WriteRegStr HKLM "${KEY}" "DisplayIcon" "$INSTDIR\margatroid.exe"
   WriteRegStr HKLM "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

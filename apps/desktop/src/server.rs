@@ -6,7 +6,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -110,7 +110,39 @@ pub fn create_workspace(addr: SocketAddr, folder: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Default)]
+pub struct RecentLog(Arc<Mutex<std::collections::VecDeque<String>>>);
+
+impl RecentLog {
+    fn push(&self, line: &str) {
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() == 12 {
+            entries.pop_front();
+        }
+        entries.push_back(line.chars().filter(|c| !c.is_control()).take(250).collect());
+    }
+
+    pub fn text(&self) -> String {
+        let entries = self.0.lock().unwrap();
+        if entries.is_empty() {
+            return "暂无服务日志。".into();
+        }
+        entries.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+pub fn online(addr: SocketAddr) -> bool {
+    connect(addr)
+        .ok()
+        .and_then(|stream| register(addr, stream).ok())
+        .is_some_and(|mut ws| {
+            let _ = ws.close(None);
+            true
+        })
+}
+
 pub struct Server {
+    pub logs: RecentLog,
     pub addr: SocketAddr,
     child: Option<Child>,
 }
@@ -121,14 +153,24 @@ impl Server {
     }
 
     pub fn start(roots: &Layout, executable: &Path) -> Result<Self> {
-        let addr = endpoint(&roots.data)?;
+        let config = roots.data.join("config.toml");
+        let addr = endpoint(&roots.data).map_err(|e| {
+            format!(
+                "无法读取服务地址，请检查 {} 中的 [server] bind。\n{e}",
+                config.display()
+            )
+        })?;
         if addr.port() != 0 {
             match connect(addr) {
                 Ok(stream) => {
                     let mut ws =
-                        register(addr, stream).map_err(|e| format!("Cannot reuse {addr}: {e}"))?;
+                        register(addr, stream).map_err(|e| format!("端口 {addr} 已被占用，未能连接 Margatroid。请关闭占用程序，或修改 {} 中的 bind。\n{e}",config.display()))?;
                     let _ = ws.close(None);
-                    return Ok(Self { addr, child: None });
+                    return Ok(Self {
+                        addr,
+                        child: None,
+                        logs: RecentLog::default(),
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => (),
                 Err(e) => return Err(e.into()),
@@ -146,14 +188,35 @@ impl Server {
             .env("MARGATROID_DATA", &roots.data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .env("NO_COLOR", "1")
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Cannot start {}: {e}", executable.display()))?;
+            .map_err(|e| {
+                format!(
+                    "无法启动 {}。请检查服务端是否已安装。\n{e}",
+                    executable.display()
+                )
+            })?;
         let output = child.stdout.take().unwrap();
+        let diagnostics = child.stderr.take().unwrap();
         let mut server = Self {
             addr,
             child: Some(child),
+            logs: RecentLog::default(),
         };
+        let log = server.logs.clone();
+        let (done, drained) = mpsc::channel();
+        thread::Builder::new()
+            .name("daemon-diagnostics".into())
+            .spawn(move || {
+                for line in BufReader::new(diagnostics)
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                {
+                    log.push(&line);
+                }
+                let _ = done.send(());
+            })?;
         let (tx, rx) = mpsc::sync_channel(1);
         // Keep draining stdout after readiness; the server can log throughout its lifetime.
         thread::Builder::new()
@@ -168,8 +231,21 @@ impl Server {
                     }
                 }
             })?;
-        let ready: SocketAddr = rx.recv_timeout(Duration::from_secs(30))
-            .map_err(|_| "Server failed to start. Check config.toml and run the matching margatroid binary for details.")?.parse()?;
+        let ready: SocketAddr = rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|error| {
+                let reason = match error {
+                    mpsc::RecvTimeoutError::Timeout => "等待本地服务启动超时（30 秒）",
+                    mpsc::RecvTimeoutError::Disconnected => "本地服务在启动时退出",
+                };
+                let _ = drained.recv_timeout(Duration::from_millis(200));
+                format!(
+                    "{reason}。\n配置文件：{}\n\n{}",
+                    config.display(),
+                    server.logs.text()
+                )
+            })?
+            .parse()?;
         if ready.ip() != addr.ip() || (addr.port() != 0 && addr.port() != ready.port()) {
             return Err("Unexpected server address".into());
         }
@@ -207,6 +283,18 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_are_bounded() {
+        let log = RecentLog::default();
+        for n in 0..15 {
+            log.push(&format!("{n}:{}", "中".repeat(300)));
+        }
+        let text = log.text();
+        assert_eq!(text.lines().count(), 12);
+        assert!(text.starts_with("3:"));
+        assert!(text.lines().all(|line| line.chars().count() == 250));
+    }
+
+    #[test]
     fn addresses_are_local_and_preserve_the_configured_port() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -236,7 +324,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(err.to_string().contains("Cannot reuse"));
+        assert!(err.to_string().contains("已被占用"));
         peer.join().unwrap();
     }
 
@@ -258,6 +346,7 @@ mod tests {
         let owned = Server::start(&roots, &bin).unwrap();
         assert!(owned.owned());
         let addr = owned.addr;
+        assert!(online(addr));
         configure(&root, &addr.to_string());
         let reused = Server::start(&roots, Path::new("missing")).unwrap();
         assert!(!reused.owned());

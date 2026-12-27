@@ -70,6 +70,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     };
     let server = Server::start(&roots, &executable)?;
     let addr = server.addr;
+    let label = if layout::Layout::packaged(&launcher, true) {
+        "Margatroid Nightly"
+    } else {
+        "Margatroid Nightly · 源码版"
+    };
+    let logs = server.logs.clone();
+    let owned = server.owned();
     let mode = if server.owned() {
         "桌面端托管"
     } else {
@@ -77,28 +84,77 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     };
     let url: tauri::Url = format!("http://{addr}/").parse()?;
     let origin = url.origin();
-    // Use the daemon's workbench directly. No native IPC permissions for web content.
+    // Only the local main page receives a picker. The request never navigates or
+    // grants general filesystem IPC to the workbench or its Driver frames.
+    let app_handle = app.handle().clone();
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "Could not initialize folder picker")?;
+    let picker = url.join(&format!(
+        "/__desktop/pick/{:032x}",
+        u128::from_le_bytes(nonce)
+    ))?;
+    let picker_script = format!(
+        r#"
+        if (window === window.top && location.origin === '{origin}' && location.pathname === '/') {{
+          let pending;
+          window.margatroidPickFolder = () => {{
+            if (pending || !navigator.userActivation.isActive) return Promise.resolve(null);
+            return new Promise(resolve => {{
+              pending = resolve;
+              window.open('{picker}', '_blank');
+            }});
+          }};
+          window.margatroidFolderSelected = path => {{ pending?.(path); pending = null; }};
+        }}
+    "#,
+        origin = url.origin().ascii_serialization()
+    );
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("Margatroid")
+        .title(label)
         .inner_size(1280., 820.)
         .min_inner_size(760., 520.)
         .center()
         .disable_drag_drop_handler()
         .on_navigation(move |url| url.origin() == origin)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .initialization_script(picker_script)
+        .on_new_window(move |requested, _| {
+            if requested == picker {
+                let app = app_handle.clone();
+                let expected = picker.origin();
+                std::thread::spawn(move || {
+                    let selected = FileDialog::new()
+                        .set_title("选择本地项目目录")
+                        .pick_folder();
+                    if let Some(window) = app.get_webview_window("main") {
+                        if window
+                            .url()
+                            .is_ok_and(|url| url.origin() == expected && url.path() == "/")
+                        {
+                            if let Ok(value) = serde_json::to_string(&selected) {
+                                let _ = window
+                                    .eval(format!("window.margatroidFolderSelected?.({value})"));
+                            }
+                        }
+                    }
+                });
+            }
+            NewWindowResponse::Deny
+        })
         .build()?;
     let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
     let add = MenuItem::with_id(app, "workspace", "新建本地工作区…", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload", "重新加载", true, None::<&str>)?;
+    let status = MenuItem::with_id(app, "status", "本机服务状态与日志", true, None::<&str>)?;
+    let about = MenuItem::with_id(app, "about", "关于 Margatroid", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Margatroid", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &add, &reload, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &add, &reload, &status, &about, &quit])?;
     TrayIconBuilder::new()
         .icon(
             app.default_window_icon()
                 .ok_or("Missing desktop icon")?
                 .clone(),
         )
-        .tooltip(format!("Margatroid · {mode} · {addr}"))
+        .tooltip(format!("{label} · {mode} · {addr}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -109,6 +165,36 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
                     let _ = window.reload();
                     show(app);
                 }
+            }
+            "status" => {
+                let logs = logs.clone();
+                let data = roots.data.clone();
+                std::thread::spawn(move || {
+                    let state = if server::online(addr) {
+                        "已连接"
+                    } else {
+                        "无法连接，请检查服务是否仍在运行"
+                    };
+                    let detail = if owned {
+                        format!(
+                            "数据目录：{}\n\n最近的服务日志：\n{}",
+                            data.display(),
+                            logs.text()
+                        )
+                    } else {
+                        "这是独立启动的服务，请在启动它的终端中查看日志。".into()
+                    };
+                    MessageDialog::new()
+                        .set_title("本机服务状态")
+                        .set_description(format!("{state} · {mode}\nhttp://{addr}/\n{detail}"))
+                        .show();
+                });
+            }
+            "about" => {
+                MessageDialog::new()
+                    .set_title("关于 Margatroid")
+                    .set_description(format!("{label}\n{mode} · {addr}"))
+                    .show();
             }
             "quit" => app.exit(0),
             _ => (),
@@ -139,6 +225,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // The installed and source clients must not send each other focus or quit events.
+    if !std::env::current_exe().is_ok_and(|path| layout::Layout::packaged(&path, true)) {
+        context.config_mut().identifier.push_str(".dev");
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.get(1).is_some_and(|arg| arg == "--quit") {
@@ -156,7 +247,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(context);
     match app {
         Ok(app) => app.run(|app, event| {
             if let RunEvent::Exit = event {

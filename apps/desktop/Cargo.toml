@@ -1,6 +1,6 @@
 [package]
 name = "margatroid-desktop"
-version = "0.1.0"
+version = "0.0.0-nightly"
 edition = "2021"
 publish = false
 
@@ -16,6 +16,7 @@ tauri-plugin-single-instance = "2"
 toml = "0.8"
 tungstenite = "0.29"
 serde_json = "1"
+getrandom = "0.4"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
 [features]

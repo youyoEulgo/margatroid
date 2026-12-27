@@ -7,11 +7,14 @@ import { install } from '../../install';
 const repo = resolve(import.meta.dir, '../..');
 const target = join(repo, 'target');
 const dist = join(target, 'dist');
-const version = Bun.TOML.parse(fs.readFileSync(join(repo, 'apps/desktop/Cargo.toml'), 'utf8')).package
-  .version;
+const readManifest = (file: string) => Bun.TOML.parse(fs.readFileSync(join(repo, file), 'utf8'));
+// This target builds development snapshots only, never a numbered release.
+const version = '0.0.0-nightly';
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64');
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Expected a numeric desktop version');
-const name = `Margatroid-${version}-windows-x64-setup.exe`;
+if (readManifest('Cargo.toml').workspace.package.version !== version ||
+    readManifest('apps/desktop/Cargo.toml').package.version !== version)
+  throw Error('Only Nightly builds are supported by the Windows-only packaging script');
+const name = 'Margatroid-nightly-windows-x64-setup.exe';
 const output = join(dist, name);
 const digest = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function run(cmd: string[], cwd: string) {
@@ -77,18 +80,33 @@ const work = fs.mkdtempSync(join(target, 'nsis-build-'));
 try {
   const payload = join(work, 'payload');
   install(['--desktop', ...process.argv.slice(2)], payload);
+  const desktop = Bun.spawnSync(
+    [
+      join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '(Get-Item -LiteralPath ./margatroid.exe).VersionInfo.ProductVersion',
+    ],
+    { cwd: payload, timeout: 10000 },
+  );
+  if (!desktop.success || desktop.stdout.toString().trim() !== version)
+    throw Error('Desktop version mismatch. Rebuild without --skip-build.');
+  const server = Bun.spawnSync([join(payload, 'bin/margatroid-server.exe'), '--version'], {
+    timeout: 5000,
+    env: { ...process.env, MARGATROID_HOME: payload, MARGATROID_DATA: join(work, 'version-check') },
+  });
+  if (!server.success || server.stdout.toString().trim() !== 'Margatroid Nightly')
+    throw Error('Server version mismatch. Rebuild without --skip-build.');
   manifest(work, payload);
   fs.copyFileSync(join(import.meta.dir, 'setup.nsi'), join(work, 'setup.nsi'));
   fs.copyFileSync(join(repo, 'apps/desktop/icons/icon.ico'), join(work, 'icon.ico'));
   const makensis = compiler(work);
   if (process.env.MARGATROID_PACKAGE_TEST === '1') {
-    run(
-      [makensis, '/V2', '/INPUTCHARSET', 'UTF8', `/DVERSION=${version}`, '/DTEST_ONLY', 'setup.nsi'],
-      work,
-    );
+    run([makensis, '/V2', '/INPUTCHARSET', 'UTF8', '/DTEST_ONLY', 'setup.nsi'], work);
     run([process.execPath, join(import.meta.dir, 'smoke.ts'), work], work);
   }
-  run([makensis, '/V2', '/INPUTCHARSET', 'UTF8', `/DVERSION=${version}`, 'setup.nsi'], work);
+  run([makensis, '/V2', '/INPUTCHARSET', 'UTF8', 'setup.nsi'], work);
   fs.renameSync(join(work, 'Margatroid-Installer.exe'), output);
   fs.writeFileSync(`${output}.sha256`, `${digest(output)}  ${name}\n`);
   console.log(output);

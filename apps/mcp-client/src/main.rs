@@ -505,7 +505,7 @@ impl Session {
         Ok(())
     }
     async fn initialize(self: &Arc<Self>) -> Result<Value> {
-        let init = self.request("initialize", json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"mcp-client","version":env!("CARGO_PKG_VERSION")}})).await?;
+        let init = self.request("initialize", json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"mcp-client","version":"nightly"}})).await?;
         let version = init
             .get("protocolVersion")
             .and_then(Value::as_str)

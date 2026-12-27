@@ -3815,6 +3815,17 @@ textarea:focus-visible {
   }
 }
 
+.workspace-folder-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-folder-input .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
 .workspace-create-auto {
   display: flex;
   flex-direction: column;
