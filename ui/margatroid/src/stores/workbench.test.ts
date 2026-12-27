@@ -4105,3 +4105,34 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     app.unmount();
   }
 });
+
+test('workspace, resource and agent replies preserve absolute server paths across platforms', () => {
+  const parse = (type, body) =>
+    parseServerMessage(JSON.stringify({ type, id: 'paths', success: true, ...body }));
+  const snapshot = (root) => parse('workspace.res', {
+    workspaces: [{ ...ws, project_root: root, agents: [{ ...ws.agents[0], tool_path: root }] }],
+  });
+  const driver = (path) => parse('resource.res', {
+    resources: [{
+      type: 'driver', address: 'driver:margatroid/assistant:dev', scope: 'margatroid',
+      name: 'assistant', tag: 'dev', path, tool_path: path,
+    }],
+  });
+  const runtime = (script_path) => parse('agent.res', {
+    agents: [{ ...agent, tools: [{ ...agent.tools[0], script_path }] }],
+  });
+  for (const root of [
+    '/home/user/project', String.raw`C:\Users\测试 目录`, 'd:/src', String.raw`\\?\C:\src`,
+    String.raw`\\host\share\src`, String.raw`\\?\UNC\host\share\src`,
+  ]) {
+    assert.equal(snapshot(root)?.workspaces[0].project_root, root);
+    assert.equal(driver(root)?.resources[0].tool_path, root);
+    assert.equal(runtime(root)?.agents[0].tools[0].script_path, root);
+  }
+  for (const root of ['', 'relative', 'C:relative', '/a/../b', String.raw`C:\a\..\b`,
+    String.raw`\\host`, String.raw`\\?\UNC\host`, 'C:/a\nb']) {
+    assert.equal(snapshot(root), null, root);
+    assert.equal(driver(root), null, root);
+    assert.equal(runtime(root), null, root);
+  }
+});

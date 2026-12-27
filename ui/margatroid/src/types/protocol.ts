@@ -485,12 +485,17 @@ const nodePath = (value: unknown): value is string =>
   /^\/(?:$|(?!(?:\.{1,2})(?:\/|$))[^/\\:\p{Cc}]+(?:\/(?!(?:\.{1,2})(?:\/|$))[^/\\:\p{Cc}]+)*)$/u.test(
     value,
   );
-const absolutePath = (value: unknown): value is string =>
-  string(value) &&
-  value.length > 0 &&
-  value.startsWith('/') &&
-  !control.test(value) &&
-  !value.split('/').some((part) => part === '.' || part === '..');
+const absolutePath = (value: unknown): value is string => {
+  if (!string(value) || !value || control.test(value)) return false;
+  // Validate server paths without rewriting the wire value. Windows canonicalization
+  // can return extended drive and UNC paths (\\?\C:\... and \\?\UNC\host\share).
+  const unix = value.startsWith('/');
+  const path = unix ? value : value.replaceAll('\\', '/');
+  if (path.split('/').some((part) => part === '.' || part === '..')) return false;
+  if (unix) return true;
+  if (path.startsWith('//?/')) return /^(?:[a-z]:\/|UNC\/[^/]+\/[^/]+)/iu.test(path.slice(4));
+  return /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+)/iu.test(path);
+};
 const resourceSegment = (value: unknown): value is string =>
   string(value) &&
   value.length > 0 &&
@@ -583,9 +588,6 @@ const agentUiBundle = (v: unknown): boolean =>
       /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.data),
   ) &&
   v.files.some((file) => isRecord(file) && file.path === 'index.html');
-const toolScriptPath = (value: unknown): boolean =>
-  string(value) &&
-  /^\/(?!.*(?:^|\/)\.\.(?:\/|$))[^\p{Cc}]*$/u.test(value);
 const agentInfo = (v: unknown): boolean =>
   isRecord(v) &&
   exactKeys(v, [
@@ -607,7 +609,7 @@ const agentInfo = (v: unknown): boolean =>
       isRecord(t) &&
       exactKeys(t, ['alias', 'script_path', 'description', 'input_schema', 'owner_task_id', 'binding']) &&
       string(t.alias) &&
-      toolScriptPath(t.script_path) &&
+      absolutePath(t.script_path) &&
       string(t.description) &&
       isRecord(t.input_schema) &&
       nullableString(t.owner_task_id) &&

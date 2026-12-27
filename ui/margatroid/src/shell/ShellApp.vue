@@ -216,6 +216,12 @@ function openCreateWorkspace() {
 }
 async function createManagedWorkspace() {
   if (createBusy.value) return;
+  const projectRoot = createRoot.value.trim();
+  if (!projectRoot) {
+    createError.value = 'Workspace directory is required';
+    return;
+  }
+  // The server determines which paths are absolute on its filesystem.
   refreshCreateDefaults();
   if (!createName.value.trim()) {
     createError.value = 'Node name is required';
@@ -225,17 +231,13 @@ async function createManagedWorkspace() {
     createError.value = 'Node name must be a single path segment';
     return;
   }
-  if (!createRoot.value.trim().startsWith('/')) {
-    createError.value = 'Workspace directory must be an absolute server path';
-    return;
-  }
   createBusy.value = true;
   createError.value = '';
   try {
     await store.createWorkspace({
       address: `/${createName.value.trim()}`,
       alias: createAlias.value.trim() || createName.value.trim(),
-      project_root: createRoot.value.trim(),
+      project_root: projectRoot,
     });
     createOpen.value = false;
   } catch (error) {
@@ -704,7 +706,7 @@ onBeforeUnmount(() => {
           id="create-workspace-root"
           v-model="createRoot"
           class="field-input"
-          placeholder="/absolute/project/directory"
+          placeholder="C:\Projects\demo or /home/user/demo"
           :disabled="createBusy"
           @input="refreshCreateDefaults"
         />
