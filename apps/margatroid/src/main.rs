@@ -72,7 +72,13 @@ fn initialize_home(root: &std::path::Path) -> std::io::Result<()> {
                 file.write_all(content.as_bytes())?;
                 file.sync_all()?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Windows reports AccessDenied for CREATE_NEW on an existing directory.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    || (cfg!(windows)
+                        && error.kind() == std::io::ErrorKind::PermissionDenied
+                        && path.is_dir()) =>
+            {
                 if !std::fs::metadata(&path)?.is_file() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,

@@ -125,7 +125,7 @@ fn publishes_complete_definition_and_rejects_duplicate_alias() {
     let owner = app.world_mut().spawn();
     let mut collection = Tools::new();
     collection
-        .insert("other".into(), entry(PathBuf::from("/unopened/other")))
+        .insert("other".into(), entry(first.with_file_name("other")))
         .unwrap();
     app.world_mut().insert_component(owner, collection);
     let (request, mut reply) = import_request(owner, "sample", first.clone());
@@ -156,7 +156,7 @@ fn publishes_complete_definition_and_rejects_duplicate_alias() {
     assert_eq!(tools.get("sample"), Some(&recorded));
     assert_eq!(
         tools.get("other").unwrap().script_path,
-        PathBuf::from("/unopened/other")
+        first.with_file_name("other")
     );
 }
 

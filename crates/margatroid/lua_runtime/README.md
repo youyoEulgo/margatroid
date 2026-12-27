@@ -1357,7 +1357,7 @@ Agent创建参数。
   展示别名。
 
 - `project_root` : string · required <br>
-  实际工作目录的绝对路径，位于创建来源工作范围内。
+  实际工作目录的绝对路径，位于创建来源工作范围内。Windows 下，创建参数中的工作目录、配置及 UI 路径均接受混合分隔符。
 
 - `config_path` : string · required <br>
   初始设置TOML文件的绝对路径。

@@ -7,7 +7,7 @@ use core_plugin::{App, Entity, Resource, World};
 use serde_json::json;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -131,7 +131,7 @@ fn registered(database: &WorkspaceDatabase, node: &str, parent: &str) -> Workspa
             parent.into(),
             Some(node.into()),
             Some(node.into()),
-            "/tools/driver/main.lua".into(),
+            std::env::temp_dir().join("tools/driver/main.lua"),
             json!({"node_name":node,"path":"src"}),
         )
         .unwrap();
@@ -284,7 +284,7 @@ fn create_prepares_database_then_starts_entity_and_replies_original_once() {
     assert_eq!(workspace.database.metadata().unwrap().address, "/created");
     assert_eq!(
         workspace.database.path(),
-        root.path().join("created/workspace.sqlite")
+        root.path().join("created/workspace.sqlite").canonicalize().unwrap()
     );
     assert!(workspace.database.list_agents().unwrap().is_empty());
     assert_eq!(
@@ -370,7 +370,7 @@ fn new_and_existing_start_forward_the_exact_tool_reply_and_arguments() {
         } else {
             StartWorkspaceAgent::New {
                 workspace: entity,
-                tool_path: "/tools/new/main.lua".into(),
+                tool_path: std::env::temp_dir().join("tools/new/main.lua"),
                 arguments: args.clone(),
                 reply: sender.clone(),
             }
@@ -399,7 +399,7 @@ fn new_and_existing_start_forward_the_exact_tool_reply_and_arguments() {
                     if existing {
                         record.tool_path.clone()
                     } else {
-                        PathBuf::from("/tools/new/main.lua")
+                        std::env::temp_dir().join("tools/new/main.lua")
                     }
                 );
                 assert!(Arc::ptr_eq(&reply, &sender));
@@ -437,7 +437,7 @@ fn new_rejects_existing_node_and_missing_parent_existing_is_rejected() {
     let (sender, mut rx) = tool_reply();
     app.world().emit_event(StartWorkspaceAgent::New {
         workspace: entity,
-        tool_path: "/tools/other".into(),
+        tool_path: std::env::temp_dir().join("tools/other"),
         arguments: json!({"node_name":"coder"}),
         reply: sender,
     });
@@ -1062,7 +1062,7 @@ fn existing_start_rebuilds_identity_from_record_and_retains_driver_parameters() 
             "/demo".into(),
             Some("coder".into()),
             Some("Old alias".into()),
-            "/tools/driver/main.lua".into(),
+            std::env::temp_dir().join("tools/driver/main.lua"),
             original_arguments.clone(),
         )
         .unwrap();

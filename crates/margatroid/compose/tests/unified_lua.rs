@@ -52,21 +52,9 @@ pub fn write(root: &Path, name: impl AsRef<Path>, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
-pub fn runner() -> PathBuf {
-    if let Some(path) = std::env::var_os("MARGATROID_TEST_RUNNER") {
-        return PathBuf::from(path);
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .unwrap()
-        .join("target/debug/margatroid");
-    assert!(
-        path.is_file(),
-        "build the real test runner first: cargo build -p margatroid, or set MARGATROID_TEST_RUNNER"
-    );
-    path
-}
+#[path = "common/runner.rs"]
+mod runner_path;
+use runner_path::runner;
 pub fn drive<T>(app: &mut App, rx: &mut oneshot::Receiver<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

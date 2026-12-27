@@ -54,6 +54,10 @@ impl HttpServer {
                     }
                     Err(_) => return,
                 };
+                // Windows inherits the listener's nonblocking mode on accept.
+                // The fixture below uses blocking read_exact and write_all.
+                stream.set_nonblocking(false).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();

@@ -71,7 +71,7 @@ fn dynamic_registration_accepts_inline_or_file_sources_and_requires_each_source_
     let schemas = Fixture::new();
     let desc = descriptions.file("description.md", "file description");
     let schema = schemas.file("input.schema.json", r#"{"type":"object"}"#);
-    let files = serde_json::json!({"alias":"sample","description_path":desc,"schema_path":schema,"script_path":"/tool/main.lua"});
+    let files = serde_json::json!({"alias":"sample","description_path":desc,"schema_path":schema,"script_path":desc.with_file_name("main.lua")});
     let files: InjectedToolDefinition = serde_json::from_value(files.clone()).unwrap();
     assert_eq!(
         read_injected_definition(&files).unwrap(),
@@ -80,7 +80,7 @@ fn dynamic_registration_accepts_inline_or_file_sources_and_requires_each_source_
             serde_json::json!({"type":"object"})
         )
     );
-    let inline = serde_json::json!({"alias":"sample","description":"inline description","input_schema":{"type":"object"},"script_path":"/tool/main.lua"});
+    let inline = serde_json::json!({"alias":"sample","description":"inline description","input_schema":{"type":"object"},"script_path":desc.with_file_name("main.lua")});
     let valid: InjectedToolDefinition = serde_json::from_value(inline.clone()).unwrap();
     assert_eq!(
         read_injected_definition(&valid).unwrap().0,

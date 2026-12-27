@@ -39,7 +39,10 @@ async fn next(
 #[tokio::test]
 async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configuration() {
     let mut h = Harness::open();
-    let driver = h.driver("explicit-ui", DRIVER);
+    // Exercise a custom Driver appending portable paths to canonical host roots.
+    let program = DRIVER.replace("project_root=context.project_root,", "project_root=context.project_root..'/子目录',");
+    std::fs::create_dir(h.root.path().join("project/子目录")).unwrap();
+    let driver = h.driver("explicit-ui", &program);
     for name in ["alpha", "beta"] {
         write(
             h.root.path(),
@@ -77,7 +80,12 @@ async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configura
         true
     );
     for name in ["alpha", "beta"] {
-        let arguments = json!({"node_name":name,"config_path":h.root.path().join(format!("initial/{name}.toml")),"ui_path":h.root.path().join(format!("interfaces/{name}"))});
+        let root = h.root.path().canonicalize().unwrap();
+        let arguments = json!({
+            "node_name": name,
+            "config_path": format!("{}/initial/{name}.toml", root.display()),
+            "ui_path": format!("{}/interfaces/{name}", root.display()),
+        });
         send(
             &mut socket,
             "agent.start",
@@ -119,6 +127,10 @@ async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configura
     })
     .await;
     let alpha = h.app.world().entity_by_address("/demo/alpha").unwrap();
+    assert_eq!(
+        h.app.world().get_component::<agent_core::Agent>(alpha).unwrap().project_root(),
+        h.root.path().join("project/子目录").canonicalize().unwrap()
+    );
     let storage = h
         .app
         .world()

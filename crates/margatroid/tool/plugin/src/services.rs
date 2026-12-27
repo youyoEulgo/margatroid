@@ -1510,9 +1510,9 @@ impl Drop for CreationDone {
 struct CreateArguments {
     node_name: Option<String>,
     alias: Option<String>,
-    project_root: PathBuf,
-    config_path: PathBuf,
-    ui_path: PathBuf,
+    project_root: String,
+    config_path: String,
+    ui_path: String,
 }
 struct PreparedCreation {
     database: workspace_core::WorkspaceDatabase,
@@ -1667,8 +1667,9 @@ async fn create_supervised(
     let operation = prepared.operation.clone();
     let record = prepared.record.clone();
     let root = prepared.root;
-    let project = args.project_root.clone();
-    let config = args.config_path;
+    use lua_runtime_core::host::path::native_separators;
+    let project = native_separators(&args.project_root);
+    let config = native_separators(&args.config_path);
     let preparation = tokio::task::spawn_blocking(move || {
         let root = std::fs::canonicalize(root).map_err(failure)?;
         if !project.is_absolute() {
@@ -1739,7 +1740,7 @@ async fn create_supervised(
         let checked = identity.clone();
         let task = prepared.creator.clone();
         let task_id = prepared.task_id.clone();
-        let ui_path = args.ui_path;
+        let ui_path = native_separators(&args.ui_path);
         request!(
             sender,
             StartAgent {

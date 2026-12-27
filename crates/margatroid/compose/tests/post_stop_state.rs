@@ -21,19 +21,9 @@ impl Drop for Daemon {
         let _ = self.0.wait();
     }
 }
-fn runner() -> PathBuf {
-    let path = std::env::var_os("MARGATROID_TEST_RUNNER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/margatroid")
-        });
-    assert!(
-        path.is_file(),
-        "build the runner with cargo build -p margatroid or set MARGATROID_TEST_RUNNER: {}",
-        path.display()
-    );
-    path.canonicalize().unwrap()
-}
+#[path = "common/runner.rs"]
+mod runner_path;
+use runner_path::runner;
 fn write(root: &Path, name: &str, text: &str) {
     let path = root.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

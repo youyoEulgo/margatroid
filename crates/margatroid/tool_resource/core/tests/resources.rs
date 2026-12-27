@@ -51,7 +51,10 @@ fn entry(path: &str, owner: Option<&str>) -> ToolEntry {
         owner_agent: None,
         description: "sample".into(),
         input_schema: serde_json::json!({"type":"object"}),
-        script_path: PathBuf::from(path),
+        script_path: match path.strip_prefix('/') {
+            Some(relative) => std::env::temp_dir().join(relative),
+            None => PathBuf::from(path),
+        },
         owner_task_id: owner.map(str::to_owned),
         binding: Some(serde_json::json!({"remote_name":"sample"})),
     }

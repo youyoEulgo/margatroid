@@ -368,7 +368,7 @@ mod tool_limit_tests {
             .err()
             .expect("must reject invalid budget before creating app");
             assert_eq!(error.domain, "config");
-            assert_eq!(error.path, path);
+            assert_eq!(error.path, path.canonicalize().unwrap());
         }
     }
 

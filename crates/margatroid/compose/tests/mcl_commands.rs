@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/runner.rs"]
+mod runner_path;
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState, WorldAgentExt};
@@ -1792,6 +1794,9 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
     );
     let dir = fixture.root.path().join("wrappers/scope/policy/dev");
     fs::create_dir_all(&dir).unwrap();
+    #[cfg(windows)]
+    fs::write(dir.join("main.cmd"), "@echo off\r\n%*\r\n").unwrap();
+    #[cfg(not(windows))]
     fs::write(dir.join("main.sh"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
     let tool = fixture.root.path().join("tools/scope/bash/dev");
     fs::create_dir_all(&tool).unwrap();
@@ -2497,13 +2502,7 @@ async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
         .ancestors()
         .nth(3)
         .unwrap();
-    let runner = std::env::var_os("MARGATROID_TEST_RUNNER")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root.join("target/debug/margatroid"));
-    assert!(
-        runner.is_file(),
-        "build the runner with cargo build -p margatroid"
-    );
+    let runner = runner_path::runner();
     let mut fixture = Fixture::new();
     fixture
         .app
