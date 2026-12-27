@@ -18,27 +18,11 @@
 
 ## 2. 准备工作目录
 
-用文件管理器新建一个文件夹，或者选择一个已有的项目文件夹。复制它的完整路径，例如 `/path/to/your/project`。Assistant 会在这个目录里工作。
+选择一个项目文件夹，复制它的完整路径，例如 Windows 上的 `D:\Projects\demo`，或 Linux 上的 `/home/me/demo`。助手会在这个目录里工作。第一次试用也可以新建一个空文件夹。
 
 ## 3. 安装并启动 Margatroid
 
-在 Linux 或 macOS 上准备好 [Git](https://git-scm.com/downloads)、[Rust](https://rustup.rs/)、[Bun](https://bun.sh/) 和 Bash 3 及以上版本。
-
-打开终端，依次运行以下命令，下载并安装 Margatroid：
-
-```bash
-git clone https://github.com/youyoEulgo/margatroid.git
-cd margatroid
-./install.sh
-```
-
-看到 **Installation complete** 后，运行以下命令启动服务。以后每次启动也用这条命令：
-
-```bash
-~/.local/bin/margatroid
-```
-
-保持终端窗口打开，在浏览器访问 [http://127.0.0.1:3939](http://127.0.0.1:3939)。
+打开[安装指南](install.md)，按你的操作系统选择安装方式。Windows 桌面端启动后会自动打开工作台。如果你从终端启动服务，请保持终端打开，在浏览器访问它显示的地址，默认为 [http://127.0.0.1:3939](http://127.0.0.1:3939)。
 
 左上角显示 **Connected** 后，点击右上角的设置按钮。
 

@@ -4,7 +4,9 @@
 
 ## 1. 找到配置文件
 
-用文本编辑器打开 `~/.margatroid/config.toml`。如果你设置过 `MARGATROID_HOME`，打开该目录里的 `config.toml`。
+如果你用的是 Windows 安装包，在文件资源管理器的地址栏输入 `%APPDATA%\Margatroid`，按回车，再用文本编辑器打开 `config.toml`。
+
+从源码安装时，配置文件默认是 `~/.margatroid/config.toml`。如果你改过数据目录，可以在启动日志中找到 `data directory`，打开该目录下的 `config.toml`。
 
 首次启动后，文件里有这样一段：
 
@@ -26,11 +28,10 @@ bind = "127.0.0.1:3939"
 bind = "127.0.0.1:4949"
 ```
 
-保存文件，回到启动 Margatroid 的终端，按 `Ctrl+C`。等服务退出后，重新运行：
+保存文件，重启服务：
 
-```bash
-~/.local/bin/margatroid
-```
+- 如果服务由桌面端启动，在系统托盘中右键点击 Margatroid，选择 **退出 Margatroid**，然后重新打开应用。只关窗口不会重启服务。
+- 如果服务由你在终端里启动，按 `Ctrl+C`，等服务退出后再运行原来的启动命令。
 
 在浏览器打开 [http://127.0.0.1:4949](http://127.0.0.1:4949)。左上角显示 **Connected**，左侧会列出原来的工作区。
 
