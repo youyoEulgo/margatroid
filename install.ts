@@ -14,10 +14,14 @@ const system = (name: string) => join(process.env.SystemRoot!, 'System32', name)
 function options(args: string[]) {
   let skipBuild = false,
     update = false,
+    desktop = false,
     archive: string | undefined;
   while (args.length) {
     const arg = args.shift()!;
     switch (arg) {
+      case '--desktop':
+        desktop = true;
+        break;
       case '--skip-build':
         skipBuild = true;
         break;
@@ -33,7 +37,8 @@ function options(args: string[]) {
       case '-h':
       case '--help':
       case '/?':
-        console.log(`install.cmd [--skip-build] [--update-resources] [--mxc-archive FILE]
+        console.log(`install.cmd [--desktop] [--skip-build] [--update-resources] [--mxc-archive FILE]
+  --desktop           Include the Tauri desktop launcher (requires WebView2)
   --skip-build        Install existing release binaries and Driver pages
   --update-resources  Overwrite matching resources, including local edits
   --mxc-archive FILE  Force installation from an offline mxc-sdk-${version}.tgz
@@ -43,7 +48,7 @@ Target: MARGATROID_HOME (default: %USERPROFILE%\\.margatroid). Restart the servi
         throw Error(`Unknown option: ${arg}. See install.cmd --help`);
     }
   }
-  return { skipBuild, update, archive };
+  return { skipBuild, update, desktop, archive };
 }
 
 // Never traverse a symlink or junction during installation.
@@ -102,6 +107,8 @@ function build() {
   run(repo, [
     'cargo.exe',
     'build',
+    '--target-dir',
+    join(repo, 'target'),
     '--locked',
     '--release',
     '--bins',
@@ -165,24 +172,45 @@ function installFile(src: string, dest: string) {
   }
 }
 
-function install() {
-  const { skipBuild, update, archive } = options(process.argv.slice(2));
+export function install(args: string[], stage?: string) {
+  const { skipBuild, update, desktop, archive } = options(args);
+  if (stage && (!desktop || fs.existsSync(stage)))
+    throw Error('Expected a fresh desktop staging directory');
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64.');
   const input =
     process.env.MARGATROID_HOME ??
     (process.env.USERPROFILE && join(process.env.USERPROFILE, '.margatroid'));
   if (!input || !/^[A-Za-z]:[\\/][^:]*$/.test(input))
     throw Error('Expected an absolute local MARGATROID_HOME.');
-  const root = resolve(input);
+  const root = resolve(stage ?? input);
   if (parse(root).root === root) throw Error('Refusing to install at a drive root.');
   const resources = join(repo, 'resources');
   const rel = relative(resources, root);
   if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
     throw Error('Choose a target outside resources.');
-  const workspaces = join(root, 'workspaces');
-  exists(workspaces, true);
+  const data = stage ? undefined : (process.env.MARGATROID_DATA ?? root);
+  if (
+    data !== undefined &&
+    (!/^[A-Za-z]:[\\/][^:]*$/.test(data) || parse(resolve(data)).root === resolve(data))
+  )
+    throw Error('Expected an absolute local MARGATROID_DATA directory.');
+  const workspaces = data && join(data, 'workspaces');
+  if (workspaces) exists(workspaces, true);
   if (archive) verify(archive, archiveHash);
-  if (!skipBuild) build();
+  const desktopRoot = join(repo, 'apps', 'desktop');
+  if (!skipBuild) {
+    build();
+    if (desktop) {
+      run(desktopRoot, [
+        'cargo.exe',
+        'build',
+        '--locked',
+        '--release',
+        '--target-dir',
+        join(desktopRoot, 'target'),
+      ]);
+    }
+  }
   const release = join(repo, 'target', 'release');
   const plan = new Map<string, string>();
   function add(src: string, dest: string, resource = false) {
@@ -211,8 +239,19 @@ function install() {
       else add(from, to, true);
     }
   }
-  for (const name of ['agent-drivers', 'messages', 'tools', 'wrappers', 'skills'])
-    tree(join(resources, name), join(root, name));
+  if (stage) {
+    // Never ship files added locally to the developer's resource directories.
+    const list = Bun.spawnSync(['git', 'ls-files', '-z', '--', 'resources/'], { cwd: repo });
+    if (!list.success || !list.stdout.length) throw Error('Packaging requires a Git checkout');
+    for (const path of list.stdout.toString().split('\0').filter(Boolean)) {
+      add(join(repo, path), join(root, relative(resources, join(repo, path))), true);
+    }
+    for (const name of ['LICENSE', 'NOTICE', 'vendor/vt100/LICENSE'])
+      add(join(repo, name), join(root, name));
+  } else {
+    for (const name of ['agent-drivers', 'messages', 'tools', 'wrappers', 'skills'])
+      tree(join(resources, name), join(root, name));
+  }
   for (const name of ['driver', 'subagent']) {
     add(
       join(repo, 'ui', name, 'dist', 'index.html'),
@@ -225,6 +264,13 @@ function install() {
     );
   }
   const bin = join(root, 'bin');
+  if (desktop) {
+    const launcher = 'margatroid-desktop.exe';
+    add(
+      join(desktopRoot, 'target', 'release', launcher),
+      stage ? join(root, 'margatroid.exe') : join(bin, launcher),
+    );
+  }
   add(
     join(release, 'mcp-client.exe'),
     join(root, 'tools/margatroid/mcp-register/dev/bin/mcp-client.exe'),
@@ -235,9 +281,21 @@ function install() {
   try {
     const installed = join(bin, 'wxc-exec.exe');
     const license = join(bin, 'MXC-LICENSE.md');
-    let exe = installed;
-    if (!archive && exists(installed, false) && exists(license, false) &&
-        sha256(installed) === exeHash && sha256(license) === licenseHash) {
+    const sourceBin = stage ? join(input, 'bin') : bin;
+    const cachedExe = join(sourceBin, 'wxc-exec.exe');
+    const cachedLicense = join(sourceBin, 'MXC-LICENSE.md');
+    let exe = cachedExe;
+    if (
+      !archive &&
+      exists(cachedExe, false) &&
+      exists(cachedLicense, false) &&
+      sha256(cachedExe) === exeHash &&
+      sha256(cachedLicense) === licenseHash
+    ) {
+      if (stage) {
+        add(cachedExe, installed);
+        add(cachedLicense, license);
+      }
       console.log(`Reusing verified Microsoft MXC ${version}.`);
     } else {
       const tgz = join(work, 'mxc.tgz');
@@ -271,21 +329,25 @@ function install() {
     const probe = Bun.spawnSync([exe, '--probe'], { cwd: work, stderr: 'inherit', timeout: 30000 });
     if (!probe.success || JSON.parse(probe.stdout.toString()).tier !== 'base-container')
       throw Error('MXC ProcessContainer is unavailable. Check your Windows version and updates.');
-    add(join(release, 'margatroid.exe'), join(bin, 'margatroid.exe'));
+    add(join(release, 'margatroid.exe'), join(bin, stage ? 'margatroid-server.exe' : 'margatroid.exe'));
     for (const dest of new Set([...plan.keys(), installed])) {
       if (dest.endsWith('.exe')) cleanRetired(dest);
     }
     console.log(`Updating ${root} (${plan.size} files checked)`);
-    fs.mkdirSync(workspaces, { recursive: true });
+    if (workspaces) fs.mkdirSync(workspaces, { recursive: true });
     for (const [dest, src] of plan) installFile(src, dest);
-    console.log(`Installation complete. Start or restart: "${join(bin, 'margatroid.exe')}"`);
+    if (stage) return;
+    const entry = desktop ? 'margatroid-desktop.exe' : 'margatroid.exe';
+    console.log(`Installation complete. Start or restart: "${join(bin, entry)}"`);
   } finally {
     fs.rmSync(work, { force: true, recursive: true });
   }
 }
-try {
-  install();
-} catch (err) {
-  console.error('Installation failed:', err instanceof Error ? err.message : err);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    install(process.argv.slice(2));
+  } catch (err) {
+    console.error('Installation failed:', err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+  }
 }
