@@ -160,7 +160,10 @@ async fn windows_mxc_wrapper_shell_smoke() {
     .unwrap();
     let worker = bin.join("shell-client.exe");
     fs::copy(shell_client::shell_client(), &worker).unwrap();
-    fs::write(root.path().join("outside.txt"), "private fixture").unwrap();
+    let outside = root.path().join("outside.txt");
+    fs::write(&outside, "private fixture").unwrap();
+    fs::write(project.join("input.txt"), "workspace fixture").unwrap();
+    let mut failures = Vec::new();
     for (name, writable) in [("read-only", false), ("workspace-write", true)] {
         let wrapper = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../resources/wrappers/margatroid")
@@ -190,10 +193,18 @@ async fn windows_mxc_wrapper_shell_smoke() {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        // Keep metadata, content access and workspace writes independent: an
+        // unexpected result must not prevent the remaining checks from running.
         let request = serde_json::json!({"operation":"exec","max_output_bytes":4096,
-            "command":r#"if ([IO.File]::Exists((Join-Path (Get-Location) '..\outside.txt'))) { exit 9 }
+            "command":r#"$outside = Join-Path (Get-Location) '..\outside.txt'
+if ([IO.File]::Exists($outside)) { 'outside-visible' }
+try { $null = [IO.File]::ReadAllText($outside); 'outside-readable' }
+catch [System.UnauthorizedAccessException] { 'outside-denied' }
+catch [System.IO.FileNotFoundException] { 'outside-hidden' }
+catch [System.IO.DirectoryNotFoundException] { 'outside-hidden' }
+if ([IO.File]::ReadAllText((Join-Path (Get-Location) 'input.txt')) -ne 'workspace fixture') { exit 8 }
 cmd.exe /d /c echo nested-ok
-try { Set-Content -Path inside.txt -Value test -ErrorAction Stop } catch { exit 7 }"#});
+try { Set-Content -Path inside.txt -Value test -ErrorAction Stop } catch [System.UnauthorizedAccessException] { exit 7 }"#});
         input
             .write_all(format!("{request}\n").as_bytes())
             .await
@@ -206,14 +217,28 @@ try { Set-Content -Path inside.txt -Value test -ErrorAction Stop } catch { exit 
         drop(input);
         assert!(child.wait().await.unwrap().success());
         let result: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(
-            result["exit_code"],
-            if writable { 0 } else { 7 },
-            "{name}: {line}"
-        );
-        assert!(result["stdout"].as_str().unwrap().contains("nested-ok"));
-        assert_eq!(project.join("inside.txt").is_file(), writable);
+        let stdout = result["stdout"].as_str().unwrap_or_default();
+        let has = |marker| stdout.lines().any(|line| line.trim() == marker);
+        let expected_exit = if writable { 0 } else { 7 };
+        let checks = [
+            ("outside metadata hidden", !has("outside-visible")),
+            (
+                "outside read denied",
+                !has("outside-readable") && (has("outside-denied") || has("outside-hidden")),
+            ),
+            ("workspace read and nested CMD", has("nested-ok")),
+            ("write exit status", result["exit_code"] == expected_exit),
+            ("workspace write", project.join("inside.txt").is_file() == writable),
+        ];
+        for (check, passed) in checks {
+            eprintln!("{name}: {check}: {}", if passed { "PASS" } else { "FAIL" });
+            if !passed {
+                failures.push(format!("{name}: {check}: {line}"));
+            }
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "private fixture");
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[cfg(unix)]
