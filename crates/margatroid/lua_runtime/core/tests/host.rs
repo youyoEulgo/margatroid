@@ -586,3 +586,53 @@ fn diagnostics_split_real_traceback_and_strip_only_anchored_lua_location() {
     ));
     assert_eq!(captured.message, "business report:12: preserve");
 }
+
+#[tokio::test]
+async fn sleep_is_execute_only_and_accepts_one_nonnegative_integer() {
+    for kind in [HostKind::Driver, HostKind::Tool] {
+        let (lua, object) = host(kind);
+        let callbacks = lua.create_table().unwrap();
+        callbacks
+            .set("time_sleep", host::install_sleep(&lua).unwrap())
+            .unwrap();
+        let call = "margatroid.time:sleep(0)";
+        assert!(lua.load(call).exec_async().await.is_err());
+        Margatroid::enable(&object, callbacks).unwrap();
+        lua.load(call).exec_async().await.unwrap();
+        for args in ["", "nil", "-1", "1.5", "'5'", "true", "0, 1"] {
+            let code = format!("margatroid.time:sleep({args})");
+            assert!(lua.load(code).exec_async().await.is_err(), "{args}");
+        }
+        let start = tokio::time::Instant::now();
+        lua.load("assert(select('#', margatroid.time:sleep(20)) == 0)")
+            .exec_async()
+            .await
+            .unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(20));
+    }
+}
+
+#[tokio::test]
+async fn wait_any_can_cancel_a_long_sleep_without_blocking_the_runtime() {
+    let (lua, object) = host(HostKind::Driver);
+    let callbacks = lua.create_table().unwrap();
+    callbacks
+        .set("time_sleep", host::install_sleep(&lua).unwrap())
+        .unwrap();
+    callbacks
+        .set("wait_any", host::install_wait_any(&lua).unwrap())
+        .unwrap();
+    Margatroid::enable(&object, callbacks).unwrap();
+    let race = lua.load(
+        r#"local winner = margatroid:wait_any({
+            slow = function() margatroid.time:sleep(10000) end,
+            fast = function() margatroid.time:sleep(5) end,
+        })
+        assert(winner == 'fast')
+        margatroid.time:sleep(1)"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), race.exec_async())
+        .await
+        .unwrap()
+        .unwrap();
+}

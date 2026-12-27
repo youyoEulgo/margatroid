@@ -1085,6 +1085,9 @@ async fn execute_lua(
         .set("process_start", constructor)
         .map_err(lua_error)?;
     callbacks
+        .set("time_sleep", host::install_sleep(&lua).map_err(lua_error)?)
+        .map_err(lua_error)?;
+    callbacks
         .set("wait_any", host::install_wait_any(&lua).map_err(lua_error)?)
         .map_err(lua_error)?;
     let log_callback = logger.clone();

@@ -11,6 +11,21 @@ pub mod http;
 pub mod process;
 pub use diagnostic::{LuaFailureClass, LuaFailureDiagnostic};
 
+/// The calling Lua future owns the timer. Dropping it cancels the wait.
+pub fn install_sleep(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_async_function(|_, args: MultiValue| async move {
+        let millis = match args.into_vec().as_slice() {
+            [mlua::Value::Integer(ms)] if *ms >= 0 => *ms as u64,
+            _ => return Err(invalid_args("time_sleep")),
+        };
+        let deadline = tokio::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(millis))
+            .ok_or_else(|| invalid_args("time_sleep"))?;
+        tokio::time::sleep_until(deadline).await;
+        Ok(())
+    })
+}
+
 /// Run named operations concurrently, dropping the remaining futures after one completes.
 pub fn install_wait_any(lua: &Lua) -> mlua::Result<Function> {
     lua.create_async_function(|_, operations: Table| async move {
@@ -108,6 +123,7 @@ enum NamespaceKind {
     Data,
     Text,
     Process,
+    Time,
     Http,
     Tools,
     Task,
@@ -121,11 +137,12 @@ enum NamespaceKind {
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Files,
         Self::Data,
         Self::Text,
         Self::Process,
+        Self::Time,
         Self::Http,
         Self::Tools,
         Self::Task,
@@ -144,6 +161,7 @@ impl NamespaceKind {
             Self::Data => "data",
             Self::Text => "text",
             Self::Process => "process",
+            Self::Time => "time",
             Self::Http => "http",
             Self::Tools => "tools",
             Self::Task => "task",
@@ -245,6 +263,7 @@ const NAMESPACE_METHODS: &[Method] = &[
     ),
     (NamespaceKind::Text, "search", "text_search", false),
     (NamespaceKind::Process, "start", "process_start", true),
+    (NamespaceKind::Time, "sleep", "time_sleep", true),
     (NamespaceKind::Http, "request", "http_request", true),
     (NamespaceKind::Tools, "register", "tools_register", true),
     (

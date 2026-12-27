@@ -3052,6 +3052,9 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
         )
         .map_err(lua_failure)?;
     callbacks
+        .set("time_sleep", host::install_sleep(&lua).map_err(lua_failure)?)
+        .map_err(lua_failure)?;
+    callbacks
         .set(
             "wait_any",
             host::install_wait_any(&lua).map_err(lua_failure)?,

@@ -12,6 +12,8 @@ margatroid                         - margatroid
   log                              * margatroid:log
   wait                             * margatroid:wait
   wait_any                         * margatroid:wait_any
+  time                             - margatroid.time
+    sleep                          * margatroid.time:sleep
   files                            - margatroid.files
     read                           * margatroid.files:read
     write                          * margatroid.files:write
@@ -278,6 +280,17 @@ local source, value = margatroid:wait_any({
     input = function() return margatroid.task:receive() end,
 })
 ```
+
+## margatroid.time:sleep
+
+Driver 和工具在 `execute` 中按毫秒异步等待，使用宿主单调时钟，不启动子进程。
+
+```lua
+margatroid.time:sleep(5000)
+```
+
+只接受一个非负 Lua 整数，成功时无返回值。参数无效或超出时钟范围时抛出错误。
+执行取消或 `wait_any` 的其他操作先完成时，等待随调用一起释放。
 
 ## margatroid.files:read
 

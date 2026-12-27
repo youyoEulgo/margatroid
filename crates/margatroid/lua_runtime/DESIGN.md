@@ -415,7 +415,7 @@ Margatroid::install(lua: &Lua, definition: HostDefinition) -> Result<AnyUserData
 Margatroid::enable(object: &AnyUserData, callbacks: Table) -> Result<(), LuaError>
     行为：
         选取统一公共方法，冻结为宿主私有回调集合
-        公共方法按files、data、text、process、http绑定，log、wait和wait_any保留在根对象
+        公共方法按files、data、text、process、time、http绑定，log、wait和wait_any保留在根对象
         消息、宿主操作及agent/workspace/tools/task对所有Lua执行者同等开放，缺失实际目标或任务能力明确失败
         tools负责登记、导入和包装器选择，task只控制运行任务，即使owner字段或名称相同，两者也各自独立
         重复enable时报错；HostKind只用于来源元数据，能力集合取决于安装的回调

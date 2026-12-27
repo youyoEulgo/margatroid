@@ -193,6 +193,7 @@ function execute(argument)
     end
 
     local function infer(tag)
+        local delay_ms = 5000
         for attempt = 0, 5 do
             phase("inference")
             local input = evaluate(resource(settings().messages.soul) + conversation)
@@ -210,16 +211,10 @@ function execute(argument)
             elseif not retryable(err) then break end
             margatroid:log("warn", "Retrying inference", {
                 code = err.kind, message = err.message, request_id = err.request_id, details = err.details,
-                attempt = attempt + 1, total = 5, delay_ms = 5000,
+                attempt = attempt + 1, total = 5, delay_ms = delay_ms,
             })
-            checked(margatroid.agent:set_driver_state({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = 5000}))
-            local timer = margatroid.process:start("/bin/sleep", {"5"})
-            local status = timer:wait()
-            timer:close()
-            if status.exit_code ~= 0 then
-                report_failure({message = "Inference retry wait failed"})
-                break
-            end
+            checked(margatroid.agent:set_driver_state({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
+            margatroid.time:sleep(delay_ms)
         end
         phase("failed")
     end
