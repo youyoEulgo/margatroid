@@ -70,6 +70,31 @@ async fn constructor_requires_program_and_argument_vector() {
     registry.cleanup().await.unwrap();
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn mixed_verbatim_program_path_preserves_argument_slashes() {
+    let (lua, registry) = setup();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .canonicalize()
+        .unwrap();
+    lua.globals()
+        .set("system", system.to_str().unwrap())
+        .unwrap();
+    lua.load(
+        r#"
+        local p = margatroid.process:start(system .. '/cmd.exe', {'/d', '/c', 'echo', 'a/b'})
+        assert(p:wait().exit_code == 0)
+        assert(p:read().data:match('a/b'))
+        p:close()
+    "#,
+    )
+    .exec_async()
+    .await
+    .unwrap();
+    registry.cleanup().await.unwrap();
+}
+
 #[tokio::test]
 async fn real_echo_output_survives_wait_before_read() {
     let (lua, registry) = setup();

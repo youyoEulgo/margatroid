@@ -167,7 +167,7 @@ local function prepare_registration(arguments, context, state, binding)
     end
     state.prefix = arguments.alias_prefix or "mcp_"
     if type(state.prefix) ~= "string" then error("invalid MCP alias prefix", 0) end
-    state.update_schema = margatroid.data:decode("json", margatroid.files:read(context.resource_dir .. "/input.schema.json"))
+    state.update_schema = margatroid.data:decode("json", margatroid.files:read(context.resource_dir .. context.platform.separator .. "input.schema.json"))
     if not object(state.update_schema) then error("invalid MCP registration schema", 0) end
     if binding ~= nil then
         if type(binding) ~= "table" or binding.kind ~= "mcp_update"
@@ -193,7 +193,9 @@ local function prepare_registration(arguments, context, state, binding)
 end
 
 local function register_server(arguments, context, state)
-    local process = margatroid.process:start(context.resource_dir .. "/bin/mcp-client", {})
+    local sep = context.platform.separator
+    local client = context.platform.family == "windows" and "mcp-client.exe" or "mcp-client"
+    local process = margatroid.process:start(context.resource_dir .. sep .. "bin" .. sep .. client, {})
     state.process = process
     local queue, queue_bytes = {}, 0
     local pending, pending_count = state.pending, 0
@@ -285,7 +287,7 @@ local function register_server(arguments, context, state)
     end
 
     local function inject_discovery()
-        if discovery.error ~= nil then error(margatroid.data:encode("json", discovery.error)) end
+        if discovery.error ~= nil then error(margatroid.data:encode("json", discovery.error), 0) end
         local result = discovery.result
         if not object(result) or type(result.tools) ~= "table"
             or margatroid.data:encode("json", result.tools):sub(1, 1) ~= "[" then
@@ -310,7 +312,7 @@ local function register_server(arguments, context, state)
             end
             definitions[#definitions + 1] = {
                 alias = alias, description = description,
-                script_path = context.resource_dir .. "/main.lua",
+                script_path = context.resource_dir .. context.platform.separator .. "main.lua",
                 input_schema = tool.inputSchema, lifetime = {task_id=context.task_id},
                 binding = { kind = "mcp_tool", remote_tool = tool.name,
                     agent = context.agent_info.address, task_id = context.task_id },
@@ -319,7 +321,7 @@ local function register_server(arguments, context, state)
         aliases[#aliases + 1] = update_alias
         definitions[#definitions + 1] = {
             alias = update_alias,
-            script_path = context.resource_dir .. "/main.lua",
+            script_path = context.resource_dir .. context.platform.separator .. "main.lua",
             description = "Replace this MCP server connection with complete new server and alias_prefix parameters, and replace its saved startup registration. Closes the old server task before connecting the new one.",
             input_schema = state.update_schema, lifetime = {task_id = context.task_id},
             binding = {kind = "mcp_update", agent = context.agent_info.address,

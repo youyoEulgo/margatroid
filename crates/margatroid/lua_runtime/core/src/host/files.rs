@@ -14,44 +14,9 @@ pub(super) fn path_from_lua(value: &mlua::String) -> mlua::Result<PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         Ok(PathBuf::from(OsStr::from_bytes(&value.as_bytes())))
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
-        // Verbatim paths returned by canonicalize do not get Win32 slash or
-        // dot-segment processing. Lua resources may append portable paths.
-        use std::path::{Component, Prefix};
-        let path = PathBuf::from(value.to_str()?.replace('/', r"\"));
-        let mut parts = path.components();
-        if let Some(Component::Prefix(prefix)) = parts.next()
-            && matches!(
-                prefix.kind(),
-                Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)
-            )
-            && path.is_absolute()
-            && parts
-                .clone()
-                .any(|p| matches!(p, Component::CurDir | Component::ParentDir))
-        {
-            // Retain the volume root, even for paths containing excess `..`.
-            let mut names = Vec::new();
-            for part in parts {
-                match part {
-                    Component::ParentDir => {
-                        names.pop();
-                    }
-                    Component::Normal(name) => names.push(name),
-                    _ => (),
-                }
-            }
-            let mut normalized = prefix.as_os_str().to_owned();
-            normalized.push(r"\");
-            normalized.push(names.join(OsStr::new(r"\")));
-            return Ok(normalized.into());
-        }
-        Ok(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Ok(PathBuf::from(value.to_str()?.as_ref()))
+        Ok(crate::host::path::local_path(value.to_str()?.as_ref()))
     }
 }
 fn os_to_lua(lua: &Lua, value: &OsStr) -> mlua::Result<mlua::String> {

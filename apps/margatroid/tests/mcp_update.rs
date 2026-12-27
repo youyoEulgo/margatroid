@@ -28,7 +28,7 @@ fn fixture() -> (Lua, Table) {
         margatroid={data={null=decode('null')},config={},files={},task={}}
         function margatroid.data:encode(format,value) assert(format=='json');return encode(value) end
         function margatroid.data:decode(format,value) assert(format=='json');return decode(value) end
-        function margatroid.files:read(path) assert(path=='/resource/input.schema.json');return '{"type":"object"}' end
+        function margatroid.files:read(path) assert(path==ctx.resource_dir..ctx.platform.separator..'input.schema.json');return '{"type":"object"}' end
         config_json='{"initialization":{"custom":[]}}'
         function margatroid.config:get() return decode(config_json) end
         function margatroid.config:set(path,value)
@@ -40,7 +40,7 @@ fn fixture() -> (Lua, Table) {
             assert(target.agent=='/agent' and target.task_id=='old')
             closed[#closed+1]=target.task_id
         end
-        ctx={agent_info={address='/agent'},alias='mcp_register',task_id='new',resource_dir='/resource'}
+        ctx={agent_info={address='/agent'},alias='mcp_register',task_id='new',resource_dir='/resource',platform={family='unix',separator='/'}}
         old_args={server={transport='stdio',command='old-command'},alias_prefix='old_'}
         new_args={server={transport='stdio',command='new-command'},alias_prefix='new_'}
     "#).exec().unwrap();
@@ -110,9 +110,25 @@ fn save_failure_preserves_old_configuration_and_next_update_can_locate_it() {
 
 #[test]
 fn discovered_tools_and_updater_use_the_explicit_resource_script() {
+    check_resource_paths("unix", "/", "/resource", "/resource/bin/mcp-client");
+    check_resource_paths(
+        "windows",
+        r"\",
+        r"\\?\C:\中文 目录\资源",
+        r"\\?\C:\中文 目录\资源\bin\mcp-client.exe",
+    );
+}
+
+fn check_resource_paths(family: &str, separator: &str, root: &str, client: &str) {
     let (lua, _) = fixture();
     let source = include_str!("../../../resources/tools/margatroid/mcp-register/dev/main.lua");
     let prefix = source.split("\nfunction execute(").next().unwrap();
+    let ctx: Table = lua.globals().get("ctx").unwrap();
+    let platform: Table = ctx.get("platform").unwrap();
+    platform.set("family", family).unwrap();
+    platform.set("separator", separator).unwrap();
+    ctx.set("resource_dir", root).unwrap();
+    lua.globals().set("expected_client", client).unwrap();
     let register: mlua::Function = lua
         .load(format!("{prefix}\nreturn register_server"))
         .eval()
@@ -124,7 +140,7 @@ fn discovered_tools_and_updater_use_the_explicit_resource_script() {
         margatroid.process={};margatroid.tools={}
         local process={}
         function margatroid.process:start(path,args)
-            assert(path=='/resource/bin/mcp-client')
+            assert(path==expected_client)
             return process
         end
         function process:write(frame) assert(decode(frame).operation=='register') end
@@ -143,7 +159,7 @@ fn discovered_tools_and_updater_use_the_explicit_resource_script() {
             registered=request.tools
             assert(#registered==2)
             for _,tool in ipairs(registered) do
-                assert(tool.script_path=='/resource/main.lua')
+                assert(tool.script_path==ctx.resource_dir..ctx.platform.separator..'main.lua')
                 assert(type(tool.description)=='string' and type(tool.input_schema)=='table')
                 assert(tool.description_path==nil and tool.schema_path==nil)
                 assert(tool.lifetime.task_id=='new')

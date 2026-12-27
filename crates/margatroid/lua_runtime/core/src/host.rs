@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 pub mod data;
 pub mod diagnostic;
 pub mod http;
+pub mod path;
 pub mod process;
 pub use diagnostic::{LuaFailureClass, LuaFailureDiagnostic};
 

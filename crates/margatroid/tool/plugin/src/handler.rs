@@ -964,7 +964,17 @@ pub(crate) async fn register_from_execution(
     .await?;
     let definitions = tokio::task::spawn_blocking(move || {
         let mut definitions = Vec::new();
-        for definition in registration.tools {
+        for mut definition in registration.tools {
+            // Normalize before validation, without collapsing any `..` components.
+            for path in std::iter::once(&mut definition.script_path)
+                .chain(definition.description_path.iter_mut())
+                .chain(definition.schema_path.iter_mut())
+            {
+                let text = path.to_str().ok_or_else(|| {
+                    error(Kind::InvalidDefinition, "tool path must be valid UTF-8")
+                })?;
+                *path = host::path::native_separators(text);
+            }
             let (description, input_schema) =
                 tool_resource_core::read_injected_definition(&definition)
                     .map_err(|failure| error(Kind::InvalidDefinition, failure.to_string()))?;
@@ -3504,6 +3514,34 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             }),
             binding: Some(serde_json::json!({"method": "echo"})),
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mixed_verbatim_registration_paths_still_reject_parent_traversal() {
+        let (mut app, _sender, context) = injection_fixture();
+        let script = context.tool_entry.script_path.canonicalize().unwrap();
+        let root = script.parent().unwrap().display();
+        let mut valid = definition(&context, "mixed", None);
+        valid.script_path = format!("{root}/main.lua").into();
+        let dir = script.parent().unwrap();
+        std::fs::write(dir.join("description.md"), "mixed paths").unwrap();
+        std::fs::write(dir.join("schema.json"), r#"{"type":"object"}"#).unwrap();
+        valid.description = None;
+        valid.description_path = Some(format!("{root}/description.md").into());
+        valid.input_schema = None;
+        valid.schema_path = Some(format!("{root}/schema.json").into());
+        let mut invalid = valid.clone();
+        invalid.script_path = format!("{root}/sub/../main.lua").into();
+        let failure = world_action(&mut app, inject_test(&context, vec![invalid]))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, Kind::InvalidDefinition);
+        assert!(failure.message.contains("traversal"));
+        world_action(&mut app, inject_test(&context, vec![valid]))
+            .await
+            .unwrap();
+        world_action(&mut app, cleanup_owner(&context)).await.unwrap();
     }
 
     #[tokio::test]

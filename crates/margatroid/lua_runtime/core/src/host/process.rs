@@ -1,5 +1,5 @@
 //! Raw subprocess pipes owned by one sandboxed Lua worker.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -262,8 +262,7 @@ pub fn install_process(
             if program.is_empty() || program.contains('\0') || arguments.iter().any(|arg| arg.contains('\0')) {
                 return Err(mlua::Error::external(failure(Kind::InvalidArguments, "invalid process program or arguments")));
             }
-            let program = Path::new(&program);
-            let executable = if program.is_absolute() { program.to_owned() } else { root.join(program) };
+            let executable = root.join(super::path::local_path(&program));
             let mut state = sessions.0.lock().unwrap_or_else(|error| error.into_inner());
             if state.closed {
                 return Err(mlua::Error::external(closed()));

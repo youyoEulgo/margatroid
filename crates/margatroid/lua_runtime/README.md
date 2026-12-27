@@ -573,7 +573,7 @@ local process = margatroid.process:start(program, arguments)
 参数：
 
 - `program` : string · required <br>
-  绝对可执行路径或相对project_root的路径。
+  可执行程序的绝对路径或相对 `project_root` 的路径。Windows 支持混合分隔符，路径转换不改变 `arguments` 中的内容。
 
 - `arguments` : array<string> · required <br>
   完整参数数组，空参数使用 `{}`。
@@ -912,7 +912,7 @@ margatroid.tools:register(registration)
 
 EffectResult。
 
-描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，监督任务继续等待已受理的调用结束。
+脚本、描述和 Schema 文件均须使用不含 `..` 的绝对路径。Windows 在校验前统一路径分隔符。描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，监督任务继续等待已受理的调用结束。
 
 example:
 
@@ -923,7 +923,7 @@ margatroid.tools:register({
         alias = "example",
         description_path = margatroid.context.resource_dir .. "/description.md",
         input_schema = {type = "object", properties = {}},
-        script_path = margatroid.context.resource_dir .. "/main.lua",
+        script_path = margatroid.context.resource_dir .. margatroid.context.platform.separator .. "main.lua",
     }},
 })
 ```
