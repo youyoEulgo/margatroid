@@ -8,13 +8,48 @@ use std::{
 };
 
 // Unix paths are byte strings. Other platforms deliberately require UTF-8.
-fn path_from_lua(value: &mlua::String) -> mlua::Result<PathBuf> {
+pub(super) fn path_from_lua(value: &mlua::String) -> mlua::Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         Ok(PathBuf::from(OsStr::from_bytes(&value.as_bytes())))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Verbatim paths returned by canonicalize do not get Win32 slash or
+        // dot-segment processing. Lua resources may append portable paths.
+        use std::path::{Component, Prefix};
+        let path = PathBuf::from(value.to_str()?.replace('/', r"\"));
+        let mut parts = path.components();
+        if let Some(Component::Prefix(prefix)) = parts.next()
+            && matches!(
+                prefix.kind(),
+                Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)
+            )
+            && path.is_absolute()
+            && parts
+                .clone()
+                .any(|p| matches!(p, Component::CurDir | Component::ParentDir))
+        {
+            // Retain the volume root, even for paths containing excess `..`.
+            let mut names = Vec::new();
+            for part in parts {
+                match part {
+                    Component::ParentDir => {
+                        names.pop();
+                    }
+                    Component::Normal(name) => names.push(name),
+                    _ => (),
+                }
+            }
+            let mut normalized = prefix.as_os_str().to_owned();
+            normalized.push(r"\");
+            normalized.push(names.join(OsStr::new(r"\")));
+            return Ok(normalized.into());
+        }
+        Ok(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(PathBuf::from(value.to_str()?.as_ref()))
     }
@@ -54,9 +89,15 @@ fn modified_at_ns(meta: &std::fs::Metadata) -> Option<i64> {
     i64::try_from(ns).ok()
 }
 async fn info(lua: &Lua, path: &Path) -> mlua::Result<Table> {
-    let meta = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(|e| io_error("files_info", e))?;
+    let meta = tokio::fs::symlink_metadata(path).await.map_err(|e| {
+        // Optional ignore files must be distinguishable from access errors
+        // even when the operating system localizes its error messages.
+        if e.kind() == std::io::ErrorKind::NotFound {
+            io_error("files_info: NotFound", e)
+        } else {
+            io_error("files_info", e)
+        }
+    })?;
     let resolved = tokio::fs::canonicalize(path).await.ok();
     let table = lua.create_table()?;
     table.raw_set("path", os_to_lua(lua, path.as_os_str())?)?;

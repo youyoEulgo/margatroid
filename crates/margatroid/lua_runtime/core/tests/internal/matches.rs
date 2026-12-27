@@ -56,7 +56,8 @@ async fn explicit_directory_creation_and_complete_file_information() {
         assert(not pcall(data.files_write, 'absent/child', 'x'))
         local info = data.files_info('payload')
         assert(info.kind == 'file' and info.size == 5)
-        assert(info.path:sub(-8) == '/payload' and info.resolved_path:sub(-8) == '/payload')
+        local suffix = package.config:sub(1, 1) .. 'payload'
+        assert(info.path:sub(-8) == suffix and info.resolved_path:sub(-8) == suffix)
         assert(math.type(info.modified_at_ns) == 'integer' and info.modified_at_ns > 1000000000000000000)
         local entries = data.files_list('.')
         assert(#entries == 2 and entries[1].name == 'nested' and entries[2].name == 'payload')
@@ -111,4 +112,48 @@ async fn raw_paths_symlink_metadata_and_nanosecond_precision() {
     .exec_async()
     .await
     .unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn verbatim_lua_paths_accept_mixed_separators_and_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let lua = setup(root.clone());
+    lua.globals().set("root", root.to_str().unwrap()).unwrap();
+    lua.load(
+        r#"
+        local base = root .. '/中文 目录'
+        data.files_create_directory(base .. '/sub', true)
+        local path = base .. '\\sub/./file.txt'
+        data.files_write(path, 'ok')
+        local meta = data.files_info('中文 目录/sub/file.txt')
+        assert(data.files_read(base .. '/sub/../sub/file.txt') == 'ok')
+        assert(data.files_read(meta.resolved_path) == 'ok')
+        assert(data.files_list(base .. '/sub')[1].resolved_path == meta.resolved_path)
+        assert(data.files_matches(meta.path, '中文 目录/**/*.txt'))
+        local ok, err = pcall(data.files_info, base .. '/missing')
+        assert(not ok and tostring(err):find('NotFound', 1, true))
+    "#,
+    )
+    .exec_async()
+    .await
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn verbatim_paths_keep_the_drive_or_share_root() {
+    let lua = mlua::Lua::new();
+    for (input, expected) in [
+        (r"\\?\C:\a/../../file", r"\\?\C:\file"),
+        (
+            r"//?/UNC/server/share/a/../../file",
+            r"\\?\UNC\server\share\file",
+        ),
+    ] {
+        let name = lua.create_string(input).unwrap();
+        let path = super::files::path_from_lua(&name).unwrap();
+        assert_eq!(path.as_os_str(), std::ffi::OsStr::new(expected));
+    }
 }

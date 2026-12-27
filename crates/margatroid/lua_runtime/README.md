@@ -296,6 +296,8 @@ margatroid.time:sleep(5000)
 
 读取文件完整原始内容。
 
+Windows 文件操作支持 `/`、`\` 和混合分隔符，包括 `resolved_path` 返回的 `\\?\` 盘符与 UNC 路径。Unix 路径仍保留原始字节。
+
 Lua -> host
 
 调用：
@@ -362,7 +364,7 @@ array<FileEntry>。字段见 [FileEntry](#fileentry)。
 
 ## margatroid.files:info
 
-读取查询项的metadata与可解析真实路径。
+读取查询项的 metadata 与可解析真实路径。路径不存在时错误包含 `files_info: NotFound`，不依赖系统语言。
 
 Lua -> host
 

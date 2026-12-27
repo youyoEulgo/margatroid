@@ -3,7 +3,19 @@ local M = {}
 local files = margatroid.files
 local vcs = { [".git"] = true, [".hg"] = true, [".svn"] = true, [".jj"] = true }
 local function join(a, b) return a:gsub("/$", "") .. "/" .. b end
-local function parent(path) return path:match("^(.*)/[^/]+/*$") or "." end
+local windows = margatroid.context.platform.family == "windows"
+-- Use one spelling for display, ancestor traversal and ignore-rule comparisons.
+local function portable(path)
+    if windows then return (path:gsub("\\", "/")) end
+    return path
+end
+local function parent(path)
+    if windows then
+        local volume = path:gsub("^//%?/UNC/", "//"):gsub("^//%?/", "")
+        if volume:match("^%a:/*$") or volume:match("^//[^/]+/[^/]+/*$") then return path end
+    end
+    return path:match("^(.*)/[^/]+/*$") or "."
+end
 local function optional_info(path)
     local ok, value = pcall(function() return files:info(path) end)
     if ok then return value end
@@ -96,6 +108,7 @@ local function ignored(rules, path, directory)
 end
 function M.walk(path, options, visit)
     local initial = files:info(path)
+    path = portable(path)
     local actual = initial.resolved_path
     if initial.kind == "symlink" and not actual then error({ file_failure = true, message = "cannot resolve " .. path }, 0) end
     local target = initial.kind == "symlink" and actual and files:info(actual) or initial
@@ -104,7 +117,7 @@ function M.walk(path, options, visit)
         if target.kind == "file" then visit(target, path, true) end
         return
     end
-    local absolute = initial.resolved_path or initial.path
+    local absolute = portable(initial.resolved_path or initial.path)
     local rules, git_root = {}, nil
     if options.ignore then
         local chain, cursor = {}, absolute
@@ -147,10 +160,10 @@ function M.walk(path, options, visit)
             end
             if options.ignore then
                 local selected = options.include and not directory_entry and files:matches(shown:gsub("^%./", ""), options.include)
-                skip = skip or (not selected and (entry.name:sub(1, 1) == "." or ignored(rules, entry.path, directory_entry)))
+                skip = skip or (not selected and (entry.name:sub(1, 1) == "." or ignored(rules, portable(entry.path), directory_entry)))
             end
             if not skip then
-                if directory_entry then walk(entry.path, shown)
+                if directory_entry then walk(portable(entry.path), shown)
                 elseif entry.kind == "file" then visit(entry, shown) end
             end
         end

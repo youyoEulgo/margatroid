@@ -130,7 +130,7 @@ async fn filesystem_round_trip_binary_unicode_directory_and_errors() {
         assert(entries[1].kind == 'file' and entries[2].kind == 'directory')
         assert(#data.files_list('目录') == 1)
         assert(data.files_read(entries[1].path) == '')
-        assert(data.files_info('目录/../empty').resolved_path:sub(-6) == '/empty')
+        assert(data.files_info('目录/../empty').resolved_path == entries[1].resolved_path)
         assert(not pcall(data.files_read, 'missing'))
         assert(not pcall(data.files_read, '目录'))
         assert(not pcall(data.files_list, 'empty'))
