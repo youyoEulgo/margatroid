@@ -1,5 +1,47 @@
 {
-  "filesystem": { "allowRead": ["."], "allowWrite": [] },
-  "network": { "allowNetwork": false, "allowLocalBinding": false },
-  "windows": { "appContainerMode": "lpac", "allowLoopback": false, "allowAdditiveGrants": false }
+  "version": "1.0.0",
+  "containment": "processcontainer",
+  "process": {
+    "commandLine": "\"!image!\" --margatroid-tool-worker",
+    "cwd": "!work!",
+    "timeout": 0,
+    "inheritDefaultEnv": true,
+    "env": [
+      "MARGATROID_HOME=!appHome!"
+    ]
+  },
+  "filesystem": {
+    "readonlyPaths": [
+      "!image!",
+      "!appHome!/bin",
+      "!appHome!/tools",
+      "!win!/System32/cmd.exe",
+      "!win!/System32/WindowsPowerShell/v1.0",
+      "!programs!/PowerShell/7",
+      "!programs!/Git",
+      "!userDir!/.rustup/toolchains",
+      "!userDir!/.cargo/bin",
+      "!work!"
+    ],
+    "readwritePaths": []
+  },
+  "network": {
+    "egress": {
+      "default": "deny"
+    },
+    "ingress": {
+      "default": "deny",
+      "hostLoopback": "deny"
+    }
+  },
+  "ui": {
+    "disable": false,
+    "clipboard": "none",
+    "injection": false
+  },
+  "processContainer": {
+    "ui": {
+      "isolation": "desktop"
+    }
+  }
 }

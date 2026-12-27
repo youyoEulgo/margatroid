@@ -96,6 +96,126 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
     }
 }
 
+#[test]
+fn windows_wrapper_templates_keep_the_worker_and_filesystem_boundary() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/wrappers/margatroid");
+    for (mode, writable) in [("read-only", false), ("workspace-write", true)] {
+        let dir = root.join(mode).join("dev");
+        let script = std::fs::read_to_string(dir.join("main.cmd")).unwrap();
+        assert!(script.contains(r#""!mxc!" "!policy!" -- "!worker!" --margatroid-tool-worker"#));
+        let template = std::fs::read_to_string(dir.join("policy.windows.json")).unwrap();
+        for variable in template.split('!').skip(1).step_by(2) {
+            assert!(
+                script.contains(&format!(r#"set "{variable}="#)),
+                "{variable}"
+            );
+        }
+        let policy: serde_json::Value = serde_json::from_str(&template).unwrap();
+        assert_eq!(policy["version"], "1.0.0");
+        assert_eq!(policy["containment"], "processcontainer");
+        assert!(policy.get("fallback").is_none());
+        assert_eq!(policy["process"]["cwd"], "!work!");
+        assert_eq!(policy["process"]["timeout"], 0);
+        let fs = &policy["filesystem"];
+        assert_eq!(
+            fs["readwritePaths"],
+            if writable {
+                serde_json::json!(["!work!"])
+            } else {
+                serde_json::json!([])
+            }
+        );
+        let read = fs["readonlyPaths"].as_array().unwrap();
+        assert_eq!(read.iter().any(|v| v == "!work!"), !writable);
+        assert!(!read.iter().any(|v| v == "!appHome!" || v == "!userDir!"));
+        assert_eq!(
+            policy["network"]["egress"]["default"],
+            if writable { "allow" } else { "deny" }
+        );
+        assert_eq!(policy["network"]["ingress"]["default"], "deny");
+        assert_eq!(policy["network"]["ingress"]["hostLoopback"], "deny");
+        assert_eq!(policy["processContainer"]["ui"]["isolation"], "desktop");
+    }
+}
+
+// Run from a Windows desktop with MXC_EXE pointing at the pinned x64 CLI.
+// The shell client uses the same JSONL pipes as the worker and ignores its flag.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires a Windows desktop, ProcessContainer and MXC_EXE"]
+async fn windows_mxc_wrapper_shell_smoke() {
+    use std::{fs, os::windows::process::CommandExt, process::Stdio};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("应用 home & !");
+    let bin = app.join("bin");
+    let project = root.path().join("project 空格");
+    for dir in [&bin, &app.join("tools"), &project] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::copy(
+        std::env::var_os("MXC_EXE").expect("set MXC_EXE"),
+        bin.join("wxc-exec.exe"),
+    )
+    .unwrap();
+    let worker = bin.join("shell-client.exe");
+    fs::copy(shell_client::shell_client(), &worker).unwrap();
+    fs::write(root.path().join("outside.txt"), "private fixture").unwrap();
+    for (name, writable) in [("read-only", false), ("workspace-write", true)] {
+        let wrapper = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/wrappers/margatroid")
+            .join(name)
+            .join("dev");
+        let task = tempfile::tempdir_in(root.path()).unwrap();
+        for file in ["main.cmd", "policy.windows.json"] {
+            fs::copy(wrapper.join(file), task.path().join(file)).unwrap();
+        }
+        let mut command = tokio::process::Command::new(
+            Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
+        );
+        command.as_std_mut().raw_arg(
+            r#"/d /v:off /s /c ""%MGA_TEST_SCRIPT%" "%MGA_TEST_WORKER%" --margatroid-tool-worker""#,
+        );
+        let mut child = command
+            .env("MGA_TEST_SCRIPT", task.path().join("main.cmd"))
+            .env("MGA_TEST_WORKER", &worker)
+            .env("MARGATROID_HOME", &app)
+            .env("MARGATROID_TASK_TEMP", task.path())
+            .current_dir(&project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let request = serde_json::json!({"operation":"exec","max_output_bytes":4096,
+            "command":r#"if ([IO.File]::Exists((Join-Path (Get-Location) '..\outside.txt'))) { exit 9 }
+cmd.exe /d /c echo nested-ok
+try { Set-Content -Path inside.txt -Value test -ErrorAction Stop } catch { exit 7 }"#});
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(std::time::Duration::from_secs(30), output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("missing shell reply");
+        drop(input);
+        assert!(child.wait().await.unwrap().success());
+        let result: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            result["exit_code"],
+            if writable { 0 } else { 7 },
+            "{name}: {line}"
+        );
+        assert!(result["stdout"].as_str().unwrap().contains("nested-ok"));
+        assert_eq!(project.join("inside.txt").is_file(), writable);
+    }
+}
+
 #[cfg(unix)]
 mod mailbox_compaction {
     use super::*;

@@ -45,7 +45,9 @@ pub fn shell_client() -> &'static Path {
             status.success(),
             "shell-client fixture build failed: {status}"
         );
-        let binary = target.join("debug/shell-client");
+        let binary = target
+            .join("debug")
+            .join(format!("shell-client{}", std::env::consts::EXE_SUFFIX));
         assert!(
             binary.is_file(),
             "missing shell-client: {}",

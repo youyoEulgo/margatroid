@@ -1263,6 +1263,128 @@ fn open_workspace_file(
     Ok(parent)
 }
 
+#[cfg(windows)]
+fn open_workspace_file(
+    root: &std::path::Path,
+    path: &str,
+) -> Result<std::fs::File, axum::http::StatusCode> {
+    use axum::http::StatusCode as Status;
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle},
+    };
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
+            },
+        },
+        Win32::{
+            Foundation::{
+                OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+                STATUS_FILE_IS_A_DIRECTORY, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+            },
+            Storage::FileSystem::{
+                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE,
+            },
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+
+    // Never interpret a URL segment as a drive, alternate stream or DOS alias.
+    for segment in path.split('/') {
+        let stem = segment
+            .split('.')
+            .next()
+            .unwrap()
+            .trim_end()
+            .to_ascii_uppercase();
+        if segment.contains([':', '*', '?', '"', '<', '>', '|'])
+            || segment.ends_with([' ', '.'])
+            || segment.chars().any(char::is_control)
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| {
+                    matches!(
+                        n,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+        {
+            return Err(Status::BAD_REQUEST);
+        }
+    }
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(root)
+        .map_err(workspace_file_status)?;
+    let meta = directory.metadata().map_err(workspace_file_status)?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Status::FORBIDDEN);
+    }
+    // Open relative to the pinned directory in one operation. OBJ_DONT_REPARSE
+    // covers every component, including intermediate junctions.
+    let mut wide: Vec<u16> = path.replace('/', "\\").encode_utf16().collect();
+    let bytes = u16::try_from(wide.len() * 2).map_err(|_| Status::BAD_REQUEST)?;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: directory.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        ..Default::default()
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: the directory, name, UTF-16 buffer and output storage outlive this synchronous open.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            FILE_GENERIC_READ,
+            &attributes,
+            &mut io,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    };
+    if status == STATUS_REPARSE_POINT_ENCOUNTERED {
+        return Err(Status::FORBIDDEN);
+    }
+    if status == STATUS_FILE_IS_A_DIRECTORY {
+        return Err(Status::NOT_FOUND);
+    }
+    if status < 0 {
+        // SAFETY: convert the NTSTATUS returned by NtOpenFile to its Win32 equivalent.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(workspace_file_status(std::io::Error::from_raw_os_error(
+            code as i32,
+        )));
+    }
+    // SAFETY: a successful NtOpenFile transfers one owned handle to File.
+    let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let metadata = file.metadata().map_err(workspace_file_status)?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Status::FORBIDDEN);
+    }
+    if !metadata.is_file() {
+        return Err(Status::NOT_FOUND);
+    }
+    Ok(file)
+}
+
 fn read_workspace_file(
     root: PathBuf,
     path: String,
@@ -1273,12 +1395,12 @@ fn read_workspace_file(
         http::{StatusCode as Status, header},
     };
     validate_workspace_file_path(&path)?;
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (root, path, head_only);
         Err(Status::NOT_IMPLEMENTED)
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let file = open_workspace_file(&root, &path)?;
         let length = file.metadata().map_err(workspace_file_status)?.len();

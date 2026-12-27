@@ -294,7 +294,7 @@ create_environment(definition: HostDefinition, memory_limit: usize) -> mlua::Res
 configuration_globals(lua: &Lua) -> mlua::Result<Vec<(&'static str, Value)>>
     行为：保存并隐藏pcall/xpcall/load/setmetatable/dofile/loadfile/warn，Driver与工具同源加载配置阶段。
 enable_execution(lua: &Lua, saved: Vec<(&'static str, Value)>) -> mlua::Result<()>
-    行为：两种启动方式共同加载IO/OS/COROUTINE、恢复保存全局并提供package.config。
+    行为：两种启动方式共同加载IO/OS/COROUTINE、恢复保存全局并提供package.config。Windows执行阶段的os.getenv通过Rust读取Unicode环境变量，返回UTF-8值或nil。
 load_program(lua: &Lua, source: &str, origin: &Path) -> mlua::Result<()>
     行为：同一来源命名规则加载程序一次，供configure/execute两阶段使用。
 LuaAgentMonitor：Component（VM所有权归执行宿主）

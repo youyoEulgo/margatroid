@@ -134,7 +134,7 @@ Windows 宿主在交付任务前将监督进程加入独立 Job Object。结束�
 
 Linux 监督器使用 subreaper 回收收养的后代。默认直接运行 worker，选中包装器时通过 `/bin/sh main.sh <worker命令及参数>` 启动。资源脚本自行选择隔离后端与策略。
 
-内置脚本显式 export 应用 bin 到 PATH 后使用 Landstrip 0.22.5，Linux 选择 container。嵌入方安装 ToolPlugin 时为需要应用私有依赖的脚本提供 MARGATROID_HOME。插件保持调用环境的 PATH。
+Unix 内置脚本显式 export 应用 bin 到 PATH 后使用 Landstrip 0.22.5，Linux 选择 container。Windows 内置脚本使用 [MXC ProcessContainer](../../wrapper_resource/README.md#windows-沙箱验证)。嵌入方安装 ToolPlugin 时为需要应用私有依赖的脚本提供 MARGATROID_HOME。插件保持调用环境的 PATH。
 
 macOS监督器为worker建立独立进程组，通过kqueue的fork/exit通知与libproc身份快照持续跟踪后代；清理时按进程唯一身份暂停、补扫、终止并确认退出。macOS清理保证覆盖已观察身份与可枚举的worker组成员，快速fork、退出和重归属之间存在系统跟踪竞态。直接worker、协议管道和监督任务均等待实际结束。
 

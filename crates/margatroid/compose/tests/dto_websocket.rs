@@ -2384,7 +2384,7 @@ impl Harness {
     }
 }
 const FILE_ROOT: &str = "/%2Fdemo";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn workspace_file_get_head_and_updates_use_actual_working_directory_without_agent_or_registration()
 {
@@ -2512,7 +2512,7 @@ unsafe fn libc_mkfifo_for_test(path: *const std::ffi::c_char) -> std::ffi::c_int
     }
     unsafe { mkfifo(path, 0o600) }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn workspace_file_identity_lifecycle_and_ingress_are_checked_per_request() {
     let mut h = Harness::new();
@@ -2605,7 +2605,7 @@ fn platform_assets_and_websocket_keep_priority_over_workspace_file_route() {
     h.register(&mut socket, "webui", "file-route-priority");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
     let mut h = Harness::new();
@@ -3823,4 +3823,38 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
         );
     }
     storage_core::validate_package_storage(&dest).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn workspace_file_windows_rejects_junctions_devices_and_alternate_streams() {
+    let mut h = Harness::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("sample.txt"), b"outside").unwrap();
+    std::fs::write(h.root.path().join("sample.txt"), b"inside").unwrap();
+    let junction = h.root.path().join("redirect");
+    let created = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J", "redirect"])
+        .arg(outside.path())
+        .current_dir(h.root.path())
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    for (name, expected) in [
+        ("redirect/sample.txt", 403),
+        ("sample.txt%3Astream", 400),
+        ("sample.txt%3A%3A%24DATA", 400),
+        ("%2e%2e/sample.txt", 403),
+        ("a%5Cb", 400),
+        ("COM1.txt", 400),
+        ("NUL", 400),
+        ("file.", 400),
+        ("missing", 404),
+        ("sample.txt/sub", 404),
+    ] {
+        let response = h.file_http("GET", &format!("{FILE_ROOT}/{name}"), "");
+        assert_eq!(response.status, expected, "{name}");
+        assert!(response.body.is_empty());
+    }
+    std::fs::remove_dir(junction).unwrap();
 }

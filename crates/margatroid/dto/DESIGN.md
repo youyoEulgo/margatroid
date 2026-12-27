@@ -95,18 +95,20 @@ workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): Connect
         通过state.events发送WorkspaceRootRequest，等待Reply结果；停止或回复丢失时返回503，目录以World中实际运行的Workspace为准。
         取得owned根路径后在持有AxumWorkGuard的受监督blocking读取中调用read_workspace_file；仅读取工作目录内的普通文件，任务和历史保持原样。文件响应由同一Axum普通HTTP生命周期监督，读取使用自有路径，World和数据库保留在原作用域。
         成功返回200、准确Content-Type、Content-Length、Cache-Control: no-store、X-Content-Type-Options: nosniff；GET直接返回文件原始字节流，省略base64包装；HEAD只返回相同响应头。
-        路径或编码格式错误400，越界、符号链接或权限受限403，Workspace或文件缺失、普通文件类型检查失败404，关闭中的Workspace409，服务停止503，其他读取失败500。仅支持安全锚定打开，Unix以外的目标缺少该实现时返回501。错误正文为空，主机路径仅留在服务端。
+        路径或编码格式错误400，越界、符号链接或权限受限403，Workspace或文件缺失、普通文件类型检查失败404，关闭中的Workspace409，服务停止503，其他读取失败500。仅支持安全锚定打开，Unix和Windows以外的目标返回501。错误正文为空，主机路径仅留在服务端。
         接口仅提供按请求读取单个文件的GET和HEAD。写入、目录浏览、自动文件监控、条件缓存和分段读取（206）均在接口范围外。带Range的GET仍返回200和完整文件。
 read_workspace_file(root: PathBuf, path: String, head_only: bool) -> Result<Response, StatusCode>
     行为：handler先核对原始URI编码，Path extractor只解码一次，本函数直接使用已解码路径。编码错误、NUL、反斜杠、绝对路径、盘符及解码后.或..目录段均触发校验错误。编码后的分隔符同样参与分段校验。
-        以实际project_root为锚点打开目录，逐段验证和打开。根下的符号链接及特殊文件触发错误。starts_with仅检查路径前缀，文件归属以目录句柄逐级打开的结果为准，检查与打开之间发生路径替换时仍须保证最终文件位于根内。
+        以实际project_root为锚点打开目录，按平台验证并打开相对路径。根下的符号链接及特殊文件触发错误。starts_with仅检查路径前缀，文件归属以目录句柄相对打开的结果为准，检查与打开之间发生路径替换时仍须保证最终文件位于根内。
         project_root按实际配置解析，是唯一读取根，独立于数据根、Agent目录、Driver UI和平台静态资源。
-        Unix打开成功后取得该句柄长度，GET用tokio File及ReaderStream流式读取并take该长度，HEAD只构建响应头，文件Body留空；类型按扩展名静态映射，默认application/octet-stream。
+        Unix与Windows打开成功后取得该句柄长度，GET用tokio File及ReaderStream流式读取并take该长度，HEAD只构建响应头，文件Body留空；类型按扩展名静态映射，默认application/octet-stream。
 
 validate_workspace_file_path(path: &str) -> Result<(), StatusCode>
     行为：空路径、绝对路径、反斜杠、NUL、盘符、空段及.段400，..段403；直接校验经过一次解码的相对路径。
 open_workspace_file(root: &Path, path: &str) -> Result<File, StatusCode>--Unix
     行为：打开根目录句柄，按路径段以fstatat(AT_SYMLINK_NOFOLLOW)核对类型，再以openat(O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)逐级打开，目录段额外要求O_DIRECTORY；符号链接及特殊文件（含FIFO和设备）在读取前返回错误；最终再次确认普通文件。
+open_workspace_file(root: &Path, path: &str) -> Result<File, StatusCode>--Windows
+    行为：拒绝设备名、备用数据流、非法字符和带尾随空格或点的路径段。以BACKUP_SEMANTICS和OPEN_REPARSE_POINT取得根目录句柄并核对属性。NtOpenFile以该句柄为RootDirectory和UTF-16相对路径执行同步只读打开，OBJ_DONT_REPARSE禁止跟随中间及末级重解析点。核实最终句柄为普通文件，重解析点返回403。
 workspace_file_status(error: io::Error) -> StatusCode
     行为：路径缺失或目录段类型错误404，权限受限及ELOOP403，其余IO失败500；HTTP错误正文为空。
 

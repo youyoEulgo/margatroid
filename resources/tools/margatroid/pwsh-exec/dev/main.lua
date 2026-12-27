@@ -5,7 +5,8 @@ end
 function execute(argument)
     local context = margatroid.context
     assert(context.platform.family == "windows", "this tool requires windows")
-    local client = dofile(context.resource_dir .. context.platform.separator .. "shell.lua")(context)
+    local source = margatroid.files:read(context.resource_dir .. context.platform.separator .. "shell.lua")
+    local client = assert(load(source, "@shell.lua", "t"))()(context)
     local result = client.exec(argument.cmd, { max_output_bytes = 64 * 1024 })
     local content = result.stdout
     if result.stderr ~= "" then

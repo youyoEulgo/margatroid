@@ -40,6 +40,13 @@ pub fn enable_execution(lua: &Lua, saved: Vec<(&'static str, mlua::Value)>) -> m
     for (name, value) in saved {
         lua.globals().set(name, value)?;
     }
+    // Lua's CRT getenv uses the Windows ANSI code page. Host paths (including
+    // MARGATROID_HOME) must round-trip through the Unicode environment instead.
+    #[cfg(windows)]
+    lua.globals().get::<mlua::Table>("os")?.set(
+        "getenv",
+        lua.create_function(|_, name: String| Ok(std::env::var(name).ok()))?,
+    )?;
     let package = lua.create_table()?;
     package.set(
         "config",

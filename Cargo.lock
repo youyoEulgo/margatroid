@@ -544,6 +544,7 @@ dependencies = [
  "tool_resource_core",
  "tracing",
  "tungstenite",
+ "windows-sys 0.61.2",
  "workspace_core",
  "wrapper_resource_core",
  "zstd",

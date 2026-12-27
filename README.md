@@ -15,6 +15,17 @@ cd margatroid
 "$HOME/.local/bin/margatroid"
 ```
 
+### Windows x64 源码安装
+
+在允许本地脚本的 PowerShell 终端，从仓库根目录运行 `install.ps1`。构建需要 Rust MSVC、Visual Studio C++ 工具链、Windows SDK 和 Bun。内置 Wrapper 使用 Microsoft MXC ProcessContainer，部署前请阅读[运行要求、诊断数据与验证方法](crates/margatroid/wrapper_resource/README.md#windows-沙箱验证)。
+
+```powershell
+.\install.ps1
+& "$env:USERPROFILE\.margatroid\bin\margatroid.exe"
+```
+
+设置了 `MARGATROID_HOME` 时，使用安装完成时打印的启动路径。`-SkipBuild` 复用已有 release 程序和 Driver 页面。`-MxcArchive <本地文件>` 指定官方 `mxc-sdk-1.3.0.tgz`，默认从官方包仓库下载。更新前先停止服务，默认保留同名资源；升级旧版 Windows Wrapper 时用 `-UpdateResources` 同步脚本与策略，这会覆盖同名资源的本地修改。
+
 ### 数据目录
 
 应用主目录默认为 `~/.margatroid`，可通过 `MARGATROID_HOME` 指定绝对路径。

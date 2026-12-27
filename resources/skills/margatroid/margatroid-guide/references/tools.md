@@ -19,7 +19,7 @@ Use the exposed pair: `bash_exec` / `bash` on Unix or `pwsh_exec` / `pwsh` on Wi
 - `workspace_write`: edit inside the current working directory and permitted temporary locations such as `/tmp`; network access follows the policy. Both built-in wrappers allow some reads outside the project.
 - `No Sandbox`: use the service account's operating-system permissions directly. Leave this choice to the user after explaining the scope.
 
-Wrapper locators are portable. Unix resolves `main.sh`; Windows resolves `main.cmd` under the same tag. The CMD wrapper runs independently of PowerShell selection. Check the wrapper, its policy and the local sandbox installation. Job Objects track process lifetime only.
+Wrapper locators are portable. Unix resolves `main.sh`; Windows resolves `main.cmd` under the same tag. The Windows CMD wrapper uses Microsoft MXC ProcessContainer. Check `bin/wxc-exec.exe --probe`, the local policy and the actual tool in a desktop session. SSH sessions can fail during DLL initialization even when the capability probe succeeds. Keep the selected isolation boundary on failure. Job Objects track process lifetime only.
 
 Check the path, OS permissions, wrapper policy and task launch time. Existing terminals keep their launch policy. Ask before closing an active task or retrying a write. A checkmark confirms the active choice. `saved for restart` confirms persistence. If saving fails, compare the active wrapper with `execution.wrapper`; selecting the same entry retries the save. Report the concrete result and the smallest next check.
 
