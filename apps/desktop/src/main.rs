@@ -63,9 +63,10 @@ fn pick_workspace(app: &AppHandle, addr: SocketAddr) {
 }
 
 fn allow_navigation(url: &tauri::Url, local: &tauri::Url) -> bool {
-    // WebKitGTK reports iframe srcdoc loads as navigations too. The Driver
+    // WKWebView and WebKitGTK report iframe srcdoc loads as navigations too. The Driver
     // document is inline, so its URL does not carry the workbench origin.
-    (cfg!(target_os = "linux") && url.as_str() == "about:srcdoc") || url.origin() == local.origin()
+    (cfg!(any(target_os = "linux", target_os = "macos")) && url.as_str() == "about:srcdoc")
+        || url.origin() == local.origin()
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -161,13 +162,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     let about = MenuItem::with_id(app, "about", "关于 Margatroid", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Margatroid", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &add, &reload, &status, &about, &quit])?;
-    TrayIconBuilder::new()
-        .icon(
-            app.default_window_icon()
-                .ok_or("Missing desktop icon")?
-                .clone(),
-        )
-        .tooltip(format!("{label} · {mode} · {addr}"))
+    // AppKit uses the template alpha mask to contrast with the menu bar.
+    #[cfg(target_os = "macos")]
+    let tray = TrayIconBuilder::new()
+        .icon(tauri::include_image!("icons/tray-macos.png"))
+        .icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let tray = TrayIconBuilder::new().icon(
+        app.default_window_icon()
+            .ok_or("Missing desktop icon")?
+            .clone(),
+    );
+    tray.tooltip(format!("{label} · {mode} · {addr}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -276,7 +282,7 @@ fn main() {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn webkit_allows_inline_driver_but_not_external_navigation() {
     let local = tauri::Url::parse("http://127.0.0.1:3939/").unwrap();

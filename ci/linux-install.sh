@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../target/dist"
 check='test -x /usr/bin/margatroid-desktop
        test -s /usr/share/applications/Margatroid.desktop
-       test -s /usr/share/icons/hicolor/64x64/apps/Margatroid.png
+       test -s /usr/share/icons/hicolor/512x512/apps/Margatroid.png
        test -x /opt/margatroid/bin/margatroid-server
        test -x /opt/margatroid/bin/landstrip
        test -x /usr/bin/margatroid

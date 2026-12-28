@@ -33,4 +33,4 @@ contents:
   - src: ./Margatroid.desktop
     dst: /usr/share/applications/Margatroid.desktop
   - src: ./Margatroid/icon.png
-    dst: /usr/share/icons/hicolor/64x64/apps/Margatroid.png
+    dst: /usr/share/icons/hicolor/512x512/apps/Margatroid.png

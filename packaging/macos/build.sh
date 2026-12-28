@@ -30,7 +30,7 @@ for size in 16 32 128 256 512; do
         suffix=''
         if [[ $factor == 2 ]]; then suffix='@2x'; fi
         pixels=$((size * factor))
-        sips -z "$pixels" "$pixels" "$res/icon.png" --out "$work/App.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+        sips -z "$pixels" "$pixels" apps/desktop/icons/1024.png --out "$work/App.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
     done
 done
 iconutil -c icns "$work/App.iconset" -o "$res/Margatroid.icns"

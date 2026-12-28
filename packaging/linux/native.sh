@@ -33,7 +33,7 @@ name=Margatroid-nightly-linux-x64.$format
     test -x extracted/usr/bin/margatroid
     test -x extracted/usr/bin/margatroid-desktop
     desktop-file-validate extracted/usr/share/applications/Margatroid.desktop
-    cmp Margatroid/icon.png extracted/usr/share/icons/hicolor/64x64/apps/Margatroid.png
+    cmp Margatroid/icon.png extracted/usr/share/icons/hicolor/512x512/apps/Margatroid.png
     sha256sum "$name" > "$name.sha256"
 )
 mv "$work/$name"{,.sha256} target/dist/

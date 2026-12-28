@@ -20,7 +20,7 @@ package() {
     install -Dm755 "$startdir/margatroid-desktop" "$pkgdir/usr/bin/margatroid-desktop"
     # Match the GTK Wayland app_id exactly, including case.
     install -Dm644 "$startdir/Margatroid.desktop" "$pkgdir/usr/share/applications/Margatroid.desktop"
-    install -Dm644 "$srcdir/Margatroid/icon.png" "$pkgdir/usr/share/icons/hicolor/64x64/apps/Margatroid.png"
+    install -Dm644 "$srcdir/Margatroid/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/Margatroid.png"
     install -Dm644 "$srcdir/Margatroid/LICENSE" "$startdir/NOTICE" "$startdir/LICENSE.vt100" \
         -t "$pkgdir/usr/share/licenses/$pkgname"
 }
