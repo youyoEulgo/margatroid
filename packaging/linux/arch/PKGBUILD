@@ -1,0 +1,26 @@
+# Nightly repack. build.sh supplies the checked archive and its digest.
+pkgname=margatroid-nightly
+pkgver=0.nightly
+pkgrel=1
+pkgdesc='Margatroid desktop Agent workbench (Nightly)'
+arch=('x86_64')
+url='https://github.com/youyoEulgo/margatroid'
+license=('MIT')
+depends=('bash' 'glibc' 'libgcc' 'gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator'
+         'cairo' 'dbus' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'wayland')
+optdepends=('xdg-desktop-portal: desktop file chooser with a suitable portal backend')
+options=('!strip' '!debug')
+source=('Margatroid-nightly-linux-x64.tar.zst')
+sha256sums=("${MARGATROID_ARCHIVE_SHA256:?run packaging/linux/arch/build.sh}")
+
+package() {
+    install -d "$pkgdir/opt/margatroid"
+    cp -a "$srcdir/Margatroid/." "$pkgdir/opt/margatroid/"
+    install -Dm755 "$startdir/margatroid" "$pkgdir/usr/bin/margatroid"
+    install -Dm755 "$startdir/margatroid-desktop" "$pkgdir/usr/bin/margatroid-desktop"
+    # Match the GTK Wayland app_id exactly, including case.
+    install -Dm644 "$startdir/Margatroid.desktop" "$pkgdir/usr/share/applications/Margatroid.desktop"
+    install -Dm644 "$srcdir/Margatroid/icon.png" "$pkgdir/usr/share/icons/hicolor/64x64/apps/Margatroid.png"
+    install -Dm644 "$srcdir/Margatroid/LICENSE" "$startdir/NOTICE" "$startdir/LICENSE.vt100" \
+        -t "$pkgdir/usr/share/licenses/$pkgname"
+}

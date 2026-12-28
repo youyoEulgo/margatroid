@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod ime;
 #[path = "../../layout.rs"]
 mod layout;
 mod server;
@@ -60,11 +62,19 @@ fn pick_workspace(app: &AppHandle, addr: SocketAddr) {
     });
 }
 
+fn allow_navigation(url: &tauri::Url, local: &tauri::Url) -> bool {
+    // WebKitGTK reports iframe srcdoc loads as navigations too. The Driver
+    // document is inline, so its URL does not carry the workbench origin.
+    (cfg!(target_os = "linux") && url.as_str() == "about:srcdoc") || url.origin() == local.origin()
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let launcher = std::env::current_exe()?;
     let roots = layout::Layout::resolve(&launcher, true)?;
-    let executable = if layout::Layout::packaged(&launcher, true) {
-        launcher.with_file_name("bin").join("margatroid-server.exe")
+    let executable = if let Some(install) = layout::Layout::install_dir(&launcher, true)? {
+        install
+            .join("bin")
+            .join(format!("margatroid-server{}", std::env::consts::EXE_SUFFIX))
     } else {
         launcher.with_file_name(format!("margatroid{}", std::env::consts::EXE_SUFFIX))
     };
@@ -83,7 +93,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
         "已连接独立服务"
     };
     let url: tauri::Url = format!("http://{addr}/").parse()?;
-    let origin = url.origin();
     // Only the local main page receives a picker. The request never navigates or
     // grants general filesystem IPC to the workbench or its Driver frames.
     let app_handle = app.handle().clone();
@@ -109,13 +118,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     "#,
         origin = url.origin().ascii_serialization()
     );
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    #[cfg(target_os = "linux")]
+    let picker_script = picker_script + include_str!("ime.js");
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
         .title(label)
         .inner_size(1280., 820.)
         .min_inner_size(760., 520.)
         .center()
         .disable_drag_drop_handler()
-        .on_navigation(move |url| url.origin() == origin)
+        .on_navigation(move |requested| allow_navigation(requested, &url))
         .initialization_script(picker_script)
         .on_new_window(move |requested, _| {
             if requested == picker {
@@ -141,6 +152,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
             NewWindowResponse::Deny
         })
         .build()?;
+    #[cfg(target_os = "linux")]
+    window.with_webview(|webview| ime::attach(webview.inner()))?;
     let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
     let add = MenuItem::with_id(app, "workspace", "新建本地工作区…", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload", "重新加载", true, None::<&str>)?;
@@ -260,5 +273,24 @@ fn main() {
             report(error);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn webkit_allows_inline_driver_but_not_external_navigation() {
+    let local = tauri::Url::parse("http://127.0.0.1:3939/").unwrap();
+    let allowed = |url: &str| allow_navigation(&tauri::Url::parse(url).unwrap(), &local);
+    assert!(allowed("http://127.0.0.1:3939/workbench"));
+    assert!(allowed("about:srcdoc"));
+    for other in [
+        "about:blank",
+        "about:srcdoc?other",
+        "data:text/html,test",
+        "file:///tmp/test",
+        "https://example.org/",
+        "http://127.0.0.1:3940/",
+    ] {
+        assert!(!allowed(other), "unexpected navigation: {other}");
     }
 }

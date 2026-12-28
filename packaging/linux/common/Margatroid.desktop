@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Margatroid Nightly
+Comment=Open the Margatroid Agent workbench
+Comment[zh_CN]=打开 Margatroid Agent 工作台
+Exec=/usr/bin/margatroid-desktop
+Icon=Margatroid
+StartupWMClass=Margatroid
+Terminal=false
+Categories=Development;
+Keywords=Agent;AI;Margatroid;

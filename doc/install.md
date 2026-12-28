@@ -8,6 +8,10 @@
 
 没有安装包？可以按下面的步骤从源码安装。
 
+## Linux 安装包
+
+DEB、RPM 和 Arch `.pkg.tar.zst` 均包含桌面端、服务端、工具、资源及 Landstrip。安装后从应用菜单或 `margatroid-desktop` 启动桌面端。只用服务端时运行 `/usr/bin/margatroid`，它直接执行 `/opt/margatroid/bin/margatroid-server`。桌面端可复用已运行的服务；需要自行启动时使用包内服务端，不从 PATH 查找。
+
 ## 从源码安装
 
 先安装 [Git](https://git-scm.com/downloads)、[Rust](https://rustup.rs/) 和 [Bun](https://bun.sh/)，然后在终端下载源码：
@@ -41,8 +45,16 @@ cd margatroid
 
 ```bash
 ./install.sh
-~/.local/bin/margatroid
+~/.margatroid/bin/margatroid
 ```
+
+脚本默认只安装到 `~/.margatroid/`，不修改 PATH。若希望直接运行源码版，可自行在 Shell 配置中加入：
+
+```bash
+export PATH="${MARGATROID_HOME:-$HOME/.margatroid}/bin:$PATH"
+```
+
+用 `type -a margatroid` 确认命令优先级。旧版 `~/.local/bin/margatroid` 不会被自动删除或更新；与系统包并存时可用绝对路径区分。
 
 ## 打开工作台
 
@@ -69,6 +81,7 @@ cd margatroid
 | 安装方式 | 默认数据目录 | 默认资源目录 |
 | --- | --- | --- |
 | Windows 安装包 | `%APPDATA%\Margatroid` | 安装时选择的目录 |
+| Linux 安装包 | `$XDG_DATA_HOME/margatroid`（默认 `~/.local/share/margatroid`） | `/opt/margatroid` |
 | 从源码安装 | `~/.margatroid` | `~/.margatroid` |
 
 如需自定义路径，启动前将 `MARGATROID_DATA` 设为数据目录，`MARGATROID_HOME` 设为资源目录。两者都要用绝对路径。从源码安装时，如果只设置了 `MARGATROID_HOME`，数据也会写到该目录。

@@ -1884,6 +1884,7 @@ name = "margatroid-desktop"
 version = "0.0.0-nightly"
 dependencies = [
  "getrandom 0.4.4",
+ "gtk",
  "rfd",
  "serde_json",
  "tauri",
@@ -1892,6 +1893,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "tungstenite",
+ "webkit2gtk",
 ]
 
 [[package]]

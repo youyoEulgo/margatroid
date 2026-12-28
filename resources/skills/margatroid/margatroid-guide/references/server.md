@@ -26,7 +26,7 @@ allow = ["127.0.0.1", "192.168.1.23"]
 
 ## Verify in order
 
-1. Stop with Ctrl+C, wait for process exit, launch using the original environment and command (typically `~/.local/bin/margatroid`). Check the actual listening port.
+1. Stop with Ctrl+C, wait for process exit, launch using the original environment and command (typically `~/.margatroid/bin/margatroid`). Check the actual listening port.
 2. Open `http://127.0.0.1:4949` locally and `http://192.168.1.10:4949` on the phone. Confirm **Connected** and the workspace list on each.
 3. Timeout: check IP, port, firewall scope, Wi-Fi isolation and routing. Page loads but Offline: check **Connection settings → Connection**; use `ws://host:port/ws` or `wss://host:port/ws` for HTTPS.
 4. HTTP 403: compare the peer IP with `allow`. For browser requests with Origin, match scheme, hostname and effective port to the public endpoint and Host. A proxy becomes the TCP peer; enforce client access there and forward Host and the WebSocket upgrade.

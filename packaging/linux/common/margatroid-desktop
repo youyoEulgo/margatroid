@@ -1,0 +1,11 @@
+#!/bin/sh
+# On Niri use the native text-input-v3 path for Fcitx, just for this launch.
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:niri:*|*:Niri:*)
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${GDK_BACKEND:-}" != x11 ]; then
+            case ${GTK_IM_MODULE:-} in
+                ''|fcitx|fcitx5) export GTK_IM_MODULE=wayland ;;
+            esac
+        fi ;;
+esac
+exec /opt/margatroid/Margatroid "$@"

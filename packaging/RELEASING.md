@@ -4,6 +4,10 @@
 
 Cargo 和 Tauri 使用 `0.0.0-nightly` 作为内部占位值，Windows 安装器的数字字段使用 `0.0.0.0`。这些值不随构建递增。单平台打包脚本不能发布编号版本。
 
+## 手动构建 Nightly
+
+本地运行 `bun ci/main.ts doctor` 和 `bun ci/main.ts all`。GitHub Actions 的 **Desktop Nightly** 只接受手动调度，不响应 push、PR 或标签。两者都不创建 Release。各平台准备步骤及验证范围见 [桌面 CI](../ci/README.md)。
+
 ## 什么时候可以发编号版本？
 
 包括 Beta 和 RC 在内，所有带版本号的发布都需要满足以下条件：

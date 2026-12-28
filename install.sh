@@ -20,7 +20,7 @@ finish_install() {
         printf '\n\033[31mERROR\033[0m: Installation / update failed.\n' >&2
         printf 'Failed stage: %s\nRust build status: %s\n' "$INSTALL_STAGE" "$BUILD_STATE" >&2
         if (( BINARY_UPDATED )); then
-            printf 'Main executable was replaced: %s/margatroid\n' "$COMMAND_BIN_DIR" >&2
+            printf 'Main executable was replaced: %s/margatroid\n' "$BIN_DIR" >&2
             printf 'Remaining installation steps FAILED. Installation is incomplete.\n' >&2
         else
             printf 'Main executable was NOT updated. The previously installed version remains in place.\n' >&2
@@ -47,7 +47,8 @@ usage() {
   --skip-landstrip    使用自行管理的 Landstrip
   --update-resources  覆盖安装目录内的同名资源（包括本地修改）
 
-路径：主程序安装到 $HOME/.local/bin/margatroid。
+路径：主程序安装到 $MARGATROID_HOME/bin/margatroid（默认 $HOME/.margatroid/bin/margatroid）。
+脚本不修改 PATH；如需直接运行 margatroid，请自行将该 bin 目录加入 PATH。
 资源目录由 MARGATROID_HOME 指定（默认 $HOME/.margatroid），数据目录由 MARGATROID_DATA 指定（默认跟随资源目录）。
 
 示例：
@@ -90,8 +91,6 @@ else
 fi
 [[ "$DATA_ROOT" != / ]] || fail 'MARGATROID_HOME must identify an application directory'
 BIN_DIR="$DATA_ROOT/bin"
-[[ -n ${HOME:-} ]] || fail 'HOME is not set'
-COMMAND_BIN_DIR=$(normalize_absolute "$HOME/.local/bin")
 
 reject_symlinks() {
     local path="$1"
@@ -105,7 +104,7 @@ reject_symlinks() {
 check_destination() {
     local target="$1"
     case "$target" in
-        "$DATA_ROOT"|"$DATA_ROOT"/*|"$COMMAND_BIN_DIR"|"$COMMAND_BIN_DIR/margatroid") ;;
+        "$DATA_ROOT"|"$DATA_ROOT"/*) ;;
         *) fail 'Installation target escapes permitted directories' ;;
     esac
     reject_symlinks "$target"
@@ -118,7 +117,7 @@ make_directory() {
 cleanup() {
     if [[ -n "$STAGING" ]]; then
         case "$STAGING" in "$STAGING_PARENT"/.margatroid-install.*)
-            if [[ "$STAGING_PARENT" == "$DATA_ROOT"/* || "$STAGING_PARENT" == "$COMMAND_BIN_DIR" ]]; then
+            if [[ "$STAGING_PARENT" == "$DATA_ROOT"/* ]]; then
                 [[ ! -L "$STAGING" ]] && rm -f -- "$STAGING"
             fi
             ;;
@@ -188,7 +187,7 @@ case "$(uname -s)" in
     *) fail 'This installer supports Linux and macOS' ;;
 esac
 reject_symlinks "$DATA_ROOT"
-check_destination "$COMMAND_BIN_DIR/margatroid"
+check_destination "$BIN_DIR/margatroid"
 
 # Keep the failing command, working directory and exit status visible even if a
 # package script exits silently.
@@ -318,9 +317,9 @@ fi
 printf 'Installing executables and resources...\n'
 INSTALL_STAGE='Main executable installation'
 make_directory "$BIN_DIR"
-install_file "$PROJECT_ROOT/target/release/margatroid" "$COMMAND_BIN_DIR/margatroid" executable
+install_file "$PROJECT_ROOT/target/release/margatroid" "$BIN_DIR/margatroid" executable
 BINARY_UPDATED=1
-printf 'Main executable updated: %s/margatroid\n' "$COMMAND_BIN_DIR"
+printf 'Main executable updated: %s/margatroid\n' "$BIN_DIR"
 INSTALL_STAGE='Shared helper installation'
 for binary in tool_runner shell-client; do
     install_file "$PROJECT_ROOT/target/release/$binary" "$BIN_DIR/$binary" executable
@@ -336,4 +335,5 @@ install_file "$PROJECT_ROOT/ui/subagent/dist/index.html" "$DRIVER_DIR/subagent-u
 INSTALL_STAGE='MCP client installation'
 install_file "$PROJECT_ROOT/target/release/mcp-client" "$DATA_ROOT/tools/margatroid/mcp-register/dev/bin/mcp-client" executable
 if [[ ! ${MARGATROID_DATA+x} ]]; then make_directory "$DATA_ROOT/workspaces"; fi
-printf 'Installation complete. Start %s/margatroid\n' "$COMMAND_BIN_DIR"
+printf 'Installation complete. Start %s/margatroid\n' "$BIN_DIR"
+printf 'Optional: add %s to PATH yourself. No shell configuration was changed.\n' "$BIN_DIR"

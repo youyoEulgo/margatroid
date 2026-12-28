@@ -1,0 +1,36 @@
+name: margatroid-nightly
+arch: amd64
+platform: linux
+version: 0.0.0-nightly
+release: 1
+maintainer: Margatroid contributors <youyoEulgo@users.noreply.github.com>
+description: Margatroid desktop Agent workbench (Nightly)
+homepage: https://github.com/youyoEulgo/margatroid
+license: MIT
+section: devel
+priority: optional
+deb:
+  compression: gzip
+overrides:
+  deb:
+    depends: ["libc6 (>= @GLIBC@)", libgcc-s1, libgtk-3-0t64, libwebkit2gtk-4.1-0, libayatana-appindicator3-1, libwayland-client0, libdbus-1-3, libsoup-3.0-0]
+    recommends: [xdg-desktop-portal]
+  rpm:
+    depends: ["glibc >= @GLIBC@", libgcc, gtk3, webkit2gtk4.1, libappindicator-gtk3, libwayland-client, dbus-libs, libsoup3]
+    recommends: [xdg-desktop-portal]
+contents:
+  - src: ./Margatroid/
+    dst: /opt/margatroid/
+    type: tree
+  - src: ./margatroid
+    dst: /usr/bin/margatroid
+    file_info:
+      mode: 0755
+  - src: ./margatroid-desktop
+    dst: /usr/bin/margatroid-desktop
+    file_info:
+      mode: 0755
+  - src: ./Margatroid.desktop
+    dst: /usr/share/applications/Margatroid.desktop
+  - src: ./Margatroid/icon.png
+    dst: /usr/share/icons/hicolor/64x64/apps/Margatroid.png

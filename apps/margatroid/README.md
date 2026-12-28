@@ -16,7 +16,7 @@ cargo build --locked --release -p margatroid
 
 ## 安装
 
-[install.sh](../../install.sh) 先用 Bun 构建三个 UI，再用 Cargo 编译 release。主程序安装到 `~/.local/bin/margatroid`，工作台嵌入主程序。其余路径相对于 `$MARGATROID_HOME`：
+[install.sh](../../install.sh) 先用 Bun 构建三个 UI，再用 Cargo 编译 release。主程序安装到 `~/.margatroid/bin/margatroid`，工作台嵌入主程序。其余路径相对于 `$MARGATROID_HOME`：
 
 | 产物 | 安装位置 |
 | --- | --- |

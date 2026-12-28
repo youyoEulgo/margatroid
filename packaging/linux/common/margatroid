@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/margatroid/bin/margatroid-server "$@"
