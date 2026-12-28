@@ -1,5 +1,15 @@
 Margatroid — Third-Party Notices
 
+Desktop distributions
+---------------------
+The MIT license covers Margatroid code, not third-party components or artwork.
+The character icons are unofficial Touhou Project fan art of Alice Margatroid
+by youyoEulgo (original work: ZUN / Team Shanghai Alice). See licenses/ARTWORK.md.
+Packaged third-party notices: licenses/Rust.txt, licenses/Frontend.txt,
+licenses/KaTeX-fonts.txt and licenses/OFL-1.1.txt. Linux and macOS packages
+also include Landstrip licensing and source in licenses/ (see Landstrip.txt).
+The Windows package includes Microsoft MXC under bin/MXC-LICENSE.md.
+
 vt100 0.16.2
 ------------
 

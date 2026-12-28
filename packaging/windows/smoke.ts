@@ -1,5 +1,6 @@
 // Run only the user-mode test build. No writes to HKLM, Program Files or shortcuts.
 import assert from 'node:assert/strict';
+import { verifyLicenses } from '../licenses';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -19,6 +20,7 @@ function run(program: string, ...args: string[]) {
   assert.equal(result.exitCode, 0, program);
 }
 run(setup);
+verifyLicenses(home, true);
 assert(!fs.existsSync(data));
 for (const path of [
   'margatroid.exe',

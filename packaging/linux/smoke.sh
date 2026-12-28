@@ -9,6 +9,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/测试 目录"
 tar --zstd -xf "$name" -C "$tmp/测试 目录"
 app="$tmp/测试 目录/Margatroid"
+bun ../../packaging/licenses.ts --verify "$app"
 unset MARGATROID_HOME MARGATROID_DATA
 export HOME="$tmp/home" XDG_DATA_HOME="$tmp/用户 数据"
 data=$XDG_DATA_HOME/margatroid

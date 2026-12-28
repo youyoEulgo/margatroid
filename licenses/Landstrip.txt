@@ -1,0 +1,19 @@
+Landstrip 0.22.5 — Copyright (C) Landstrip Contributors
+Copyright (c) 2026 Jarkko Sakkinen
+Author: Jarkko Sakkinen. License: LGPL-2.1-or-later (see LGPL-2.1.txt).
+https://github.com/landstrip/landstrip/releases/tag/0.22.5
+
+The Linux and macOS packages include the standalone Landstrip executable,
+invoked as a separate process. macOS packaging applies an ad-hoc signature.
+No changes to the Landstrip source are made. This component is supplied
+without warranty. Its license, including rights to modify and redistribute
+it under its terms, is independent of the license for Margatroid.
+
+Source: landstrip-0.22.5-source.tar.gz in this directory (upstream tag 0.22.5,
+commit 8b1cb5bdd1b25d4c91f81bd5c93d9fae57c83870). Extract the archive and
+see packages/landstrip/{Cargo.toml,Cargo.lock,Makefile,scripts/package.sh}
+and the repository build scripts. To build locally with Rust and Cargo:
+  cd landstrip-0.22.5/packages/landstrip
+  cargo build --release --locked
+See Rust.txt for dependencies and source locations. Source archives of the
+resolved target dependencies are included in landstrip-crates.tar.gz.

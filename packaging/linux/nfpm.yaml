@@ -6,7 +6,7 @@ release: 1
 maintainer: Margatroid contributors <youyoEulgo@users.noreply.github.com>
 description: Margatroid desktop Agent workbench (Nightly)
 homepage: https://github.com/youyoEulgo/margatroid
-license: MIT
+license: MIT AND LGPL-2.1-or-later AND MPL-2.0 AND OFL-1.1 AND LicenseRef-Margatroid-Artwork
 section: devel
 priority: optional
 deb:

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { verifyLicenses } from '../licenses';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 
 const [app, home] = process.argv.slice(2);
 const contents = join(app, 'Contents');
 const resources = join(contents, 'Resources');
+verifyLicenses(resources, false);
 const data = join(home, 'Library/Application Support/Margatroid');
 for (const binary of [
   'MacOS/Margatroid',

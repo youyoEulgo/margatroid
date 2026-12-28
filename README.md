@@ -20,4 +20,6 @@ Margatroid 是一个在本机运行的 AI 助手框架。选一个项目目录�
 
 ## 许可证
 
-[MIT](LICENSE) · [第三方声明](NOTICE)
+[代码：MIT](LICENSE) · [第三方声明](NOTICE) · [图标与插画](licenses/ARTWORK.md)
+
+角色图标是 youyoEulgo 绘制的《东方 Project》爱丽丝·玛格特洛依德非官方二创，原作：ZUN / 上海アリス幻樂団。

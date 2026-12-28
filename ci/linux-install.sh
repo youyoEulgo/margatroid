@@ -7,6 +7,10 @@ check='test -x /usr/bin/margatroid-desktop
        test -s /usr/share/icons/hicolor/512x512/apps/Margatroid.png
        test -x /opt/margatroid/bin/margatroid-server
        test -x /opt/margatroid/bin/landstrip
+       test -s /opt/margatroid/licenses/Frontend.txt
+       test -s /opt/margatroid/licenses/Rust.txt
+       test -s /opt/margatroid/licenses/landstrip-0.22.5-source.tar.gz
+       test -s /opt/margatroid/licenses/landstrip-crates.tar.gz
        test -x /usr/bin/margatroid
        /usr/bin/margatroid --version | grep -Fx "Margatroid Nightly"
        ldd /opt/margatroid/Margatroid > /tmp/linked

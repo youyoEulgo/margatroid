@@ -98,6 +98,7 @@ try {
   });
   if (!server.success || server.stdout.toString().trim() !== 'Margatroid Nightly')
     throw Error('Server version mismatch. Rebuild without --skip-build.');
+  run([process.execPath, join(repo, 'packaging/licenses.ts'), payload], repo);
   manifest(work, payload);
   fs.copyFileSync(join(import.meta.dir, 'setup.nsi'), join(work, 'setup.nsi'));
   fs.copyFileSync(join(repo, 'apps/desktop/icons/icon.ico'), join(work, 'icon.ico'));
