@@ -34,11 +34,13 @@ for size in 16 32 128 256 512; do
     done
 done
 iconutil -c icns "$work/App.iconset" -o "$res/Margatroid.icns"
+# Xcode 16 treats every argument after -verify_arch as an architecture.
+arch=$(uname -m)
 for helper in "$res"/bin/* "$res/tools/margatroid/mcp-register/dev/bin/mcp-client"; do
-    lipo -verify_arch "$(uname -m)" "$helper"
+    lipo "$helper" -verify_arch "$arch"
     codesign --force --sign - "$helper"
 done
-lipo -verify_arch "$(uname -m)" "$app/Contents/MacOS/Margatroid"
+lipo "$app/Contents/MacOS/Margatroid" -verify_arch "$arch"
 codesign --force --sign - "$app"
 ln -s /Applications "$work/image/Applications"
 hdiutil create -volname 'Margatroid Nightly' -srcfolder "$work/image" -format UDZO -fs HFS+ "$work/$name"
