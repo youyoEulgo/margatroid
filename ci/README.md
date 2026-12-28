@@ -9,7 +9,7 @@ bun ci/main.ts all
 
 `all` 在本地只构建当前平台，不启动虚拟机。也可用 `exe`、`deb`、`rpm`、`arch` 或 `dmg` 指定本机支持的格式。生成的安装包及同名 `.sha256` 在 `target/dist/`。检查命令退出状态，不要把上轮留下的包当作本次成功的结果。默认运行桌面端测试（含托管服务集成测试），不是全仓回归。不会安装到宿主系统、推送、创建标签或发布 Release。
 
-- **Windows x64**：需要 MSVC、Windows SDK、WebView2 和支持 MXC 的系统。[Windows 脚本](../packaging/windows/README.md) 负责 NSIS、MXC 校验和隔离安装、升级、卸载测试。若 Runner 的 MXC 探测或 WebView2 检查失败，任务会失败，不跳过检测。
+- **Windows x64**：需要 MSVC、Windows SDK 和 WebView2。[Windows 脚本](../packaging/windows/README.md) 负责 NSIS、MXC 校验和隔离安装、升级、卸载测试。打包机的 MXC 运行能力仅作诊断。MXC 文件或许可摘要不匹配、WebView2 检查失败仍会中止任务。请在支持 MXC 的 Windows 上另验沙箱。
 - **Linux x64**：需要 GTK 3、WebKitGTK 4.1 开发文件、AppIndicator、pkg-config、binutils、zstd、bsdtar 和 desktop-file-utils。先测试解压包，再使用 nFPM 生成 DEB/RPM，逐个解包、检查可执行权限、资源和桌面入口。以构建机的二进制为准推导最低 glibc，建议在 Ubuntu 24.04 构建，不要用 Arch 编译的包推断其他发行版的兼容性。可在 Docker 环境运行 `bash ci/linux-install.sh` 检查已有包的安装、动态链接和卸载。Arch 主机上的 `all` 还会调用 `makepkg` 构建全包含 `.pkg.tar.zst`；仅构建 Arch 时使用 `bun ci/main.ts arch`（普通用户，需 base-devel）。三种包均内置 Server 和 Landstrip。
 - **macOS 原生 arm64 或 x64**：需要 Xcode Command Line Tools 和系统打包工具。用 `bun ci/main.ts dmg` 构建本机架构。脚本组装 `.app`、做 ad-hoc 签名、生成 DMG，校验并只读挂载，复制到临时目录，卸载镜像后检查签名、启动服务、请求 WebUI 并验证退出。使用临时 HOME 和随机端口。不是 Developer ID 签名或 Apple 公证，不保证下载后的 Gatekeeper 验收。
 

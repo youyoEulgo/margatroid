@@ -28,6 +28,7 @@ for (const path of [
   'agent-drivers/margatroid/assistant/dev/ui/index.html',
   'tools/margatroid/mcp-register/dev/bin/mcp-client.exe',
   'bin/wxc-exec.exe',
+  'bin/MXC-LICENSE.md',
 ]) {
   assert(fs.readFileSync(join(home, path)).equals(fs.readFileSync(join(work, 'payload', path))), path);
 }

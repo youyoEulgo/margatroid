@@ -75,6 +75,29 @@ function verify(path: string, hash: string) {
     throw Error(`SHA-256 mismatch: ${path}`);
   }
 }
+export function checkMxcHost(
+  mode: 'install' | 'package',
+  probe: () => { success: boolean; exitCode: number; stdout: Buffer },
+) {
+  let detail: string;
+  try {
+    const result = probe();
+    detail = `exit=${result.exitCode}`;
+    if (result.success) {
+      const tier = JSON.parse(result.stdout.toString()).tier;
+      if (tier === 'base-container') {
+        console.log('MXC host probe: base-container');
+        return;
+      }
+      detail += ` tier=${JSON.stringify(tier)}`;
+    }
+  } catch (error) {
+    detail = error instanceof Error ? error.message : String(error);
+  }
+  const message = `MXC ProcessContainer probe failed (${detail}).`;
+  if (mode === 'install') throw Error(`${message} Check your Windows version and updates.`);
+  console.warn(`${message} Packaging only; sandbox operation NOT verified on this host.`);
+}
 function run(cwd: string, cmd: string[], env = process.env) {
   console.log(`[${cwd}] ${cmd.join(' ')}`);
   const result = Bun.spawnSync(cmd, {
@@ -326,9 +349,10 @@ export function install(args: string[], stage?: string) {
     console.log(
       'Microsoft MXC may send required diagnostics: https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md',
     );
-    const probe = Bun.spawnSync([exe, '--probe'], { cwd: work, stderr: 'inherit', timeout: 30000 });
-    if (!probe.success || JSON.parse(probe.stdout.toString()).tier !== 'base-container')
-      throw Error('MXC ProcessContainer is unavailable. Check your Windows version and updates.');
+    // Packaging never runs sandboxed tools; the host is not the installation target.
+    checkMxcHost(stage ? 'package' : 'install', () =>
+      Bun.spawnSync([exe, '--probe'], { cwd: work, stderr: 'inherit', timeout: 30000 }),
+    );
     add(join(release, 'margatroid.exe'), join(bin, stage ? 'margatroid-server.exe' : 'margatroid.exe'));
     for (const dest of new Set([...plan.keys(), installed])) {
       if (dest.endsWith('.exe')) cleanRetired(dest);
@@ -336,7 +360,11 @@ export function install(args: string[], stage?: string) {
     console.log(`Updating ${root} (${plan.size} files checked)`);
     if (workspaces) fs.mkdirSync(workspaces, { recursive: true });
     for (const [dest, src] of plan) installFile(src, dest);
-    if (stage) return;
+    if (stage) {
+      verify(installed, exeHash);
+      verify(license, licenseHash);
+      return;
+    }
     const entry = desktop ? 'margatroid-desktop.exe' : 'margatroid.exe';
     console.log(`Installation complete. Start or restart: "${join(bin, entry)}"`);
   } finally {

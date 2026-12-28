@@ -2,13 +2,15 @@
 
 如果你只想安装或更新 Margatroid，请看[安装指南](../../doc/install.md)。
 
-在 Windows x64 上准备好[源码构建工具](../../doc/install.md#从源码安装)，确认系统能运行 [MXC](../../crates/margatroid/wrapper_resource/README.md#windows-沙箱验证)。在 Git 仓库根目录运行：
+在 Windows x64 上准备好[源码构建工具](../../doc/install.md#从源码安装)。在 Git 仓库根目录运行：
 
 ```powershell
 bun packaging/windows/build.ts
 ```
 
 脚本只生成 Windows 开发快照：`target/dist/Margatroid-nightly-windows-x64-setup.exe` 和对应的 `.sha256` 校验文件。它不会创建版本标签或发布到 GitHub。
+
+打包时，`wxc-exec.exe --probe` 检查的是构建机而非用户电脑。若构建机不支持 ProcessContainer，记录警告并继续打包，仍须通过 MXC 可执行文件、许可文件的 SHA-256 校验。源码安装 `install.cmd` 依然要求 `base-container`。打包成功不代表沙箱验证通过；发布前在支持的 Windows 上按 [MXC 验证步骤](../../crates/margatroid/wrapper_resource/README.md#windows-沙箱验证) 测试。
 
 ## 构建选项
 
