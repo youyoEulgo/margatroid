@@ -249,9 +249,9 @@ function execute(argument)
                     tag = tag or {}
                     tag.delegation = {source = source.agent, kind = "request"}
                 end
-                return msg:from_table({{
-                    type = "user", content = content, data = user.data, tag = tag, extension = user.extension,
-                }})
+                return msg:user({
+                    content = content, data = user.data, tag = tag, extension = user.extension,
+                })
             end)
             if not valid then
                 report_failure({kind = "InvalidInput", message = tostring(input)})

@@ -18,9 +18,10 @@ pub struct BlockInputCheck(pub fn(&AnyUserData) -> bool);
 fn statement(lua: &Lua, key: &str, args: MultiValue) -> Result<Statement> {
     let stmt = operation(lua, key, args)?;
     if let Some(input) = &stmt.1 {
-        if !lua
-            .app_data_ref::<BlockInputCheck>()
-            .is_some_and(|check| (check.0)(input))
+        if !super::message::is_value(input)
+            && !lua
+                .app_data_ref::<BlockInputCheck>()
+                .is_some_and(|check| (check.0)(input))
         {
             return Err(Error::runtime(
                 "expected a message sequence or Block expression",

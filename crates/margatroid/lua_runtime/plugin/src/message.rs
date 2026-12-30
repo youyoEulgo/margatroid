@@ -344,6 +344,11 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                                 }
                                 Some(BlockInput::Expression(expr.1.clone()))
                             }
+                            Some(obj) if lua_runtime_core::host::message::is_value(&obj) => {
+                                Some(BlockInput::Messages(
+                                    lua_runtime_core::host::message::sequence(&obj)?,
+                                ))
+                            }
                             Some(obj) => Some(BlockInput::Messages(sequence(obj)?)),
                         };
                         statements.push(
@@ -487,6 +492,31 @@ mod tests {
         install(lua, &callbacks, host)?;
         Margatroid::enable(&object, callbacks)
     }
+    #[test]
+    fn materialized_values_have_distinct_shapes_without_host_calls() -> Result<()> {
+        let lua = Lua::new();
+        let host = Arc::new(Example::default());
+        bind(&lua, host.clone())?;
+        lua.load(r#"
+            local msg = margatroid.message
+            local fields = {content='hello',tag={id=1}}
+            local user = msg:user(fields)
+            fields.tag.id = 2
+            assert(user:tag().id == 1 and user:content() == 'hello')
+            local answer = msg:assistant({content='ok',stop_reason='completed'})
+            local tool = msg:tool_call({tool_name='name',tool_call_id='id',failed=false,content='result'})
+            local seq = msg:sequence({user}) + answer + tool
+            assert(seq:len()==3 and seq[-1]:kind()=='tool_call')
+            assert(seq[1]:stop_reason()=='completed' and seq:slice(1,2):len()==1)
+            assert(seq:to_table()[2].content=='ok' and seq[0]:to_table().content=='hello')
+            assert(not pcall(function() return seq[3] end))
+            assert(not pcall(function() msg:sequence({seq}) end))
+            assert(not pcall(function() msg:user({type='system',content='x'}) end))
+        "#).exec()?;
+        assert!(host.0.lock().unwrap().is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn deferred_reads_are_blocking_pool_only_and_report_failures() -> Result<()> {
         struct Pages(std::thread::ThreadId, Mutex<Vec<Vec<usize>>>);

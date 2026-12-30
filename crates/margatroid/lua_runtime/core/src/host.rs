@@ -9,6 +9,7 @@ pub mod data;
 pub mod diagnostic;
 pub mod execution;
 pub mod http;
+pub mod message;
 pub mod path;
 pub mod process;
 pub use diagnostic::{LuaFailureClass, LuaFailureDiagnostic};
@@ -969,6 +970,15 @@ impl UserData for HostNamespace {
     }
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         let mut registered = std::collections::BTreeSet::new();
+        for name in ["user", "assistant", "system", "tool_call", "sequence"] {
+            registered.insert(name);
+            methods.add_method(name, move |lua, this, values| {
+                if this.kind != NamespaceKind::Message {
+                    return Err(invalid_context());
+                }
+                message::construct(lua, name, values)
+            });
+        }
         for &(_, name, _, asynchronous) in namespace_methods() {
             if !registered.insert(name) {
                 continue;

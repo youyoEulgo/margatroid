@@ -1313,6 +1313,7 @@ dependencies = [
  "futures-util",
  "globset",
  "image",
+ "margatroid_message",
  "mlua",
  "regex",
  "reqwest",

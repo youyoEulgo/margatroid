@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+margatroid_message = { path = "../../message" }
 core_plugin = { path = "../../../mecs/core_plugin" }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "fs", "io-util", "process", "rt", "macros", "time"] }

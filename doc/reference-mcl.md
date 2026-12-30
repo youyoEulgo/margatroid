@@ -1,5 +1,20 @@
 # 消息与 MCL 参考
 
+## Execution 消息值
+
+`margatroid.message` 的 `user`、`system`、`assistant` 接受文本或对应字段表，`tool_call` 接受工具回执字段表。类型由构造器确定，不传 `type`。`sequence` 接受由单条消息组成的 Lua 数组。构造、组合和字段读取都在本地完成。
+
+```lua
+local msg = margatroid.message
+local question = msg:user({content = "你好", tag = {source = "desktop"}})
+local input = msg:system("简短回答。") + question
+local last = input[-1]             -- Message
+local tail = input:slice(-1, nil)  -- MessageSequence，长度为 1
+agent:run(margatroid.execution.block:append("recent", last))
+```
+
+单条消息提供 `kind()`、`content()` 等字段方法；序列提供 `len()`、`empty()`、零基索引和半开切片。任意两个消息值或序列相加都得到序列。`to_table()` 直接返回单个对象或数组，不需要 `unwrap()`。下文的 `from_table` 和旧求值接口在迁移期间仍沿用原来的序列类型。
+
 ## 接口目录
 
 ```text

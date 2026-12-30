@@ -725,6 +725,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                 Ok(msg.clone())
             };
             // Retain the command (and its leases) until the host consumes the request.
+            let mut uploads = Vec::new();
             let request = async {
                 let op = match &command {
                     Command::Single((op, input)) => {
@@ -744,6 +745,15 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                                         return Err(Error::runtime("different expression targets"));
                                     }
                                     Some(Input::Expression(expr.2.clone()))
+                                }
+                                Some(obj) if lua_runtime_core::host::message::is_value(obj) => {
+                                    let rows = lua_runtime_core::host::message::sequence(obj)?
+                                        .export_json()
+                                        .map_err(Error::runtime)?;
+                                    let lease = Remote::new(client.clone(), State::Local(rows));
+                                    let id = lease.id().await?;
+                                    uploads.push(lease);
+                                    Some(Input::Messages(id))
                                 }
                                 Some(obj) => Some(Input::Messages(remote(obj)?.id().await?)),
                                 None => None,
