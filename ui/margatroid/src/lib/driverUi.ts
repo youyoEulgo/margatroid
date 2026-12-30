@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import type { AgentUiBundle, AgentUiFile } from '@/types/protocol';
 
 export interface DriverBootstrap {
@@ -36,7 +37,7 @@ function escapeScript(value: string): string {
 export function buildDriverDocument(bundle: AgentUiBundle, bootstrap: DriverBootstrap): string {
   const files = new Map(bundle.files.map((file) => [normalizePath(file.path), file]));
   const entry = files.get(normalizePath(bundle.entry));
-  if (!entry) throw new Error(`Driver UI entry ${bundle.entry} is missing`);
+  if (!entry) throw new Error(t('Driver UI entry {entry} is missing', { entry: bundle.entry }));
   let html = textFile(entry);
 
   html = html.replace(/<link[^>]+rel="modulepreload"[^>]*>/gi, '');

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { nextTick, ref } from 'vue';
 import type { ConversationEntry } from '@/stores/workbench';
 import { collapsedGroupSummary, type CollapsedGroupInfo } from '@/lib/conversationDisplay';
@@ -76,7 +77,7 @@ const emit = defineEmits<{ copy: [message: ConversationEntry] }>();
             ref="footer"
             type="button"
             class="message-collapse-bottom"
-            :aria-label="`Collapse ${collapsedGroupSummary(group, true)}`"
+            :aria-label="t('Collapse {summary}', { summary: collapsedGroupSummary(group, true) })"
             @click="toggle"
           >
             <span>{{ collapsedGroupSummary(group, true) }}</span>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, ref } from "vue";
 import { Check, ShieldCheck, ShieldOff } from "lucide-vue-next";
 import { useWorkbenchStore } from "@/stores/workbench";
@@ -7,7 +8,7 @@ const store = useWorkbenchStore();
 const active = computed(() => store.selectedAgentState?.wrapper);
 const options = computed(() => [
   ...store.wrapperOptions.resources,
-  { alias: null, path: "Run tools directly without a sandbox wrapper" },
+  { alias: null, path: t('Run tools directly without a sandbox wrapper') },
 ]);
 const busy = ref(false);
 const notice = ref("");
@@ -36,21 +37,21 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
     checkTarget();
     busy.value = true;
     failed.value = false;
-    notice.value = "Switching sandbox…";
+    notice.value = t('Switching sandbox…');
     await store.setAgentWrapper(alias);
     switched = true;
     checkTarget();
-    notice.value = "Sandbox switched. Saving startup choice…";
+    notice.value = t('Sandbox switched. Saving startup choice…');
     // This key belongs to Assistant, not the shared wrapper operation.
     if (alias === null) await store.deleteAgentConfig("execution.wrapper");
     else await store.setAgentConfig("execution.wrapper", alias);
-    notice.value = `${alias ?? "No Sandbox"} saved for restart. Running tools are unchanged.`;
+    notice.value = t('{alias} saved for restart. Running tools are unchanged.', { alias: alias ?? t('No Sandbox') });
   } catch (error) {
     failed.value = true;
-    const message = error instanceof Error ? error.message : "Request failed";
+    const message = error instanceof Error ? error.message : t('Request failed');
     notice.value = switched
-      ? `Sandbox switched, but saving was not confirmed. Restart may restore the previous choice. ${message}`
-      : `Switch not confirmed. Startup settings were not changed. ${message}`;
+      ? t('Sandbox switched, but saving was not confirmed. Restart may restore the previous choice. {message}', { message })
+      : t('Switch not confirmed. Startup settings were not changed. {message}', { message });
   } finally {
     busy.value = false;
   }
@@ -59,8 +60,8 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
 
 <template>
   <section class="tool-resource-group">
-    <div class="tool-resource-heading"><span>Sandbox</span><span>New tools only</span></div>
-    <div class="tool-resource-list" role="group" aria-label="Sandbox">
+    <div class="tool-resource-heading"><span>{{ t('Sandbox') }}</span><span>{{ t('New tools only') }}</span></div>
+    <div class="tool-resource-list" role="group" :aria-label="t('Sandbox')">
       <button
         v-for="option in options"
         :key="option.alias ?? ''"
@@ -74,8 +75,8 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
       >
         <ShieldOff v-if="option.alias === null" :size="14" />
         <ShieldCheck v-else :size="14" />
-        <code>{{ option.alias ?? 'No Sandbox' }}</code>
-        <Check v-if="active === option.alias" :size="14" aria-label="Active" />
+        <code>{{ option.alias ?? t('No Sandbox') }}</code>
+        <Check v-if="active === option.alias" :size="14" :aria-label="t('Active')" />
       </button>
     </div>
     <dialog
@@ -87,15 +88,14 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
       @close="pendingTarget = undefined"
     >
       <header class="dialog-header">
-        <h2 id="sandbox-warning" tabindex="-1" autofocus>Disable sandbox for this Agent?</h2>
+        <h2 id="sandbox-warning" tabindex="-1" autofocus>{{ t('Disable sandbox for this Agent?') }}</h2>
       </header>
       <p id="sandbox-risk">
-        New tools will run with the host user's permissions.
-        This setting persists after restart. Running tools are unaffected.
+        {{ t("New tools will run with the host user's permissions. This setting persists after restart. Running tools are unaffected.") }}
       </p>
       <footer class="dialog-actions">
         <button type="button" class="secondary-button" @click="warning?.close()">
-          Cancel
+          {{ t('Cancel') }}
         </button>
         <button
           type="button"
@@ -103,7 +103,7 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
           :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'"
           @click="confirmDirect"
         >
-          Disable sandbox
+          {{ t('Disable sandbox') }}
         </button>
       </footer>
     </dialog>

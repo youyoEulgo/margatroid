@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { ref } from 'vue';
 import { AlarmClock, Check, ChevronDown, Copy, Send } from 'lucide-vue-next';
 import type { ConversationEntry } from '@/stores/workbench';
@@ -89,7 +90,7 @@ function openImagePreview(event: MouseEvent) {
             v-for="(image, index) in row.message.images"
             :key="index"
             :src="imageSource(image)"
-            :alt="`Image ${index + 1}`"
+            :alt="t('Image {number}', { number: index + 1 })"
             loading="lazy"
           />
         </div>
@@ -97,8 +98,8 @@ function openImagePreview(event: MouseEvent) {
           v-if="row.message.content"
           type="button"
           class="message-copy"
-          title="Copy message"
-          aria-label="Copy message"
+          :title="t('Copy message')"
+          :aria-label="t('Copy message')"
           @click="copyMessage(row.message)"
         >
           <Check v-if="copiedKey === row.message.key" :size="13" />
@@ -136,7 +137,7 @@ function openImagePreview(event: MouseEvent) {
             :key="entry.key"
             class="tag-group-entry"
           >
-            <span class="tag-group-role">{{ entry.role }}</span>
+            <span class="tag-group-role">{{ t(entry.role) }}</span>
             <span class="tag-group-text">{{ tagGroupEntryText(entry) }}</span>
           </div>
         </div>
@@ -144,20 +145,20 @@ function openImagePreview(event: MouseEvent) {
       <div
         v-else-if="row.kind === 'images'"
         class="image-row history-image-row"
-        aria-label="Message images"
+        :aria-label="t('Message images')"
       >
         <img
           v-for="(image, index) in row.message.images ?? []"
           :key="index"
           :src="imageSource(image)"
-          :alt="`Image ${index + 1}`"
+          :alt="t('Image {number}', { number: index + 1 })"
           loading="lazy"
         />
       </div>
       <details v-else-if="row.kind === 'thinking'" class="message-disclosure message-thinking">
         <summary>
           <span class="thinking-preview">{{ thinkingSummary(row.message) }}</span>
-          <span class="thinking-expanded">Thinking</span>
+          <span class="thinking-expanded">{{ t('Thinking') }}</span>
         </summary>
         <p>{{ row.message.thinking }}</p>
       </details>
@@ -178,7 +179,7 @@ function openImagePreview(event: MouseEvent) {
         ]"
       >
         <summary>
-          <span>{{ row.message.toolName || 'tool' }}</span>
+          <span>{{ row.message.toolName || t('tool') }}</span>
         </summary>
         <pre v-if="row.message.content" class="message-pre">{{
           formatToolPayload(row.message.content)
@@ -186,13 +187,13 @@ function openImagePreview(event: MouseEvent) {
         <div
           v-if="row.message.images?.length"
           class="image-row history-image-row"
-          aria-label="Tool result images"
+          :aria-label="t('Tool result images')"
         >
           <img
             v-for="(image, index) in row.message.images"
             :key="index"
             :src="imageSource(image)"
-            :alt="`Tool image ${index + 1}`"
+            :alt="t('Tool image {number}', { number: index + 1 })"
             loading="lazy"
           />
         </div>
@@ -216,13 +217,13 @@ function openImagePreview(event: MouseEvent) {
           <div
             v-if="toolResult(row.message, row.tool.id)?.images?.length"
             class="image-row history-image-row"
-            aria-label="Tool result images"
+            :aria-label="t('Tool result images')"
           >
             <img
               v-for="(image, index) in toolResult(row.message, row.tool.id)?.images ?? []"
               :key="index"
               :src="imageSource(image)"
-              :alt="`Tool image ${index + 1}`"
+              :alt="t('Tool image {number}', { number: index + 1 })"
               loading="lazy"
             />
           </div>
@@ -232,8 +233,8 @@ function openImagePreview(event: MouseEvent) {
         <button
           class="message-copy"
           type="button"
-          :title="row.message.content ? 'Copy message' : 'Nothing to copy'"
-          :aria-label="row.message.content ? 'Copy message' : 'Nothing to copy'"
+          :title="row.message.content ? t('Copy message') : t('Nothing to copy')"
+          :aria-label="row.message.content ? t('Copy message') : t('Nothing to copy')"
           :disabled="!row.message.content"
           @click="copyMessage(row.message)"
         >

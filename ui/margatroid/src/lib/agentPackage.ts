@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { isRecord, type ResourceItem } from '@/types/protocol';
 
 export const AGENT_PACKAGE_HEADER = 'X-Margatroid-Package';
@@ -66,7 +67,7 @@ function packageUrl(
   params: Record<string, string | undefined> = {},
 ): string {
   const origin = agentPackageOrigin(endpoint);
-  if (!origin) throw new AgentPackageError('Invalid WebSocket endpoint');
+  if (!origin) throw new AgentPackageError(t('Invalid WebSocket endpoint'));
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined) query.set(key, value);
   const suffix = query.toString();
@@ -85,7 +86,7 @@ async function packageFetch(url: string, init: RequestInit): Promise<Response> {
     return await fetch(url, init);
   } catch (error) {
     throw new AgentPackageError(
-      error instanceof Error ? error.message : 'Agent package request failed',
+      error instanceof Error ? error.message : t('Agent package request failed'),
     );
   }
 }
@@ -98,7 +99,7 @@ async function responseError(response: Response): Promise<AgentPackageError> {
   } catch {
     // Fall back to the HTTP status when the server response is not JSON.
   }
-  return new AgentPackageError(message || `Agent package request failed (${response.status})`);
+  return new AgentPackageError(message || t('Agent package request failed ({status})', { status: response.status }));
 }
 
 export function parseAgentPackageInfo(value: unknown): AgentPackageInfo | null {
@@ -124,7 +125,7 @@ export function findAgentPackageDriver(
 
 export function importedAgentStartFailure(error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
-  return `Agent imported, but start failed: ${detail}`;
+  return t('Agent imported, but start failed: {detail}', { detail });
 }
 
 export function agentPackageFileName(name: string): string {
@@ -153,10 +154,10 @@ export async function inspectAgentPackage(
   try {
     value = await response.json();
   } catch {
-    throw new AgentPackageError('Agent package inspect response is invalid');
+    throw new AgentPackageError(t('Agent package inspect response is invalid'));
   }
   const info = parseAgentPackageInfo(value);
-  if (!info) throw new AgentPackageError('Unsupported agent package');
+  if (!info) throw new AgentPackageError(t('Unsupported agent package'));
   return info;
 }
 
@@ -166,7 +167,7 @@ export async function importAgentPackage(
   file: File,
 ): Promise<AgentPackageImportResult> {
   const nodeName = target.nodeName.trim();
-  if (!nodeName) throw new AgentPackageError('Node name is required');
+  if (!nodeName) throw new AgentPackageError(t('Node name is required'));
   const alias = target.alias?.trim();
   const path = target.path?.trim() || '.';
   const url = packageUrl(endpoint, '/agent-package/import', {
@@ -185,10 +186,10 @@ export async function importAgentPackage(
   try {
     value = await response.json();
   } catch {
-    throw new AgentPackageError('Agent package import response is invalid');
+    throw new AgentPackageError(t('Agent package import response is invalid'));
   }
   const result = parseAgentPackageImportResult(value);
-  if (!result) throw new AgentPackageError('Agent package import response is invalid');
+  if (!result) throw new AgentPackageError(t('Agent package import response is invalid'));
   return result;
 }
 
@@ -218,7 +219,7 @@ function saveFilePicker(): SaveFilePicker | undefined {
 
 function downloadPackage(blob: Blob, fileName: string) {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function')
-    throw new AgentPackageError('File download is unavailable');
+    throw new AgentPackageError(t('File download is unavailable'));
   const href = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = href;
@@ -282,7 +283,7 @@ export async function exportAgentPackage(
         suggestedName: options.fileName,
         types: [
           {
-            description: 'Margatroid agent package',
+            description: t('Margatroid agent package'),
             accept: { 'application/octet-stream': ['.mga'] },
           },
         ],

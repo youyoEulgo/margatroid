@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import type { ConversationEntry } from '@/stores/workbench';
 import { isRecord } from '@/types/protocol';
 
@@ -40,22 +41,24 @@ export function driverRetry(value: unknown): DriverRetryState | null {
 
 function retryLabel(retry: DriverRetryState): string {
   return retry.attempt !== null && retry.total !== null
-    ? `Retrying ${retry.attempt}/${retry.total}`
-    : 'Retrying';
+    ? t('Retrying {attempt}/{total}', { attempt: retry.attempt, total: retry.total })
+    : t('Retrying');
 }
 
 export function driverStateLabel(value: unknown): string {
   const phase = driverPhase(value);
   if (!phase || phase === 'idle') return '';
-  if (phase === 'inference') return 'Generating…';
-  if (phase === 'toolcall') return 'Running tools…';
-  if (phase === 'compact') return 'Compacting context…';
-  if (phase === 'failed') return 'Driver failed';
+  if (phase === 'inference') return t('Generating…');
+  if (phase === 'toolcall') return t('Running tools…');
+  if (phase === 'compact') return t('Compacting context…');
+  if (phase === 'failed') return t('Driver failed');
   if (phase === 'retry') {
     const retry = driverRetry(value);
-    if (!retry) return 'Retrying…';
-    const delay = retry.delay_ms !== null ? ` · ${Math.round(retry.delay_ms / 100) / 10}s` : '';
-    return retryLabel(retry) + delay;
+    if (!retry) return t('Retrying…');
+    const status = retryLabel(retry);
+    return retry.delay_ms === null
+      ? status
+      : t('{status} · {seconds}s', { status, seconds: Math.round(retry.delay_ms / 100) / 10 });
   }
   return phase;
 }
@@ -68,7 +71,7 @@ export function conversationStatus(
   last?: ConversationEntry,
 ): string {
   const phase = driverPhase(value);
-  if (phase === 'compact') return 'Compacting';
+  if (phase === 'compact') return t('Compacting');
   if (phase === 'failed' || phase === 'idle') return '';
   const retry = driverRetry(value);
   if (retry) return retryLabel(retry);
@@ -83,7 +86,7 @@ export function conversationStatus(
       return '';
     }
   }
-  return 'Processing';
+  return t('Processing');
 }
 
 export function driverStateFailed(value: unknown): boolean {
@@ -96,7 +99,7 @@ export function driverErrorNotice(value: unknown): DriverErrorNotice | null {
   const message =
     typeof value.message === 'string' && value.message.trim()
       ? value.message
-      : 'The Driver reported an error without a message.';
+      : t('The Driver reported an error without a message.');
   const code = typeof value.code === 'string' && value.code.trim() ? value.code : null;
   const requestId =
     typeof value.request_id === 'string' && value.request_id.trim() ? value.request_id : null;

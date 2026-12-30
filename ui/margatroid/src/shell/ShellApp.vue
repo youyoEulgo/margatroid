@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { t } from '@/i18n';
 import { storeToRefs } from 'pinia';
 import {
   Bot,
@@ -16,6 +17,7 @@ import {
   UsersRound,
   X,
 } from 'lucide-vue-next';
+import LanguagePicker from '@/components/LanguagePicker.vue';
 import SidebarTree from '@/components/SidebarTree.vue';
 import FormSelect from '@/components/FormSelect.vue';
 import ModelConfigPanel from '@/components/ModelConfigPanel.vue';
@@ -66,9 +68,9 @@ const logFilter = ref<'all' | 'errors'>('all');
 const settingsOpen = ref(false);
 const settingsTab = ref<'connection' | 'models'>('connection');
 const endpointDraft = ref(endpoint.value);
-const formError = ref('');
+const formError = ref(false);
 const driverDocument = ref('');
-const driverDocumentError = ref('');
+const driverDocumentError = ref(false);
 const iframeKey = ref('');
 const createOpen = ref(false);
 const createName = ref('');
@@ -128,16 +130,16 @@ const driverOptions = computed(() =>
 );
 const addAgentSubmitLabel = computed(() => {
   if (addAgentBusy.value)
-    return addAgentImportFile.value || addAgentImported.value ? 'Working…' : 'Starting…';
-  if (addAgentImported.value) return 'Start imported agent';
-  if (addAgentImportFile.value) return 'Import and start';
-  return 'Start Agent';
+    return addAgentImportFile.value || addAgentImported.value ? t('Working…') : t('Starting…');
+  if (addAgentImported.value) return t('Start imported agent');
+  if (addAgentImportFile.value) return t('Import and start');
+  return t('Start Agent');
 });
 
 const connectionLabel = computed(() => {
-  if (connectionStatus.value === 'online') return 'Connected';
-  if (connectionStatus.value === 'connecting') return 'Connecting';
-  return 'Offline';
+  if (connectionStatus.value === 'online') return t('Connected');
+  if (connectionStatus.value === 'connecting') return t('Connecting');
+  return t('Offline');
 });
 const activityLogs = computed(() => selectedSessionLogs.value);
 const displayedLogs = computed(() =>
@@ -149,17 +151,17 @@ const channelLabel = computed(() => {
   if (selectedAgent.value)
     return selectedAgent.value.split('/').pop()?.split(':')[0] ?? selectedAgent.value;
   if (selectedWorkspace.value) return selectedWorkspace.value.name;
-  return 'No agent selected';
+  return t('No agent selected');
 });
 const uiState = computed(() => {
-  if (!selectedAgent.value) return 'Choose an agent to load its Driver UI.';
-  if (agentUiLoading.value) return 'Loading Driver UI…';
+  if (!selectedAgent.value) return t('Choose an agent to load its Driver UI.');
+  if (agentUiLoading.value) return t('Loading Driver UI…');
   if (agentUiError.value) return agentUiError.value;
-  if (!agentUiBundle.value) return 'No Driver UI.';
+  if (!agentUiBundle.value) return t('No Driver UI.');
   return '';
 });
 function renderDriver() {
-  driverDocumentError.value = '';
+  driverDocumentError.value = false;
   if (!agentUiBundle.value || !selectedAgent.value) {
     driverDocument.value = '';
     return;
@@ -171,7 +173,7 @@ function renderDriver() {
     });
     iframeKey.value = `${selectedAgent.value}:${agentUiBundle.value.revision}`;
   } catch {
-    driverDocumentError.value = 'Driver UI failed to load';
+    driverDocumentError.value = true;
     driverDocument.value = '';
   }
 }
@@ -235,17 +237,17 @@ async function createManagedWorkspace() {
   if (createBusy.value) return;
   const projectRoot = createRoot.value.trim();
   if (!projectRoot) {
-    createError.value = 'Workspace directory is required';
+    createError.value = t('Workspace directory is required');
     return;
   }
   // The server determines which paths are absolute on its filesystem.
   refreshCreateDefaults();
   if (!createName.value.trim()) {
-    createError.value = 'Node name is required';
+    createError.value = t('Node name is required');
     return;
   }
   if (createName.value.includes('/') || createName.value.includes('\\')) {
-    createError.value = 'Node name must be a single path segment';
+    createError.value = t('Node name must be a single path segment');
     return;
   }
   createBusy.value = true;
@@ -258,7 +260,7 @@ async function createManagedWorkspace() {
     });
     createOpen.value = false;
   } catch (error) {
-    createError.value = error instanceof Error ? error.message : 'Create failed';
+    createError.value = error instanceof Error ? error.message : t('Create failed');
   } finally {
     createBusy.value = false;
   }
@@ -275,27 +277,27 @@ async function loadResources() {
 }
 function startSidebarAgent(workspace: string, nodeName: string) {
   void store.startAgentExisting(workspace, nodeName).catch(() => {
-    workspaceNotice.value = 'Agent start failed';
+    workspaceNotice.value = t('Agent start failed');
   });
 }
 function stopSidebarAgent(address: string) {
   void store.stopAgent(address).catch(() => {
-    workspaceNotice.value = 'Agent stop failed';
+    workspaceNotice.value = t('Agent stop failed');
   });
 }
 function renameSidebarAgent(workspace: string, agentId: string, alias: string | null) {
   void store.renameAgentAlias(workspace, agentId, alias).catch(() => {
-    workspaceNotice.value = 'Agent rename failed';
+    workspaceNotice.value = t('Agent rename failed');
   });
 }
 function archiveSidebarAgent(workspace: string, nodeName: string) {
   void store.archiveAgent(workspace, nodeName).catch(() => {
-    workspaceNotice.value = 'Agent archive failed';
+    workspaceNotice.value = t('Agent archive failed');
   });
 }
 async function exportSidebarAgent(workspace: string, agentId: string, name: string) {
   if (exportingAgent.value) {
-    workspaceNotice.value = 'Another agent export is already in progress';
+    workspaceNotice.value = t('Another agent export is already in progress');
     return;
   }
   exportingAgent.value = `${workspace}:${agentId}`;
@@ -307,22 +309,22 @@ async function exportSidebarAgent(workspace: string, agentId: string, name: stri
       agentId,
       fileName: agentPackageFileName(name),
     });
-    if (result !== 'cancelled') workspaceNotice.value = 'Agent exported.';
+    if (result !== 'cancelled') workspaceNotice.value = t('Agent exported.');
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    workspaceNotice.value = `Export failed: ${detail}`;
+    workspaceNotice.value = t('Export failed: {detail}', { detail });
   } finally {
     exportingAgent.value = '';
   }
 }
 function renameWorkspaceAlias(address: string, alias: string) {
   void store.renameWorkspaceAlias(address, alias).catch(() => {
-    workspaceNotice.value = 'Workspace rename failed';
+    workspaceNotice.value = t('Workspace rename failed');
   });
 }
 function deleteWorkspace(address: string) {
   void store.deleteWorkspace(address).catch(() => {
-    workspaceNotice.value = 'Workspace delete failed';
+    workspaceNotice.value = t('Workspace delete failed');
   });
 }
 function uniqueNodeForWorkspace(workspace: string, base: string): string {
@@ -379,7 +381,7 @@ function dropImportPackage(event: DragEvent) {
   const files = event.dataTransfer?.files;
   if (!files?.length || addAgentBusy.value) return;
   if (files.length !== 1) {
-    packageError.value = 'Choose one .mga package at a time.';
+    packageError.value = t('Choose one .mga package at a time.');
     return;
   }
   void selectImportPackage(files[0]);
@@ -388,7 +390,7 @@ async function selectImportPackage(file?: File) {
   if (!file || addAgentBusy.value) return;
   clearImportPackage();
   if (!/\.mga$/i.test(file.name) || !file.size || file.size > 1024 ** 3) {
-    packageError.value = 'Choose a non-empty .mga file up to 1 GB.';
+    packageError.value = t('Choose a non-empty .mga file up to 1 GB.');
     return;
   }
   addAgentImportFile.value = file;
@@ -399,14 +401,15 @@ async function selectImportPackage(file?: File) {
     if (!findAgentPackageDriver(resources.value, info.driver)) await loadResources();
     if (addAgentImportFile.value !== file) return;
     const toolPath = findAgentPackageDriver(resources.value, info.driver)?.tool_path;
-    if (!toolPath) throw new Error(`No local Driver resource matches ${info.driver}`);
+    if (!toolPath)
+      throw new Error(t('No local Driver resource matches {driver}', { driver: info.driver }));
     addAgentImportInfo.value = info;
     newAgentTool.value = toolPath;
     addAgentTemporary.value = false;
     applyAgentDefaults();
   } catch (error) {
     if (addAgentImportFile.value !== file) return;
-    packageError.value = error instanceof Error ? error.message : 'Agent package inspection failed';
+    packageError.value = error instanceof Error ? error.message : t('Agent package inspection failed');
   } finally {
     if (addAgentImportFile.value === file) {
       addAgentBusy.value = false;
@@ -418,7 +421,7 @@ async function startImportedAgent(imported: { workspace: string; nodeName: strin
   try {
     await store.startAgentExisting(imported.workspace, imported.nodeName);
     addAgentError.value = '';
-    workspaceNotice.value = 'Agent imported and start requested.';
+    workspaceNotice.value = t('Agent imported and start requested.');
     return true;
   } catch (error) {
     addAgentError.value = importedAgentStartFailure(error);
@@ -439,10 +442,10 @@ async function startNewAgentFromDialog() {
     const importFile = addAgentImportFile.value;
     if (importFile) {
       if (!addAgentImportInfo.value)
-        throw new Error('Inspect the agent package before importing');
-      if (addAgentTemporary.value) throw new Error('Imported agents must be normal agents');
+        throw new Error(t('Inspect the agent package before importing'));
+      if (addAgentTemporary.value) throw new Error(t('Imported agents must be normal agents'));
       const nodeName = newAgentNode.value.trim();
-      if (!nodeName) throw new Error('Node name is required');
+      if (!nodeName) throw new Error(t('Node name is required'));
       const alias = newAgentAlias.value.trim();
       const path = newAgentPath.value.trim() || '.';
       const imported = await importAgentPackage(
@@ -472,7 +475,7 @@ async function startNewAgentFromDialog() {
     await store.startAgentNew(addAgentWorkspace.value, newAgentTool.value, args);
     addAgentOpen.value = false;
   } catch (error) {
-    addAgentError.value = error instanceof Error ? error.message : 'Agent start failed';
+    addAgentError.value = error instanceof Error ? error.message : t('Agent start failed');
   } finally {
     addAgentBusy.value = false;
   }
@@ -489,12 +492,12 @@ function closeOverlaysOnEscape(event: KeyboardEvent) {
 function openSettings() {
   settingsTab.value = 'connection';
   endpointDraft.value = endpoint.value;
-  formError.value = '';
+  formError.value = false;
   settingsOpen.value = true;
 }
 function saveSettings() {
   if (store.connect(endpointDraft.value)) settingsOpen.value = false;
-  else formError.value = 'Check the WebSocket endpoint';
+  else formError.value = true;
 }
 function logLevelClass(level: string) {
   const value = level.toUpperCase();
@@ -520,7 +523,7 @@ onBeforeUnmount(() => {
     <header class="shell-topbar">
       <button
         class="icon-button shell-sidebar-toggle"
-        title="Toggle navigation"
+        :title="t('Toggle navigation')"
         @click="toggleSidebar"
       >
         <PanelLeft :size="17" />
@@ -531,14 +534,14 @@ onBeforeUnmount(() => {
           <span>{{ connectionLabel }}</span>
         </div>
       </div>
-      <div class="shell-view-switch" role="tablist" aria-label="Center view">
+      <div class="shell-view-switch" role="tablist" :aria-label="t('Center view')">
         <button
           type="button"
           :class="{ active: viewMode === 'driver' }"
           :aria-selected="viewMode === 'driver'"
           @click="viewMode = 'driver'"
         >
-          <Bot :size="13" /> Driver
+          <Bot :size="13" /> {{ t('Driver') }}
         </button>
         <button
           type="button"
@@ -546,22 +549,22 @@ onBeforeUnmount(() => {
           :aria-selected="viewMode === 'info'"
           @click="viewMode = 'info'"
         >
-          <Boxes :size="13" /> Info
+          <Boxes :size="13" /> {{ t('Info') }}
         </button>
       </div>
       <div class="shell-heading">
         <strong>{{ channelLabel }}</strong>
-        <span v-if="selectedAgentState">{{ selectedAgentState.status }}</span>
+        <span v-if="selectedAgentState">{{ t(selectedAgentState.status) }}</span>
         <span v-else-if="selectedWorkspace">{{ selectedWorkspace.name }}</span>
       </div>
       <div class="shell-actions">
-        <button class="icon-button" title="Connection settings" @click="openSettings">
+        <button class="icon-button" :title="t('Connection settings')" @click="openSettings">
           <Settings2 :size="17" />
         </button>
         <button
           class="icon-button"
           :class="{ 'icon-button--active': activityOpen }"
-          title="Toggle activity"
+          :title="t('Toggle activity')"
           @click="activityOpen = !activityOpen"
         >
           <PanelRight :size="18" />
@@ -576,12 +579,12 @@ onBeforeUnmount(() => {
         :class="['workspace-sidebar', 'shell-sidebar', { 'workspace-sidebar--open': sidebarOpen }]"
       >
         <div class="sidebar-heading shell-sidebar-heading">
-          <span>Workspaces</span>
-          <button class="icon-button" title="Create workspace" @click="openCreateWorkspace">
+          <span>{{ t('Workspaces') }}</span>
+          <button class="icon-button" :title="t('Create workspace')" @click="openCreateWorkspace">
             <Plus :size="15" />
           </button>
         </div>
-        <nav class="sidebar-scroll" aria-label="Workspaces">
+        <nav class="sidebar-scroll" :aria-label="t('Workspaces')">
           <SidebarTree
             :model="sidebarTree"
             :pending="workspaceOperationPending"
@@ -611,7 +614,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <template v-if="!driverDocument">
             <div v-if="selectedMemoryError" class="inline-error shell-error">
-              <span>Context error · {{ selectedMemoryError }}</span>
+              <span>{{ t('Context error') }} · {{ selectedMemoryError }}</span>
             </div>
             <div
               v-for="notice in selectedDriverErrors"
@@ -623,16 +626,16 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="text-button"
-                aria-label="Dismiss error"
+                :aria-label="t('Dismiss error')"
                 @click="store.dismissDriverNotification(notice.id)"
               >
-                Dismiss
+                {{ t('Dismiss') }}
               </button>
             </div>
           </template>
           <div v-if="connectionError" class="inline-error shell-error">
-            <span>{{ connectionError }}</span>
-            <button class="text-button" @click="openSettings">Configure</button>
+            <span>{{ t(connectionError) }}</span>
+            <button class="text-button" @click="openSettings">{{ t('Configure') }}</button>
           </div>
           <div v-if="driverDocument" class="shell-driver-frame-wrap">
             <iframe
@@ -640,15 +643,15 @@ onBeforeUnmount(() => {
               class="shell-driver-frame"
               :srcdoc="driverDocument"
               sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
-              title="Driver interface"
+              :title="t('Driver interface')"
             ></iframe>
           </div>
           <div v-else class="shell-empty">
             <div class="empty-icon"><MessageSquare :size="22" /></div>
             <strong>{{ channelLabel }}</strong>
-            <span>{{ driverDocumentError || uiState }}</span>
+            <span>{{ driverDocumentError ? t('Driver UI failed to load') : uiState }}</span>
             <span v-if="!selectedAgent && !workspaces.length" class="shell-empty-hint">
-              <UsersRound :size="14" /> Start a workspace from the sidebar.
+              <UsersRound :size="14" /> {{ t('Start a workspace from the sidebar.') }}
             </span>
           </div>
         </template>
@@ -657,28 +660,28 @@ onBeforeUnmount(() => {
       <aside v-if="activityOpen" class="activity-panel shell-activity">
         <div class="activity-header">
           <div>
-            <span class="eyebrow">Runtime</span>
-            <h2>Activity</h2>
+            <span class="eyebrow">{{ t('Runtime') }}</span>
+            <h2>{{ t('Activity') }}</h2>
           </div>
-          <button class="icon-button" title="Close panel" @click="activityOpen = false">
+          <button class="icon-button" :title="t('Close panel')" @click="activityOpen = false">
             <X :size="17" />
           </button>
         </div>
         <div class="activity-list">
-          <div class="activity-filter" role="group" aria-label="Filter activity">
+          <div class="activity-filter" role="group" :aria-label="t('Filter activity')">
             <button
               type="button"
               :class="{ active: logFilter === 'all' }"
               @click="logFilter = 'all'"
             >
-              All <span>{{ activityLogs.length }}</span>
+              {{ t('All') }} <span>{{ activityLogs.length }}</span>
             </button>
             <button
               type="button"
               :class="{ active: logFilter === 'errors' }"
               @click="logFilter = 'errors'"
             >
-              Errors
+              {{ t('Errors') }}
               <span>{{
                 activityLogs.filter((log) => log.level === 'ERROR' || log.level === 'WARN').length
               }}</span>
@@ -689,12 +692,12 @@ onBeforeUnmount(() => {
               class="activity-history"
               @click="store.loadLogHistory()"
             >
-              Load history
+              {{ t('Load history') }}
             </button>
           </div>
-          <div v-if="!displayedLogs.length" class="activity-empty">No activity yet</div>
+          <div v-if="!displayedLogs.length" class="activity-empty">{{ t('No activity yet') }}</div>
           <article v-for="log in displayedLogs" :key="log.key" class="log-entry">
-            <span :class="['log-level', logLevelClass(log.level)]">{{ log.level }}</span>
+            <span :class="['log-level', logLevelClass(log.level)]">{{ t(log.level) }}</span>
             <div class="log-copy">
               <p>{{ log.message }}</p>
               <small>{{ log.target }} · {{ formatRecordTime(log.timestamp, true) }}</small>
@@ -711,20 +714,20 @@ onBeforeUnmount(() => {
       <section class="dialog workspace-create-dialog" role="dialog" aria-modal="true">
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">Workspace</span>
-            <h2>New Workspace</h2>
+            <span class="eyebrow">{{ t('Workspace') }}</span>
+            <h2>{{ t('New Workspace') }}</h2>
           </div>
-          <button class="icon-button" title="Close" @click="createOpen = false">
+          <button class="icon-button" :title="t('Close')" @click="createOpen = false">
             <X :size="17" />
           </button>
         </div>
-        <label class="field-label" for="create-workspace-root">Workspace directory</label>
+        <label class="field-label" for="create-workspace-root">{{ t('Workspace directory') }}</label>
         <div class="workspace-folder-input">
           <input
             id="create-workspace-root"
             v-model="createRoot"
             class="field-input"
-            placeholder="C:\Projects\demo or /home/user/demo"
+            :placeholder="t('C:\\Projects\\demo or /home/user/demo')"
             :disabled="createBusy"
             @input="refreshCreateDefaults"
           />
@@ -735,15 +738,15 @@ onBeforeUnmount(() => {
             :disabled="createBusy"
             @click="browseWorkspace"
           >
-            Browse…
+            {{ t('Browse…') }}
           </button>
         </div>
         <div class="workspace-create-auto">
           <div>
-            <span>Node name</span><code>{{ createName || 'auto from directory' }}</code>
+            <span>{{ t('Node name') }}</span><code>{{ createName || t('auto from directory') }}</code>
           </div>
           <div>
-            <span>Alias</span><code>{{ createAlias || 'same as node name' }}</code>
+            <span>{{ t('Alias') }}</span><code>{{ createAlias || t('same as node name') }}</code>
           </div>
         </div>
         <button
@@ -751,10 +754,10 @@ onBeforeUnmount(() => {
           type="button"
           @click="createAdvanced = !createAdvanced"
         >
-          {{ createAdvanced ? 'Hide advanced options' : 'Advanced options' }}
+          {{ createAdvanced ? t('Hide advanced options') : t('Advanced options') }}
         </button>
         <div v-if="createAdvanced" class="workspace-create-advanced">
-          <label class="field-label" for="create-workspace-name">Node name</label>
+          <label class="field-label" for="create-workspace-name">{{ t('Node name') }}</label>
           <input
             id="create-workspace-name"
             v-model="createName"
@@ -765,7 +768,7 @@ onBeforeUnmount(() => {
               if (!createAliasTouched) createAlias = createName;
             "
           />
-          <label class="field-label" for="create-workspace-alias">Alias</label>
+          <label class="field-label" for="create-workspace-alias">{{ t('Alias') }}</label>
           <input
             id="create-workspace-alias"
             v-model="createAlias"
@@ -777,9 +780,9 @@ onBeforeUnmount(() => {
         <p v-if="createError" class="form-error">{{ createError }}</p>
         <div class="dialog-actions">
           <button class="secondary-button" :disabled="createBusy" @click="createOpen = false">
-            Cancel</button
+            {{ t('Cancel') }}</button
           ><button class="primary-button" :disabled="createBusy" @click="createManagedWorkspace">
-            {{ createBusy ? 'Creating…' : 'Create' }}
+            {{ createBusy ? t('Creating…') : t('Create') }}
           </button>
         </div>
       </section>
@@ -788,15 +791,15 @@ onBeforeUnmount(() => {
       <section class="dialog add-agent-dialog" role="dialog" aria-modal="true">
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">Agent</span>
-            <h2>Add Agent</h2>
+            <span class="eyebrow">{{ t('Agent') }}</span>
+            <h2>{{ t('Add Agent') }}</h2>
             <span class="workspace-edit-address">{{ addAgentWorkspace }}</span>
           </div>
-          <button class="icon-button" title="Close" @click="addAgentOpen = false">
+          <button class="icon-button" :title="t('Close')" @click="addAgentOpen = false">
             <X :size="17" />
           </button>
         </div>
-        <label class="field-label">Driver</label>
+        <label class="field-label">{{ t('Driver') }}</label>
         <FormSelect
           v-model="newAgentTool"
           :options="driverOptions"
@@ -805,13 +808,13 @@ onBeforeUnmount(() => {
         />
         <div class="workspace-create-auto">
           <div>
-            <span>Node name</span
+            <span>{{ t('Node name') }}</span
             ><code>{{
-              addAgentTemporary ? 'temporary (no node name)' : newAgentNode || 'auto from Driver'
+              addAgentTemporary ? t('temporary (no node name)') : newAgentNode || t('auto from Driver')
             }}</code>
           </div>
           <div>
-            <span>Alias</span><code>{{ newAgentAlias || 'same as node name' }}</code>
+            <span>{{ t('Alias') }}</span><code>{{ newAgentAlias || t('same as node name') }}</code>
           </div>
         </div>
         <button
@@ -819,11 +822,11 @@ onBeforeUnmount(() => {
           type="button"
           @click="addAgentAdvanced = !addAgentAdvanced"
         >
-          {{ addAgentAdvanced ? 'Hide advanced options' : 'Advanced options' }}
+          {{ addAgentAdvanced ? t('Hide advanced options') : t('Advanced options') }}
         </button>
         <div v-if="addAgentAdvanced" class="workspace-create-advanced">
           <label class="field-label add-agent-node-label">
-            <span>Node name</span>
+            <span>{{ t('Node name') }}</span>
             <span class="add-agent-temporary"
               ><input
                 v-model="addAgentTemporary"
@@ -831,7 +834,7 @@ onBeforeUnmount(() => {
                 :disabled="addAgentBusy || !!addAgentImportFile || !!addAgentImported"
                 @change="applyAgentDefaults"
               />
-              Temporary agent</span
+              {{ t('Temporary agent') }}</span
             >
           </label>
           <input
@@ -843,14 +846,14 @@ onBeforeUnmount(() => {
               if (!addAgentAliasTouched) newAgentAlias = newAgentNode;
             "
           />
-          <label class="field-label">Alias</label>
+          <label class="field-label">{{ t('Alias') }}</label>
           <input
             v-model="newAgentAlias"
             class="field-input"
             :disabled="addAgentBusy || !!addAgentImported"
             @input="addAgentAliasTouched = true"
           />
-          <label class="field-label">Sub working directory</label>
+          <label class="field-label">{{ t('Sub working directory') }}</label>
           <input
             v-model="newAgentPath"
             class="field-input"
@@ -858,7 +861,7 @@ onBeforeUnmount(() => {
             :disabled="addAgentBusy || !!addAgentImported"
           />
           <div class="add-agent-package">
-            <span class="field-label">Import agent package</span>
+            <span class="field-label">{{ t('Import agent package') }}</span>
             <input
               id="add-agent-package"
               ref="addAgentPackageInput"
@@ -880,24 +883,24 @@ onBeforeUnmount(() => {
               @drop.prevent="dropImportPackage"
             >
               <Upload :size="20" aria-hidden="true" />
-              <span>{{ packageDragging ? 'Drop to import' : 'Choose a file' }}</span>
-              <span v-if="!packageDragging">or drop a .mga package here</span>
+              <span>{{ packageDragging ? t('Drop to import') : t('Choose a file') }}</span>
+              <span v-if="!packageDragging">{{ t('or drop a .mga package here') }}</span>
             </button>
             <div v-else class="package-file" role="status">
               <FileArchive class="package-file-icon" :size="22" />
               <div class="package-details">
                 <strong :title="addAgentImportFile.name">{{ addAgentImportFile.name }}</strong>
                 <span :title="addAgentImportInfo?.driver">
-                  {{ packageSize }} · {{ addAgentImportInfo?.driver ?? 'Checking package…' }}
+                  {{ packageSize }} · {{ addAgentImportInfo?.driver ?? t('Checking package…') }}
                 </span>
               </div>
               <LoaderCircle v-if="addAgentBusy" class="package-spinner" :size="18" />
-              <CircleCheck v-else class="package-check" :size="18" aria-label="Verified" />
+              <CircleCheck v-else class="package-check" :size="18" :aria-label="t('Verified')" />
               <button
                 v-if="!addAgentImported"
                 type="button"
                 class="icon-button"
-                title="Remove package"
+                :title="t('Remove package')"
                 :disabled="addAgentBusy"
                 @click="clearImportPackage"
               >
@@ -906,15 +909,14 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="packageError" class="form-error" role="alert">{{ packageError }}</p>
             <p class="field-hint">
-              Only import trusted packages. History may contain sensitive data. Credentials and
-              startup items stay on the original device.
+              {{ t('Only import trusted packages. History may contain sensitive data. Credentials and startup items stay on the original device.') }}
             </p>
           </div>
         </div>
         <p v-if="addAgentError" class="form-error">{{ addAgentError }}</p>
         <div class="dialog-actions">
           <button class="secondary-button" :disabled="addAgentBusy" @click="addAgentOpen = false">
-            Cancel
+            {{ t('Cancel') }}
           </button>
           <button
             class="primary-button"
@@ -940,21 +942,21 @@ onBeforeUnmount(() => {
       >
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">Daemon</span>
-            <h2 id="shell-settings-title">Settings</h2>
+            <span class="eyebrow">{{ t('Daemon') }}</span>
+            <h2 id="shell-settings-title">{{ t('Settings') }}</h2>
           </div>
-          <button class="icon-button" title="Close" @click="settingsOpen = false">
+          <button class="icon-button" :title="t('Close')" @click="settingsOpen = false">
             <X :size="17" />
           </button>
         </div>
-        <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <div class="settings-tabs" role="tablist" :aria-label="t('Settings sections')">
           <button
             type="button"
             :class="{ active: settingsTab === 'connection' }"
             :aria-selected="settingsTab === 'connection'"
             @click="settingsTab = 'connection'"
           >
-            Connection
+            {{ t('Connection') }}
           </button>
           <button
             type="button"
@@ -962,11 +964,12 @@ onBeforeUnmount(() => {
             :aria-selected="settingsTab === 'models'"
             @click="settingsTab = 'models'"
           >
-            Models
+            {{ t('Models') }}
           </button>
         </div>
         <template v-if="settingsTab === 'connection'">
-          <label class="field-label" for="shell-endpoint">WebSocket endpoint</label>
+          <LanguagePicker />
+          <label class="field-label" for="shell-endpoint">{{ t('WebSocket endpoint') }}</label>
           <input
             id="shell-endpoint"
             v-model="endpointDraft"
@@ -974,10 +977,10 @@ onBeforeUnmount(() => {
             placeholder="ws://127.0.0.1:3939/ws"
             @keydown.enter="saveSettings"
           />
-          <p v-if="formError" class="form-error">{{ formError }}</p>
+          <p v-if="formError" class="form-error">{{ t('Check the WebSocket endpoint') }}</p>
           <div class="dialog-actions">
-            <button class="secondary-button" @click="settingsOpen = false">Cancel</button>
-            <button class="primary-button" @click="saveSettings">Connect</button>
+            <button class="secondary-button" @click="settingsOpen = false">{{ t('Cancel') }}</button>
+            <button class="primary-button" @click="saveSettings">{{ t('Connect') }}</button>
           </div>
         </template>
         <ModelConfigPanel v-show="settingsTab === 'models'" />

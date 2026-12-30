@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { t } from '@/i18n';
 import { storeToRefs } from 'pinia';
 import { Activity, Boxes, ChevronRight, Cpu, History, ShieldCheck, Wrench } from 'lucide-vue-next';
 import { useWorkbenchStore } from '@/stores/workbench';
@@ -75,7 +76,7 @@ function payloadOf(message: InfoHistoryRow): Record<string, unknown> {
 
 function messageType(message: InfoHistoryRow): string {
   const type = payloadOf(message).type;
-  return typeof type === 'string' ? type : 'message';
+  return typeof type === 'string' ? type : t('message');
 }
 
 function historyPreview(message: InfoHistoryRow): string {
@@ -83,10 +84,10 @@ function historyPreview(message: InfoHistoryRow): string {
   if (Array.isArray(payload.tool_calls) && payload.tool_calls.length) {
     const names = payload.tool_calls
       .map((call) =>
-        isRecord(call) && typeof call.tool_name === 'string' ? call.tool_name : 'tool',
+        isRecord(call) && typeof call.tool_name === 'string' ? call.tool_name : t('tool'),
       )
       .join(', ');
-    return `tool calls: ${names}`;
+    return t('tool calls: {names}', { names });
   }
   if (typeof payload.tool_name === 'string') {
     const content = typeof payload.content === 'string' ? payload.content : '';
@@ -97,7 +98,7 @@ function historyPreview(message: InfoHistoryRow): string {
   if (typeof payload.reasoning === 'string' && payload.reasoning.trim())
     return payload.reasoning.replace(/\s+/g, ' ');
   if (typeof payload.message === 'string') return payload.message;
-  return message.content || '(empty)';
+  return message.content || t('(empty)');
 }
 
 function historyDetail(message: InfoHistoryRow): string {
@@ -171,18 +172,18 @@ onMounted(async () => {
   <div class="info-panel">
     <div v-if="!selectedAgent" class="shell-empty">
       <div class="empty-icon"><Boxes :size="22" /></div>
-      <strong>No agent selected</strong>
-      <span>Select an Agent to inspect its resources.</span>
+      <strong>{{ t('No agent selected') }}</strong>
+      <span>{{ t('Select an Agent to inspect its resources.') }}</span>
     </div>
     <template v-else>
       <div class="info-scroll">
       <section class="info-hero">
         <div>
-          <span class="eyebrow">Agent</span>
+          <span class="eyebrow">{{ t('Agent') }}</span>
           <h2>{{ selectedAgentName }}</h2>
           <code>{{ selectedAgent }}</code>
         </div>
-        <span class="info-status">{{ agent?.status ?? 'unknown' }}</span>
+        <span class="info-status">{{ t(agent?.status ?? 'unknown') }}</span>
       </section>
 
       <p
@@ -195,90 +196,90 @@ onMounted(async () => {
         <button
           type="button"
           class="text-button"
-          aria-label="Dismiss error"
+          :aria-label="t('Dismiss error')"
           @click="store.dismissDriverNotification(notice.id)"
         >
-          Dismiss
+          {{ t('Dismiss') }}
         </button>
       </p>
 
       <p v-if="agent?.error" class="info-error info-agent-error">
-        Agent error · {{ agent.error.code }}
+        {{ t('Agent error') }} · {{ agent.error.code }}
       </p>
 
       <section class="info-grid">
         <div>
-          <span>Workspace</span
+          <span>{{ t('Workspace') }}</span
           ><code>{{ selectedWorkspace?.name ?? agent?.workspace.id ?? '—' }}</code>
         </div>
         <div>
-          <span>Turn</span><code>{{ agent?.turn ?? 'idle' }}</code>
+          <span>{{ t('Turn') }}</span><code>{{ agent?.turn ?? t('idle') }}</code>
         </div>
         <div>
-          <span>Wrapper</span><code>{{ wrapperActive ?? 'none' }}</code>
+          <span>{{ t('Wrapper') }}</span><code>{{ wrapperActive ?? t('none') }}</code>
         </div>
         <div>
-          <span>Driver state</span><code>{{ driverStateText || 'idle' }}</code>
+          <span>{{ t('Driver state') }}</span><code>{{ driverStateText || t('idle') }}</code>
         </div>
         <div>
-          <span>Context</span
-          ><code>{{ model ? `${model.context_window_tokens.toLocaleString()} tokens` : '—' }}</code>
+          <span>{{ t('Context') }}</span
+          ><code>{{ model ? t('{count} tokens', { count: model.context_window_tokens.toLocaleString() }) : '—' }}</code>
         </div>
       </section>
 
       <section class="info-section">
-        <h3><Cpu :size="14" /> Model</h3>
+        <h3><Cpu :size="14" /> {{ t('Model') }}</h3>
         <div v-if="model" class="info-model">
           <div>
-            <span>Model</span><code>{{ model.id }}</code>
+            <span>{{ t('Model') }}</span><code>{{ model.id }}</code>
           </div>
           <div>
-            <span>Provider / API</span><code>{{ model.provider }} · {{ model.api_type }}</code>
+            <span>{{ t('Provider / API') }}</span><code>{{ model.provider }} · {{ model.api_type }}</code>
           </div>
           <div>
-            <span>Thinking / effort</span
+            <span>{{ t('Thinking / effort') }}</span
             ><code>{{ model.thinking ?? '—' }} · {{ model.reasoning_effort ?? '—' }}</code>
           </div>
         </div>
-        <p v-else class="info-empty">Model information is not available.</p>
+        <p v-else class="info-empty">{{ t('Model information is not available.') }}</p>
       </section>
 
       <section class="info-section">
         <h3>
-          <Activity :size="14" /> Usage
-          <span v-if="usageRevision">rev {{ usageRevision }}</span>
+          <Activity :size="14" /> {{ t('Usage') }}
+          <span v-if="usageRevision">{{ t('rev {revision}', { revision: usageRevision }) }}</span>
         </h3>
         <div v-if="usage" class="info-model">
           <div>
-            <span>Input tokens</span><code>{{ formatTokenCount(usage.input_tokens) }}</code>
+            <span>{{ t('Input tokens') }}</span><code>{{ formatTokenCount(usage.input_tokens) }}</code>
           </div>
           <div>
-            <span>Output tokens</span><code>{{ formatTokenCount(usage.output_tokens) }}</code>
+            <span>{{ t('Output tokens') }}</span><code>{{ formatTokenCount(usage.output_tokens) }}</code>
           </div>
           <div>
-            <span>Cache hit</span
+            <span>{{ t('Cache hit') }}</span
             ><code
               >{{ formatTokenCount(usage.cache_hit_tokens) }} /
               {{ formatTokenCount(usage.cache_reported_input_tokens) }}</code
             >
           </div>
           <div>
-            <span>Hit rate</span
-            ><code :title="usageHitRate?.title">{{ usageHitRate?.value ?? 'Unknown' }}</code>
+            <span>{{ t('Hit rate') }}</span
+            ><code :title="usageHitRate?.title">{{ usageHitRate?.value ?? t('Unknown') }}</code>
           </div>
           <div>
-            <span>Inferences</span><code>{{ formatTokenCount(usage.inference_count) }}</code>
+            <span>{{ t('Inferences') }}</span><code>{{ formatTokenCount(usage.inference_count) }}</code>
           </div>
         </div>
         <p v-if="selectedAgentUsageError" class="info-error">
-          Usage error · {{ selectedAgentUsageError }}
+          {{ t('Usage error') }} · {{ selectedAgentUsageError }}
         </p>
-        <p v-else-if="!usage" class="info-empty">Usage snapshot is not loaded.</p>
+        <p v-else-if="!usage" class="info-empty">{{ t('Usage snapshot is not loaded.') }}</p>
       </section>
 
       <section class="info-section">
         <h3>
-          <ShieldCheck :size="14" /> Wrappers <span>{{ wrapperOptions.options.length }}</span>
+          <ShieldCheck :size="14" /> {{ t('Wrappers') }} <span>{{ wrapperOptions.options.length }}</span>
         </h3>
         <div v-if="wrapperOptions.options.length" class="info-list">
           <div
@@ -289,15 +290,15 @@ onMounted(async () => {
           >
             <ShieldCheck :size="13" />
             <code>{{ resource.alias }}</code>
-            <span v-if="resource.alias === wrapperActive" class="info-badge">active</span>
+            <span v-if="resource.alias === wrapperActive" class="info-badge">{{ t('active') }}</span>
           </div>
         </div>
-        <p v-else class="info-empty">No wrappers imported.</p>
+        <p v-else class="info-empty">{{ t('No wrappers imported.') }}</p>
       </section>
 
       <section class="info-section">
         <h3>
-          <Wrench :size="14" /> Tools <span>{{ tools.length }}</span>
+          <Wrench :size="14" /> {{ t('Tools') }} <span>{{ tools.length }}</span>
         </h3>
         <div v-if="tools.length" class="info-list">
           <details v-for="tool in tools" :key="tool.alias" class="info-tool">
@@ -307,45 +308,45 @@ onMounted(async () => {
             </summary>
             <p class="info-description">{{ tool.description }}</p>
             <p class="info-path">{{ tool.script_path }}</p>
-            <p v-if="tool.owner_task_id" class="info-path">owner: {{ tool.owner_task_id }}</p>
+            <p v-if="tool.owner_task_id" class="info-path">{{ t('owner: {id}', { id: tool.owner_task_id }) }}</p>
             <pre v-if="tool.input_schema">{{ JSON.stringify(tool.input_schema, null, 2) }}</pre>
             <pre v-if="tool.binding !== null">{{ JSON.stringify(tool.binding, null, 2) }}</pre>
           </details>
         </div>
-        <p v-else class="info-empty">No tools imported.</p>
+        <p v-else class="info-empty">{{ t('No tools imported.') }}</p>
       </section>
 
       <section class="info-section">
         <h3>
-          <Boxes :size="14" /> Tasks <span>{{ tasks.length }}</span>
+          <Boxes :size="14" /> {{ t('Tasks') }} <span>{{ tasks.length }}</span>
         </h3>
         <div v-if="tasks.length" class="info-list">
           <details v-for="task in tasks" :key="task.task_id" class="info-task">
             <summary>
               <code>{{ task.alias }}</code>
-              <span class="info-badge">{{ task.returned ? 'returned' : 'running' }}</span>
+              <span class="info-badge">{{ task.returned ? t('returned') : t('running') }}</span>
               <small>{{ task.task_id }}</small>
             </summary>
-            <p class="info-path">call: {{ task.call_id }}</p>
-            <p v-if="task.error" class="info-error">Task error · {{ task.error.code }}</p>
+            <p class="info-path">{{ t('call: {id}', { id: task.call_id }) }}</p>
+            <p v-if="task.error" class="info-error">{{ t('Task error') }} · {{ task.error.code }}</p>
             <pre v-if="task.output.length">{{ outputText(task.output) }}</pre>
           </details>
         </div>
-        <p v-else class="info-empty">No active tasks.</p>
+        <p v-else class="info-empty">{{ t('No active tasks.') }}</p>
       </section>
 
       <section class="info-section">
         <h3>
-          <History :size="14" /> Context <span>{{ history.length }}</span>
-          <span v-if="olderPending" class="info-loading">loading…</span>
+          <History :size="14" /> {{ t('Context') }} <span>{{ history.length }}</span>
+          <span v-if="olderPending" class="info-loading">{{ t('loading…') }}</span>
         </h3>
         <p v-if="selectedMemoryError" class="info-error">
-          Context error · {{ selectedMemoryError }}
+          {{ t('Context error') }} · {{ selectedMemoryError }}
         </p>
         <div
           ref="historyList"
           class="info-history"
-          aria-label="Agent history"
+          :aria-label="t('Agent history')"
           @scroll="onHistoryScroll"
         >
           <details v-for="message in history" :key="message.key" class="info-history-entry">
@@ -354,13 +355,13 @@ onMounted(async () => {
                 formatRecordTime(message.created_at_ms, true)
               }}</span>
               <span class="info-badge">{{ messageType(message) }}</span>
-              <span class="info-history-seq">context</span>
+              <span class="info-history-seq">{{ t('context') }}</span>
               <span class="info-history-text">{{ historyPreview(message) }}</span>
               <ChevronRight class="info-history-caret" :size="12" />
             </summary>
             <pre class="info-history-detail">{{ historyDetail(message) }}</pre>
           </details>
-          <p v-if="!history.length" class="info-empty">No context messages.</p>
+          <p v-if="!history.length" class="info-empty">{{ t('No context messages.') }}</p>
         </div>
       </section>
       </div>

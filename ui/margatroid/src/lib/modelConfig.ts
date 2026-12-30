@@ -1,3 +1,5 @@
+import { t } from '@/i18n';
+
 export const MODEL_PROVIDERS = [
   'openai',
   'anthropic',
@@ -590,18 +592,18 @@ function toolChoiceError(value: unknown, allowAny: boolean): string | null {
       : ['auto', 'none', 'required']
     ).includes(value)
       ? null
-      : 'tool_choice has an invalid value.';
-  if (!isObject(value)) return 'tool_choice must be a string or function object.';
+      : t('tool_choice has an invalid value.');
+  if (!isObject(value)) return t('tool_choice must be a string or function object.');
   const extra = unknownKey(value, ['type', 'function']);
-  if (extra) return `tool_choice.${extra} is not supported.`;
-  if (value.type !== 'function') return 'tool_choice.type must be function.';
+  if (extra) return t('tool_choice.{extra} is not supported.', { extra });
+  if (value.type !== 'function') return t('tool_choice.type must be function.');
   if (!isObject(value.function))
-    return 'tool_choice.function must be an object.';
+    return t('tool_choice.function must be an object.');
   const fnExtra = unknownKey(value.function, ['name']);
-  if (fnExtra) return `tool_choice.function.${fnExtra} is not supported.`;
+  if (fnExtra) return t('tool_choice.function.{fnExtra} is not supported.', { fnExtra });
   return nonEmptyText(value.function.name)
     ? null
-    : 'tool_choice.function.name is required.';
+    : t('tool_choice.function.name is required.');
 }
 
 const GOOGLE_CAPABILITIES = [
@@ -616,20 +618,20 @@ const GOOGLE_CAPABILITIES = [
 
 function googleConfigError(value: unknown, prefix: string): string | null {
   if (value === null || value === undefined) return null;
-  if (!isObject(value)) return `${prefix} must be an object.`;
+  if (!isObject(value)) return t('{prefix} must be an object.', { prefix });
   const extra = unknownKey(value, ['capabilities', 'thinking', 'tool_choice', 'cached_content']);
-  if (extra) return `${prefix}.${extra} is not supported.`;
+  if (extra) return t('{prefix}.{extra} is not supported.', { prefix, extra });
   let thinkingBudget = false;
   let thinkingLevel = false;
   let strictTools = false;
   if ('capabilities' in value) {
     if (!isObject(value.capabilities))
-      return `${prefix}.capabilities must be an object.`;
+      return t('{prefix}.capabilities must be an object.', { prefix });
     const capExtra = unknownKey(value.capabilities, GOOGLE_CAPABILITIES);
-    if (capExtra) return `${prefix}.capabilities.${capExtra} is not supported.`;
+    if (capExtra) return t('{prefix}.capabilities.{capExtra} is not supported.', { prefix, capExtra });
     for (const field of GOOGLE_CAPABILITIES) {
       if (field in value.capabilities && !boolValue(value.capabilities[field]))
-        return `${prefix}.capabilities.${field} must be a boolean.`;
+        return t('{prefix}.capabilities.{field} must be a boolean.', { prefix, field });
     }
     thinkingBudget = value.capabilities.thinking_budget === true;
     thinkingLevel = value.capabilities.thinking_level === true;
@@ -637,52 +639,52 @@ function googleConfigError(value: unknown, prefix: string): string | null {
   }
   if ('thinking' in value) {
     if (!isObject(value.thinking))
-      return `${prefix}.thinking must be an object.`;
-    const t = value.thinking;
-    const tExtra = unknownKey(t, ['include_thoughts', 'budget_tokens', 'level']);
-    if (tExtra) return `${prefix}.thinking.${tExtra} is not supported.`;
-    if ('include_thoughts' in t && !boolValue(t.include_thoughts))
-      return `${prefix}.thinking.include_thoughts must be a boolean.`;
-    if ('budget_tokens' in t) {
+      return t('{prefix}.thinking must be an object.', { prefix });
+    const thinking = value.thinking;
+    const tExtra = unknownKey(thinking, ['include_thoughts', 'budget_tokens', 'level']);
+    if (tExtra) return t('{prefix}.thinking.{tExtra} is not supported.', { prefix, tExtra });
+    if ('include_thoughts' in thinking && !boolValue(thinking.include_thoughts))
+      return t('{prefix}.thinking.include_thoughts must be a boolean.', { prefix });
+    if ('budget_tokens' in thinking) {
       if (!thinkingBudget)
-        return `${prefix}.thinking.budget_tokens requires capabilities.thinking_budget.`;
+        return t('{prefix}.thinking.budget_tokens requires capabilities.thinking_budget.', { prefix });
       if (
-        typeof t.budget_tokens !== 'number' ||
-        !Number.isInteger(t.budget_tokens) ||
-        t.budget_tokens < -1 ||
-        t.budget_tokens > 2_147_483_647
+        typeof thinking.budget_tokens !== 'number' ||
+        !Number.isInteger(thinking.budget_tokens) ||
+        thinking.budget_tokens < -1 ||
+        thinking.budget_tokens > 2_147_483_647
       )
-        return `${prefix}.thinking.budget_tokens is out of range.`;
+        return t('{prefix}.thinking.budget_tokens is out of range.', { prefix });
     }
-    if ('level' in t) {
+    if ('level' in thinking) {
       if (!thinkingLevel)
-        return `${prefix}.thinking.level requires capabilities.thinking_level.`;
-      if (!['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'].includes(String(t.level)))
-        return `${prefix}.thinking.level has an invalid value.`;
+        return t('{prefix}.thinking.level requires capabilities.thinking_level.', { prefix });
+      if (!['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'].includes(String(thinking.level)))
+        return t('{prefix}.thinking.level has an invalid value.', { prefix });
     }
-    if ('budget_tokens' in t && 'level' in t)
-      return `${prefix}.thinking must choose budget_tokens or level, not both.`;
+    if ('budget_tokens' in thinking && 'level' in thinking)
+      return t('{prefix}.thinking must choose budget_tokens or level, not both.', { prefix });
   }
   if ('tool_choice' in value) {
     if (!['AUTO', 'NONE', 'ANY', 'VALIDATED'].includes(String(value.tool_choice)))
-      return `${prefix}.tool_choice has an invalid value.`;
+      return t('{prefix}.tool_choice has an invalid value.', { prefix });
     if (value.tool_choice === 'VALIDATED' && !strictTools)
-      return `${prefix}.tool_choice VALIDATED requires capabilities.strict_tools.`;
+      return t('{prefix}.tool_choice VALIDATED requires capabilities.strict_tools.', { prefix });
   }
   if (
     'cached_content' in value &&
     !(typeof value.cached_content === 'string' && value.cached_content.trim().length > 0 && !isControl(value.cached_content))
   )
-    return `${prefix}.cached_content must be a non-empty string.`;
+    return t('{prefix}.cached_content must be a non-empty string.', { prefix });
   return null;
 }
 
 function bedrockAuthError(value: unknown, prefix: string): string | null {
-  if (!isObject(value)) return `${prefix} must be an object.`;
+  if (!isObject(value)) return t('{prefix} must be an object.', { prefix });
   if (value.type === 'bearer') {
     const extra = unknownKey(value, ['type', 'token']);
-    if (extra) return `${prefix}.${extra} is not supported.`;
-    if (!nonEmptyText(value.token)) return `${prefix}.token is required.`;
+    if (extra) return t('{prefix}.{extra} is not supported.', { prefix, extra });
+    if (!nonEmptyText(value.token)) return t('{prefix}.token is required.', { prefix });
     return null;
   }
   if (value.type === 'sig_v4') {
@@ -692,26 +694,26 @@ function bedrockAuthError(value: unknown, prefix: string): string | null {
       'secret_access_key',
       'session_token',
     ]);
-    if (extra) return `${prefix}.${extra} is not supported.`;
+    if (extra) return t('{prefix}.{extra} is not supported.', { prefix, extra });
     if (!nonEmptyText(value.access_key_id))
-      return `${prefix}.access_key_id is required.`;
+      return t('{prefix}.access_key_id is required.', { prefix });
     if (!nonEmptyText(value.secret_access_key))
-      return `${prefix}.secret_access_key is required.`;
+      return t('{prefix}.secret_access_key is required.', { prefix });
     if ('session_token' in value && !nonEmptyText(value.session_token))
-      return `${prefix}.session_token must be a non-empty string.`;
+      return t('{prefix}.session_token must be a non-empty string.', { prefix });
     return null;
   }
-  return `${prefix}.type must be bearer or sig_v4.`;
+  return t('{prefix}.type must be bearer or sig_v4.', { prefix });
 }
 
 function providerConfigError(route: ModelRoute): string | null {
   const config = route.providerConfig;
   if (SIMPLE_PROVIDERS.has(route.provider)) {
-    if (config !== null) return 'provider_config must be omitted for this provider.';
+    if (config !== null) return t('provider_config must be omitted for this provider.');
     return null;
   }
   if (route.provider === 'azure') {
-    if (!isObject(config)) return 'Azure provider_config is required.';
+    if (!isObject(config)) return t('Azure provider_config is required.');
     const extra = unknownKey(config, [
       'deployment',
       'api_version',
@@ -719,19 +721,19 @@ function providerConfigError(route: ModelRoute): string | null {
       'endpoint_mode',
       'developer_role',
     ]);
-    if (extra) return `provider_config.${extra} is not supported.`;
-    if (!nonEmptyText(config.deployment)) return 'provider_config.deployment is required.';
-    if (!nonEmptyText(config.api_version)) return 'provider_config.api_version is required.';
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
+    if (!nonEmptyText(config.deployment)) return t('provider_config.deployment is required.');
+    if (!nonEmptyText(config.api_version)) return t('provider_config.api_version is required.');
     if (!['api_key', 'bearer_token'].includes(String(config.auth_mode)))
-      return 'provider_config.auth_mode must be api_key or bearer_token.';
+      return t('provider_config.auth_mode must be api_key or bearer_token.');
     if ('endpoint_mode' in config && config.endpoint_mode !== 'v1')
-      return 'provider_config.endpoint_mode must be v1.';
+      return t('provider_config.endpoint_mode must be v1.');
     if ('developer_role' in config && !boolValue(config.developer_role))
-      return 'provider_config.developer_role must be a boolean.';
+      return t('provider_config.developer_role must be a boolean.');
     return null;
   }
   if (route.provider === 'codex') {
-    if (!isObject(config)) return 'Codex provider_config is required.';
+    if (!isObject(config)) return t('Codex provider_config is required.');
     const extra = unknownKey(config, [
       'account_id',
       'transport',
@@ -739,31 +741,31 @@ function providerConfigError(route: ModelRoute): string | null {
       'service_tier',
       'developer_role',
     ]);
-    if (extra) return `provider_config.${extra} is not supported.`;
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
     if (
       !nonEmptyText(config.account_id) ||
       !/^[\x20-\x7e]+$/u.test(String(config.account_id))
     )
-      return 'provider_config.account_id is required.';
+      return t('provider_config.account_id is required.');
     if ('transport' in config && config.transport !== 'sse')
-      return 'provider_config.transport must be sse.';
+      return t('provider_config.transport must be sse.');
     if ('supports_max_output_tokens' in config && !boolValue(config.supports_max_output_tokens))
-      return 'provider_config.supports_max_output_tokens must be a boolean.';
+      return t('provider_config.supports_max_output_tokens must be a boolean.');
     if (
       'service_tier' in config &&
       !['auto', 'default', 'flex', 'scale', 'priority', 'fast', 'ultrafast'].includes(
         String(config.service_tier),
       )
     )
-      return 'provider_config.service_tier has an invalid value.';
+      return t('provider_config.service_tier has an invalid value.');
     if ('developer_role' in config && !boolValue(config.developer_role))
-      return 'provider_config.developer_role must be a boolean.';
+      return t('provider_config.developer_role must be a boolean.');
     return null;
   }
   if (route.provider === 'google') return googleConfigError(config, 'provider_config');
   if (route.provider === 'vertex') {
     if (config !== null && !isObject(config))
-      return 'provider_config must be an object.';
+      return t('provider_config must be an object.');
     const c = config ?? {};
     const extra = unknownKey(c, [
       'auth',
@@ -773,22 +775,22 @@ function providerConfigError(route: ModelRoute): string | null {
       'publisher',
       'google',
     ]);
-    if (extra) return `provider_config.${extra} is not supported.`;
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
     const auth = 'auth' in c ? c.auth : 'api_key';
     if (!['api_key', 'access_token'].includes(String(auth)))
-      return 'provider_config.auth must be api_key or access_token.';
+      return t('provider_config.auth must be api_key or access_token.');
     const scope = 'endpoint_scope' in c ? c.endpoint_scope : 'project';
     if (!['project', 'collection'].includes(String(scope)))
-      return 'provider_config.endpoint_scope must be project or collection.';
+      return t('provider_config.endpoint_scope must be project or collection.');
     if (scope === 'project') {
-      if (!asciiToken(c.project)) return 'provider_config.project is required.';
-      if (!asciiToken(c.location)) return 'provider_config.location is required.';
+      if (!asciiToken(c.project)) return t('provider_config.project is required.');
+      if (!asciiToken(c.location)) return t('provider_config.location is required.');
     } else {
       if ('project' in c || 'location' in c)
-        return 'provider_config.project and location must be omitted for collection scope.';
+        return t('provider_config.project and location must be omitted for collection scope.');
     }
     if ('publisher' in c && !asciiToken(c.publisher))
-      return 'provider_config.publisher must be a resource identifier.';
+      return t('provider_config.publisher must be a resource identifier.');
     if ('google' in c) {
       const issue = googleConfigError(c.google, 'provider_config.google');
       if (issue) return issue;
@@ -796,47 +798,47 @@ function providerConfigError(route: ModelRoute): string | null {
     return null;
   }
   if (route.provider === 'bedrock') {
-    if (!isObject(config)) return 'Bedrock provider_config is required.';
+    if (!isObject(config)) return t('Bedrock provider_config is required.');
     const extra = unknownKey(config, ['region', 'auth', 'cache']);
-    if (extra) return `provider_config.${extra} is not supported.`;
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
     if (typeof config.region !== 'string' || !/^[a-z0-9-]{1,64}$/u.test(config.region))
-      return 'provider_config.region must be 1-64 lowercase letters, digits or hyphens.';
+      return t('provider_config.region must be 1-64 lowercase letters, digits or hyphens.');
     const authIssue = bedrockAuthError(config.auth, 'provider_config.auth');
     if (authIssue) return authIssue;
     if ('cache' in config) {
-      if (!isObject(config.cache)) return 'provider_config.cache must be an object.';
+      if (!isObject(config.cache)) return t('provider_config.cache must be an object.');
       const cacheExtra = unknownKey(config.cache, ['system', 'tools', 'last_user', 'ttl']);
-      if (cacheExtra) return `provider_config.cache.${cacheExtra} is not supported.`;
+      if (cacheExtra) return t('provider_config.cache.{cacheExtra} is not supported.', { cacheExtra });
       for (const key of ['system', 'tools', 'last_user'])
         if (key in config.cache && !boolValue(config.cache[key]))
-          return `provider_config.cache.${key} must be a boolean.`;
+          return t('provider_config.cache.{key} must be a boolean.', { key });
       if ('ttl' in config.cache && !['default', '1h'].includes(String(config.cache.ttl)))
-        return 'provider_config.cache.ttl must be default or 1h.';
+        return t('provider_config.cache.ttl must be default or 1h.');
     }
     return null;
   }
   if (route.provider === 'mistral') {
     if (config === null) return null;
-    if (!isObject(config)) return 'provider_config must be an object.';
+    if (!isObject(config)) return t('provider_config must be an object.');
     const extra = unknownKey(config, [
       'prompt_mode',
       'reasoning_effort',
       'cache_retention',
       'tool_choice',
     ]);
-    if (extra) return `provider_config.${extra} is not supported.`;
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
     if ('prompt_mode' in config && config.prompt_mode !== 'reasoning')
-      return 'provider_config.prompt_mode must be reasoning.';
+      return t('provider_config.prompt_mode must be reasoning.');
     if (
       'reasoning_effort' in config &&
       !['none', 'low', 'medium', 'high', 'max'].includes(String(config.reasoning_effort))
     )
-      return 'provider_config.reasoning_effort has an invalid value.';
+      return t('provider_config.reasoning_effort has an invalid value.');
     if (
       'cache_retention' in config &&
       !['none', 'short', 'long'].includes(String(config.cache_retention))
     )
-      return 'provider_config.cache_retention has an invalid value.';
+      return t('provider_config.cache_retention has an invalid value.');
     if ('tool_choice' in config) {
       const issue = toolChoiceError(config.tool_choice, true);
       if (issue) return issue;
@@ -845,33 +847,33 @@ function providerConfigError(route: ModelRoute): string | null {
   }
   if (route.provider === 'pi') {
     if (config === null) return null;
-    if (!isObject(config)) return 'provider_config must be an object.';
+    if (!isObject(config)) return t('provider_config must be an object.');
     const extra = unknownKey(config, [
       'reasoning',
       'cache_retention',
       'tool_choice',
       'debug',
     ]);
-    if (extra) return `provider_config.${extra} is not supported.`;
+    if (extra) return t('provider_config.{extra} is not supported.', { extra });
     if (
       'reasoning' in config &&
       !['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(config.reasoning))
     )
-      return 'provider_config.reasoning has an invalid value.';
+      return t('provider_config.reasoning has an invalid value.');
     if (
       'cache_retention' in config &&
       !['none', 'short', 'long'].includes(String(config.cache_retention))
     )
-      return 'provider_config.cache_retention has an invalid value.';
+      return t('provider_config.cache_retention has an invalid value.');
     if ('tool_choice' in config) {
       const issue = toolChoiceError(config.tool_choice, false);
       if (issue) return issue;
     }
     if ('debug' in config && !boolValue(config.debug))
-      return 'provider_config.debug must be a boolean.';
+      return t('provider_config.debug must be a boolean.');
     return null;
   }
-  return 'Invalid provider.';
+  return t('Invalid provider.');
 }
 
 export function validateModelRoute(route: ModelRoute): string | null {
@@ -880,17 +882,17 @@ export function validateModelRoute(route: ModelRoute): string | null {
     new TextEncoder().encode(route.id).length > 256 ||
     isControl(route.id)
   )
-    return 'Route id must be 1–256 bytes and contain no control characters.';
-  if (!route.model.trim()) return 'Model name is required.';
-  if (!MODEL_PROVIDERS.includes(route.provider as ModelProvider)) return 'Invalid provider.';
-  if (!MODEL_API_TYPES.includes(route.apiType as ModelApiType)) return 'Invalid API type.';
+    return t('Route id must be 1–256 bytes and contain no control characters.');
+  if (!route.model.trim()) return t('Model name is required.');
+  if (!MODEL_PROVIDERS.includes(route.provider as ModelProvider)) return t('Invalid provider.');
+  if (!MODEL_API_TYPES.includes(route.apiType as ModelApiType)) return t('Invalid API type.');
   if (!providerSupports(route.provider, route.apiType))
-    return `${route.provider} does not support ${route.apiType}.`;
+    return t('{provider} does not support {apiType}.', { provider: route.provider, apiType: route.apiType });
   let url: URL;
   try {
     url = new URL(route.baseUrl);
   } catch {
-    return 'Base URL must be a valid HTTP URL.';
+    return t('Base URL must be a valid HTTP URL.');
   }
   if (
     !['http:', 'https:'].includes(url.protocol) ||
@@ -900,32 +902,32 @@ export function validateModelRoute(route: ModelRoute): string | null {
     url.search ||
     url.hash
   )
-    return 'Base URL must be an HTTP API prefix without credentials, query or fragment.';
+    return t('Base URL must be an HTTP API prefix without credentials, query or fragment.');
   if (route.provider === 'bedrock') {
     if (route.apiKey !== '')
-      return 'Bedrock uses provider_config.auth credentials instead of api_key.';
+      return t('Bedrock uses provider_config.auth credentials instead of api_key.');
   } else if (!route.apiKey.trim() || isControl(route.apiKey)) {
-    return 'API key is required and must not contain control characters.';
+    return t('API key is required and must not contain control characters.');
   }
   if (
     (route.contextWindow.trim() || route.emptyFields?.includes('context_window')) &&
     parseContextWindow(route.contextWindow) === null
   )
-    return 'Context window must be an integer followed by k, m, b or t.';
+    return t('Context window must be an integer followed by k, m, b or t.');
   if (route.providerConfig !== null && !isObject(route.providerConfig))
-    return 'provider_config must be a JSON object.';
+    return t('provider_config must be a JSON object.');
   if (route.providerConfigJsonError) return route.providerConfigJsonError;
   const configIssue = providerConfigError(route);
   if (configIssue) return configIssue;
 
   const thinking = thinkingOptions(route);
   if (route.thinking && !thinking.includes(route.thinking))
-    return `Thinking mode ${route.thinking} is not supported for this provider/API.`;
+    return t('Thinking mode {thinking} is not supported for this provider/API.', { thinking: route.thinking });
   const effort = effortOptions(route);
   if (route.reasoningEffort && !effort.includes(route.reasoningEffort))
-    return `Reasoning effort ${route.reasoningEffort} is not supported for this provider/API.`;
+    return t('Reasoning effort {reasoningEffort} is not supported for this provider/API.', { reasoningEffort: route.reasoningEffort });
   if (route.provider === 'anthropic' && route.reasoningEffort && route.thinking !== 'adaptive')
-    return 'Anthropic reasoning effort is available only with adaptive thinking.';
+    return t('Anthropic reasoning effort is available only with adaptive thinking.');
   if (
     ['openai', 'azure', 'codex'].includes(route.provider) ||
     (route.provider === 'openrouter' && route.apiType === 'chat_completions')
@@ -935,13 +937,13 @@ export function validateModelRoute(route: ModelRoute): string | null {
       route.reasoningEffort &&
       route.reasoningEffort !== 'none'
     )
-      return 'Disabled thinking conflicts with a non-none reasoning effort.';
+      return t('Disabled thinking conflicts with a non-none reasoning effort.');
   }
   if (route.provider === 'deepseek' && route.apiType === 'chat_completions') {
     if (route.thinking === 'enabled' && !['high', 'max'].includes(route.reasoningEffort))
-      return 'Enabled DeepSeek thinking requires reasoning effort high or max.';
+      return t('Enabled DeepSeek thinking requires reasoning effort high or max.');
     if (route.thinking !== 'enabled' && route.reasoningEffort)
-      return 'DeepSeek reasoning effort is only available with enabled thinking.';
+      return t('DeepSeek reasoning effort is only available with enabled thinking.');
   }
   const nested = route.providerConfig;
   if (route.provider === 'mistral' && isObject(nested)) {
@@ -949,15 +951,15 @@ export function validateModelRoute(route: ModelRoute): string | null {
       ['enabled', 'reasoning'].includes(route.thinking) &&
       'prompt_mode' in nested
     )
-      return 'Choose either top-level thinking or provider_config.prompt_mode.';
+      return t('Choose either top-level thinking or provider_config.prompt_mode.');
     if (route.reasoningEffort && 'reasoning_effort' in nested)
-      return 'Choose either top-level reasoning_effort or provider_config.reasoning_effort.';
+      return t('Choose either top-level reasoning_effort or provider_config.reasoning_effort.');
   }
   if (route.provider === 'pi' && isObject(nested)) {
     if (route.thinking)
-      return 'Pi uses provider_config thinking settings instead of top-level thinking.';
+      return t('Pi uses provider_config thinking settings instead of top-level thinking.');
     if (route.reasoningEffort && 'reasoning' in nested)
-      return 'Choose either top-level reasoning_effort or provider_config.reasoning.';
+      return t('Choose either top-level reasoning_effort or provider_config.reasoning.');
   }
   return null;
 }

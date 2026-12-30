@@ -44,6 +44,8 @@ import {
   workspaceKey,
   type ConversationEntry,
 } from "@/stores/workbench";
+import { t } from "@/i18n";
+import LanguagePicker from "@/components/LanguagePicker.vue";
 import SidebarTree from "@/components/SidebarTree.vue";
 import TranscriptRow from "@/components/TranscriptRow.vue";
 import TranscriptGroup from "@/components/TranscriptGroup.vue";
@@ -63,7 +65,6 @@ import {
 const store = useWorkbenchStore();
 const {
   endpoint,
-  tokenUsage,
   contextTokens,
   contextWindowTokens,
   connectionStatus,
@@ -171,7 +172,7 @@ async function importFiles(files: File[]) {
   } catch (error) {
     if (generation === draftGeneration)
       composerError.value =
-        error instanceof Error ? error.message : "Image import failed";
+        error instanceof Error ? error.message : t('Image import failed');
   } finally {
     if (generation === draftGeneration) importingImages.value = false;
   }
@@ -262,53 +263,9 @@ const selectedAgentFailure = computed(() => {
 });
 
 const connectionLabel = computed(() => {
-  if (connectionStatus.value === "online") return "Connected";
-  if (connectionStatus.value === "connecting") return "Connecting";
-  return "Offline";
-});
-
-function compactTokenNumber(value: number) {
-  const units = [
-    { threshold: 1_000_000_000_000, suffix: "t" },
-    { threshold: 1_000_000_000, suffix: "b" },
-    { threshold: 1_000_000, suffix: "m" },
-    { threshold: 1_000, suffix: "k" },
-  ];
-  const unit = units.find(({ threshold }) => value >= threshold);
-  if (!unit) return String(value);
-  const scaled = value / unit.threshold;
-  const formatted =
-    scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1).replace(/\.0$/, "");
-  return `${formatted}${unit.suffix}`;
-}
-
-const tokenUsageItems = computed(() => {
-  const input = tokenUsage.value.input;
-  const output = tokenUsage.value.output;
-  const cached = tokenUsage.value.cached;
-  const hitRate = input > 0 ? cached / input : 0;
-  return [
-    {
-      label: "In",
-      value: compactTokenNumber(input),
-      title: `Input tokens: ${input.toLocaleString()}`,
-    },
-    {
-      label: "Out",
-      value: compactTokenNumber(output),
-      title: `Output tokens: ${output.toLocaleString()}`,
-    },
-    {
-      label: "Cached",
-      value: compactTokenNumber(cached),
-      title: `Cache-hit tokens: ${cached.toLocaleString()}`,
-    },
-    {
-      label: "Hit",
-      value: `${(hitRate * 100).toFixed(1)}%`,
-      title: `Cache hit rate: ${(hitRate * 100).toFixed(2)}%`,
-    },
-  ];
+  if (connectionStatus.value === "online") return t('Connected');
+  if (connectionStatus.value === "connecting") return t('Connecting');
+  return t('Offline');
 });
 
 const selectedModel = computed(() => selectedAgentState.value?.model ?? null);
@@ -324,9 +281,9 @@ const modelTitle = computed(() => {
   if (!model) return "";
   const details = [
     `${model.id} · ${model.provider}/${model.api_type}`,
-    `Context window: ${model.context_window_tokens.toLocaleString()} tokens`,
-    model.thinking ? `Thinking: ${model.thinking}` : "",
-    model.reasoning_effort ? `Reasoning effort: ${model.reasoning_effort}` : "",
+    t('Context window: {count} tokens', { count: model.context_window_tokens.toLocaleString() }),
+    model.thinking ? t('Thinking: {value}', { value: model.thinking }) : "",
+    model.reasoning_effort ? t('Reasoning effort: {value}', { value: model.reasoning_effort }) : "",
   ].filter(Boolean);
   return details.join("\n");
 });
@@ -341,7 +298,7 @@ async function chooseModel(id: string) {
     await store.selectModel(id);
   } catch (error) {
     composerError.value =
-      error instanceof Error ? error.message : "Model change failed";
+      error instanceof Error ? error.message : t('Model change failed');
   } finally {
     modelSwitching.value = false;
   }
@@ -363,18 +320,22 @@ const contextWindowUsage = computed(() => {
     dashOffset: 44 * (1 - Math.min(ratio, 1)),
     label: known ? `${(ratio * 100).toFixed(1)}%` : "—",
     title: known
-      ? `Context window: ${used.toLocaleString()} / ${maximum.toLocaleString()} tokens (${(ratio * 100).toFixed(1)}%). Based on the latest assistant usage.`
-      : "Context window usage unavailable",
+      ? t('Context window: {used} / {maximum} tokens ({percent}%). Based on the latest assistant usage.', {
+          used: used.toLocaleString(),
+          maximum: maximum.toLocaleString(),
+          percent: (ratio * 100).toFixed(1),
+        })
+      : t('Context window usage unavailable'),
   };
 });
 
 const currentChannelLabel = computed(() => {
   const workspace = selectedWorkspace.value;
-  if (!workspace) return "Select a workspace";
+  if (!workspace) return t('Select a workspace');
   if (selectedAgent.value) return selectedAgentName.value;
   return selectedDefinition.value?.cache.agents.length
-    ? "Choose an agent"
-    : "No members configured";
+    ? t('Choose an agent')
+    : t('No members configured');
 });
 
 const { onMessageScroll, onMessageWheel, resumeMessages, vMessageIn } =
@@ -495,7 +456,7 @@ async function runAgentAction(action: () => Promise<unknown>) {
   } catch (error) {
     if (connectionStatus.value === "online")
       composerError.value =
-        error instanceof Error ? error.message : "Action failed";
+        error instanceof Error ? error.message : t('Action failed');
   }
 }
 
@@ -505,7 +466,7 @@ async function runWorkspaceAction(action: () => Promise<unknown>) {
     workspaceNotice.value = "";
   } catch (error) {
     workspaceNotice.value =
-      error instanceof Error ? error.message : "Workspace operation failed";
+      error instanceof Error ? error.message : t('Workspace operation failed');
   }
 }
 
@@ -597,7 +558,7 @@ async function copyText(value: string): Promise<boolean> {
 async function copyMessage(message: ConversationEntry) {
   if (!message.content) return;
   if (!(await copyText(message.content))) {
-    composerError.value = "Could not copy the message";
+    composerError.value = t('Could not copy the message');
     return;
   }
   copiedKey.value = message.key;
@@ -626,7 +587,7 @@ async function copyMessage(message: ConversationEntry) {
         </div>
         <button
           class="icon-button sidebar-close"
-          title="Close navigation"
+          :title="t('Close navigation')"
           @click="sidebarOpen = false"
         >
           <X :size="17" />
@@ -635,7 +596,7 @@ async function copyMessage(message: ConversationEntry) {
 
       <button
         class="connection-strip"
-        title="Open connection settings"
+        :title="t('Open connection settings')"
         @click="openSettings"
       >
         <span
@@ -649,9 +610,9 @@ async function copyMessage(message: ConversationEntry) {
         <Settings2 :size="15" />
       </button>
 
-      <div class="sidebar-heading"><span>Workspaces</span></div>
+      <div class="sidebar-heading"><span>{{ t('Workspaces') }}</span></div>
 
-      <nav class="sidebar-scroll" aria-label="Workspaces">
+      <nav class="sidebar-scroll" :aria-label="t('Workspaces')">
         <SidebarTree
           :model="sidebarTree"
           :pending="workspaceOperationPending"
@@ -671,7 +632,7 @@ async function copyMessage(message: ConversationEntry) {
       <header class="conversation-header">
         <button
           class="icon-button mobile-menu"
-          title="Open navigation"
+          :title="t('Open navigation')"
           @click="sidebarOpen = true"
         >
           <Menu :size="19" />
@@ -686,7 +647,7 @@ async function copyMessage(message: ConversationEntry) {
               <span v-if="selectedWorkspace">{{ selectedWorkspace.name }}</span>
               <span v-if="selectedWorkspace">·</span>
               <span>{{
-                selectedAgentState?.status || connectionLabel.toLowerCase()
+                selectedAgentState?.status ? t(selectedAgentState.status) : connectionLabel.toLowerCase()
               }}</span>
             </div>
           </div>
@@ -695,7 +656,7 @@ async function copyMessage(message: ConversationEntry) {
           <button
             class="icon-button"
             :class="{ 'icon-button--active': activityOpen }"
-            title="Toggle activity"
+            :title="t('Toggle activity')"
             @click="activityOpen = !activityOpen"
           >
             <PanelRight :size="18" />
@@ -715,7 +676,7 @@ async function copyMessage(message: ConversationEntry) {
           <div class="empty-icon">
             <UsersRound :size="23" />
           </div>
-          <strong>Choose a workspace</strong>
+          <strong>{{ t('Choose a workspace') }}</strong>
         </div>
         <div
           v-else-if="!conversationNodes.length && !processPlaceholder && !selectedDriverErrors.length"
@@ -724,26 +685,25 @@ async function copyMessage(message: ConversationEntry) {
           <div class="empty-icon">
             <MessageSquare :size="22" />
           </div>
-          <strong>{{ selectedAgentName }}</strong>
+          <strong>{{ selectedAgent ? selectedAgentName : t('Choose an agent') }}</strong>
           <span v-if="selectedAgentState?.status === 'starting'"
-            >Agent is starting.</span
+            >{{ t('Agent is starting.') }}</span
           >
           <span v-else-if="!selectedRuntimeWorkspace"
-            >Workspace is stopped. Start it to run its configured members.</span
+            >{{ t('Workspace is stopped. Start it to run its configured members.') }}</span
           >
           <span v-else-if="!selectedDefinition?.cache.agents.length"
-            >No members configured.</span
+            >{{ t('No members configured.') }}</span
           >
           <span v-else-if="!selectedAgent"
-            >Choose an agent in the sidebar.</span
+            >{{ t('Choose an agent in the sidebar.') }}</span
           >
           <span v-else-if="!selectedAgentReady"
-            >Agent is not running. Start the workspace or inspect runtime
-            errors.</span
+            >{{ t('Agent is not running. Start the workspace or inspect runtime errors.') }}</span
           >
-          <span v-else>Conversation is ready.</span>
+          <span v-else>{{ t('Conversation is ready.') }}</span>
           <span v-if="selectedAgentFailure" class="agent-failure">
-            Agent error
+            {{ t('Agent error') }}
           </span>
         </div>
 
@@ -782,8 +742,8 @@ async function copyMessage(message: ConversationEntry) {
                 <button
                   type="button"
                   class="message-copy"
-                  title="Dismiss error"
-                  aria-label="Dismiss error"
+                  :title="t('Dismiss error')"
+                  :aria-label="t('Dismiss error')"
                   @click="store.dismissDriverNotification(notice.id)"
                 >
                   <span aria-hidden="true">×</span>
@@ -806,12 +766,12 @@ async function copyMessage(message: ConversationEntry) {
         </div>
 
         <div v-if="selectedMemoryError" class="inline-error">
-          <span>Context error · {{ selectedMemoryError }}</span>
+          <span>{{ t('Context error · {error}', { error: selectedMemoryError }) }}</span>
         </div>
         <div v-if="connectionError" class="inline-error">
           <CloudOff :size="16" />
-          <span>{{ connectionError }}</span>
-          <button class="text-button" @click="openSettings">Configure</button>
+          <span>{{ t(connectionError) }}</span>
+          <button class="text-button" @click="openSettings">{{ t('Configure') }}</button>
         </div>
         </div>
       </section>
@@ -820,12 +780,12 @@ async function copyMessage(message: ConversationEntry) {
     <aside v-if="activityOpen" class="activity-panel">
       <div class="activity-header">
         <div>
-          <span class="eyebrow">Runtime</span>
-          <h2>Activity</h2>
+          <span class="eyebrow">{{ t('Runtime') }}</span>
+          <h2>{{ t('Activity') }}</h2>
         </div>
         <button
           class="icon-button"
-          title="Close panel"
+          :title="t('Close panel')"
           @click="activityOpen = false"
         >
           <X :size="17" />
@@ -834,21 +794,21 @@ async function copyMessage(message: ConversationEntry) {
       <div
         class="activity-filter"
         role="group"
-        aria-label="Filter activity"
+        :aria-label="t('Filter activity')"
       >
         <button
           type="button"
           :class="{ active: logFilter === 'all' }"
           @click="logFilter = 'all'"
         >
-          All <span>{{ activityLogs.length }}</span>
+          {{ t('All') }} <span>{{ activityLogs.length }}</span>
         </button>
         <button
           type="button"
           :class="{ active: logFilter === 'errors' }"
           @click="logFilter = 'errors'"
         >
-          Errors
+          {{ t('Errors') }}
           <span>{{
             activityLogs.filter(
               (log) => log.level === "ERROR" || log.level === "WARN",
@@ -861,17 +821,17 @@ async function copyMessage(message: ConversationEntry) {
           class="activity-history"
           @click="store.loadLogHistory()"
         >
-          Load history
+          {{ t('Load history') }}
         </button>
       </div>
       <div class="activity-list">
         <div v-if="!displayedLogs.length" class="activity-empty">
           <Activity :size="18" />
-          <span>No runtime events</span>
+          <span>{{ t('No runtime events') }}</span>
         </div>
         <div v-for="log in displayedLogs" :key="log.key" class="log-entry">
           <span :class="['log-level', logLevelClass(log)]">{{
-            log.level
+            t(log.level)
           }}</span>
           <div class="log-copy">
             <p>{{ log.message }}</p>
@@ -887,7 +847,7 @@ async function copyMessage(message: ConversationEntry) {
         type="button"
         @click="store.clearLogs"
       >
-        Clear activity
+        {{ t('Clear activity') }}
       </button>
     </aside>
 
@@ -905,12 +865,12 @@ async function copyMessage(message: ConversationEntry) {
       >
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">Daemon</span>
-            <h2 id="settings-title">Settings</h2>
+            <span class="eyebrow">{{ t('Daemon') }}</span>
+            <h2 id="settings-title">{{ t('Settings') }}</h2>
           </div>
           <button
             class="icon-button"
-            title="Close"
+            :title="t('Close')"
             @click="settingsOpen = false"
           >
             <X :size="17" />
@@ -919,7 +879,7 @@ async function copyMessage(message: ConversationEntry) {
         <div
           class="settings-tabs"
           role="tablist"
-          aria-label="Settings sections"
+          :aria-label="t('Settings sections')"
         >
           <button
             type="button"
@@ -927,7 +887,7 @@ async function copyMessage(message: ConversationEntry) {
             :aria-selected="settingsTab === 'connection'"
             @click="settingsTab = 'connection'"
           >
-            Connection
+            {{ t('Connection') }}
           </button>
           <button
             type="button"
@@ -935,11 +895,12 @@ async function copyMessage(message: ConversationEntry) {
             :aria-selected="settingsTab === 'models'"
             @click="settingsTab = 'models'"
           >
-            Models
+            {{ t('Models') }}
           </button>
         </div>
         <template v-if="settingsTab === 'connection'">
-          <label class="field-label" for="endpoint">WebSocket endpoint</label>
+          <LanguagePicker />
+          <label class="field-label" for="endpoint">{{ t('WebSocket endpoint') }}</label>
           <input
             id="endpoint"
             v-model="endpointDraft"
@@ -947,13 +908,13 @@ async function copyMessage(message: ConversationEntry) {
             placeholder="ws://127.0.0.1:3939/ws"
             @keydown.enter="saveSettings"
           />
-          <p v-if="formError" class="form-error">{{ formError }}</p>
+          <p v-if="formError" class="form-error">{{ t(formError) }}</p>
           <div class="dialog-actions">
             <button class="secondary-button" @click="settingsOpen = false">
-              Cancel
+              {{ t('Cancel') }}
             </button>
             <button class="primary-button" @click="saveSettings">
-              <Wifi :size="16" /> Connect
+              <Wifi :size="16" /> {{ t('Connect') }}
             </button>
           </div>
         </template>

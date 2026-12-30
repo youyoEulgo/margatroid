@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, markRaw, nextTick } from 'vue';
 import '../lib/conversationDisplay.test';
+import '../i18n/locale.test';
 import { buildConversationDisplay, collapsedGroupSummary, thinkingPreview } from '../lib/conversationDisplay';
 import SidebarTree from '../components/SidebarTree.vue';
 import InfoPanel from '../shell/InfoPanel.vue';

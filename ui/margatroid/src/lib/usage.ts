@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import type { AgentTokenUsage } from '@/types/protocol';
 
 export interface UsageMetric {
@@ -39,15 +40,15 @@ export function cacheHitRate(
   if (reportedInputTokens === 0n)
     return {
       known: false,
-      value: 'Unknown',
-      title: 'Cache hit rate: unknown (no reported cache-input tokens)',
+      value: t('Unknown'),
+      title: t('Cache hit rate: unknown (no reported cache-input tokens)'),
     };
   const basisPoints = Number((hitTokens * 10000n) / reportedInputTokens);
   const percent = basisPoints / 100;
   return {
     known: true,
     value: `${percent.toFixed(1)}%`,
-    title: `Cache hit rate: ${percent.toFixed(2)}% (${formatTokenCount(hitTokens)} / ${formatTokenCount(reportedInputTokens)})`,
+    title: t('Cache hit rate: {percent}% ({hits} / {total})', { percent: percent.toFixed(2), hits: formatTokenCount(hitTokens), total: formatTokenCount(reportedInputTokens) }),
   };
 }
 
@@ -55,25 +56,25 @@ export function usageMetrics(usage: AgentTokenUsage): UsageMetric[] {
   const hitRate = cacheHitRate(usage.cache_hit_tokens, usage.cache_reported_input_tokens);
   return [
     {
-      label: 'In',
+      label: t('In'),
       value: compactTokenNumber(usage.input_tokens),
-      title: `Lifetime input tokens: ${formatTokenCount(usage.input_tokens)}`,
+      title: t('Lifetime input tokens: {count}', { count: formatTokenCount(usage.input_tokens) }),
     },
     {
-      label: 'Out',
+      label: t('Out'),
       value: compactTokenNumber(usage.output_tokens),
-      title: `Lifetime output tokens: ${formatTokenCount(usage.output_tokens)}`,
+      title: t('Lifetime output tokens: {count}', { count: formatTokenCount(usage.output_tokens) }),
     },
     {
-      label: 'Cached',
+      label: t('Cached'),
       value: compactTokenNumber(usage.cache_hit_tokens),
-      title: `Lifetime cache-hit tokens: ${formatTokenCount(usage.cache_hit_tokens)}`,
+      title: t('Lifetime cache-hit tokens: {count}', { count: formatTokenCount(usage.cache_hit_tokens) }),
     },
-    { label: 'Hit', value: hitRate.value, title: hitRate.title },
+    { label: t('Hit'), value: hitRate.value, title: hitRate.title },
     {
-      label: 'Calls',
+      label: t('Calls'),
       value: compactTokenNumber(usage.inference_count),
-      title: `Lifetime inference count: ${formatTokenCount(usage.inference_count)}`,
+      title: t('Lifetime inference count: {count}', { count: formatTokenCount(usage.inference_count) }),
     },
   ];
 }

@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { randomId } from '@/lib/id';
 import type { UserImage } from '@/types/protocol';
 
@@ -24,7 +25,7 @@ export function imageMediaType(bytes: Uint8Array): string | null {
 }
 
 export function validateImageBudget(sizes: number[]) {
-  if (sizes.length > MAX_IMAGES) throw new Error('Maximum 8 images per message');
+  if (sizes.length > MAX_IMAGES) throw new Error(t('Maximum 8 images per message'));
 }
 
 interface DecodedImage {
@@ -54,7 +55,7 @@ async function decodeImage(file: File): Promise<DecodedImage> {
   try {
     await new Promise<void>((resolve, reject) => {
       image.onload = () => resolve();
-      image.onerror = () => reject(new Error('Image could not be decoded'));
+      image.onerror = () => reject(new Error(t('Image could not be decoded')));
       image.src = url;
     });
     return {
@@ -82,7 +83,7 @@ function draw(source: CanvasImageSource, width: number, height: number): HTMLCan
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d', { alpha: true });
-  if (!context) throw new Error('Image canvas is unavailable');
+  if (!context) throw new Error(t('Image canvas is unavailable'));
   context.drawImage(source, 0, 0, width, height);
   return canvas;
 }
@@ -100,7 +101,7 @@ function hasTransparency(canvas: HTMLCanvasElement): boolean {
 function encode(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error('Image encoding failed'))),
+      (blob) => (blob ? resolve(blob) : reject(new Error(t('Image encoding failed')))),
       type,
       quality,
     );
@@ -123,7 +124,7 @@ async function imageData(blob: Blob): Promise<string> {
 export async function importImage(file: File): Promise<DraftImage> {
   const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
   const sourceType = imageMediaType(head);
-  if (!sourceType) throw new Error('Use PNG, JPEG, GIF or WebP images');
+  if (!sourceType) throw new Error(t('Use PNG, JPEG, GIF or WebP images'));
   const decoded = await decodeImage(file);
   try {
     const initial = scaledSize(decoded.width, decoded.height, MAX_IMAGE_DIMENSION);
@@ -143,7 +144,7 @@ export async function importImage(file: File): Promise<DraftImage> {
           // WebP/JPEG type is unavailable. Trust the returned MIME type.
           const mediaType = blob.type || type;
           if (!IMAGE_ACCEPT.split(',').includes(mediaType))
-            throw new Error('Image encoding produced an unsupported format');
+            throw new Error(t('Image encoding produced an unsupported format'));
           return {
             id: randomId(),
             name: file.name,
@@ -153,7 +154,7 @@ export async function importImage(file: File): Promise<DraftImage> {
           };
         }
       }
-      if (width === 1 && height === 1) throw new Error('Image cannot fit the preview size limit');
+      if (width === 1 && height === 1) throw new Error(t('Image cannot fit the preview size limit'));
       const ratio = Math.max(
         0.5,
         Math.min(
@@ -164,7 +165,7 @@ export async function importImage(file: File): Promise<DraftImage> {
       width = Math.max(1, Math.floor(width * ratio));
       height = Math.max(1, Math.floor(height * ratio));
     }
-    throw new Error('Image cannot fit the preview size limit');
+    throw new Error(t('Image cannot fit the preview size limit'));
   } finally {
     decoded.close();
   }

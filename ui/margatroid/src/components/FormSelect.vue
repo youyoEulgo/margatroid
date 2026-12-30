@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
 import { Check, ChevronDown } from 'lucide-vue-next';
 
@@ -30,7 +31,7 @@ const normalizedOptions = computed(() =>
 );
 const label = computed(() => {
   const selected = normalizedOptions.value.find((option) => option.value === props.modelValue);
-  return selected?.label || props.placeholder || 'default';
+  return selected?.label || props.placeholder || t('default');
 });
 
 function place() {
@@ -131,7 +132,7 @@ onBeforeUnmount(close);
           :aria-selected="option.value === modelValue"
           @click="choose(option.value)"
         >
-          <span>{{ option.label || placeholder || 'default' }}</span>
+          <span>{{ option.label || placeholder || t('default') }}</span>
           <Check v-if="option.value === modelValue" :size="13" />
         </button>
       </div>

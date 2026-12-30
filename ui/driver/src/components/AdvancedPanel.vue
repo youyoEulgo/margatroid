@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import {
@@ -146,18 +147,18 @@ function validateSchemaValue(
     schema.type !== (Array.isArray(value) ? "array" : typeof value) &&
     !(schema.type === "integer" && Number.isInteger(value))
   ) {
-    return `${path} has the wrong type`;
+    return t('{path} has the wrong type', { path });
   }
   if (typeof value === "string") {
     if (typeof schema.minLength === "number" && value.length < schema.minLength)
-      return `${path} is too short`;
+      return t('{path} is too short', { path });
     if (typeof schema.maxLength === "number" && value.length > schema.maxLength)
-      return `${path} is too long`;
+      return t('{path} is too long', { path });
     if (
       typeof schema.pattern === "string" &&
       !new RegExp(schema.pattern).test(value)
     )
-      return `${path} does not match the required pattern`;
+      return t('{path} does not match the required pattern', { path });
   }
   if (Array.isArray(value) && isRecord(schema.items)) {
     for (const [index, item] of value.entries()) {
@@ -176,7 +177,7 @@ function validateSchemaValue(
     for (const key of required) {
       const child = value[key];
       if (child === undefined || child === null || child === "")
-        return `${path}.${key} is required`;
+        return t('{path} is required', { path: `${path}.${key}` });
     }
     for (const [key, child] of Object.entries(schema.properties)) {
       if (!isRecord(child) || !(key in value)) continue;
@@ -231,7 +232,7 @@ async function invokeTool() {
   for (const field of schemaFields.value) {
     const raw = toolValues.value[field.key];
     if (field.required && (raw === undefined || raw === null || raw === "")) {
-      toolError.value = `Required field: ${field.key}`;
+      toolError.value = t('Required field: {field}', { field: field.key });
       return;
     }
     if (raw === undefined || raw === null || raw === "") continue;
@@ -257,7 +258,7 @@ async function invokeTool() {
     if (!toolMessages.value.length) toolMessages.value = [];
   } catch (error) {
     toolError.value =
-      error instanceof Error ? error.message : "Tool call failed";
+      error instanceof Error ? error.message : t('Tool call failed');
   } finally {
     busy.value = false;
   }
@@ -278,12 +279,12 @@ async function importTool() {
       importAlias.value.trim(),
       importLocator.value.trim(),
     );
-    importNotice.value = "Tool imported.";
+    importNotice.value = t('Tool imported.');
     importAlias.value = "";
     importLocator.value = "";
   } catch (error) {
     importNotice.value =
-      error instanceof Error ? error.message : "Tool import failed";
+      error instanceof Error ? error.message : t('Tool import failed');
   } finally {
     importBusy.value = false;
   }
@@ -352,7 +353,7 @@ function toggleRawMode() {
     const message = draftMessage();
     if (!message) return;
     if (typeof message.content !== "string") {
-      sessionNotice.value = "This message has no text content. Edit the JSON instead.";
+      sessionNotice.value = t('This message has no text content. Edit the JSON instead.');
       return;
     }
   }
@@ -368,7 +369,7 @@ function endEdit() {
 }
 
 function cancelEdit() {
-  if (!sessionChanged.value || window.confirm("Discard this context draft?")) endEdit();
+  if (!sessionChanged.value || window.confirm(t('Discard this context draft?'))) endEdit();
 }
 
 async function loadSession(preferredIndex?: number) {
@@ -392,7 +393,7 @@ async function loadSession(preferredIndex?: number) {
     sessionLoaded.value = true;
     sessionIndex.value = values.length ? Math.min(preferredIndex ?? values.length - 1, values.length - 1) : null;
   } catch (error) {
-    sessionNotice.value = error instanceof Error ? error.message : "Could not evaluate expression";
+    sessionNotice.value = error instanceof Error ? error.message : t('Could not evaluate expression');
   } finally {
     sessionLoading.value = false;
   }
@@ -409,7 +410,7 @@ async function loadBlockDraft() {
     sessionIndex.value = null;
     startEdit("replace", block.messages.map(writableCopy));
   } catch (error) {
-    sessionNotice.value = error instanceof Error ? error.message : "Could not read the Block";
+    sessionNotice.value = error instanceof Error ? error.message : t('Could not read the Block');
   } finally {
     busy.value = false;
   }
@@ -428,22 +429,22 @@ async function changeSelected(remove: boolean) {
   if (index === null || !row || !canEditRow.value || !checkBlockTarget || busy.value || sessionLoading.value) return;
   const replacement = remove ? null : draftMessage();
   if (!remove && !replacement) return;
-  if (remove && !window.confirm(`Delete message #${index} (${row.type}) from the ${BLOCK} Block?`)) return;
+  if (remove && !window.confirm(t('Delete message #{index} ({type}) from the {block} Block?', { index, type: row.type, block: BLOCK }))) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     checkBlockTarget();
     await store.editAgentBlockMessage(BLOCK, index, blockRevision.value, replacement);
-    await refreshContext(`Message #${index} ${remove ? 'deleted' : 'updated'}.`, index);
+    await refreshContext(remove ? t('Message #{index} deleted.', { index }) : t('Message #{index} updated.', { index }), index);
     void store.refreshAgentView();
   } catch (error) {
     if (isRecord(error) && error.code === "BlockConflict") {
       blockRevision.value = "";
       sessionNotice.value = remove
-        ? "Context changed. Reload the Block and select the message again."
-        : "Context changed. Copy your draft, cancel and reload the Block before editing again.";
+        ? t('Context changed. Reload the Block and select the message again.')
+        : t('Context changed. Copy your draft, cancel and reload the Block before editing again.');
     } else {
-      sessionNotice.value = error instanceof Error ? error.message : "Message change not confirmed";
+      sessionNotice.value = error instanceof Error ? error.message : t('Message change not confirmed');
     }
   } finally {
     busy.value = false;
@@ -457,7 +458,7 @@ function draftMessage(): RequestAgentMessage | null {
     return value;
   } catch {
     sessionNotice.value =
-      "Message must be valid request AgentMessage JSON without sequence";
+      t('Message must be valid request AgentMessage JSON without sequence');
     return null;
   }
 }
@@ -473,7 +474,7 @@ function blockMessages(): RequestAgentMessage[] | null {
     return value;
   } catch {
     sessionNotice.value =
-      "Block content must be a JSON array of request AgentMessages without sequence";
+      t('Block content must be a JSON array of request AgentMessages without sequence');
     return null;
   }
 }
@@ -485,11 +486,11 @@ async function appendSession() {
   sessionNotice.value = "";
   try {
     await store.appendAgentBlock(BLOCK, [message]);
-    await refreshContext("Message appended to the Block.");
+    await refreshContext(t('Message appended to the Block.'));
     void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
-      error instanceof Error ? error.message : "Block append failed";
+      error instanceof Error ? error.message : t('Block append failed');
   } finally {
     busy.value = false;
   }
@@ -498,16 +499,16 @@ async function appendSession() {
 async function replaceSessionBlock() {
   const messages = blockMessages();
   if (!messages || busy.value || sessionLoading.value) return;
-  if (!window.confirm(`Replace all of ${BLOCK} with ${messages.length} messages? This overwrites any newer context.`)) return;
+  if (!window.confirm(t('Replace all of {block} with {count} messages? This overwrites any newer context.', { block: BLOCK, count: messages.length }))) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, messages);
-    await refreshContext("Block replaced.");
+    await refreshContext(t('Block replaced.'));
     void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
-      error instanceof Error ? error.message : "Block replacement failed";
+      error instanceof Error ? error.message : t('Block replacement failed');
   } finally {
     busy.value = false;
   }
@@ -515,16 +516,16 @@ async function replaceSessionBlock() {
 
 async function clearSessionBlock() {
   if (busy.value || sessionLoading.value) return;
-  if (!window.confirm("Clear all of ${BLOCK}? The live context will be empty.")) return;
+  if (!window.confirm(t('Clear all of {block}? The live context will be empty.', { block: BLOCK }))) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
     await store.setAgentBlock(BLOCK, []);
-    await refreshContext("Block cleared.");
+    await refreshContext(t('Block cleared.'));
     void store.refreshAgentView();
   } catch (error) {
     sessionNotice.value =
-      error instanceof Error ? error.message : "Block clear failed";
+      error instanceof Error ? error.message : t('Block clear failed');
   } finally {
     busy.value = false;
   }
@@ -555,7 +556,7 @@ async function loadSnapshots() {
     snapshots.value = data.snapshots;
   } catch (error) {
     snapshotNotice.value =
-      error instanceof Error ? error.message : "Could not load snapshots";
+      error instanceof Error ? error.message : t('Could not load snapshots');
   } finally {
     snapshotLoading.value = false;
   }
@@ -569,11 +570,11 @@ async function snapshotSession() {
     const name = snapshotName.value.trim() || undefined;
     await store.snapshotAgentBlock(name);
     snapshotName.value = "";
-    snapshotNotice.value = "Snapshot created for all Blocks.";
+    snapshotNotice.value = t('Snapshot created for all Blocks.');
     await loadSnapshots();
   } catch (error) {
     snapshotNotice.value =
-      error instanceof Error ? error.message : "Snapshot failed";
+      error instanceof Error ? error.message : t('Snapshot failed');
   } finally {
     busy.value = false;
   }
@@ -584,7 +585,7 @@ async function restoreSnapshot(item: Record<string, unknown>) {
   if (id === null || busy.value || snapshotLoading.value) return;
   if (
     !window.confirm(
-      `Restore snapshot ${id} over every Block for this Agent? Settings, model usage and running tasks are not rolled back.`,
+      t('Restore snapshot {id} over every Block for this Agent? Settings, model usage and running tasks are not rolled back.', { id: String(id) }),
     )
   )
     return;
@@ -593,7 +594,7 @@ async function restoreSnapshot(item: Record<string, unknown>) {
   try {
     await store.restoreAgentBlock(id);
     snapshotNotice.value =
-      "All Blocks restored. Settings, model usage and running tasks are unchanged.";
+      t('All Blocks restored. Settings, model usage and running tasks are unchanged.');
     await loadSnapshots();
     endEdit();
     sessionLoaded.value = false;
@@ -602,7 +603,7 @@ async function restoreSnapshot(item: Record<string, unknown>) {
     void store.refreshAgentView();
   } catch (error) {
     snapshotNotice.value =
-      error instanceof Error ? error.message : "Block restore failed";
+      error instanceof Error ? error.message : t('Block restore failed');
   } finally {
     busy.value = false;
   }
@@ -628,8 +629,8 @@ const checkConfigTarget = ref<() => void>();
 
 function requestClose() {
   if (configBusy.value) return;
-  if (sessionChanged.value && !window.confirm("Discard this context draft?")) return;
-  if (!dirty.value || window.confirm("Discard unsaved changes to setting.toml?")) emit("close");
+  if (sessionChanged.value && !window.confirm(t('Discard this context draft?'))) return;
+  if (!dirty.value || window.confirm(t('Discard unsaved changes to setting.toml?'))) emit("close");
 }
 function onEscape(event: KeyboardEvent) {
   if (event.key === "Escape" && !event.isComposing) requestClose();
@@ -642,9 +643,9 @@ function setDocument(file: AgentConfigDocument) {
 }
 async function readConfig() {
   if (configBusy.value) return;
-  if (dirty.value && !window.confirm("Discard your draft and reload setting.toml from the Agent?")) return;
+  if (dirty.value && !window.confirm(t('Discard your draft and reload setting.toml from the Agent?'))) return;
   configBusy.value = true;
-  configStatus.value = "Reading setting.toml…";
+  configStatus.value = t('Reading setting.toml…');
   configError.value = "";
   try {
     const check = store.captureAgentTarget();
@@ -656,7 +657,7 @@ async function readConfig() {
     if (editor.value) editor.value.scrollTop = 0;
   } catch (error) {
     checkConfigTarget.value = undefined;
-    configError.value = error instanceof Error ? error.message : "Cannot read setting.toml";
+    configError.value = error instanceof Error ? error.message : t('Cannot read setting.toml');
   } finally {
     configBusy.value = false;
     configStatus.value = "";
@@ -673,11 +674,11 @@ async function saveConfig() {
   if (!config.value || !checkConfigTarget.value || !dirty.value || configBusy.value || conflict.value) return;
   const text = draft.value;
   if (new TextEncoder().encode(text).length > 1048576) {
-    configError.value = "The configuration exceeds the 1 MiB limit.";
+    configError.value = t('The configuration exceeds the 1 MiB limit.');
     return;
   }
   configBusy.value = true;
-  configStatus.value = "Validating and saving…";
+  configStatus.value = t('Validating and saving…');
   configError.value = "";
   let saved = false;
   try {
@@ -690,23 +691,23 @@ async function saveConfig() {
     if (file.content !== text) {
       config.value = file;
       conflict.value = true;
-      throw new Error("Another writer changed the file after saving. Copy your draft before reloading.");
+      throw new Error(t('Another writer changed the file after saving. Copy your draft before reloading.'));
     }
     if (draft.value === text) {
       setDocument(file);
-      configStatus.value = "Saved. Active model and sandbox unchanged.";
+      configStatus.value = t('Saved. Active model and sandbox unchanged.');
     } else {
       // Keep newer edits while moving the saved baseline to the reread file.
       config.value = file;
       configError.value = "";
-      configStatus.value = "Saved; newer edits remain unsaved.";
+      configStatus.value = t('Saved; newer edits remain unsaved.');
     }
   } catch (error) {
     configStatus.value = "";
     if (saved) checkConfigTarget.value = undefined;
     if (isRecord(error) && error.code === "ConfigConflict") {
       conflict.value = true;
-      configError.value = "The Agent configuration changed. Your draft is intact. Compare the latest file, then reload and merge your edits before saving.";
+      configError.value = t('The Agent configuration changed. Your draft is intact. Compare the latest file, then reload and merge your edits before saving.');
       try {
         const latest = await store.readAgentConfig();
         checkConfigTarget.value?.();
@@ -715,8 +716,8 @@ async function saveConfig() {
         latestConfig.value = null;
       }
     } else {
-      const detail = error instanceof Error ? error.message : "Configuration request failed";
-      configError.value = saved ? `Saved, but verification failed. Reload before saving again. ${detail}` : detail;
+      const detail = error instanceof Error ? error.message : t('Configuration request failed');
+      configError.value = saved ? t('Saved, but verification failed. Reload before saving again. {detail}', { detail }) : detail;
     }
   } finally {
     configBusy.value = false;
@@ -749,17 +750,17 @@ onMounted(() => {
       class="advanced-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="Advanced Driver operations"
+      :aria-label="t('Advanced Driver operations')"
     >
       <header class="advanced-header">
         <div>
-          <span class="eyebrow">Driver</span>
-          <h2>Advanced</h2>
+          <span class="eyebrow">{{ t('Driver') }}</span>
+          <h2>{{ t('Advanced') }}</h2>
         </div>
         <button
           class="icon-button"
           type="button"
-          title="Close"
+          :title="t('Close')"
           :disabled="configBusy"
           @click="requestClose"
         >
@@ -769,10 +770,10 @@ onMounted(() => {
       <div class="advanced-tabs" role="tablist">
         <button
           v-for="item in [
-            { id: 'tools', label: 'Tools' },
-            { id: 'session', label: 'Context' },
-            { id: 'snapshots', label: 'Snapshots' },
-            { id: 'configuration', label: 'Configuration' },
+            { id: 'tools', label: t('Tools') },
+            { id: 'session', label: t('Context') },
+            { id: 'snapshots', label: t('Snapshots') },
+            { id: 'configuration', label: t('Configuration') },
           ] as const"
           :key="item.id"
           type="button"
@@ -798,13 +799,13 @@ onMounted(() => {
             @click="selectedToolAlias = tool.alias"
           >
             <strong>{{ tool.alias }}</strong>
-            <span>{{ tool.description || "No description." }}</span>
+            <span>{{ tool.description || t('No description.') }}</span>
           </button>
-          <p v-if="!tools.length" class="advanced-empty">No tools loaded.</p>
+          <p v-if="!tools.length" class="advanced-empty">{{ t('No tools loaded.') }}</p>
           <details class="advanced-import">
-            <summary>Import tool</summary>
+            <summary>{{ t('Import tool') }}</summary>
             <label class="schema-field">
-              <span>Alias</span>
+              <span>{{ t('Alias') }}</span>
               <input
                 v-model="importAlias"
                 class="field-input"
@@ -813,7 +814,7 @@ onMounted(() => {
               />
             </label>
             <label class="schema-field">
-              <span>Locator</span>
+              <span>{{ t('Locator') }}</span>
               <input
                 v-model="importLocator"
                 class="field-input"
@@ -827,7 +828,7 @@ onMounted(() => {
               :disabled="importBusy || !importAlias.trim() || !importLocator.trim()"
               @click="importTool"
             >
-              {{ importBusy ? "Importing…" : "Import tool" }}
+              {{ importBusy ? t('Importing…') : t('Import tool') }}
             </button>
             <p v-if="importNotice" class="advanced-notice">
               {{ importNotice }}
@@ -846,7 +847,7 @@ onMounted(() => {
               :disabled="busy"
               @click="invokeTool"
             >
-              {{ busy ? "Calling…" : "Call tool" }}
+              {{ busy ? t('Calling…') : t('Call tool') }}
             </button>
           </div>
           <p class="advanced-hint">{{ selectedTool.description }}</p>
@@ -858,7 +859,7 @@ onMounted(() => {
             >
               <span>
                 {{ field.key }}
-                <em v-if="field.required">required</em>
+                <em v-if="field.required">{{ t('required') }}</em>
               </span>
               <ToolSchemaField
                 :schema="field.schema"
@@ -872,20 +873,20 @@ onMounted(() => {
           </div>
           <div v-if="schemaFields.length" class="tool-args-preview">
             <div class="tool-args-preview-head">
-              <span>Arguments JSON</span>
-              <span>live</span>
+              <span>{{ t('Arguments JSON') }}</span>
+              <span>{{ t('live') }}</span>
             </div>
             <pre>{{ toolArgumentsPreview }}</pre>
           </div>
           <div class="tool-args-preview">
             <div class="tool-args-preview-head">
-              <span>Tool call request preview</span>
-              <span>named operation</span>
+              <span>{{ t('Tool call request preview') }}</span>
+              <span>{{ t('named operation') }}</span>
             </div>
             <pre>{{ toolCallPreview }}</pre>
           </div>
           <p v-if="!schemaFields.length" class="advanced-empty">
-            This tool has no input schema; call it without arguments.
+            {{ t('This tool has no input schema; call it without arguments.') }}
           </p>
           <p v-if="toolError" class="advanced-error">{{ toolError }}</p>
           <div v-if="toolMessages.length" class="advanced-results">
@@ -910,14 +911,14 @@ onMounted(() => {
                   v-for="(image, imageIndex) in message.data"
                   :key="imageIndex"
                   :src="imageSource(image)"
-                  alt="Tool result"
+                  :alt="t('Tool result')"
                 />
               </div>
             </article>
           </div>
         </div>
         <div v-else class="advanced-editor">
-          <p class="advanced-empty">Select a tool to call it.</p>
+          <p class="advanced-empty">{{ t('Select a tool to call it.') }}</p>
         </div>
       </div>
 
@@ -925,45 +926,45 @@ onMounted(() => {
         <div v-if="editMode" class="context-edit">
           <div class="advanced-section-heading">
             <div>
-              <strong v-if="editMode === 'single'">Edit message #{{ sessionIndex }} · {{ sessionPreview?.type }}</strong>
-              <strong v-else>{{ editMode === 'replace' ? `Replace entire ${BLOCK}` : editMode === 'copy' ? 'Append a copy' : 'Append a new message' }}</strong>
-              <span>{{ editMode === 'single' ? `Updates only this message in ${BLOCK}.` : editMode === 'replace' ? 'Full Block · JSON array' : 'One message · JSON object' }}</span>
+              <strong v-if="editMode === 'single'">{{ t('Edit message #{index}', { index: sessionIndex ?? '–' }) }} · {{ sessionPreview?.type }}</strong>
+              <strong v-else>{{ editMode === 'replace' ? t('Replace entire {block}', { block: BLOCK }) : editMode === 'copy' ? t('Append a copy') : t('Append a new message') }}</strong>
+              <span>{{ editMode === 'single' ? t('Updates only this message in {block}.', { block: BLOCK }) : editMode === 'replace' ? t('Full Block · JSON array') : t('One message · JSON object') }}</span>
             </div>
             <div class="advanced-actions">
-              <button type="button" class="secondary-button" :disabled="busy" @click="cancelEdit">Cancel</button>
+              <button type="button" class="secondary-button" :disabled="busy" @click="cancelEdit">{{ t('Cancel') }}</button>
               <button v-if="editMode === 'single'" type="button" class="primary-button"
-                :disabled="busy || !canEditRow || !sessionChanged" @click="changeSelected(false)">Save message</button>
+                :disabled="busy || !canEditRow || !sessionChanged" @click="changeSelected(false)">{{ t('Save message') }}</button>
               <button v-else-if="editMode === 'replace'" type="button" class="primary-button"
-                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">Replace entire Block…</button>
-              <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">Append to {{ BLOCK }}</button>
+                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">{{ t('Replace entire Block…') }}</button>
+              <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">{{ t('Append to {block}', { block: BLOCK }) }}</button>
             </div>
           </div>
           <div v-if="editMode === 'single'" class="advanced-actions">
-            <button type="button" class="secondary-button" :disabled="busy" @click="toggleRawMode">{{ rawMode ? 'Edit text' : 'Edit JSON' }}</button>
+            <button type="button" class="secondary-button" :disabled="busy" @click="toggleRawMode">{{ rawMode ? t('Edit text') : t('Edit JSON') }}</button>
           </div>
           <p v-else-if="editMode === 'replace'" class="advanced-hint advanced-warning">
-            This is the full live block, not the expression result. Saving overwrites all messages, including any received since you opened this editor.
+            {{ t('This is the full live block, not the expression result. Saving overwrites all messages, including any received since you opened this editor.') }}
           </p>
           <p v-else class="advanced-hint">
-            Adds one message to the end of {{ BLOCK }}. The selected message is not changed. This does not send a chat request or start a turn.
+            {{ t('Adds one message to the end of {block}. The selected message is not changed. This does not send a chat request or start a turn.', { block: BLOCK }) }}
           </p>
-          <textarea v-if="!rawMode" v-model="draftContent" class="field-input" :readonly="busy" aria-label="Message content" />
+          <textarea v-if="!rawMode" v-model="draftContent" class="field-input" :readonly="busy" :aria-label="t('Message content')" />
           <textarea v-else v-model="sessionDraft" class="field-input schema-json advanced-session-json"
-            :readonly="busy" spellcheck="false" :aria-label="editMode === 'replace' ? 'Whole block messages JSON' : editMode === 'single' ? 'Selected message JSON' : 'Message to append JSON'" />
-          <p class="advanced-hint">Standard messages forbid <code>sequence</code>. Changes affect future model input.</p>
+            :readonly="busy" spellcheck="false" :aria-label="editMode === 'replace' ? t('Whole block messages JSON') : editMode === 'single' ? t('Selected message JSON') : t('Message to append JSON')" />
+          <p class="advanced-hint">{{ t('Standard messages forbid') }} <code>sequence</code>{{ t('. Changes affect future model input.') }}</p>
           <p v-if="sessionNotice" role="alert" class="advanced-error">{{ sessionNotice }}</p>
         </div>
         <template v-else>
         <form class="context-query" @submit.prevent="loadSession()">
-          <label for="context-expression">Message expression</label>
+          <label for="context-expression">{{ t('Message expression') }}</label>
           <input id="context-expression" v-model="sessionExpression" class="field-input"
-            spellcheck="false" placeholder="recent[len-10:len]" aria-label="Message expression" />
+            spellcheck="false" placeholder="recent[len-10:len]" :aria-label="t('Message expression')" />
           <button type="submit" class="secondary-button" :disabled="sessionLoading || busy || !sessionExpression.trim()">
-            {{ sessionLoading ? 'Loading…' : sessionExpression.trim() === BLOCK ? 'Reload' : 'Evaluate' }}
+            {{ sessionLoading ? t('Loading…') : sessionExpression.trim() === BLOCK ? t('Reload') : t('Evaluate') }}
           </button>
         </form>
         <details class="session-raw context-request">
-          <summary>Preview request · read only</summary>
+          <summary>{{ t('Preview request · read only') }}</summary>
           <pre class="init-preview">{{ sessionExpressionPreview }}</pre>
         </details>
         <p v-if="sessionNotice" role="status" class="advanced-notice">{{ sessionNotice }}</p>
@@ -986,24 +987,24 @@ onMounted(() => {
               }}</span>
             </button>
             <p v-if="!sessionMessages.length" class="advanced-empty">
-              {{ sessionLoading ? "Loading…" : sessionLoaded ? "Expression returned no messages." : "No results loaded." }}
+              {{ sessionLoading ? t('Loading…') : sessionLoaded ? t('Expression returned no messages.') : t('No results loaded.') }}
             </p>
           </aside>
           <div class="advanced-editor">
             <div v-if="sessionLoaded" class="advanced-section-heading context-result">
               <div>
-                <strong>{{ canEditRow ? 'Message #' + (sessionIndex ?? '–') : 'Read-only result' }} · {{ sessionMessages.length }} total</strong>
+                <strong>{{ canEditRow ? t('Message #{index}', { index: sessionIndex ?? '–' }) : t('Read-only result') }} · {{ t('{count} total', { count: sessionMessages.length }) }}</strong>
                 <span>{{ resultExpression }}</span>
               </div>
               <div v-if="sessionPreview" class="advanced-actions">
                 <template v-if="canEditRow">
                   <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-                    @click="startEdit('single', writableCopy(sessionPreview))">Edit</button>
+                    @click="startEdit('single', writableCopy(sessionPreview))">{{ t('Edit') }}</button>
                   <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
-                    @click="changeSelected(true)">Delete…</button>
+                    @click="changeSelected(true)">{{ t('Delete…') }}</button>
                 </template>
                 <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-                  @click="startEdit('copy', writableCopy(sessionPreview))">Append a copy…</button>
+                  @click="startEdit('copy', writableCopy(sessionPreview))">{{ t('Append a copy…') }}</button>
               </div>
             </div>
             <div v-if="sessionPreview" class="session-preview">
@@ -1020,7 +1021,7 @@ onMounted(() => {
               <template
                 v-if="'reasoning' in sessionPreview && sessionPreview.reasoning"
               >
-                <span class="session-preview-label">reasoning</span>
+                <span class="session-preview-label">{{ t('reasoning') }}</span>
                 <pre class="session-preview-text">{{
                   sessionPreview.reasoning
                 }}</pre>
@@ -1028,14 +1029,14 @@ onMounted(() => {
               <template
                 v-if="'content' in sessionPreview && sessionPreview.content"
               >
-                <span class="session-preview-label">content</span>
+                <span class="session-preview-label">{{ t('content') }}</span>
                 <pre class="session-preview-text">{{
                   sessionPreview.content
                 }}</pre>
               </template>
             </div>
             <details v-if="sessionPreview" class="session-raw" :open="!('content' in sessionPreview && sessionPreview.content) && !('reasoning' in sessionPreview && sessionPreview.reasoning)">
-              <summary>Raw JSON · read only</summary>
+              <summary>{{ t('Raw JSON · read only') }}</summary>
               <pre class="session-preview-text">{{ JSON.stringify(sessionPreview, null, 2) }}</pre>
             </details>
           </div>
@@ -1043,15 +1044,15 @@ onMounted(() => {
         <div class="advanced-section-heading context-actions">
           <div>
             <strong>{{ BLOCK }}</strong>
-            <span>Live Block · Full edits use the read revision.</span>
+            <span>{{ t('Live Block · Full edits use the read revision.') }}</span>
           </div>
           <div class="advanced-actions">
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-              @click="startEdit('new', { type: 'user', content: '' })">New message…</button>
+              @click="startEdit('new', { type: 'user', content: '' })">{{ t('New message…') }}</button>
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-              @click="loadBlockDraft">Edit full {{ BLOCK }}…</button>
+              @click="loadBlockDraft">{{ t('Edit full {block}…', { block: BLOCK }) }}</button>
             <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
-              @click="clearSessionBlock">Clear {{ BLOCK }}…</button>
+              @click="clearSessionBlock">{{ t('Clear {block}…', { block: BLOCK }) }}</button>
           </div>
         </div>
         </template>
@@ -1059,8 +1060,8 @@ onMounted(() => {
       <div v-else-if="tab === 'snapshots'" class="advanced-session">
         <div class="advanced-section-heading">
           <div>
-            <strong>Snapshots · all Blocks</strong>
-            <span>Restore returns every Block to the saved timeline; settings and running tasks are unchanged.</span>
+            <strong>{{ t('Snapshots · all Blocks') }}</strong>
+            <span>{{ t('Restore returns every Block to the saved timeline; settings and running tasks are unchanged.') }}</span>
           </div>
           <div class="advanced-actions">
             <button
@@ -1069,13 +1070,13 @@ onMounted(() => {
               :disabled="busy || snapshotLoading"
               @click="switchTab('snapshots')"
             >
-              {{ snapshotLoading ? "Loading…" : "Refresh" }}
+              {{ snapshotLoading ? t('Loading…') : t('Refresh') }}
             </button>
             <input
               v-model="snapshotName"
               class="field-input snapshot-name"
-              placeholder="optional name"
-              aria-label="Snapshot name"
+              :placeholder="t('optional name')"
+              :aria-label="t('Snapshot name')"
               :disabled="busy || snapshotLoading"
             />
             <button
@@ -1084,14 +1085,13 @@ onMounted(() => {
               :disabled="busy || snapshotLoading"
               @click="snapshotSession"
             >
-              Snapshot
+              {{ t('Snapshot') }}
             </button>
           </div>
         </div>
         <p v-if="snapshotNotice" role="status" class="advanced-notice">{{ snapshotNotice }}</p>
         <p v-if="timeline" class="advanced-hint">
-          timeline: {{ readableField(timeline, "file_name") }} · upstream
-          {{ readableField(timeline, "upstream_id") }}
+          {{ t('timeline: {file} · upstream {id}', { file: readableField(timeline, 'file_name'), id: readableField(timeline, 'upstream_id') }) }}
         </p>
         <div v-if="snapshots.length" class="advanced-custom-list">
           <article
@@ -1101,8 +1101,7 @@ onMounted(() => {
           >
             <div class="advanced-custom-head">
               <strong>
-                Snapshot
-                {{ readableField(snapshot, "snapshot_id") }}
+                {{ t('Snapshot {id}', { id: readableField(snapshot, 'snapshot_id') }) }}
               </strong>
               <button
                 type="button"
@@ -1110,44 +1109,43 @@ onMounted(() => {
                 :disabled="busy"
                 @click="restoreSnapshot(snapshot)"
               >
-                Restore
+                {{ t('Restore') }}
               </button>
             </div>
             <p class="advanced-hint">
-              file: {{ readableField(snapshot, "file_name") }} · upstream:
-              {{ readableField(snapshot, "upstream_id") }}
+              {{ t('file: {file} · upstream: {id}', { file: readableField(snapshot, 'file_name'), id: readableField(snapshot, 'upstream_id') }) }}
             </p>
           </article>
         </div>
-        <p v-else class="advanced-empty">No snapshots for this Agent.</p>
+        <p v-else class="advanced-empty">{{ t('No snapshots for this Agent.') }}</p>
       </div>
 
       <div v-else class="advanced-init agent-config">
         <div class="advanced-section-heading">
           <div>
-            <strong>setting.toml {{ dirty ? '· Unsaved' : '' }}</strong>
-            <span>{{ selectedAgent }} · {{ lineCount }} lines</span>
+            <strong>setting.toml {{ dirty ? t('· Unsaved') : '' }}</strong>
+            <span>{{ selectedAgent }} · {{ t('{count} lines', { count: lineCount }) }}</span>
           </div>
           <div class="advanced-actions">
-            <button type="button" class="secondary-button" :disabled="configBusy" @click="readConfig">Reload</button>
+            <button type="button" class="secondary-button" :disabled="configBusy" @click="readConfig">{{ t('Reload') }}</button>
             <button type="button" class="primary-button"
               :disabled="configBusy || !dirty || conflict || !checkConfigTarget || !selectedAgentReady"
-              @click="saveConfig">Save file</button>
+              @click="saveConfig">{{ t('Save file') }}</button>
           </div>
         </div>
-        <p class="advanced-hint">Edits the entire Agent configuration, including startup tools. Saving does not restart the Driver. Use Resources to switch the active sandbox.</p>
+        <p class="advanced-hint">{{ t('Edits the entire Agent configuration, including startup tools. Saving does not restart the Driver. Use Resources to switch the active sandbox.') }}</p>
         <div v-if="config" class="config-source">
           <div class="config-gutter" aria-hidden="true">
             <pre :style="{ transform: `translateY(-${scrollTop}px)` }">{{ lineNumbers }}</pre>
           </div>
-          <textarea ref="editor" aria-label="Agent configuration TOML" :value="draft"
+          <textarea ref="editor" :aria-label="t('Agent configuration TOML')" :value="draft"
             :readonly="configBusy" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"
             @input="editConfig" @scroll="scrollTop = editor?.scrollTop ?? 0" />
         </div>
         <p v-if="configError" class="advanced-error" role="alert">{{ configError }}</p>
         <p v-if="configStatus" class="advanced-notice" role="status">{{ configStatus }}</p>
         <details v-if="latestConfig" class="session-raw">
-          <summary>Latest server setting.toml · read only</summary>
+          <summary>{{ t('Latest server setting.toml · read only') }}</summary>
           <pre class="session-preview-text">{{ latestConfig.content }}</pre>
         </details>
       </div>

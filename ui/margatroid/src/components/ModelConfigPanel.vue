@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, ref, toRaw, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Plus, Trash2 } from 'lucide-vue-next';
@@ -24,7 +25,7 @@ const rawDraft = ref('');
 const initialized = ref(false);
 const dirty = ref(false);
 const saving = ref(false);
-const notice = ref('');
+const notice = ref<(() => string) | null>(null);
 const externalChange = ref(false);
 const rowError = ref<number | null>(null);
 let draftRevision = 0;
@@ -159,7 +160,7 @@ watch(
 function markDirty() {
   dirty.value = true;
   draftRevision += 1;
-  notice.value = '';
+  notice.value = null;
   rowError.value = null;
 }
 
@@ -213,16 +214,22 @@ function thinkingChanged(route: ModelRoute) {
 }
 
 function displayOptions(values: readonly string[]) {
-  return values.map((value) => ({ value, label: value === '' ? 'Default' : value }));
+  return values.map((value) => {
+    if (value === '') {
+      // Service tier also offers an explicit "default" value.
+      return { value, label: values.includes('default') ? t('Use provider default') : t('Default') };
+    }
+    return { value, label: value === 'required' ? t('Require tool use') : t(value) };
+  });
 }
 
 function apiKeyLabel(route: ModelRoute): string {
-  if (route.provider === 'codex') return 'Access token';
+  if (route.provider === 'codex') return t('Access token');
   if (route.provider === 'azure' && configValue(route, 'auth_mode') === 'bearer_token')
-    return 'Bearer token';
+    return t('Bearer token');
   if (route.provider === 'vertex' && configValue(route, 'auth') === 'access_token')
-    return 'Access token';
-  return 'API key';
+    return t('Access token');
+  return t('API key');
 }
 
 function ensureProviderConfig(route: ModelRoute): Record<string, unknown> {
@@ -339,16 +346,16 @@ function useServerVersion() {
   dirty.value = false;
   externalChange.value = false;
   rowError.value = null;
-  notice.value = '';
+  notice.value = null;
   draftRevision += 1;
 }
 
 function reload() {
-  if (dirty.value && !window.confirm('Discard unsaved model changes and reload?')) return;
+  if (dirty.value && !window.confirm(t('Discard unsaved model changes and reload?'))) return;
   dirty.value = false;
   externalChange.value = false;
   rowError.value = null;
-  notice.value = '';
+  notice.value = null;
   draftRevision += 1;
   if (modelConfigContent.value !== null) {
     routes.value = withEditorKeys(parseModelConfig(modelConfigContent.value));
@@ -363,7 +370,7 @@ function switchMode(next: 'form' | 'raw') {
   if (next === mode.value) return;
   if (next === 'raw') {
     if (routes.value.some((route) => route.providerConfigJsonError)) {
-      notice.value = 'Fix invalid provider_config JSON before switching to TOML.';
+      notice.value = () => t('Fix invalid provider_config JSON before switching to TOML.');
       return;
     }
     rawDraft.value =
@@ -380,7 +387,7 @@ function switchMode(next: 'form' | 'raw') {
 async function save() {
   if (!canSave.value) return;
   rowError.value = null;
-  notice.value = '';
+  notice.value = null;
   let text = rawDraft.value;
   if (mode.value === 'form') {
     const ids = new Set<string>();
@@ -388,12 +395,13 @@ async function save() {
       const error = validateModelRoute(route);
       if (error) {
         rowError.value = index;
-        notice.value = error;
+        // Re-evaluate the localized error when the language changes.
+        notice.value = () => validateModelRoute(route) ?? error;
         return;
       }
       if (ids.has(route.id)) {
         rowError.value = index;
-        notice.value = 'Route id must be unique across the file.';
+        notice.value = () => t('Route id must be unique across the file.');
         return;
       }
       ids.add(route.id);
@@ -401,7 +409,7 @@ async function save() {
     text = serializeModelConfig(toRaw(routes.value));
   }
   if (new TextEncoder().encode(text).length > 1048576) {
-    notice.value = 'Model configuration exceeds the 1 MiB UTF-8 limit.';
+    notice.value = () => t('Model configuration exceeds the 1 MiB UTF-8 limit.');
     return;
   }
   const submittedRevision = draftRevision;
@@ -412,13 +420,13 @@ async function save() {
       dirty.value = false;
       externalChange.value = false;
       baseContent = modelConfigContent.value ?? text;
-      notice.value = 'Model configuration saved.';
+      notice.value = () => t('Model configuration saved.');
     } else {
-      notice.value = 'Earlier revision saved; newer edits remain unsaved.';
+      notice.value = () => t('Earlier revision saved; newer edits remain unsaved.');
     }
   } catch (error) {
-    notice.value =
-      error instanceof Error ? error.message : 'Model configuration was not saved';
+    notice.value = () =>
+      error instanceof Error ? error.message : t('Model configuration was not saved');
   } finally {
     saving.value = false;
   }
@@ -430,45 +438,43 @@ async function save() {
     <div class="model-config-heading">
       <div>
         <strong>models.toml</strong>
-        <span>{{ routes.length }} route{{ routes.length === 1 ? '' : 's' }}</span>
+        <span>{{ routes.length === 1 ? t('{count} route', { count: routes.length }) : t('{count} routes', { count: routes.length }) }}</span>
       </div>
       <div class="model-config-actions">
         <button type="button" class="secondary-button" @click="switchMode(mode === 'form' ? 'raw' : 'form')">
-          {{ mode === 'form' ? 'Edit TOML' : 'Edit form' }}
+          {{ mode === 'form' ? t('Edit TOML') : t('Edit form') }}
         </button>
         <button type="button" class="secondary-button" :disabled="modelConfigLoading" @click="reload">
-          Reload
+          {{ t('Reload') }}
         </button>
       </div>
     </div>
     <p class="field-hint">
-      Global daemon model routes. Every route needs a unique id, provider/API pair, base URL and
-      valid credentials. The composer lists route ids.
+      {{ t('Global daemon model routes. Every route needs a unique id, provider/API pair, base URL and valid credentials. The composer lists route ids.') }}
     </p>
     <p v-if="externalChange" class="model-config-notice" role="status">
-      The model file changed outside this editor.
+      {{ t('The model file changed outside this editor.') }}
       <button type="button" class="text-button" @click="useServerVersion">
-        Use server version
+        {{ t('Use server version') }}
       </button>
     </p>
     <p v-if="modelConfigError" class="form-error">
       {{
         initialized
-          ? 'Model configuration sync failed: '
-          : 'Model configuration is unavailable: '
-      }}{{ modelConfigError }}
+          ? t('Model configuration sync failed: {error}', { error: modelConfigError })
+          : t('Model configuration is unavailable: {error}', { error: modelConfigError })
+      }}
     </p>
 
     <div v-if="mode === 'raw'" class="model-raw-editor">
       <p class="field-hint">
-        Raw TOML edit preserves comments and fields not shown by the quick form. Backend
-        validation applies before the file is replaced.
+        {{ t('Raw TOML edit preserves comments and fields not shown by the quick form. Backend validation applies before the file is replaced.') }}
       </p>
       <textarea
         v-model="rawDraft"
         class="field-input schema-json model-raw-text"
         spellcheck="false"
-        aria-label="Model configuration TOML"
+        :aria-label="t('Model configuration TOML')"
         @input="markDirty"
       ></textarea>
     </div>
@@ -481,12 +487,12 @@ async function save() {
           :class="['model-route-card', { 'model-route-card--invalid': rowError === index }]"
         >
           <div class="model-route-heading">
-            <strong>Route {{ index + 1 }}</strong>
+            <strong>{{ t('Route {number}', { number: index + 1 }) }}</strong>
             <button
               type="button"
               class="model-route-remove"
-              title="Remove route"
-              aria-label="Remove route"
+              :title="t('Remove route')"
+              :aria-label="t('Remove route')"
               @click="removeRoute(index)"
             >
               <Trash2 :size="14" />
@@ -494,15 +500,15 @@ async function save() {
           </div>
           <div class="model-route-grid">
             <label>
-              <span>Route id</span>
+              <span>{{ t('Route id') }}</span>
               <input v-model="route.id" class="field-input" @input="markDirty" />
             </label>
             <label>
-              <span>Model name</span>
+              <span>{{ t('Model name') }}</span>
               <input v-model="route.model" class="field-input" @input="markDirty" />
             </label>
             <label>
-              <span>Provider</span>
+              <span>{{ t('Provider') }}</span>
               <FormSelect
                 v-model="route.provider"
                 :options="MODEL_PROVIDERS"
@@ -510,7 +516,7 @@ async function save() {
               />
             </label>
             <label>
-              <span>API type</span>
+              <span>{{ t('API type') }}</span>
               <FormSelect
                 v-model="route.apiType"
                 :options="supportedApiTypes(route.provider)"
@@ -518,7 +524,7 @@ async function save() {
               />
             </label>
             <label class="model-route-wide">
-              <span>Base URL</span>
+              <span>{{ t('Base URL') }}</span>
               <input
                 v-model="route.baseUrl"
                 class="field-input"
@@ -537,10 +543,10 @@ async function save() {
               />
             </label>
             <p v-else class="field-hint model-route-wide">
-              Bedrock credentials are configured in provider_config.auth.
+              {{ t('Bedrock credentials are configured in provider_config.auth.') }}
             </p>
             <label>
-              <span>Context window</span>
+              <span>{{ t('Context window') }}</span>
               <input
                 v-model="route.contextWindow"
                 class="field-input"
@@ -549,21 +555,21 @@ async function save() {
               />
             </label>
             <label>
-              <span>Thinking</span>
+              <span>{{ t('Thinking mode') }}</span>
               <FormSelect
                 v-model="route.thinking"
                 :options="displayOptions(thinkingOptions(route))"
-                placeholder="default"
+                :placeholder="t('default')"
                 :disabled="thinkingOptions(route).length <= 1"
                 @change="thinkingChanged(route)"
               />
             </label>
             <label>
-              <span>Reasoning effort</span>
+              <span>{{ t('Reasoning effort') }}</span>
               <FormSelect
                 v-model="route.reasoningEffort"
                 :options="displayOptions(effortOptions(route))"
-                placeholder="default"
+                :placeholder="t('default')"
                 :disabled="effortOptions(route).length <= 1"
                 @change="markDirty"
               />
@@ -571,7 +577,7 @@ async function save() {
 
             <template v-if="route.provider === 'azure'">
               <label>
-                <span>Deployment</span>
+                <span>{{ t('Deployment') }}</span>
                 <input
                   :value="configText(route, 'deployment')"
                   class="field-input"
@@ -579,7 +585,7 @@ async function save() {
                 />
               </label>
               <label>
-                <span>API version</span>
+                <span>{{ t('API version') }}</span>
                 <input
                   :value="configText(route, 'api_version')"
                   class="field-input"
@@ -588,15 +594,15 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Auth mode</span>
+                <span>{{ t('Auth mode') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'auth_mode')"
-                  :options="['api_key', 'bearer_token']"
+                  :options="displayOptions(['api_key', 'bearer_token'])"
                   @change="setConfigValue(route, 'auth_mode', $event)"
                 />
               </label>
               <label>
-                <span>Endpoint mode</span>
+                <span>{{ t('Endpoint mode') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'endpoint_mode')"
                   :options="['v1']"
@@ -609,13 +615,13 @@ async function save() {
                   :checked="configValue(route, 'developer_role') === true"
                   @change="setConfigBoolean(route, 'developer_role', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Developer role (system projection)</span>
+                <span>{{ t('Developer role (system projection)') }}</span>
               </label>
             </template>
 
             <template v-if="route.provider === 'codex'">
               <label class="model-route-wide">
-                <span>Account ID</span>
+                <span>{{ t('Account ID') }}</span>
                 <input
                   :value="configText(route, 'account_id')"
                   class="field-input"
@@ -623,7 +629,7 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Transport</span>
+                <span>{{ t('Transport') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'transport')"
                   :options="['sse']"
@@ -631,11 +637,11 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Service tier</span>
+                <span>{{ t('Service tier') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'service_tier')"
                   :options="displayOptions(['', 'auto', 'default', 'flex', 'scale', 'priority', 'fast', 'ultrafast'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="setConfigValue(route, 'service_tier', $event)"
                 />
               </label>
@@ -645,7 +651,7 @@ async function save() {
                   :checked="configValue(route, 'supports_max_output_tokens') === true"
                   @change="setConfigBoolean(route, 'supports_max_output_tokens', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Supports max_output_tokens</span>
+                <span>{{ t('Supports max_output_tokens') }}</span>
               </label>
               <label class="model-check">
                 <input
@@ -653,32 +659,32 @@ async function save() {
                   :checked="configValue(route, 'developer_role') === true"
                   @change="setConfigBoolean(route, 'developer_role', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Developer role</span>
+                <span>{{ t('Developer role') }}</span>
               </label>
             </template>
 
             <template v-if="route.provider === 'google' || route.provider === 'vertex'">
               <template v-if="route.provider === 'vertex'">
                 <label>
-                  <span>Auth</span>
+                  <span>{{ t('Auth') }}</span>
                   <FormSelect
                     :model-value="configText(route, 'auth')"
-                    :options="['api_key', 'access_token']"
-                    placeholder="api_key"
+                    :options="displayOptions(['api_key', 'access_token'])"
+                    :placeholder="t('api_key')"
                     @change="setConfigValue(route, 'auth', $event)"
                   />
                 </label>
                 <label>
-                  <span>Endpoint scope</span>
+                  <span>{{ t('Endpoint scope') }}</span>
                   <FormSelect
                     :model-value="configText(route, 'endpoint_scope')"
-                    :options="['project', 'collection']"
-                    placeholder="project"
+                    :options="displayOptions(['project', 'collection'])"
+                    :placeholder="t('project')"
                     @change="setVertexScope(route, $event)"
                   />
                 </label>
                 <label v-if="configText(route, 'endpoint_scope') !== 'collection'">
-                  <span>Project</span>
+                  <span>{{ t('Project') }}</span>
                   <input
                     :value="configText(route, 'project')"
                     class="field-input"
@@ -686,7 +692,7 @@ async function save() {
                   />
                 </label>
                 <label v-if="configText(route, 'endpoint_scope') !== 'collection'">
-                  <span>Location</span>
+                  <span>{{ t('Location') }}</span>
                   <input
                     :value="configText(route, 'location')"
                     class="field-input"
@@ -695,7 +701,7 @@ async function save() {
                   />
                 </label>
                 <label>
-                  <span>Publisher</span>
+                  <span>{{ t('Publisher') }}</span>
                   <input
                     :value="configText(route, 'publisher')"
                     class="field-input"
@@ -728,7 +734,7 @@ async function save() {
                     )
                   "
                 />
-                <span>{{ capability }}</span>
+                <span>{{ t(capability) }}</span>
               </label>
               <label class="model-check">
                 <input
@@ -744,10 +750,10 @@ async function save() {
                     )
                   "
                 />
-                <span>Include thoughts</span>
+                <span>{{ t('Include thoughts') }}</span>
               </label>
               <label>
-                <span>Thinking budget tokens</span>
+                <span>{{ t('Thinking budget tokens') }}</span>
                 <input
                   class="field-input"
                   type="number"
@@ -765,11 +771,11 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Thinking level</span>
+                <span>{{ t('Thinking level') }}</span>
                 <FormSelect
                   :model-value="configText(route, route.provider === 'vertex' ? 'google.thinking.level' : 'thinking.level')"
                   :options="displayOptions(['', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'])"
-                  placeholder="not set"
+                  :placeholder="t('not set')"
                   @change="
                     setConfigValue(
                       route,
@@ -782,11 +788,11 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Tool choice</span>
+                <span>{{ t('Tool choice') }}</span>
                 <FormSelect
                   :model-value="configText(route, route.provider === 'vertex' ? 'google.tool_choice' : 'tool_choice')"
                   :options="displayOptions(['', 'AUTO', 'NONE', 'ANY', 'VALIDATED'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="
                     setConfigValue(
                       route,
@@ -797,7 +803,7 @@ async function save() {
                 />
               </label>
               <label class="model-route-wide">
-                <span>Cached content</span>
+                <span>{{ t('Cached content') }}</span>
                 <input
                   :value="configText(route, route.provider === 'vertex' ? 'google.cached_content' : 'cached_content')"
                   class="field-input"
@@ -814,7 +820,7 @@ async function save() {
 
             <template v-if="route.provider === 'bedrock'">
               <label>
-                <span>Region</span>
+                <span>{{ t('Region') }}</span>
                 <input
                   :value="configText(route, 'region')"
                   class="field-input"
@@ -823,15 +829,15 @@ async function save() {
                 />
               </label>
               <label>
-                <span>Auth type</span>
+                <span>{{ t('Auth type') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'auth.type') || 'bearer'"
-                  :options="['bearer', 'sig_v4']"
+                  :options="displayOptions(['bearer', 'sig_v4'])"
                   @change="setBedrockAuthType(route, $event)"
                 />
               </label>
               <label v-if="configText(route, 'auth.type') === 'sig_v4'">
-                <span>Access key id</span>
+                <span>{{ t('Access key id') }}</span>
                 <input
                   :value="configText(route, 'auth.access_key_id')"
                   class="field-input"
@@ -839,7 +845,7 @@ async function save() {
                 />
               </label>
               <label v-if="configText(route, 'auth.type') === 'sig_v4'">
-                <span>Secret access key</span>
+                <span>{{ t('Secret access key') }}</span>
                 <input
                   type="password"
                   :value="configText(route, 'auth.secret_access_key')"
@@ -849,7 +855,7 @@ async function save() {
                 />
               </label>
               <label v-if="configText(route, 'auth.type') === 'sig_v4'">
-                <span>Session token</span>
+                <span>{{ t('Session token') }}</span>
                 <input
                   type="password"
                   :value="configText(route, 'auth.session_token')"
@@ -859,7 +865,7 @@ async function save() {
                 />
               </label>
               <label v-else class="model-route-wide">
-                <span>Bearer token</span>
+                <span>{{ t('Bearer token') }}</span>
                 <input
                   type="password"
                   :value="configText(route, 'auth.token')"
@@ -874,7 +880,7 @@ async function save() {
                   :checked="configValue(route, 'cache.system') === true"
                   @change="setConfigBoolean(route, 'cache.system', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Cache system</span>
+                <span>{{ t('Cache system') }}</span>
               </label>
               <label class="model-check">
                 <input
@@ -882,7 +888,7 @@ async function save() {
                   :checked="configValue(route, 'cache.tools') === true"
                   @change="setConfigBoolean(route, 'cache.tools', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Cache tools</span>
+                <span>{{ t('Cache tools') }}</span>
               </label>
               <label class="model-check">
                 <input
@@ -890,13 +896,13 @@ async function save() {
                   :checked="configValue(route, 'cache.last_user') === true"
                   @change="setConfigBoolean(route, 'cache.last_user', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Cache last user</span>
+                <span>{{ t('Cache last user') }}</span>
               </label>
               <label>
-                <span>Cache TTL</span>
+                <span>{{ t('Cache TTL') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'cache.ttl') || 'default'"
-                  :options="['default', '1h']"
+                  :options="displayOptions(['default', '1h'])"
                   @change="setConfigValue(route, 'cache.ttl', $event === 'default' ? undefined : $event)"
                 />
               </label>
@@ -904,51 +910,51 @@ async function save() {
 
             <template v-if="route.provider === 'mistral' || route.provider === 'pi'">
               <label v-if="route.provider === 'mistral'">
-                <span>Prompt mode</span>
+                <span>{{ t('Prompt mode') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'prompt_mode')"
                   :options="displayOptions(['', 'reasoning'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="setConfigValue(route, 'prompt_mode', $event)"
                 />
               </label>
               <label v-if="route.provider === 'mistral'">
-                <span>Nested reasoning effort</span>
+                <span>{{ t('Nested reasoning effort') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'reasoning_effort')"
                   :options="displayOptions(['', 'none', 'low', 'medium', 'high', 'max'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="setConfigValue(route, 'reasoning_effort', $event)"
                 />
               </label>
               <label v-else>
-                <span>Nested reasoning</span>
+                <span>{{ t('Nested reasoning') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'reasoning')"
                   :options="displayOptions(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="setConfigValue(route, 'reasoning', $event)"
                 />
               </label>
               <label>
-                <span>Cache retention</span>
+                <span>{{ t('Cache retention') }}</span>
                 <FormSelect
                   :model-value="configText(route, 'cache_retention')"
                   :options="displayOptions(['', 'none', 'short', 'long'])"
-                  placeholder="default"
+                  :placeholder="t('default')"
                   @change="setConfigValue(route, 'cache_retention', $event)"
                 />
               </label>
               <label>
-                <span>Tool choice</span>
+                <span>{{ t('Tool choice') }}</span>
                 <FormSelect
                   :model-value="toolChoiceKind(route, 'tool_choice')"
-                  :options="route.provider === 'mistral' ? ['default', 'auto', 'none', 'any', 'required', 'function'] : ['default', 'auto', 'none', 'required', 'function']"
+                  :options="displayOptions(route.provider === 'mistral' ? ['default', 'auto', 'none', 'any', 'required', 'function'] : ['default', 'auto', 'none', 'required', 'function'])"
                   @change="setToolChoice(route, 'tool_choice', $event)"
                 />
               </label>
               <label v-if="toolChoiceKind(route, 'tool_choice') === 'function'">
-                <span>Tool function name</span>
+                <span>{{ t('Tool function name') }}</span>
                 <input
                   :value="configText(route, 'tool_choice.function.name')"
                   class="field-input"
@@ -961,7 +967,7 @@ async function save() {
                   :checked="configValue(route, 'debug') === true"
                   @change="setConfigBoolean(route, 'debug', ($event.target as HTMLInputElement).checked)"
                 />
-                <span>Debug</span>
+                <span>{{ t('Debug') }}</span>
               </label>
             </template>
 
@@ -969,31 +975,31 @@ async function save() {
               v-if="providerNeedsConfig(route.provider) || route.providerConfigText"
               class="model-route-wide"
             >
-              <summary>provider_config (JSON)</summary>
+              <summary>{{ t('provider_config (JSON)') }}</summary>
               <textarea
                 v-model="route.providerConfigText"
                 class="field-input schema-json"
                 spellcheck="false"
-                aria-label="provider_config JSON"
+                :aria-label="t('provider_config JSON')"
                 @input="providerConfigTextChanged(route)"
               ></textarea>
               <small v-if="route.providerConfigJsonError" class="form-error">
-                {{ route.providerConfigJsonError }}
+                {{ t(route.providerConfigJsonError) }}
               </small>
             </details>
           </div>
         </article>
       </div>
-      <p v-else class="info-empty">No model routes configured. Add a route or switch to Edit TOML.</p>
+      <p v-else class="info-empty">{{ t('No model routes configured. Add a route or switch to Edit TOML.') }}</p>
     </template>
 
     <div class="model-config-actions">
       <button v-if="mode === 'form'" type="button" class="secondary-button" @click="addRoute">
-        <Plus :size="14" /> Add route
+        <Plus :size="14" /> {{ t('Add route') }}
       </button>
-      <span v-if="notice" class="model-config-notice" role="status">{{ notice }}</span>
+      <span v-if="notice" class="model-config-notice" role="status">{{ notice() }}</span>
       <button type="button" class="primary-button" :disabled="!canSave" @click="save">
-        {{ saving ? 'Saving…' : 'Save models' }}
+        {{ saving ? t('Saving…') : t('Save models') }}
       </button>
     </div>
   </section>

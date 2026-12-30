@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { X } from 'lucide-vue-next';
 import { fitImagePreview, type ImageViewport } from '@/lib/imagePreview';
@@ -76,15 +77,15 @@ onBeforeUnmount(() => {
       class="image-preview"
       role="dialog"
       aria-modal="true"
-      :aria-label="alt ? `Image preview: ${alt}` : 'Image preview'"
+      :aria-label="alt ? t('Image preview: {alt}', { alt }) : t('Image preview')"
       @click.self="close"
     >
       <button
         ref="closeButton"
         type="button"
         class="image-preview-close"
-        title="Close image preview"
-        aria-label="Close image preview"
+        :title="t('Close image preview')"
+        :aria-label="t('Close image preview')"
         @click.stop="close"
       >
         <X :size="20" />

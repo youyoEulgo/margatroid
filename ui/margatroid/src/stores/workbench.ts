@@ -1,3 +1,4 @@
+import { interpolate, t } from '@/i18n';
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
@@ -467,7 +468,7 @@ export function buildWorkspaceSidebar(
           registration?.node_name ||
           registration?.previous_alias?.trim() ||
           registration?.previous_node_name ||
-          (nodeAddress ? resourceName(nodeAddress) : 'temporary'),
+          (nodeAddress ? resourceName(nodeAddress) : t('temporary')),
         driver: registration?.tool_path ?? '',
         status: state
           ? state.status === 'running'
@@ -599,7 +600,7 @@ export function buildSidebarModel(
         agents.find((agent) => agent.reason)?.reason ||
         instance?.error?.message ||
         instance?.member_failures?.[0]?.error ||
-        (instance?.status === 'error' ? 'Workspace error' : '');
+        (instance?.status === 'error' ? t('Workspace error') : '');
       const status: TreeStatus = reason
         ? 'error'
         : instance?.status === 'running' && agents.every((agent) => agent.status === 'running')
@@ -625,6 +626,20 @@ function defaultEndpoint(): string {
   return typeof window === 'undefined'
     ? 'ws://127.0.0.1:3939/ws'
     : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+}
+// Local request errors can reach both the UI and the runtime log. Keep the
+// original diagnostic separate; backend and user-provided messages pass through.
+class RequestError extends Error {
+  readonly diagnostic: string;
+
+  constructor(source: string, args?: Record<string, string>) {
+    super(t(source, args));
+    this.diagnostic = interpolate(source, args);
+  }
+}
+function logDetail(error: unknown): string {
+  if (error instanceof RequestError) return error.diagnostic;
+  return error instanceof Error ? error.message : String(error);
 }
 function normalizeEndpoint(raw: string): string {
   let value = raw.trim();
@@ -774,7 +789,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   });
   const selectedAgentName = computed(() => {
     const address = selectedAgent.value;
-    if (!address) return 'Choose an agent';
+    if (!address) return t('Choose an agent');
     const workspace = workspaceSnapshots.value.find(
       (candidate) => candidate.address === selectedRuntimeWorkspace.value?.id,
     );
@@ -1201,7 +1216,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     )
       .then((data) => {
         if (!Array.isArray(data) || !data.every(isBasicAgentMessage))
-          throw new Error('agent.evaluate did not return standard messages');
+          throw new Error(t('agent.evaluate did not return standard messages'));
         const current = memoryViews.value.get(target.agent);
         if (
           !current ||
@@ -1232,7 +1247,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           return;
         }
         const page = data as BasicAgentMessage[];
-        if (skip && page.length > limit - skip) throw new Error('Oversized history page');
+        if (skip && page.length > limit - skip) throw new Error(t('Oversized history page'));
         const entries = entriesFromMessages(current, page, skip > 0);
         next.messages = skip ? page.concat(current.messages) : page;
         next.entries = skip ? entries.concat(current.entries) : entries;
@@ -1278,7 +1293,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   function rejectPending(message: string) {
     for (const command of pending.values()) {
       clearTimeout(command.timeout);
-      command.reject(new Error(message));
+      command.reject(new RequestError(message));
     }
     pending.clear();
   }
@@ -1438,8 +1453,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     reconcileAgentUsage();
   }
   function agentUiFailure(error: ProtocolError): string {
-    if (error.code === 'AgentUiNotReady') return 'Driver UI is not ready yet.';
-    return `Driver UI unavailable: ${error.message}`;
+    if (error.code === 'AgentUiNotReady') return t('Driver UI is not ready yet.');
+    return t('Driver UI unavailable: {message}', { message: error.message });
   }
   function requestAgentUi(address: string | null = selectedAgent.value): void {
     if (!address || !connected()) return;
@@ -1522,7 +1537,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       !state ||
       !selectedAgentReady.value
     ) {
-      if (required) throw new Error('Select a running agent explicitly');
+      if (required) throw new Error(t('Select a running agent explicitly'));
       return null;
     }
     return { workspace: workspace.id, agent: selectedAgent.value };
@@ -1544,12 +1559,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     return true;
   }
   function request(request: ClientMessage, target?: Target, read = false): Promise<unknown> {
-    if (!connected()) return Promise.reject(new Error('Register a daemon connection first'));
+    if (!connected()) return Promise.reject(new RequestError('Register a daemon connection first'));
     const identity = target ? agentIdentity(target.agent) : undefined;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         pending.delete(request.id);
-        reject(new Error('Request timed out; the backend operation may still be running'));
+        reject(new RequestError('Request timed out; the backend operation may still be running'));
       }, 120000);
       pending.set(request.id, {
         resolve,
@@ -1576,14 +1591,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     });
   }
   function captureAgentTarget(): () => void {
-    if (!connected()) throw new Error('Register a daemon connection first');
+    if (!connected()) throw new RequestError('Register a daemon connection first');
     const captured = queryContext(currentTarget()!);
     const route = routeRevision;
     return () => {
       const current = currentTarget(false);
       if (!connected() || route !== routeRevision || !queryContextValid(captured) ||
           current?.workspace !== captured.workspace || current.agent !== captured.agent)
-        throw new Error('Selected agent changed or is no longer running');
+        throw new Error(t('Selected agent changed or is no longer running'));
     };
   }
   function resourceTargetSnapshot(target: Target | null): string {
@@ -1601,20 +1616,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   function assertTarget(target: Target, snapshot: string) {
     if (resourceTargetSnapshot(currentTarget(false)) !== snapshot)
-      throw new Error('Selected agent changed during resource settings update');
+      throw new RequestError('Selected agent changed during resource settings update');
   }
   function requireTrue(value: unknown, operation: string): true {
     if (value !== true)
-      throw new Error(`${operation} did not return true; inspect state before retrying`);
+      throw new RequestError('{operation} did not return true; inspect state before retrying', { operation });
     return true;
   }
   function requireConfigObject(value: unknown, operation: string): Record<string, unknown> {
-    if (!isRecord(value)) throw new Error(`${operation} did not return a configuration object`);
+    if (!isRecord(value)) throw new RequestError('{operation} did not return a configuration object', { operation });
     return value;
   }
   function requireMessageArray(value: unknown, operation: string): BasicAgentMessage[] {
     if (!Array.isArray(value) || !value.every(isBasicAgentMessage))
-      throw new Error(`${operation} did not return message records`);
+      throw new Error(t('{operation} did not return message records', { operation }));
     return value;
   }
   function validBlockName(block: string): boolean {
@@ -1622,7 +1637,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   function validMessages(messages: RequestAgentMessage[]): RequestAgentMessage[] {
     if (!Array.isArray(messages) || !messages.every(isRequestAgentMessage))
-      throw new Error('Messages must be standard submittable Agent messages without sequence');
+      throw new Error(t('Messages must be standard submittable Agent messages without sequence'));
     return messages;
   }
   function agentOperationTarget(override?: Target): Target {
@@ -1630,7 +1645,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function evaluateAgent(expression: string): Promise<BasicAgentMessage[]> {
     if (!expression.trim() || expression.includes('\u0000') || new TextEncoder().encode(expression).length > 16384)
-      throw new Error('Enter a valid message expression up to 16 KiB');
+      throw new Error(t('Enter a valid message expression up to 16 KiB'));
     const target = agentOperationTarget();
     return requireMessageArray(
       await request(
@@ -1642,7 +1657,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function setAgentWrapper(alias: string | null): Promise<true> {
     if (alias !== null && (typeof alias !== 'string' || !alias.trim()))
-      throw new Error('Wrapper alias must be a non-empty string or explicit null');
+      throw new Error(t('Wrapper alias must be a non-empty string or explicit null'));
     const target = agentOperationTarget();
     return requireTrue(
       await request({ type: 'agent.wrapper.set', id: randomId(), message: { address: target.agent, alias } }, target),
@@ -1652,14 +1667,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   async function readAgentConfig(): Promise<AgentConfigDocument> {
     const target = agentOperationTarget();
     const data = await request({ type: 'agent.config.read', id: randomId(), message: { address: target.agent } }, target);
-    if (!isAgentConfigDocument(data)) throw new Error('Invalid agent.config.read document');
+    if (!isAgentConfigDocument(data)) throw new Error(t('Invalid agent.config.read document'));
     return data;
   }
   async function updateAgentConfig(content: string, revision: string): Promise<true> {
-    if (typeof content !== 'string') throw new Error('Configuration content must be a string');
+    if (typeof content !== 'string') throw new Error(t('Configuration content must be a string'));
     if (new TextEncoder().encode(content).length > 1048576)
-      throw new Error('Configuration exceeds the 1 MiB UTF-8 limit');
-    if (!isAgentConfigDocument({ content, revision })) throw new Error('Invalid configuration content or revision');
+      throw new Error(t('Configuration exceeds the 1 MiB UTF-8 limit'));
+    if (!isAgentConfigDocument({ content, revision })) throw new Error(t('Invalid configuration content or revision'));
     const target = agentOperationTarget();
     return requireTrue(
       await request({
@@ -1679,8 +1694,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function setAgentConfig(path: string, value: unknown, targetOverride?: Target): Promise<true> {
     if (!path.trim() || controlText(path) || new TextEncoder().encode(path).length > 4096)
-      throw new Error('Configuration path must be a non-empty key path');
-    if (value === undefined) throw new Error('Configuration value is required');
+      throw new Error(t('Configuration path must be a non-empty key path'));
+    if (value === undefined) throw new Error(t('Configuration value is required'));
     const target = agentOperationTarget(targetOverride);
     return requireTrue(
       await request(
@@ -1696,7 +1711,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function deleteAgentConfig(path: string): Promise<true> {
     if (!path.trim() || controlText(path) || new TextEncoder().encode(path).length > 4096)
-      throw new Error('Configuration path must be a non-empty key path');
+      throw new Error(t('Configuration path must be a non-empty key path'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1707,7 +1722,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function setAgentModel(parameters: Record<string, unknown>, targetOverride?: Target): Promise<true> {
-    if (!isRecord(parameters)) throw new Error('Model parameters must be an object');
+    if (!isRecord(parameters)) throw new Error(t('Model parameters must be an object'));
     const target = agentOperationTarget(targetOverride);
     return requireTrue(
       await request(
@@ -1722,7 +1737,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function createAgentBlock(block: string): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    if (!validBlockName(block)) throw new Error(t('Block name is invalid'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1737,18 +1752,18 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function readAgentBlock(block: string): Promise<AgentBlockDocument> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    if (!validBlockName(block)) throw new Error(t('Block name is invalid'));
     const target = agentOperationTarget();
     const data = await request({ type: 'agent.block.read', id: randomId(), message: { address: target.agent, block } }, target);
-    if (!isAgentBlockDocument(data)) throw new Error('Invalid block document');
+    if (!isAgentBlockDocument(data)) throw new Error(t('Invalid block document'));
     return data;
   }
   async function editAgentBlockMessage(
     block: string, index: number, revision: string, replacement: RequestAgentMessage | null,
   ): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
-    if (!Number.isSafeInteger(index) || index < 0) throw new Error('Invalid message index');
-    if (!/^[0-9a-f]{64}$/.test(revision)) throw new Error('Invalid block revision');
+    if (!validBlockName(block)) throw new Error(t('Block name is invalid'));
+    if (!Number.isSafeInteger(index) || index < 0) throw new Error(t('Invalid message index'));
+    if (!/^[0-9a-f]{64}$/.test(revision)) throw new Error(t('Invalid block revision'));
     const messages: [] | [RequestAgentMessage] = replacement === null ? [] : [replacement];
     validMessages(messages);
     const target = agentOperationTarget();
@@ -1758,7 +1773,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }, target), 'agent.block.edit');
   }
   async function setAgentBlock(block: string, messages: RequestAgentMessage[]): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    if (!validBlockName(block)) throw new Error(t('Block name is invalid'));
     validMessages(messages);
     const target = agentOperationTarget();
     return requireTrue(
@@ -1774,7 +1789,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function appendAgentBlock(block: string, messages: RequestAgentMessage[]): Promise<true> {
-    if (!validBlockName(block)) throw new Error('Block name is invalid');
+    if (!validBlockName(block)) throw new Error(t('Block name is invalid'));
     validMessages(messages);
     const target = agentOperationTarget();
     return requireTrue(
@@ -1799,7 +1814,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         name.startsWith('.') ||
         name.endsWith('.')
       )
-        throw new Error('Snapshot name must be 1-200 unique name characters');
+        throw new Error(t('Snapshot name must be 1-200 unique name characters'));
     }
     const target = agentOperationTarget();
     return requireTrue(
@@ -1830,13 +1845,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       !Array.isArray(data.snapshots) ||
       !data.snapshots.every(isRecord)
     )
-      throw new Error('agent.block.snapshots did not return a snapshot listing');
+      throw new Error(t('agent.block.snapshots did not return a snapshot listing'));
     return { timeline: data.timeline, snapshots: data.snapshots };
   }
   async function restoreAgentBlock(id: number | bigint): Promise<true> {
     const snapshotId = typeof id === 'bigint' ? id : BigInt(id);
     if (snapshotId <= 0n || snapshotId > 18446744073709551615n)
-      throw new Error('Snapshot id is outside the positive u64 range');
+      throw new Error(t('Snapshot id is outside the positive u64 range'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1857,12 +1872,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       target,
     );
     if (typeof value !== 'string' || !value.trim())
-      throw new Error('agent.turn.start did not return a turn identifier');
+      throw new Error(t('agent.turn.start did not return a turn identifier'));
     return value;
   }
   async function finishAgentTurn(turn: string): Promise<true> {
     if (!turn.trim() || controlText(turn) || new TextEncoder().encode(turn).length > 512)
-      throw new Error('Turn identifier is required');
+      throw new Error(t('Turn identifier is required'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1877,7 +1892,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function sendAgentDriver(value: unknown): Promise<true> {
-    if (value === undefined) throw new Error('Driver send value is required');
+    if (value === undefined) throw new Error(t('Driver send value is required'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1888,13 +1903,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     );
   }
   async function importAgentTool(alias: string, locator: string): Promise<true> {
-    if (!validBlockName(alias)) throw new Error('Tool alias is invalid');
+    if (!validBlockName(alias)) throw new Error(t('Tool alias is invalid'));
     if (
       !/^tool:(?!\.{1,2}\/)[^/\\:\p{Cc}]+\/(?!\.{1,2}:)[^/\\:\p{Cc}]+:(?!\.{1,2}$)[^/\\:\p{Cc}]+$/u.test(
         locator,
       )
     )
-      throw new Error('Tool locator must use tool:scope/name:tag');
+      throw new Error(t('Tool locator must use tool:scope/name:tag'));
     const target = agentOperationTarget();
     return requireTrue(
       await request(
@@ -1915,7 +1930,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   ): Promise<BasicAgentMessage[]> {
     validMessages(messages);
     if (messages.length !== 1 || messages[0]!.type !== 'assistant')
-      throw new Error('Tool calls require exactly one assistant message');
+      throw new Error(t('Tool calls require exactly one assistant message'));
     if (
       turn !== undefined &&
       (typeof turn !== 'string' ||
@@ -1923,7 +1938,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         controlText(turn) ||
         new TextEncoder().encode(turn).length > 512)
     )
-      throw new Error('Explicit turn must be a valid non-empty turn identifier');
+      throw new Error(t('Explicit turn must be a valid non-empty turn identifier'));
     const target = agentOperationTarget(targetOverride);
     return requireMessageArray(
       await request(
@@ -1956,7 +1971,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function updateModelConfig(content: string): Promise<unknown> {
     if (new TextEncoder().encode(content).length > 1048576)
-      throw new Error('Model configuration exceeds the 1 MiB UTF-8 limit');
+      throw new Error(t('Model configuration exceeds the 1 MiB UTF-8 limit'));
     return request({
       type: 'model.config.update',
       id: randomId(),
@@ -1965,7 +1980,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function selectModel(id: string): Promise<void> {
     const target = currentTarget(false);
-    if (!target) throw new Error('Select a running agent explicitly');
+    if (!target) throw new Error(t('Select a running agent explicitly'));
     const snapshot = resourceTargetSnapshot(target);
     let saved = false;
     try {
@@ -1977,23 +1992,28 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       assertTarget(target, snapshot);
       const inference = isRecord(config.inference) ? config.inference : null;
       if (!inference || inference.model !== id)
-        throw new Error('Inference settings are unavailable for the selected model id');
+        throw new RequestError('Inference settings are unavailable for the selected model id');
       const applied = await setAgentModel(inference, target);
       requireTrue(applied, 'agent.model.set');
       assertTarget(target, snapshot);
       queryState();
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
+      const diagnostic = logDetail(error);
       const message = saved
-        ? `Model route saved but activation failed: ${detail}`
-        : `Model route selection failed: ${detail}`;
+        ? `Model route saved but activation failed: ${diagnostic}`
+        : `Model route selection failed: ${diagnostic}`;
       addLog('ERROR', message, 'ui.model');
-      throw new Error(message);
+      throw new Error(
+        saved
+          ? t('Model route saved but activation failed: {detail}', { detail })
+          : t('Model route selection failed: {detail}', { detail }),
+      );
     }
   }
   async function compactContext(): Promise<true> {
     const target = currentTarget(false);
-    if (!target) throw new Error('Select a running agent explicitly');
+    if (!target) throw new Error(t('Select a running agent explicitly'));
     const result = await request(
       {
         type: 'agent.driver.send',
@@ -2008,11 +2028,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   const pendingContinueAgents = new Set<string>();
   async function continueAgent(): Promise<true> {
-    if (!selectedCanContinue.value) throw new Error('Continue is not available');
+    if (!selectedCanContinue.value) throw new Error(t('Continue is not available'));
     const target = currentTarget(false);
-    if (!target) throw new Error('Select a running agent explicitly');
+    if (!target) throw new Error(t('Select a running agent explicitly'));
     if (pendingContinueAgents.has(target.agent))
-      throw new Error('Continue request is already in flight');
+      throw new Error(t('Continue request is already in flight'));
     pendingContinueAgents.add(target.agent);
     try {
       const result = await request(
@@ -2031,10 +2051,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
   async function sendMessage(content: string, images: UserImage[] = []): Promise<true> {
-    if (!content.trim() && !images.length) throw new Error('Message is empty');
+    if (!content.trim() && !images.length) throw new Error(t('Message is empty'));
     const target = currentTarget()!;
     if (!selectedAgentState.value?.model)
-      throw new Error('Select an active model before sending messages');
+      throw new Error(t('Select an active model before sending messages'));
     const message: RequestAgentMessage = {
       type: 'user',
       content: content.trim(),
@@ -2058,8 +2078,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const target = currentTarget(false);
     const state = selectedAgentState.value;
     if (!target || !state?.turn || !canAbortTurn.value)
-      return Promise.reject(new Error('No abortable turn is active'));
-    if (!connected()) return Promise.reject(new Error('Register a daemon connection first'));
+      return Promise.reject(new Error(t('No abortable turn is active')));
+    if (!connected()) return Promise.reject(new RequestError('Register a daemon connection first'));
     const id = randomId();
     const guard: AbortGuard = {
       ...target,
@@ -2094,7 +2114,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     ).catch((error) => {
       const current = abortGuards.value.get(id);
       if (current) current.failed = true;
-      addLog('ERROR', error instanceof Error ? error.message : String(error), 'ui.abort');
+      addLog('ERROR', logDetail(error), 'ui.abort');
       queryState();
       throw error;
     });
@@ -2183,12 +2203,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     message.lastSequence = event.sequence;
     streams.value = new Map(streams.value).set(key, message);
   }
-  function settle(id: string, result: unknown, failure?: string | Error) {
+  function settle(id: string, result: unknown, failure?: Error) {
     const command = pending.get(id);
     if (!command) return;
     clearTimeout(command.timeout);
     pending.delete(id);
-    if (failure) command.reject(typeof failure === 'string' ? new Error(failure) : failure);
+    if (failure) command.reject(failure);
     else command.resolve(result);
   }
   function reconcileStreams() {
@@ -2426,7 +2446,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const command = pending.get(event.id);
     if (!command) return;
     if (!commandContextValid(command)) {
-      settle(event.id, null, 'Agent instance changed before the command result');
+      settle(event.id, null, new RequestError('Agent instance changed before the command result'));
       return;
     }
     if (event.success === false) {
@@ -2435,7 +2455,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
     const data = 'data' in event ? (event as { data?: unknown }).data : undefined;
     if (!check(data)) {
-      settle(event.id, null, 'Malformed operation result');
+      settle(event.id, null, new RequestError('Malformed operation result'));
       return;
     }
     settle(event.id, data);
@@ -2444,11 +2464,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if ('id' in event) {
       const command = pending.get(event.id);
       if (command?.expectedType && command.expectedType !== event.type) {
-        settle(event.id, null, `Received ${event.type} for a waiting ${command.expectedType}`);
+        settle(event.id, null, new RequestError('Received {received} for a waiting {expected}', {
+          received: event.type,
+          expected: command.expectedType,
+        }));
         return;
       }
       if (command && !commandContextValid(command)) {
-        settle(event.id, null, 'Agent instance changed before the command result');
+        settle(event.id, null, new RequestError('Agent instance changed before the command result'));
         return;
       }
     }
@@ -2783,15 +2806,14 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
   async function workspaceRequest(message: ClientMessage) {
     if (workspaceOperationPending.value)
-      throw new Error('Wait for the current workspace operation');
+      throw new Error(t('Wait for the current workspace operation'));
     workspaceOperationPending.value = true;
     workspaceNotice.value = '';
     try {
       return await request(message);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      addLog('ERROR', detail, 'ui.workspace');
-      workspaceNotice.value = 'Workspace operation failed';
+      addLog('ERROR', logDetail(error), 'ui.workspace');
+      workspaceNotice.value = t('Workspace operation failed');
       throw error;
     } finally {
       workspaceOperationPending.value = false;
@@ -2803,7 +2825,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     project_root: string;
   }) {
     await workspaceRequest({ type: 'workspace.create', id: randomId(), message: payload });
-    workspaceNotice.value = 'Workspace created.';
+    workspaceNotice.value = t('Workspace created.');
     sendQuery('workspace.req');
   }
   async function renameWorkspaceAlias(address: string, alias: string) {
@@ -2812,7 +2834,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { address, alias },
     });
-    workspaceNotice.value = 'Workspace alias updated.';
+    workspaceNotice.value = t('Workspace alias updated.');
     sendQuery('workspace.req');
   }
   async function renameAgentAlias(workspace: string, agentId: string, alias: string | null) {
@@ -2821,12 +2843,12 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { workspace, agent_id: agentId, alias },
     });
-    workspaceNotice.value = 'Agent alias updated.';
+    workspaceNotice.value = t('Agent alias updated.');
     sendQuery('workspace.req');
   }
   async function deleteWorkspace(address: string) {
     await workspaceRequest({ type: 'workspace.delete', id: randomId(), message: { address } });
-    workspaceNotice.value = 'Workspace deleted.';
+    workspaceNotice.value = t('Workspace deleted.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2836,7 +2858,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { mode: 'existing', workspace, node_name: nodeName },
     });
-    workspaceNotice.value = 'Agent start requested.';
+    workspaceNotice.value = t('Agent start requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2850,13 +2872,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { mode: 'new', workspace, tool_path: toolPath, arguments: argumentsValue },
     });
-    workspaceNotice.value = 'Agent start requested.';
+    workspaceNotice.value = t('Agent start requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
   async function stopAgent(address: string) {
     await workspaceRequest({ type: 'agent.stop', id: randomId(), message: { address } });
-    workspaceNotice.value = 'Agent stop requested.';
+    workspaceNotice.value = t('Agent stop requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2866,7 +2888,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { workspace, node_name: nodeName },
     });
-    workspaceNotice.value = 'Agent archived.';
+    workspaceNotice.value = t('Agent archived.');
     sendQuery('workspace.req');
   }
   async function queryResources(

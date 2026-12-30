@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { computed, ref, watch } from 'vue';
 import { isRecord } from '@/types/protocol';
 import FormSelect from '@/components/FormSelect.vue';
@@ -40,7 +41,7 @@ function variantLabel(schema: Schema, index: number): string {
     'const' in schema.properties.transport
   )
     return String(schema.properties.transport.const);
-  return `Variant ${index + 1}`;
+  return t('Variant {number}', { number: index + 1 });
 }
 
 const variantOptions = computed(() =>
@@ -264,7 +265,7 @@ function stringValue(value: unknown): string {
         <label v-for="[key, child] in properties" :key="key" class="schema-subfield">
           <span>
             {{ key }}
-            <em v-if="required.has(key)">required</em>
+            <em v-if="required.has(key)">{{ t('required') }}</em>
           </span>
           <span v-if="'const' in child" class="schema-const">{{ child.const }}</span>
           <ToolSchemaField
@@ -291,19 +292,19 @@ function stringValue(value: unknown): string {
           <button
             type="button"
             class="schema-array-remove"
-            title="Remove entry"
+            :title="t('Remove entry')"
             @click="removeMapEntry(key)"
           >
             ×
           </button>
         </div>
-        <button type="button" class="schema-array-add" @click="addMapEntry">Add entry</button>
+        <button type="button" class="schema-array-add" @click="addMapEntry">{{ t('Add entry') }}</button>
       </div>
     </template>
 
     <template v-else-if="typeOf(schema) === 'array'">
       <div class="schema-array">
-        <div v-if="!arrayValue.length" class="schema-array-empty">No items</div>
+        <div v-if="!arrayValue.length" class="schema-array-empty">{{ t('No items') }}</div>
         <div v-for="(item, index) in arrayValue" :key="index" class="schema-array-item">
           <ToolSchemaField
             v-if="itemSchema"
@@ -320,13 +321,13 @@ function stringValue(value: unknown): string {
           <button
             type="button"
             class="schema-array-remove"
-            title="Remove item"
+            :title="t('Remove item')"
             @click="removeArrayItem(index)"
           >
             ×
           </button>
         </div>
-        <button type="button" class="schema-array-add" @click="addArrayItem">Add item</button>
+        <button type="button" class="schema-array-add" @click="addArrayItem">{{ t('Add item') }}</button>
       </div>
     </template>
 
@@ -348,7 +349,7 @@ function stringValue(value: unknown): string {
         :checked="modelValue === true"
         @change="setPrimitive(($event.target as HTMLInputElement).checked)"
       />
-      <span>{{ modelValue === true ? 'true' : 'false' }}</span>
+      <span>{{ modelValue === true ? t('true') : t('false') }}</span>
     </label>
 
     <input

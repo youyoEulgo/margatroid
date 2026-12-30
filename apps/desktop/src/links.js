@@ -57,7 +57,8 @@
         }
       `;
       menu.append(style);
-      menu.setAttribute('aria-label', '链接操作');
+      const zh = document.documentElement.lang === 'zh-CN';
+      menu.setAttribute('aria-label', zh ? '链接操作' : 'Link actions');
       function item(label, action) {
         const button = doc.createElement('button');
         button.type = 'button';
@@ -69,8 +70,8 @@
         };
         menu.append(button);
       }
-      item('在默认浏览器中打开或下载', () => open(href));
-      item('复制链接地址', () => navigator.clipboard.writeText(href));
+      item(zh ? '在默认浏览器中打开或下载' : 'Open or download in default browser', () => open(href));
+      item(zh ? '复制链接地址' : 'Copy link address', () => navigator.clipboard.writeText(href));
       menu.onclose = () => menu.remove();
       menu.onclick = e => {
         e.stopPropagation();

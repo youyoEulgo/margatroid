@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { isRecord, type ToolCall } from '@/types/protocol';
 import type { ConversationEntry } from '@/stores/workbench';
 import { groupProcessEntries, type TagGroupInfo } from '@/lib/processGroups';
@@ -113,7 +114,7 @@ const previewSeparator = '\u00a0\u00a0·\u00a0\u00a0';
 
 export function thinkingSummary(message: ConversationEntry): string {
   const preview = thinkingPreview(message.thinking, messageIsStreaming(message));
-  return preview ? `Thinking${previewSeparator}${preview}` : 'Thinking';
+  return preview ? `${t('Thinking')}${previewSeparator}${preview}` : t('Thinking');
 }
 
 export function toolCallLabel(tool: Pick<ToolCall, 'tool_name' | 'arguments'>): string {
@@ -122,11 +123,11 @@ export function toolCallLabel(tool: Pick<ToolCall, 'tool_name' | 'arguments'>): 
 
 export function tagGroupLabel(group: TagGroupInfo | undefined): string {
   if (!group) return '';
-  if (group.status === 'failed') return 'Failed';
-  if (group.kind === 'compact') return group.status === 'compacted' ? 'Compact' : 'Compacting';
+  if (group.status === 'failed') return t('Failed');
+  if (group.kind === 'compact') return group.status === 'compacted' ? t('Compact') : t('Compacting');
   if (group.status === 'retrying')
-    return group.total === null ? 'Retrying' : `Retrying ${group.attempt ?? 1}/${group.total}`;
-  return 'Processing';
+    return group.total === null ? t('Retrying') : t('Retrying {attempt}/{total}', { attempt: group.attempt ?? 1, total: group.total });
+  return t('Processing');
 }
 
 export function tagGroupEntryText(entry: ConversationEntry): string {
@@ -153,11 +154,11 @@ function delegationOf(message: ConversationEntry): TranscriptNotice | undefined 
   const source = tag.source;
   switch (tag.kind) {
     case 'request':
-      return { source, title: 'Task received' };
+      return { source, title: t('Task received') };
     case 'completed':
-      return { source, title: 'Task completed' };
+      return { source, title: t('Task completed') };
     case 'failed':
-      return { source, title: 'Task failed' };
+      return { source, title: t('Task failed') };
   }
 }
 
@@ -171,7 +172,7 @@ function alarmDelay(message: ConversationEntry): string | undefined {
   let remaining = seconds;
   for (const [unit, size] of [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]] as const) {
     const count = Math.floor(remaining / size);
-    if (count) parts.push(`${count}${unit}`);
+    if (count) parts.push(t(`{count}${unit}`, { count }));
     remaining %= size;
   }
   return parts.join(' ');
@@ -194,7 +195,7 @@ export function buildTranscriptRows(messages: readonly DisplayMessage[]): Transc
     if (message.role === 'user') {
       const delegation = delegationOf(message);
       const delay = alarmDelay(message);
-      const notice = delegation ?? (delay ? { title: 'Alarm fired', source: delay } : undefined);
+      const notice = delegation ?? (delay ? { title: t('Alarm fired'), source: delay } : undefined);
       if (notice) {
         const kind = delegation ? 'delegation' : 'alarm';
         // Strip the model-only header on a display copy, never in stored history.
@@ -267,9 +268,9 @@ export function collapsedGroupPreview(
   if (!row) return null;
   if (row.kind === 'thinking') return { kind: 'thinking', text: thinkingSummary(row.message) };
   if (row.kind === 'tool')
-    return { kind: 'tool', text: row.tool ? toolCallLabel(row.tool) : 'Tool call' };
+    return { kind: 'tool', text: row.tool ? toolCallLabel(row.tool) : t('Tool call') };
   if (row.kind === 'toolResult')
-    return { kind: 'toolResult', text: row.message.toolName || 'Tool result' };
+    return { kind: 'toolResult', text: row.message.toolName || t('Tool result') };
   if (row.kind === 'tagGroup')
     return { kind: 'tagGroup', text: tagGroupLabel(row.message.tagGroup) };
   return null;
@@ -279,7 +280,7 @@ export function collapsedGroupSummary(
   group: Pick<CollapsedGroupInfo, 'toolCount' | 'preview'>,
   expanded = false,
 ): string {
-  const count = group.toolCount === 1 ? '1 tool call' : `${group.toolCount} tool calls`;
+  const count = group.toolCount === 1 ? t('1 tool call') : t('{count} tool calls', { count: group.toolCount });
   if (expanded || !group.preview) return count;
   return `${count}${previewSeparator}${group.preview.text}`;
 }

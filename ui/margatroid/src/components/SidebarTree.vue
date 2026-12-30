@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '@/i18n';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   Archive,
@@ -107,7 +108,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="sidebar-tree">
-    <ul v-if="model.workspaces.length" class="tree-list" role="tree" aria-label="Workspaces">
+    <ul v-if="model.workspaces.length" class="tree-list" role="tree" :aria-label="t('Workspaces')">
       <li
         v-for="workspace in model.workspaces"
         :key="workspace.key"
@@ -137,7 +138,7 @@ onBeforeUnmount(() => {
             <button
               class="tree-action"
               type="button"
-              title="Add Agent"
+              :title="t('Add Agent')"
               :disabled="pending || offline"
               @click="emit('addAgent', workspace.address)"
             >
@@ -146,7 +147,7 @@ onBeforeUnmount(() => {
             <button
               class="tree-action"
               type="button"
-              title="Workspace actions"
+              :title="t('Workspace actions')"
               :disabled="pending || offline"
               @click="toggleMenu(workspace)"
             >
@@ -155,33 +156,33 @@ onBeforeUnmount(() => {
             <div v-if="menuAddress === workspace.address" class="workspace-action-menu" @click.stop>
               <template v-if="workspaceMode === 'menu'">
                 <button type="button" @click="openRename(workspace)">
-                  <Pencil :size="13" /> Rename alias
+                  <Pencil :size="13" /> {{ t('Rename alias') }}
                 </button>
                 <button
                   type="button"
                   class="workspace-action-menu-danger"
                   @click="workspaceMode = 'delete'"
                 >
-                  <Trash2 :size="13" /> Delete workspace
+                  <Trash2 :size="13" /> {{ t('Delete workspace') }}
                 </button>
               </template>
               <form v-else-if="workspaceMode === 'rename'" @submit.prevent="saveRename(workspace)">
-                <input v-model="workspaceAlias" class="field-input" placeholder="Workspace alias" />
+                <input v-model="workspaceAlias" class="field-input" :placeholder="t('Workspace alias')" />
                 <div>
-                  <button type="button" @click="workspaceMode = 'menu'">Cancel</button
-                  ><button type="submit">Save</button>
+                  <button type="button" @click="workspaceMode = 'menu'">{{ t('Cancel') }}</button
+                  ><button type="submit">{{ t('Save') }}</button>
                 </div>
               </form>
               <template v-else>
-                <p>Delete this workspace and all managed Agent data?</p>
+                <p>{{ t('Delete this workspace and all managed Agent data?') }}</p>
                 <div>
-                  <button type="button" @click="workspaceMode = 'menu'">Cancel</button
+                  <button type="button" @click="workspaceMode = 'menu'">{{ t('Cancel') }}</button
                   ><button
                     type="button"
                     class="workspace-action-menu-danger"
                     @click="confirmDelete(workspace)"
                   >
-                    Delete
+                    {{ t('Delete') }}
                   </button>
                 </div>
               </template>
@@ -208,9 +209,9 @@ onBeforeUnmount(() => {
               :disabled="!agent.id"
               :title="
                 [
-                  agent.id || `${agent.name}: not running`,
-                  agent.category === 'temporary' ? 'Temporary' : (agent.category ?? ''),
-                  agent.creator?.task_id ? `task ${agent.creator.task_id}` : '',
+                  agent.id || t('{name}: not running', { name: agent.name }),
+                  agent.category === 'temporary' ? t('Temporary') : agent.category ? t(agent.category) : '',
+                  agent.creator?.task_id ? t('task {id}', { id: agent.creator.task_id }) : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -224,15 +225,15 @@ onBeforeUnmount(() => {
               <CornerDownRight v-if="agent.depth > 0" class="tree-branch" :size="12" />
               <Bot class="tree-icon" :size="15" />
               <span class="tree-name">{{ agent.name }}</span>
-              <span v-if="agent.category === 'archived'" class="tree-flag">archived</span>
-              <span v-else-if="agent.category === 'temporary'" class="tree-flag">tmp</span>
+              <span v-if="agent.category === 'archived'" class="tree-flag">{{ t('archived') }}</span>
+              <span v-else-if="agent.category === 'temporary'" class="tree-flag">{{ t('tmp') }}</span>
             </button>
             <div class="tree-actions agent-actions" @click.stop>
               <button
                 v-if="agent.category !== 'archived'"
                 class="tree-action"
                 type="button"
-                :title="agent.running ? 'Stop agent' : 'Start agent'"
+                :title="agent.running ? t('Stop agent') : t('Start agent')"
                 :disabled="pending || offline || (!agent.running && !agent.nodeName)"
                 @click="toggleAgentRun(workspace, agent)"
               >
@@ -242,7 +243,7 @@ onBeforeUnmount(() => {
               <button
                 class="tree-action"
                 type="button"
-                title="Agent actions"
+                :title="t('Agent actions')"
                 :disabled="pending || offline"
                 @click="toggleAgentMenu(workspace, agent)"
               >
@@ -255,7 +256,7 @@ onBeforeUnmount(() => {
               >
                 <template v-if="agentMode === 'menu'">
                   <button type="button" @click="agentMode = 'rename'">
-                    <Pencil :size="13" /> Rename alias
+                    <Pencil :size="13" /> {{ t('Rename alias') }}
                   </button>
                   <button
                     v-if="
@@ -267,7 +268,7 @@ onBeforeUnmount(() => {
                     type="button"
                     @click="exportAgent(workspace, agent)"
                   >
-                    <Download :size="13" /> Export agent…
+                    <Download :size="13" /> {{ t('Export agent…') }}
                   </button>
                   <button
                     v-if="agent.category === 'normal' && agent.nodeName"
@@ -275,23 +276,23 @@ onBeforeUnmount(() => {
                     class="workspace-action-menu-danger"
                     @click="archiveAgent(workspace, agent)"
                   >
-                    <Archive :size="13" /> Archive agent
+                    <Archive :size="13" /> {{ t('Archive agent') }}
                   </button>
                 </template>
                 <form v-else @submit.prevent="saveAgentAlias(workspace, agent)">
-                  <input v-model="agentAlias" class="field-input" placeholder="Agent alias" />
+                  <input v-model="agentAlias" class="field-input" :placeholder="t('Agent alias')" />
                   <div>
-                    <button type="button" @click="agentMode = 'menu'">Cancel</button
-                    ><button type="submit">Save</button>
+                    <button type="button" @click="agentMode = 'menu'">{{ t('Cancel') }}</button
+                    ><button type="submit">{{ t('Save') }}</button>
                   </div>
                 </form>
               </div>
             </div>
           </li>
-          <li v-if="!workspace.agents.length" class="sidebar-footnote">No agents registered.</li>
+          <li v-if="!workspace.agents.length" class="sidebar-footnote">{{ t('No agents registered.') }}</li>
         </ul>
       </li>
     </ul>
-    <div v-else class="sidebar-empty"><span>No workspaces loaded.</span></div>
+    <div v-else class="sidebar-empty"><span>{{ t('No workspaces loaded.') }}</span></div>
   </div>
 </template>
