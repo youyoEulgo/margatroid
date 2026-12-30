@@ -56,10 +56,14 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
         function margatroid.data:encode(format,value)return callbacks.data_encode(format,value)end
         function margatroid.data:decode(format,value)return callbacks.data_decode(format,value)end
         margatroid.data.null=callbacks.data_null
+        function margatroid:current_agent() return self end
+        function margatroid:run(command) return command() end
+        margatroid.execution={config={}}
+        function margatroid.execution.config:get(...) return function() return margatroid.config:get() end end
         function margatroid.config:get(...)
             assert(select('#',...)==0)
             config_reads=config_reads+1
-            if key=='' then return nil,{message='private-config-error'} end
+            if key=='' then error('private-config-error') end
             return {web={deepseek={api_key=key}}}
         end
         margatroid.http.request=callbacks.http

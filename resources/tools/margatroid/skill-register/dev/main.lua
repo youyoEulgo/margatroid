@@ -178,8 +178,7 @@ end
 
 -- Replace the whole startup array only when adding a new registration.
 local function persist_registration(context, replay_arguments)
-    local config, err = margatroid.config:get()
-    if not config then error(err.message or tostring(err), 0) end
+    local config = margatroid:current_agent():run(margatroid.execution.config:get())
     local custom = config.initialization and config.initialization.custom
     if type(custom) ~= "table" or margatroid.data:encode("json", custom):sub(1, 1) ~= "[" then
         error("initialization.custom must be an array", 0)
@@ -190,8 +189,7 @@ local function persist_registration(context, replay_arguments)
             and margatroid.data:decode("json", item.arguments).path == replay_arguments.path then return end
     end
     custom[#custom + 1] = replay
-    local saved, save_error = margatroid.config:set("initialization.custom", custom)
-    if not saved then error(save_error.message or tostring(save_error), 0) end
+    margatroid:current_agent():run(margatroid.execution.config:set("initialization.custom", custom))
 end
 
 local function register_skill(arguments, context)

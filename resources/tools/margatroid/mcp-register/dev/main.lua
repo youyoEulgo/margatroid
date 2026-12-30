@@ -104,8 +104,7 @@ end
 
 
 local function custom_initialization()
-    local config, err = margatroid.config:get()
-    if not config then error(err.message or tostring(err), 0) end
+    local config = margatroid:current_agent():run(margatroid.execution.config:get())
     local custom = config.initialization and config.initialization.custom
     if type(custom) ~= "table" or object(custom) then error("initialization.custom must be an array", 0) end
     return custom
@@ -148,8 +147,7 @@ local function persist_registration(replay, replacing)
         end
         custom[#custom + 1] = replay
     end
-    local saved, err = margatroid.config:set("initialization.custom", custom)
-    if not saved then error(err.message or tostring(err), 0) end
+    margatroid:current_agent():run(margatroid.execution.config:set("initialization.custom", custom))
 end
 
 local function prepare_registration(arguments, context, state, binding)

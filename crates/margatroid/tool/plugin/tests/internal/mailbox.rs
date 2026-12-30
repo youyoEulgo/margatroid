@@ -17,7 +17,7 @@ fn driver_wait_host_request_does_not_block_workspace_task_mailbox() {
         "driver-mailbox",
         r#"
 function execute(arguments)
- local agent=margatroid.agent:create({node_name='mailbox',project_root=arguments.project_root,config_path=arguments.config_path,ui_path=arguments.ui_path})
+ local agent=margatroid:create_agent({node_name='mailbox',project_root=arguments.project_root,config_path=arguments.config_path,ui_path=arguments.ui_path})
  margatroid.task:return_result('ready')
  local which,value=margatroid:wait_any({wake=function() margatroid:wait(agent.address) end,inbox=function() return margatroid.task:receive() end})
  assert(which=='inbox' and value=='mailbox-message')

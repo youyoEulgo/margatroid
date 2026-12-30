@@ -26,8 +26,9 @@ local function run(arguments, context)
     if type(address) ~= "string" or address == "" then
         return { ok = false, content = "web_fetch requires a calling Agent." }
     end
-    local config, err = margatroid.config:get()
-    if err or type(config) ~= "table" then
+    local agent = margatroid:current_agent()
+    local ok, config = pcall(agent.run, agent, margatroid.execution.config:get())
+    if not ok or type(config) ~= "table" then
         return { ok = false, content = "Cannot read the calling Agent configuration." }
     end
     local web = config.web

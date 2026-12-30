@@ -41,7 +41,7 @@ enum Op {
     Evaluate(String, Vec<Token>),
     Materialize(String, Vec<Window>),
     FromTable(Value),
-    Host(HostOperation, Option<Id>, Option<String>),
+    Host(HostOperation, String),
     BlockTransaction(String, Vec<(HostOperation, Option<Input>)>),
 }
 
@@ -200,7 +200,7 @@ impl Session {
 
     async fn route(
         &self,
-        expected: Option<String>,
+        expected: String,
     ) -> Result<crate::services::MessageRoute, MessageFailure> {
         let (gateway, source, target, session) = host_request(&self.world, |reply| {
             HostRequest::Message(
@@ -221,17 +221,8 @@ impl Session {
         Ok((gateway, source, target, session))
     }
 
-    async fn host(
-        &self,
-        op: HostOperation,
-        id: Option<Id>,
-        expected: Option<String>,
-    ) -> Result<HostReply, MessageFailure> {
-        let message = id
-            .map(|id| self.get(id))
-            .transpose()
-            .map_err(|e| MessageFailure::new("InvalidArguments", e.to_string()))?;
-        let action = lua_runtime_core::decode_host_action!(op, message, HostAction)
+    async fn host(&self, op: HostOperation, expected: String) -> Result<HostReply, MessageFailure> {
+        let action = lua_runtime_core::decode_host_action!(op, HostAction)
             .ok_or_else(|| MessageFailure::new("InvalidArguments", "invalid host operation"))?;
         self.submit(action, expected).await
     }
@@ -239,7 +230,7 @@ impl Session {
     async fn submit(
         &self,
         action: HostAction,
-        expected: Option<String>,
+        expected: String,
     ) -> Result<HostReply, MessageFailure> {
         let (gateway, source, target, _) = self.route(expected).await?;
         let count = match &action {
@@ -342,7 +333,7 @@ impl Session {
                     step,
                     input: self.input(input)?,
                 };
-                let reply = match self.submit(action, Some(expected)).await {
+                let reply = match self.submit(action, expected).await {
                     Ok(HostReply::Message(id, _)) => {
                         let msg = self.get(id)?;
                         match tokio::task::spawn_blocking(move || msg.export_json())
@@ -369,7 +360,7 @@ impl Session {
                 let expr = expression(tokens)?;
                 let single = expr.is_single();
                 let result = async {
-                    let (gateway, source, target, _) = self.route(Some(expected)).await?;
+                    let (gateway, source, target, _) = self.route(expected).await?;
                     gateway
                         .call(
                             source,
@@ -391,10 +382,7 @@ impl Session {
             }
             Op::Materialize(expected, window) => {
                 let reply = self
-                    .submit(
-                        HostAction::Materialize(self.select(window)?),
-                        Some(expected),
-                    )
+                    .submit(HostAction::Materialize(self.select(window)?), expected)
                     .await
                     .unwrap_or_else(|e| HostReply::Failure(failure("materialize", e)));
                 return serde_json::to_value(reply).map_err(invalid);
@@ -419,14 +407,14 @@ impl Session {
                     );
                 }
                 let reply = self
-                    .submit(HostAction::BlockTransaction(statements), Some(expected))
+                    .submit(HostAction::BlockTransaction(statements), expected)
                     .await
                     .unwrap_or_else(|e| HostReply::Failure(failure("host", e)));
                 return serde_json::to_value(reply).map_err(invalid);
             }
-            Op::Host(op, id, expected) => {
+            Op::Host(op, expected) => {
                 let reply = self
-                    .host(op, id, expected)
+                    .host(op, expected)
                     .await
                     .unwrap_or_else(|e| HostReply::Failure(failure("host", e)));
                 return serde_json::to_value(reply).map_err(invalid);
@@ -580,13 +568,12 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
     }));
     lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
         |input| {
-            input.is::<Remote>()
-                || input.borrow::<Expr>().is_ok_and(|expr| {
-                    expr.1
-                        .references()
-                        .iter()
-                        .all(|key| matches!(key, mcl_core::Reference::Block(_)))
-                })
+            input.borrow::<Expr>().is_ok_and(|expr| {
+                expr.1
+                    .references()
+                    .iter()
+                    .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+            })
         },
     ));
     install_operations(lua, callbacks, move |lua, address, command| {
@@ -633,15 +620,10 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                     uploads.push(lease);
                     return Ok(Input::Messages(id));
                 }
-                Ok(Input::Messages(remote(obj)?.id().await?))
+                Err(Error::runtime("expected typed message input"))
             };
             let mut uploads = Vec::new();
             let request = async {
-                let expected = || {
-                    address
-                        .clone()
-                        .ok_or_else(|| Error::runtime("missing Agent"))
-                };
                 let op = match &command {
                     Command::Call {
                         name,
@@ -651,7 +633,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         mcl_core::EffectStep::parse(name, options.clone())
                             .map_err(Error::runtime)?;
                         Op::Invoke(
-                            expected()?,
+                            address,
                             (name.to_string(), options.clone()),
                             encode(input, &mut uploads).await?,
                         )
@@ -661,18 +643,12 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         if !Arc::ptr_eq(&client, &expr.0) {
                             return Err(Error::runtime("different expression targets"));
                         }
-                        Op::Evaluate(expected()?, expr.2.clone())
+                        Op::Evaluate(address, expr.2.clone())
                     }
                     Command::Materialize(view, _) => {
-                        Op::Materialize(expected()?, window(view.clone()).await?)
+                        Op::Materialize(address, window(view.clone()).await?)
                     }
-                    Command::Single((op, input)) => {
-                        let id = match input {
-                            Some(obj) => Some(remote(obj)?.id().await?),
-                            None => None,
-                        };
-                        Op::Host(op.clone(), id, address)
-                    }
+                    Command::Single(op) => Op::Host(op.clone(), address),
                     Command::Transaction(ops) => {
                         let mut statements = Vec::with_capacity(ops.len());
                         for (op, input) in ops {
@@ -682,10 +658,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                             };
                             statements.push((op.clone(), value));
                         }
-                        Op::BlockTransaction(
-                            address.ok_or_else(|| Error::runtime("missing Agent"))?,
-                            statements,
-                        )
+                        Op::BlockTransaction(address, statements)
                     }
                 };
                 client.request(op).await

@@ -135,13 +135,12 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
     }));
     lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
         |input| {
-            input.is::<Bound<MessageSequence>>()
-                || input.borrow::<Bound<Expression>>().is_ok_and(|expr| {
-                    expr.1
-                        .references()
-                        .iter()
-                        .all(|key| matches!(key, mcl_core::Reference::Block(_)))
-                })
+            input.borrow::<Bound<Expression>>().is_ok_and(|expr| {
+                expr.1
+                    .references()
+                    .iter()
+                    .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+            })
         },
     ));
     install_operations(lua, callbacks, move |lua, address, command| {
@@ -149,21 +148,10 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
         async move {
             use lua_runtime_core::host::execution::Command;
             use mcl_core::{BlockInput, BlockOperation};
-            if address
-                .as_deref()
-                .zip(target.address())
-                .is_some_and(|(a, b)| a != b)
-            {
+            if target.address().is_some_and(|expected| address != expected) {
                 return Err(Error::runtime("different Agent target"));
             }
             let mut remaining = 65536usize;
-            let sequence = |object: AnyUserData| {
-                let bound = object.borrow::<Bound<MessageSequence>>()?;
-                if !Arc::ptr_eq(&target, &bound.0) {
-                    return Err(Error::runtime("different message targets"));
-                }
-                Ok(bound.1.clone())
-            };
             use lua_runtime_core::host::message as typed;
             let select = |v: typed::View| -> Result<MessageSequence> {
                 let mut parts = Vec::with_capacity(v.0.len());
@@ -188,10 +176,8 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                     typed::origin(&obj).or_else(|| typed::view(&obj).map(|v| v.0))
                 {
                     select(v)?
-                } else if typed::is_value(&obj) {
-                    typed::sequence(&obj)?
                 } else {
-                    sequence(obj)?
+                    typed::sequence(&obj)?
                 };
                 Ok(BlockInput::Messages(rows))
             };
@@ -261,11 +247,8 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                         Err(e) => Ok(Err(failure("materialize", e))),
                     };
                 }
-                Command::Single((op, input)) => {
-                    let message = input.map(sequence).transpose()?;
-                    lua_runtime_core::decode_host_action!(op, message, HostAction)
-                        .ok_or_else(|| Error::runtime("invalid host operation"))?
-                }
+                Command::Single(op) => lua_runtime_core::decode_host_action!(op, HostAction)
+                    .ok_or_else(|| Error::runtime("invalid host operation"))?,
                 Command::Transaction(ops) => {
                     let mut statements = Vec::with_capacity(ops.len());
                     for (op, arg) in ops {

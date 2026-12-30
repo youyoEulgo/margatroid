@@ -213,8 +213,8 @@ const DRIVER: &str = r#"
 function configure() return {timeout_ms=0} end
 function execute(args)
  local context=margatroid.context
- local agent=margatroid.agent:create({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
- assert(margatroid.agent:ready())
+ local agent=margatroid:create_agent({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
+ agent:run(margatroid.execution.driver:ready())
  margatroid.task:return_result(agent.address)
  margatroid.task:receive()
 end

@@ -20,7 +20,7 @@ function configure() return {timeout_ms=0} end
 function execute(args)
  local context=margatroid.context
  assert(context.temp_dir==nil and context.data_dir==nil)
- assert(not pcall(function()margatroid.agent:create({owner='forged',node_name='invalid'})end))
+ assert(not pcall(function()margatroid:create_agent({owner='forged',node_name='invalid'})end))
  local agent=margatroid:create_agent({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=args.config_path or context.resource_dir..'/setting.toml',ui_path=args.ui_path or context.resource_dir..'/ui'})
  local function user(content)
   return margatroid.message:user(content)
@@ -313,9 +313,9 @@ function execute(args)
  local context=margatroid.context
  local addresses={}
  for _,name in ipairs({'alpha','beta'})do
-  local a=margatroid.agent:create({node_name=name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
-  local ready,err=margatroid.agent:ready()
-  if name=='alpha' then assert(ready and not err)
+  local a=margatroid:create_agent({node_name=name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
+  local ready,err=pcall(a.run,a,margatroid.execution.driver:ready())
+  if name=='alpha' then assert(ready and err==true)
   else assert(not ready and err.kind=='Unavailable') end
   addresses[#addresses+1]=a.address
  end

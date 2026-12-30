@@ -192,7 +192,16 @@ impl Fixture {
                             Ok(HostOutput::Value(json!(true)))
                         }
                         HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
-                        HostAction::Create { .. }
+                        HostAction::BlockTransaction(ref ops)
+                            if matches!(
+                                ops.as_slice(),
+                                [mcl_core::BlockOperation::Clear { .. }]
+                            ) =>
+                        {
+                            Err(MessageFailure::new("MissingBlock", "not found"))
+                        }
+                        HostAction::BlockTransaction(_)
+                        | HostAction::Create { .. }
                         | HostAction::Snapshot { .. }
                         | HostAction::Snapshots
                         | HostAction::Restore { .. }
@@ -336,7 +345,7 @@ async fn draining_rejects_start_before_vm_execution() {
 async fn draining_still_joins_an_active_vm_before_stop_reply() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); while true do end")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); while true do end")
         .await
         .unwrap();
     fixture
@@ -375,7 +384,7 @@ async fn starts_on_owned_thread_binds_source_and_stops_without_closing_workspace
         "record".into(),
         LuaBinding::Function(Arc::new(RecordThread(threads.clone()))),
     );
-    let mut receiver = fixture.start_request("assert(io ~= nil and os ~= nil and package ~= nil); assert(load ~= nil and loadfile ~= nil and dofile ~= nil); record(); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("assert(io ~= nil and os ~= nil and package ~= nil); assert(load ~= nil and loadfile ~= nil and dofile ~= nil); record(); margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     assert_ne!(threads.lock().unwrap()[0], std::thread::current().id());
     let host_calls = fixture.host_calls.lock().unwrap().clone();
@@ -464,7 +473,7 @@ async fn compile_error_early_exit_and_host_panic_settle_start_after_cleanup() {
                 .is_none()
         );
         let instance = fixture
-            .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+            .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
             .await
             .unwrap();
         fixture.stop(instance).await.unwrap();
@@ -485,12 +494,12 @@ impl LuaHostFunction for PanicHost {
 async fn old_instances_cannot_ready_wake_or_stop_a_restarted_vm() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let old = fixture
-        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     fixture.stop(old.clone()).await.unwrap();
     let current = fixture
-        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     assert_ne!(old.start_id, current.start_id);
@@ -523,7 +532,7 @@ async fn old_instances_cannot_ready_wake_or_stop_a_restarted_vm() {
 async fn duplicate_stop_consumes_original_ended_receiver_only_once() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     let mut first = fixture.stop_request(instance.clone());
@@ -609,7 +618,7 @@ async fn standalone_vm_does_not_require_or_replace_workspace_execution_component
         .world_mut()
         .insert_component(fixture.owner, tasks.clone());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     fixture.stop(instance).await.unwrap();
@@ -650,7 +659,7 @@ async fn host_bridge_preserves_empty_arrays_nulls_and_rejects_mixed_sparse_cycli
         "bridge".into(),
         LuaBinding::Function(Arc::new(Bridge(calls.clone()))),
     );
-    let mut receiver = fixture.start_request("local value = bridge(); bridge(value); assert(not pcall(bridge, {[1]=true,x=true})); assert(not pcall(bridge, {[2]=true})); local cycle = {}; cycle.self=cycle; assert(not pcall(bridge, cycle)); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("local value = bridge(); bridge(value); assert(not pcall(bridge, {[1]=true,x=true})); assert(not pcall(bridge, {[2]=true})); local cycle = {}; cycle.self=cycle; assert(not pcall(bridge, cycle)); margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     let values = calls.lock().unwrap().clone();
     assert_eq!(values.len(), 1);
@@ -668,29 +677,31 @@ async fn driver_state_notifications_and_snapshot_arguments() {
     let instance = fixture
         .start(
             r#"
-        local a,b = margatroid.agent,margatroid.block
-        local function invalid(v,e) assert(v==nil and e.kind=='InvalidArguments') end
-        invalid(a:set_driver_state())
-        invalid(a:set_driver_state(42))
-        invalid(a:notify({1,2}))
-        invalid(b:create('ctx', {}))
-        invalid(b:create({'a', 1}))
-        invalid(b:create({[1]='a', [3]='c'}))
-        invalid(b:create({'a', extra='b'}))
-        invalid(b:snapshots('ctx'))
-        invalid(b:restore('ctx', 1))
-        invalid(b:restore(-1))
-        local function success(v,e) assert(v==true and e==nil) end
-        success(a:set_driver_state({step=1}))
-        success(a:set_driver_state(nil))
-        success(a:notify({}))
-        assert(b:create('ctx'))
-        assert(b:snapshot())
-        assert(b:snapshot('saved'))
-        assert(b:snapshots())
-        assert(b:restore(7))
-        assert(b:create({'a', 'b', 'a'}))
-        assert(a:ready())
+        local agent,exc=margatroid:current_agent(),margatroid.execution
+        local a,b,s=exc.driver,exc.block,exc.snapshot
+        for _, invalid in ipairs({
+            function() a:set_state() end,
+            function() a:set_state(42) end,
+            function() a:notify({1,2}) end,
+            function() b:create('ctx', {}) end,
+            function() b:create({'a', 1}) end,
+            function() b:create({[1]='a', [3]='c'}) end,
+            function() b:create({'a', extra='b'}) end,
+            function() s:list('ctx') end,
+            function() s:restore('ctx', 1) end,
+            function() s:restore(-1) end,
+        }) do assert(not pcall(invalid)) end
+        local function run(command) assert(agent:run(command)==true) end
+        run(a:set_state({step=1}))
+        run(a:set_state(nil))
+        run(a:notify({}))
+        run(b:create('ctx'))
+        run(s:create())
+        run(s:create('saved'))
+        run(s:list())
+        run(s:restore(7))
+        run(b:create({'a', 'b', 'a'}))
+        run(a:ready())
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -699,14 +710,16 @@ async fn driver_state_notifications_and_snapshot_arguments() {
     let calls = fixture.host_calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 10);
     assert!(
-        matches!(&calls[8].action, HostAction::Create { blocks } if blocks == &["a", "b", "a"])
+        matches!(&calls[8].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [mcl_core::BlockOperation::Create { blocks }] if blocks == &["a", "b", "a"]))
     );
     assert!(
         matches!(&calls[0].action, HostAction::SetDriverState(Some(v)) if *v == json!({"step":1}))
     );
     assert!(matches!(calls[1].action, HostAction::SetDriverState(None)));
     assert!(matches!(&calls[2].action, HostAction::Notify(v) if *v == json!({})));
-    assert!(matches!(&calls[3].action, HostAction::Create { blocks } if blocks == &["ctx"]));
+    assert!(
+        matches!(&calls[3].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [mcl_core::BlockOperation::Create { blocks }] if blocks == &["ctx"]))
+    );
     assert!(matches!(
         calls[4].action,
         HostAction::Snapshot { name: None }
@@ -724,12 +737,11 @@ async fn host_passes_json_parameters_and_rejects_foreign_entity_targets() {
     let instance = fixture
         .start(
             r#"
-        assert(margatroid.config:set('probe', {{value=42}, {}}))
-        local result, err = margatroid.config:get()
-        assert(not err and result.value == 42)
-        local foreign, failure = margatroid.config:get('agent:missing/target:dev')
-        assert(not foreign and failure.kind == 'InvalidArguments')
-        assert(margatroid.agent:ready())
+        local agent,exc=margatroid:current_agent(),margatroid.execution
+        agent:run(exc.config:set('probe', {{value=42}, {}}))
+        assert(agent:run(exc.config:get()).value == 42)
+        assert(not pcall(function() exc.config:get('agent:missing/target:dev') end))
+        agent:run(exc.driver:ready())
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -763,7 +775,7 @@ async fn require_only_resolves_injected_modules() {
             LuaValue::Integer(42),
         )]))),
     );
-    let mut receiver = fixture.start_request("assert(require('provided').value == 42); assert(not pcall(require, 'os')); assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')", environment);
+    let mut receiver = fixture.start_request("assert(require('provided').value == 42); assert(not pcall(require, 'os')); margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')", environment);
     let instance = drive(&mut fixture.app, &mut receiver).await.unwrap();
     fixture.stop(instance).await.unwrap();
     fixture.close().await;
@@ -773,7 +785,7 @@ async fn require_only_resolves_injected_modules() {
 async fn instruction_hook_cancels_running_lua_without_wait_or_host_calls() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); while true do end")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); while true do end")
         .await
         .unwrap();
     fixture.stop(instance).await.unwrap();
@@ -784,7 +796,7 @@ async fn instruction_hook_cancels_running_lua_without_wait_or_host_calls() {
 async fn natural_exit_is_reported_and_thread_is_joined_automatically() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); error('after-ready')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); error('after-ready')")
         .await
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -815,7 +827,7 @@ async fn natural_exit_is_reported_and_thread_is_joined_automatically() {
 async fn duplicate_start_is_rejected_and_original_instance_remains() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
-        .start("assert(margatroid.agent:ready()); margatroid:wait('/test/runtime')")
+        .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); margatroid:wait('/test/runtime')")
         .await
         .unwrap();
     assert_eq!(
@@ -937,7 +949,7 @@ async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
             assert(not result and err.stage == 'eval' and err.kind == kind)
             assert(type(err.message) == 'string' and not err.retryable)
         end
-        local cleared, failure = margatroid.block:clear('missing')
+        local cleared, failure = pcall(agent.run,agent,exc.block:clear('missing'))
         assert(not cleared and failure.stage == 'host' and failure.kind == 'MissingBlock')
         for _, args in ipairs({{}, {''}, {true}, {'ctx', 'extra'}}) do
             assert(not pcall(function() margatroid.message:expression(table.unpack(args)) end))
@@ -948,7 +960,7 @@ async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
         end
         local result = agent:run(exc.message:eval(margatroid.message:expression('ctx')))
         assert(agent:run(exc.message:materialize(result))[0]:content() == 'after error')
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         while true do margatroid:wait('/test/runtime') end
     "#).await.unwrap();
     assert!(fixture.exits.lock().unwrap().is_empty());
@@ -997,10 +1009,10 @@ async fn shared_host_logs_use_current_turn_and_do_not_log_caught_faults_or_cance
         assert(not pcall(function() margatroid:log('info', 'explicit null', margatroid.data.null) end))
         margatroid:log('info', 'first', {answer=42})
         margatroid:log('debug', 'empty details', {})
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
         margatroid:log('warn', 'second')
-        assert(margatroid.config:get())
+        assert(margatroid:current_agent():run(margatroid.execution.config:get()))
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -1126,7 +1138,7 @@ async fn driver_can_use_shared_data_files_processes_and_wait_any() {
         local running = margatroid.process:start(fixture, {'stream'})
         running:write('still running')
         assert(running:read().data == 'still running')
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
     "#, environment);
     let instance = drive(&mut fixture.app, &mut reply).await.unwrap();
@@ -1188,7 +1200,7 @@ async fn stop_reaps_driver_process_before_ended_acknowledgement() {
         r#"
         local process = margatroid.process:start('/bin/sh', {'-c', 'echo $$; exec cat'})
         record_process(process:read().data)
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
     "#,
         environment,
@@ -1262,7 +1274,7 @@ async fn driver_host_denies_tools_and_tasks_and_keeps_context_and_namespaces_rea
         context.kind='tool'
         assert(margatroid.context.kind == 'driver')
         assert(margatroid.data.null ~= nil)
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
     "#,
         )
@@ -1363,7 +1375,7 @@ async fn standalone_http_posts_raw_bytes_and_preserves_non_success_response() {
         local values={{}}
         for _,header in ipairs(response.headers)do if header.name=='x-test' then values[#values+1]=header.value end end
         assert(#values==2 and values[1]=='one' and values[2]=='two')
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
     "#
     );
@@ -1424,7 +1436,7 @@ async fn standalone_http_timeout_releases_request() {
         function execute()
             local ok,error=pcall(function() return margatroid.http:request({{url={url:?},timeout_ms=100}}) end)
             assert(not ok and tostring(error):lower():find('timeout'))
-            assert(margatroid.agent:ready())
+            margatroid:current_agent():run(margatroid.execution.driver:ready())
             margatroid:wait('/test/runtime')
         end
     "#
@@ -1497,7 +1509,7 @@ async fn stopping_standalone_vm_releases_inflight_http_response() {
     let instance = fixture
         .start(&format!(
             r#"
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid.http:request({{url={url:?},timeout_ms=30000}})
         error('cancelled request resumed normally')
     "#
@@ -1557,7 +1569,7 @@ async fn agent_info_standalone_bridge_preserves_target_identity_and_null_model()
         assert(info.inference==margatroid.data.null and info.model==margatroid.data.null)
         assert(info.turn==margatroid.data.null and #info.tools==0)
         assert(not pcall(function()margatroid.agent:info('/foreign')end))
-        assert(margatroid.agent:ready())
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
         margatroid:wait('/test/runtime')
     "#,
         )

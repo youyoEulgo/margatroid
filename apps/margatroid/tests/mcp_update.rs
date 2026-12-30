@@ -30,10 +30,17 @@ fn fixture() -> (Lua, Table) {
         function margatroid.data:decode(format,value) assert(format=='json');return decode(value) end
         function margatroid.files:read(path) assert(path==ctx.resource_dir..ctx.platform.separator..'input.schema.json');return '{"type":"object"}' end
         config_json='{"initialization":{"custom":[]}}'
+        function margatroid:current_agent() return self end
+        function margatroid:run(command) return command() end
+        margatroid.execution={config={}}
+        function margatroid.execution.config:get(...) return function() return margatroid.config:get() end end
         function margatroid.config:get() return decode(config_json) end
+        function margatroid.execution.config:set(path,value)
+            return function() return margatroid.config:set(path,value) end
+        end
         function margatroid.config:set(path,value)
             assert(path=='initialization.custom')
-            if fail_save then return nil,{message='save failed'} end
+            if fail_save then error('save failed',0) end
             writes=writes+1; config_json=encode({initialization={custom=value}});return true
         end
         function margatroid.task:finish(target)

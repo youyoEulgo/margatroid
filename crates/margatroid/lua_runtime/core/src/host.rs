@@ -131,15 +131,11 @@ enum NamespaceKind {
     Tools,
     Task,
     Workspace,
-    Block,
-    Config,
-    Inference,
-    Turn,
     Message,
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 11] = [
         Self::Files,
         Self::Data,
         Self::Text,
@@ -149,10 +145,6 @@ impl NamespaceKind {
         Self::Tools,
         Self::Task,
         Self::Workspace,
-        Self::Block,
-        Self::Config,
-        Self::Inference,
-        Self::Turn,
         Self::Message,
         Self::Agent,
     ];
@@ -167,10 +159,6 @@ impl NamespaceKind {
             Self::Tools => "tools",
             Self::Task => "task",
             Self::Workspace => "workspace",
-            Self::Block => "block",
-            Self::Config => "config",
-            Self::Inference => "inference",
-            Self::Turn => "turn",
             Self::Message => "message",
             Self::Agent => "agent",
         }
@@ -183,51 +171,6 @@ struct HostNamespace {
 }
 const ROOT_METHODS: &[&str] = &["log", "wait_any", "wait"];
 type Method = (NamespaceKind, &'static str, &'static str, bool);
-const OPERATIONS: &[Method] = &[
-    (NamespaceKind::Block, "create", "block_create", true),
-    (NamespaceKind::Block, "append", "block_append", true),
-    (NamespaceKind::Block, "set", "block_set", true),
-    (NamespaceKind::Block, "insert", "block_insert", true),
-    (NamespaceKind::Block, "remove", "block_remove", true),
-    (NamespaceKind::Block, "move", "block_move", true),
-    (NamespaceKind::Block, "clear", "block_clear", true),
-    (NamespaceKind::Block, "take", "block_take", true),
-    (NamespaceKind::Block, "snapshot", "block_snapshot", true),
-    (NamespaceKind::Block, "snapshots", "block_snapshots", true),
-    (NamespaceKind::Block, "restore", "block_restore", true),
-    (NamespaceKind::Config, "get", "config_get", true),
-    (NamespaceKind::Config, "set", "config_set", true),
-    (NamespaceKind::Config, "delete", "config_delete", true),
-    (
-        NamespaceKind::Inference,
-        "set_model",
-        "inference_set_model",
-        true,
-    ),
-    (NamespaceKind::Tools, "import", "tools_import", true),
-    (
-        NamespaceKind::Tools,
-        "import_wrapper",
-        "tools_import_wrapper",
-        true,
-    ),
-    (
-        NamespaceKind::Tools,
-        "set_wrapper",
-        "tools_set_wrapper",
-        true,
-    ),
-    (NamespaceKind::Turn, "start", "turn_start", true),
-    (NamespaceKind::Turn, "finish", "turn_finish", true),
-    (NamespaceKind::Agent, "ready", "agent_ready", true),
-    (
-        NamespaceKind::Agent,
-        "set_driver_state",
-        "agent_set_driver_state",
-        true,
-    ),
-    (NamespaceKind::Agent, "notify", "agent_notify", true),
-];
 const NAMESPACE_METHODS: &[Method] = &[
     (
         NamespaceKind::Message,
@@ -235,7 +178,6 @@ const NAMESPACE_METHODS: &[Method] = &[
         "message_expression",
         false,
     ),
-    (NamespaceKind::Agent, "create", "agent_create", true),
     (NamespaceKind::Agent, "stop", "agent_stop", true),
     (NamespaceKind::Agent, "info", "agent_info", true),
     (NamespaceKind::Agent, "data_dir", "agent_data_dir", true),
@@ -302,10 +244,7 @@ const PEER_METHODS: &[Method] = &[
     (NamespaceKind::Task, "wait_closed", "task_wait_closed", true),
 ];
 fn namespace_methods() -> impl Iterator<Item = &'static Method> {
-    NAMESPACE_METHODS
-        .iter()
-        .chain(PEER_METHODS)
-        .chain(OPERATIONS)
+    NAMESPACE_METHODS.iter().chain(PEER_METHODS)
 }
 
 struct TaskSelf;
@@ -612,96 +551,51 @@ pub fn host_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
 
 pub fn install_operations<F, Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
 where
-    F: Fn(Lua, Option<String>, execution::Command) -> Fut + Clone + Send + 'static,
+    F: Fn(Lua, String, execution::Command) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = mlua::Result<Result<mlua::Value, Value>>> + Send + 'static,
 {
-    let run = call.clone();
     callbacks.set(
         "execution_run",
         lua.create_async_function(move |lua, args: MultiValue| {
-            let run = run.clone();
+            let run = call.clone();
             async move {
                 let (address, command) = execution::submission(args)?;
-                match run(lua.clone(), Some(address), command).await? {
+                match run(lua.clone(), address, command).await? {
                     Ok(value) => Ok((value, mlua::Value::Nil)),
                     Err(error) => Ok((mlua::Value::Nil, data::to_lua(&lua, error)?)),
                 }
             }
         })?,
     )?;
-    for &(_, _, key, _) in OPERATIONS {
-        let call = call.clone();
-        let callback = lua.create_async_function(move |lua, args| {
-            let call = call.clone();
-            async move {
-                let result = match operation(&lua, key, args) {
-                    Ok((op, msg)) => {
-                        call(lua.clone(), None, execution::Command::Single((op, msg))).await
-                    }
-                    Err(e) => Err(e),
-                };
-                let error = match result {
-                    Ok(Ok(_)) if matches!(key, "agent_set_driver_state" | "agent_notify") => {
-                        return Ok((mlua::Value::Boolean(true), mlua::Value::Nil));
-                    }
-                    Ok(Ok(value)) => return Ok((value, mlua::Value::Nil)),
-                    Ok(Err(error)) => error,
-                    Err(e) => message_failure(
-                        "host",
-                        "InvalidArguments",
-                        &e.to_string(),
-                        false,
-                        None,
-                        None,
-                    ),
-                };
-                Ok((mlua::Value::Nil, data::to_lua(&lua, error)?))
-            }
-        })?;
-        callbacks.set(key, callback)?;
-    }
     Ok(())
 }
 
 // Expand in each adapter: this crate has no dependency on the business types.
 #[macro_export]
 macro_rules! decode_host_action {
-    ($op:expr,$message:expr,$action:ident) => {{
+    ($op:expr,$action:ident) => {{
         use $crate::host::HostOperation::*;
-        match ($op, $message) {
-            (Create(blocks), None) => Some($action::Create { blocks }),
-            (Set(block), Some(messages)) => Some($action::Set { block, messages }),
-            (Append(block), Some(messages)) => Some($action::Append { block, messages }),
-            (Insert(block, index), Some(messages)) => Some($action::Insert {
-                block,
-                index,
-                messages,
-            }),
-            (Remove(block, start, end), None) => Some($action::Remove { block, start, end }),
-            (Clear(block), None) => Some($action::Clear { block }),
-            (Move(from, to), None) => Some($action::Move { from, to }),
-            (Take(block), None) => Some($action::Take { block }),
-            (Snapshot(name), None) => Some($action::Snapshot { name }),
-            (Snapshots, None) => Some($action::Snapshots),
-            (Restore(id), None) => Some($action::Restore { id }),
-            (ConfigGet, None) => Some($action::ConfigGet),
-            (ConfigSet(path, value), None) => Some($action::ConfigSet { path, value }),
-            (ConfigDelete(path), None) => Some($action::ConfigDelete { path }),
-            (SetModel(v), None) if v.is_object() => Some($action::SetModel(v)),
-            (ImportTool(address, alias), None) => Some($action::ImportTool { address, alias }),
-            (ImportWrapper(address, alias), None) => {
-                Some($action::ImportWrapper { address, alias })
-            }
-            (SetWrapper(alias), None) => Some($action::SetWrapper(alias)),
-            (StartTurn, None) => Some($action::StartTurn),
-            (FinishTurn(turn), None) => Some($action::FinishTurn(turn)),
-            (Ready, None) => Some($action::Ready),
-            (SetDriverState(state), None)
+        match $op {
+            Take(block) => Some($action::Take { block }),
+            Snapshot(name) => Some($action::Snapshot { name }),
+            Snapshots => Some($action::Snapshots),
+            Restore(id) => Some($action::Restore { id }),
+            ConfigGet => Some($action::ConfigGet),
+            ConfigSet(path, value) => Some($action::ConfigSet { path, value }),
+            ConfigDelete(path) => Some($action::ConfigDelete { path }),
+            SetModel(v) if v.is_object() => Some($action::SetModel(v)),
+            ImportTool(address, alias) => Some($action::ImportTool { address, alias }),
+            ImportWrapper(address, alias) => Some($action::ImportWrapper { address, alias }),
+            SetWrapper(alias) => Some($action::SetWrapper(alias)),
+            StartTurn => Some($action::StartTurn),
+            FinishTurn(turn) => Some($action::FinishTurn(turn)),
+            Ready => Some($action::Ready),
+            SetDriverState(state)
                 if state.as_ref().is_none_or(|v| v.is_object() || v.is_array()) =>
             {
                 Some($action::SetDriverState(state))
             }
-            (Notify(value), None) if value.is_object() => Some($action::Notify(value)),
+            Notify(value) if value.is_object() => Some($action::Notify(value)),
             _ => None,
         }
     }};
@@ -857,8 +751,10 @@ impl Margatroid {
                 frozen.insert(key.to_owned(), function);
             }
         }
-        if let Some(run) = supplied.get::<Option<Function>>("execution_run")? {
-            frozen.insert("execution_run".into(), run);
+        for key in ["execution_run", "agent_create"] {
+            if let Some(function) = supplied.get::<Option<Function>>(key)? {
+                frozen.insert(key.into(), function);
+            }
         }
         *state = Some(frozen);
         Ok(())

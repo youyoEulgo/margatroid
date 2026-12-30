@@ -15,7 +15,7 @@ pub enum Command {
     },
     Evaluate(AnyUserData),
     Materialize(super::message::View, bool),
-    Single(Statement),
+    Single(HostOperation),
     Transaction(Vec<Statement>),
 }
 
@@ -105,7 +105,7 @@ impl UserData for Block {
             });
         }
         methods.add_method("take", |lua, _, args| {
-            Ok(Plan(Command::Single(operation(lua, "block_take", args)?)))
+            Ok(Plan(Command::Single(operation(lua, "block_take", args)?.0)))
         });
     }
 }
@@ -170,7 +170,7 @@ macro_rules! domains {
         impl UserData for $domain {
             fn add_methods<M:UserDataMethods<Self>>(methods:&mut M) {
                 $(methods.add_method($method, |lua,_,args| {
-                    if $method=="call" {call(lua,$key,args)} else {Ok(Plan(Command::Single(operation(lua,$key,args)?)))}
+                    if $method=="call" {call(lua,$key,args)} else {Ok(Plan(Command::Single(operation(lua,$key,args)?.0)))}
                 });)*
             }
         })*

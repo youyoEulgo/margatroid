@@ -152,9 +152,9 @@ fn fixture(home: &Path, address: std::net::SocketAddr) -> PathBuf {
 function configure()return {timeout_ms=0}end
 function execute(arguments)
  local context=margatroid.context
-local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
-assert(margatroid.tools:import('tool:margatroid/shutdown:dev', 'shutdown'))
-assert(margatroid.agent:ready())
+local agent=margatroid:create_agent({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
+agent:run(margatroid.execution.tools:import('tool:margatroid/shutdown:dev', 'shutdown'))
+agent:run(margatroid.execution.driver:ready())
 margatroid.task:return_result({address=agent.address})
 while true do margatroid:wait(agent.address) end
 end
@@ -526,7 +526,7 @@ async fn non_running_shutdown_case(starting: bool, name: &str) {
 function configure()return {timeout_ms=0}end
 function execute(arguments)
  local context=margatroid.context
- local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
+ local agent=margatroid:create_agent({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
  local child=margatroid.process:start('/bin/sleep',{'600'})
  margatroid.files:write('initializing','ready')
  margatroid.task:receive()
@@ -537,7 +537,7 @@ end
 function configure()return {timeout_ms=0}end
 function execute(arguments)
  local context=margatroid.context
- local agent=margatroid.agent:create({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
+ local agent=margatroid:create_agent({node_name=arguments.node_name,project_root=context.project_root,config_path=context.resource_dir..'/setting.toml',ui_path=context.resource_dir..'/ui'})
  error('intentional Driver initialization failure')
 end
 "#

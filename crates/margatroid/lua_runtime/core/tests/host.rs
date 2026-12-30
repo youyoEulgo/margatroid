@@ -187,7 +187,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(margatroid.context.argument==nil and margatroid.context.arguments==nil and margatroid.context.binding==nil)
         assert(margatroid.context.kind=='tool' and margatroid.context.identity=='trusted')
         assert(margatroid.context.null == margatroid.data.null)
-        for _,field in ipairs({'context','files','data','text','process','message','block','config','turn','inference','agent','workspace','tools','task'}) do
+        for _,field in ipairs({'context','files','data','text','process','message','agent','workspace','tools','task'}) do
             assert(not pcall(function() margatroid[field]={} end))
         end
         assert(not pcall(function() margatroid() end))
@@ -195,7 +195,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(task_write==nil and process_open==nil and args==nil and context==nil)
         assert(margatroid.data.null ~= nil)
         assert(not pcall(function() margatroid.data.null = 'changed' end))
-        for _, old in ipairs({'history','version','arguments','null','tool','process_open','await_any',
+        for _, old in ipairs({'block','config','turn','inference','mcl','history','version','arguments','null','tool','process_open','await_any',
             'read_file','write_file','read_dir','metadata','canonicalize','json_encode',
             'json_decode','yaml_encode','yaml_decode','toml_encode','toml_decode',
             'base64_encode','base64_decode'}) do
@@ -203,7 +203,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
             assert(not ok or value == nil, old)
         end
         assert(not pcall(function() margatroid.agent:wake() end))
-        for _, name in ipairs({'files','data','text','process','message','block','config','turn','inference','agent','workspace','tools','task'}) do
+        for _, name in ipairs({'files','data','text','process','message','agent','workspace','tools','task'}) do
             assert(type(margatroid[name]) == 'userdata')
             assert(margatroid[name] == margatroid[name])
             assert(not pcall(function() margatroid[name].extra = true end))
@@ -306,42 +306,9 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
         ("process", &["start"]),
         ("http", &["request"]),
         ("message", &["expression"]),
-        (
-            "block",
-            &[
-                "create",
-                "append",
-                "set",
-                "insert",
-                "remove",
-                "move",
-                "clear",
-                "take",
-                "snapshot",
-                "snapshots",
-                "restore",
-            ],
-        ),
-        ("config", &["get", "set", "delete"]),
-        ("inference", &["set_model"]),
-        ("turn", &["start", "finish"]),
-        (
-            "agent",
-            &[
-                "create",
-                "stop",
-                "data_dir",
-                "info",
-                "ready",
-                "set_driver_state",
-                "notify",
-            ],
-        ),
+        ("agent", &["stop", "data_dir", "info"]),
         ("workspace", &["agents"]),
-        (
-            "tools",
-            &["register", "import", "import_wrapper", "set_wrapper"],
-        ),
+        ("tools", &["register"]),
         (
             "task",
             &[
@@ -356,13 +323,13 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
             ],
         ),
     ];
-    assert_eq!(groups.len(), 14);
+    assert_eq!(groups.len(), 10);
     assert_eq!(
         groups
             .iter()
             .map(|(_, methods)| methods.len())
             .sum::<usize>(),
-        50
+        26
     );
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, object) = host(kind);
