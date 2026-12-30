@@ -4,6 +4,7 @@
 mod ime;
 #[path = "../../layout.rs"]
 mod layout;
+mod links;
 mod server;
 
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
@@ -103,6 +104,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
         "/__desktop/pick/{:032x}",
         u128::from_le_bytes(nonce)
     ))?;
+    getrandom::fill(&mut nonce).map_err(|_| "Could not initialize browser bridge")?;
+    let browser = url.join(&format!(
+        "/__desktop/browse/{:032x}",
+        u128::from_le_bytes(nonce)
+    ))?;
+    let link_script = include_str!("links.js")
+        .replace("__ORIGIN__", &url.origin().ascii_serialization())
+        .replace("__BROWSER__", browser.as_str());
     let picker_script = format!(
         r#"
         if (window === window.top && location.origin === '{origin}' && location.pathname === '/') {{
@@ -129,6 +138,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
         .disable_drag_drop_handler()
         .on_navigation(move |requested| allow_navigation(requested, &url))
         .initialization_script(picker_script)
+        .initialization_script(link_script)
         .on_new_window(move |requested, _| {
             if requested == picker {
                 let app = app_handle.clone();
@@ -147,6 +157,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
                                     .eval(format!("window.margatroidFolderSelected?.({value})"));
                             }
                         }
+                    }
+                });
+            } else if let Some(target) = links::destination(&requested, &browser) {
+                std::thread::spawn(move || {
+                    if let Err(error) = links::open(&target) {
+                        report(format!("无法打开默认浏览器：{error}"));
                     }
                 });
             }
