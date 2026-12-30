@@ -292,6 +292,18 @@ impl UserData for Bound<MessageSequence> {
 
 pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> {
     let target = host.clone();
+    lua.set_app_data(lua_runtime_core::host::execution::CallCheck(
+        |name, options| {
+            mcl_core::EffectStep::parse(name, options)
+                .map(|_| ())
+                .map_err(Error::runtime)
+        },
+    ));
+    lua.set_app_data(lua_runtime_core::host::execution::ExpressionCheck(|obj| {
+        obj.borrow::<Bound<Expression>>()
+            .ok()
+            .map(|v| v.1.is_single())
+    }));
     lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
         |input| {
             input.is::<Bound<MessageSequence>>()
@@ -331,7 +343,69 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                 }
                 Ok(source.1.slice(Some(v.start as i64), Some(v.end as i64)))
             };
+            let input = |obj: AnyUserData| -> Result<BlockInput> {
+                if obj.is::<Bound<Expression>>() {
+                    let expr = obj.borrow::<Bound<Expression>>()?;
+                    if !Arc::ptr_eq(&target, &expr.0) {
+                        return Err(Error::runtime("different expression targets"));
+                    }
+                    return Ok(BlockInput::Expression(expr.1.clone()));
+                }
+                let rows = if let Some(v) =
+                    typed::origin(&obj).or_else(|| typed::view(&obj).map(|v| v.0))
+                {
+                    select(v)?
+                } else if typed::is_value(&obj) {
+                    typed::sequence(&obj)?
+                } else {
+                    sequence(obj)?
+                };
+                Ok(BlockInput::Messages(rows))
+            };
             let action = match command {
+                Command::Call {
+                    name,
+                    input: arg,
+                    options,
+                } => {
+                    let step = EffectStep::parse(name, options).map_err(Error::runtime)?;
+                    let action = HostAction::Invoke {
+                        step,
+                        input: input(arg)?,
+                    };
+                    return match target.host(action).await {
+                        Ok(HostOutput::Message(msg)) => {
+                            let len = msg.len();
+                            let source = lua.create_userdata(Bound(target, msg.clone()))?;
+                            let rows = match tokio::task::spawn_blocking(move || msg.export_json())
+                                .await
+                                .map_err(|e| e.to_string())
+                                .and_then(|value| value)
+                            {
+                                Ok(rows) => rows,
+                                Err(error) => {
+                                    return Ok(Err(failure(
+                                        name,
+                                        None,
+                                        Failure::new("CommitUnknown", error),
+                                    )));
+                                }
+                            };
+                            Ok(Ok(typed::materialized(
+                                &lua,
+                                rows,
+                                name == "inference",
+                                Some(typed::View {
+                                    source,
+                                    start: 0,
+                                    end: len,
+                                }),
+                            )?))
+                        }
+                        Ok(_) => Err(Error::runtime("invalid invocation result")),
+                        Err(e) => Ok(Err(failure(name, None, e))),
+                    };
+                }
                 Command::Evaluate(input) => {
                     let expr = input.borrow::<Bound<Expression>>()?.clone();
                     if !Arc::ptr_eq(&target, &expr.0) {
@@ -348,9 +422,12 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                     };
                 }
                 Command::Materialize(view, single) => {
-                    return match target.host(HostAction::Materialize(select(view)?)).await {
+                    return match target
+                        .host(HostAction::Materialize(select(view.clone())?))
+                        .await
+                    {
                         Ok(HostOutput::Value(rows)) => {
-                            Ok(Ok(typed::materialized(&lua, rows, single)?))
+                            Ok(Ok(typed::materialized(&lua, rows, single, Some(view))?))
                         }
                         Ok(_) => Err(Error::runtime("invalid materialize response")),
                         Err(e) => Ok(Err(failure("materialize", None, e))),
@@ -363,26 +440,8 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                 }
                 Command::Transaction(ops) => {
                     let mut statements = Vec::with_capacity(ops.len());
-                    for (op, input) in ops {
-                        let message = match input {
-                            None => None,
-                            Some(obj) if obj.is::<Bound<Expression>>() => {
-                                let expr = obj.borrow::<Bound<Expression>>()?;
-                                if !Arc::ptr_eq(&target, &expr.0) {
-                                    return Err(Error::runtime("different expression targets"));
-                                }
-                                Some(BlockInput::Expression(expr.1.clone()))
-                            }
-                            Some(obj) if lua_runtime_core::host::message::is_value(&obj) => {
-                                Some(BlockInput::Messages(
-                                    lua_runtime_core::host::message::sequence(&obj)?,
-                                ))
-                            }
-                            Some(obj) => Some(BlockInput::Messages(match typed::view(&obj) {
-                                Some((v, _)) => select(v)?,
-                                None => sequence(obj)?,
-                            })),
-                        };
+                    for (op, arg) in ops {
+                        let message = arg.map(&input).transpose()?;
                         if let Some(BlockInput::Messages(rows)) = &message {
                             remaining = remaining
                                 .checked_sub(rows.len())

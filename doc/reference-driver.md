@@ -72,7 +72,27 @@ agent:run(archive)
 
 其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_state/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
 
-迁移期间，下文的旧入口仍可用；旧方法可能直接入队。推理和工具调用仍使用旧接口。新求值与物化入口见[消息引用](reference-mcl.md#消息引用)。
+迁移期间，下文的旧入口仍可用；旧方法可能直接入队。新求值与物化入口见[消息引用](reference-mcl.md#消息引用)。
+
+## 推理与工具调用
+
+```lua
+local exc, msg = margatroid.execution, margatroid.message
+local input = msg:expression("compact + compact_saved + recent")
+local reply = agent:run(exc.inference:call(input, {turn = turn}))
+if reply:has_tool_calls() then
+    local results = agent:run(exc.tools:call(reply, {turn = turn}))
+    agent:run(exc.block:transaction()
+        :append("recent", reply)
+        :append("recent", results))
+else
+    agent:run(exc.block:append("recent", reply))
+end
+```
+
+`inference:call` 接受消息值、固定引用或表达式，返回单条 Assistant 消息。`tools:call` 要求单条 Assistant 消息、单条引用或单条索引表达式，返回按调用顺序排列的序列。选项表可省略；两者均接受 `turn`，推理还接受 `tag`。
+
+表达式在同一次提交内求值，输入固定并提交请求后即放行队列。调用不会自动将结果追加到 Block。工具业务失败可返回 `failed=true` 的消息；宿主失败抛出错误。不要自动重放工具调用。
 
 ## Driver 资源
 

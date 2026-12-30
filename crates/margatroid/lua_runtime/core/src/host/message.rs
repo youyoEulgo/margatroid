@@ -7,8 +7,8 @@ use mlua::{
 use serde_json::json;
 use std::sync::Arc;
 
-struct Message(Arc<AgentMessage>);
-struct Sequence(MessageSequence);
+struct Message(Arc<AgentMessage>, Option<View>);
+struct Sequence(MessageSequence, Option<View>);
 
 pub fn is_value(object: &AnyUserData) -> bool {
     object.is::<Message>() || object.is::<Sequence>()
@@ -29,7 +29,7 @@ fn add(_: &Lua, (a, b): (AnyUserData, AnyUserData)) -> Result<Sequence> {
     if a.len() + b.len() > 65_536 {
         return Err(Error::runtime("message sequence too long"));
     }
-    Ok(Sequence(a.concat(&b)))
+    Ok(Sequence(a.concat(&b), None))
 }
 impl UserData for Message {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -81,11 +81,13 @@ impl UserData for Sequence {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_meta_function(MetaMethod::Add, add);
         m.add_meta_method(MetaMethod::Index, |_, this, key| {
+            let integer_index = integer(key)?;
             let row = this
                 .0
-                .index(integer(key)?)
+                .index(integer_index)
                 .ok_or_else(|| Error::runtime("message index out of bounds"))?;
-            Ok(Message(row.items()[0].clone()))
+            let origin = this.1.as_ref().map(|v| v.at(integer_index)).transpose()?;
+            Ok(Message(row.items()[0].clone(), origin))
         });
         m.add_method("len", |_, this, values| {
             let [] = args(values)?;
@@ -97,7 +99,10 @@ impl UserData for Sequence {
         });
         m.add_method("slice", |_, this, values| {
             let (a, b) = bounds(values)?;
-            Ok(Self(this.0.slice(a, b)))
+            Ok(Self(
+                this.0.slice(a, b),
+                this.1.as_ref().map(|v| v.slice(a, b)),
+            ))
         });
         m.add_method("to_table", |lua, this, values| {
             let [] = args(values)?;
@@ -120,7 +125,7 @@ pub(super) fn construct(lua: &Lua, name: &str, values: MultiValue) -> Result<Val
             rows.push(t.raw_get::<AnyUserData>(i)?.borrow::<Message>()?.0.clone());
         }
         return lua
-            .create_userdata(Sequence(MessageSequence::from_items(rows)))
+            .create_userdata(Sequence(MessageSequence::from_items(rows), None))
             .map(Value::UserData);
     }
     let [input] = args(values)?;
@@ -134,7 +139,7 @@ pub(super) fn construct(lua: &Lua, name: &str, values: MultiValue) -> Result<Val
     }
     row["type"] = json!(name);
     let message = serde_json::from_value(row).map_err(Error::external)?;
-    lua.create_userdata(Message(Arc::new(message)))
+    lua.create_userdata(Message(Arc::new(message), None))
         .map(Value::UserData)
 }
 
@@ -160,38 +165,50 @@ impl UserData for SequenceRef {
             Ok(this.0.start == this.0.end)
         });
         m.add_meta_method(MetaMethod::Index, |_, this, key| {
-            let view = &this.0;
-            let i = integer(key)?;
-            let index = if i < 0 {
-                view.end as i128
-            } else {
-                view.start as i128
-            } + i128::from(i);
-            if !(view.start as i128..view.end as i128).contains(&index) {
-                return Err(Error::runtime("message index out of bounds"));
-            }
-            Ok(MessageRef(View {
-                source: view.source.clone(),
-                start: index as usize,
-                end: index as usize + 1,
-            }))
+            Ok(MessageRef(this.0.at(integer(key)?)?))
         });
         m.add_method("slice", |_, this, values| {
             let (a, b) = bounds(values)?;
-            let view = &this.0;
-            let pivot = |i: i64| {
-                let base = if i < 0 { view.end } else { view.start };
-                (base as i128 + i128::from(i)).clamp(view.start as i128, view.end as i128) as usize
-            };
-            let start = a.map_or(view.start, pivot);
-            let end = b.map_or(view.end, pivot).max(start);
-            Ok(Self(View {
-                source: view.source.clone(),
-                start,
-                end,
-            }))
+            Ok(Self(this.0.slice(a, b)))
         });
     }
+}
+impl View {
+    fn offset(&self, i: i64) -> i128 {
+        let base = if i < 0 { self.end } else { self.start };
+        base as i128 + i128::from(i)
+    }
+    fn at(&self, i: i64) -> Result<Self> {
+        let index = self.offset(i);
+        if !(self.start as i128..self.end as i128).contains(&index) {
+            return Err(Error::runtime("message index out of bounds"));
+        }
+        Ok(Self {
+            source: self.source.clone(),
+            start: index as usize,
+            end: index as usize + 1,
+        })
+    }
+    fn slice(&self, a: Option<i64>, b: Option<i64>) -> Self {
+        let pivot = |i| self.offset(i).clamp(self.start as i128, self.end as i128) as usize;
+        let start = a.map_or(self.start, pivot);
+        Self {
+            source: self.source.clone(),
+            start,
+            end: b.map_or(self.end, pivot).max(start),
+        }
+    }
+}
+/// A persisted reply is both a local value and a lease on the original pages.
+pub fn origin(object: &AnyUserData) -> Option<View> {
+    if let Ok(row) = object.borrow::<Message>() {
+        row.1.clone()
+    } else {
+        object.borrow::<Sequence>().ok()?.1.clone()
+    }
+}
+pub fn single(object: &AnyUserData) -> bool {
+    object.is::<Message>() || object.is::<MessageRef>()
 }
 pub fn reference(lua: &Lua, source: AnyUserData, len: usize, single: bool) -> Result<Value> {
     let view = View {
@@ -218,15 +235,21 @@ pub fn view(object: &AnyUserData) -> Option<(View, bool)> {
             .map(|rows| (rows.0.clone(), false))
     }
 }
-pub fn materialized(lua: &Lua, rows: serde_json::Value, single: bool) -> Result<Value> {
+pub fn materialized(
+    lua: &Lua,
+    rows: serde_json::Value,
+    single: bool,
+    origin: Option<View>,
+) -> Result<Value> {
     let seq: MessageSequence = serde_json::from_value(rows).map_err(Error::external)?;
     if single {
         let [row] = seq.items() else {
             return Err(Error::runtime("expected one message"));
         };
-        lua.create_userdata(Message(row.clone()))
+        lua.create_userdata(Message(row.clone(), origin))
             .map(Value::UserData)
     } else {
-        lua.create_userdata(Sequence(seq)).map(Value::UserData)
+        lua.create_userdata(Sequence(seq, origin))
+            .map(Value::UserData)
     }
 }

@@ -38,6 +38,7 @@ struct Request {
 
 #[derive(Serialize, Deserialize)]
 enum Op {
+    Invoke(String, Step, Input),
     Evaluate(String, Vec<Token>),
     Materialize(String, Window),
     FromTable(Value),
@@ -67,6 +68,7 @@ enum Input {
 
 #[derive(Serialize, Deserialize)]
 enum HostReply {
+    Invocation(Id, Value),
     Reference(Id, usize, bool),
     Message(Id),
     Value(Value),
@@ -255,6 +257,14 @@ impl Session {
     ) -> Result<HostReply, MessageFailure> {
         let (gateway, source, target, _) = self.route(expected).await?;
         let count = match &action {
+            HostAction::Invoke {
+                step: mcl_core::EffectStep::Inference { .. },
+                ..
+            } => Some(1),
+            HostAction::Invoke {
+                step: mcl_core::EffectStep::ToolCall { .. },
+                ..
+            } => Some(256),
             HostAction::Take { .. } => Some(1),
             _ => None,
         };
@@ -301,6 +311,15 @@ impl Session {
         Ok(msg.slice(Some(window.start as i64), Some(window.end as i64)))
     }
 
+    fn input(&self, input: Input) -> Result<mcl_core::MessageInput, ToolError> {
+        use mcl_core::MessageInput;
+        Ok(match input {
+            Input::Expression(tokens) => MessageInput::Expression(expression(tokens)?),
+            Input::Window(window) => MessageInput::Messages(self.select(window)?),
+            Input::Messages(id) => MessageInput::Messages(self.get(id)?),
+        })
+    }
+
     async fn dispatch(&self, request: Request) -> Result<Value, ToolError> {
         if self.cancel.is_cancelled() {
             return Err(invalid("message session closed"));
@@ -318,6 +337,36 @@ impl Session {
             }
         }
         let msg = match request.op {
+            Op::Invoke(expected, (name, options), input) => {
+                let step = mcl_core::EffectStep::parse(&name, options).map_err(invalid)?;
+                let action = HostAction::Invoke {
+                    step,
+                    input: self.input(input)?,
+                };
+                let reply = match self.submit(action, Some(expected)).await {
+                    Ok(HostReply::Message(id)) => {
+                        let msg = self.get(id)?;
+                        match tokio::task::spawn_blocking(move || msg.export_json())
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|v| v)
+                        {
+                            Ok(value) => HostReply::Invocation(id, value),
+                            Err(e) => {
+                                self.handles.lock().unwrap().release(vec![id]);
+                                HostReply::Failure(failure(
+                                    &name,
+                                    None,
+                                    MessageFailure::new("CommitUnknown", e),
+                                ))
+                            }
+                        }
+                    }
+                    Ok(_) => return Err(invalid("invalid invocation reply")),
+                    Err(e) => HostReply::Failure(failure(&name, None, e)),
+                };
+                return serde_json::to_value(reply).map_err(invalid);
+            }
             Op::Evaluate(expected, tokens) => {
                 let expr = expression(tokens)?;
                 let single = expr.is_single();
@@ -360,23 +409,12 @@ impl Session {
                 let mut statements = Vec::with_capacity(ops.len());
                 let mut remaining = MAX_ITEMS;
                 for (op, input) in ops {
-                    let message = match input {
-                        None => None,
-                        Some(Input::Expression(tokens)) => {
-                            Some(BlockInput::Expression(expression(tokens)?))
-                        }
-                        Some(input) => {
-                            let msg = match input {
-                                Input::Messages(id) => self.get(id)?,
-                                Input::Window(window) => self.select(window)?,
-                                Input::Expression(_) => unreachable!(),
-                            };
-                            remaining = remaining
-                                .checked_sub(msg.len())
-                                .ok_or_else(|| invalid("transaction input too large"))?;
-                            Some(BlockInput::Messages(msg))
-                        }
-                    };
+                    let message = input.map(|v| self.input(v)).transpose()?;
+                    if let Some(BlockInput::Messages(msg)) = &message {
+                        remaining = remaining
+                            .checked_sub(msg.len())
+                            .ok_or_else(|| invalid("transaction input too large"))?;
+                    }
                     statements.push(
                         lua_runtime_core::decode_block_operation!(op, message, BlockOperation)
                             .ok_or_else(|| invalid("invalid Block operation"))?,
@@ -759,6 +797,16 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
         released: Mutex::default(),
     });
     let target = client.clone();
+    lua.set_app_data(lua_runtime_core::host::execution::CallCheck(
+        |name, options| {
+            mcl_core::EffectStep::parse(name, options)
+                .map(|_| ())
+                .map_err(Error::runtime)
+        },
+    ));
+    lua.set_app_data(lua_runtime_core::host::execution::ExpressionCheck(|obj| {
+        obj.borrow::<Expr>().ok().map(|v| v.1.is_single())
+    }));
     lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
         |input| {
             input.is::<Remote>()
@@ -793,6 +841,28 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                     })
                 }
             };
+            let encode = async |obj: &AnyUserData, uploads: &mut Vec<Remote>| -> LuaResult<Input> {
+                if obj.is::<Expr>() {
+                    let expr = obj.borrow::<Expr>()?;
+                    if !Arc::ptr_eq(&client, &expr.0) {
+                        return Err(Error::runtime("different expression targets"));
+                    }
+                    return Ok(Input::Expression(expr.2.clone()));
+                }
+                if let Some(view) = typed::origin(obj).or_else(|| typed::view(obj).map(|v| v.0)) {
+                    return Ok(Input::Window(window(view).await?));
+                }
+                if typed::is_value(obj) {
+                    let rows = typed::sequence(obj)?
+                        .export_json()
+                        .map_err(Error::runtime)?;
+                    let lease = Remote::new(client.clone(), State::Local(rows));
+                    let id = lease.id().await?;
+                    uploads.push(lease);
+                    return Ok(Input::Messages(id));
+                }
+                Ok(Input::Messages(remote(obj)?.id().await?))
+            };
             let mut uploads = Vec::new();
             let request = async {
                 let expected = || {
@@ -801,6 +871,19 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         .ok_or_else(|| Error::runtime("missing Agent"))
                 };
                 let op = match &command {
+                    Command::Call {
+                        name,
+                        input,
+                        options,
+                    } => {
+                        mcl_core::EffectStep::parse(name, options.clone())
+                            .map_err(Error::runtime)?;
+                        Op::Invoke(
+                            expected()?,
+                            (name.to_string(), options.clone()),
+                            encode(input, &mut uploads).await?,
+                        )
+                    }
                     Command::Evaluate(input) => {
                         let expr = input.borrow::<Expr>()?;
                         if !Arc::ptr_eq(&client, &expr.0) {
@@ -822,26 +905,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         let mut statements = Vec::with_capacity(ops.len());
                         for (op, input) in ops {
                             let value = match input {
-                                Some(obj) if obj.is::<Expr>() => {
-                                    let expr = obj.borrow::<Expr>()?;
-                                    if !Arc::ptr_eq(&client, &expr.0) {
-                                        return Err(Error::runtime("different expression targets"));
-                                    }
-                                    Some(Input::Expression(expr.2.clone()))
-                                }
-                                Some(obj) if lua_runtime_core::host::message::is_value(obj) => {
-                                    let rows = lua_runtime_core::host::message::sequence(obj)?
-                                        .export_json()
-                                        .map_err(Error::runtime)?;
-                                    let lease = Remote::new(client.clone(), State::Local(rows));
-                                    let id = lease.id().await?;
-                                    uploads.push(lease);
-                                    Some(Input::Messages(id))
-                                }
-                                Some(obj) => Some(match typed::view(obj) {
-                                    Some((view, _)) => Input::Window(window(view).await?),
-                                    None => Input::Messages(remote(obj)?.id().await?),
-                                }),
+                                Some(obj) => Some(encode(obj, &mut uploads).await?),
                                 None => None,
                             };
                             statements.push((op.clone(), value));
@@ -866,6 +930,30 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
             };
             Ok(
                 match serde_json::from_value(result).map_err(Error::external)? {
+                    HostReply::Invocation(id, rows) => {
+                        let end = rows
+                            .as_array()
+                            .ok_or_else(|| Error::runtime("invalid invocation output"))?
+                            .len();
+                        let source = lua.create_userdata(Remote::new(client, State::Handle(id)))?;
+                        let single = matches!(
+                            command,
+                            Command::Call {
+                                name: "inference",
+                                ..
+                            }
+                        );
+                        Ok(typed::materialized(
+                            &lua,
+                            rows,
+                            single,
+                            Some(typed::View {
+                                source,
+                                start: 0,
+                                end,
+                            }),
+                        )?)
+                    }
                     HostReply::Reference(id, len, single) => {
                         let source = lua.create_userdata(Remote::new(client, State::Handle(id)))?;
                         Ok(typed::reference(&lua, source, len, single)?)
@@ -874,8 +962,8 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         lua.create_userdata(Remote::new(client, State::Handle(id)))?,
                     )),
                     HostReply::Value(value) => match command {
-                        Command::Materialize(_, single) => {
-                            Ok(typed::materialized(&lua, value, single)?)
+                        Command::Materialize(view, single) => {
+                            Ok(typed::materialized(&lua, value, single, Some(view))?)
                         }
                         _ => Ok(host_value(&lua, value)?),
                     },

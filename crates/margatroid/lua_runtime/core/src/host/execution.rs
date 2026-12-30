@@ -8,6 +8,11 @@ use mlua::{
 pub type Statement = (HostOperation, Option<AnyUserData>);
 #[derive(Clone)]
 pub enum Command {
+    Call {
+        name: &'static str,
+        input: AnyUserData,
+        options: serde_json::Map<String, serde_json::Value>,
+    },
     Evaluate(AnyUserData),
     Materialize(super::message::View, bool),
     Single(Statement),
@@ -64,10 +69,16 @@ pub(super) struct Execution;
 struct Messages;
 impl UserData for Messages {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("eval", |_, _, values| {
+        m.add_method("eval", |lua, _, values| {
             let [mlua::Value::UserData(input)] = super::args(values)? else {
                 return Err(Error::runtime("expected expression"));
             };
+            if !lua
+                .app_data_ref::<ExpressionCheck>()
+                .is_some_and(|check| (check.0)(&input).is_some())
+            {
+                return Err(Error::runtime("expected expression"));
+            }
             Ok(Plan(Command::Evaluate(input)))
         });
         m.add_method("materialize", |_, _, values| {
@@ -99,6 +110,52 @@ impl UserData for Block {
     }
 }
 
+pub struct ExpressionCheck(pub fn(&AnyUserData) -> Option<bool>);
+pub struct CallCheck(pub fn(&str, serde_json::Map<String, serde_json::Value>) -> Result<()>);
+fn call(lua: &Lua, name: &'static str, values: MultiValue) -> Result<Plan> {
+    use mlua::Value;
+    let values = values.into_vec();
+    let (input, options) = match values.as_slice() {
+        [Value::UserData(input)] => (input, Default::default()),
+        [Value::UserData(input), options @ Value::Table(_)] => {
+            let serde_json::Value::Object(map) =
+                super::data::from_lua_object(lua, options.clone())?
+            else {
+                unreachable!()
+            };
+            (input, map)
+        }
+        _ => {
+            return Err(Error::runtime(
+                "expected message input and optional call options",
+            ));
+        }
+    };
+    let expression = lua
+        .app_data_ref::<ExpressionCheck>()
+        .and_then(|check| (check.0)(input));
+    if name == "toolcall" && !super::message::single(input) && expression != Some(true) {
+        return Err(Error::runtime(
+            "tools:call requires one message, not a sequence",
+        ));
+    }
+    if expression.is_none()
+        && !super::message::is_value(input)
+        && super::message::view(input).is_none()
+    {
+        return Err(Error::runtime("expected message, reference or expression"));
+    }
+    let validate = lua
+        .app_data_ref::<CallCheck>()
+        .ok_or_else(|| Error::runtime("call adapter unavailable"))?;
+    (validate.0)(name, options.clone())?;
+    Ok(Plan(Command::Call {
+        name,
+        input: input.clone(),
+        options,
+    }))
+}
+
 // Keep each domain's public method set separate even when names overlap.
 macro_rules! domains {
     ($($domain:ident $name:literal { $($method:literal => $key:literal),* }),*) => {
@@ -113,7 +170,7 @@ macro_rules! domains {
         impl UserData for $domain {
             fn add_methods<M:UserDataMethods<Self>>(methods:&mut M) {
                 $(methods.add_method($method, |lua,_,args| {
-                    Ok(Plan(Command::Single(operation(lua,$key,args)?)))
+                    if $method=="call" {call(lua,$key,args)} else {Ok(Plan(Command::Single(operation(lua,$key,args)?)))}
                 });)*
             }
         })*
@@ -123,8 +180,8 @@ domains! {
     Snapshot "snapshot" { "create" => "block_snapshot", "list" => "block_snapshots", "restore" => "block_restore" },
     Config "config" { "get" => "config_get", "set" => "config_set", "delete" => "config_delete" },
     Driver "driver" { "ready" => "agent_ready", "set_state" => "agent_set_driver_state", "notify" => "agent_notify" },
-    Inference "inference" { "set_model" => "inference_set_model" },
-    Tools "tools" { "import" => "tools_import", "import_wrapper" => "tools_import_wrapper", "set_wrapper" => "tools_set_wrapper" },
+    Inference "inference" { "call" => "inference", "set_model" => "inference_set_model" },
+    Tools "tools" { "call" => "toolcall", "import" => "tools_import", "import_wrapper" => "tools_import_wrapper", "set_wrapper" => "tools_set_wrapper" },
     Turn "turn" { "start" => "turn_start", "finish" => "turn_finish" }
 }
 
