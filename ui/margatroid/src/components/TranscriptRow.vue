@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { Check, ChevronDown, Copy, Send } from 'lucide-vue-next';
+import { AlarmClock, Check, ChevronDown, Copy, Send } from 'lucide-vue-next';
 import type { ConversationEntry } from '@/stores/workbench';
 import {
   tagGroupEntryText,
@@ -22,7 +22,7 @@ const props = defineProps<{
   copiedKey: string;
 }>();
 
-const delegationOpen = ref(false);
+const noticeOpen = ref(false);
 const preview = ref<PreviewImage | null>(null);
 const emit = defineEmits<{ copy: [message: ConversationEntry] }>();
 
@@ -62,16 +62,17 @@ function openImagePreview(event: MouseEvent) {
 
 <template>
   <article
-    v-if="row.kind === 'delegation' && row.delegation"
+    v-if="row.notice"
     class="message-row message-delegation"
     @click="openImagePreview"
   >
-    <details @toggle="delegationOpen = ($event.currentTarget as HTMLDetailsElement).open">
+    <details @toggle="noticeOpen = ($event.currentTarget as HTMLDetailsElement).open">
       <summary>
-        <Send :size="14" aria-hidden="true" />
-        <span class="delegation-title">{{ row.delegation.title }}</span>
-        <span class="delegation-source" :title="row.delegation.source">{{
-          row.delegation.source
+        <AlarmClock v-if="row.kind === 'alarm'" :size="14" aria-hidden="true" />
+        <Send v-else :size="14" aria-hidden="true" />
+        <span class="delegation-title">{{ row.notice.title }}</span>
+        <span class="delegation-source" :title="row.notice.source">{{
+          row.notice.source
         }}</span>
         <time
           v-if="row.message.timestamp > 0"
@@ -81,7 +82,7 @@ function openImagePreview(event: MouseEvent) {
         >
         <ChevronDown class="delegation-caret" :size="14" aria-hidden="true" />
       </summary>
-      <div v-if="delegationOpen" class="delegation-body">
+      <div v-if="noticeOpen" class="delegation-body">
         <div class="delegation-text">{{ row.message.content }}</div>
         <div v-if="row.message.images?.length" class="image-row history-image-row">
           <img

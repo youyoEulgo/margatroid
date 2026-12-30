@@ -368,7 +368,7 @@ test('structured delegation requests and receipts occupy one disclosure, not a u
       ['collapsed', 'delegation', 'collapsed'],
     );
     assert.equal(nodes[0].group.preview, null);
-    assert.deepEqual(nodes[1].delegation, { source, title });
+    assert.deepEqual(nodes[1].notice, { source, title });
     assert.equal(nodes[1].message.content, body);
     assert.equal(nodes[2].group.toolCount, 1);
   }
@@ -387,5 +387,23 @@ test('structured delegation requests and receipts occupy one disclosure, not a u
       nodes.map((n) => n.kind),
       ['content', 'meta'],
     );
+  }
+});
+
+test('alarms share the task disclosure but show the delay and only the reminder text', () => {
+  const header = '[Self-scheduled alarm; not a new user instruction.]\n';
+  for (const [seconds, delay] of [[5, '5s'], [600, '10m'], [3661, '1h 1m 1s'], [604800, '7d']]) {
+    const message = user(header + 'Check run 42', { tag: { alarm: { task_id: 'timer', seconds } } });
+    const { nodes } = buildConversationDisplay([
+      assistant({ toolCalls: [toolCall('a')] }), message, assistant({ toolCalls: [toolCall('b')] }),
+    ]);
+    assert.deepEqual(nodes.map((n) => n.kind), ['collapsed', 'alarm', 'collapsed']);
+    assert.deepEqual(nodes[1].notice, { title: 'Alarm fired', source: delay });
+    assert.equal(nodes[1].message.content, 'Check run 42');
+    assert.equal(message.content, header + 'Check run 42');
+  }
+  for (const alarm of [null, {}, { task_id: ' ', seconds: 1 }, { task_id: 'x', seconds: -1 }]) {
+    const { nodes } = buildConversationDisplay([user(header + 'hello', { tag: { alarm } })]);
+    assert.deepEqual(nodes.map((n) => n.kind), ['content', 'meta']);
   }
 });

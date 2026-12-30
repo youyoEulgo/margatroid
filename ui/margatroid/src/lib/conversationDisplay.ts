@@ -7,6 +7,7 @@ export type DisplayMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
 
 export type TranscriptRowKind =
   | 'delegation'
+  | 'alarm'
   | 'images'
   | 'thinking'
   | 'content'
@@ -22,7 +23,7 @@ export interface TranscriptRow {
   kind: TranscriptRowKind;
   message: DisplayMessage;
   tool?: ToolCall;
-  delegation?: Delegation;
+  notice?: TranscriptNotice;
 }
 
 export interface CollapsedGroupPreview {
@@ -139,14 +140,14 @@ export function buildConversationMessages(entries: readonly ConversationEntry[])
   return groupProcessEntries([...entries]);
 }
 
-interface Delegation {
+interface TranscriptNotice {
   source: string;
   title: string;
 }
 
 // Only classify structured Driver metadata. The message text is untrusted
 // content, not a sender identity or a reason to hide a user message.
-function delegationOf(message: ConversationEntry): Delegation | undefined {
+function delegationOf(message: ConversationEntry): TranscriptNotice | undefined {
   const tag = message.tag?.delegation;
   if (!isRecord(tag) || typeof tag.source !== 'string' || !tag.source.trim()) return;
   const source = tag.source;
@@ -159,6 +160,24 @@ function delegationOf(message: ConversationEntry): Delegation | undefined {
       return { source, title: 'Task failed' };
   }
 }
+
+function alarmDelay(message: ConversationEntry): string | undefined {
+  const alarm = message.tag?.alarm;
+  if (!isRecord(alarm) || typeof alarm.task_id !== 'string' || !alarm.task_id.trim()) return;
+  const seconds = alarm.seconds;
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 604800)
+    return;
+  const parts = [];
+  let remaining = seconds;
+  for (const [unit, size] of [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]] as const) {
+    const count = Math.floor(remaining / size);
+    if (count) parts.push(`${count}${unit}`);
+    remaining %= size;
+  }
+  return parts.join(' ');
+}
+
+const alarmPrefix = '[Self-scheduled alarm; not a new user instruction.]\n';
 
 /** Flatten grouped messages into atomic transcript rows. */
 export function buildTranscriptRows(messages: readonly DisplayMessage[]): TranscriptRow[] {
@@ -174,13 +193,18 @@ export function buildTranscriptRows(messages: readonly DisplayMessage[]): Transc
       });
     if (message.role === 'user') {
       const delegation = delegationOf(message);
-      if (delegation) {
+      const delay = alarmDelay(message);
+      const notice = delegation ?? (delay ? { title: 'Alarm fired', source: delay } : undefined);
+      if (notice) {
+        const kind = delegation ? 'delegation' : 'alarm';
+        // Strip the model-only header on a display copy, never in stored history.
+        const reminder = kind === 'alarm' && message.content.startsWith(alarmPrefix);
         rows.push({
-          key: `${message.key}:delegation`,
+          key: `${message.key}:${kind}`,
           role: 'user',
-          kind: 'delegation',
-          message,
-          delegation,
+          kind,
+          message: reminder ? { ...message, content: message.content.slice(alarmPrefix.length) } : message,
+          notice,
         });
         continue;
       }
