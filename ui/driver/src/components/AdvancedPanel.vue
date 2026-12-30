@@ -14,6 +14,7 @@ import {
 import { useWorkbenchStore } from "@/stores/workbench";
 import { imageSource } from "@/lib/images";
 import { X } from "lucide-vue-next";
+import SnapshotToolbar from "@/components/SnapshotToolbar.vue";
 import ToolSchemaField from "@/components/ToolSchemaField.vue";
 
 interface SchemaField {
@@ -1057,37 +1058,13 @@ onMounted(() => {
         </template>
       </div>
       <div v-else-if="tab === 'snapshots'" class="advanced-session">
-        <div class="advanced-section-heading">
-          <div>
-            <strong>{{ t('Snapshots · all Blocks') }}</strong>
-            <span>{{ t('Restore returns every Block to the saved timeline; settings and running tasks are unchanged.') }}</span>
-          </div>
-          <div class="advanced-actions">
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="busy || snapshotLoading"
-              @click="switchTab('snapshots')"
-            >
-              {{ snapshotLoading ? t('Loading') : t('Refresh') }}
-            </button>
-            <input
-              v-model="snapshotName"
-              class="field-input snapshot-name"
-              :placeholder="t('optional name')"
-              :aria-label="t('Snapshot name')"
-              :disabled="busy || snapshotLoading"
-            />
-            <button
-              type="button"
-              class="secondary-button"
-              :disabled="busy || snapshotLoading"
-              @click="snapshotSession"
-            >
-              {{ t('Snapshot') }}
-            </button>
-          </div>
-        </div>
+        <SnapshotToolbar
+          v-model="snapshotName"
+          :busy="busy"
+          :loading="snapshotLoading"
+          @refresh="switchTab('snapshots')"
+          @create="snapshotSession"
+        />
         <p v-if="snapshotNotice" role="status" class="advanced-notice">{{ snapshotNotice }}</p>
         <p v-if="timeline" class="advanced-hint">
           {{ t('timeline: {file} · upstream {id}', { file: readableField(timeline, 'file_name'), id: readableField(timeline, 'upstream_id') }) }}

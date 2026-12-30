@@ -185,7 +185,7 @@ recent[len-2:len]
 
 ## 重启一次，再恢复一次快照
 
-先切换到 **Snapshots**，在 **optional name** 里填 `two`，点击 **Snapshot**。这份快照里有刚才的两次问答。
+先切换到 **Snapshots**，在 **Snapshot name (optional)** 里填 `two`，点击 **Create snapshot**。这份快照里有刚才的两次问答。
 
 关闭面板，点击 `counter` 右侧的 **Ⅱ**。等绿点变灰，再点 **▶** 启动同一个 `counter`，发送「重启后继续」。
 

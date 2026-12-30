@@ -185,7 +185,7 @@ Click **Evaluate**. You'll see exactly the `pair` written by the second call to 
 
 ## Restart the Agent, then restore a snapshot
 
-Switch to **Snapshots**, enter `two` in **optional name**, and click **Snapshot**. This snapshot contains both exchanges.
+Switch to **Snapshots**, enter `two` in **Snapshot name (optional)**, and click **Create snapshot**. This snapshot contains both exchanges.
 
 Close the panel and click **Ⅱ** next to `counter`. Wait for the green dot to turn gray, then click **▶** to start the same `counter` again. Send “重启后继续” (“Let's pick up where we left off”).
 

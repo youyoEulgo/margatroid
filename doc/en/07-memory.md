@@ -24,7 +24,7 @@ The screenshot shows two messages: `user` is your question, and `assistant` is t
 
 ## 2. Save the version with the Chinese title
 
-Switch to **Snapshots**, enter `readme` in **optional name**, and click **Snapshot**.
+Switch to **Snapshots**, enter `readme` in **Snapshot name (optional)**, and click **Create snapshot**.
 
 ![Name the snapshot readme and click Snapshot](../images/07/save.png)
 

@@ -24,7 +24,7 @@
 
 ## 2. 保存中文标题这一版
 
-切换到 **Snapshots**，在 **optional name** 里填 `readme`，点击 **Snapshot**。
+切换到 **Snapshots**，在 **Snapshot name (optional)** 里填 `readme`，点击 **Create snapshot**。
 
 ![给快照取名 readme，点击 Snapshot](images/07/save.png)
 
