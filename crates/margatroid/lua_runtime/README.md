@@ -32,38 +32,12 @@ margatroid                         - margatroid
     start                          * margatroid.process:start
   http                             - margatroid.http
     request                        * margatroid.http:request
-  mcl                              - margatroid.mcl
-    expression                     * margatroid.mcl:expression
-    effect                         * margatroid.mcl:effect
-  message                          - margatroid.message
-    from_table                     * margatroid.message:from_table
-  block                            - margatroid.block
-    create                         * margatroid.block:create
-    append                         * margatroid.block:append
-    set                            * margatroid.block:set
-    snapshot                       * margatroid.block:snapshot
-    snapshots                      * margatroid.block:snapshots
-    restore                        * margatroid.block:restore
-    take                           * margatroid.block:take
-    insert                         * margatroid.block:insert
-    clear                          * margatroid.block:clear
-    move                           * margatroid.block:move
-    remove                         * margatroid.block:remove
-  config                           - margatroid.config
-    get                            * margatroid.config:get
-    set                            * margatroid.config:set
-    delete                         * margatroid.config:delete
-  inference                        - margatroid.inference
-    set_model                      * margatroid.inference:set_model
-  turn                             - margatroid.turn
-    start                          * margatroid.turn:start
-    finish                         * margatroid.turn:finish
+  create_agent                     * margatroid:create_agent
+  current_agent                    * margatroid:current_agent
+  message                          - system / user / assistant / tool_call / sequence / expression
+  execution                        - message / block / snapshot / driver / config / inference / tools / turn
   agent                            - margatroid.agent
-    ready                          * margatroid.agent:ready
-    set_driver_state               * margatroid.agent:set_driver_state
-    notify                         * margatroid.agent:notify
     info                           * margatroid.agent:info
-    create                         * margatroid.agent:create
     stop                           * margatroid.agent:stop
     data_dir                       * margatroid.agent:data_dir
     creator                        * margatroid.agent:creator
@@ -74,9 +48,6 @@ margatroid                         - margatroid
   workspace                        - margatroid.workspace
     agents                         * margatroid.workspace:agents
   tools                            - margatroid.tools
-    import                         * margatroid.tools:import
-    import_wrapper                 * margatroid.tools:import_wrapper
-    set_wrapper                    * margatroid.tools:set_wrapper
     register                       * margatroid.tools:register
   task                             - margatroid.task
     return_result                  * margatroid.task:return_result
@@ -734,32 +705,18 @@ local response = margatroid.http:request({
 
 ## 消息与宿主操作
 
-`margatroid.message:from_table(rows)` 从消息数组构造只读 MessageSequence。显式指定 `sequence` 会报错。`margatroid.mcl:expression(text)` 构造表达式，`margatroid.mcl:effect(name, options)` 构造效果（选项可省略）。`expr:eval():unwrap()` 和 `msg:run(effect):unwrap()` 返回消息或错误。
-
-表达式求值保留惰性消息引用。`msg:len()`、`msg:empty()`、拼接、索引和切片只操作引用。`local rows, err = msg:to_table():unwrap()` 成功返回独立的有序消息数组和 `nil`，转换失败返回 `nil, err`，错误说明见 `err.message`。修改数组时原消息保持原值。
-
-单条消息的 `msg:kind()` 返回 `system`、`user`、`assistant` 或 `tool_call`。`msg:content()` 和 `msg:tag()` 返回正文和标签，字段缺失时返回 `nil`。多条消息先按索引取单条，首条为 `msg[0]`。这些属性、Assistant 的 `:stop_reason()`、`:usage()` 和序列的 `:has_data()`、`:has_reasoning()`、`:has_tool_calls()` 都先异步物化，读取失败直接抛出 Lua 错误。
-
-`unwrap()` 用于上面的结果对象。以下操作直接返回 `value, nil`（仅确认成功时为 `true, nil`）或 `nil, err`。`err` 包含 `stage="host"`、`kind`、`message`、`retryable` 和可选 `details`。目标 Agent 由当前执行身份唯一确定。
+`margatroid.message` 构造本地消息值或表达式。`margatroid.execution` 构造命令；`agent:run(command)` 才提交给指定 Agent。普通工具用 `margatroid:current_agent()` 获取当前句柄，创建者使用 `margatroid:create_agent(options)` 返回的句柄。
 
 ```lua
-local msg, err = margatroid.block:take("inbox")
-if err then error(err.message) end
-if not msg:empty() then
-    local ok, reason = margatroid.block:append("context", msg)
-    if not ok then error(reason.message) end
+local agent, exc = margatroid:current_agent(), margatroid.execution
+local refs = agent:run(exc.message:eval(margatroid.message:expression("recent")))
+if not refs:empty() then
+    local last = agent:run(exc.message:materialize(refs[-1]))
+    return last:content()
 end
 ```
 
-| 对象 | 调用形式与约束 |
-| --- | --- |
-| `margatroid.block` | `:create(name)` 或 `:create(names)`（连续字符串数组，整批创建，已有块保留原内容）、`:append(name, msg)`、`:set(name, msg)`、`:insert(name, index, msg)`、`:remove(name, start, end)`、`:clear(name)`、`:move(from, to)`；消息类型为 MessageSequence，索引为整数。 |
-| `margatroid.block` | `:take(name)` 原子取首条，空块返回空 MessageSequence；`:snapshot()` 或 `:snapshot(name)` 创建快照，名称仅指快照，独立于 Block 名称；`:snapshots()` 列出快照，`:restore(id)` 按大于等于零的整数 ID 恢复。 |
-| `margatroid.config` | `:get()`、`:set(path, value)`、`:delete(path)`，路径为字符串。 |
-| `margatroid.inference` | `:set_model(table)`，参数为对象。 |
-| `margatroid.turn` | `:start()`、`:finish(turn)`，结束时传回合字符串。 |
-| `margatroid.agent` | `:ready()`；`:set_driver_state(table)` 设置 Driver 状态，传 `nil` 清除；`:notify(object)` 只接受 JSON 对象。后两者成功返回 `true, nil`。 |
-| `margatroid.tools` | `:import(address, alias)`、`:import_wrapper(address, alias)`、`:set_wrapper(alias)`；传 `nil` 清除选择。 |
+单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](../../../doc/reference-messages.md)及[命令与 Block 事务](../../../doc/reference-driver.md)。
 
 ## Agent 数据及创建任务
 
@@ -802,7 +759,7 @@ if type(info.model) == "table" then
 end
 ```
 
-## margatroid.agent:create
+## margatroid:create_agent
 
 创建或复用Agent，将关闭能力绑定到当前创建任务。
 
@@ -811,7 +768,7 @@ Lua -> host
 调用：
 
 ```lua
-local agent = margatroid.agent:create(options)
+local agent = margatroid:create_agent(options)
 ```
 
 参数：
@@ -825,7 +782,7 @@ local agent = margatroid.agent:create(options)
   已装配Agent的绝对节点地址。
 
 
-、提交Workspace登记、装配实体并将关闭能力绑定到本次创建任务。返回时已取得Agent地址，业务ready由Driver随后执行。普通节点复用要求节点、父归属与Driver脚本来源一致；临时节点每次分配独立身份。
+返回只读 Agent 句柄。创建任务负责调用 `agent:run(margatroid.execution.driver:ready())`。普通节点复用要求节点、父归属与Driver脚本来源一致；临时节点每次分配独立身份。
 
 ## margatroid.agent:stop
 
@@ -910,7 +867,7 @@ margatroid.tools:register(registration)
 
 返回：
 
-EffectResult。
+成功后继续执行，失败抛出 Lua 错误。
 
 脚本、描述和 Schema 文件均须使用不含 `..` 的绝对路径。Windows 在校验前统一路径分隔符。描述与Schema各选择直接值或文件来源，两组可以独立混合。文件在注册时解析，集合保存描述值、Schema对象和规范化script_path；调用时读取实际脚本，resource_dir取脚本父目录。登记失败保留原集合，同alias冲突通过错误交付。lifetime绑定的作用域结束后，定义按注册身份撤销，监督任务继续等待已受理的调用结束。
 
@@ -947,7 +904,7 @@ margatroid.task:return_result(value)
 
 返回：
 
-EffectResult。
+成功后继续执行，失败抛出 Lua 错误。
 
 交付后任务可以继续执行和接收交互，重复回复返回AlreadyReturned。
 
@@ -970,7 +927,7 @@ margatroid.task:append_output(value)
 
 返回：
 
-EffectResult。
+成功后继续执行，失败抛出 Lua 错误。
 
 输出窗口保留最近内容。
 
@@ -993,7 +950,7 @@ margatroid.task:replace_output(value)
 
 返回：
 
-EffectResult。
+成功后继续执行，失败抛出 Lua 错误。
 
 读取方在replaced=true时先清空旧显示。
 
@@ -1045,7 +1002,7 @@ margatroid.task:send(target, value, source)
 
 返回：
 
-EffectResult。
+成功后继续执行，失败抛出 Lua 错误。
 
 返回时输入已入队。
 
@@ -1114,7 +1071,7 @@ margatroid.task:finish(target)
 
 返回：
 
-其他任务清理完成后返回EffectResult；自身任务通过执行控制结束。
+其他任务清理完成后返回；自身任务通过执行控制结束。
 
 finish触发取消、作用域撤销和真实清理。完成后任务从集合移除，后续定位返回TaskMissing。
 
@@ -1319,7 +1276,7 @@ Agent实际生效的通用推理参数。
 - `stop` : array<string> · required <br>
   停止字符串集合，默认空数组。
 
-`margatroid.inference:set_model(parameters)` 更新运行配置；持久设置由 `margatroid.config` 管理。推理失败的 `err.request_id` 标识宿主请求，`err.details` 保留上游详情。
+`agent:run(exc.inference:set_model(parameters))` 更新运行配置；持久设置通过 `exc.config` 命令管理。推理失败的 `err.request_id` 标识宿主请求，`err.details` 保留上游详情。
 
 ## ActiveModelInfo
 

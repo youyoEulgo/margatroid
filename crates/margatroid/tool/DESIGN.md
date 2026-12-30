@@ -481,7 +481,7 @@ margatroid.agent:stop(target: String) -> Future<Value>
 
 margatroid:wait(target: String) -> Future<()>
     行为：与自动Lua相同，在指定Agent上等待一次唤醒，VM归属保持原样。
-margatroid.agent:create({node_name: Option<String>, alias: Option<String>, project_root: String, config_path: String, ui_path: String}) -> Future<Value>
+margatroid:create_agent({node_name: Option<String>, alias: Option<String>, project_root: String, config_path: String, ui_path: String}) -> Future<Value>
     行为：仅从宿主ToolExecutionContext取得实际Workspace、initiator、task_id、规范tool_path和原始arguments。Lua可写context仅供脚本使用。
         node_name、alias和工作目录是 Driver 专用参数，来自工具arguments及Driver实际create调用。arguments声明node_name时，create须使用同一节点名。例如，声明nodeA、请求创建nodeB时返回错误。省略节点名时创建临时Agent。
         取得WorkspaceDatabase.try_operation的节点凭证；正在创建或归档时返回Busy。普通节点要求原Driver及parent_node同时匹配；任一冲突、已有运行Agent或Closing实体时返回错误。
@@ -599,8 +599,9 @@ ProcessSession：原始子进程userdata
 Id = [u8; 16]--随机句柄
 Step = (String, Map<String, Value>)
 Request：release: Vec<Id>、op: Op，额外字段触发解析错误
-Op：FromTable(Value) | Inspect(Id,String) | Add(Id,Id) | Index(Id,i64) | Slice(Id,Option<i64>,Option<i64>) | Eval(Vec<Token>) | Run(Id,Vec<Step>) | Host(HostOperation,Option<Id>)
-HostReply：Message(Id) | Value(Value) | Failure(Value)
+Op：FromTable(Value) | Invoke(String,Step,Input) | Evaluate(String,Vec<Token>) | Materialize(String,Vec<Window>) | Host(HostOperation,String) | BlockTransaction(String,Vec<(HostOperation,Option<Input>)>)
+Input：Window(Vec<Window>) | Messages(Id) | Expression(Vec<Token>)
+HostReply：Invocation(Id,Value) | Reference(Id,usize,bool) | Message(Id,usize) | Value(Value) | Failure(Value)
 Token：Text(String) | Add | Index(i64) | Slice(Option<i64>,Option<i64>)
 Handles：live: HashMap<Id,MessageSequence>、pending: HashMap<Id,usize>
     get(id)--只克隆本会话的消息，句柄查找失败时报错
@@ -608,21 +609,16 @@ Handles：live: HashMap<Id,MessageSequence>、pending: HashMap<Id,usize>
     allocate(count)--合计live和pending，上限1024个句柄、单序列65536项、总计1048576项；getrandom生成id，碰撞时报错
 Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: Weak<RuntimeEventSender>、owner: Entity、task: String、handle: ToolTaskHandle、cancel: CancellationToken
     respond(request_id, arguments)--反序列化Request，dispatch结果作为HostFrame::Response返回
-    dispatch(request)--先释放旧句柄；本地内存操作直接执行；Eval按后缀栈重建Expression，Run严格解析全部行为并顺序执行，失败附阶段和步骤，成功登记结果。
-    route()--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续任一变化时报错。
-    call(action)--按route向ExecutionGateway::call提交求值或效果步骤。
-    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用ExecutionGateway::host。仅Take按一项预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
-    inspect(msg: MessageSequence, method: &str) -> Future<Result<Value,ToolError>>--len/empty只看指针，其他合法属性与to_table走spawn_blocking，has_*用try_any，to_table用export_json，其余用materialize；kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
+    dispatch(request)--释放旧句柄，复核窗口及输入预算，按后缀栈重建表达式。Invoke 提交单次调用，返回回执正文与其原始句柄。
+    route(expected)--按 Caller 和预期地址向 World 请求 MessageRoute，首次固定目标 Entity 及 Agent.instance，后续任一变化时报错。
+    submit(action,expected)--按 route 提交 HostAction，Take、推理和工具调用预留结果句柄，回复后解除预留。
     close()--取消本次会话令牌
 Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
-    request(op)--FromTable、Add、Index、Slice、Eval、Run和Host请求合计每256次触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄
+    request(op)--消息请求合计每256次触发Lua GC，随RunnerFrame::Host消息批量释放旧句柄
 Remote(Arc<Lease>)：共享消息凭证；id()首次使用时异步上传本地数据，成功后保存句柄
 Lease：client: Arc<Client>、state: tokio::sync::Mutex<State>；Drop将已上传的句柄加入released
 State：Local(Value) | Handle(Id)
-Outcome(Result<Remote,Value>)：unwrap返回消息与nil或nil与错误
-table_outcome：将to_table导出请求封装为可unwrap的结果，成功交付Lua表，失败交付错误。
-Plan(Vec<Step>)：右移按序组合
-Expr(Arc<Client>,Expression,Vec<Token>)：本地解析和组合，eval时才发送后缀序列
+Expr(Arc<Client>,Expression,Vec<Token>)：表达式本地解析和组合，提交时发送后缀序列。
 -- plugin/src/services.rs
 MessageRoute = (ExecutionGateway,ExecutionSource,Entity,String)
 creator_reference(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>

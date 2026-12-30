@@ -3182,7 +3182,7 @@ failure:
 
 ## agent.evaluate
 
-按 MCL 表达式读取消息。
+按 消息表达式读取消息。
 
 client -> server
 
@@ -3200,7 +3200,7 @@ client -> server
     目标 Agent 的绝对地址。
 
   - `expression` : string · required <br>
-    [MCL 表达式](reference-mcl.md#文本语法)，最长 16 KiB。例如 `recent[len-10:len]` 读取最后至多 10 条消息。
+    [消息表达式](reference-messages.md#文本语法)，最长 16 KiB。例如 `recent[len-10:len]` 读取最后至多 10 条消息。
 
 example:
 

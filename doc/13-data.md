@@ -15,8 +15,8 @@
 用[第十一章](11-lua-driver.md)的计数器举例。下文从一个空的测试节点开始，页号从 1 排起。你发了一句「你好」，计数器回答「这是你发来的第 1 条消息。」Lua 用下面两行代码把这次问答写进 `recent`：
 
 ```lua
-local pair = margatroid.message:from_table({input, reply})
-checked(margatroid.block:append("recent", pair))
+local pair = msg:user(input.content) + reply
+agent:run(exc.block:append("recent", pair))
 ```
 
 从 Lua 看，这是一次追加。从存储层看，这里写了两样东西。
@@ -50,11 +50,11 @@ recent 的索引
 
 ```lua
 if count == 2 then
-    local block = margatroid.block
-    checked(block:create("excerpt"))
-    local expr = margatroid.mcl:expression("recent[0:2]")
-    local first_pair = checked(expr:eval():unwrap())
-    checked(block:set("excerpt", first_pair))
+    local block = exc.block
+    agent:run(block:create("excerpt"))
+    local expr = msg:expression("recent[0:2]")
+    local first_pair = agent:run(exc.message:eval(expr))
+    agent:run(block:set("excerpt", first_pair))
 end
 ```
 
@@ -69,7 +69,7 @@ excerpt    [1, 2]
 
 仍然是四页。`first_pair` 保留着原来的页引用。把它交给 `block:set` 时，存储层直接把页号 1 和 2 写入 `excerpt` 的索引。
 
-这也是[第十章](10-mcl.md)里 `history` 和 `compact_saved` 可以同时保留同一段原文的原因。压缩时，Driver 把原文留给聊天界面，再选出其中一段供下一次推理使用。两边的消息顺序各自由自己的索引决定。
+这也是[第十章](10-message-expressions.md)里 `history` 和 `compact_saved` 可以同时保留同一段原文的原因。压缩时，Driver 把原文留给聊天界面，再选出其中一段供下一次推理使用。两边的消息顺序各自由自己的索引决定。
 
 ### 两次发送「你好」也会共用一页吗？
 
@@ -78,7 +78,7 @@ excerpt    [1, 2]
 区别在于写入时交给存储层的是什么：
 
 - `block:set("excerpt", first_pair)` 传入从同一页池读出的序列，可以沿用页号。
-- `message:from_table(rows)` 根据 Lua 表构造消息。即使 `rows` 来自 `first_pair:to_table()`，重新构造后再写入，也会保存新页。
+- `msg:user(text)` 根据正文构造新消息。即使文字来自同一个消息页，重新构造后再写入也会保存新页。
 
 因此，给已有消息排序、截取一段对话、把工具请求和结果拼成一组时，可以直接操作消息序列。需要改写正文时，再把相应消息转成 Lua 表处理。
 
@@ -195,7 +195,7 @@ sqlite3 -readonly snapshots/@.sqlite 'SELECT page_id FROM block_3 ORDER BY posit
 sqlite3 -readonly snapshots/snapshot_2.sqlite 'SELECT page_id FROM block_3 ORDER BY position;'
 ```
 
-`position` 是数据库里的排序键。删除一项后，排序键之间可能留下空位。MCL 的下标按查询结果从 0 重新计数。
+`position` 是数据库里的排序键。删除一项后，排序键之间可能留下空位。消息表达式的下标按查询结果从 0 重新计数。
 
 再看页池里保存的两个版本：
 
@@ -212,12 +212,12 @@ sqlite3 -readonly state.sqlite 'SELECT page_id, content FROM pages WHERE page_id
 
 ## 写 Driver 时，怎样利用这套机制？
 
-- **复用原文**：把 MCL 求值得到的序列直接交给 `block:append` 或 `block:set`。同一页池的引用可以跨 Block 复用。
+- **复用原文**：把 表达式求值得到的序列直接交给 `block:append` 或 `block:set`。同一页池的引用可以跨 Block 复用。
 - **编辑一条消息**：用 `agent.block.read` 取得完整数组和 `revision`，再把同次读取的下标和版本交给 `agent.block.edit`。版本冲突时重新读取，核对要改的那一行。
 - **估算编辑成本**：单条替换只新增一条消息页，但服务端会先读取整个 Block 来核对版本。对话越长，版本校验读取的内容越多。
 - **处理写入错误**：消息页和索引分别提交。页池写入成功后，索引提交仍可能失败。遇到 `CommitUnknown`，先重读目标 Block，确认对话里已经有哪些消息，再决定是否重试。
 
-如果想沿着源码继续读，可以从 [MCL 怎样复用页引用](../crates/margatroid/execution/plugin/src/data.rs) 开始，再看 [单条编辑](../crates/margatroid/storage/core/src/blocks.rs)、[页池与索引](../crates/margatroid/storage/core/src/page_store.rs) 和 [快照恢复](../crates/margatroid/storage/core/src/blocks/snapshots.rs)。
+如果想沿着源码继续读，可以从 [Execution 怎样复用页引用](../crates/margatroid/execution/plugin/src/data.rs) 开始，再看 [单条编辑](../crates/margatroid/storage/core/src/blocks.rs)、[页池与索引](../crates/margatroid/storage/core/src/page_store.rs) 和 [快照恢复](../crates/margatroid/storage/core/src/blocks/snapshots.rs)。
 
 ---
 

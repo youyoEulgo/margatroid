@@ -192,7 +192,7 @@ start_agent_system(world: &mut World)
         tool_arguments记录上次提交Agent登记时的启动调用参数。节点身份和展示别名以当前登记为准；参数仅在内存重建，数据库沿用原记录。
         Existing按记录parent_node定位原父实体。顶层记录以Workspace为父，子Agent要求原父Agent仍存在且可受理，否则保留原归属并返回错误。
         构造ToolExecuteRequest::Path，initiator为选定父实体，path和arguments取自变体材料，原reply直接转交；工具登记须重新检查initiator的ToolTasks受理门。
-        同步阶段只构造并转交请求；工具执行agent:create时统一检查Driver归属、准备Agent文件、打开Agent数据库、登记并创建实体。
+        同步阶段只构造并转交请求；工具执行margatroid:create_agent时统一检查Driver归属、准备Agent文件、打开Agent数据库、登记并创建实体。
         专用节点名和别名只经arguments进入Driver；ToolExecuteRequest::Path仅含initiator/path/arguments/reply四字段。
 
 archive_agent_system(world: &mut World)

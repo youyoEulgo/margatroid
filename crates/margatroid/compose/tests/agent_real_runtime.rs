@@ -27,6 +27,67 @@ fn messages(
         },
     )
 }
+// Exercise the actual Markdown snippets so API migrations cannot silently strand new users.
+#[test]
+fn documented_drivers_handle_messages_after_restart() {
+    let programs = [
+        (
+            "counter",
+            include_str!("../../../../doc/11-lua-driver.md"),
+            3,
+        ),
+        (
+            "echo",
+            include_str!(
+                "../../../../resources/skills/margatroid/margatroid-guide/references/driver.md"
+            ),
+            1,
+        ),
+    ];
+    for (name, doc, parts) in programs {
+        let lua = doc
+            .replace("\r\n", "\n")
+            .split("```lua\n")
+            .skip(1)
+            .take(parts)
+            .map(|part| part.split_once("```").unwrap().0)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut h = Harness::open();
+        let path = h.driver(name, &lua);
+        for round in 1..=2 {
+            let reply = h
+                .execute(h.workspace, &path, json!({"node_name":name}))
+                .unwrap();
+            assert!(!reply.failed, "{reply:?}");
+            let startup: serde_json::Value = serde_json::from_str(&reply.content).unwrap();
+            let agent = h
+                .app
+                .world()
+                .entity_by_address(startup["address"].as_str().unwrap())
+                .unwrap();
+            h.task(agent)
+                .send(json!({"type":"user","content":"hello"}))
+                .unwrap();
+            until(&mut h.app, |world| {
+                let storage = world.get_component::<AgentStorage>(agent).unwrap();
+                storage_core::with_pages(storage, |p| p.block_len("recent")).unwrap() == 2 * round
+            });
+            let StorageValue::Messages(rows) = messages(&h, agent, "recent").unwrap() else {
+                panic!()
+            };
+            let expected = if name == "echo" {
+                "Echo: hello".to_string()
+            } else {
+                format!("这是你发来的第 {round} 条消息。")
+            };
+            assert_eq!(rows.last().unwrap()["content"], expected);
+            h.stop(agent);
+        }
+        h.close();
+    }
+}
+
 #[test]
 fn worker_evaluates_typed_messages_and_reports_effect_errors() {
     let mut h = Harness::open();
@@ -183,7 +244,9 @@ fn stale_task_source_cannot_execute_execution_against_a_recreated_node() {
         address: "/demo".into(),
         instance: Some(stale),
     };
-    let action = execution_core::MessageAction::Evaluate(execution_core::Expression::parse("saved").unwrap());
+    let action = execution_core::MessageAction::Evaluate(
+        execution_core::Expression::parse("saved").unwrap(),
+    );
     let failure = h
         .run(async move {
             gateway

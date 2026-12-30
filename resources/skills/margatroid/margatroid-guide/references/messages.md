@@ -1,6 +1,6 @@
-# MCL and AgentMessage — read, run, store
+# Message expressions and AgentMessage — read, run, store
 
-MCL text describes a read. `agent.evaluate` accepts `{address,expression}` on a registered socket and returns `data: AgentMessage[]` on success. A useful first request:
+A message expression describes a read. `agent.evaluate` accepts `{address,expression}` on a registered socket and returns `data: AgentMessage[]` on success. A useful first request:
 
 ```json
 {"type":"agent.evaluate","id":"view-1","message":{"address":"/project/assistant","expression":"(history + compact + recent)[len-50:len]"}}
@@ -34,7 +34,7 @@ Quoted delimiters are literal. Braces repeat, unquoted brackets mark optional pa
 For `a=[A,B,C,D]` and an existing empty `b`:
 
 - `a[0] + a[0]` → A,A. Selection binds tighter than concatenation. Order and repeated positions survive source deduplication.
-- `a[len-1]` → D as a sequence. `a[len]`, `a[len+1]` and `b[0]` fail with index out of bounds.
+- `a[len-1]` → D (single reference in Lua, one-element array over WebSocket). `a[len]`, `a[len+1]` and `b[0]` fail with index out of bounds.
 - `a[len-3:len-1]` → B,C. `a[1:3][len-1]` → C. `a[len-6:len+1]` → A,B,C,D. `a[3:1]`, `b[len-1:len]` and `[]` → empty sequence. Endpoints clamp to [0,length]; end is exclusive.
 - `(history + compact + recent)[len-100:len-50]` selects the preceding Assistant page. Refresh the whole visible window when `agent.block.sync` arrives during pagination. For inference use configured soul plus `compact + compact_saved + recent`. `history` contains archived originals, including the retained suffix.
 
@@ -56,30 +56,26 @@ Common fields: `type`; optional `tag` and `extension` objects, optional nullable
 
 ## Lua signatures
 
-Use `local m = margatroid` inside a Driver after Agent creation.
+`local msg, exc = margatroid.message, margatroid.execution`. Use the Agent returned by `margatroid:create_agent(options)` in a Driver. In a tool running for an existing Agent use `margatroid:current_agent()`. Only `agent:run(command)` submits a command. Constructors are local.
 
-- `m.mcl:expression(text) → Expression`. Syntax errors raise at construction. `expr:eval() → Result<MessageSequence>`. Re-evaluation reads current sources; previous results keep their selected page references. Storage must remain open for deferred reads.
-- `m.message:from_table(rows) → MessageSequence`. Rows form a dense one-based Lua array. A single message needs two table levels: `{{type="user",content="Hello"}}`.
-- `a+b` combines two expressions or two sequences bound to one target. Both support `[i]` and `:slice(start,finish)` with zero-based indices. The Lua method takes two explicit integer or nil arguments; nil selects the corresponding edge. Use the MCL grammar above in text expressions.
-- `seq:len()` and `seq:empty()` inspect the sequence structure. `seq:kind()`, `:content()`, `:tag()` require exactly one row. `:usage()` and `:stop_reason()` require one assistant. Missing optional fields yield nil. `:has_data()`, `:has_reasoning()`, `:has_tool_calls()` inspect the entire sequence. Property errors raise Lua errors.
-- `seq:to_table():unwrap()` exports a separate array indexed from 1. Use `seq` directly for same-Agent Block reuse. Reconstructing from the table creates fresh messages.
-- `m.mcl:effect("inference", {turn=turn,tag={...}})` or `m.mcl:effect("toolcall", {turn=turn})`. Options are optional. Omitted turn runs independently. `seq:run(effect)` performs work each time. `first >> next` composes up to 256 steps, returning the last step's output. Preserve intermediate calls explicitly for storage.
+- `msg:user(text)`, `msg:system(text)`, `msg:assistant(text)` or pass a field table without `type`. Use `msg:tool_call(fields)` for a tool result. `msg:sequence({row1,row2})` takes typed messages, not raw tables.
+- `agent:run(exc.message:eval(msg:expression(text)))` returns a fixed reference. A final index selects one message. A slice always returns a sequence, even when empty or length one. Re-run the command to observe changes. Page reads require live storage.
+- `+` combines expressions with expressions, references with references (up to 256 windows), or materialized values with values. `seq:len()`, `seq:empty()`, `seq[i]`, `seq:slice(start,finish)` do not load bodies. Lua selectors accept negative offsets; use nil for an open slice endpoint. Text expressions use the grammar above.
+- `agent:run(exc.message:materialize(ref))` returns a local message or sequence. `row:kind()`, `:content()`, `:tag()`, `:has_data()`, `:has_reasoning()`, `:has_tool_calls()` are single-message methods. Assistant also supports `:usage()` and `:stop_reason()`. `:to_table()` returns a fresh object or one-based array directly.
 
 ```lua
-local function step(input, turn)
-    local m = margatroid
-    local reply, err = input:run(m.mcl:effect("inference", {turn=turn})):unwrap()
-    if err then return nil, err end
+local function step(agent, input, turn)
+    local exc = margatroid.execution
+    local reply = agent:run(exc.inference:call(input, {turn=turn}))
     if reply:has_tool_calls() then
-        local results, failure = reply:run(m.mcl:effect("toolcall", {turn=turn})):unwrap()
-        if failure then return nil, failure end
-        return reply + results, nil
+        local results = agent:run(exc.tools:call(reply, {turn=turn}))
+        return reply + results
     end
-    return reply, nil
+    return reply
 end
 ```
 
-Caller owns turn cleanup and Block writes. `toolcall` takes one assistant and returns ordered results or an empty sequence for zero calls. Check each `failed` flag separately from `run` failure. Each `Result:unwrap()` yields `value,nil` or `nil,err`. Error fields: `stage`, `kind`, `message`, `retryable`, optional `step` (one-based), `details`, `request_id`. Examples: `eval`/`InvalidRange`, `to_table`/`MaterializationFailed`. A retry hint concerns that step; inspect effects before replaying writes.
+The caller owns turn cleanup and Block writes. Tool calls take a single Assistant and return ordered results. Check each `failed` flag separately from submission failure. `pcall(agent.run, agent, command)` returns `true,value` or `false,error`; host errors carry `stage`, `kind`, `message`, `retryable`, optional `details` and `request_id`. Do not replay uncertain commits or external actions automatically.
 
 ## Limits
 

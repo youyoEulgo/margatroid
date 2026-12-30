@@ -97,4 +97,4 @@ project/
 
 ---
 
-[上一章：多 Agent 协作](08-collaboration.md) · [返回目录](README.md) · [进入开发文档：消息、Block 与 MCL](10-mcl.md)
+[上一章：多 Agent 协作](08-collaboration.md) · [返回目录](README.md) · [进入开发文档：消息、Block 与表达式](10-message-expressions.md)

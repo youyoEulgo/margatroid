@@ -4,7 +4,7 @@
 
 ![重新启动 counter 后，前两次对话还在，新回复是「这是你发来的第 3 条消息。」](images/11/restart.png)
 
-[上一章](10-mcl.md)我们已经学会了用 MCL 读取 `recent`。只要数一数里面有几条 `user` 消息，就知道你之前说过几次话了。
+[上一章](10-message-expressions.md)我们已经学会了用消息表达式读取 `recent`。只要数一数里面有几条 `user` 消息，就知道你之前说过几次话了。
 
 这次我们把这个办法写进一个叫 `counter` 的 Driver。它沿用内置助手的聊天界面，每次收到消息，都由我们写的 Lua 程序来回复。
 
@@ -59,14 +59,11 @@ agent-drivers/
 列表里有四条消息，但其中两条是计数器自己的回复。我们数出 `recent` 里的 `user` 消息，再加上刚收到的这一条。
 
 ```lua
-local function checked(value, err)
-    if err then error(err.message or tostring(err)) end
-    return value
-end
+local msg, exc = margatroid.message, margatroid.execution
 
-local function next_count(recent)
-    local messages = checked(recent:eval():unwrap())
-    local rows = checked(messages:to_table():unwrap())
+local function next_count(agent, recent)
+    local refs = agent:run(exc.message:eval(recent))
+    local rows = agent:run(exc.message:materialize(refs)):to_table()
 
     local count = 1  -- 先算上刚收到的这条消息
     for _, row in ipairs(rows) do
@@ -78,9 +75,7 @@ local function next_count(recent)
 end
 ```
 
-`recent:eval()` 相当于在上一章的 **Context** 面板里点一次 **Evaluate**。得到的 `messages` 是 Margatroid 的消息序列，`to_table()` 把它转成 Lua 数组，这样就可以用 `ipairs` 逐条查看 `row.type`。
-
-`unwrap()` 返回结果和错误，`checked` 负责检查错误。读到空列表时，`next_count` 返回 1。读取失败时，`checked` 会直接报错。
+`agent:run(exc.message:eval(recent))` 相当于在 **Context** 面板里点一次 **Evaluate**。它先固定一组消息引用。`materialize` 读出正文，`to_table()` 再把消息值转成 Lua 数组。读取失败会抛出异常，空列表则从 1 开始计数。
 
 你可能已经想到一个更快的办法：一问一答占两条消息，直接把总数除以 2 再加 1，会得到什么结果？先记下这个问题，等程序跑起来就能试了。
 
@@ -89,19 +84,16 @@ end
 接下来要做的，就是等你发来消息，调用刚写好的 `next_count`，再把你的话和计数器的回复放进 `recent`。
 
 ```lua
-local function listen()
-    local recent = margatroid.mcl:expression("recent")
+local function listen(agent)
+    local recent = msg:expression("recent")
 
     while true do
         local input = margatroid.task:receive()
         if type(input) == "table" and input.type == "user" then
-            local count = next_count(recent)
-            local reply = {
-                type = "assistant",
-                content = "这是你发来的第 " .. count .. " 条消息。",
-            }
-            local pair = margatroid.message:from_table({input, reply})
-            checked(margatroid.block:append("recent", pair))
+            local count = next_count(agent, recent)
+            local reply = msg:assistant("这是你发来的第 " .. count .. " 条消息。")
+            local pair = msg:user(input.content) + reply
+            agent:run(exc.block:append("recent", pair))
         end
     end
 end
@@ -111,13 +103,13 @@ end
 
 **接收消息和保存消息是两步。** `task:receive()` 先把输入交给 Driver。
 
-等回复写好，`from_table({input, reply})` 把两条消息按顺序组成一个序列，`block:append` 再把它们一起追加到 `recent`。下次读取时，计数器就能数到你刚说的这句话。
+等回复写好，`msg:user(input.content) + reply` 把两条消息按顺序组成一个序列，`block:append` 再把它们一起追加到 `recent`。下次读取时，计数器就能数到你刚说的这句话。
 
 再看 `listen` 的第一行。我们把表达式建在循环外面，却把求值放在每次都会调用的 `next_count` 里。表达式一直是 `recent`，每次读到的内容却会随着对话增长。
 
 ## 第三段：启动助手
 
-现在有了计数和回复的代码，还差一个入口。点击工作台的 **Start Agent** 时，Margatroid 会把你填的启动参数交给 `execute`。我们在这里创建 Agent，准备好聊天界面要读的几个 Block，最后调用 `listen()`。
+现在有了计数和回复的代码，还差一个入口。点击工作台的 **Start Agent** 时，Margatroid 会把你填的启动参数交给 `execute`。我们在这里创建 Agent，准备好聊天界面要读的几个 Block，最后调用 `listen(agent)`。
 
 ```lua
 function configure()
@@ -129,7 +121,7 @@ function execute(argument)
     assert((argument.path or ".") == ".", "counter uses the workspace root")
 
     local ctx = margatroid.context
-    local agent = margatroid.agent:create({
+    local agent = margatroid:create_agent({
         node_name = argument.node_name,
         alias = argument.alias,
         project_root = ctx.project_root,
@@ -137,17 +129,17 @@ function execute(argument)
         ui_path = ctx.resource_dir .. "/ui",
     })
 
-    local config = checked(margatroid.config:get())
+    local config = agent:run(exc.config:get())
     if config.inference and next(config.inference) then
-        checked(margatroid.inference:set_model(config.inference))
+        agent:run(exc.inference:set_model(config.inference))
     end
 
-    checked(margatroid.block:create({"history", "compact", "recent"}))
-    checked(margatroid.agent:set_driver_state({phase = "idle"}))
-    checked(margatroid.agent:ready())
+    agent:run(exc.block:create({"history", "compact", "recent"}))
+    agent:run(exc.driver:set_state({phase = "idle"}))
+    agent:run(exc.driver:ready())
     margatroid.task:return_result({address = agent.address, task_id = ctx.task_id})
 
-    listen()
+    listen(agent)
 end
 ```
 
@@ -161,7 +153,7 @@ history + compact + recent
 
 这条表达式要读取三个 Block。前两个为空时，拼接结果就是 `recent`。缺少其中任意一个，整条表达式就会求值失败。
 
-最后几行也值得留意。`agent:ready()` 告诉 Margatroid 这个助手已经可以接收消息了。`task:return_result()` 把助手地址和任务编号交给启动方。它返回的是这次启动的结果，Lua 还会继续执行下一行 `listen()`。
+最后几行也值得留意。`agent:run(exc.driver:ready())` 告诉 Margatroid 这个助手已经可以接收消息了。`task:return_result()` 把助手地址和任务编号交给启动方。它返回的是这次启动的结果，Lua 还会继续执行下一行 `listen(agent)`。
 
 这也是 `configure()` 里设置 `timeout_ms = 0` 的原因。我们希望程序答完一句后可以一直等你发下一句。
 
@@ -175,9 +167,9 @@ history + compact + recent
 
 ![counter 收到两条消息，分别回复第 1 条和第 2 条](images/11/chat.png)
 
-看一下输入框下方的 **Calls**，它仍然是 **0**。借来的聊天界面要求先选模型才能发送，刚才那两句回复却都是 `listen()` 拼出来的。
+看一下输入框下方的 **Calls**，它仍然是 **0**。借来的聊天界面要求先选模型才能发送，刚才那两句回复却都是 `listen(agent)` 拼出来的。
 
-这就是 **Agent Driver 的可编程性**。上一章的内置助手调用了两次模型来读文件，`counter` 则直接用 Lua 生成回复。你还可以把两种做法放进同一个 `listen()`：收到「一共聊了几次？」就交给 Lua 统计，收到「我们都聊了些什么？」才把对话发给模型做摘要。
+这就是 **Agent Driver 的可编程性**。上一章的内置助手调用了两次模型来读文件，`counter` 则直接用 Lua 生成回复。你还可以把两种做法放进同一个 `listen(agent)`：收到「一共聊了几次？」就交给 Lua 统计，收到「我们都聊了些什么？」才把对话发给模型做摘要。
 
 打开 **Advanced → Context**，输入上一章学过的切片表达式：
 
@@ -214,8 +206,8 @@ recent[len-2:len]
 现在可以回到前面那个问题了。只要 `recent` 一直是你说一句、计数器答一句，我们就能把第一段里的 `next_count` 换成下面这个版本：
 
 ```lua
-local function next_count(recent)
-    local messages = checked(recent:eval():unwrap())
+local function next_count(agent, recent)
+    local messages = agent:run(exc.message:eval(recent))
     return messages:len() // 2 + 1
 end
 ```
@@ -228,7 +220,7 @@ end
 
 现在 `counter` 会数你发了几条消息。假如你想知道「你好，Lua！」这句话有多长呢？
 
-在 `listen()` 里加一行 `utf8.len(input.content)` 就能算出答案。可要是你还想让文档助手用同样的办法检查标题长度，可以把这段计算单独写成一个工具，两个助手都能用。
+在 `listen(agent)` 里加一行 `utf8.len(input.content)` 就能算出答案。可要是你还想让文档助手用同样的办法检查标题长度，可以把这段计算单独写成一个工具，两个助手都能用。
 
 我们给它取名 `text_length`。先写工具，单独试一次，再把它接到 `counter` 里。
 
@@ -295,7 +287,7 @@ end
 
 前面启动 `counter` 时，Margatroid 也是先调用 `configure`，再调用 `execute`。这次的 `argument.text` 来自调用方填写的 `text` 字段。`utf8.len(text)` 数码点，`#text` 数 Lua 字符串占用的字节。
 
-两段程序在交付结果之后走向了各自的下一步。Driver 调用 `return_result()` 交付启动信息，接着进入 `listen()` 等你说话。这里的工具交付计算结果后，调用 `task:finish()` 结束这次任务。下一次调用会启动一个新任务。
+两段程序在交付结果之后走向了各自的下一步。Driver 调用 `return_result()` 交付启动信息，接着进入 `listen(agent)` 等你说话。这里的工具交付计算结果后，调用 `task:finish()` 结束这次任务。下一次调用会启动一个新任务。
 
 ### 在工作台里试一次
 
@@ -322,48 +314,42 @@ end
 
 ### 让 Driver 调用工具
 
-回到 `agent-drivers/local/counter/dev/main.lua`。上一步在面板里导入的工具只供当前运行的实例使用。为了让 `counter` 每次启动都能找到它，在 `execute()` 里创建好 Agent 之后、调用 `agent:ready()` 之前，加上这一行：
+回到 `agent-drivers/local/counter/dev/main.lua`。上一步在面板里导入的工具只供当前运行的实例使用。为了让 `counter` 每次启动都能找到它，在 `execute()` 里创建好 Agent 之后、调用 `agent:run(exc.driver:ready())` 之前，加上这一行：
 
 ```lua
-checked(margatroid.tools:import("tool:local/text-length:dev", "text_length"))
+agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 ```
 
 工具的说明和参数定义在导入时读取，Lua 脚本在调用时读取。修改 `description.md` 或 `input.schema.json` 后，重启 `counter` 就会重新导入工具。
 
-接着在 `local function listen()` **前面**写一个函数，把一段文字交给工具，取回它的回答：
+接着在 `local function listen(agent)` **前面**写一个函数，把一段文字交给工具，取回它的回答：
 
 ```lua
-local function measure(text, count)
-    local request = margatroid.message:from_table({{
-        type = "assistant",
+local function measure(agent, text, count)
+    local request = msg:assistant({
         tool_calls = {{
             id = "length-" .. count,
             tool_name = "text_length",
             arguments = margatroid.data:encode("json", {text = text}),
         }},
-    }})
-    local effect = margatroid.mcl:effect("toolcall")
-    local results = checked(request:run(effect):unwrap())
-    local rows = checked(results:to_table():unwrap())
-    local result = rows[1]
+    })
+    local results = agent:run(exc.tools:call(request))
+    local result = results[0]:to_table()
     if result.failed then return "统计失败：" .. result.content end
     return result.content
 end
 ```
 
-还记得[第十章](10-mcl.md)里模型发出的 `read_file` 请求吗？这里的 `request` 和它结构相同，只是这次由 Lua 填好了工具名和参数。`arguments` 存的是 JSON 字符串，`encode` 会处理文字里的引号和换行。
+还记得[第十章](10-message-expressions.md)里模型发出的 `read_file` 请求吗？这里的 `request` 和它结构相同，只是这次由 Lua 填好了工具名和参数。`arguments` 存的是 JSON 字符串，`encode` 会处理文字里的引号和换行。
 
-`request:run(effect)` 才真正执行工具。`checked` 检查整次操作是否成功，`result.failed` 则对应这一个工具返回的结果。我们只发出一个请求，所以从导出的 Lua 数组中取第一项 `rows[1]`。
+`agent:run` 才真正提交请求。宿主执行失败会抛出异常，`result.failed` 则表示这一个工具的业务失败。结果是序列，这里用 `results[0]` 取第一项。
 
-最后，在 `listen()` 里保留 `local count = next_count(recent)`，把紧接着的 `local reply = { ... }` 换成：
+最后，在 `listen(agent)` 里保留 `local count = next_count(agent, recent)`，把紧接着的 `local reply = ...` 换成：
 
 ```lua
 local text = input.content:match("^/len%s+(.+)$")
-local reply = {
-    type = "assistant",
-    content = text and measure(text, count)
-        or ("这是你发来的第 " .. count .. " 条消息。"),
-}
+local reply = msg:assistant(text and measure(agent, text, count)
+    or ("这是你发来的第 " .. count .. " 条消息。"))
 ```
 
 保存并重启 `counter`，在聊天框里发送：
@@ -378,7 +364,7 @@ local reply = {
 
 ### 为什么这里仍然可以除以 2？
 
-在 **Context** 里查询 `recent[len-4:len]`。刚才两次问答一共写入了四条消息。`measure()` 在函数内部用了一条工具请求和一条工具结果，最后只把统计结果的文字交给 `reply.content`。写进 `recent` 的仍是每轮的 `input` 和 `reply`。
+在 **Context** 里查询 `recent[len-4:len]`。刚才两次问答一共写入了四条消息。`measure()` 在函数内部用了一条工具请求和一条工具结果，最后只把统计结果的文字交给 `reply:content()`。写进 `recent` 的仍是每轮的 `input` 和 `reply`。
 
 内置 Assistant 还要让模型读到工具结果，所以会把工具请求和结果一起保存，再调用模型生成回答。这正是前面比较两种计数方法时，多出来的那两条消息。
 
@@ -398,11 +384,11 @@ local reply = {
 
 在 `counter` 的聊天框右下角选择[第一章](01-first-assistant.md)配置的 `deepseek`，也可以选择其他支持工具调用的模型。打开 **Info → Usage**，记下 **Inferences** 现在的值。
 
-还记得 `execute()` 里那句 `margatroid.inference:set_model(config.inference)` 吗？它在重启时恢复上次选中的模型。真正把问题发给模型的是下面这两行：
+还记得 `execute()` 里那句 `agent:run(exc.inference:set_model(config.inference))` 吗？它在重启时恢复上次选中的模型。真正把问题发给模型的是下面这两行：
 
 ```lua
-local infer = margatroid.mcl:effect("inference", {turn = turn})
-local reply = checked(messages:run(infer):unwrap())
+local infer = exc.inference:call(messages, {turn = turn})
+local reply = agent:run(infer)
 ```
 
 第一行说明要做什么，第二行把 `messages` 交给当前模型。服务会根据选中的路由取得模型名、服务地址和密钥。使用在线服务时，问题、可用工具的说明和后续工具结果会发往该服务，调用按服务商的规则计费。
@@ -413,22 +399,18 @@ local reply = checked(messages:run(infer):unwrap())
 
 如果模型直接给出答案，我们就把答案放进聊天框。如果它先要求统计两个标题的长度，Driver 就要多做一步：执行工具，把结果连同请求一起交回模型。
 
-在 `counter` 的 `main.lua` 里，紧接着 `measure()` 的定义，在 `listen()` 前面加入下面这个函数。刚才那两行已经包含在里面。
+在 `counter` 的 `main.lua` 里，紧接着 `measure()` 的定义，在 `listen(agent)` 前面加入下面这个函数。刚才那两行已经包含在里面。
 
 ```lua
-local function answer(question, turn)
-    local messages = margatroid.message:from_table({
-        {type = "system", content = "用中文简洁回答。统计文本长度时优先使用 text_length，按原文保留标点。"},
-        {type = "user", content = question},
-    })
-    local infer = margatroid.mcl:effect("inference", {turn = turn})
-    local tools = margatroid.mcl:effect("toolcall", {turn = turn})
+local function answer(agent, question, turn)
+    local messages = msg:system("用中文简洁回答。统计文本长度时优先使用 text_length，按原文保留标点。")
+        + msg:user(question)
 
     for step = 1, 3 do
-        local reply = checked(messages:run(infer):unwrap())
+        local reply = agent:run(exc.inference:call(messages, {turn = turn}))
         if reply:has_tool_calls() then
             if step == 3 then error("已达到本轮推理次数上限") end
-            local results = checked(reply:run(tools):unwrap())
+            local results = agent:run(exc.tools:call(reply, {turn = turn}))
             messages = messages + reply + results
         else
             local text = reply:content()
@@ -441,9 +423,9 @@ local function answer(question, turn)
 end
 ```
 
-注意 `reply:run(tools)`。前面 `measure()` 手写了 `tool_calls`，这里直接用模型返回的 `reply`。启动时导入的 `text_length` 已经在这个 Agent 的工具列表里，宿主会按模型给出的名字和参数执行调用。
+注意 `exc.tools:call(reply, {turn = turn})`。前面 `measure()` 手写了 `tool_calls`，这里直接用模型返回的 `reply`。启动时导入的 `text_length` 已经在这个 Agent 的工具列表里，宿主会按模型给出的名字和参数执行调用。
 
-假设模型一次提出两个请求，第二次执行 `messages:run(infer)` 时，`messages` 里就有了五条消息：
+假设模型一次提出两个请求，第二次执行 `agent:run(exc.inference:call(messages, {turn = turn}))` 时，`messages` 里就有了五条消息：
 
 ```text
 system       用中文简洁回答……
@@ -453,21 +435,21 @@ assistant    请求调用两次 text_length，分别传入两个标题
  tool_call   6 个码点，18 个字节
 ```
 
-这正是第十章里我们用 MCL 还原过的过程。`messages + reply + results` 保留了原问题，也让模型能通过调用 ID 把两个结果分别对应到两个标题。
+这正是第十章里我们用消息表达式还原过的过程。`messages + reply + results` 保留了原问题，也让模型能通过调用 ID 把两个结果分别对应到两个标题。
 
 模型也可能分两次调用工具。示例给每个问题留了三次推理机会：前两次可以请求工具，第三次用来收尾。
 
 ### 给这次问答划一个回合
 
-上面两个效果都传了同一个 `turn`。这样，用户在工作台点击停止时，宿主就知道要中止哪一轮的推理和工具调用。
+上面两次调用都传了同一个 `turn`。这样，用户在工作台点击停止时，宿主就知道要中止哪一轮的推理和工具调用。
 
 在 `answer()` 后面再加一个函数：
 
 ```lua
-local function ask(question)
-    local turn = checked(margatroid.turn:start())
-    local ok, reply = pcall(answer, question, turn)
-    checked(margatroid.turn:finish(turn))
+local function ask(agent, question)
+    local turn = agent:run(exc.turn:start())
+    local ok, reply = pcall(answer, agent, question, turn)
+    agent:run(exc.turn:finish(turn))
     if ok then return reply end
 
     margatroid:log("error", tostring(reply))
@@ -479,37 +461,35 @@ end
 
 ### 把 `/ask` 接进聊天框
 
-最后，用下面这段替换原来的整个 `listen()`。保留前面的 `next_count()`、`measure()`、`answer()`、`ask()` 和后面的 `execute()`。
+最后，用下面这段替换原来的整个 `listen(agent)`。保留前面的 `next_count()`、`measure()`、`answer()`、`ask()` 和后面的 `execute()`。
 
 ```lua
-local function listen()
-    local recent = margatroid.mcl:expression("recent")
+local function listen(agent)
+    local recent = msg:expression("recent")
     while true do
         local input = margatroid.task:receive()
         if type(input) == "table" and input.type == "user" then
             local question = input.content:match("^/ask%s+(.+)$")
             local reply
             if question then
-                reply = ask(question)
+                reply = ask(agent, question)
             else
-                local count = next_count(recent)
+                local count = next_count(agent, recent)
                 local text = input.content:match("^/len%s+(.+)$")
-                local content = text and measure(text, count)
+                local content = text and measure(agent, text, count)
                     or ("这是你发来的第 " .. count .. " 条消息。")
-                reply = margatroid.message:from_table({
-                    {type = "assistant", content = content},
-                })
+                reply = msg:assistant(content)
             end
             if reply then
-                local user = margatroid.message:from_table({input})
-                checked(margatroid.block:append("recent", user + reply))
+                local user = msg:user(input.content)
+                agent:run(exc.block:append("recent", user + reply))
             end
         end
     end
 end
 ```
 
-这次 `ask()` 返回的 `reply` 已经是一条助手消息组成的序列。直接用 `user + reply` 拼接，就能把模型给出的正文、结束原因和用量一起保存下来。
+这次 `ask()` 返回的 `reply` 已经是单条助手消息。直接用 `user + reply` 拼接，就能把模型给出的正文、结束原因和用量一起保存下来。
 
 保存并重启 `counter`，确认右下角选中了模型。先发 `/len 你好，Lua！`，再发本节开头的 `/ask` 问题。你可以用下面的答案核对计算结果：
 
@@ -522,11 +502,10 @@ end
 如果希望模型能接着上一轮聊，可以在 `answer()` 里把 `messages` 的初始化改成下面这样。每次 `/ask` 都会把最近两轮问答一并发给模型，包括你发给计数器的普通消息：
 
 ```lua
-local system = margatroid.message:from_table({
-    {type = "system", content = "用中文简洁回答。统计文本长度时优先使用 text_length。"},
-})
-local history = checked(margatroid.mcl:expression("recent[len-4:len]"):eval():unwrap())
-local user = margatroid.message:from_table({{type = "user", content = question}})
+local system = msg:system("用中文简洁回答。统计文本长度时优先使用 text_length。")
+local refs = agent:run(exc.message:eval(msg:expression("recent[len-4:len]")))
+local history = agent:run(exc.message:materialize(refs))
+local user = msg:user(question)
 local messages = system + history + user
 ```
 
@@ -538,4 +517,4 @@ local messages = system + history + user
 
 ---
 
-[上一章：消息、Block 与 MCL](10-mcl.md) · [返回目录](README.md) · [Driver 接口参考](reference-driver.md) · [下一章：WebSocket API 与自定义 UI](12-driver-ui.md)
+[上一章：消息、Block 与表达式](10-message-expressions.md) · [返回目录](README.md) · [Driver 接口参考](reference-driver.md) · [下一章：WebSocket API 与自定义 UI](12-driver-ui.md)

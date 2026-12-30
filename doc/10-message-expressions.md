@@ -1,4 +1,4 @@
-# 第十章：消息、Block 与 MCL
+# 第十章：消息、Block 与表达式
 
 [第二章](02-overview.md)里，我们请助手读了一次 `note.txt`。你只问了一句话，助手却调用了两次模型。
 
@@ -45,9 +45,9 @@ recent[len-1]
 
 ![输入 recent[len-1] 后，列表里只剩下最后一条回答](images/10/last.png)
 
-刚才输入的这一行就是一条 **MCL 表达式**。
+刚才输入的这一行就是一条 **消息表达式**。
 
-**MCL**：Margatroid 用来选取和组合消息的语言。这里的 `recent` 指定从哪里读，方括号里的 `len-1` 指定读哪一条。
+**消息表达式**：Margatroid 用来选取和组合消息的语言。这里的 `recent` 指定从哪里读，方括号里的 `len-1` 指定读哪一条。
 
 为什么要减 1？图里的 `recent` 有 4 条消息，所以 `len` 的值是 4。消息的位置从 0 开始编号，最后一条的位置正好是 3。
 
@@ -105,7 +105,7 @@ recent[len-4] + recent[len-1]
 
 这次列表里有两条消息。除了你的问题，前面还多了一条 `system`。点开它，就能读到内置助手默认的系统提示。
 
-**消息资源**：保存在对话之外、可以按地址读取的一组消息。MCL 用 `@` 引用它。这里用的是内置 Assistant 默认配置里的 `messages.soul`。
+**消息资源**：保存在对话之外、可以按地址读取的一组消息。消息表达式用 `@` 引用它。这里用的是内置 Assistant 默认配置里的 `messages.soul`。
 
 这就是第一次调用时的消息列表。现在只改一个数字，把终点从 `1` 改成 `3`：
 
@@ -160,7 +160,7 @@ history + compact + recent
 
 同一句话出现在两个 Block 里，磁盘上也要存两份吗？这里两个 Block 记下的都是同一个消息页的编号，正文只存一份。如果你在其中一个 Block 里改了这句话，Margatroid 会把新内容写到新页，只替换这个 Block 里对应的编号。另一个 Block 读到的仍是原文。
 
-这里就能看出 MCL 的一个特点：**消息怎么存，和每次拿哪些消息来用，可以分开考虑。** 比如想看看助手只读摘要和最近两条消息时会得到什么，试一下 `compact + recent[len-2:len]` 就行。这次查询只改变面板里的显示内容，原来的对话和助手的推理设置都保持原样。
+这里就能看出 消息表达式的一个特点：**消息怎么存，和每次拿哪些消息来用，可以分开考虑。** 比如想看看助手只读摘要和最近两条消息时会得到什么，试一下 `compact + recent[len-2:len]` 就行。这次查询只改变面板里的显示内容，原来的对话和助手的推理设置都保持原样。
 
 ### 只读最近一页
 
@@ -195,22 +195,22 @@ history + compact + recent[len-50:len]
 到这里，我们一直在 **Context** 里手动点击 **Evaluate**。在 Lua 里，Driver 也能使用相同的表达式。比如，要在每次收到新输入时查看 `recent` 里上一条消息的类型，可以这样写：
 
 ```lua
-local tail = margatroid.mcl:expression("recent[len-1:len]")
+local exc = margatroid.execution
+local tail = margatroid.message:expression("recent[len-1:len]")
 
-local function last_kind()
-    local messages, err = tail:eval():unwrap()
-    if err then return nil, err end
-    if messages:empty() then return nil, nil end
-    return messages:kind(), nil
+local function last_kind(agent)
+    local refs = agent:run(exc.message:eval(tail))
+    if refs:empty() then return nil end
+    return agent:run(exc.message:materialize(refs[0])):kind()
 end
 ```
 
 这里有个小区别。前面取最后一条用的是 `recent[len-1]`，这次却用了切片 `recent[len-1:len]`。新助手的 `recent` 是空的。按下标读取会越界，切片则返回空列表，函数可以用 `empty()` 识别这种情况。
 
-`tail` 只需要创建一次。每次调用 `tail:eval()`，就相当于再点一次 **Evaluate**，读取那一刻的 `recent`。启动时取得的那份结果只包含当时的消息。
+`tail` 只需要创建一次。每次调用 `agent:run(exc.message:eval(tail))`，就相当于再点一次 **Evaluate**，读取那一刻的 `recent`。启动时取得的那份结果只包含当时的消息。
 
 下一章我们会用这个办法写一个计数器。每当你发来一句话，它就读一次 `recent`，数一数你之前发过几条，再把这次的问题和回复一起保存下来。
 
 ---
 
-[上一章：Skill 与 MCP](09-extensions.md) · [返回目录](README.md) · [消息与 MCL 参考](reference-mcl.md) · [下一章：用 Lua 写一个 Driver](11-lua-driver.md)
+[上一章：Skill 与 MCP](09-extensions.md) · [返回目录](README.md) · [消息与表达式参考](reference-messages.md) · [下一章：用 Lua 写一个 Driver](11-lua-driver.md)

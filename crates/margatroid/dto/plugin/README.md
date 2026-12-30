@@ -4,7 +4,7 @@
 
 Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Margatroid-Package: 1`，接受与工作区文件相同的来源限制。归档使用标准 GNU tar 和单帧 zstd。压缩文件上限 1 GiB，解压内容合计 4 GiB，单库 2 GiB，清单最多 8192 项。传输先用临时文件承接数据，预检和导入分别校验。预检先解析系统临时目录的真实路径（例如 macOS 的 `/private/var`），再创建隔离目录，SQLite 以 `NOFOLLOW` 只读校验包内数据库。仅导出已停止的普通节点。归档只含 `manifest.json`（格式、版本、Driver 定位符）、`checksums.json`、完整的 `state.sqlite` 和 `snapshots/*.sqlite`。含 `setting.toml` 的旧包需要重新导出。历史和数据库并未脱敏。
 
-导入使用本机具名 Driver 和新的工作区登记。配置文件由目标 Driver 首次调用 `agent:create` 时从 `config_path` 初始化，和新建节点一致。预检验证包、存储与 Driver 入口，实际工具、包装器、模型和启动项由 Driver 在启动时加载。
+导入使用本机具名 Driver 和新的工作区登记。配置文件由目标 Driver 首次调用 `margatroid:create_agent` 时从 `config_path` 初始化，和新建节点一致。预检验证包、存储与 Driver 入口，实际工具、包装器、模型和启动项由 Driver 在启动时加载。
 
 ## 接入应用
 

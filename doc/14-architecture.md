@@ -59,7 +59,7 @@ creator.address  /project
 creator.task_id  tool-path:42045:1
 ```
 
-`address` 是计数器自己的地址。`creator` 里的地址却少了一段，指向它所属的工作区 `/project`。这是因为当初点击 **Start Agent** 时，是工作区启动了执行 `main.lua` 的任务。这个任务调用 `agent:create()` 创建计数器，随后就在 `listen()` 里等你发消息。
+`address` 是计数器自己的地址。`creator` 里的地址却少了一段，指向它所属的工作区 `/project`。这是因为当初点击 **Start Agent** 时，是工作区启动了执行 `main.lua` 的任务。这个任务调用 `margatroid:create_agent()` 创建计数器，随后就在 `listen()` 里等你发消息。
 
 **创建任务**：创建并维持这个 Agent 运行的任务。`creator.address` 指明去哪个节点找任务，`creator.task_id` 指明找其中哪一个。
 
@@ -87,7 +87,7 @@ Margatroid 在接收请求时就把地址解析成当时的 **Entity（实体）
 
 这个区别在写客户端时也有用。`address` 适合用来选中助手；重新连接后，可以对照 `creator.address` 和 `creator.task_id` 判断当前看到的是哪次启动。实例换了，就重新读取它的状态和消息。
 
-源码入口：[DTO 的 `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) 解析地址并绑定目标；[MCL 的 `control::prepare`](../crates/margatroid/execution/plugin/src/control.rs) 核对创建任务。
+源码入口：[DTO 的 `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) 解析地址并绑定目标；[Execution 的 `control::prepare`](../crates/margatroid/execution/plugin/src/control.rs) 核对创建任务。
 
 ## 一条消息经过了两个队列
 
@@ -142,7 +142,7 @@ assistant   这是你发来的第 5 条消息。
 
 ## Rust 怎么知道哪个队列有事要做？
 
-打开 [MCL 插件入口](../crates/margatroid/execution/plugin/src/lib.rs)，能看到这三行：
+打开 [Execution 插件入口](../crates/margatroid/execution/plugin/src/lib.rs)，能看到这三行：
 
 ```rust
 core_plugin::system(system::execution_system)
@@ -177,16 +177,16 @@ core_plugin::system(system::execution_system)
 回到最初那次发送。Lua 接到「从 A 发来」以后，做了两次和消息有关的操作：
 
 ```lua
-local messages = checked(recent:eval():unwrap())
+local messages = agent:run(exc.message:eval(recent))
 ```
 
 ```lua
-checked(margatroid.block:append("recent", pair))
+agent:run(exc.block:append("recent", pair))
 ```
 
 第一行在第十一章的 `next_count()` 里，第二行在 `listen()` 里。看起来 Lua 在直接操作数据库，其实它把读写请求交给了宿主，走的也是刚才的 `ExecutionGateway`。
 
-**浏览器里的 `agent.evaluate` 和 Lua 里的 `expr:eval()`，最终用的是同一个求值器。** 因此你在 **Context** 里试好的表达式，可以原样放进 Driver。两次查询之间如果写入了新消息，读到的就是各自求值时的内容。
+**浏览器里的 `agent.evaluate` 和 Lua 里的 `agent:run(exc.message:eval(expr))`，最终用的是同一个求值器。** 因此你在 **Context** 里试好的表达式，可以原样放进 Driver。两次查询之间如果写入了新消息，读到的就是各自求值时的内容。
 
 这次计数器读到了四条旧消息，算出序号 3。随后 `block:append` 把新的一问一答写入[上一章介绍的页池和索引](13-data.md)。写入成功且索引发生变化，宿主就会发出 `MemoryChanged` 通知。
 
@@ -200,7 +200,7 @@ checked(margatroid.block:append("recent", pair))
 
 这就回答了开头的问题。**请求的结果沿原连接返回，数据的变化由服务主动推送。** 两个页面收到相同的通知后，可以各自决定怎样读取。A 可以只显示一张卡片，B 可以读取最近 50 条做成聊天记录。换成其他助手的页面，核对 `address` 后就可以跳过这次刷新。
 
-源码入口：[Lua 消息调用](../crates/margatroid/tool/plugin/src/message.rs) 中的 `call`、`host`，[表达式求值](../crates/margatroid/execution/plugin/src/evaluate.rs) 中的 `evaluate_storage`，[写入后的通知](../crates/margatroid/execution/plugin/src/control.rs) 中的 `changed`，以及 [DTO 状态同步](../crates/margatroid/dto/plugin/src/probes.rs) 中的 `MemoryChanged`。
+源码入口：[Lua 消息调用](../crates/margatroid/tool/plugin/src/message.rs) 中的 `dispatch`、`submit`，[表达式求值](../crates/margatroid/execution/plugin/src/evaluate.rs) 中的 `evaluate_storage`，[写入后的通知](../crates/margatroid/execution/plugin/src/control.rs) 中的 `changed`，以及 [DTO 状态同步](../crates/margatroid/dto/plugin/src/probes.rs) 中的 `MemoryChanged`。
 
 ## 换成内置 Assistant，哪些地方会变？
 
@@ -220,7 +220,7 @@ counter（普通消息）                  Assistant
 
 在[内置 Assistant 的 main.lua](../resources/agent-drivers/margatroid/assistant/dev/main.lua) 里搜索 `run_turn`。这个函数负责安排一次问答。`infer` 调用模型，`message:has_tool_calls()` 决定是否执行工具，再由循环决定何时开始下一次推理。
 
-推理和工具执行的实现放在 Rust 里。MCL 分别提交 `InferenceRequest` 和 `ToolExecuteRequest::Registered`，由对应插件处理。等待模型或工具返回期间，网关仍可处理后续读取，所以你可以在助手工作时打开 **Context** 查看已经保存的消息。
+推理和工具执行的实现放在 Rust 里。Execution 分别提交 `InferenceRequest` 和 `ToolExecuteRequest::Registered`，由对应插件处理。等待模型或工具返回期间，网关仍可处理后续读取，所以你可以在助手工作时打开 **Context** 查看已经保存的消息。
 
 这也是自定义 Driver 时最有用的一处分工：**Lua 决定什么时候调用什么能力，Rust 负责执行和管理这些能力。** 第十一章的 [`/ask`](11-lua-driver.md#让计数器调用模型) 就走了另一条分支。它和内置 Assistant 一样可以调用模型和工具，区别在于它只把本轮输入和最终回答写入 `recent`。
 
@@ -230,7 +230,7 @@ counter（普通消息）                  Assistant
 
 如果想看整个应用怎样启动，先读 [main.rs](../apps/margatroid/src/main.rs) 的 `run()`。它准备应用目录，调用 `compose::build_app`，然后启动运行循环。打开 [compose 的 `install`](../crates/margatroid/compose/src/handler.rs)，就能看到刚才遇到的模块在哪里接到一起。
 
-以 `ExecutionGateway` 为例，`ExecutionPlugin` 安装时把它放进 `World`，随后安装的 `DtoPlugin` 从 `World` 里取得它。对照 MCL 的 `core`、`plugin` 和应用的 `compose`，可以看到三者各自的职责：
+以 `ExecutionGateway` 为例，`ExecutionPlugin` 安装时把它放进 `World`，随后安装的 `DtoPlugin` 从 `World` 里取得它。对照 Execution 的 `core`、`plugin` 和应用的 `compose`，可以看到三者各自的职责：
 
 - [execution/core](../crates/margatroid/execution/core/src/gateway.rs) 定义调用方能提交哪些操作、带哪些参数、收到什么结果。
 - [execution/plugin](../crates/margatroid/execution/plugin/src/gateway.rs) 把操作接到事件、队列和执行任务上。

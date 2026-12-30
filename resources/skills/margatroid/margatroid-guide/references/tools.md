@@ -57,23 +57,21 @@ end
 
 **Test first:** In a trusted test Agent, Advanced → Tools → Import tool, set Alias `text_length` and Locator `tool:local/text-length:dev`. Call with `{"text":"Lua!"}` → `4 code points, 4 bytes`. `{"text":"café"}` with precomposed é yields `4 code points, 5 bytes`. Test omitted `text` against the schema. Manual calls show tool results directly. For an Assistant, a normal user question allows the model to select the tool.
 
-**Driver integration:** after `agent:create` and before `agent:ready`, import once per instance. Approve tool scope and wrapper first. Trigger the helper only after successful import.
+**Driver integration:** after `margatroid:create_agent` and before `agent:run(exc.driver:ready())`, import once per instance. Approve tool scope and wrapper first. Trigger the helper only after successful import.
 
 ```lua
 local m = margatroid
-local ok, err = m.tools:import("tool:local/text-length:dev", "text_length")
-if err then error(err.message) end
+local exc = m.execution
+agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 local function measure(text, callId)
-    local request = m.message:from_table({{type="assistant",tool_calls={{
+    local request = m.message:assistant({tool_calls={{
         id=callId, tool_name="text_length", arguments=m.data:encode("json",{text=text})
-    }}}})
-    local results, failure = request:run(m.mcl:effect("toolcall")):unwrap()
-    if failure then return nil, failure.message end
-    local rows, exportError = results:to_table():unwrap()
-    if exportError then return nil, exportError.message end
-    if rows[1].failed then return nil, rows[1].content end
-    return rows[1].content, nil
+    }}})
+    local results = agent:run(exc.tools:call(request))
+    local row = results[0]:to_table()
+    if row.failed then return nil, row.content end
+    return row.content, nil
 end
 ```
 
-The example runs independently of any turn. Inside a turn, pass `{turn=turn}` as effect options. Each `arguments` is JSON text. Match `tool_call_id` to the request ID. Tool results preserve input order. Inspect `failed` even for a successful batch. A tool task returns once; a server tool can keep receiving after `return_result`, while a one-shot tool finishes. Import captures description and schema; execution reads the current script. Refresh metadata via a fresh registration on restart. A previous execution may have changed files even when its reply was lost.
+The example runs independently of any turn. Inside a turn, pass `{turn=turn}` as call options. Each `arguments` is JSON text. Match `tool_call_id` to the request ID. Tool results preserve input order. Inspect `failed` even for a successful batch. A tool task returns once; a server tool can keep receiving after `return_result`, while a one-shot tool finishes. Import captures description and schema; execution reads the current script. Refresh metadata via a fresh registration on restart. A previous execution may have changed files even when its reply was lost.

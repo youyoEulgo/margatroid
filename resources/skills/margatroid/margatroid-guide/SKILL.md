@@ -6,7 +6,7 @@ description: >-
   references/server.md covers bind and LAN; references/workspace.md covers Agents and delegation;
   references/models.md covers routes; references/tools.md covers sandbox and Lua tools;
   references/extensions.md covers Skill and MCP; references/storage.md covers memory and snapshots;
-  references/mcl.md covers expressions and message types; references/driver.md is the runnable Driver and lifecycle API;
+  references/messages.md covers expressions and message types; references/driver.md is the runnable Driver and lifecycle API;
   references/inference.md runs a model and tools; references/lua-host.md covers Lua host APIs;
   references/driver-ui.md has a working page; references/websocket.md covers wire fields;
   references/architecture.md traces Rust execution.
@@ -28,7 +28,7 @@ Call `margatroid-guide` with the exact path, for example `{"path":"references/in
 | Choose a sandbox, package a Lua tool, import and invoke it | [references/tools.md](references/tools.md) |
 | Skill frontmatter, resource inventory, startup replay, MCP | [references/extensions.md](references/extensions.md) |
 | Inspect memory, compact, restore, understand RoW and backups | [references/storage.md](references/storage.md) |
-| Select messages, page history, pair tool results, run effects | [references/mcl.md](references/mcl.md) |
+| Select messages, page history, pair tool results, submit Agent commands | [references/messages.md](references/messages.md) |
 | Build an echo Agent, manage lifecycle, settings and Blocks | [references/driver.md](references/driver.md) |
 | Build a complete model and tool loop with bounded history | [references/inference.md](references/inference.md) |
 | Lua files, HTTP, processes, task messaging, dynamic tools | [references/lua-host.md](references/lua-host.md) |

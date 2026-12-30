@@ -22,17 +22,17 @@
 
 | 从哪里开始 | 实现目标 | 前置条件 |
 | --- | --- | --- |
-| [10. 消息、Block 与 MCL](10-mcl.md) | 重建一次工具调用，区分展示历史和推理输入 | 一个已有对话的 Assistant |
-| [11. 用 Lua 写一个 Driver](11-lua-driver.md) | 实现可重启的 `counter`，[编写工具](11-lua-driver.md#给计数器写一个工具)，[调用模型](11-lua-driver.md#让计数器调用模型) | Lua、MCL 序列语义 |
+| [10. 消息、Block 与表达式](10-message-expressions.md) | 重建一次工具调用，区分展示历史和推理输入 | 一个已有对话的 Assistant |
+| [11. 用 Lua 写一个 Driver](11-lua-driver.md) | 实现可重启的 `counter`，[编写工具](11-lua-driver.md#给计数器写一个工具)，[调用模型](11-lua-driver.md#让计数器调用模型) | Lua、消息序列语义 |
 | [12. WebSocket API 与自定义 UI](12-driver-ui.md) | 对接 `counter`，处理异步投递、失效通知和重读 | 浏览器 JavaScript；独立客户端可直接查协议 |
-| [13. 消息存储与写时重定向（RoW）](13-data.md) | 追踪消息页的共享、编辑、删除和快照恢复 | Block 和 MCL；可选 SQLite 只读查询 |
+| [13. 消息存储与写时重定向（RoW）](13-data.md) | 追踪消息页的共享、编辑、删除和快照恢复 | Block 和 消息表达式；可选 SQLite 只读查询 |
 | [14. 架构导读](14-architecture.md) | 跟踪一条消息从浏览器到 Lua、存储和两个页面的全过程 | `counter` 示例；运行集成测试时使用 Rust |
 
 ### 接口参考
 
 | 查询内容 | 入口 |
 | --- | --- |
-| 消息字段、MCL 语法、求值、推理与工具效果 | [消息与 MCL 参考](reference-mcl.md) |
+| 消息字段、表达式语法、求值、推理与工具调用 | [消息与表达式参考](reference-messages.md) |
 | Driver 入口、任务、工具导入、配置、Block、快照与回合 | [Lua Driver 参考](reference-driver.md) |
 | `margatroid` 全局对象、任务、文件、进程、HTTP | [Lua 宿主 API](../crates/margatroid/lua_runtime/README.md) |
 | 客户端注册、请求参数、返回字段、推送和版本冲突 | [WebSocket API](reference-websocket.md#接口目录) |

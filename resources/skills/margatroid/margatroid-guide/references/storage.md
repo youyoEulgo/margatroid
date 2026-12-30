@@ -43,7 +43,7 @@ sqlite3 -readonly snapshots/@.sqlite 'SELECT name,inode FROM blocks ORDER BY ino
 sqlite3 -readonly state.sqlite 'SELECT page_id,role FROM pages ORDER BY page_id;'
 ```
 
-For inode 3, use `SELECT page_id FROM block_3 ORDER BY position;` against the chosen index. `position` can have gaps; logical index means zero-based rank. MCL reuses same-pool references, reconstructed Lua tables create fresh messages. Edit via `agent.block.read` on a registered connection and `agent.block.edit` using the same full read's version and index. Resolve `BlockConflict` by rereading. Page and index commits are separate; verify `CommitUnknown` before retry.
+For inode 3, use `SELECT page_id FROM block_3 ORDER BY position;` against the chosen index. `position` can have gaps; logical index means zero-based rank. Execution reuses same-pool references, reconstructed Lua tables create fresh messages. Edit via `agent.block.read` on a registered connection and `agent.block.edit` using the same full read's version and index. Resolve `BlockConflict` by rereading. Page and index commits are separate; verify `CommitUnknown` before retry.
 
 ### Choose recovery
 

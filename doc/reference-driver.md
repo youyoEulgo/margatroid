@@ -11,46 +11,27 @@ margatroid                      - margatroid
   context                       * margatroid.context
   create_agent                  * margatroid:create_agent
   execution                     * Agent:run 与 Block 事务
-  agent                         - margatroid.agent
-    create                      * margatroid.agent:create
-    set_driver_state            * margatroid.agent:set_driver_state
-    ready                       * margatroid.agent:ready
-    notify                      * margatroid.agent:notify
+  current_agent                 * margatroid:current_agent
   task                          - margatroid.task
-    return_result               * margatroid.task:return_result
-    receive                     * margatroid.task:receive
-    send                        * margatroid.task:send
-  config                        - margatroid.config
-    get                         * margatroid.config:get
-    set                         * margatroid.config:set
-    delete                      * margatroid.config:delete
-  inference                     - margatroid.inference
-    set_model                   * margatroid.inference:set_model
-  tools                         - margatroid.tools
-    import                      * margatroid.tools:import
-  block                         - margatroid.block
-    create                      * margatroid.block:create
-    append                      * margatroid.block:append
-    set                         * margatroid.block:set
-    insert                      * margatroid.block:insert
-    remove                      * margatroid.block:remove
-    clear                       * margatroid.block:clear
-    take                        * margatroid.block:take
-    move                        * margatroid.block:move
-    snapshot                    * margatroid.block:snapshot
-    snapshots                   * margatroid.block:snapshots
-    restore                     * margatroid.block:restore
-  turn                          - margatroid.turn
-    start                       * margatroid.turn:start
-    finish                      * margatroid.turn:finish
+    return_result / receive / send
+Agent                           - address / run
+margatroid.execution            - exc
+  message                       - eval / materialize
+  driver                        - ready / set_state / notify
+  config                        - get / set / delete
+  inference                     - set_model / call
+  tools                         - import / import_wrapper / set_wrapper / call
+  block                         - create / append / set / insert / remove / clear / move / take / transaction
+  snapshot                      - create / list / restore
+  turn                          - start / finish
 HostError                       * HostError
 ```
 
-[消息构造、MCL 求值与效果](reference-mcl.md#接口目录) · [工具、进程及文件操作](../crates/margatroid/lua_runtime/README.md#接口目录) · [完整 Driver 示例](11-lua-driver.md)
+[消息构造、表达式求值与调用](reference-messages.md#接口目录) · [工具、进程及文件操作](../crates/margatroid/lua_runtime/README.md#接口目录) · [完整 Driver 示例](11-lua-driver.md)
 
 ## Agent:run 与 Block 事务
 
-`margatroid:create_agent(options)` 使用与 `margatroid.agent:create` 相同的创建参数，返回带有只读 `address` 和 `run` 的 Agent 句柄。宿主仍核对实际任务、目标和执行实例；句柄不能用来指定任意地址。当前一个任务有多个候选目标时拒绝执行。
+`margatroid:create_agent(options)` 返回带有只读 `address` 和 `run` 的 Agent 句柄。宿主仍核对实际任务、目标和执行实例；句柄不能用来指定任意地址。当前一个任务有多个候选目标时拒绝执行。
 
 独立 Lua VM 和已有 Agent 中的工具可用 `margatroid:current_agent()` 取得当前执行来源的句柄。它不接受地址，不创建 Agent，也不改变宿主绑定；在 Workspace 启动的 Driver 中，请使用 `create_agent` 的返回值。
 
@@ -74,7 +55,7 @@ agent:run(archive)
 
 其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_state/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
 
-迁移期间，下文的旧入口仍可用；旧方法可能直接入队。新求值与物化入口见[消息引用](reference-mcl.md#消息引用)。
+下文 `exc` 指 `margatroid.execution`，命令条目中的返回值是 `agent:run` 的执行结果。求值与物化见[消息引用](reference-messages.md#消息引用)。
 
 ## 推理与工具调用
 
@@ -175,20 +156,20 @@ example:
 ```lua
 function execute(argument, binding)
     local ctx = margatroid.context
-    local agent = margatroid.agent:create({
+    local agent = margatroid:create_agent({
         node_name = argument.node_name,
         alias = argument.alias,
         project_root = ctx.project_root,
         config_path = ctx.resource_dir .. "/setting.toml",
         ui_path = ctx.resource_dir .. "/ui",
     })
-    local ok, err = margatroid.agent:ready()
-    if err then error(err.message) end
+    local exc = margatroid.execution
+    agent:run(exc.driver:ready())
     margatroid.task:return_result({address = agent.address, task_id = ctx.task_id})
     while true do
         local value = margatroid.task:receive()
         if type(value) == "table" and value.type == "ping" then
-            margatroid.agent:notify({type = "pong"})
+            agent:run(exc.driver:notify({type = "pong"}))
         end
     end
 end
@@ -224,7 +205,7 @@ local settings = ctx.resource_dir .. "/setting.toml"
 
 其他宿主字段见 [margatroid.context](../crates/margatroid/lua_runtime/README.md#margatroidcontext)。
 
-## margatroid.agent:create
+## margatroid:create_agent
 
 创建 Agent 或打开已有普通节点。复用时匹配节点、父节点和 Driver 脚本来源。
 
@@ -248,7 +229,7 @@ Lua -> host
   - `ui_path` : string · required <br>
     Driver UI 目录的绝对路径。
 
-返回：object。创建失败时抛出 Lua 错误。
+返回：Agent 句柄。创建失败时抛出 Lua 错误。
 
 - `address` : string · required <br>
   Agent 的完整节点地址，例如 `/project/counter`。
@@ -257,7 +238,7 @@ example:
 
 ```lua
 local ctx = margatroid.context
-local agent = margatroid.agent:create({
+local agent = margatroid:create_agent({
     node_name = "counter",
     project_root = ctx.project_root,
     config_path = ctx.resource_dir .. "/setting.toml",
@@ -265,7 +246,7 @@ local agent = margatroid.agent:create({
 })
 ```
 
-## margatroid.agent:set_driver_state
+## exc.driver:set_state
 
 创建任务发布当前 Agent 的 Driver 状态。客户端从 [agent.res](reference-websocket.md#agentres) 和 [agent.sync](reference-websocket.md#agentsync) 读取 `driver_state`。
 
@@ -274,16 +255,15 @@ Lua -> host
 - `state` : table · required · nullable <br>
   整体替换已有状态，传 `nil` 清空。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.agent:set_driver_state({phase = "idle"})
-if err then return nil, err end
+agent:run(exc.driver:set_state({phase = "idle"}))
 ```
 
-## margatroid.agent:ready
+## exc.driver:ready
 
 报告初始化完成。Agent 进入 `running` 后开始接受输入。
 
@@ -291,16 +271,15 @@ Lua -> host
 
 参数：零参数。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.agent:ready()
-if err then return nil, err end
+agent:run(exc.driver:ready())
 ```
 
-## margatroid.agent:notify
+## exc.driver:notify
 
 创建任务向界面发送一次性 [agent.driver.notify](reference-websocket.md#agentdrivernotify)。
 
@@ -309,13 +288,12 @@ Lua -> host
 - `value` : object · required <br>
   Driver 自定义通知。客户端从 `value` 字段读取内容。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.agent:notify({type = "pong"})
-if err then return nil, err end
+agent:run(exc.driver:notify({type = "pong"}))
 ```
 
 ## margatroid.task:return_result
@@ -383,7 +361,7 @@ if source then
 end
 ```
 
-## margatroid.config:get
+## exc.config:get
 
 读取当前 Agent 保存的完整配置。
 
@@ -391,7 +369,7 @@ Lua -> host
 
 参数：零参数。
 
-返回：成功时为 `config, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`config`。失败抛出 [HostError](#hosterror)。
 
 - `config` : object · required on success <br>
   `setting.toml` 解析后的配置对象。
@@ -399,11 +377,10 @@ Lua -> host
 example:
 
 ```lua
-local config, err = margatroid.config:get()
-if err then return nil, err end
+local config = agent:run(exc.config:get())
 ```
 
-## margatroid.config:set
+## exc.config:set
 
 写入持久配置中的一个键。运行时模型由 `inference:set_model` 激活。
 
@@ -415,16 +392,15 @@ Lua -> host
 - `value` : JSON · required <br>
   可转换为 TOML 的配置值。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.config:set("inference.model", "deepseek")
-if err then return nil, err end
+agent:run(exc.config:set("inference.model", "deepseek"))
 ```
 
-## margatroid.config:delete
+## exc.config:delete
 
 删除指定配置项。
 
@@ -433,16 +409,15 @@ Lua -> host
 - `path` : string · required <br>
   点分隔的配置键路径，例如 `inference.model`。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.config:delete("inference.model")
-if err then return nil, err end
+agent:run(exc.config:delete("inference.model"))
 ```
 
-## margatroid.inference:set_model
+## exc.inference:set_model
 
 激活当前 Agent 的模型路由和推理参数。持久配置由 `config:set` 保存。
 
@@ -466,16 +441,15 @@ Lua -> host
   - `stop` : array · optional <br>
     停止字符串列表。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.inference:set_model({model = "deepseek"})
-if err then return nil, err end
+agent:run(exc.inference:set_model({model = "deepseek"}))
 ```
 
-## margatroid.tools:import
+## exc.tools:import
 
 按资源地址将工具导入当前 Agent。导入时读取说明和参数定义，调用时加载脚本。Driver 在初始化时导入工具，节点重启后会再次执行该步骤。
 
@@ -487,18 +461,17 @@ Lua -> host
 - `alias` : string · required <br>
   调用时使用的 `tool_name`，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。工具和 wrapper 共用别名空间。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。别名占用时返回 `AliasConflict`。
+执行结果：`true`。失败抛出异常。别名占用时错误类别为 `AliasConflict`。
 
 example:
 
 ```lua
-local ok, err = margatroid.tools:import("tool:local/text-length:dev", "text_length")
-if err then return nil, err end
+agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 ```
 
-[工具编写示例](11-lua-driver.md#给计数器写一个工具) · [执行工具调用](reference-mcl.md#messagesequencerun) · [ToolResult 字段](../crates/margatroid/lua_runtime/README.md#toolresult)
+[工具编写示例](11-lua-driver.md#给计数器写一个工具) · [执行工具调用](#推理与工具调用) · [ToolResult 字段](../crates/margatroid/lua_runtime/README.md#toolresult)
 
-## margatroid.block:create
+## exc.block:create
 
 创建一个或多个 Block。整批一次提交，同名 Block 保留原内容。
 
@@ -507,16 +480,15 @@ Lua -> host
 - `names` : string | string[] · required <br>
   单个名称或从 1 开始的连续名称数组。名称匹配 `[A-Za-z_][A-Za-z0-9_-]*`。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:create({"history", "compact", "recent"})
-if err then return nil, err end
+agent:run(exc.block:create({"history", "compact", "recent"}))
 ```
 
-## margatroid.block:append
+## exc.block:append
 
 按序追加消息，整组一次提交。
 
@@ -525,19 +497,18 @@ Lua -> host
 - `name` : string · required <br>
   当前 Agent 的 Block 名称。
 
-- `messages` : MessageSequence · required <br>
-  [求值或构造](reference-mcl.md#接口目录)得到的消息序列。
+- `messages` : 消息值、引用或 Block 表达式 · required <br>
+  [求值或构造](reference-messages.md#接口目录)得到的消息序列。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:append("recent", messages)
-if err then return nil, err end
+agent:run(exc.block:append("recent", messages))
 ```
 
-## margatroid.block:set
+## exc.block:set
 
 整体替换 Block 内容。空序列清空该块。
 
@@ -546,19 +517,18 @@ Lua -> host
 - `name` : string · required <br>
   当前 Agent 的 Block 名称。
 
-- `messages` : MessageSequence · required <br>
-  [求值或构造](reference-mcl.md#接口目录)得到的消息序列。
+- `messages` : 消息值、引用或 Block 表达式 · required <br>
+  [求值或构造](reference-messages.md#接口目录)得到的消息序列。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:set("compact", summary)
-if err then return nil, err end
+agent:run(exc.block:set("compact", summary))
 ```
 
-## margatroid.block:insert
+## exc.block:insert
 
 将消息插入指定位置。
 
@@ -570,19 +540,18 @@ Lua -> host
 - `index` : integer · required <br>
   从 0 开始的插入位置，等于消息条数时插入末尾。
 
-- `messages` : MessageSequence · required <br>
-  [求值或构造](reference-mcl.md#接口目录)得到的消息序列。
+- `messages` : 消息值、引用或 Block 表达式 · required <br>
+  [求值或构造](reference-messages.md#接口目录)得到的消息序列。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:insert("recent", 0, messages)
-if err then return nil, err end
+agent:run(exc.block:insert("recent", 0, messages))
 ```
 
-## margatroid.block:remove
+## exc.block:remove
 
 按左闭右开区间删除消息，越界时返回 `InvalidRange`。
 
@@ -597,16 +566,15 @@ Lua -> host
 - `finish` : integer · required <br>
   终点位置，最大值为当前消息条数。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:remove("recent", 0, 2)
-if err then return nil, err end
+agent:run(exc.block:remove("recent", 0, 2))
 ```
 
-## margatroid.block:clear
+## exc.block:clear
 
 清空消息列表，保留 Block 名称。
 
@@ -615,16 +583,15 @@ Lua -> host
 - `name` : string · required <br>
   当前 Agent 的 Block 名称。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:clear("recent")
-if err then return nil, err end
+agent:run(exc.block:clear("recent"))
 ```
 
-## margatroid.block:take
+## exc.block:take
 
 原子取出并移除 Block 的首条消息。
 
@@ -633,19 +600,18 @@ Lua -> host
 - `name` : string · required <br>
   当前 Agent 的 Block 名称。
 
-返回：成功时为 `messages, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`messages`。失败抛出 [HostError](#hosterror)。
 
-- `messages` : MessageSequence · required on success <br>
+- `messages` : MessageSequenceRef · required on success <br>
   首条消息组成的序列。空块返回空序列。
 
 example:
 
 ```lua
-local messages, err = margatroid.block:take("recent")
-if err then return nil, err end
+local messages = agent:run(exc.block:take("recent"))
 ```
 
-## margatroid.block:move
+## exc.block:move
 
 按原顺序将源 Block 的消息追加到目标末尾，再清空源 Block。两步在同一事务内完成。
 
@@ -657,16 +623,15 @@ Lua -> host
 - `to` : string · required <br>
   目标 Block 名。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:move("recent", "history")
-if err then return nil, err end
+agent:run(exc.block:move("recent", "history"))
 ```
 
-## margatroid.block:snapshot
+## exc.snapshot:create
 
 为当前 Agent 的全部 Block 创建快照。编号通过 `block:snapshots()` 查询。
 
@@ -675,16 +640,15 @@ Lua -> host
 - `name` : string · optional <br>
   快照名称，省略时自动生成。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:snapshot("before_compact")
-if err then return nil, err end
+agent:run(exc.snapshot:create("before_compact"))
 ```
 
-## margatroid.block:snapshots
+## exc.snapshot:list
 
 查询当前时间线和全部快照。
 
@@ -692,7 +656,7 @@ Lua -> host
 
 参数：零参数。
 
-返回：成功时为 `catalog, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`catalog`。失败抛出 [HostError](#hosterror)。
 
 - `catalog` : object · required on success <br>
   目录结构见 [agent.block.snapshots.result](reference-websocket.md#agentblocksnapshotsresult)。
@@ -706,11 +670,10 @@ Lua -> host
 example:
 
 ```lua
-local catalog, err = margatroid.block:snapshots()
-if err then return nil, err end
+local catalog = agent:run(exc.snapshot:list())
 ```
 
-## margatroid.block:restore
+## exc.snapshot:restore
 
 先归档当前时间线，再把全部 Block 恢复到指定快照。
 
@@ -719,16 +682,15 @@ Lua -> host
 - `id` : integer · required <br>
   快照目录中的正整数 `snapshot_id`。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:restore(1)
-if err then return nil, err end
+agent:run(exc.snapshot:restore(1))
 ```
 
-## margatroid.turn:start
+## exc.turn:start
 
 取得当前回合，空闲时开启新回合。
 
@@ -736,19 +698,18 @@ Lua -> host
 
 参数：零参数。
 
-返回：成功时为 `turn, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`turn`。失败抛出 [HostError](#hosterror)。
 
 - `turn` : string · required on success <br>
-  回合 ID。通过 [margatroid.mcl:effect](reference-mcl.md#margatroidmcleffect) 的 `turn` 参数关联推理和工具调用。
+  回合 ID。通过[推理与工具调用](#推理与工具调用)的 `turn` 参数关联推理和工具调用。
 
 example:
 
 ```lua
-local turn, err = margatroid.turn:start()
-if err then return nil, err end
+local turn = agent:run(exc.turn:start())
 ```
 
-## margatroid.turn:finish
+## exc.turn:finish
 
 等待关联推理清理完成，结束指定回合。
 
@@ -757,21 +718,20 @@ Lua -> host
 - `turn` : string · required <br>
   `turn:start()` 返回的回合 ID。
 
-返回：成功时为 `true, nil`，失败时为 `nil, err`。`err` 见 [HostError](#hosterror)。
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
 example:
 
 ```lua
-local ok, err = margatroid.turn:finish(turn)
-if err then return nil, err end
+agent:run(exc.turn:finish(turn))
 ```
 
 ## HostError
 
-宿主操作失败时返回的错误对象。
+`agent:run` 执行失败时抛出的错误对象。构造命令时的参数错误可能是普通 Lua 异常。
 
 - `stage` : string · required <br>
-  `Possible values` : host <br>
+  `Possible values` : host、eval、materialize、inference、toolcall <br>
   宿主调用阶段。
 
 - `kind` : string · required <br>
@@ -783,15 +743,18 @@ if err then return nil, err end
 - `retryable` : boolean · required <br>
   当前操作的重试建议。遇到 `CommitUnknown` 时先核对持久状态。
 
+- `request_id` : string · optional <br>
+  宿主请求号，可用于关联推理日志。
+
 - `details` : JSON · optional <br>
   错误详情。
 
 example:
 
 ```lua
-local ok, err = margatroid.block:append("recent", messages)
-if err then
-    return nil, err
+local ok, err = pcall(agent.run, agent, exc.block:append("recent", messages))
+if not ok then
+    margatroid:log("error", tostring(err))
+    error(err, 0)
 end
-return ok, nil
 ```
