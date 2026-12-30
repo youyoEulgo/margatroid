@@ -164,15 +164,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     let menu = Menu::with_items(app, &[&open, &add, &reload, &status, &about, &quit])?;
     // AppKit uses the template alpha mask to contrast with the menu bar.
     #[cfg(target_os = "macos")]
-    let tray = TrayIconBuilder::new()
-        .icon(tauri::include_image!("icons/tray-macos.png"))
-        .icon_as_template(true);
+    let tray = TrayIconBuilder::new().icon_templated(tauri::include_image!("icons/tray-macos.png"));
     #[cfg(not(target_os = "macos"))]
-    let tray = TrayIconBuilder::new().icon(
-        app.default_window_icon()
-            .ok_or("Missing desktop icon")?
-            .clone(),
-    );
+    let tray = TrayIconBuilder::new().icon(tauri::include_image!("icons/tray.png"));
     tray.tooltip(format!("{label} · {mode} · {addr}"))
         .menu(&menu)
         .show_menu_on_left_click(false)
