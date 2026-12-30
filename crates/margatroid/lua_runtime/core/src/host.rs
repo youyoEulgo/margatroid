@@ -131,7 +131,6 @@ enum NamespaceKind {
     Tools,
     Task,
     Workspace,
-    Mcl,
     Block,
     Config,
     Inference,
@@ -140,7 +139,7 @@ enum NamespaceKind {
     Agent,
 }
 impl NamespaceKind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 15] = [
         Self::Files,
         Self::Data,
         Self::Text,
@@ -150,7 +149,6 @@ impl NamespaceKind {
         Self::Tools,
         Self::Task,
         Self::Workspace,
-        Self::Mcl,
         Self::Block,
         Self::Config,
         Self::Inference,
@@ -169,7 +167,6 @@ impl NamespaceKind {
             Self::Tools => "tools",
             Self::Task => "task",
             Self::Workspace => "workspace",
-            Self::Mcl => "mcl",
             Self::Block => "block",
             Self::Config => "config",
             Self::Inference => "inference",
@@ -235,15 +232,7 @@ const NAMESPACE_METHODS: &[Method] = &[
     (
         NamespaceKind::Message,
         "expression",
-        "mcl_expression",
-        false,
-    ),
-    (NamespaceKind::Mcl, "expression", "mcl_expression", false),
-    (NamespaceKind::Mcl, "effect", "mcl_effect", false),
-    (
-        NamespaceKind::Message,
-        "from_table",
-        "message_from_table",
+        "message_expression",
         false,
     ),
     (NamespaceKind::Agent, "create", "agent_create", true),
@@ -659,7 +648,6 @@ where
                     Ok(Err(error)) => error,
                     Err(e) => message_failure(
                         "host",
-                        None,
                         "InvalidArguments",
                         &e.to_string(),
                         false,
@@ -737,56 +725,8 @@ macro_rules! message_property {
     }};
 }
 
-// Keep the converted table in Lua's GC and memory budget, not in a Rust-side JSON cache.
-struct TableOutcome {
-    success: bool,
-}
-
-impl UserData for TableOutcome {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_function(
-            "unwrap",
-            |_, (object, values): (AnyUserData, MultiValue)| {
-                let [] = args(values)?;
-                let success = object.borrow::<Self>()?.success;
-                let value = object.user_value::<mlua::Value>()?;
-                Ok(if success {
-                    (value, mlua::Value::Nil)
-                } else {
-                    (mlua::Value::Nil, value)
-                })
-            },
-        );
-    }
-}
-
-pub fn table_outcome(lua: &Lua, result: mlua::Result<Value>) -> mlua::Result<AnyUserData> {
-    let result = result.and_then(|value| data::to_lua(lua, value));
-    let object = lua.create_userdata(TableOutcome {
-        success: result.is_ok(),
-    })?;
-    let value = match result {
-        Ok(table) => table,
-        Err(e) => data::to_lua(
-            lua,
-            message_failure(
-                "to_table",
-                None,
-                "MaterializationFailed",
-                &e.to_string(),
-                false,
-                None,
-                None,
-            ),
-        )?,
-    };
-    object.set_user_value(value)?;
-    Ok(object)
-}
-
 pub fn message_failure(
     stage: &str,
-    step: Option<usize>,
     kind: &str,
     message: &str,
     retryable: bool,
@@ -798,9 +738,6 @@ pub fn message_failure(
     });
     if let Some(id) = request_id {
         error["request_id"] = id.into();
-    }
-    if let Some(step) = step {
-        error["step"] = step.into();
     }
     if let Some(details) = details {
         error["details"] = details;

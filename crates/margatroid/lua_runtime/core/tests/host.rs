@@ -21,11 +21,16 @@ fn host(kind: HostKind) -> (Lua, AnyUserData) {
 fn platform_is_a_fresh_host_snapshot_for_both_entry_kinds() {
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, _) = host(kind);
-        let fields: (String, String, String, String) = lua.load(r#"
+        let fields: (String, String, String, String) = lua
+            .load(
+                r#"
             margatroid.context.platform.family = 'spoof'
             local p = margatroid.context.platform
             return p.os, p.arch, p.family, p.separator
-        "#).eval().unwrap();
+        "#,
+            )
+            .eval()
+            .unwrap();
         assert_eq!(fields.0, std::env::consts::OS);
         assert_eq!(fields.1, std::env::consts::ARCH);
         assert_eq!(fields.2, std::env::consts::FAMILY);
@@ -110,21 +115,17 @@ async fn peer_methods_reject_bad_inputs_before_dispatch() {
 }
 
 #[test]
-fn table_result_unwrap_is_explicit_and_repeatable() {
-    let lua = Lua::new();
-    let good = host::table_outcome(&lua, Ok(json!([{"content":"ok"}]))).unwrap();
-    let bad = host::table_outcome(&lua, Err(mlua::Error::runtime("missing page"))).unwrap();
-    lua.globals().set("good", good).unwrap();
-    lua.globals().set("bad", bad).unwrap();
+fn execution_values_replace_repeatable_table_outcomes() {
+    let (lua, _) = host(HostKind::Driver);
     lua.load(
         r#"
-        for i=1,2 do
-            local rows,err=good:unwrap()
-            assert(rows[1].content=='ok' and err==nil)
-            local v,e=bad:unwrap()
-            assert(v==nil and e.stage=='to_table' and e.message:find('missing page'))
-        end
-        assert(not pcall(function() good:unwrap(1) end))
+        assert(margatroid.mcl == nil)
+        local message=margatroid.message:user('ok')
+        local first=message:to_table()
+        first.content='changed'
+        assert(message:to_table().content=='ok')
+        assert(not pcall(function() message:unwrap() end))
+        assert(not pcall(function() margatroid.message:from_table({}) end))
     "#,
     )
     .exec()
@@ -186,7 +187,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
         assert(margatroid.context.argument==nil and margatroid.context.arguments==nil and margatroid.context.binding==nil)
         assert(margatroid.context.kind=='tool' and margatroid.context.identity=='trusted')
         assert(margatroid.context.null == margatroid.data.null)
-        for _,field in ipairs({'context','files','data','text','process','mcl','message','block','config','turn','inference','agent','workspace','tools','task'}) do
+        for _,field in ipairs({'context','files','data','text','process','message','block','config','turn','inference','agent','workspace','tools','task'}) do
             assert(not pcall(function() margatroid[field]={} end))
         end
         assert(not pcall(function() margatroid() end))
@@ -202,7 +203,7 @@ async fn configure_is_metadata_only_and_identity_fields_are_readonly_copies() {
             assert(not ok or value == nil, old)
         end
         assert(not pcall(function() margatroid.agent:wake() end))
-        for _, name in ipairs({'files','data','text','process','mcl','message','block','config','turn','inference','agent','workspace','tools','task'}) do
+        for _, name in ipairs({'files','data','text','process','message','block','config','turn','inference','agent','workspace','tools','task'}) do
             assert(type(margatroid[name]) == 'userdata')
             assert(margatroid[name] == margatroid[name])
             assert(not pcall(function() margatroid[name].extra = true end))
@@ -235,7 +236,7 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
         host::data::install(&lua, &callbacks, std::path::PathBuf::new()).unwrap();
         callbacks
             .set(
-                "mcl_expression",
+                "message_expression",
                 lua.create_function(|_, block: String| Ok(block)).unwrap(),
             )
             .unwrap();
@@ -266,7 +267,7 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
             .unwrap();
         callbacks
             .set(
-                "mcl_expression",
+                "message_expression",
                 lua.create_function(|_, _: String| Ok("tampered")).unwrap(),
             )
             .unwrap();
@@ -275,7 +276,7 @@ async fn enable_freezes_callbacks_and_retains_only_current_identity() {
             assert(margatroid.data:encode('json', margatroid.context.object)=='{}')
             assert(margatroid.data:encode('json', margatroid.context.array)=='[]')
             margatroid:log('info','hello')
-            assert(margatroid.mcl:expression('driver')=='driver')
+            assert(margatroid.message:expression('driver')=='driver')
             assert(margatroid.task:read_output()=='tool')
         "#,
         )
@@ -304,8 +305,7 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
         ("text", &["search"]),
         ("process", &["start"]),
         ("http", &["request"]),
-        ("mcl", &["expression", "effect"]),
-        ("message", &["from_table"]),
+        ("message", &["expression"]),
         (
             "block",
             &[
@@ -356,13 +356,13 @@ async fn every_group_dispatches_plain_callbacks_and_rejects_wrong_capabilities()
             ],
         ),
     ];
-    assert_eq!(groups.len(), 15);
+    assert_eq!(groups.len(), 14);
     assert_eq!(
         groups
             .iter()
             .map(|(_, methods)| methods.len())
             .sum::<usize>(),
-        52
+        50
     );
     for kind in [HostKind::Driver, HostKind::Tool] {
         let (lua, object) = host(kind);

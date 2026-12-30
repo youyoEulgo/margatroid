@@ -1,10 +1,10 @@
-use mcl_core::{Effect, Expression, Reference};
+use mcl_core::{Expression, Reference};
 use rusqlite::Connection;
 use serde_json::json;
 use storage_core::PageStore;
 
-#[tokio::test]
-async fn compress_reuses_retained_pages_and_only_persists_the_summary_once() {
+#[test]
+fn compress_reuses_retained_pages_and_only_persists_the_summary_once() {
     let dir = tempfile::tempdir().unwrap();
     let db = |name: &str| Connection::open(dir.path().join(name)).unwrap();
     let store = PageStore::create(db("state.sqlite"), db("@.sqlite")).unwrap();
@@ -39,22 +39,16 @@ async fn compress_reuses_retained_pages_and_only_persists_the_summary_once() {
         let before = evaluate(context);
         let visible = evaluate(display);
         let retained = before.slice(Some(-2), None);
-        let effect = Effect::new("inference", Default::default()).unwrap();
-        // Controlled inference boundary: materialize just the prefix, save the new output.
-        let pool = &store;
-        let prefix_len = before.len() - 2;
-        let summary = effect
-            .run(before.slice(None, Some(-2)), |_, prefix| async move {
-                let input = pool.materialize(&prefix)?;
-                assert_eq!(input.len(), prefix_len);
-                pool.save(
-                    &serde_json::from_value(
-                        json!([{"type":"assistant","content":format!("summary {round}")}]),
-                    )
-                    .unwrap(),
+        // Only the prefix is materialized for inference; save its summary once.
+        let prefix = store.materialize(&before.slice(None, Some(-2))).unwrap();
+        assert_eq!(prefix.len(), before.len() - 2);
+        let summary = store
+            .save(
+                &serde_json::from_value(
+                    json!([{"type":"assistant","content":format!("summary {round}")}]),
                 )
-            })
-            .await
+                .unwrap(),
+            )
             .unwrap();
         store
             .copy_index(&mut db(&format!("before_{round}.sqlite")))

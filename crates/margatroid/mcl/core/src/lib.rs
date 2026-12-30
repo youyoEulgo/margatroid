@@ -9,7 +9,7 @@ pub use gateway::{
 };
 mod types;
 
-pub use effect::{Effect, EffectFailure, EffectStep};
+pub use effect::EffectStep;
 pub use error::{MclError, MclErrorKind};
 pub use expression::{Expression, Reference};
 pub use types::*;

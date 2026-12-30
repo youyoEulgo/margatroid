@@ -4,15 +4,14 @@ use crate::types::{HostFrame, RunnerFrame, SharedBridge, ToolExecutionContext};
 use app_runtime_plugin::RuntimeEventSender;
 use core_plugin::Entity;
 use lua_runtime_core::host::{
-    args, bounds, data, host_value, install_operations, integer, message_failure, table_outcome,
-    HostOperation,
+    args, bounds, host_value, install_operations, integer, message_failure, HostOperation,
 };
-use margatroid_message::{AgentMessage, MessageSequence};
-use mcl_core::{Effect, Expression, MessageAction, MessageFailure};
+use margatroid_message::MessageSequence;
+use mcl_core::{Expression, MessageAction, MessageFailure};
 use mcl_core::{HostAction, HostOutput};
 use mlua::{
-    AnyUserData, Error, Lua, MetaMethod, MultiValue, Result as LuaResult, Table, UserData,
-    UserDataMethods, Value as LuaValue,
+    AnyUserData, Error, Lua, MetaMethod, Result as LuaResult, Table, UserData, UserDataMethods,
+    Value as LuaValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -42,12 +41,6 @@ enum Op {
     Evaluate(String, Vec<Token>),
     Materialize(String, Vec<Window>),
     FromTable(Value),
-    Inspect(Id, String),
-    Add(Id, Id),
-    Index(Id, i64),
-    Slice(Id, Option<i64>, Option<i64>),
-    Eval(Vec<Token>),
-    Run(Id, Vec<Step>),
     Host(HostOperation, Option<Id>, Option<String>),
     BlockTransaction(String, Vec<(HostOperation, Option<Input>)>),
 }
@@ -70,7 +63,7 @@ enum Input {
 enum HostReply {
     Invocation(Id, Value),
     Reference(Id, usize, bool),
-    Message(Id),
+    Message(Id, usize),
     Value(Value),
     Failure(Value),
 }
@@ -228,13 +221,6 @@ impl Session {
         Ok((gateway, source, target, session))
     }
 
-    async fn call(&self, action: MessageAction) -> Result<MessageSequence, MessageFailure> {
-        let (gateway, source, target, _) = self.route(None).await?;
-        gateway
-            .call(source, target, self.cancel.clone(), action)
-            .await
-    }
-
     async fn host(
         &self,
         op: HostOperation,
@@ -286,6 +272,7 @@ impl Session {
         }
         match result? {
             HostOutput::Message(msg) => {
+                let len = msg.len();
                 let id = match reserved {
                     Some((id, limit)) if msg.len() <= limit => {
                         handles.live.insert(id, msg);
@@ -293,7 +280,7 @@ impl Session {
                     }
                     _ => handles.insert(msg).map_err(unavailable)?,
                 };
-                Ok(HostReply::Message(id))
+                Ok(HostReply::Message(id, len))
             }
             HostOutput::Value(value) => Ok(HostReply::Value(value)),
         }
@@ -342,7 +329,7 @@ impl Session {
             if handles.live.len() + handles.pending.len() >= MAX_HANDLES
                 && !matches!(
                     request.op,
-                    Op::Inspect(..) | Op::Host(..) | Op::BlockTransaction(..) | Op::Materialize(..)
+                    Op::Host(..) | Op::BlockTransaction(..) | Op::Materialize(..)
                 )
             {
                 return Err(invalid("message handle budget exceeded"));
@@ -356,7 +343,7 @@ impl Session {
                     input: self.input(input)?,
                 };
                 let reply = match self.submit(action, Some(expected)).await {
-                    Ok(HostReply::Message(id)) => {
+                    Ok(HostReply::Message(id, _)) => {
                         let msg = self.get(id)?;
                         match tokio::task::spawn_blocking(move || msg.export_json())
                             .await
@@ -368,14 +355,13 @@ impl Session {
                                 self.handles.lock().unwrap().release(vec![id]);
                                 HostReply::Failure(failure(
                                     &name,
-                                    None,
                                     MessageFailure::new("CommitUnknown", e),
                                 ))
                             }
                         }
                     }
                     Ok(_) => return Err(invalid("invalid invocation reply")),
-                    Err(e) => HostReply::Failure(failure(&name, None, e)),
+                    Err(e) => HostReply::Failure(failure(&name, e)),
                 };
                 return serde_json::to_value(reply).map_err(invalid);
             }
@@ -399,7 +385,7 @@ impl Session {
                         let len = msg.len();
                         HostReply::Reference(self.handles.lock().unwrap().insert(msg)?, len, single)
                     }
-                    Err(e) => HostReply::Failure(failure("eval", None, e)),
+                    Err(e) => HostReply::Failure(failure("eval", e)),
                 };
                 return serde_json::to_value(reply).map_err(invalid);
             }
@@ -410,7 +396,7 @@ impl Session {
                         Some(expected),
                     )
                     .await
-                    .unwrap_or_else(|e| HostReply::Failure(failure("materialize", None, e)));
+                    .unwrap_or_else(|e| HostReply::Failure(failure("materialize", e)));
                 return serde_json::to_value(reply).map_err(invalid);
             }
             Op::BlockTransaction(expected, ops) => {
@@ -435,130 +421,31 @@ impl Session {
                 let reply = self
                     .submit(HostAction::BlockTransaction(statements), Some(expected))
                     .await
-                    .unwrap_or_else(|e| HostReply::Failure(failure("host", None, e)));
+                    .unwrap_or_else(|e| HostReply::Failure(failure("host", e)));
                 return serde_json::to_value(reply).map_err(invalid);
             }
             Op::Host(op, id, expected) => {
                 let reply = self
                     .host(op, id, expected)
                     .await
-                    .unwrap_or_else(|e| HostReply::Failure(failure("host", None, e)));
+                    .unwrap_or_else(|e| HostReply::Failure(failure("host", e)));
                 return serde_json::to_value(reply).map_err(invalid);
             }
             Op::FromTable(value) => from_table(&value)?,
-            Op::Inspect(id, method) => return inspect(self.get(id)?, &method).await,
-            Op::Index(id, i) => self
-                .get(id)?
-                .index(i)
-                .ok_or_else(|| invalid("message index out of bounds"))?,
-            Op::Slice(id, a, b) => self.get(id)?.slice(a, b),
-            Op::Add(a, b) => {
-                let (a, b) = (self.get(a)?, self.get(b)?);
-                if a.len() + b.len() > MAX_ITEMS {
-                    return Err(invalid("message sequence too long"));
-                }
-                a.concat(&b)
-            }
-            Op::Eval(tokens) => match self
-                .call(MessageAction::Evaluate(expression(tokens)?))
-                .await
-            {
-                Ok(msg) => msg,
-                Err(e) => return Ok(failure("eval", None, e)),
-            },
-            Op::Run(id, steps) => {
-                let msg = self.get(id)?;
-                if !(1..=256).contains(&steps.len()) {
-                    return Err(invalid("invalid effect count"));
-                }
-                let mut effects = steps
-                    .into_iter()
-                    .map(|(name, options)| Effect::new(&name, options));
-                let first = effects.next().unwrap().map_err(invalid)?;
-                let plan = effects
-                    .try_fold(first, |plan, next| plan.then(&next?))
-                    .map_err(invalid)?;
-                match plan
-                    .run(msg, |step, input| {
-                        self.call(MessageAction::Execute(step, input))
-                    })
-                    .await
-                {
-                    Ok(msg) => msg,
-                    Err(e) => return Ok(failure(e.stage, Some(e.step), e.error)),
-                }
-            }
         };
         Ok(json!(self.handles.lock().unwrap().insert(msg)?))
     }
 }
 
-fn failure(stage: &str, step: Option<usize>, e: MessageFailure) -> Value {
+fn failure(stage: &str, e: MessageFailure) -> Value {
     message_failure(
         stage,
-        step,
         &e.kind,
         &e.message,
         e.retryable,
         e.details,
         e.request_id,
     )
-}
-
-async fn inspect(msg: MessageSequence, method: &str) -> Result<Value, ToolError> {
-    match method {
-        "len" => return Ok(json!(msg.len())),
-        "empty" => return Ok(json!(msg.empty())),
-        "to_table" => {
-            return tokio::task::spawn_blocking(move || msg.export_json())
-                .await
-                .map_err(invalid)?
-                .map_err(invalid)
-        }
-        "has_data" | "has_reasoning" | "has_tool_calls" => {
-            let check: fn(&AgentMessage) -> bool = match method {
-                "has_data" => AgentMessage::has_data,
-                "has_reasoning" => AgentMessage::has_reasoning,
-                _ => AgentMessage::has_tool_calls,
-            };
-            return tokio::task::spawn_blocking(move || msg.try_any(check))
-                .await
-                .map_err(invalid)?
-                .map(Value::Bool)
-                .map_err(invalid);
-        }
-        "kind" | "content" | "tag" | "stop_reason" | "usage" => (),
-        _ => return Err(invalid("unknown message method")),
-    }
-    let msg = tokio::task::spawn_blocking(move || msg.materialize())
-        .await
-        .map_err(invalid)?
-        .map_err(invalid)?;
-    Ok(match method {
-        "kind" | "content" | "tag" => {
-            let [one] = msg.items() else {
-                return Err(invalid("expected one message"));
-            };
-            lua_runtime_core::message_property!(one.as_ref(), method, AgentMessage)
-        }
-        "stop_reason" | "usage" => {
-            let [one] = msg.items() else {
-                return Err(invalid("expected one assistant message"));
-            };
-            let AgentMessage::Assistant {
-                stop_reason, usage, ..
-            } = one.as_ref()
-            else {
-                return Err(invalid("expected one assistant message"));
-            };
-            if method == "usage" {
-                json!(usage)
-            } else {
-                json!(stop_reason)
-            }
-        }
-        _ => return Err(invalid("unknown message method")),
-    })
 }
 
 struct Client {
@@ -571,12 +458,11 @@ struct Client {
 impl Client {
     async fn request(&self, op: Op) -> LuaResult<Value> {
         // Lua only accounts for the small userdata, not its host-side payload.
-        if !matches!(op, Op::Inspect(..))
-            && self
-                .allocations
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                % 256
-                == 255
+        if self
+            .allocations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % 256
+            == 255
         {
             if let Some(lua) = self.lua.try_upgrade() {
                 lua.gc_collect()?;
@@ -592,22 +478,6 @@ impl Client {
             })
             .await
             .map_err(Error::external)
-    }
-
-    async fn outcome(self: &Arc<Self>, op: Op) -> LuaResult<Outcome> {
-        let result = self.request(op).await?;
-        Ok(Outcome(if result.is_object() {
-            Err(result)
-        } else {
-            Ok(self.remote(result)?)
-        }))
-    }
-
-    fn remote(self: &Arc<Self>, value: Value) -> LuaResult<Remote> {
-        Ok(Remote::new(
-            self.clone(),
-            State::Handle(serde_json::from_value(value).map_err(Error::external)?),
-        ))
     }
 }
 
@@ -652,43 +522,6 @@ impl Remote {
             }
         }
     }
-    async fn derive(&self, op: Op) -> LuaResult<Self> {
-        let client = &self.0.client;
-        client.remote(client.request(op).await?)
-    }
-}
-
-struct Outcome(Result<Remote, Value>);
-impl UserData for Outcome {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("unwrap", |lua, this, values| {
-            let [] = args(values)?;
-            match &this.0 {
-                Ok(msg) => Ok((
-                    LuaValue::UserData(lua.create_userdata(msg.clone())?),
-                    LuaValue::Nil,
-                )),
-                Err(e) => Ok((LuaValue::Nil, data::to_lua(lua, e.clone())?)),
-            }
-        });
-    }
-}
-
-struct Plan(Vec<Step>);
-impl UserData for Plan {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_meta_function(
-            MetaMethod::Shr,
-            |_, (lhs, rhs): (AnyUserData, AnyUserData)| {
-                let a = lhs.borrow::<Self>()?;
-                let b = rhs.borrow::<Self>()?;
-                if a.0.len() + b.0.len() > 256 {
-                    return Err(Error::runtime("effect pipeline exceeds 256 steps"));
-                }
-                Ok(Self(a.0.iter().chain(&b.0).cloned().collect()))
-            },
-        );
-    }
 }
 
 #[derive(Clone)]
@@ -723,83 +556,9 @@ impl UserData for Expr {
             out.2.push(Token::Slice(a, b));
             Ok(out)
         });
-        m.add_async_method("eval", |_, this, values| async move {
-            let [] = args(values)?;
-            this.0.outcome(Op::Eval(this.2.clone())).await
-        });
     }
 }
-
-impl UserData for Remote {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_meta_function(
-            MetaMethod::Add,
-            |_, (lhs, rhs): (AnyUserData, AnyUserData)| async move {
-                let a = lhs.borrow::<Self>()?.clone();
-                let b = rhs.borrow::<Self>()?.clone();
-                if !Arc::ptr_eq(&a.0.client, &b.0.client) {
-                    return Err(Error::runtime("different message targets"));
-                }
-                a.derive(Op::Add(a.id().await?, b.id().await?)).await
-            },
-        );
-        m.add_async_meta_method(MetaMethod::Index, |_, this, key| async move {
-            let i = integer(key)?;
-            this.derive(Op::Index(this.id().await?, i)).await
-        });
-        m.add_async_method("slice", |_, this, values| async move {
-            let (a, b) = bounds(values)?;
-            this.derive(Op::Slice(this.id().await?, a, b)).await
-        });
-        m.add_async_method("run", |_, this, values| async move {
-            let [LuaValue::UserData(plan)] = args(values)? else {
-                return Err(Error::runtime("expected Effect"));
-            };
-            let steps = plan.borrow::<Plan>()?.0.clone();
-            this.0
-                .client
-                .outcome(Op::Run(this.id().await?, steps))
-                .await
-        });
-        m.add_async_method("to_table", |lua, this, values| async move {
-            let [] = args(values)?;
-            let result = async {
-                this.0
-                    .client
-                    .request(Op::Inspect(this.id().await?, "to_table".into()))
-                    .await
-            }
-            .await;
-            table_outcome(&lua, result)
-        });
-        for name in [
-            "len",
-            "empty",
-            "has_data",
-            "has_reasoning",
-            "has_tool_calls",
-            "kind",
-            "content",
-            "tag",
-            "stop_reason",
-            "usage",
-        ] {
-            m.add_async_method(name, move |lua, this, values| async move {
-                let [] = args(values)?;
-                let value = this
-                    .0
-                    .client
-                    .request(Op::Inspect(this.id().await?, name.into()))
-                    .await?;
-                if value.is_null() {
-                    Ok(LuaValue::Nil)
-                } else {
-                    data::to_lua(&lua, value)
-                }
-            });
-        }
-    }
-}
+impl UserData for Remote {}
 
 pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> LuaResult<()> {
     let client = Arc::new(Client {
@@ -936,7 +695,6 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                 Err(e) => {
                     return Ok(Err(failure(
                         "host",
-                        None,
                         MessageFailure::new("Unavailable", e.to_string()),
                     )));
                 }
@@ -967,9 +725,10 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         let source = lua.create_userdata(Remote::new(client, State::Handle(id)))?;
                         Ok(typed::reference(&lua, source, len, single)?)
                     }
-                    HostReply::Message(id) => Ok(LuaValue::UserData(
-                        lua.create_userdata(Remote::new(client, State::Handle(id)))?,
-                    )),
+                    HostReply::Message(id, len) => {
+                        let source = lua.create_userdata(Remote::new(client, State::Handle(id)))?;
+                        Ok(typed::reference(&lua, source, len, false)?)
+                    }
                     HostReply::Value(value) => match command {
                         Command::Materialize(view, single) => {
                             Ok(typed::materialized(&lua, value, single, Some(view))?)
@@ -983,7 +742,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
     })?;
     let target = client.clone();
     callbacks.set(
-        "mcl_expression",
+        "message_expression",
         lua.create_function(move |_, values| {
             let [LuaValue::String(text)] = args(values)? else {
                 return Err(Error::runtime("expected expression text"));
@@ -994,42 +753,6 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                 Expression::parse(&text).map_err(Error::external)?,
                 vec![Token::Text(text)],
             ))
-        })?,
-    )?;
-    callbacks.set(
-        "mcl_effect",
-        lua.create_function(|lua, values: MultiValue| {
-            let values = values.into_vec();
-            let (name, options) = match values.as_slice() {
-                [LuaValue::String(name)] => (name, Map::new()),
-                [LuaValue::String(name), LuaValue::Table(t)] => {
-                    let Value::Object(options) =
-                        data::from_lua_object(lua, LuaValue::Table(t.clone()))?
-                    else {
-                        return Err(Error::runtime("expected options object"));
-                    };
-                    (name, options)
-                }
-                _ => {
-                    return Err(Error::runtime(
-                        "expected effect name and optional options table",
-                    ));
-                }
-            };
-            let name = name.to_str()?.to_string();
-            Effect::new(&name, options.clone()).map_err(Error::runtime)?;
-            Ok(Plan(vec![(name, options)]))
-        })?,
-    )?;
-    callbacks.set(
-        "message_from_table",
-        lua.create_function(move |lua, values| {
-            let [LuaValue::Table(table)] = args(values)? else {
-                return Err(Error::runtime("expected message array"));
-            };
-            let value = data::from_lua(lua, LuaValue::Table(table))?;
-            from_table(&value).map_err(Error::external)?;
-            Ok(Remote::new(client.clone(), State::Local(value)))
         })?,
     )?;
     Ok(())
@@ -1059,7 +782,7 @@ mod tests {
         assert!(first.get(id).is_err());
         assert!(from_table(&json!([{"type":"user","content":"x","sequence":null}])).is_err());
         assert!(serde_json::from_value::<Request>(
-            json!({"release":[],"op":{"Eval":[]},"task_id":"another"})
+            json!({"release":[],"op":{"FromTable":[]},"task_id":"another"})
         )
         .is_err());
     }

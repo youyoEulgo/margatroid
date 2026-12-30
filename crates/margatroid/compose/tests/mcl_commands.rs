@@ -10,7 +10,7 @@ use core_plugin::{App, Entity, World};
 use inference_core::*;
 use lua_runtime_core::*;
 use mcl_core::{
-    Effect, EffectStep, Expression, HostAction as Host, HostOutput, MclSource, MessageAction,
+    EffectStep, Expression, HostAction as Host, HostOutput, MclSource, MessageAction,
     MessageFailure, MessageGateway,
 };
 use mcl_plugin::MclPlugin;
@@ -782,23 +782,14 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     .await
     .unwrap();
     assert_eq!(input.len(), 1);
-    let pipeline = Effect::new("inference", Default::default())
-        .unwrap()
-        .then(&Effect::new("toolcall", Default::default()).unwrap())
-        .unwrap();
-    let result = drive(
-        &mut f.app,
-        pipeline.run(input, |step, msg| {
-            gateway.call(
-                external(),
-                target,
-                Default::default(),
-                MessageAction::Execute(step, msg),
-            )
-        }),
-    )
-    .await
-    .unwrap();
+    let mut result = input;
+    for name in ["inference", "toolcall"] {
+        let HostOutput::Message(output) = f.host(Host::Invoke {
+            step: EffectStep::parse(name, Default::default()).unwrap(),
+            input: mcl_core::MessageInput::Messages(result),
+        }).await.unwrap() else { panic!("expected messages") };
+        result = output;
+    }
     assert!(result.empty());
     assert_eq!(f.inference.lock().unwrap().len(), 1);
     let queue = f.agent().operations().clone();
