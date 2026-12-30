@@ -45,7 +45,7 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
     // This key belongs to Assistant, not the shared wrapper operation.
     if (alias === null) await store.deleteAgentConfig("execution.wrapper");
     else await store.setAgentConfig("execution.wrapper", alias);
-    notice.value = t('{alias} saved for restart. Running tools are unchanged.', { alias: alias ?? t('No Sandbox') });
+    notice.value = t('{alias} saved for restart. Running tools are unchanged.', { alias: alias ?? 'No Sandbox' });
   } catch (error) {
     failed.value = true;
     const message = error instanceof Error ? error.message : t('Request failed');
@@ -60,8 +60,8 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
 
 <template>
   <section class="tool-resource-group">
-    <div class="tool-resource-heading"><span>{{ t('Sandbox') }}</span><span>{{ t('New tools only') }}</span></div>
-    <div class="tool-resource-list" role="group" :aria-label="t('Sandbox')">
+    <div class="tool-resource-heading"><span>Sandbox</span><span>{{ t('New tools only') }}</span></div>
+    <div class="tool-resource-list" role="group" aria-label="Sandbox">
       <button
         v-for="option in options"
         :key="option.alias ?? ''"
@@ -75,7 +75,7 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
       >
         <ShieldOff v-if="option.alias === null" :size="14" />
         <ShieldCheck v-else :size="14" />
-        <code>{{ option.alias ?? t('No Sandbox') }}</code>
+        <code>{{ option.alias ?? 'No Sandbox' }}</code>
         <Check v-if="active === option.alias" :size="14" :aria-label="t('Active')" />
       </button>
     </div>

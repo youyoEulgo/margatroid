@@ -156,6 +156,7 @@ textarea {
 
 button {
   color: inherit;
+  overflow-wrap: anywhere;
 }
 
 button:focus-visible,
@@ -295,7 +296,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 38px;
+  min-height: 38px;
   padding: 8px 16px;
   margin: 0 2px 8px;
   border: 1px solid var(--mg-border);
@@ -339,9 +340,8 @@ textarea:focus-visible {
 .connection-copy strong,
 .connection-copy small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .connection-copy strong {
@@ -408,7 +408,7 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   width: 100%;
-  height: 34px;
+  min-height: 34px;
   gap: 6px;
   padding: 0 8px;
   border: 0;
@@ -424,7 +424,7 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   width: 100%;
-  height: 32px;
+  min-height: 32px;
   gap: 6px;
   padding: 0 8px;
   border: 0;
@@ -462,9 +462,8 @@ textarea:focus-visible {
 .member-item__copy strong,
 .member-item__copy small {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .workspace-item__copy strong,
@@ -475,20 +474,12 @@ textarea:focus-visible {
   line-height: 20px;
 }
 
-/* DSH rows are one line; the project path / member role is hidden. */
+/* The project path and member role are hidden. */
 .workspace-item__copy small,
 .member-item__copy small {
   display: none;
 }
 
-.sidebar-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  color: var(--mg-text-tertiary);
-  font-size: 12px;
-}
 
 .text-button {
   width: max-content;
@@ -1310,6 +1301,7 @@ textarea:focus-visible {
 .tool-manager {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   width: 100%;
   align-items: center;
   justify-content: space-between;
@@ -1320,6 +1312,7 @@ textarea:focus-visible {
 /* Trigger reads as one of the quiet pills above the composer. */
 .tool-manager-trigger {
   display: flex;
+  flex: none;
   width: fit-content;
   max-width: 100%;
   min-width: 0;
@@ -1343,7 +1336,7 @@ textarea:focus-visible {
 .token-usage {
   display: flex;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 200px;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
@@ -1542,13 +1535,12 @@ textarea:focus-visible {
 }
 
 .tool-resource-row code {
-  overflow: hidden;
   color: var(--mg-text-secondary);
   font-family: var(--mg-font-mono);
   font-size: 11px;
   line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .tool-row-action {
@@ -1740,6 +1732,7 @@ textarea:focus-visible {
 
 .activity-filter {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 0 14px 10px;
 }
@@ -1974,6 +1967,7 @@ textarea:focus-visible {
 
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 24px;
@@ -2015,9 +2009,9 @@ textarea:focus-visible {
 
 .form-select-trigger span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
 }
 
 .form-select-caret {
@@ -2049,7 +2043,9 @@ textarea:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 9px;
+  padding: 5px 9px;
+  flex: none;
+  overflow-wrap: anywhere;
   border: 0;
   border-radius: 7px;
   color: var(--mg-text-secondary);
@@ -2621,8 +2617,8 @@ textarea:focus-visible {
   gap: 8px;
   flex: 1;
   min-width: 0;
-  height: 34px;
-  padding: 0 4px;
+  min-height: 34px;
+  padding: 5px 4px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -2631,9 +2627,8 @@ textarea:focus-visible {
 }
 .tree-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .tree-row--workspace {
   padding-right: 4px;
@@ -2795,13 +2790,6 @@ textarea:focus-visible {
 }
 .menu-item--danger {
   color: var(--mg-error);
-}
-.sidebar-footnote,
-.sidebar-empty {
-  padding: 8px 16px;
-  color: var(--mg-text-tertiary);
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 .catalog-dialog {
   width: min(560px, calc(100vw - 32px));
@@ -3011,11 +2999,6 @@ textarea:focus-visible {
   line-height: 1.6;
 }
 
-.shell-empty-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 .shell-error {
   margin: 10px 16px 0;
@@ -3113,7 +3096,7 @@ textarea:focus-visible {
   align-items: center;
   margin-right: 4px;
   border: 1px solid var(--mg-border-l1);
-  border-radius: 999px;
+  border-radius: 14px;
   color: var(--mg-text-secondary);
   background: var(--mg-bg-subtle);
   font-family: var(--mg-font-mono);
@@ -3128,9 +3111,9 @@ textarea:focus-visible {
   min-height: 26px;
   align-items: center;
   gap: 5px;
-  padding: 0 9px;
+  padding: 3px 9px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 14px;
   color: inherit;
   background: transparent;
   font: inherit;
@@ -3203,7 +3186,9 @@ textarea:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 9px;
+  padding: 5px 9px;
+  flex: none;
+  overflow-wrap: anywhere;
   border: 0;
   border-radius: 7px;
   color: var(--mg-text-secondary);
@@ -3216,9 +3201,8 @@ textarea:focus-visible {
 
 .model-menu-item span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .model-menu-item:hover,
@@ -3233,9 +3217,11 @@ textarea:focus-visible {
 }
 
 .composer-model-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  min-width: 0;
+  text-align: left;
+  line-height: 16px;
 }
 
 .composer-model-context {

@@ -16,6 +16,7 @@
 
 /* Coder Driver advanced tools / live session / initialization editor. */
 .advanced-trigger {
+  flex: none;
   display: inline-flex;
   min-height: 28px;
   align-items: center;
@@ -84,6 +85,7 @@
 }
 
 .advanced-tabs button {
+  flex: none;
   min-height: 28px;
   padding: 0 12px;
   border: 1px solid transparent;
@@ -119,6 +121,7 @@
 }
 
 .advanced-list-item {
+  flex: none;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -141,22 +144,20 @@
 .advanced-list-item strong {
   display: block;
   max-width: 100%;
-  overflow: hidden;
   font-family: var(--mg-font-mono);
   font-size: 11px;
   font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .advanced-list-item span {
   display: block;
-  overflow: hidden;
   color: var(--mg-text-quaternary);
   font-size: 10px;
   line-height: 15px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .advanced-editor,
@@ -177,6 +178,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
 }
 
 .advanced-section-heading strong {
@@ -469,10 +472,6 @@
     display: flex;
     flex-direction: column;
     min-height: 460px;
-  }
-
-  .advanced-section-heading {
-    flex-wrap: wrap;
   }
 
   .advanced-list {

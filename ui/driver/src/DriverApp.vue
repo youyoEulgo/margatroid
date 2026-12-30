@@ -741,9 +741,6 @@ async function copyMessage(message: ConversationEntry) {
         />
       </nav>
 
-      <div v-if="workspaceNotice" class="sidebar-footnote" role="status">
-        {{ workspaceNotice }}
-      </div>
     </aside>
 
     <main ref="conversationPane" class="conversation-pane">
@@ -883,6 +880,10 @@ async function copyMessage(message: ConversationEntry) {
           </div>
         </div>
 
+        <div v-if="workspaceNotice" class="inline-error" role="alert">
+          <span>{{ workspaceNotice }}</span>
+          <button type="button" class="text-button" @click="workspaceNotice = ''">{{ t('Dismiss') }}</button>
+        </div>
         <div v-if="selectedMemoryError" class="inline-error">
           <span>{{ t('Context error · {error}', { error: selectedMemoryError }) }}</span>
         </div>
@@ -997,7 +998,7 @@ async function copyMessage(message: ConversationEntry) {
                   <span class="upload-menu-icon"><Archive :size="15" /></span>
                   <span class="upload-menu-copy">
                     <strong>{{
-                      compacting ? t('Requesting compaction…') : t('Compact context')
+                      compacting ? t('Requesting compaction') : t('Compact context')
                     }}</strong>
                     <small>{{ t('Ask the Driver to compress early context') }}</small>
                   </span>
@@ -1297,7 +1298,7 @@ async function copyMessage(message: ConversationEntry) {
       >
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">{{ t('Daemon') }}</span>
+            <span class="eyebrow">Daemon</span>
             <h2 id="settings-title">{{ t('Settings') }}</h2>
           </div>
           <button

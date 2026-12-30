@@ -2825,7 +2825,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     project_root: string;
   }) {
     await workspaceRequest({ type: 'workspace.create', id: randomId(), message: payload });
-    workspaceNotice.value = t('Workspace created.');
     sendQuery('workspace.req');
   }
   async function renameWorkspaceAlias(address: string, alias: string) {
@@ -2834,7 +2833,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { address, alias },
     });
-    workspaceNotice.value = t('Workspace alias updated.');
     sendQuery('workspace.req');
   }
   async function renameAgentAlias(workspace: string, agentId: string, alias: string | null) {
@@ -2843,12 +2841,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { workspace, agent_id: agentId, alias },
     });
-    workspaceNotice.value = t('Agent alias updated.');
     sendQuery('workspace.req');
   }
   async function deleteWorkspace(address: string) {
     await workspaceRequest({ type: 'workspace.delete', id: randomId(), message: { address } });
-    workspaceNotice.value = t('Workspace deleted.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2858,7 +2854,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { mode: 'existing', workspace, node_name: nodeName },
     });
-    workspaceNotice.value = t('Agent start requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2872,13 +2867,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { mode: 'new', workspace, tool_path: toolPath, arguments: argumentsValue },
     });
-    workspaceNotice.value = t('Agent start requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
   async function stopAgent(address: string) {
     await workspaceRequest({ type: 'agent.stop', id: randomId(), message: { address } });
-    workspaceNotice.value = t('Agent stop requested.');
     sendQuery('workspace.req');
     sendQuery('agent.req');
   }
@@ -2888,7 +2881,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       id: randomId(),
       message: { workspace, node_name: nodeName },
     });
-    workspaceNotice.value = t('Agent archived.');
     sendQuery('workspace.req');
   }
   async function queryResources(

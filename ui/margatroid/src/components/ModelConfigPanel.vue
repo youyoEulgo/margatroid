@@ -219,17 +219,18 @@ function displayOptions(values: readonly string[]) {
       // Service tier also offers an explicit "default" value.
       return { value, label: values.includes('default') ? t('Use provider default') : t('Default') };
     }
-    return { value, label: value === 'required' ? t('Require tool use') : t(value) };
+    // Preserve the exact provider option that is written to TOML.
+    return { value, label: value };
   });
 }
 
 function apiKeyLabel(route: ModelRoute): string {
-  if (route.provider === 'codex') return t('Access token');
+  if (route.provider === 'codex') return 'Access token';
   if (route.provider === 'azure' && configValue(route, 'auth_mode') === 'bearer_token')
-    return t('Bearer token');
+    return 'Bearer token';
   if (route.provider === 'vertex' && configValue(route, 'auth') === 'access_token')
-    return t('Access token');
-  return t('API key');
+    return 'Access token';
+  return 'API key';
 }
 
 function ensureProviderConfig(route: ModelRoute): Record<string, unknown> {
@@ -505,7 +506,7 @@ async function save() {
               <input v-model="route.model" class="field-input" @input="markDirty" />
             </label>
             <label>
-              <span>{{ t('Provider') }}</span>
+              <span>Provider</span>
               <FormSelect
                 v-model="route.provider"
                 :options="MODEL_PROVIDERS"
@@ -521,7 +522,7 @@ async function save() {
               />
             </label>
             <label class="model-route-wide">
-              <span>{{ t('Base URL') }}</span>
+              <span>Base URL</span>
               <input
                 v-model="route.baseUrl"
                 class="field-input"
@@ -852,7 +853,7 @@ async function save() {
                 />
               </label>
               <label v-if="configText(route, 'auth.type') === 'sig_v4'">
-                <span>{{ t('Session token') }}</span>
+                <span>Session token</span>
                 <input
                   type="password"
                   :value="configText(route, 'auth.session_token')"
@@ -862,7 +863,7 @@ async function save() {
                 />
               </label>
               <label v-else class="model-route-wide">
-                <span>{{ t('Bearer token') }}</span>
+                <span>Bearer token</span>
                 <input
                   type="password"
                   :value="configText(route, 'auth.token')"
@@ -972,12 +973,12 @@ async function save() {
               v-if="providerNeedsConfig(route.provider) || route.providerConfigText"
               class="model-route-wide"
             >
-              <summary>{{ t('provider_config (JSON)') }}</summary>
+              <summary>provider_config (JSON)</summary>
               <textarea
                 v-model="route.providerConfigText"
                 class="field-input schema-json"
                 spellcheck="false"
-                :aria-label="t('provider_config JSON')"
+                aria-label="provider_config JSON"
                 @input="providerConfigTextChanged(route)"
               ></textarea>
               <small v-if="route.providerConfigJsonError" class="form-error">
@@ -996,7 +997,7 @@ async function save() {
       </button>
       <span v-if="notice" class="model-config-notice" role="status">{{ notice() }}</span>
       <button type="button" class="primary-button" :disabled="!canSave" @click="save">
-        {{ saving ? t('Saving…') : t('Save models') }}
+        {{ saving ? t('Saving') : t('Save models') }}
       </button>
     </div>
   </section>

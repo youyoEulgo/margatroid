@@ -745,7 +745,7 @@ onMounted(() => {
     >
       <header class="advanced-header">
         <div>
-          <span class="eyebrow">{{ t('Driver') }}</span>
+          <span class="eyebrow">Driver</span>
           <h2>{{ t('Advanced') }}</h2>
         </div>
         <button
@@ -787,10 +787,10 @@ onMounted(() => {
               { active: tool.alias === selectedToolAlias },
             ]"
             :disabled="busy"
+            :title="tool.description"
             @click="selectedToolAlias = tool.alias"
           >
             <strong>{{ tool.alias }}</strong>
-            <span>{{ tool.description || t('No description.') }}</span>
           </button>
           <p v-if="!tools.length" class="advanced-empty">{{ t('No tools loaded.') }}</p>
           <details class="advanced-import">
@@ -819,7 +819,7 @@ onMounted(() => {
               :disabled="importBusy || !importAlias.trim() || !importLocator.trim()"
               @click="importTool"
             >
-              {{ importBusy ? t('Importing…') : t('Import tool') }}
+              {{ importBusy ? t('Importing') : t('Import tool') }}
             </button>
             <p v-if="importNotice" class="advanced-notice">
               {{ importNotice }}
@@ -838,10 +838,10 @@ onMounted(() => {
               :disabled="busy"
               @click="invokeTool"
             >
-              {{ busy ? t('Calling…') : t('Call tool') }}
+              {{ busy ? t('Calling') : t('Call tool') }}
             </button>
           </div>
-          <p class="advanced-hint">{{ selectedTool.description }}</p>
+          <p class="advanced-hint">{{ selectedTool.description || t('No description.') }}</p>
           <div class="schema-grid">
             <label
               v-for="field in schemaFields"
@@ -926,7 +926,7 @@ onMounted(() => {
               <button v-if="editMode === 'single'" type="button" class="primary-button"
                 :disabled="busy || !canEditRow || !sessionChanged" @click="changeSelected(false)">{{ t('Save message') }}</button>
               <button v-else-if="editMode === 'replace'" type="button" class="primary-button"
-                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">{{ t('Replace entire Block…') }}</button>
+                :disabled="busy || !sessionChanged" @click="replaceSessionBlock">{{ t('Replace entire Block') }}</button>
               <button v-else type="button" class="primary-button" :disabled="busy" @click="appendSession">{{ t('Append to {block}', { block: BLOCK }) }}</button>
             </div>
           </div>
@@ -951,7 +951,7 @@ onMounted(() => {
           <input id="context-expression" v-model="sessionExpression" class="field-input"
             spellcheck="false" placeholder="recent[len-10:len]" :aria-label="t('Message expression')" />
           <button type="submit" class="secondary-button" :disabled="sessionLoading || busy || !sessionExpression.trim()">
-            {{ sessionLoading ? t('Loading…') : sessionExpression.trim() === BLOCK ? t('Reload') : t('Evaluate') }}
+            {{ sessionLoading ? t('Loading') : sessionExpression.trim() === BLOCK ? t('Reload') : t('Evaluate') }}
           </button>
         </form>
         <details class="session-raw context-request">
@@ -972,13 +972,12 @@ onMounted(() => {
               @click="sessionIndex = index"
             >
               <strong>#{{ index }} · {{ message.type }}</strong>
-              <span>{{
-                ("content" in message && message.content) ||
-                JSON.stringify(message).slice(0, 90)
-              }}</span>
+              <span v-if="'content' in message && message.content">
+                {{ message.content.length <= 80 ? message.content : t('{count} characters', { count: message.content.length }) }}
+              </span>
             </button>
             <p v-if="!sessionMessages.length" class="advanced-empty">
-              {{ sessionLoading ? t('Loading…') : sessionLoaded ? t('Expression returned no messages.') : t('No results loaded.') }}
+              {{ sessionLoading ? t('Loading') : sessionLoaded ? t('Expression returned no messages.') : t('No results loaded.') }}
             </p>
           </aside>
           <div class="advanced-editor">
@@ -992,10 +991,10 @@ onMounted(() => {
                   <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
                     @click="startEdit('single', writableCopy(sessionPreview))">{{ t('Edit') }}</button>
                   <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
-                    @click="changeSelected(true)">{{ t('Delete…') }}</button>
+                    @click="changeSelected(true)">{{ t('Delete') }}</button>
                 </template>
                 <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-                  @click="startEdit('copy', writableCopy(sessionPreview))">{{ t('Append a copy…') }}</button>
+                  @click="startEdit('copy', writableCopy(sessionPreview))">{{ t('Append a copy') }}</button>
               </div>
             </div>
             <div v-if="sessionPreview" class="session-preview">
@@ -1012,7 +1011,7 @@ onMounted(() => {
               <template
                 v-if="'reasoning' in sessionPreview && sessionPreview.reasoning"
               >
-                <span class="session-preview-label">{{ t('reasoning') }}</span>
+                <span class="session-preview-label">reasoning</span>
                 <pre class="session-preview-text">{{
                   sessionPreview.reasoning
                 }}</pre>
@@ -1020,7 +1019,7 @@ onMounted(() => {
               <template
                 v-if="'content' in sessionPreview && sessionPreview.content"
               >
-                <span class="session-preview-label">{{ t('content') }}</span>
+                <span class="session-preview-label">content</span>
                 <pre class="session-preview-text">{{
                   sessionPreview.content
                 }}</pre>
@@ -1039,11 +1038,11 @@ onMounted(() => {
           </div>
           <div class="advanced-actions">
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-              @click="startEdit('new', { type: 'user', content: '' })">{{ t('New message…') }}</button>
+              @click="startEdit('new', { type: 'user', content: '' })">{{ t('New message') }}</button>
             <button type="button" class="secondary-button" :disabled="busy || sessionLoading"
-              @click="loadBlockDraft">{{ t('Edit full {block}…', { block: BLOCK }) }}</button>
+              @click="loadBlockDraft">{{ t('Edit full {block}', { block: BLOCK }) }}</button>
             <button type="button" class="secondary-button advanced-danger" :disabled="busy || sessionLoading"
-              @click="clearSessionBlock">{{ t('Clear {block}…', { block: BLOCK }) }}</button>
+              @click="clearSessionBlock">{{ t('Clear {block}', { block: BLOCK }) }}</button>
           </div>
         </div>
         </template>
@@ -1061,7 +1060,7 @@ onMounted(() => {
               :disabled="busy || snapshotLoading"
               @click="switchTab('snapshots')"
             >
-              {{ snapshotLoading ? t('Loading…') : t('Refresh') }}
+              {{ snapshotLoading ? t('Loading') : t('Refresh') }}
             </button>
             <input
               v-model="snapshotName"

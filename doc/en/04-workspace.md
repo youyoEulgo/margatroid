@@ -56,7 +56,7 @@ Once the dot turns green again, select 项目文档. Your discussion about the i
 
 ### Take an assistant to another workspace
 
-Stop a regular assistant, click **… → Export agent…** on the right, and save the `.mga` file locally. Browsers that support a file picker will ask where to save it. Others use your download settings. The original assistant stays in its workspace.
+Stop a regular assistant, click **… → Export agent** on the right, and save the `.mga` file locally. Browsers that support a file picker will ask where to save it. Others use your download settings. The original assistant stays in its workspace.
 
 In the destination workspace, click **+ → Add Agent → Advanced options** and select the file under **Import agent package (.mga)**. The workbench looks for a matching Driver installed on the destination computer. Keep the new node name and alias it assigns or enter your own, then choose an existing subdirectory in the destination project. When you submit the form, the workbench registers and starts the assistant under its new identity. If the import succeeds but startup fails, check the resources and start the already registered node.
 

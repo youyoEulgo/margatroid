@@ -178,7 +178,7 @@ onMounted(async () => {
       <div class="info-scroll">
       <section class="info-hero">
         <div>
-          <span class="eyebrow">{{ t('Agent') }}</span>
+          <span class="eyebrow">Agent</span>
           <h2>{{ selectedAgentName }}</h2>
           <code>{{ selectedAgent }}</code>
         </div>
@@ -212,10 +212,10 @@ onMounted(async () => {
           ><code>{{ selectedWorkspace?.name ?? agent?.workspace.id ?? '—' }}</code>
         </div>
         <div>
-          <span>{{ t('Turn') }}</span><code>{{ agent?.turn ?? t('idle') }}</code>
+          <span>Turn</span><code>{{ agent?.turn ?? t('idle') }}</code>
         </div>
         <div>
-          <span>{{ t('Wrapper') }}</span><code>{{ wrapperActive ?? t('none') }}</code>
+          <span>Wrapper</span><code>{{ wrapperActive ?? t('none') }}</code>
         </div>
         <div>
           <span>{{ t('Driver state') }}</span><code>{{ driverStateText || t('idle') }}</code>
@@ -233,7 +233,7 @@ onMounted(async () => {
             <span>{{ t('Model') }}</span><code>{{ model.id }}</code>
           </div>
           <div>
-            <span>{{ t('Provider / API') }}</span><code>{{ model.provider }} · {{ model.api_type }}</code>
+            <span>Provider / API</span><code>{{ model.provider }} · {{ model.api_type }}</code>
           </div>
           <div>
             <span>{{ t('Thinking / effort') }}</span
@@ -278,7 +278,7 @@ onMounted(async () => {
 
       <section class="info-section">
         <h3>
-          <ShieldCheck :size="14" /> {{ t('Wrappers') }} <span>{{ wrapperOptions.options.length }}</span>
+          <ShieldCheck :size="14" /> Wrappers <span>{{ wrapperOptions.options.length }}</span>
         </h3>
         <div v-if="wrapperOptions.options.length" class="info-list">
           <div

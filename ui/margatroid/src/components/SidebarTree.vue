@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
             role="treeitem"
             :aria-level="agent.depth + 1"
             :aria-selected="agent.active"
-            :style="{ paddingLeft: `${8 + agent.depth * 18}px` }"
+            :style="{ paddingLeft: `min(${8 + agent.depth * 18}px, 30%)` }"
           >
             <button
               class="tree-main tree-main--agent"
@@ -268,7 +268,7 @@ onBeforeUnmount(() => {
                     type="button"
                     @click="exportAgent(workspace, agent)"
                   >
-                    <Download :size="13" /> {{ t('Export agent…') }}
+                    <Download :size="13" /> {{ t('Export agent') }}
                   </button>
                   <button
                     v-if="agent.category === 'normal' && agent.nodeName"
@@ -289,10 +289,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </li>
-          <li v-if="!workspace.agents.length" class="sidebar-footnote">{{ t('No agents registered.') }}</li>
         </ul>
       </li>
     </ul>
-    <div v-else class="sidebar-empty"><span>{{ t('No workspaces loaded.') }}</span></div>
   </div>
 </template>

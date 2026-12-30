@@ -14,6 +14,6 @@ export default {
   ...transcript,
   Language: '语言',
   'Margatroid · Agent workspace': 'Margatroid · Agent 工作区',
-  'Margatroid Driver UI': 'Margatroid 助手界面',
-  'Margatroid Subagent UI': 'Margatroid 子代理界面',
+  'Margatroid Driver UI': 'Margatroid Driver',
+  'Margatroid Subagent UI': 'Margatroid Subagent',
 };

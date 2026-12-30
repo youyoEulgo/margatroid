@@ -14,7 +14,6 @@ import {
   PanelRight,
   Plus,
   Settings2,
-  UsersRound,
   X,
 } from 'lucide-vue-next';
 import LanguagePicker from '@/components/LanguagePicker.vue';
@@ -130,7 +129,7 @@ const driverOptions = computed(() =>
 );
 const addAgentSubmitLabel = computed(() => {
   if (addAgentBusy.value)
-    return addAgentImportFile.value || addAgentImported.value ? t('Working…') : t('Starting…');
+    return addAgentImportFile.value || addAgentImported.value ? t('Working') : t('Starting');
   if (addAgentImported.value) return t('Start imported agent');
   if (addAgentImportFile.value) return t('Import and start');
   return t('Start Agent');
@@ -302,13 +301,12 @@ async function exportSidebarAgent(workspace: string, agentId: string, name: stri
   exportingAgent.value = `${workspace}:${agentId}`;
   workspaceNotice.value = '';
   try {
-    const result = await exportAgentPackage({
+    await exportAgentPackage({
       endpoint: endpoint.value,
       workspace,
       agentId,
       fileName: agentPackageFileName(name),
     });
-    if (result !== 'cancelled') workspaceNotice.value = t('Agent exported.');
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     workspaceNotice.value = t('Export failed: {detail}', { detail });
@@ -420,7 +418,6 @@ async function startImportedAgent(imported: { workspace: string; nodeName: strin
   try {
     await store.startAgentExisting(imported.workspace, imported.nodeName);
     addAgentError.value = '';
-    workspaceNotice.value = t('Agent imported and start requested.');
     return true;
   } catch (error) {
     addAgentError.value = importedAgentStartFailure(error);
@@ -540,7 +537,7 @@ onBeforeUnmount(() => {
           :aria-selected="viewMode === 'driver'"
           @click="viewMode = 'driver'"
         >
-          <Bot :size="13" /> {{ t('Agent') }}
+          <Bot :size="13" /> Agent
         </button>
         <button
           type="button"
@@ -601,12 +598,13 @@ onBeforeUnmount(() => {
             @export-agent="exportSidebarAgent"
           />
         </nav>
-        <div v-if="workspaceNotice" class="sidebar-footnote" role="status">
-          {{ workspaceNotice }}
-        </div>
       </aside>
 
       <main class="shell-center">
+        <div v-if="workspaceNotice" class="inline-error shell-error" role="alert">
+          <span>{{ workspaceNotice }}</span>
+          <button type="button" class="text-button" @click="workspaceNotice = ''">{{ t('Dismiss') }}</button>
+        </div>
         <template v-if="viewMode === 'info'">
           <InfoPanel />
         </template>
@@ -649,9 +647,6 @@ onBeforeUnmount(() => {
             <div class="empty-icon"><MessageSquare :size="22" /></div>
             <strong>{{ channelLabel }}</strong>
             <span v-if="selectedAgent">{{ driverDocumentError ? t('Driver UI failed to load') : uiState }}</span>
-            <span v-if="!selectedAgent && !workspaces.length" class="shell-empty-hint">
-              <UsersRound :size="14" /> {{ t('Start a workspace from the sidebar.') }}
-            </span>
           </div>
         </template>
       </main>
@@ -737,7 +732,7 @@ onBeforeUnmount(() => {
             :disabled="createBusy"
             @click="browseWorkspace"
           >
-            {{ t('Browse…') }}
+            {{ t('Browse') }}
           </button>
         </div>
         <div class="workspace-create-auto">
@@ -781,7 +776,7 @@ onBeforeUnmount(() => {
           <button class="secondary-button" :disabled="createBusy" @click="createOpen = false">
             {{ t('Cancel') }}</button
           ><button class="primary-button" :disabled="createBusy" @click="createManagedWorkspace">
-            {{ createBusy ? t('Creating…') : t('Create') }}
+            {{ createBusy ? t('Creating') : t('Create') }}
           </button>
         </div>
       </section>
@@ -790,7 +785,7 @@ onBeforeUnmount(() => {
       <section class="dialog add-agent-dialog" role="dialog" aria-modal="true">
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">{{ t('Agent') }}</span>
+            <span class="eyebrow">Agent</span>
             <h2>{{ t('Add Agent') }}</h2>
             <span class="workspace-edit-address">{{ addAgentWorkspace }}</span>
           </div>
@@ -798,7 +793,7 @@ onBeforeUnmount(() => {
             <X :size="17" />
           </button>
         </div>
-        <label class="field-label">{{ t('Driver') }}</label>
+        <label class="field-label">Driver</label>
         <FormSelect
           v-model="newAgentTool"
           :options="driverOptions"
@@ -941,7 +936,7 @@ onBeforeUnmount(() => {
       >
         <div class="dialog-header">
           <div>
-            <span class="eyebrow">{{ t('Daemon') }}</span>
+            <span class="eyebrow">Daemon</span>
             <h2 id="shell-settings-title">{{ t('Settings') }}</h2>
           </div>
           <button class="icon-button" :title="t('Close')" @click="settingsOpen = false">
