@@ -45,7 +45,14 @@ enum Op {
     Slice(Id, Option<i64>, Option<i64>),
     Eval(Vec<Token>),
     Run(Id, Vec<Step>),
-    Host(HostOperation, Option<Id>),
+    Host(HostOperation, Option<Id>, Option<String>),
+    BlockTransaction(String, Vec<(HostOperation, Option<Input>)>),
+}
+
+#[derive(Serialize, Deserialize)]
+enum Input {
+    Messages(Id),
+    Expression(Vec<Token>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,10 +192,14 @@ impl Session {
         HostFrame::Response { request_id, result }
     }
 
-    async fn route(&self) -> Result<crate::services::MessageRoute, MessageFailure> {
+    async fn route(
+        &self,
+        expected: Option<String>,
+    ) -> Result<crate::services::MessageRoute, MessageFailure> {
         let (gateway, source, target, session) = host_request(&self.world, |reply| {
             HostRequest::Message(
                 Caller(self.owner, self.task.clone(), self.handle.clone()),
+                expected,
                 reply,
             )
         })
@@ -205,20 +216,33 @@ impl Session {
     }
 
     async fn call(&self, action: MessageAction) -> Result<MessageSequence, MessageFailure> {
-        let (gateway, source, target, _) = self.route().await?;
+        let (gateway, source, target, _) = self.route(None).await?;
         gateway
             .call(source, target, self.cancel.clone(), action)
             .await
     }
 
-    async fn host(&self, op: HostOperation, id: Option<Id>) -> Result<HostReply, MessageFailure> {
+    async fn host(
+        &self,
+        op: HostOperation,
+        id: Option<Id>,
+        expected: Option<String>,
+    ) -> Result<HostReply, MessageFailure> {
         let message = id
             .map(|id| self.get(id))
             .transpose()
             .map_err(|e| MessageFailure::new("InvalidArguments", e.to_string()))?;
         let action = lua_runtime_core::decode_host_action!(op, message, HostAction)
             .ok_or_else(|| MessageFailure::new("InvalidArguments", "invalid host operation"))?;
-        let (gateway, source, target, _) = self.route().await?;
+        self.submit(action, expected).await
+    }
+
+    async fn submit(
+        &self,
+        action: HostAction,
+        expected: Option<String>,
+    ) -> Result<HostReply, MessageFailure> {
+        let (gateway, source, target, _) = self.route(expected).await?;
         let count = match &action {
             HostAction::Take { .. } => Some(1),
             _ => None,
@@ -266,15 +290,50 @@ impl Session {
             let mut handles = self.handles.lock().unwrap();
             handles.release(request.release);
             if handles.live.len() + handles.pending.len() >= MAX_HANDLES
-                && !matches!(request.op, Op::Inspect(..) | Op::Host(..))
+                && !matches!(
+                    request.op,
+                    Op::Inspect(..) | Op::Host(..) | Op::BlockTransaction(..)
+                )
             {
                 return Err(invalid("message handle budget exceeded"));
             }
         }
         let msg = match request.op {
-            Op::Host(op, id) => {
+            Op::BlockTransaction(expected, ops) => {
+                use mcl_core::{BlockInput, BlockOperation};
+                if !(1..=256).contains(&ops.len()) {
+                    return Err(invalid("invalid transaction size"));
+                }
+                let mut statements = Vec::with_capacity(ops.len());
+                let mut remaining = MAX_ITEMS;
+                for (op, input) in ops {
+                    let message = match input {
+                        None => None,
+                        Some(Input::Expression(tokens)) => {
+                            Some(BlockInput::Expression(expression(tokens)?))
+                        }
+                        Some(Input::Messages(id)) => {
+                            let msg = self.get(id)?;
+                            remaining = remaining
+                                .checked_sub(msg.len())
+                                .ok_or_else(|| invalid("transaction input too large"))?;
+                            Some(BlockInput::Messages(msg))
+                        }
+                    };
+                    statements.push(
+                        lua_runtime_core::decode_block_operation!(op, message, BlockOperation)
+                            .ok_or_else(|| invalid("invalid Block operation"))?,
+                    );
+                }
                 let reply = self
-                    .host(op, id)
+                    .submit(HostAction::BlockTransaction(statements), Some(expected))
+                    .await
+                    .unwrap_or_else(|e| HostReply::Failure(failure("host", None, e)));
+                return serde_json::to_value(reply).map_err(invalid);
+            }
+            Op::Host(op, id, expected) => {
+                let reply = self
+                    .host(op, id, expected)
                     .await
                     .unwrap_or_else(|e| HostReply::Failure(failure("host", None, e)));
                 return serde_json::to_value(reply).map_err(invalid);
@@ -643,24 +702,61 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
         released: Mutex::default(),
     });
     let target = client.clone();
-    install_operations(lua, callbacks, move |lua, op, input| {
+    lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
+        |input| {
+            input.is::<Remote>()
+                || input.borrow::<Expr>().is_ok_and(|expr| {
+                    expr.1
+                        .references()
+                        .iter()
+                        .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+                })
+        },
+    ));
+    install_operations(lua, callbacks, move |lua, address, command| {
         let client = target.clone();
         async move {
-            let remote = input
-                .map(|object| object.borrow::<Remote>().map(|msg| msg.clone()))
-                .transpose()?;
-            if remote
-                .as_ref()
-                .is_some_and(|msg| !Arc::ptr_eq(&client, &msg.0.client))
-            {
-                return Err(Error::runtime("different message targets"));
-            }
+            use lua_runtime_core::host::execution::Command;
+            let remote = |object: &AnyUserData| {
+                let msg = object.borrow::<Remote>()?;
+                if !Arc::ptr_eq(&client, &msg.0.client) {
+                    return Err(Error::runtime("different message targets"));
+                }
+                Ok(msg.clone())
+            };
+            // Retain the command (and its leases) until the host consumes the request.
             let request = async {
-                let id = match &remote {
-                    Some(msg) => Some(msg.id().await?),
-                    None => None,
+                let op = match &command {
+                    Command::Single((op, input)) => {
+                        let id = match input {
+                            Some(obj) => Some(remote(obj)?.id().await?),
+                            None => None,
+                        };
+                        Op::Host(op.clone(), id, address)
+                    }
+                    Command::Transaction(ops) => {
+                        let mut statements = Vec::with_capacity(ops.len());
+                        for (op, input) in ops {
+                            let value = match input {
+                                Some(obj) if obj.is::<Expr>() => {
+                                    let expr = obj.borrow::<Expr>()?;
+                                    if !Arc::ptr_eq(&client, &expr.0) {
+                                        return Err(Error::runtime("different expression targets"));
+                                    }
+                                    Some(Input::Expression(expr.2.clone()))
+                                }
+                                Some(obj) => Some(Input::Messages(remote(obj)?.id().await?)),
+                                None => None,
+                            };
+                            statements.push((op.clone(), value));
+                        }
+                        Op::BlockTransaction(
+                            address.ok_or_else(|| Error::runtime("missing Agent"))?,
+                            statements,
+                        )
+                    }
                 };
-                client.request(Op::Host(op, id)).await
+                client.request(op).await
             };
             let result = match request.await {
                 Ok(v) => v,

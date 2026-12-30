@@ -229,7 +229,7 @@ pub(crate) fn prepare(
                         return Err(Failure::new("Cancelled", "operation cancelled"));
                     }
                     let mut changed = false;
-                    let output = crate::data::execute(&storage, action, &mut changed)?;
+                    let output = crate::data::execute(&storage, action, &mut changed, &cancel)?;
                     Ok((output, changed))
                 })
                 .await

@@ -694,7 +694,7 @@ enum HostRequest {
         ToolReply<Value>,
     ),
     Services(Caller, ToolReply<Services>),
-    Message(Caller, ToolReply<crate::services::MessageRoute>),
+    Message(Caller, Option<String>, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
 pub(crate) fn install_host_requests(app: &mut core_plugin::App) {
@@ -773,11 +773,17 @@ fn host_requests(world: &mut World) {
             HostRequest::Services(Caller(source, id, handle), r) => {
                 let _ = r.send(resolve_services(world, source, id, handle));
             }
-            HostRequest::Message(Caller(source, id, handle), r) => {
+            HostRequest::Message(Caller(source, id, handle), expected, r) => {
                 let route =
                     resolve_services(world, source, id, handle).and_then(|(_, identity)| {
-                        crate::services::message_route(world, identity)
-                            .map_err(|e| error(Kind::ExecutionFailed, e.to_string()))
+                        let route = crate::services::message_route(world, identity)
+                            .map_err(|e| error(Kind::ExecutionFailed, e.to_string()))?;
+                        if expected.as_deref().is_some_and(|address| {
+                            world.get_component::<address::Address>(route.2).map(|a| a.as_str()) != Some(address)
+                        }) {
+                            return Err(error(Kind::ExecutionFailed, "different Agent target"));
+                        }
+                        Ok(route)
                     });
                 let _ = r.send(route);
             }

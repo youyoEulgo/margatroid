@@ -137,6 +137,63 @@ impl Commands {
                 self.visit("block.snapshot")?;
                 self.snapshots.push(self.blocks.clone());
             }
+            BlockTransaction(operations) => {
+                use mcl_core::{BlockInput, BlockOperation as Op};
+                if operations.len() > 1 {
+                    self.visit("block.transaction")?;
+                }
+                let mut next = self.blocks.clone();
+                for op in operations {
+                    match op {
+                        Op::Create { blocks } => {
+                            self.visit(&format!("block.create {}", blocks.join(" ")))?;
+                            for block in blocks {
+                                next.entry(block).or_default();
+                            }
+                        }
+                        Op::Append {
+                            block,
+                            messages: BlockInput::Messages(messages),
+                        } => {
+                            self.visit("block.append")?;
+                            next.entry(block).or_default().extend(rows(json!(messages)));
+                        }
+                        Op::Set {
+                            block,
+                            messages: BlockInput::Messages(messages),
+                        } => {
+                            self.visit("block.set")?;
+                            next.insert(block, rows(json!(messages)));
+                        }
+                        Op::Append {
+                            block,
+                            messages: BlockInput::Expression(expr),
+                        } => {
+                            self.visit("block.append")?;
+                            let messages = expr
+                                .eval_with::<Value>(|reference| {
+                                    let Reference::Block(name) = reference else {
+                                        panic!()
+                                    };
+                                    Ok(serde_json::from_value(json!(
+                                        next.get(name).cloned().unwrap_or_default()
+                                    ))
+                                    .unwrap())
+                                })
+                                .unwrap();
+                            next.entry(block)
+                                .or_default()
+                                .extend_from_slice(messages.items());
+                        }
+                        Op::Clear { block } => {
+                            self.visit("block.clear")?;
+                            next.entry(block).or_default().clear();
+                        }
+                        other => panic!("unexpected compaction operation {other:?}"),
+                    }
+                }
+                self.blocks = next;
+            }
             Set { block, messages } => {
                 self.visit("block.set")?;
                 self.blocks.insert(block, rows(json!(messages)));
@@ -759,7 +816,7 @@ if needed then
     assert(evaluate(conversation):len() == before)
     assert(process_compaction(result, err, retained))
 end
-checked(margatroid.agent:ready())
+agent:run(exc.driver:ready())
 margatroid.task:receive()
 end
 "#
@@ -801,6 +858,14 @@ end
                         .iter()
                         .position(|c| c == "block.snapshot")
                         .unwrap();
+                    assert_eq!(
+                        state
+                            .calls
+                            .iter()
+                            .filter(|c| *c == "block.transaction")
+                            .count(),
+                        1
+                    );
                     let replace = state.calls.iter().position(|c| c == "block.set").unwrap();
                     let refresh_compact = state
                         .calls
@@ -845,7 +910,7 @@ assert(not result and failed.message=="provider connection refused")
 assert(evaluate(conversation):len()==4)
 assert(not process_compaction(result, failed))
 assert(evaluate(conversation):len()==4)
-checked(margatroid.agent:ready())
+agent:run(exc.driver:ready())
 margatroid.task:receive()
 end
 "#
@@ -885,7 +950,7 @@ async fn manual_compaction_without_earlier_context_notifies_without_inference() 
 local result, err=compact()
 assert(not result and err.message=="No earlier context to compact")
 assert(not process_compaction(result, err))
-checked(margatroid.agent:ready())
+agent:run(exc.driver:ready())
 margatroid.task:receive()
 end
 "#

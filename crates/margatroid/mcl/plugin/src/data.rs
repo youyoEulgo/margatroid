@@ -62,7 +62,7 @@ pub(crate) fn deferred(
 
 // Resolve a mixture of already persisted rows and temporary resource/inline messages.
 // The caller owns the Agent storage gate. Never re-enter it via materialize here.
-fn pointers(
+pub(super) fn pointers(
     storage: &AgentStorage,
     pages: &storage_core::PageStore,
     messages: MessageSequence,
@@ -168,6 +168,7 @@ pub(crate) fn execute(
     storage: &AgentStorage,
     action: HostAction,
     changed: &mut bool,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<HostOutput, MessageFailure> {
     use HostAction::*;
     *changed = matches!(action, BlockEdit { .. } | Snapshot { .. } | Restore { .. });
@@ -184,6 +185,10 @@ pub(crate) fn execute(
         })
     }
     match action {
+        BlockTransaction(operations) => write(storage, changed, |p| {
+            crate::block::transaction(storage, p, operations, cancel)
+        })
+        .map_err(failed)?,
         Create { blocks } => {
             write(storage, changed, |p| p.create_blocks(&blocks)).map_err(failed)?
         }
@@ -315,7 +320,7 @@ mod tests {
     use serde_json::json;
 
     fn execute(storage: &AgentStorage, action: HostAction) -> Result<HostOutput, MessageFailure> {
-        super::execute(storage, action, &mut false)
+        super::execute(storage, action, &mut false, &Default::default())
     }
     #[test]
     fn empty_writes_do_not_announce_new_memory() {
@@ -353,7 +358,7 @@ mod tests {
             ),
         ] {
             let mut changed = false;
-            super::execute(&db, op, &mut changed).unwrap();
+            super::execute(&db, op, &mut changed, &Default::default()).unwrap();
             assert_eq!(changed, expect);
         }
     }
@@ -375,6 +380,61 @@ mod tests {
             panic!("expected MessageSequence")
         };
         messages
+    }
+
+    #[test]
+    fn transaction_freezes_inline_rows_and_resolves_current_block_ranges() {
+        use mcl_core::{BlockInput::*, BlockOperation as Op, Expression as Expr};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(&dir);
+        let mut changed = false;
+        let read = |name| storage_core::with_pages(&storage, |p| p.read(name)).unwrap();
+        let tx = BlockTransaction(vec![
+            Op::Create {
+                blocks: vec!["a".into(), "b".into()],
+            },
+            Op::Set {
+                block: "a".into(),
+                messages: Messages(message("one").concat(&message("two"))),
+            },
+            Op::Append {
+                block: "b".into(),
+                messages: Expression(Expr::parse("a[1] + a[0:1]").unwrap()),
+            },
+        ]);
+        super::execute(&storage, tx, &mut changed, &Default::default()).unwrap();
+        assert!(changed);
+        let before = read("a");
+        assert_eq!(read("b").items(), &[before.items()[1], before.items()[0]]);
+        let clear = Op::Clear { block: "a".into() };
+        for invalid in ["b[2]", "@message:local/test:dev"] {
+            let tx = BlockTransaction(vec![
+                clear.clone(),
+                Op::Append {
+                    block: "b".into(),
+                    messages: Expression(Expr::parse(invalid).unwrap()),
+                },
+            ]);
+            let err = super::execute(&storage, tx, &mut changed, &Default::default()).unwrap_err();
+            assert!(err.message.contains("operation 2"));
+            assert!(!changed);
+            assert_eq!(read("a"), before);
+        }
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        assert_eq!(
+            super::execute(
+                &storage,
+                BlockTransaction(vec![clear]),
+                &mut changed,
+                &cancel
+            )
+            .unwrap_err()
+            .kind,
+            "Cancelled"
+        );
+        assert_eq!(read("a"), before);
+        assert!(!changed);
     }
 
     #[test]

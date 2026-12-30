@@ -47,6 +47,8 @@ PageStore::write_array(refs, writer)
     行为：with_reader检查并准备查询，依次写左方括号、逗号分隔的各页和右方括号。逐位置read_page后charge，只对消息正文计费；逐页释放正文。
 read_page(read, page, writer)
     行为：按ID查询，经messages::from_row和join重建Value，serde_json::to_writer通过CountBytes转写紧凑JSON并累计写入字节数，返回Value与字节数。
+PageStore::block_transaction<T>(&self, op: impl FnOnce(&Self) -> Result<T, StorageError>) -> Result<T, StorageError>
+    行为：通过write在index开启一次IMMEDIATE事务，闭包内各Block写操作复用该事务，读取可见此前写入。闭包返回错误、Block写入失败（即使闭包捕获错误）或嵌套调用均回滚整个事务，包括目录行及建表；嵌套调用返回InvalidRequest。页池save独立提交，不随index回滚。
 PageStore::create_block(&self, name: &str) -> Result<(), StorageError>
     行为：传入单项切片调用create_blocks。
 PageStore::create_blocks(&self, names: &[impl AsRef<str>]) -> Result<(), StorageError>
@@ -398,7 +400,7 @@ PendingReply：reply、active: AtomicBool；最后释放时若仍active且sender
 
 ```text
 PageRef { pool: [u8;16], id: i64 } -- 字段私有，Clone、Copy、Debug、PartialEq、Eq，仅作内存引用，序列化入口仅面向物化后的消息
-PageStore { pool: Connection, index: Connection, identity: [u8;16], retired: AtomicBool } -- 独立持有页池与指针库连接，Agent通过DatabaseState持有
+PageStore { pool: Connection, index: Connection, identity: [u8;16], retired: AtomicBool, block_tx: RefCell<BlockTransaction> } -- 独立持有页池与指针库连接，Agent通过DatabaseState持有
 
 AgentStorage的Block：一个Block只对应一条有序消息序列
     定位：宿主确定目标Agent及Block名称；选择范围直接作用于该序列。

@@ -19,6 +19,9 @@ pub type Computation = BoxFuture<'static, std::result::Result<MessageSequence, F
 
 /// Implementations own the execution identity, admission and cleanup of each operation.
 pub trait Host: Send + Sync + 'static {
+    fn address(&self) -> Option<&str> {
+        None
+    }
     fn host(
         &self,
         _action: HostAction,
@@ -52,6 +55,9 @@ impl GatewayHost {
 }
 
 impl Host for GatewayHost {
+    fn address(&self) -> Option<&str> {
+        Some(&self.identity.address)
+    }
     fn host(
         &self,
         action: HostAction,
@@ -286,20 +292,68 @@ impl UserData for Bound<MessageSequence> {
 
 pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> {
     let target = host.clone();
-    install_operations(lua, callbacks, move |lua, op, input| {
+    lua.set_app_data(lua_runtime_core::host::execution::BlockInputCheck(
+        |input| {
+            input.is::<Bound<MessageSequence>>()
+                || input.borrow::<Bound<Expression>>().is_ok_and(|expr| {
+                    expr.1
+                        .references()
+                        .iter()
+                        .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+                })
+        },
+    ));
+    install_operations(lua, callbacks, move |lua, address, command| {
         let target = target.clone();
         async move {
-            let message = input
-                .map(|object| {
-                    let bound = object.borrow::<Bound<MessageSequence>>()?;
-                    if !Arc::ptr_eq(&target, &bound.0) {
-                        return Err(Error::runtime("different message targets"));
+            use lua_runtime_core::host::execution::Command;
+            use mcl_core::{BlockInput, BlockOperation};
+            if address
+                .as_deref()
+                .zip(target.address())
+                .is_some_and(|(a, b)| a != b)
+            {
+                return Err(Error::runtime("different Agent target"));
+            }
+            let mut remaining = 65536usize;
+            let mut sequence = |object: AnyUserData| {
+                let bound = object.borrow::<Bound<MessageSequence>>()?;
+                if !Arc::ptr_eq(&target, &bound.0) {
+                    return Err(Error::runtime("different message targets"));
+                }
+                remaining = remaining
+                    .checked_sub(bound.1.len())
+                    .ok_or_else(|| Error::runtime("too many input messages"))?;
+                Ok(bound.1.clone())
+            };
+            let action = match command {
+                Command::Single((op, input)) => {
+                    let message = input.map(sequence).transpose()?;
+                    lua_runtime_core::decode_host_action!(op, message, HostAction)
+                        .ok_or_else(|| Error::runtime("invalid host operation"))?
+                }
+                Command::Transaction(ops) => {
+                    let mut statements = Vec::with_capacity(ops.len());
+                    for (op, input) in ops {
+                        let message = match input {
+                            None => None,
+                            Some(obj) if obj.is::<Bound<Expression>>() => {
+                                let expr = obj.borrow::<Bound<Expression>>()?;
+                                if !Arc::ptr_eq(&target, &expr.0) {
+                                    return Err(Error::runtime("different expression targets"));
+                                }
+                                Some(BlockInput::Expression(expr.1.clone()))
+                            }
+                            Some(obj) => Some(BlockInput::Messages(sequence(obj)?)),
+                        };
+                        statements.push(
+                            lua_runtime_core::decode_block_operation!(op, message, BlockOperation)
+                                .ok_or_else(|| Error::runtime("invalid Block operation"))?,
+                        );
                     }
-                    Ok(bound.1.clone())
-                })
-                .transpose()?;
-            let action = lua_runtime_core::decode_host_action!(op, message, HostAction)
-                .ok_or_else(|| Error::runtime("invalid host operation"))?;
+                    HostAction::BlockTransaction(statements)
+                }
+            };
             Ok(match target.host(action).await {
                 Ok(HostOutput::Message(msg)) => {
                     Ok(Value::UserData(lua.create_userdata(Bound(target, msg))?))

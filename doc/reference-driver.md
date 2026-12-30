@@ -9,6 +9,8 @@ Driver                          - Driver
   execute                       * execute
 margatroid                      - margatroid
   context                       * margatroid.context
+  create_agent                  * margatroid:create_agent
+  execution                     * Agent:run 与 Block 事务
   agent                         - margatroid.agent
     create                      * margatroid.agent:create
     set_driver_state            * margatroid.agent:set_driver_state
@@ -45,6 +47,32 @@ HostError                       * HostError
 ```
 
 [消息构造、MCL 求值与效果](reference-mcl.md#接口目录) · [工具、进程及文件操作](../crates/margatroid/lua_runtime/README.md#接口目录) · [完整 Driver 示例](11-lua-driver.md)
+
+## Agent:run 与 Block 事务
+
+`margatroid:create_agent(options)` 使用与 `margatroid.agent:create` 相同的创建参数，返回带有只读 `address` 和 `run` 的 Agent 句柄。宿主仍核对实际任务、目标和执行实例；句柄不能用来指定任意地址。当前一个任务有多个候选目标时拒绝执行。
+
+`margatroid.execution` 下的方法只构造命令。`agent:run(command)` 才向目标队列提交一次，等待并直接返回结果。宿主失败抛出结构化错误，按需使用 `pcall(agent.run, agent, command)` 捕获。参数错误可能在构造时就抛出。
+
+```lua
+local agent = margatroid:create_agent(options)
+local msg, exc = margatroid.message, margatroid.execution
+agent:run(exc.block:create({"recent", "history"}))
+local archive = exc.block:transaction()
+    :append("history", msg:expression("recent"))
+    :clear("recent")
+
+agent:run(exc.snapshot:create())
+agent:run(archive)
+```
+
+`exc.block:transaction()` 返回可链式添加语句的构造器。`create`、`set`、`append`、`insert`、`remove`、`clear`、`move` 既可单独构造，也可用于事务。消息参数接受已取得的序列，或只引用 Block 的表达式。表达式在执行到该步时求值，可以读到之前的写入。每次提交 1 至 256 条语句，消息参数按序列长度累计不超过 65,536 条。
+
+事务只覆盖当前 Block 索引，失败整体回滚，不返回中间结果。快照独立提交，不随事务撤销。快照与事务之间可以有其他命令；事务也不保护此前生成摘要期间的输入。遇到 `CommitUnknown` 不要自动重放。
+
+其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_state/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
+
+迁移期间，下文的旧入口仍可用；旧方法可能直接入队。推理、工具调用和独立消息求值仍使用旧接口。
 
 ## Driver 资源
 

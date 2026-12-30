@@ -26,7 +26,7 @@ function execute(argument)
         end
     end
     local resource_prefix = context.resource_dir .. sep
-    local agent = margatroid.agent:create({
+    local agent = margatroid:create_agent({
         node_name = argument.node_name,
         alias = argument.alias,
         project_root = work_root,
@@ -35,13 +35,15 @@ function execute(argument)
     })
     local turn
 
+    local msg, exc = margatroid.message, margatroid.execution
+
     local function checked(value, err)
         if err then error(err.message or tostring(err), 2) end
         return value
     end
 
     local function settings()
-        local config = checked(margatroid.config:get())
+        local config = agent:run(exc.config:get())
         assert(type(config) == "table", "Agent config must be an object")
         return config
     end
@@ -56,24 +58,26 @@ function execute(argument)
             for key, value in pairs(parent_info.inference) do
                 if value ~= margatroid.data.null then inherited[key] = value end
             end
-            checked(margatroid.config:set("inference", inherited))
+            agent:run(exc.config:set("inference", inherited))
             config.inference = inherited
         end
         assert(config.inference == nil or type(config.inference) == "table", "inference configuration must be an object")
         local model = config.inference and config.inference.model
         if subdriver or (model ~= nil and model ~= "") then
-            local ok, err = margatroid.inference:set_model(config.inference)
-            -- A saved route belongs to the installation, not the conversation.
-            if not subdriver and err and err.kind == "StateRejected" and err.message == "model route missing" then
-                checked(margatroid.config:delete("inference.model"))
-            else
-                checked(ok, err)
+            local ok, err = pcall(agent.run, agent, exc.inference:set_model(config.inference))
+            if not ok then
+                -- A saved route belongs to the installation, not the conversation.
+                if not subdriver and type(err) == "table" and err.kind == "StateRejected" and err.message == "model route missing" then
+                    agent:run(exc.config:delete("inference.model"))
+                else
+                    error(err, 0)
+                end
             end
         end
-        checked(margatroid.block:create(config.blocks))
+        agent:run(exc.block:create(config.blocks))
         local function import_tools(tools)
             for alias, address in pairs(tools) do
-                checked(margatroid.tools:import(address, alias))
+                agent:run(exc.tools:import(address, alias))
             end
         end
         import_tools(config.tools)
@@ -81,11 +85,11 @@ function execute(argument)
             import_tools(config.platform_tools[context.platform.family] or {})
         end
         for alias, address in pairs(config.wrappers) do
-            checked(margatroid.tools:import_wrapper(address, alias))
+            agent:run(exc.tools:import_wrapper(address, alias))
         end
-        checked(margatroid.tools:set_wrapper(config.execution.wrapper))
+        agent:run(exc.tools:set_wrapper(config.execution.wrapper))
         for index, item in ipairs((config.initialization or {}).custom or {}) do
-            local request = margatroid.message:from_table({{type = "assistant", tool_calls = {{
+            local request = msg:from_table({{type = "assistant", tool_calls = {{
                 id = "initialize-" .. index, tool_name = item.tool, arguments = item.arguments,
             }}}})
             local result = checked(request:run(margatroid.mcl:effect("toolcall")):unwrap())
@@ -100,23 +104,23 @@ function execute(argument)
                 script_path = resource_prefix .. "main.lua",
             }}})
         end
-        checked(margatroid.agent:set_driver_state({phase = "idle"}))
-        checked(margatroid.agent:ready())
+        agent:run(exc.driver:set_state({phase = "idle"}))
+        agent:run(exc.driver:ready())
     end
 
-    local conversation = margatroid.mcl:expression("compact + compact_saved + recent")
-    local archive = margatroid.mcl:expression("compact + recent")
+    local conversation = msg:expression("compact + compact_saved + recent")
+    local archive = msg:expression("compact + recent")
 
     local function evaluate(expr)
         return checked(expr:eval():unwrap())
     end
 
     local function resource(address)
-        return margatroid.mcl:expression("@" .. address)
+        return msg:expression("@" .. address)
     end
 
     local function phase(name)
-        checked(margatroid.agent:set_driver_state({phase = name}))
+        agent:run(exc.driver:set_state({phase = name}))
     end
 
     local function report_failure(err)
@@ -126,7 +130,7 @@ function execute(argument)
         margatroid:log("warn", err.message, {
             code = err.kind, request_id = err.request_id, details = details,
         })
-        checked(margatroid.agent:notify({type = "error", code = err.kind, message = err.message,
+        agent:run(exc.driver:notify({type = "error", code = err.kind, message = err.message,
             request_id = err.request_id, details = details}))
         if subdriver then margatroid.task:append_output("[subagent error] " .. err.message) end
     end
@@ -179,11 +183,12 @@ function execute(argument)
             phase("failed")
             return false
         end
-        checked(margatroid.block:snapshot())
-        checked(margatroid.block:set("compact_saved", retained))
-        checked(margatroid.block:append("history", evaluate(archive)))
-        checked(margatroid.block:set("compact", summary))
-        checked(margatroid.block:set("recent", margatroid.message:from_table({})))
+        agent:run(exc.snapshot:create())
+        agent:run(exc.block:transaction()
+            :set("compact_saved", retained)
+            :append("history", archive)
+            :set("compact", summary)
+            :clear("recent"))
         return true
     end
 
@@ -213,19 +218,19 @@ function execute(argument)
                 code = err.kind, message = err.message, request_id = err.request_id, details = err.details,
                 attempt = attempt + 1, total = 5, delay_ms = delay_ms,
             })
-            checked(margatroid.agent:set_driver_state({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
+            agent:run(exc.driver:set_state({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
             margatroid.time:sleep(delay_ms)
         end
         phase("failed")
     end
 
     local function append(message)
-        checked(margatroid.block:append("recent", message))
+        agent:run(exc.block:append("recent", message))
     end
 
     -- Recheck the persisted tail at dequeue time, not a stale UI snapshot.
     local function can_continue()
-        local messages = evaluate(margatroid.mcl:expression("history + compact + recent"))
+        local messages = evaluate(msg:expression("history + compact + recent"))
         if messages:empty() then return false end
         local last = messages[-1]
         return last:kind() ~= "assistant" or last:stop_reason() ~= "completed"
@@ -244,7 +249,7 @@ function execute(argument)
                     tag = tag or {}
                     tag.delegation = {source = source.agent, kind = "request"}
                 end
-                return margatroid.message:from_table({{
+                return msg:from_table({{
                     type = "user", content = content, data = user.data, tag = tag, extension = user.extension,
                 }})
             end)
@@ -255,7 +260,7 @@ function execute(argument)
             end
             append(input)
         end
-        turn = checked(margatroid.turn:start())
+        turn = agent:run(exc.turn:start())
         local success, answer = false, nil
         while true do
             local message = infer()
@@ -286,7 +291,7 @@ function execute(argument)
                 break
             end
         end
-        checked(margatroid.turn:finish(turn))
+        agent:run(exc.turn:finish(turn))
         turn = nil
         if success then phase("idle") end
         return answer

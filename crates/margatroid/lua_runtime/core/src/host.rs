@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 pub mod data;
 pub mod diagnostic;
+pub mod execution;
 pub mod http;
 pub mod path;
 pub mod process;
@@ -230,6 +231,12 @@ const OPERATIONS: &[Method] = &[
     (NamespaceKind::Agent, "notify", "agent_notify", true),
 ];
 const NAMESPACE_METHODS: &[Method] = &[
+    (
+        NamespaceKind::Message,
+        "expression",
+        "mcl_expression",
+        false,
+    ),
     (NamespaceKind::Mcl, "expression", "mcl_expression", false),
     (NamespaceKind::Mcl, "effect", "mcl_effect", false),
     (
@@ -503,7 +510,7 @@ where
 
 /// Small host arguments only. A message, when required, travels separately as
 /// bound userdata (in-process) or a session-local handle (runner).
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum HostOperation {
     Create(Vec<String>),
@@ -615,16 +622,32 @@ pub fn host_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
 
 pub fn install_operations<F, Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
 where
-    F: Fn(Lua, HostOperation, Option<AnyUserData>) -> Fut + Clone + Send + 'static,
+    F: Fn(Lua, Option<String>, execution::Command) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = mlua::Result<Result<mlua::Value, Value>>> + Send + 'static,
 {
+    let run = call.clone();
+    callbacks.set(
+        "execution_run",
+        lua.create_async_function(move |lua, args: MultiValue| {
+            let run = run.clone();
+            async move {
+                let (address, command) = execution::submission(args)?;
+                match run(lua.clone(), Some(address), command).await? {
+                    Ok(value) => Ok((value, mlua::Value::Nil)),
+                    Err(error) => Ok((mlua::Value::Nil, data::to_lua(&lua, error)?)),
+                }
+            }
+        })?,
+    )?;
     for &(_, _, key, _) in OPERATIONS {
         let call = call.clone();
         let callback = lua.create_async_function(move |lua, args| {
             let call = call.clone();
             async move {
                 let result = match operation(&lua, key, args) {
-                    Ok((op, msg)) => call(lua.clone(), op, msg).await,
+                    Ok((op, msg)) => {
+                        call(lua.clone(), None, execution::Command::Single((op, msg))).await
+                    }
                     Err(e) => Err(e),
                 };
                 let error = match result {
@@ -896,12 +919,16 @@ impl Margatroid {
                 frozen.insert(key.to_owned(), function);
             }
         }
+        if let Some(run) = supplied.get::<Option<Function>>("execution_run")? {
+            frozen.insert("execution_run".into(), run);
+        }
         *state = Some(frozen);
         Ok(())
     }
 }
 impl UserData for Margatroid {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("execution", |_, _| Ok(execution::Execution));
         fields.add_field_method_get("context", |lua, host| {
             data::to_lua(lua, host.definition.context.clone())
         });
@@ -912,6 +939,9 @@ impl UserData for Margatroid {
         }
     }
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_async_method("create_agent", |lua, this, args: MultiValue| async move {
+            execution::Agent::create(lua, this.callbacks.clone(), args).await
+        });
         for &name in ROOT_METHODS {
             methods.add_async_function(
                 name,

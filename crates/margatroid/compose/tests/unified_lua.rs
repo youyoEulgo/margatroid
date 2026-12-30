@@ -394,6 +394,49 @@ end
     assert!(!h.app.world().is_alive(beta));
     h.close();
 }
+fn block_transactions_are_lazy_and_atomic(runner: PathBuf) {
+    let mut h = Harness::with_runner(runner);
+    let path = h.driver(
+        "atomic",
+        r#"
+function configure() return {timeout_ms=0} end
+function execute(args)
+    local c = margatroid.context
+    local agent = margatroid:create_agent({node_name=args.node_name, project_root=c.project_root,
+        config_path=c.resource_dir..'/setting.toml', ui_path=c.resource_dir..'/ui'})
+    local exc, msg = margatroid.execution, margatroid.message
+    local recent = msg:expression('recent')
+    local function read(name)
+        return msg:expression(name):eval():unwrap():to_table():unwrap()
+    end
+    agent:run(exc.block:create({'recent','history'}))
+    local tx = exc.block:transaction()
+        :set('recent',msg:from_table({{type='user', content='original'}}))
+        :append('history',recent)
+        :clear('recent')
+    assert(#read('history')==0 and #read('recent')==0)
+    agent:run(tx)
+    assert(read('history')[1].content=='original' and #read('recent')==0)
+    agent:run(exc.snapshot:create())
+    local ok,err=pcall(agent.run,agent,exc.block:transaction()
+        :clear('history'):clear('missing'))
+    assert(not ok and err.kind=='BlockMissing' and tostring(err):find('operation 2'))
+    assert(read('history')[1].content=='original')
+    assert(not pcall(function() tx:transaction() end))
+    assert(not pcall(function() tx:set('recent',tx) end))
+    assert(not pcall(function() tx:set('recent',msg:expression('@message:local/test:dev')) end))
+    assert(not pcall(agent.run,agent,exc.block:transaction()))
+    assert(not pcall(function() tx:call(recent) end))
+    agent:run(exc.driver:ready())
+    margatroid.task:return_result(agent.address)
+    margatroid.task:receive()
+end
+"#,
+    );
+    let agent = h.start(h.workspace, &path, json!({"node_name":"atomic"}));
+    h.stop(agent);
+    h.close();
+}
 fn main() {
     if std::env::args()
         .nth(1)
@@ -409,5 +452,6 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_exe().unwrap());
     nested_creators_own_actual_task_identity_and_close_descendants(runner.clone());
+    block_transactions_are_lazy_and_atomic(runner.clone());
     same_task_closes_all_created_agents(runner);
 }

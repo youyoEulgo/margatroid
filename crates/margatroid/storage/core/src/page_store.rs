@@ -7,6 +7,7 @@ use rusqlite::{
     OptionalExtension,
 };
 use serde_json::Value;
+use std::cell::RefCell;
 use std::io::Write;
 
 pub(crate) const POOL: &str = "CREATE TABLE page_pool(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=16));
@@ -34,6 +35,13 @@ pub struct PageStore {
     index: Connection,
     identity: [u8; 16],
     retired: AtomicBool,
+    block_tx: RefCell<BlockTransaction>,
+}
+
+enum BlockTransaction {
+    Idle,
+    Active,
+    Failed(StorageError),
 }
 
 /// Commit inference accounting and its immutable pages on the same pool connection.
@@ -166,6 +174,7 @@ impl PageStore {
             index,
             identity,
             retired: AtomicBool::new(false),
+            block_tx: RefCell::new(BlockTransaction::Idle),
         })
     }
 
@@ -450,19 +459,76 @@ impl PageStore {
             .map_err(read_err)
     }
 
+    /// Run block operations in one index write transaction. Reads see earlier writes.
+    /// A closure error, failed block mutation or nested transaction aborts the batch,
+    /// even if the caller catches a mutation error. Page saves commit independently.
+    pub fn block_transaction<T>(
+        &self,
+        op: impl FnOnce(&Self) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        if !matches!(*self.block_tx.borrow(), BlockTransaction::Idle) {
+            let error = err(K::InvalidRequest, "nested block transaction");
+            self.block_tx
+                .replace(BlockTransaction::Failed(error.clone()));
+            return Err(error);
+        }
+        self.write(&self.index, || {
+            self.block_tx.replace(BlockTransaction::Active);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| op(self)));
+            let state = self.block_tx.replace(BlockTransaction::Idle);
+            match outcome {
+                Ok(result) => result.and_then(|value| match state {
+                    BlockTransaction::Failed(error) => Err(error),
+                    _ => Ok(value),
+                }),
+                Err(panic) => {
+                    let _ = finish_transaction::<()>(
+                        &self.index,
+                        &self.retired,
+                        Err(write_err("block transaction panicked")),
+                    );
+                    std::panic::resume_unwind(panic)
+                }
+            }
+        })
+    }
+
+    fn write_blocks(
+        &self,
+        validation: Result<(), StorageError>,
+        op: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        match &*self.block_tx.borrow() {
+            BlockTransaction::Idle => {
+                validation?;
+                return self.write(&self.index, op);
+            }
+            BlockTransaction::Failed(error) => return Err(error.clone()),
+            BlockTransaction::Active => {}
+        }
+        // SQLite may roll back implicitly on a statement error. Never let a later
+        // operation start writing in autocommit mode after that failure.
+        let result = validation.and_then(|()| self.check()).and_then(|()| op());
+        if let Err(error) = &result {
+            self.block_tx
+                .replace(BlockTransaction::Failed(error.clone()));
+        }
+        result
+    }
+
     pub fn create_block(&self, name: &str) -> Result<(), StorageError> {
         self.create_blocks(&[name])
     }
 
     /// Validate the whole batch before writing. Existing Blocks retain their inode and contents.
     pub fn create_blocks(&self, names: &[impl AsRef<str>]) -> Result<(), StorageError> {
-        for name in names {
-            blocks::valid_name(name.as_ref())?;
-        }
         if names.is_empty() {
             return self.check();
         }
-        self.write(&self.index, || {
+        let validation = names
+            .iter()
+            .try_for_each(|name| blocks::valid_name(name.as_ref()));
+        self.write_blocks(validation, || {
             for name in names {
                 if self
                     .index
@@ -576,8 +642,7 @@ impl PageStore {
         selection: MessageSelection,
         refs: &MessageSequence<PageRef>,
     ) -> Result<(), StorageError> {
-        self.check_refs(refs)?;
-        self.write(&self.index, || {
+        self.write_blocks(self.check_refs(refs), || {
             let old = self.read(name)?;
             let (a, b) = range(selection, old.len(), true)?;
             if &old.items()[a..b] == refs.items() {
@@ -590,7 +655,7 @@ impl PageStore {
     }
 
     pub fn move_all(&self, from: &str, to: &str) -> Result<(), StorageError> {
-        self.write(&self.index, || {
+        self.write_blocks(Ok(()), || {
             let src = self.inode(from)?;
             let dst = self.inode(to)?;
             if src == dst {
@@ -615,8 +680,7 @@ impl PageStore {
         refs: &MessageSequence<PageRef>,
         replace: bool,
     ) -> Result<(), StorageError> {
-        self.check_refs(refs)?;
-        self.write(&self.index, || {
+        self.write_blocks(self.check_refs(refs), || {
             if replace && !refs.empty() && self.read(name)?.items() == refs.items() {
                 return Ok(());
             }
@@ -648,10 +712,12 @@ impl PageStore {
         index: usize,
         replacement: Option<PageRef>,
     ) -> Result<(), StorageError> {
-        if replacement.is_some_and(|p| p.pool != self.identity) {
-            return Err(err(K::InvalidRequest, "foreign page reference"));
-        }
-        self.write(&self.index, || {
+        let validation = if replacement.is_some_and(|p| p.pool != self.identity) {
+            Err(err(K::InvalidRequest, "foreign page reference"))
+        } else {
+            Ok(())
+        };
+        self.write_blocks(validation, || {
             let inode = self.inode(name)?;
             let position: i64 = self
                 .index
@@ -713,6 +779,79 @@ mod tests {
     }
     fn messages(value: Value) -> MessageSequence {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn block_transaction_reads_its_writes_and_commits_together() {
+        let p = store();
+        let ids = p
+            .save(&messages(json!([
+                {"type":"user","content":"a"}, {"type":"user","content":"b"}
+            ])))
+            .unwrap();
+        let result = p
+            .block_transaction(|tx| {
+                tx.create_blocks(&["src", "dst"])?;
+                tx.set("src", &ids)?;
+                tx.append("src", &ids)?;
+                tx.remove("src", 1, 3)?;
+                assert_eq!(tx.read("src")?, ids);
+                tx.insert("src", 1, &ids)?;
+                tx.edit("src", 0, None)?;
+                tx.edit("src", 2, Some(ids.items()[0]))?;
+                tx.move_all("src", "dst")?;
+                assert_eq!(tx.block_len("src")?, 0);
+                assert!(!tx.index.is_autocommit());
+                tx.read("dst")
+            })
+            .unwrap();
+        assert!(p.index.is_autocommit());
+        assert_eq!(result, ids.concat(&ids.index(0).unwrap()));
+        assert_eq!(p.read("dst").unwrap(), result);
+    }
+
+    #[test]
+    fn block_transaction_rolls_back_catalog_tables_and_rows_but_not_pages() {
+        let p = store();
+        p.create_block("old").unwrap();
+        let before = schema(&p.index).unwrap();
+        let mut saved = None;
+        let result = p.block_transaction(|tx| {
+            tx.create_block("new")?;
+            let ids = tx.save(&messages(json!([{"type":"user","content":"keep"}])))?;
+            tx.append("old", &ids)?;
+            tx.set("new", &ids)?;
+            saved = Some(ids);
+            Err::<(), _>(err(K::Cancelled, "abort"))
+        });
+        assert_eq!(result.unwrap_err().kind, K::Cancelled);
+        assert!(p.index.is_autocommit());
+        assert_eq!(schema(&p.index).unwrap(), before);
+        assert_eq!(p.read("new").unwrap_err().kind, K::BlockMissing);
+        assert_eq!(p.block_len("old").unwrap(), 0);
+        let ids = saved.unwrap();
+        assert!(p.pool.is_autocommit());
+        assert_eq!(p.materialize(&ids).unwrap().len(), 1);
+        p.block_transaction(|tx| tx.append("old", &ids)).unwrap();
+    }
+
+    #[test]
+    fn failed_mutation_or_nested_transaction_prevents_commit() {
+        let p = store();
+        let result = p.block_transaction(|tx| {
+            tx.create_block("a")?;
+            assert!(tx.edit("a", 0, None).is_err());
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().kind, K::InvalidRange);
+        assert_eq!(p.read("a").unwrap_err().kind, K::BlockMissing);
+        let result = p.block_transaction(|tx| {
+            tx.create_block("b")?;
+            tx.block_transaction::<()>(|_| panic!("nested callback ran"))
+        });
+        assert_eq!(result.unwrap_err().kind, K::InvalidRequest);
+        assert_eq!(p.read("b").unwrap_err().kind, K::BlockMissing);
+        p.create_blocks(&["a", "b"]).unwrap();
     }
 
     #[test]

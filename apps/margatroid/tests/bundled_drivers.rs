@@ -2039,7 +2039,7 @@ fn subdriver_creates_fresh_agent_from_default_config_before_returning_task_id() 
         lua.load(r#"
 argument={instructions="delegated objective",path="src",alias="Child"}
 margatroid={agent={},context={platform={family="unix",separator="/"},kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
-function margatroid.agent:create(options)
+function margatroid:create_agent(options)
  assert(options.node_name==nil and options.alias=="Child" and options.project_root=="/project/src" and options.config_path=="/driver/setting.toml" and options.ui_path=="/driver/subagent-ui")
  return {address="/probe/assistant/~temporary-task"}
 end
@@ -2064,7 +2064,7 @@ fn top_level_driver_uses_explicit_node_alias_and_relative_work_directory() {
         lua.load(r#"
 argument={node_name="assistant",alias="Assistant",path="src"}
 margatroid={agent={},context={platform={family="unix",separator="/"},kind="tool",resource_dir="/driver",project_root="/project",task_id="task"}}
-function margatroid.agent:create(options)
+function margatroid:create_agent(options)
  assert(options.node_name=="assistant" and options.alias=="Assistant" and options.project_root=="/project/src")
  assert(options.ui_path=="/driver/ui" and options.config_path=="/driver/setting.toml")
  assert(options.owner==nil and options.creator==nil)
@@ -2093,7 +2093,7 @@ fn windows_driver_keeps_verbatim_roots_and_rejects_foreign_work_directories() {
     let lua = mlua::Lua::new();
     lua.load(format!(r#"
 margatroid={{context={{platform={{family="windows",separator=[[\]]}},project_root=[[\\?\C:\project]], resource_dir=[[\\?\C:\driver]]}},agent={{}}}}
-function margatroid.agent:create(options) return options end
+function margatroid:create_agent(options) return options end
 {prefix}
 return agent
 end
@@ -2141,10 +2141,30 @@ fn driver_and_subagent_schemas_expose_separate_arguments() {
     }
 }
 
-fn assistant_initializer() -> &'static str {
+fn assistant_initializer() -> String {
     let source = include_str!("../../../resources/agent-drivers/margatroid/assistant/dev/main.lua");
-    &source[source.find("    local function checked(").unwrap()
-        ..source.find("    local conversation =").unwrap()]
+    let body = &source[source.find("    local msg, exc =").unwrap()
+        ..source.find("    local conversation =").unwrap()];
+    // Reuse these tests' service stubs, but invoke them only on submission.
+    let execution = r#"
+local function domain(service)
+ return setmetatable({}, {__index=function(_,method)
+  return function(_, ...)
+   local args=table.pack(...)
+   return function() return service[method](service,table.unpack(args,1,args.n)) end
+  end
+ end})
+end
+margatroid.execution={config=domain(margatroid.config),block=domain(margatroid.block),
+ tools=domain(margatroid.tools),inference=domain(margatroid.inference),
+ driver=domain({set_state=margatroid.agent.set_driver_state,ready=margatroid.agent.ready})}
+function agent:run(command)
+ local value,err=command()
+ if err then error(setmetatable(err,{__tostring=function(e) return e.message end})) end
+ return value
+end
+"#;
+    format!("{execution}\n{body}")
 }
 
 #[test]
