@@ -25,11 +25,15 @@ pub fn sequence(object: &AnyUserData) -> Result<MessageSequence> {
 }
 
 fn add(_: &Lua, (a, b): (AnyUserData, AnyUserData)) -> Result<Sequence> {
+    let saved = origin(&a)
+        .zip(origin(&b))
+        .map(|(left, right)| left.concat(right))
+        .transpose()?;
     let (a, b) = (sequence(&a)?, sequence(&b)?);
     if a.len() + b.len() > 65_536 {
         return Err(Error::runtime("message sequence too long"));
     }
-    Ok(Sequence(a.concat(&b), None))
+    Ok(Sequence(a.concat(&b), saved))
 }
 impl UserData for Message {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -143,26 +147,40 @@ pub(super) fn construct(lua: &Lua, name: &str, values: MultiValue) -> Result<Val
         .map(Value::UserData)
 }
 
-/// One immutable window into a VM sequence or a runner lease. Selecting a row
-/// never requests its body, allocates another remote handle, or submits work.
+/// Reference selection is local. A view holds the source leases alive, not the bodies.
 #[derive(Clone)]
-pub struct View {
+pub struct Window {
     pub source: AnyUserData,
     pub start: usize,
     pub end: usize,
 }
+#[derive(Clone)]
+pub struct View(pub Vec<Window>);
 struct MessageRef(View);
 struct SequenceRef(View);
-impl UserData for MessageRef {}
+fn add_refs(_: &Lua, (a, b): (AnyUserData, AnyUserData)) -> Result<SequenceRef> {
+    let get = |obj| {
+        view(obj)
+            .map(|v| v.0)
+            .ok_or_else(|| Error::runtime("expected message references"))
+    };
+    Ok(SequenceRef(get(&a)?.concat(get(&b)?)?))
+}
+impl UserData for MessageRef {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_function(MetaMethod::Add, add_refs);
+    }
+}
 impl UserData for SequenceRef {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_function(MetaMethod::Add, add_refs);
         m.add_method("len", |_, this, values| {
             let [] = args(values)?;
-            Ok(this.0.end - this.0.start)
+            Ok(this.0.len())
         });
         m.add_method("empty", |_, this, values| {
             let [] = args(values)?;
-            Ok(this.0.start == this.0.end)
+            Ok(this.0.len() == 0)
         });
         m.add_meta_method(MetaMethod::Index, |_, this, key| {
             Ok(MessageRef(this.0.at(integer(key)?)?))
@@ -174,29 +192,57 @@ impl UserData for SequenceRef {
     }
 }
 impl View {
+    pub fn new(source: AnyUserData, len: usize) -> Self {
+        Self(vec![Window {
+            source,
+            start: 0,
+            end: len,
+        }])
+    }
+    fn len(&self) -> usize {
+        self.0.iter().map(|w| w.end - w.start).sum()
+    }
+    fn concat(mut self, other: Self) -> Result<Self> {
+        if self.len() + other.len() > 65_536 || self.0.len() + other.0.len() > 256 {
+            return Err(Error::runtime("message selection too large"));
+        }
+        self.0.extend(other.0);
+        Ok(self)
+    }
     fn offset(&self, i: i64) -> i128 {
-        let base = if i < 0 { self.end } else { self.start };
-        base as i128 + i128::from(i)
+        if i < 0 {
+            self.len() as i128 + i128::from(i)
+        } else {
+            i128::from(i)
+        }
     }
     fn at(&self, i: i64) -> Result<Self> {
         let index = self.offset(i);
-        if !(self.start as i128..self.end as i128).contains(&index) {
+        if !(0..self.len() as i128).contains(&index) {
             return Err(Error::runtime("message index out of bounds"));
         }
-        Ok(Self {
-            source: self.source.clone(),
-            start: index as usize,
-            end: index as usize + 1,
-        })
+        Ok(self.slice(Some(index as i64), Some(index as i64 + 1)))
     }
     fn slice(&self, a: Option<i64>, b: Option<i64>) -> Self {
-        let pivot = |i| self.offset(i).clamp(self.start as i128, self.end as i128) as usize;
-        let start = a.map_or(self.start, pivot);
-        Self {
-            source: self.source.clone(),
-            start,
-            end: b.map_or(self.end, pivot).max(start),
+        let len = self.len();
+        let pivot = |i| self.offset(i).clamp(0, len as i128) as usize;
+        let start = a.map_or(0, pivot);
+        let end = b.map_or(len, pivot);
+        let mut offset = 0;
+        let mut parts = Vec::new();
+        for w in &self.0 {
+            let next = offset + w.end - w.start;
+            let (left, right) = (start.max(offset), end.min(next));
+            if left < right {
+                parts.push(Window {
+                    source: w.source.clone(),
+                    start: w.start + left - offset,
+                    end: w.start + right - offset,
+                });
+            }
+            offset = next;
         }
+        Self(parts)
     }
 }
 /// A persisted reply is both a local value and a lease on the original pages.
@@ -211,11 +257,7 @@ pub fn single(object: &AnyUserData) -> bool {
     object.is::<Message>() || object.is::<MessageRef>()
 }
 pub fn reference(lua: &Lua, source: AnyUserData, len: usize, single: bool) -> Result<Value> {
-    let view = View {
-        source,
-        start: 0,
-        end: len,
-    };
+    let view = View::new(source, len);
     if single {
         if len != 1 {
             return Err(Error::runtime("expected one message reference"));

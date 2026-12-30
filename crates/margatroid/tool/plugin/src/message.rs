@@ -40,7 +40,7 @@ struct Request {
 enum Op {
     Invoke(String, Step, Input),
     Evaluate(String, Vec<Token>),
-    Materialize(String, Window),
+    Materialize(String, Vec<Window>),
     FromTable(Value),
     Inspect(Id, String),
     Add(Id, Id),
@@ -61,7 +61,7 @@ struct Window {
 
 #[derive(Serialize, Deserialize)]
 enum Input {
-    Window(Window),
+    Window(Vec<Window>),
     Messages(Id),
     Expression(Vec<Token>),
 }
@@ -303,12 +303,24 @@ impl Session {
         self.handles.lock().unwrap().get(id)
     }
 
-    fn select(&self, window: Window) -> Result<MessageSequence, ToolError> {
-        let msg = self.get(window.id)?;
-        if window.start > window.end || window.end > msg.len() {
-            return Err(invalid("invalid message window"));
+    fn select(&self, windows: Vec<Window>) -> Result<MessageSequence, ToolError> {
+        if windows.len() > 256 {
+            return Err(invalid("too many message windows"));
         }
-        Ok(msg.slice(Some(window.start as i64), Some(window.end as i64)))
+        let mut remaining = MAX_ITEMS;
+        let mut parts = Vec::with_capacity(windows.len());
+        for window in windows {
+            let msg = self.get(window.id)?;
+            if window.start > window.end
+                || window.end > msg.len()
+                || window.end - window.start > remaining
+            {
+                return Err(invalid("invalid message window"));
+            }
+            remaining -= window.end - window.start;
+            parts.push(msg.slice(Some(window.start as i64), Some(window.end as i64)));
+        }
+        Ok(MessageSequence::join(parts))
     }
 
     fn input(&self, input: Input) -> Result<mcl_core::MessageInput, ToolError> {
@@ -831,15 +843,16 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
             };
             // Retain the command (and its leases) until the host consumes the request.
             use lua_runtime_core::host::message as typed;
-            let window = |view: typed::View| {
-                let source = remote(&view.source);
-                async move {
-                    Ok::<_, Error>(Window {
-                        id: source?.id().await?,
-                        start: view.start,
-                        end: view.end,
-                    })
+            let window = async |view: typed::View| -> LuaResult<Vec<Window>> {
+                let mut windows = Vec::with_capacity(view.0.len());
+                for w in view.0 {
+                    windows.push(Window {
+                        id: remote(&w.source)?.id().await?,
+                        start: w.start,
+                        end: w.end,
+                    });
                 }
+                Ok(windows)
             };
             let encode = async |obj: &AnyUserData, uploads: &mut Vec<Remote>| -> LuaResult<Input> {
                 if obj.is::<Expr>() {
@@ -947,11 +960,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                             &lua,
                             rows,
                             single,
-                            Some(typed::View {
-                                source,
-                                start: 0,
-                                end,
-                            }),
+                            Some(typed::View::new(source, end)),
                         )?)
                     }
                     HostReply::Reference(id, len, single) => {

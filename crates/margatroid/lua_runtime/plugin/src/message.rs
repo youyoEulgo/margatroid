@@ -337,11 +337,15 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
             };
             use lua_runtime_core::host::message as typed;
             let select = |v: typed::View| -> Result<MessageSequence> {
-                let source = v.source.borrow::<Bound<MessageSequence>>()?;
-                if !Arc::ptr_eq(&target, &source.0) {
-                    return Err(Error::runtime("different message targets"));
+                let mut parts = Vec::with_capacity(v.0.len());
+                for w in v.0 {
+                    let source = w.source.borrow::<Bound<MessageSequence>>()?;
+                    if !Arc::ptr_eq(&target, &source.0) {
+                        return Err(Error::runtime("different message targets"));
+                    }
+                    parts.push(source.1.slice(Some(w.start as i64), Some(w.end as i64)));
                 }
-                Ok(source.1.slice(Some(v.start as i64), Some(v.end as i64)))
+                Ok(MessageSequence::join(parts))
             };
             let input = |obj: AnyUserData| -> Result<BlockInput> {
                 if obj.is::<Bound<Expression>>() {
@@ -395,11 +399,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                                 &lua,
                                 rows,
                                 name == "inference",
-                                Some(typed::View {
-                                    source,
-                                    start: 0,
-                                    end: len,
-                                }),
+                                Some(typed::View::new(source, len)),
                             )?))
                         }
                         Ok(_) => Err(Error::runtime("invalid invocation result")),

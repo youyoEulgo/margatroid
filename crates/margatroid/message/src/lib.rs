@@ -427,6 +427,23 @@ impl<T: Clone> MessageSequence<T> {
         }
         Ok(values)
     }
+    /// Flatten a validated selection in one pass, preserving page identities.
+    pub fn join(mut chunks: Vec<Self>) -> Self {
+        if chunks.len() == 1 {
+            return chunks.pop().unwrap();
+        }
+        if chunks.iter().all(Self::is_materialized) {
+            return Self::from_items(
+                chunks
+                    .iter()
+                    .flat_map(|seq| seq.items().iter().cloned())
+                    .collect(),
+            );
+        }
+        Self(Repr::Pointers(
+            chunks.iter().flat_map(Self::entries).collect(),
+        ))
+    }
     pub fn concat(&self, other: &Self) -> Self {
         match (&self.0, &other.0) {
             (Repr::Values(a), Repr::Values(b)) => {
