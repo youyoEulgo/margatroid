@@ -12,18 +12,31 @@ const options = computed(() => [
 const busy = ref(false);
 const notice = ref("");
 const failed = ref(false);
+const warning = ref<HTMLDialogElement>();
+let pendingTarget: (() => void) | undefined;
 
-async function select(alias: string | null) {
+function confirmDirect() {
+  const check = pendingTarget;
+  pendingTarget = undefined;
+  warning.value?.close();
+  if (check) void select(null, check);
+}
+
+async function select(alias: string | null, confirmedTarget?: () => void) {
   if (busy.value || !store.selectedAgentReady) return;
-  if (alias === null && !window.confirm(
-    "Disable the sandbox for this Agent? Future tools will run directly with the host user's permissions. This choice will also be saved for restart.",
-  )) return;
-  busy.value = true;
-  failed.value = false;
-  notice.value = "Switching sandbox…";
   let switched = false;
   try {
-    const checkTarget = store.captureAgentTarget();
+    const checkTarget = confirmedTarget ?? store.captureAgentTarget();
+    if (alias === null && !confirmedTarget) {
+      // WKWebView may silently reject window.confirm in the Driver frame.
+      pendingTarget = checkTarget;
+      warning.value!.showModal();
+      return;
+    }
+    checkTarget();
+    busy.value = true;
+    failed.value = false;
+    notice.value = "Switching sandbox…";
     await store.setAgentWrapper(alias);
     switched = true;
     checkTarget();
@@ -65,6 +78,19 @@ async function select(alias: string | null) {
         <Check v-if="active === option.alias" :size="14" aria-label="Active" />
       </button>
     </div>
+    <dialog ref="warning" aria-labelledby="sandbox-warning" aria-describedby="sandbox-risk"
+      @keydown.esc.stop @close="pendingTarget = undefined">
+      <h3 id="sandbox-warning">Disable the sandbox for this Agent?</h3>
+      <p id="sandbox-risk">Future tools will run directly with the host user's permissions.
+        This choice will also be saved for restart. Running tools are unchanged.</p>
+      <footer>
+        <button type="button" autofocus @click="warning?.close()">Cancel</button>
+        <button type="button" class="disable" @click="confirmDirect"
+          :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'">
+          Disable sandbox
+        </button>
+      </footer>
+    </dialog>
     <p v-if="notice" role="status" :class="failed ? 'advanced-error' : 'advanced-notice'">{{ notice }}</p>
   </section>
 </template>
@@ -84,4 +110,20 @@ async function select(alias: string | null) {
 .sandbox-choice.direct :is(code, svg) { color: var(--mg-error); }
 .sandbox-choice:disabled { opacity: .6; cursor: default; }
 p { margin-top: 10px; overflow-wrap: anywhere; }
+dialog {
+  width: min(380px, 90vw);
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--mg-border);
+  border-radius: 14px;
+  background: var(--mg-bg-elevated);
+  color: var(--mg-text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: normal;
+}
+dialog::backdrop { background: rgb(0 0 0 / 40%); }
+footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+footer button { background: var(--mg-bg-active); padding: 7px 12px; border-radius: 8px; }
+footer .disable { background: #b42318; color: white; }
 </style>
