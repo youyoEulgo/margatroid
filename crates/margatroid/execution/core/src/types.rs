@@ -1,5 +1,5 @@
 #[derive(Clone, Debug)]
-pub enum MclSource {
+pub enum ExecutionSource {
     Entity {
         entity: core_plugin::Entity,
         address: String,
@@ -10,7 +10,7 @@ pub enum MclSource {
         cancel: tokio_util::sync::CancellationToken,
     },
 }
-impl MclSource {
+impl ExecutionSource {
     pub fn instance(&self) -> Option<&str> {
         match self {
             Self::Entity { instance, .. } => instance.as_deref(),

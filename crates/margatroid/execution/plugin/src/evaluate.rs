@@ -1,6 +1,6 @@
 use address::{ResourceRoots, resolve_file};
+use execution_core::{ExecutionError, ExecutionErrorKind, Expression, Reference};
 use margatroid_message::MessageSequence;
-use mcl_core::{Expression, MclError, MclErrorKind, Reference};
 use prompt_resource_core::{PromptReadLimits, read_message_resource};
 use tokio_util::sync::CancellationToken;
 
@@ -11,7 +11,7 @@ pub async fn evaluate_storage(
     limits: PromptReadLimits,
     cancel: CancellationToken,
     storage: storage_core::AgentStorage,
-) -> Result<MessageSequence, MclError> {
+) -> Result<MessageSequence, ExecutionError> {
     tokio::task::spawn_blocking(move || {
         // Resource I/O must not hold the Agent storage gate. Freeze the Block
         // counts and every selected page ID together under a single gate below.
@@ -27,7 +27,7 @@ pub async fn evaluate_storage(
             }
         }
         let failed = |e: storage_core::StorageError| {
-            MclError::new(MclErrorKind::StorageFailed, e.to_string())
+            ExecutionError::new(ExecutionErrorKind::StorageFailed, e.to_string())
         };
         let result = storage_core::with_pages(&storage, |pages| {
             Ok(expression.eval_ranges(
@@ -56,13 +56,13 @@ pub async fn evaluate_storage(
         Ok(result)
     })
     .await
-    .map_err(|e| MclError::new(MclErrorKind::CleanupFailed, e.to_string()))?
+    .map_err(|e| ExecutionError::new(ExecutionErrorKind::CleanupFailed, e.to_string()))?
 }
 
-fn check(cancel: &CancellationToken) -> Result<(), MclError> {
+fn check(cancel: &CancellationToken) -> Result<(), ExecutionError> {
     if cancel.is_cancelled() {
-        return Err(MclError::new(
-            MclErrorKind::Cancelled,
+        return Err(ExecutionError::new(
+            ExecutionErrorKind::Cancelled,
             "evaluation cancelled",
         ));
     }
@@ -73,11 +73,11 @@ fn resource(
     roots: &ResourceRoots,
     limits: &PromptReadLimits,
     address: &str,
-) -> Result<MessageSequence, MclError> {
+) -> Result<MessageSequence, ExecutionError> {
     let path = resolve_file(&roots.message, address)
-        .map_err(|e| MclError::new(MclErrorKind::SourceInvalid, e.to_string()))?;
+        .map_err(|e| ExecutionError::new(ExecutionErrorKind::SourceInvalid, e.to_string()))?;
     read_message_resource(&path, limits)
-        .map_err(|e| MclError::new(MclErrorKind::InvalidMessage, e.to_string()))
+        .map_err(|e| ExecutionError::new(ExecutionErrorKind::InvalidMessage, e.to_string()))
 }
 
 /// Resolve one snapshot on a blocking worker. The caller supplies the target's
@@ -87,8 +87,8 @@ pub async fn evaluate(
     roots: ResourceRoots,
     limits: PromptReadLimits,
     cancel: CancellationToken,
-    mut read_block: impl FnMut(&str) -> Result<MessageSequence, MclError> + Send + 'static,
-) -> Result<MessageSequence, MclError> {
+    mut read_block: impl FnMut(&str) -> Result<MessageSequence, ExecutionError> + Send + 'static,
+) -> Result<MessageSequence, ExecutionError> {
     tokio::task::spawn_blocking(move || {
         let mut budget = Budget(64 * 1024 * 1024);
         check(&cancel)?;
@@ -107,14 +107,18 @@ pub async fn evaluate(
         Ok(result)
     })
     .await
-    .map_err(|e| MclError::new(MclErrorKind::CleanupFailed, e.to_string()))?
+    .map_err(|e| ExecutionError::new(ExecutionErrorKind::CleanupFailed, e.to_string()))?
 }
 
 struct Budget(usize);
 impl Budget {
-    fn charge(&mut self, value: &MessageSequence) -> Result<(), MclError> {
-        serde_json::to_writer(self, value)
-            .map_err(|_| MclError::new(MclErrorKind::InvalidRange, "input message budget exceeded"))
+    fn charge(&mut self, value: &MessageSequence) -> Result<(), ExecutionError> {
+        serde_json::to_writer(self, value).map_err(|_| {
+            ExecutionError::new(
+                ExecutionErrorKind::InvalidRange,
+                "input message budget exceeded",
+            )
+        })
     }
 }
 impl std::io::Write for Budget {
@@ -175,8 +179,11 @@ mod tests {
             ["last", "sys", "first"]
         );
         assert_eq!(
-            eval("(missing + recent)[len-1:len]").await.unwrap_err().kind,
-            MclErrorKind::StorageFailed
+            eval("(missing + recent)[len-1:len]")
+                .await
+                .unwrap_err()
+                .kind,
+            ExecutionErrorKind::StorageFailed
         );
     }
 
@@ -220,7 +227,10 @@ mod tests {
         );
         storage_core::close_storage(&db).unwrap();
         assert!(old.materialize().is_err());
-        assert_eq!(read().await.unwrap_err().kind, MclErrorKind::StorageFailed);
+        assert_eq!(
+            read().await.unwrap_err().kind,
+            ExecutionErrorKind::StorageFailed
+        );
     }
     use std::sync::{
         Arc,
@@ -267,13 +277,13 @@ mod tests {
         cancel.cancel();
         assert_eq!(
             read(cancel).await.unwrap_err().kind,
-            MclErrorKind::Cancelled
+            ExecutionErrorKind::Cancelled
         );
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(
             read(CancellationToken::new()).await.unwrap_err().kind,
-            MclErrorKind::InvalidMessage
+            ExecutionErrorKind::InvalidMessage
         );
     }
 }

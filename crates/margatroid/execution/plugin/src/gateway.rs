@@ -3,10 +3,12 @@ use agent_core::{Agent, AgentError, AgentErrorKind, OperationMode, OperationPerm
 use app_runtime_plugin::WorldEventExt;
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::{App, Entity, World};
+use execution_core::{
+    ExecutionGateway, ExecutionSource, MessageAction, MessageCall, MessageFailure,
+};
+use execution_core::{HostAction, HostCall, HostOutput};
 use futures_util::{FutureExt, future::BoxFuture};
 use margatroid_message::MessageSequence;
-use mcl_core::{HostAction, HostCall, HostOutput};
-use mcl_core::{MclSource, MessageAction, MessageCall, MessageFailure, MessageGateway};
 use std::{
     collections::{BTreeSet, VecDeque},
     panic::AssertUnwindSafe,
@@ -51,7 +53,7 @@ impl Reply {
 }
 struct Call {
     id: String,
-    source: MclSource,
+    source: ExecutionSource,
     target: Entity,
     cancel: CancellationToken,
     action: Action,
@@ -63,7 +65,7 @@ pub(crate) fn install(app: &mut App) {
     let events = app.world().event_sender();
     let host = events.clone();
     app.world_mut().insert_resource(
-        MessageGateway::new(
+        ExecutionGateway::new(
             move |MessageCall {
                       id,
                       source,
@@ -122,7 +124,7 @@ fn validate(world: &World, call: &Call) -> Result<CancellationToken, MessageFail
     if token.is_cancelled() {
         return Err(MessageFailure::new("Cancelled", "execution stopped"));
     }
-    if let MclSource::Entity { entity, .. } = &call.source {
+    if let ExecutionSource::Entity { entity, .. } = &call.source {
         let workspace = world
             .get_component::<Agent>(call.target)
             .unwrap()
@@ -323,29 +325,27 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                     }
                     .boxed()
                 }),
-            Action::Host(HostAction::Invoke { step, input }) => {
-                Ok(handler::prepare_message_effect(
-                    world,
-                    id,
-                    target,
-                    cancel,
-                    Arc::new(step),
-                    input,
-                    storage,
-                    handoff,
-                ))
-            }
+            Action::Host(HostAction::Invoke { step, input }) => Ok(handler::prepare_invocation(
+                world,
+                id,
+                target,
+                cancel,
+                Arc::new(step),
+                input,
+                storage,
+                handoff,
+            )),
             Action::Host(action) => {
                 control::prepare(world, target, storage, &source, cancel, action)
             }
             Action::Message(MessageAction::Execute(step, input)) => {
-                Ok(handler::prepare_message_effect(
+                Ok(handler::prepare_invocation(
                     world,
                     id,
                     target,
                     cancel,
                     step,
-                    mcl_core::MessageInput::Messages(input),
+                    execution_core::MessageInput::Messages(input),
                     storage,
                     None,
                 ))

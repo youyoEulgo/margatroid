@@ -10,7 +10,7 @@ Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Mar
 
 `PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统。连接处理函数转换普通 WebSocket 请求，`DtoPayload` 仅在 Server 内使用，ECS 队列接收领域事件。
 
-完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配和集成测试先准备运行调度、异步运行时、Axum 服务、配置及客户端集合，再依次安装 `MclPlugin` 和 `DtoPlugin::new()`。DTO 安装时通过 World 取得 `mcl_core::MessageGateway`，只依赖该网关接口。
+完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配和集成测试先准备运行调度、异步运行时、Axum 服务、配置及客户端集合，再依次安装 `ExecutionPlugin` 和 `DtoPlugin::new()`。DTO 安装时通过 World 取得 `execution_core::ExecutionGateway`，只依赖该网关接口。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：
 

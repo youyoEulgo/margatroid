@@ -198,7 +198,7 @@ handle_tool_execute(world: &mut World, request: ToolExecuteRequest)
     行为：
         按变体分派，认领该变体的原reply。
         Path变体核对完整initiator及ToolTasks受理门，生成实际task_id/execution_id。同步登记ToolTaskHandle，仅登记成功后提交启动Future并启动VM。
-            从实际initiator的Workspace或Agent组件取得所属Workspace及工作根。仅有ToolTasks的对象也可执行独立于工作根的通用工具；Agent、MCL和AgentStorage均可选。目录相关方法在所需能力缺失时报错。
+            从实际initiator的Workspace或Agent组件取得所属Workspace及工作根。仅有ToolTasks的对象也可执行独立于工作根的通用工具；Agent、Execution和AgentStorage均可选。目录相关方法在所需能力缺失时报错。
             宿主ToolExecutionContext固定规范tool_path及原始arguments，worker负责读取和运行。修改参数副本或Lua context时，宿主材料保持原值。
             仅当实际Address和observe_tasks齐备时，登记后为该集合绑定公共来源。通用执行对象仅使用自身已有的网络地址。
             工具监督独占原reply，在内部生成task_id及call_id；Path结果call_id为实际task_id，alias为工具路径，请求字段保持原样。
@@ -340,7 +340,7 @@ run_tool_worker(request: RunnerRequest) -> Result<(), ToolError>
         在受沙箱限制的worker内创建Lua，先以纯计算环境加载脚本并运行configure(argument, binding)，Lua VM内存上限始终生效，执行hook只处理取消及工具声明的deadline；
         创建只读元数据对象margatroid，context只含宿主执行信息；configure阶段仅提供元数据访问。
         Lua全局唯一宿主入口为margatroid对象；宿主方法、json表、args及context均留在全局命名空间之外，margatroid仅支持对象访问，使用margatroid()调用时报错。
-        公共实现独立于Tool、MCL和Storage领域；本plugin通过其core契约构造能力回调并填入共享定义
+        公共实现独立于Tool、Execution和Storage领域；本plugin通过其core契约构造能力回调并填入共享定义
         字段getter返回独立数据，Lua修改取得的表时宿主调用标记保持原值。
         异步方法同步取得内部共享句柄并释放userdata借用，再执行等待，支持同一对象并发调用。
         安装共享Margatroid对象定义，按tool身份、configure阶段和当前执行边界绑定允许的能力
@@ -610,8 +610,8 @@ Session：target: OnceLock<(Entity,String)>、handles: Mutex<Handles>、world: W
     respond(request_id, arguments)--反序列化Request，dispatch结果作为HostFrame::Response返回
     dispatch(request)--先释放旧句柄；本地内存操作直接执行；Eval按后缀栈重建Expression，Run严格解析全部行为并顺序执行，失败附阶段和步骤，成功登记结果。
     route()--按Caller向World请求MessageRoute，首次固定目标Entity及Agent.instance，后续任一变化时报错。
-    call(action)--按route向MessageGateway::call提交求值或效果步骤。
-    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用MessageGateway::host。仅Take按一项预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
+    call(action)--按route向ExecutionGateway::call提交求值或效果步骤。
+    host(op,id)--从live克隆可选消息，decode_host_action!复核输入；按route携带会话取消令牌调用ExecutionGateway::host。仅Take按一项预留pending句柄，回复时解除预留；消息存入live，仅返回Id，失败按host阶段交付。
     inspect(msg: MessageSequence, method: &str) -> Future<Result<Value,ToolError>>--len/empty只看指针，其他合法属性与to_table走spawn_blocking，has_*用try_any，to_table用export_json，其余用materialize；kind/content/tag只允许单条，用message_property!读取指定字段；缺值返回null，由worker转nil。
     close()--取消本次会话令牌
 Client：bridge: SharedBridge、lua: WeakLua、allocations: AtomicUsize、released: Mutex<Vec<Id>>
@@ -624,7 +624,7 @@ table_outcome：将to_table导出请求封装为可unwrap的结果，成功交�
 Plan(Vec<Step>)：右移按序组合
 Expr(Arc<Client>,Expression,Vec<Token>)：本地解析和组合，eval时才发送后缀序列
 -- plugin/src/services.rs
-MessageRoute = (MessageGateway,MclSource,Entity,String)
+MessageRoute = (ExecutionGateway,ExecutionSource,Entity,String)
 creator_reference(world: &World, identity: &LuaExecutionIdentity, target: &str) -> Result<Value, LuaRuntimeError>
     行为：校验执行身份，定位同Workspace运行中Agent，按task_owner定位同Workspace创建者。核对creator_execution_id、取消令牌仍开放且cleanup_complete=false，返回任务所属地址、id、执行代际。
 bound_target(world: &World, identity: &LuaExecutionIdentity) -> Result<Entity,LuaRuntimeError>
@@ -634,7 +634,7 @@ data_target(world: &World, identity: &LuaExecutionIdentity, address: Option<&str
 start_data(world: &World, identity: LuaExecutionIdentity, query: DataQuery, reply: ServiceReply<Value>)
     行为：data_target后由AsyncRuntimeHandle.spawn监督spawn_blocking；执行前检查取消，调用query.execute等待存储结果并回复；提交失败记录警告，回复关闭向调用方报错。
 message_route(world: &World, identity: LuaExecutionIdentity) -> Result<MessageRoute,LuaRuntimeError>
-    行为：调用bound_target取得实际目标，构造MessageGateway及来源路由。
+    行为：调用bound_target取得实际目标，构造ExecutionGateway及来源路由。
 ```
 
 私有：
@@ -850,7 +850,7 @@ ToolTaskHandle：可克隆的任务共享句柄，公开类型
             持shared锁检查清理完成返回TaskMissing，接收端关闭或取消返回InputClosed；开放时空批直接成功，邮箱保持原状。
             再持input_usage锁检查待收条数及字节与本批合计均在上述两限内；整批作为一个通道项try_send，成功才累计两项。满返回InputFull、关闭返回InputClosed，失败时整批留在队列外。
             return_result后邮箱保持开放，发送成功仅表示入队；额度仅按当前待收量计算，读取后归还。
-    execution_id(&self) -> &str--每个实际任务唯一，MCL来源按执行实例标识，独立于可重用业务id
+    execution_id(&self) -> &str--每个实际任务唯一，Execution来源按执行实例标识，独立于可重用业务id
     inner: Arc<ToolTaskShared>
     updates: TaskUpdateContext--来源于同一ToolTasks；plugin的快照读取能力只捕获集合Weak
     write / replace / return_result / set_error

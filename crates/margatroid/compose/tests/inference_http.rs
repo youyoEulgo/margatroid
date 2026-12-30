@@ -204,7 +204,7 @@ impl Fixture {
                 )
                 .unwrap(),
             );
-            app.add_plugin(mcl_plugin::MclPlugin::new())
+            app.add_plugin(execution_plugin::ExecutionPlugin::new())
                 .add_plugin(dto_plugin::DtoPlugin::new());
         }
         let (frames_sender, frames) = client_core::ClientSender::channel(256);
@@ -352,12 +352,12 @@ impl Fixture {
 
 #[test]
 fn typed_inference_reaches_streaming_provider_without_text_commands() {
-    use mcl_core::{EffectStep, MclSource, MessageAction, MessageGateway};
+    use execution_core::{Invocation, ExecutionSource, MessageAction, ExecutionGateway};
     let server = HttpServer::new(trace("chat_completions"));
     let mut fixture = Fixture::new(&server.url, "openai", "chat_completions");
     let target = fixture.agent;
     let config = fixture.request("params").0.config;
-    fixture.app.add_plugin(mcl_plugin::MclPlugin::new());
+    fixture.app.add_plugin(execution_plugin::ExecutionPlugin::new());
     let storage = storage_core::open_storage(
         &fixture.root.path().join("typed.sqlite"),
         &fixture.root.path().join("setting.toml"),
@@ -375,11 +375,11 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     let gateway = fixture
         .app
         .world()
-        .get_resource::<MessageGateway>()
+        .get_resource::<ExecutionGateway>()
         .unwrap()
         .clone();
     let input = serde_json::from_value(json!([{"type":"user","content":"typed input"}])).unwrap();
-    let step = EffectStep::Inference {
+    let step = Invocation::Inference {
         turn: Some("turn".into()),
         tag: Some(serde_json::Map::from_iter([("trace".into(), json!(42))])),
     };
@@ -390,7 +390,7 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
         .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
-            let source = MclSource::Entity {
+            let source = ExecutionSource::Entity {
                 entity: target,
                 address: "/demo/agent".into(),
                 instance: Some("driver-fixture".into()),

@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum EffectStep {
+pub enum Invocation {
     Inference {
         turn: Option<String>,
         tag: Option<Map<String, Value>>,
@@ -11,7 +11,7 @@ pub enum EffectStep {
     },
 }
 
-impl EffectStep {
+impl Invocation {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Inference { .. } => "inference",
@@ -30,7 +30,7 @@ impl EffectStep {
             _ => return Err("invalid turn"),
         };
         let step = match name {
-            "inference" => EffectStep::Inference {
+            "inference" => Invocation::Inference {
                 turn,
                 tag: match options.remove("tag") {
                     None => None,
@@ -38,7 +38,7 @@ impl EffectStep {
                     _ => return Err("tag must be an object"),
                 },
             },
-            "toolcall" => EffectStep::ToolCall { turn },
+            "toolcall" => Invocation::ToolCall { turn },
             _ => return Err("unknown invocation"),
         };
         if !options.is_empty() {
@@ -53,16 +53,16 @@ mod tests {
     use super::*;
     #[test]
     fn invocation_options_are_strict() {
-        assert!(EffectStep::parse("eval", Map::new()).is_err());
+        assert!(Invocation::parse("eval", Map::new()).is_err());
         for (name, options) in [
             ("toolcall", serde_json::json!({"tag":{}})),
             ("inference", serde_json::json!({"turn":""})),
             ("inference", serde_json::json!({"tag":[]})),
         ] {
-            assert!(EffectStep::parse(name, options.as_object().unwrap().clone()).is_err());
+            assert!(Invocation::parse(name, options.as_object().unwrap().clone()).is_err());
         }
         for name in ["inference", "toolcall"] {
-            assert_eq!(EffectStep::parse(name, Map::new()).unwrap().name(), name);
+            assert_eq!(Invocation::parse(name, Map::new()).unwrap().name(), name);
         }
     }
 }

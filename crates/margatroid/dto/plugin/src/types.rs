@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 #[derive(Clone)]
 pub(crate) struct DtoState {
-    pub gateway: mcl_core::MessageGateway,
+    pub gateway: execution_core::ExecutionGateway,
     pub addresses: Arc<address::AddressIndex>,
     pub agents: crate::probes::AgentQueries,
     pub workspaces: crate::WorkspaceSyncBinding,
@@ -42,11 +42,11 @@ pub(crate) struct Prepared<T, R, E = ProtocolErrorDto> {
     pub reply: PreparedReply<R, E>,
 }
 pub(crate) enum GatewayAction {
-    Host(mcl_core::HostAction),
-    Message(mcl_core::MessageAction),
+    Host(execution_core::HostAction),
+    Message(execution_core::MessageAction),
 }
 pub(crate) enum OperationOutput {
-    Host(mcl_core::HostOutput),
+    Host(execution_core::HostOutput),
     Messages(MessageResultEncoder),
 }
 pub(crate) type AgentOperation = Prepared<(String, GatewayAction), OperationOutput>;

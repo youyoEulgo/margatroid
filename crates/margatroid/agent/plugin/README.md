@@ -1,7 +1,7 @@
 # agent_plugin
 
 `agent_plugin` 把 Agent 生命周期接入 mecs 调度和异步运行时。
-它使用 Agent、Workspace、工具、推理、MCL、存储等领域 core 完成创建和关闭编排。
+它使用 Agent、Workspace、工具、推理、Execution、存储等领域 core 完成创建和关闭编排。
 
 同一调度按注册顺序处理私有 `AgentCloseEvent`、`StopAgent` 和 `StartAgent<AgentStorage>`。各系统通过 `core_plugin::system(f).on::<E>()` 声明触发事件。
 
@@ -50,7 +50,7 @@ ToolTask，以及已打开的 AgentStorage。`StartAgent` 中的 `address` 使�
 
 `AgentHandle::close` 投递 `AgentCloseEvent::Begin`，并发等待者共享 watch 结果。系统先切换 Closing，关闭受理并请求取消，再通过 `AsyncRuntimeHandle::spawn` 提交独立监督。
 
-监督等待 MCL、推理和任务结束，通过 `CloseSources` 取得并等待来源清理，关闭存储后通过 `Remove` 移除实体。这两次请求使用 `Reply::channel()`，等待期间应用仍须驱动调度。
+监督等待 Execution、推理和任务结束，通过 `CloseSources` 取得并等待来源清理，关闭存储后通过 `Remove` 移除实体。这两次请求使用 `Reply::channel()`，等待期间应用仍须驱动调度。
 
 停止任务、创建回滚和关闭监督均检查提交结果。提交失败时通过原回复或共享状态报告 `CleanupFailed`。清理完成后才确认成功；关闭失败后可显式重试。
 

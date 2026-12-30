@@ -1332,8 +1332,8 @@ struct ExecutionBindings {
 impl core_plugin::Resource for ExecutionBindings {}
 
 pub(crate) type MessageRoute = (
-    mcl_core::MessageGateway,
-    mcl_core::MclSource,
+    execution_core::ExecutionGateway,
+    execution_core::ExecutionSource,
     core_plugin::Entity,
     String,
 );
@@ -1346,13 +1346,13 @@ pub(crate) fn message_route(
     let agent = world
         .get_component::<agent_core::Agent>(target)
         .ok_or_else(|| failure("Agent missing"))?;
-    let source = mcl_core::MclSource::Entity {
+    let source = execution_core::ExecutionSource::Entity {
         entity: identity.source,
         address: identity.address,
         instance: Some(identity.instance),
     };
     let gateway = world
-        .get_resource::<mcl_core::MessageGateway>()
+        .get_resource::<execution_core::ExecutionGateway>()
         .cloned()
         .ok_or_else(|| failure("message gateway unavailable"))?;
     Ok((gateway, source, target, agent.instance().into()))

@@ -1,6 +1,6 @@
 use crate::gateway;
 use core_plugin::World;
-pub(crate) fn mcl_command_system(world: &mut World) {
+pub(crate) fn execution_system(world: &mut World) {
     let mut targets = std::collections::BTreeSet::new();
     for wake in world.event_reader::<gateway::QueueUnlocked>() {
         targets.insert(wake.0);

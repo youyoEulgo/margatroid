@@ -66,8 +66,8 @@ impl Plugin for DtoPlugin {
         let mut state = DtoState {
             gateway: app
                 .world()
-                .get_resource::<mcl_core::MessageGateway>()
-                .expect("MessageGateway required before DtoPlugin")
+                .get_resource::<execution_core::ExecutionGateway>()
+                .expect("ExecutionGateway required before DtoPlugin")
                 .clone(),
             addresses: app.world_mut().address_index(),
             agents: probes::AgentQueries::default(),

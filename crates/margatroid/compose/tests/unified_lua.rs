@@ -338,10 +338,10 @@ end
     let gateway = h
         .app
         .world()
-        .get_resource::<mcl_core::MessageGateway>()
+        .get_resource::<execution_core::ExecutionGateway>()
         .unwrap()
         .clone();
-    let source = mcl_core::MclSource::Entity {
+    let source = execution_core::ExecutionSource::Entity {
         entity: h.workspace,
         address: "/demo".into(),
         instance: Some(h.task(beta).execution_id().to_owned()),
@@ -352,7 +352,7 @@ end
                 source,
                 beta,
                 Default::default(),
-                mcl_core::HostAction::Ready,
+                execution_core::HostAction::Ready,
             )
             .await
     })

@@ -217,7 +217,7 @@ sqlite3 -readonly state.sqlite 'SELECT page_id, content FROM pages WHERE page_id
 - **估算编辑成本**：单条替换只新增一条消息页，但服务端会先读取整个 Block 来核对版本。对话越长，版本校验读取的内容越多。
 - **处理写入错误**：消息页和索引分别提交。页池写入成功后，索引提交仍可能失败。遇到 `CommitUnknown`，先重读目标 Block，确认对话里已经有哪些消息，再决定是否重试。
 
-如果想沿着源码继续读，可以从 [MCL 怎样复用页引用](../crates/margatroid/mcl/plugin/src/data.rs) 开始，再看 [单条编辑](../crates/margatroid/storage/core/src/blocks.rs)、[页池与索引](../crates/margatroid/storage/core/src/page_store.rs) 和 [快照恢复](../crates/margatroid/storage/core/src/blocks/snapshots.rs)。
+如果想沿着源码继续读，可以从 [MCL 怎样复用页引用](../crates/margatroid/execution/plugin/src/data.rs) 开始，再看 [单条编辑](../crates/margatroid/storage/core/src/blocks.rs)、[页池与索引](../crates/margatroid/storage/core/src/page_store.rs) 和 [快照恢复](../crates/margatroid/storage/core/src/blocks/snapshots.rs)。
 
 ---
 

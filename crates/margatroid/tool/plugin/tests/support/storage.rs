@@ -25,12 +25,12 @@ pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &
 /// Route this fixture's config actions to the mounted Agent's real storage.
 #[allow(dead_code)]
 pub fn config_gateway(world: &mut core_plugin::World, agent: core_plugin::Entity) {
-    use mcl_core::{HostAction, HostOutput, MessageFailure, MessageGateway};
+    use execution_core::{HostAction, HostOutput, MessageFailure, ExecutionGateway};
     use storage_core::{execute_storage, AgentStorage, StorageOperation, StorageValue};
 
     let storage = world.get_component::<AgentStorage>(agent).unwrap().clone();
     world.insert_resource(
-        MessageGateway::new(|_| panic!("unexpected message action")).with_host(move |call| {
+        ExecutionGateway::new(|_| panic!("unexpected message action")).with_host(move |call| {
             assert_eq!(call.target, agent);
             let operation = match call.action {
                 HostAction::ConfigGet => StorageOperation::ReadConfig,

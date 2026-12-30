@@ -3,7 +3,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{HostAction, HostOutput, MclSource, MessageGateway};
+use execution_core::{HostAction, HostOutput, ExecutionSource, ExecutionGateway};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -147,7 +147,7 @@ async fn mount(
     workspace: Entity,
     node: &str,
     task_id: &str,
-) -> (AgentHandle, WorkspaceAgent, MclSource) {
+) -> (AgentHandle, WorkspaceAgent, ExecutionSource) {
     let database = app
         .world()
         .get_component::<Workspace>(workspace)
@@ -175,7 +175,7 @@ async fn mount(
     .unwrap();
     let record = database.commit_agent(&operation, candidate).unwrap();
     let task = create_task(app, workspace, task_id);
-    let source = MclSource::Entity {
+    let source = ExecutionSource::Entity {
         entity: workspace,
         address: app
             .world()
@@ -242,7 +242,7 @@ async fn actual_agent_states_are_starting_running_closing_and_ready_is_explicit(
     );
     let gateway = app
         .world()
-        .get_resource::<MessageGateway>()
+        .get_resource::<ExecutionGateway>()
         .unwrap()
         .clone();
     let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);

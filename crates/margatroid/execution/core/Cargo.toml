@@ -1,5 +1,5 @@
 [package]
-name = "mcl_core"
+name = "execution_core"
 version.workspace = true
 edition = "2021"
 

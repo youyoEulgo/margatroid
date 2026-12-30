@@ -33,7 +33,7 @@ fn create_backend(
 
 ## 运行与退出
 
-`build_app` 返回 `core_plugin::App`。宿主通过 `AppRunExt` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，MCL、工具和推理在后续调度受理。
+`build_app` 返回 `core_plugin::App`。宿主通过 `AppRunExt` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，Execution、工具和推理在后续调度受理。
 
 同步运行循环返回后，在启用time driver的Tokio运行时中等待关闭完成。同步宿主可使用以下函数：
 
@@ -53,7 +53,7 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 
 ## 装配中的对象关系
 
-一个Workspace关联项目目录，并通过数据库管理Agent登记。Driver任务创建Agent，Agent再持有自己的MCL队列、推理句柄、工具任务和存储。停止创建任务会等待它绑定的Agent完成关闭。
+一个Workspace关联项目目录，并通过数据库管理Agent登记。Driver任务创建Agent，Agent再持有自己的Execution队列、推理句柄、工具任务和存储。停止创建任务会等待它绑定的Agent完成关闭。
 
 同步绑定在领域插件安装前创建，随后将共享Clients集合交给状态探针和异步来源。记录监控使用存储的真实提交水位，配置及UI监控关联实际文件来源。
 
@@ -65,10 +65,10 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 - [装配参数](src/types.rs)、[错误类型](src/error.rs)
 - [应用生命周期测试](tests/lifecycle.rs)
 - [WebSocket集成示例](tests/dto_websocket.rs)
-- [MCL集成示例](tests/mcl_commands.rs)
+- [Execution集成示例](tests/execution_commands.rs)
 - [实现设计](DESIGN.md)
 
-内存回归：`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test mcl_commands fragmented_history_projects` 在临时库中创建 360 个独立消息页，每页含两组各 512 个连续区间，执行 20 轮 MCL 推理投影。受控接收端代替实际模型，校验事件及原始分页，每轮清除捕获的请求。默认测试使用 33 页、2 轮。
+内存回归：`MARGATROID_MEMORY_STRESS=1 cargo test --offline --locked -p compose --test execution_commands fragmented_history_projects` 在临时库中创建 360 个独立消息页，每页含两组各 512 个连续区间，执行 20 轮 Execution 推理投影。受控接收端代替实际模型，校验事件及原始分页，每轮清除捕获的请求。默认测试使用 33 页、2 轮。
 
 测量 RSS 时先完成构建，再单独运行测试二进制，只统计测试进程占用。
 

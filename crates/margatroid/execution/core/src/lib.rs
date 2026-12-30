@@ -1,23 +1,23 @@
 mod block;
 pub use block::{BlockInput, BlockOperation, MessageInput};
-mod effect;
 mod error;
 mod expression;
 mod gateway;
+mod invocation;
 pub use gateway::{
-    HostAction, HostCall, HostOutput, MessageAction, MessageCall, MessageFailure, MessageGateway,
+    ExecutionGateway, HostAction, HostCall, HostOutput, MessageAction, MessageCall, MessageFailure,
 };
 mod types;
 
-pub use effect::EffectStep;
-pub use error::{MclError, MclErrorKind};
+pub use error::{ExecutionError, ExecutionErrorKind};
 pub use expression::{Expression, Reference};
+pub use invocation::Invocation;
 pub use types::*;
 
-fn invalid(message: &str) -> MclError {
-    MclError::new(MclErrorKind::ParseFailed, message)
+fn invalid(message: &str) -> ExecutionError {
+    ExecutionError::new(ExecutionErrorKind::ParseFailed, message)
 }
-pub fn validate_identifier(value: &str) -> Result<(), MclError> {
+pub fn validate_identifier(value: &str) -> Result<(), ExecutionError> {
     let mut chars = value.bytes();
     if !chars
         .next()

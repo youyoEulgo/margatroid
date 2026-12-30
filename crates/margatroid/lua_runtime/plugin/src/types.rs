@@ -15,7 +15,7 @@ pub(crate) struct RunContext {
     pub execution_task: Option<tool_core::ToolTaskHandle>,
     pub workspace: core_plugin::Entity,
     pub services: Option<LuaServices>,
-    pub message_gateway: Option<mcl_core::MessageGateway>,
+    pub execution_gateway: Option<execution_core::ExecutionGateway>,
     pub root: std::path::PathBuf,
     pub source_address: String,
     pub instance: DriverLuaVmInstance,

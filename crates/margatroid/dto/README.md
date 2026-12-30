@@ -20,7 +20,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | --- | --- | --- |
 | 查询运行节点 | `workspace.req`、`agent.req` | Workspace与Agent状态 |
 | 启动或停止Agent | `agent.start`、`agent.stop` | Driver工具与创建任务 |
-| 消息、表达式、配置、模型、包装器、Block、回合、Driver 输入和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.wrapper.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.driver.send`、`agent.tool.*` | `mcl_core::MessageGateway` |
+| 消息、表达式、配置、模型、包装器、Block、回合、Driver 输入和工具 | `agent.message.send`、`agent.evaluate`、`agent.config.*`、`agent.model.set`、`agent.wrapper.set`、`agent.block.*`、`agent.turn.start/finish`、`agent.driver.send`、`agent.tool.*` | `execution_core::ExecutionGateway` |
 | 浏览日志 | `agent.log.req` | Agent存储 |
 | 查找资源 | `resource.req` | 当前资源目录 |
 
@@ -44,7 +44,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 日志 | 实际提交序号 |
 | Driver UI与模型配置 | 实际文件来源及读取结果 |
 
-Server 在 WebSocket 连接内检查身份、解析地址并转换 DTO。网关操作绑定目标实体后直接调用 `MessageGateway`，其他领域事件通过 `RuntimeEventSender` 投递。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。
+Server 在 WebSocket 连接内检查身份、解析地址并转换 DTO。网关操作绑定目标实体后直接调用 `ExecutionGateway`，其他领域事件通过 `RuntimeEventSender` 投递。PRE_UPDATE 只处理工作目录查询、模型路由投影和中止控制。
 
 主动查询与同步复用生命周期探针和已提交数据来源。来源关闭时撤销读取与投递能力，等待监控任务完成。记录流按提交序号递增，推理文本按 generation 累积。标准消息省略 `sequence`，推理分片顶层保留递增的 `sequence`。
 

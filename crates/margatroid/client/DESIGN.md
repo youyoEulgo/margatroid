@@ -48,7 +48,7 @@ Clients：Client领域Resource及网络/异步任务共用能力
     remove(&self, connection: ConnectionId) -> bool
         行为：从共享表和名称索引移除并取消槽位，后续选择跳过该槽位；重复移除返回false。
     initialize(&self, connection: ConnectionId)
-        行为：注册成功后为符合条件的现存状态源投递StateKey，仅读取当前值；chunk、日志、MCL及历史事件仅按后续投递顺序交付。
+        行为：注册成功后为符合条件的现存状态源投递StateKey，仅读取当前值；chunk、日志、Execution及历史事件仅按后续投递顺序交付。
     register_source(&self, key: SyncKey, targets: Arc<[ClientSelector]>, prepare: StatePrepare) -> SyncSource
         行为：登记owned状态读取源并分配epoch，替换同key旧来源先使其失效；立即向当前符合条件的连接排入一次该StateKey。
     publish_state(&self, source: &SyncSource, revision: u64)

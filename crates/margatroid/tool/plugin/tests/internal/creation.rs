@@ -7,7 +7,7 @@ fn message_route_requires_unique_live_binding_for_workspace_task() {
     app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
     install(&mut app);
     let world = app.world_mut();
-    world.insert_resource(mcl_core::MessageGateway::new(|_| panic!("routing is pure")));
+    world.insert_resource(execution_core::ExecutionGateway::new(|_| panic!("routing is pure")));
     let owner = world.spawn();
     let address = world.register_address(owner, "/demo").unwrap();
     world.insert_component(owner, address);

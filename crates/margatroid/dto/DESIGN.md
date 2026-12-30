@@ -34,7 +34,7 @@ DtoPlugin：零字段，Default
                 PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
                 PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
                 PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
-                DtoState从WorldAddressExt::address_index取得共享索引，克隆已安装的mcl_core::MessageGateway（缺失时安装失败）、ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
+                DtoState从WorldAddressExt::address_index取得共享索引，克隆已安装的execution_core::ExecutionGateway（缺失时安装失败）、ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
 sync_bindings(clients: Clients) -> DtoSyncBindings
     行为：一次构造AgentUpdateContext及WorkspaceSyncBinding，资源工厂均从同一个AgentUpdateContext派生；任务绑定复用同一Clients但持独立集合来源表，聚合状态只保留一份。
 task_sync_binding(clients: Clients) -> TaskObserverBinder
@@ -90,7 +90,7 @@ transfer::handle(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<S
     inspect：inspection_dir 先解析系统临时目录的真实路径，再创建私有隔离目录并调用unpack，package::decode检查zstd帧、tar文件清单与SHA-256，校验存储并解析目标机Driver入口；返回format、version、driver。
     import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing，首次agent:create依据目标Driver的config_path生成配置，使用已导入的管理库和快照。
 workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: OriginalUri, method: Method, path: Result<Path<(String, String)>, PathRejection>) -> Future<Output = Response>
-    行为：GET/HEAD只读访问，独立于Agent、turn、MCL和WebSocket注册。按现有ingress策略检查peer、Host和可选Origin；省略Origin时仍须通过peer和Host检查。
+    行为：GET/HEAD只读访问，独立于Agent、turn、Execution和WebSocket注册。按现有ingress策略检查peer、Host和可选Origin；省略Origin时仍须通过peer和Host检查。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；仅完整节点路径有效，展示名称、定义文件路径、主机绝对路径或其他kind均触发校验错误。
         通过state.events发送WorkspaceRootRequest，等待Reply结果；停止或回复丢失时返回503，目录以World中实际运行的Workspace为准。
         取得owned根路径后在持有AxumWorkGuard的受监督blocking读取中调用read_workspace_file；仅读取工作目录内的普通文件，任务和历史保持原样。文件响应由同一Axum普通HTTP生命周期监督，读取使用自有路径，World和数据库保留在原作用域。
@@ -224,7 +224,7 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         从唯一Clients.claim取得ticket，创建具体领域Result的原oneshot。serve_connection经parse_routed_message取得的original在等待回复期间仅保留type、id和message.address，省略完整Block内容。
         普通请求在连接内调用dispatch_payload，提交领域事件或直接查询；中止只发送AbortTurnControl；注册只携带ConnectionId及自报标签，共用sender和网络注册表。
         注册成功后Client领域在Clients共享槽位原子发布身份；注册结果投影为client={name,client_type}。
-        Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均省略sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<EffectStep::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
+        Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均省略sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<Invocation::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
         其余请求按字段构造HostAction::Send(至少一条消息的User批次)/DriverSend(value)/Create { blocks: vec![block] }/Set/Append/Snapshot { name }/Snapshots/Restore { id }/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/ImportTool；ImportTool.address取locator，保留目标Agent地址。
         AgentBlockRead、AgentBlockEdit经operation!将address与GatewayAction::Host配对，分别构造HostAction::BlockRead { block }、BlockEdit { block, index, revision, messages: messages(m.messages)? }。沿用消息转换，保留空数组或单条替换；DTO将版本比较交给网关。网关返回的BlockConflict经operation_error保留同名code。
         AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。配置原样传递，运行时选择仅作用于当前运行实例；operation_result将HostOutput::Value原样放入data。
@@ -265,7 +265,7 @@ invalid_reply(text: &str) -> Option<Value>
 frame(kind: &str, id: &str, result: Result<Value, ProtocolErrorDto>) -> Value
     行为：成功对象字段移入信封，其他类型返回Null并触发编码失败；失败保留error。
 agent_operation(state: &DtoState, r: AgentOperation)
-    行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造MclSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节时返回错误。
+    行为：client校验注册身份，agent以AddressIndex解析并检查AgentQueries，在启动任务前绑定Entity。取当前ClientSender.cancel_token，构造ExecutionSource::External { identity: client:<connection_id>:<name>, cancel }，identity超过512字节时返回错误。
         tokio::spawn任务持AxumWorkGuard和ticket；使用request_id(ticket)作为网关请求id，按Host或Message分别await gateway.host_with_id或call_with_id，传入绑定来源、目标及同一取消token。Host成功返回OperationOutput::Host；Message成功结果经spawn_blocking调用try_map_loaded，逐条Arc::unwrap_or_clone后调用into_json转移元数据并交给MessageResultEncoder.push校验编码，await后返回OperationOutput::Messages，worker或物化编码失败返回ExecutionFailed；断开或取消后仍等待网关实际回复，再deliver原oneshot。
 operation_error(failure: MessageFailure) -> ProtocolErrorDto
     行为：kind转code，摘要限512字节，完整失败对象保留在details。
@@ -323,7 +323,7 @@ ModelConfigSource
     Drop：关闭sync来源
 ModelConfigView(Arc<ModelConfigSource>)--Resource、Clone
 DtoState
-    gateway: mcl_core::MessageGateway
+    gateway: execution_core::ExecutionGateway
     addresses: Arc<AddressIndex>
     agents: AgentQueries
     workspaces: WorkspaceSyncBinding
@@ -348,8 +348,8 @@ Prepared<T, R, E = ProtocolErrorDto>
 WorkspaceRootRequest { workspace: String, reply: Reply<Result<PathBuf, StatusCode>> } impl Event
 ModelRoutesLoaded { routes: ModelRoutes, reply: Reply<()> } impl Event + Clone
 RecordRequest<T> = Prepared<AgentRecordsQueryDto, RecordPage<T>, StorageError>
-GatewayAction：Host(mcl_core::HostAction) / Message(mcl_core::MessageAction)
-OperationOutput = Host(mcl_core::HostOutput) | Messages(MessageResultEncoder)
+GatewayAction：Host(execution_core::HostAction) / Message(execution_core::MessageAction)
+OperationOutput = Host(execution_core::HostOutput) | Messages(MessageResultEncoder)
 AgentOperation = Prepared<(String, GatewayAction), OperationOutput>
 DtoPayload：枚举，网关操作共用AgentOperation(AgentOperation)，其余与ClientMessage除AgentTurnAbort之外的变体同名，每个变体持有对应的具体Prepared；日志分页使用RecordRequest。
 AbortTurnControl
@@ -502,6 +502,6 @@ World DTO
 ├── model_routes_system：模型路由投影
 └── abort_control_system：中止控制
 
-Server → DtoState → MessageGateway、共享地址索引、Clients、AgentQueries、WorkspaceSyncBinding及资源根和模型配置访问能力
+Server → DtoState → ExecutionGateway、共享地址索引、Clients、AgentQueries、WorkspaceSyncBinding及资源根和模型配置访问能力
 └── dispatch_payload → 直接发送领域事件或读取已绑定来源 → 原ReplyFuture
 ```

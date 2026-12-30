@@ -7,8 +7,8 @@ use lua_runtime_core::host::{
     args, bounds, host_value, install_operations, integer, message_failure, HostOperation,
 };
 use margatroid_message::MessageSequence;
-use mcl_core::{Expression, MessageAction, MessageFailure};
-use mcl_core::{HostAction, HostOutput};
+use execution_core::{Expression, MessageAction, MessageFailure};
+use execution_core::{HostAction, HostOutput};
 use mlua::{
     AnyUserData, Error, Lua, MetaMethod, Result as LuaResult, Table, UserData, UserDataMethods,
     Value as LuaValue,
@@ -235,11 +235,11 @@ impl Session {
         let (gateway, source, target, _) = self.route(expected).await?;
         let count = match &action {
             HostAction::Invoke {
-                step: mcl_core::EffectStep::Inference { .. },
+                step: execution_core::Invocation::Inference { .. },
                 ..
             } => Some(1),
             HostAction::Invoke {
-                step: mcl_core::EffectStep::ToolCall { .. },
+                step: execution_core::Invocation::ToolCall { .. },
                 ..
             } => Some(256),
             HostAction::Take { .. } => Some(1),
@@ -301,8 +301,8 @@ impl Session {
         Ok(MessageSequence::join(parts))
     }
 
-    fn input(&self, input: Input) -> Result<mcl_core::MessageInput, ToolError> {
-        use mcl_core::MessageInput;
+    fn input(&self, input: Input) -> Result<execution_core::MessageInput, ToolError> {
+        use execution_core::MessageInput;
         Ok(match input {
             Input::Expression(tokens) => MessageInput::Expression(expression(tokens)?),
             Input::Window(window) => MessageInput::Messages(self.select(window)?),
@@ -328,7 +328,7 @@ impl Session {
         }
         let msg = match request.op {
             Op::Invoke(expected, (name, options), input) => {
-                let step = mcl_core::EffectStep::parse(&name, options).map_err(invalid)?;
+                let step = execution_core::Invocation::parse(&name, options).map_err(invalid)?;
                 let action = HostAction::Invoke {
                     step,
                     input: self.input(input)?,
@@ -388,7 +388,7 @@ impl Session {
                 return serde_json::to_value(reply).map_err(invalid);
             }
             Op::BlockTransaction(expected, ops) => {
-                use mcl_core::{BlockInput, BlockOperation};
+                use execution_core::{BlockInput, BlockOperation};
                 if !(1..=256).contains(&ops.len()) {
                     return Err(invalid("invalid transaction size"));
                 }
@@ -558,7 +558,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
     let target = client.clone();
     lua.set_app_data(lua_runtime_core::host::execution::CallCheck(
         |name, options| {
-            mcl_core::EffectStep::parse(name, options)
+            execution_core::Invocation::parse(name, options)
                 .map(|_| ())
                 .map_err(Error::runtime)
         },
@@ -572,7 +572,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                 expr.1
                     .references()
                     .iter()
-                    .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+                    .all(|key| matches!(key, execution_core::Reference::Block(_)))
             })
         },
     ));
@@ -630,7 +630,7 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                         input,
                         options,
                     } => {
-                        mcl_core::EffectStep::parse(name, options.clone())
+                        execution_core::Invocation::parse(name, options.clone())
                             .map_err(Error::runtime)?;
                         Op::Invoke(
                             address,

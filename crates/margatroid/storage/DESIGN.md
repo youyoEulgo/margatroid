@@ -112,7 +112,7 @@ close_storage(storage: &AgentStorage) -> Result<(), StorageError>
     行为：同步操作，异步调用者放blocking worker并等待真实结束；同管理库受理锁下置retired，停止受理新的配置、记录、Block读写，等待已持锁操作释放。
         依次取得pages锁、取走PageStore并调用close关闭index及pool，再关闭管理库Connection，成功将共享连接置None；所有AgentStorage克隆统一退役，record_changes仅反映已提交记录，关闭时保留原记录。
         管理库关闭失败保留仍可关闭的Connection，retired仍为true，只允许后续close_storage显式重试；业务句柄保持退役，已关闭部分保持关闭。
-        Agent关闭调用此方法前先完成子任务、推理、MCL及记录/UI监控收口；外部分页读取在管理锁中完成后才能实际关闭。
+        Agent关闭调用此方法前先完成子任务、推理、Execution及记录/UI监控收口；外部分页读取在管理锁中完成后才能实际关闭。
 
 execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<StorageValue, StorageError>
     行为：

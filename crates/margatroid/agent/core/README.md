@@ -1,7 +1,7 @@
 # agent_core
 
 `agent_core` 提供 Agent 组件、生命周期请求、句柄与状态操作。
-包依赖 mecs 的 `core_plugin` 和通用库，供生命周期编排、MCL 和观察适配使用。
+包依赖 mecs 的 `core_plugin` 和通用库，供生命周期编排、Execution 和观察适配使用。
 
 每个 Agent 持有独立的 `AgentQueue`。先 `admit` 取得独占凭证，队首通过 `try_start` 申请串行或并发执行。返回 false 时保留凭证，等待一次唤醒后重试。并发操作让出后续分派权，仍参与排空。
 

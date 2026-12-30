@@ -165,7 +165,7 @@ fn cancellation_during_creation_handoff_waits_for_all_agent_connections() {
     h.close();
 }
 #[test]
-fn stale_task_source_cannot_execute_mcl_against_a_recreated_node() {
+fn stale_task_source_cannot_execute_execution_against_a_recreated_node() {
     let mut h = Harness::open();
     let driver = h.driver("source", DRIVER);
     let first = h.start(h.workspace, &driver, json!({"node_name":"coder"}));
@@ -175,15 +175,15 @@ fn stale_task_source_cannot_execute_mcl_against_a_recreated_node() {
     let gateway = h
         .app
         .world()
-        .get_resource::<mcl_core::MessageGateway>()
+        .get_resource::<execution_core::ExecutionGateway>()
         .unwrap()
         .clone();
-    let source = mcl_core::MclSource::Entity {
+    let source = execution_core::ExecutionSource::Entity {
         entity: h.workspace,
         address: "/demo".into(),
         instance: Some(stale),
     };
-    let action = mcl_core::MessageAction::Evaluate(mcl_core::Expression::parse("saved").unwrap());
+    let action = execution_core::MessageAction::Evaluate(execution_core::Expression::parse("saved").unwrap());
     let failure = h
         .run(async move {
             gateway

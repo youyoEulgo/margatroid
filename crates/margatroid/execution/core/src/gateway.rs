@@ -1,4 +1,4 @@
-use crate::{EffectStep, Expression, MclSource};
+use crate::{ExecutionSource, Expression, Invocation};
 use core_plugin::{Entity, Resource};
 use margatroid_message::MessageSequence;
 use serde_json::Value;
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug)]
 pub enum HostAction {
     Invoke {
-        step: EffectStep,
+        step: Invocation,
         input: crate::MessageInput,
     },
     Materialize(MessageSequence),
@@ -102,7 +102,7 @@ pub enum HostOutput {
 }
 pub struct HostCall {
     pub id: String,
-    pub source: MclSource,
+    pub source: ExecutionSource,
     pub target: Entity,
     pub cancel: CancellationToken,
     pub action: HostAction,
@@ -119,7 +119,7 @@ fn next_id() -> String {
 
 pub enum MessageAction {
     Evaluate(Expression),
-    Execute(Arc<EffectStep>, MessageSequence),
+    Execute(Arc<Invocation>, MessageSequence),
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MessageFailure {
@@ -143,7 +143,7 @@ impl MessageFailure {
 }
 pub struct MessageCall {
     pub id: String,
-    pub source: MclSource,
+    pub source: ExecutionSource,
     pub target: Entity,
     pub cancel: CancellationToken,
     pub action: MessageAction,
@@ -151,12 +151,12 @@ pub struct MessageCall {
 }
 
 #[derive(Clone)]
-pub struct MessageGateway(
+pub struct ExecutionGateway(
     Arc<dyn Fn(MessageCall) + Send + Sync>,
     Option<Arc<dyn Fn(HostCall) + Send + Sync>>,
 );
-impl Resource for MessageGateway {}
-impl MessageGateway {
+impl Resource for ExecutionGateway {}
+impl ExecutionGateway {
     pub fn new(send: impl Fn(MessageCall) + Send + Sync + 'static) -> Self {
         Self(Arc::new(send), None)
     }
@@ -166,7 +166,7 @@ impl MessageGateway {
     }
     pub async fn host(
         &self,
-        source: MclSource,
+        source: ExecutionSource,
         target: Entity,
         cancel: CancellationToken,
         action: HostAction,
@@ -177,7 +177,7 @@ impl MessageGateway {
     pub async fn host_with_id(
         &self,
         id: String,
-        source: MclSource,
+        source: ExecutionSource,
         target: Entity,
         cancel: CancellationToken,
         action: HostAction,
@@ -205,7 +205,7 @@ impl MessageGateway {
     }
     pub async fn call(
         &self,
-        source: MclSource,
+        source: ExecutionSource,
         target: Entity,
         cancel: CancellationToken,
         action: MessageAction,
@@ -216,7 +216,7 @@ impl MessageGateway {
     pub async fn call_with_id(
         &self,
         id: String,
-        source: MclSource,
+        source: ExecutionSource,
         target: Entity,
         cancel: CancellationToken,
         action: MessageAction,

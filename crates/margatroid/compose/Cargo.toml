@@ -24,7 +24,7 @@ tool_resource_plugin = { path = "../tool_resource/plugin" }
 wrapper_resource_plugin = { path = "../wrapper_resource/plugin" }
 storage_plugin = { path = "../storage/plugin" }
 lua_runtime_plugin = { path = "../lua_runtime/plugin" }
-mcl_plugin = { path = "../mcl/plugin" }
+execution_plugin = { path = "../execution/plugin" }
 dto_plugin = { path = "../dto/plugin" }
 ui_plugin = { path = "../ui_plugin" }
 tokio = { workspace = true }
@@ -44,7 +44,7 @@ tokio-tungstenite = { workspace = true }
 agent_core = { path = "../agent/core" }
 agent_driver_core = { path = "../agent_driver/core" }
 lua_runtime_core = { path = "../lua_runtime/core" }
-mcl_core = { path = "../mcl/core" }
+execution_core = { path = "../execution/core" }
 storage_core = { path = "../storage/core" }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

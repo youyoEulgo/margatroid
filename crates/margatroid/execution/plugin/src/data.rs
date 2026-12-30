@@ -1,5 +1,5 @@
+use execution_core::{HostAction, HostOutput, MessageFailure};
 use margatroid_message::{AgentMessage, MessageSequence};
-use mcl_core::{HostAction, HostOutput, MessageFailure};
 use serde_json::Value;
 use storage_core::{
     AgentStorage, StorageError, StorageOperation, StorageValue, execute_storage,
@@ -112,7 +112,7 @@ pub(super) fn pointers(
     ))
 }
 
-pub(crate) fn save_effect(
+pub(crate) fn save_invocation(
     storage: &AgentStorage,
     result: MessageSequence,
 ) -> Result<MessageSequence, MessageFailure> {
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn transaction_freezes_inline_rows_and_resolves_current_block_ranges() {
-        use mcl_core::{BlockInput::*, BlockOperation as Op, Expression as Expr};
+        use execution_core::{BlockInput::*, BlockOperation as Op, Expression as Expr};
         let dir = tempfile::tempdir().unwrap();
         let storage = open(&dir);
         let mut changed = false;

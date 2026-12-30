@@ -5,7 +5,7 @@ use app_runtime_plugin::WorldEventExt;
 use core_plugin::{Entity, World};
 use futures_util::FutureExt;
 use inference_core::{ActiveInference, AgentInferenceConfig, ModelRoutes};
-use mcl_core::{HostAction, HostOutput, MessageFailure as Failure};
+use execution_core::{HostAction, HostOutput, MessageFailure as Failure};
 use wrapper_resource_core::{ImportWrapper, Wrappers, SelectedWrapper, WorldWrapperResourceExt};
 use std::sync::{Arc, Mutex};
 use storage_core::AgentStorage;
@@ -53,7 +53,7 @@ pub(crate) fn prepare(
     world: &mut World,
     target: Entity,
     storage: AgentStorage,
-    source: &mcl_core::MclSource,
+    source: &execution_core::ExecutionSource,
     cancel: CancellationToken,
     action: HostAction,
 ) -> Result<Work, Failure> {
@@ -80,7 +80,7 @@ pub(crate) fn prepare(
         HostAction::SetDriverState(_) | HostAction::Notify(_)
     ) {
         let handle = creator()?;
-        if !matches!(source, mcl_core::MclSource::Entity{entity,instance:Some(id),..} if *entity==agent.parent() && id==handle.execution_id())
+        if !matches!(source, execution_core::ExecutionSource::Entity{entity,instance:Some(id),..} if *entity==agent.parent() && id==handle.execution_id())
         {
             return Err(Failure::new(
                 "SourceInvalid",
@@ -253,7 +253,7 @@ fn import(
     wrapper: bool,
     cancel: CancellationToken,
 ) -> Result<Work, Failure> {
-    mcl_core::validate_identifier(&alias).map_err(failed)?;
+    execution_core::validate_identifier(&alias).map_err(failed)?;
     let kind = if wrapper { "wrapper" } else { "tool" };
     if ParsedAddress::parse(&address).map_err(failed)?.kind != kind {
         return Err(Failure::new("ImportDenied", "wrong resource type"));

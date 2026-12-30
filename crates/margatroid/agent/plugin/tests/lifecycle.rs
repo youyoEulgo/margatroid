@@ -390,7 +390,7 @@ fn rejects_missing_task_and_duplicate_address() {
 }
 
 #[test]
-fn close_waits_for_mcl_and_actual_inference_exit() {
+fn close_waits_for_execution_and_actual_inference_exit() {
     let mut f = Fixture::new(quiet());
     let (req, mut rx) = f.request();
     f.app.world().send_event(req);

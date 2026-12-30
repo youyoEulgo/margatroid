@@ -11,11 +11,11 @@ use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
 use async_runtime_plugin::AsyncRuntimeHandle;
 use core_plugin::{App, Plugin, Resource};
 #[derive(Clone, Debug)]
-pub struct MclPlugin {
+pub struct ExecutionPlugin {
     pub schedule: String,
 }
 
-impl Default for MclPlugin {
+impl Default for ExecutionPlugin {
     fn default() -> Self {
         Self {
             schedule: RuntimePlugin::UPDATE.into(),
@@ -23,7 +23,7 @@ impl Default for MclPlugin {
     }
 }
 
-impl MclPlugin {
+impl ExecutionPlugin {
     pub fn new() -> Self {
         Self::default()
     }
@@ -36,36 +36,36 @@ impl MclPlugin {
     }
 }
 
-pub(crate) struct InstalledMcl;
-impl Resource for InstalledMcl {}
+pub(crate) struct InstalledExecution;
+impl Resource for InstalledExecution {}
 
-impl Plugin for MclPlugin {
+impl Plugin for ExecutionPlugin {
     fn build(self, app: &mut App) {
         assert!(
             app.world().contains_resource::<RuntimeHandle>()
                 && app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "MclPlugin requires RuntimePlugin and AsyncRuntimePlugin"
+            "ExecutionPlugin requires RuntimePlugin and AsyncRuntimePlugin"
         );
         assert!(
-            !app.world().contains_resource::<InstalledMcl>(),
-            "MclPlugin is already installed"
+            !app.world().contains_resource::<InstalledExecution>(),
+            "ExecutionPlugin is already installed"
         );
         assert!(
             app.contains_schedule(&self.schedule),
-            "MclPlugin schedule does not exist"
+            "ExecutionPlugin schedule does not exist"
         );
         assert!(
             matches!(
                 self.schedule.as_str(),
                 RuntimePlugin::UPDATE | RuntimePlugin::POST_UPDATE
             ),
-            "MclPlugin requires UPDATE or POST_UPDATE so PRE_UPDATE abort control runs first"
+            "ExecutionPlugin requires UPDATE or POST_UPDATE so PRE_UPDATE abort control runs first"
         );
-        app.world_mut().insert_resource(InstalledMcl);
+        app.world_mut().insert_resource(InstalledExecution);
         gateway::install(app);
         app.add_system(
             &self.schedule,
-            core_plugin::system(system::mcl_command_system)
+            core_plugin::system(system::execution_system)
                 .on::<gateway::Incoming>()
                 .on::<gateway::QueueUnlocked>(),
         );
@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     use async_runtime_plugin::AsyncRuntimePlugin;
     #[test]
-    fn mcl_installation_requires_a_known_schedule_after_abort_control() {
+    fn execution_installation_requires_a_known_schedule_after_abort_control() {
         for schedule in [
             RuntimePlugin::UPDATE,
             RuntimePlugin::POST_UPDATE,
@@ -96,7 +96,7 @@ mod tests {
                 app.add_schedule(schedule.into());
             }
             let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                app.add_plugin(MclPlugin::new().with_schedule(schedule));
+                app.add_plugin(ExecutionPlugin::new().with_schedule(schedule));
             }));
             assert_eq!(
                 installed.is_ok(),

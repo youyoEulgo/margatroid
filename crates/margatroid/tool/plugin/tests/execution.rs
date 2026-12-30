@@ -404,9 +404,9 @@ frame({'type': 'stopped', 'result': {'Ok': None}, 'cleanup_proven': True})
 #[test]
 fn worker_message_references_and_explicit_calls() {
     use margatroid_message::{AgentMessage, MessageSequence, PageSource};
-    use mcl_core::{
-        EffectStep, HostAction, HostOutput, MclSource, MessageAction, MessageFailure,
-        MessageGateway, Reference,
+    use execution_core::{
+        Invocation, HostAction, HostOutput, ExecutionSource, MessageAction, MessageFailure,
+        ExecutionGateway, Reference,
     };
     struct Pages;
     impl PageSource<Arc<AgentMessage>> for Pages {
@@ -424,9 +424,9 @@ fn worker_message_references_and_explicit_calls() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let invoked = calls.clone();
     let seen = calls.clone();
-    fixture.app.world_mut().insert_resource(MessageGateway::new(move |call| {
+    fixture.app.world_mut().insert_resource(ExecutionGateway::new(move |call| {
         assert_eq!(call.target, owner);
-        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
+        assert!(matches!(&call.source, ExecutionSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
         let mut calls = seen.lock().unwrap();
         let result = match call.action {
             MessageAction::Evaluate(expr) => {
@@ -439,18 +439,18 @@ fn worker_message_references_and_explicit_calls() {
         call.reply.send(result).unwrap();
     }).with_host(move |call| {
         assert_eq!(call.target, owner);
-        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
+        assert!(matches!(&call.source, ExecutionSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
         let result = match call.action {
-            HostAction::Invoke{step,input:mcl_core::MessageInput::Messages(msg)} => {
+            HostAction::Invoke{step,input:execution_core::MessageInput::Messages(msg)} => {
                 invoked.lock().unwrap().push(step.name());
                 match step {
-                    EffectStep::Inference{turn,..} => {
+                    Invocation::Inference{turn,..} => {
                         assert_eq!(turn.as_deref(),Some("turn"));
                         assert_eq!(msg.len(),1);
                         assert!(!msg.is_materialized());
                         Ok(HostOutput::Message(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap()))
                     }
-                    EffectStep::ToolCall{..} => {
+                    Invocation::ToolCall{..} => {
                         assert_eq!(json!(msg)[0]["content"],"answer");
                         Err(MessageFailure {request_id:Some("host-id".into()),kind:"Closed".into(),message:"closed".into(),retryable:true,details:Some(json!({"code":42}))})
                     }

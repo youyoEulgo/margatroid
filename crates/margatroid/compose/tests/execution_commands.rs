@@ -9,11 +9,11 @@ use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, Entity, World};
 use inference_core::*;
 use lua_runtime_core::*;
-use mcl_core::{
-    EffectStep, Expression, HostAction as Host, HostOutput, MclSource, MessageAction,
-    MessageFailure, MessageGateway,
+use execution_core::{
+    Invocation, Expression, HostAction as Host, HostOutput, ExecutionSource, MessageAction,
+    MessageFailure, ExecutionGateway,
 };
-use mcl_plugin::MclPlugin;
+use execution_plugin::ExecutionPlugin;
 use wrapper_resource_core::{ImportWrapper, Wrappers, SelectedWrapper};
 use serde_json::{Value, json};
 use std::fs;
@@ -78,7 +78,7 @@ impl Fixture {
         app.add_plugin(RuntimePlugin::default())
             .add_plugin(AsyncRuntimePlugin)
             .add_plugin(StoragePlugin::new())
-            .add_plugin(MclPlugin::new());
+            .add_plugin(ExecutionPlugin::new());
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));
         let workspace = app.world_mut().spawn();
@@ -392,10 +392,10 @@ impl Fixture {
         }
     }
 
-    fn gateway(&self) -> MessageGateway {
+    fn gateway(&self) -> ExecutionGateway {
         self.app
             .world()
-            .get_resource::<MessageGateway>()
+            .get_resource::<ExecutionGateway>()
             .unwrap()
             .clone()
     }
@@ -568,8 +568,8 @@ impl Fixture {
     }
 }
 
-fn external() -> MclSource {
-    MclSource::External {
+fn external() -> ExecutionSource {
+    ExecutionSource::External {
         identity: "/clients/frontend".into(),
         cancel: CancellationToken::new(),
     }
@@ -585,13 +585,13 @@ fn eval(text: &str) -> MessageAction {
 }
 fn infer(input: Value, turn: Option<String>) -> MessageAction {
     MessageAction::Execute(
-        Arc::new(EffectStep::Inference { turn, tag: None }),
+        Arc::new(Invocation::Inference { turn, tag: None }),
         serde_json::from_value(input).unwrap(),
     )
 }
 fn tools(input: Value, turn: Option<String>) -> MessageAction {
     MessageAction::Execute(
-        Arc::new(EffectStep::ToolCall { turn }),
+        Arc::new(Invocation::ToolCall { turn }),
         serde_json::from_value(input).unwrap(),
     )
 }
@@ -698,7 +698,7 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
     .unwrap();
     assert!(!input.is_materialized());
     for _ in 0..rounds {
-        let step = Arc::new(EffectStep::Inference {
+        let step = Arc::new(Invocation::Inference {
             turn: None,
             tag: None,
         });
@@ -737,11 +737,11 @@ async fn invocation_freezes_expression_before_clear_but_does_not_hold_the_lane_f
         f.owner,
         Default::default(),
         Host::Invoke {
-            step: EffectStep::Inference {
+            step: Invocation::Inference {
                 turn: None,
                 tag: None
             },
-            input: mcl_core::MessageInput::Expression(Expression::parse("context").unwrap()),
+            input: execution_core::MessageInput::Expression(Expression::parse("context").unwrap()),
         }
     ));
     assert!(futures_util::poll!(&mut invoke).is_pending());
@@ -785,8 +785,8 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     let mut result = input;
     for name in ["inference", "toolcall"] {
         let HostOutput::Message(output) = f.host(Host::Invoke {
-            step: EffectStep::parse(name, Default::default()).unwrap(),
-            input: mcl_core::MessageInput::Messages(result),
+            step: Invocation::parse(name, Default::default()).unwrap(),
+            input: execution_core::MessageInput::Messages(result),
         }).await.unwrap() else { panic!("expected messages") };
         result = output;
     }
@@ -1234,7 +1234,7 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
     );
     let results = fixture
         .call(MessageAction::Execute(
-            Arc::new(EffectStep::ToolCall { turn: Some(turn) }),
+            Arc::new(Invocation::ToolCall { turn: Some(turn) }),
             reply,
         ))
         .await
@@ -1284,7 +1284,7 @@ async fn tags_and_extensions_roundtrip_pages_but_only_extensions_reach_projectio
         fixture.owner,
         Default::default(),
         MessageAction::Execute(
-            Arc::new(EffectStep::Inference {
+            Arc::new(Invocation::Inference {
                 turn: None,
                 tag: tag.as_object().cloned()
             }),
@@ -1457,7 +1457,7 @@ async fn tool_results_preserve_order_and_return_without_waiting_for_tool_vm_end(
 
 #[tokio::test]
 async fn batch_collects_forced_abort_and_returned_background_replies_without_losing_bindings() {
-    // This exercises MCL event transport and real task reply gates; tool execution is a fixture.
+    // This exercises Execution event transport and real task reply gates; tool execution is a fixture.
     let mut fixture = Fixture::new();
     fixture.add_tool("bash");
     let turn = fixture.start().await;
@@ -1726,7 +1726,7 @@ async fn reused_call_id_creates_distinct_background_tasks() {
     assert_eq!(tasks.len(), 2);
     assert_ne!(tasks[0].0, tasks[1].0);
     let task = &tasks[0].1;
-    let source = MclSource::Entity {
+    let source = ExecutionSource::Entity {
         entity: f.owner,
         address: "/unit/test".into(),
         instance: Some(task.execution_id().into()),
@@ -1994,7 +1994,7 @@ async fn source_validation_precedes_writes_and_checks_real_driver_identity() {
     let mut f = Fixture::new();
     let _ready = f.vm("live-vm");
     let g = f.gateway();
-    let driver = |address: &str, id: &str| MclSource::Entity {
+    let driver = |address: &str, id: &str| ExecutionSource::Entity {
         entity: f.owner,
         address: address.into(),
         instance: Some(id.into()),
@@ -2002,7 +2002,7 @@ async fn source_validation_precedes_writes_and_checks_real_driver_identity() {
     for source in [
         driver("/unit/other", "live-vm"),
         driver("/unit/test", "expired"),
-        MclSource::External {
+        ExecutionSource::External {
             identity: " ".into(),
             cancel: Default::default(),
         },
@@ -2123,7 +2123,7 @@ async fn only_the_creator_can_publish_state_and_notifications() {
     let state = json!({"phase":"private state"});
     let event = json!({"type":"error","message":"private failure"});
     let gateway = f.gateway();
-    let source = MclSource::Entity {
+    let source = ExecutionSource::Entity {
         entity: f.agent().parent(),
         address: "/unit".into(),
         instance: Some(f.agent().creator_execution_id().unwrap().into()),

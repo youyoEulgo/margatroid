@@ -4,8 +4,8 @@ use async_runtime_plugin::AsyncRuntimePlugin;
 use core_plugin::{App, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
-use mcl_core::{
-    EffectStep, HostAction, HostOutput, MessageAction, MessageFailure, MessageGateway, Reference,
+use execution_core::{
+    Invocation, HostAction, HostOutput, MessageAction, MessageFailure, ExecutionGateway, Reference,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -93,7 +93,7 @@ impl Commands {
         Ok(())
     }
 
-    fn evaluate(&mut self, expr: mcl_core::Expression) -> Result<HostOutput, MessageFailure> {
+    fn evaluate(&mut self, expr: execution_core::Expression) -> Result<HostOutput, MessageFailure> {
         let mut bindings = BTreeMap::new();
         for reference in expr.references() {
             let (name, rows) = match &reference {
@@ -124,8 +124,8 @@ impl Commands {
         match action {
             Invoke { step, input } => {
                 let messages = match input {
-                    mcl_core::MessageInput::Messages(msg) => msg,
-                    mcl_core::MessageInput::Expression(expr) => {
+                    execution_core::MessageInput::Messages(msg) => msg,
+                    execution_core::MessageInput::Expression(expr) => {
                         let HostOutput::Message(msg) = self.evaluate(expr)? else {
                             unreachable!()
                         };
@@ -177,7 +177,7 @@ impl Commands {
                 self.snapshots.push(self.blocks.clone());
             }
             BlockTransaction(operations) => {
-                use mcl_core::{BlockInput, BlockOperation as Op};
+                use execution_core::{BlockInput, BlockOperation as Op};
                 if operations.len() > 1 {
                     self.visit("block.transaction")?;
                 }
@@ -275,9 +275,9 @@ impl Commands {
         Ok(ok)
     }
 
-    fn effect(&mut self, step: &EffectStep, input: Vec<Value>) -> Result<Value, MessageFailure> {
+    fn effect(&mut self, step: &Invocation, input: Vec<Value>) -> Result<Value, MessageFailure> {
         match step {
-            EffectStep::ToolCall { turn } => {
+            Invocation::ToolCall { turn } => {
                 assert_eq!(turn.is_some(), self.working);
                 assert_eq!(input.len(), 1);
                 let mut results = Vec::new();
@@ -298,7 +298,7 @@ impl Commands {
                 }
                 Ok(Value::Array(results))
             }
-            EffectStep::Inference { turn, tag } => {
+            Invocation::Inference { turn, tag } => {
                 self.visit("inference")?;
                 let label = self.states.last().unwrap()["phase"].as_str().unwrap();
                 assert_eq!(input[0]["content"], "soul");
@@ -446,7 +446,7 @@ impl Fixture {
         });
         app.world_mut().insert_resource(services);
         let state = commands.clone();
-        let gateway = MessageGateway::new(move |call| {
+        let gateway = ExecutionGateway::new(move |call| {
             let mut state = state.lock().unwrap();
             let result = match call.action {
                 MessageAction::Evaluate(expr) => state.evaluate(expr).map(|output| {
@@ -613,7 +613,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn shipped_drivers_stop_at_each_mcl_failure_and_host_logs_once() {
+async fn shipped_drivers_stop_at_each_execution_failure_and_host_logs_once() {
     for source in [ASSISTANT] {
         for stage in [
             "block.append",
@@ -756,7 +756,7 @@ async fn lua_programming_errors_are_logged_by_host_and_exit_without_script_recov
 }
 
 #[tokio::test]
-async fn initialization_mcl_error_exits_through_host_without_ready() {
+async fn initialization_execution_error_exits_through_host_without_ready() {
     for source in [ASSISTANT] {
         let mut fixture = Fixture::new();
         fixture.commands.lock().unwrap().fail = Some("config.get".into());

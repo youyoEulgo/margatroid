@@ -2,13 +2,13 @@ use address::Address;
 use agent_core::{Agent, AgentState};
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use core_plugin::{Entity, World};
+use execution_core::*;
 use futures_util::FutureExt;
 use inference_core::{
     AgentInferenceConfig, InferenceMessage, InferenceRequest, InferenceResponse, InferenceToolCall,
 };
 use lua_runtime_core::DriverLuaVm;
 use margatroid_message::{AgentMessage, Media, MessageSequence, TokenUsage, ToolCall};
-use mcl_core::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -18,83 +18,100 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tool_core::ToolExecuteRequest;
 
-fn error(kind: MclErrorKind, message: impl Into<String>) -> MclError {
-    MclError::new(kind, message)
+fn error(kind: ExecutionErrorKind, message: impl Into<String>) -> ExecutionError {
+    ExecutionError::new(kind, message)
 }
 
 pub(crate) fn validate_identity(
     world: &World,
     target: Entity,
-    source: &MclSource,
-) -> Result<Option<CancellationToken>, MclError> {
-    let agent = world
-        .get_component::<Agent>(target)
-        .ok_or_else(|| error(MclErrorKind::TargetMissing, "MCL target Agent is missing"))?;
+    source: &ExecutionSource,
+) -> Result<Option<CancellationToken>, ExecutionError> {
+    let agent = world.get_component::<Agent>(target).ok_or_else(|| {
+        error(
+            ExecutionErrorKind::TargetMissing,
+            "execution target Agent is missing",
+        )
+    })?;
     if !matches!(agent.state(), AgentState::Starting | AgentState::Running) {
         return Err(error(
-            MclErrorKind::Closed,
+            ExecutionErrorKind::Closed,
             "Agent is not accepting commands",
         ));
     }
     let (source, source_address, source_instance) = match source {
-        MclSource::Entity {
+        ExecutionSource::Entity {
             entity,
             address,
             instance,
         } => (*entity, address, instance),
-        MclSource::External { identity, cancel } => {
+        ExecutionSource::External { identity, cancel } => {
             if identity.trim().is_empty()
                 || identity.len() > 512
                 || identity.chars().any(char::is_control)
             {
                 return Err(error(
-                    MclErrorKind::SourceInvalid,
-                    "external MCL source identity is invalid",
+                    ExecutionErrorKind::SourceInvalid,
+                    "external execution source identity is invalid",
                 ));
             }
             if cancel.is_cancelled() {
                 return Err(error(
-                    MclErrorKind::SourceInvalid,
-                    "external MCL source is closed",
+                    ExecutionErrorKind::SourceInvalid,
+                    "external execution source is closed",
                 ));
             }
             return Ok(Some(cancel.clone()));
         }
     };
     if !world.is_alive(source) {
-        return Err(error(MclErrorKind::SourceInvalid, "MCL source is missing"));
+        return Err(error(
+            ExecutionErrorKind::SourceInvalid,
+            "execution source is missing",
+        ));
     }
     if !world
         .get_component::<Address>(source)
         .is_some_and(|address| address.as_str() == source_address)
     {
         return Err(error(
-            MclErrorKind::SourceInvalid,
-            "MCL source address does not match its caller",
+            ExecutionErrorKind::SourceInvalid,
+            "execution source address does not match its caller",
         ));
     }
     if let Some(instance) = source_instance {
         if instance.starts_with("task-instance:") {
             let tasks = world
                 .get_component::<tool_core::ToolTasks>(source)
-                .ok_or_else(|| error(MclErrorKind::SourceInvalid, "source tasks missing"))?;
+                .ok_or_else(|| error(ExecutionErrorKind::SourceInvalid, "source tasks missing"))?;
             let handle = tasks
                 .list()
                 .into_iter()
                 .map(|(_, handle)| handle)
                 .find(|handle| handle.execution_id() == instance)
-                .ok_or_else(|| error(MclErrorKind::SourceInvalid, "source execution is stale"))?;
+                .ok_or_else(|| {
+                    error(
+                        ExecutionErrorKind::SourceInvalid,
+                        "source execution is stale",
+                    )
+                })?;
             if handle.cancel_token().is_cancelled() || handle.is_cleanup_complete() {
-                return Err(error(MclErrorKind::SourceInvalid, "source task closed"));
+                return Err(error(
+                    ExecutionErrorKind::SourceInvalid,
+                    "source task closed",
+                ));
             }
             return Ok(Some(handle.cancel_token()));
         }
-        let vm = world
-            .get_component::<DriverLuaVm>(source)
-            .ok_or_else(|| error(MclErrorKind::SourceInvalid, "Driver source VM is missing"))?;
+        let vm = world.get_component::<DriverLuaVm>(source).ok_or_else(|| {
+            error(
+                ExecutionErrorKind::SourceInvalid,
+                "Driver source VM is missing",
+            )
+        })?;
         if vm.instance.owner != source || vm.instance.start_id != *instance {
             return Err(error(
-                MclErrorKind::SourceInvalid,
+                ExecutionErrorKind::SourceInvalid,
                 "Driver source instance is stale",
             ));
         }
@@ -122,11 +139,13 @@ fn submit_inference(
     tag: Option<Value>,
     messages: Vec<InferenceMessage>,
     cancel: CancellationToken,
-) -> Result<oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>, MclError>
-{
+) -> Result<
+    oneshot::Receiver<Result<InferenceResponse, inference_core::InferenceError>>,
+    ExecutionError,
+> {
     let config = dispatch.config.clone().ok_or_else(|| {
         error(
-            MclErrorKind::EffectFailed,
+            ExecutionErrorKind::EffectFailed,
             "Agent inference configuration is missing",
         )
     })?;
@@ -172,7 +191,7 @@ fn submit_tools(
     pending
 }
 
-fn message_failure(failure: MclError) -> MessageFailure {
+fn message_failure(failure: ExecutionError) -> MessageFailure {
     MessageFailure::new(format!("{:?}", failure.kind), failure.message)
 }
 
@@ -199,10 +218,10 @@ fn inference_failure(failure: inference_core::InferenceError) -> MessageFailure 
     }
 }
 
-fn parse_arguments(arguments: &str) -> Result<Value, MclError> {
+fn parse_arguments(arguments: &str) -> Result<Value, ExecutionError> {
     serde_json::from_str(arguments).map_err(|_| {
         error(
-            MclErrorKind::InvalidMessage,
+            ExecutionErrorKind::InvalidMessage,
             "tool call arguments are not JSON",
         )
     })
@@ -323,12 +342,12 @@ impl Dispatch {
         }
     }
 }
-pub(crate) fn prepare_message_effect(
+pub(crate) fn prepare_invocation(
     world: &World,
     id: String,
     target: Entity,
     cancel: CancellationToken,
-    step: Arc<EffectStep>,
+    step: Arc<Invocation>,
     input: MessageInput,
     storage: storage_core::AgentStorage,
     prepared: Option<oneshot::Sender<()>>,
@@ -353,7 +372,7 @@ pub(crate) fn prepare_message_effect(
             }
         };
         let job = tokio::task::spawn_blocking(move || {
-            dispatch_effect(dispatch, &id, target, cancel, step, input)
+            dispatch_invocation(dispatch, &id, target, cancel, step, input)
         })
         .await
         .map_err(|e| MessageFailure::new("CleanupFailed", e.to_string()))??;
@@ -363,7 +382,7 @@ pub(crate) fn prepare_message_effect(
             let _ = prepared.send(());
         }
         let result = job.await?;
-        tokio::task::spawn_blocking(move || crate::data::save_effect(&storage, result))
+        tokio::task::spawn_blocking(move || crate::data::save_invocation(&storage, result))
             .await
             .map_err(|e| MessageFailure::new("CommitUnknown", e.to_string()))?
             .map(HostOutput::Message)
@@ -379,12 +398,12 @@ pub(crate) fn prepare_message_effect(
     }
     .boxed()
 }
-fn dispatch_effect(
+fn dispatch_invocation(
     dispatch: Dispatch,
     id: &str,
     target: Entity,
     cancel: CancellationToken,
-    step: Arc<EffectStep>,
+    step: Arc<Invocation>,
     input: MessageSequence,
 ) -> Result<
     futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
@@ -397,7 +416,7 @@ fn dispatch_effect(
         ));
     }
     match Arc::unwrap_or_clone(step) {
-        EffectStep::Inference { turn, tag } => {
+        Invocation::Inference { turn, tag } => {
             let messages = input.try_map_loaded(
                 |item| {
                     if cancel.is_cancelled() {
@@ -470,7 +489,7 @@ fn dispatch_effect(
             }
             .boxed())
         }
-        EffectStep::ToolCall { turn } => {
+        Invocation::ToolCall { turn } => {
             if input.len() != 1 {
                 return Err(MessageFailure::new(
                     "InvalidMessage",
@@ -599,7 +618,7 @@ fn tool_batch_prefix() -> String {
 }
 
 #[cfg(test)]
-mod message_effect_tests {
+mod invocation_tests {
     use super::*;
     use serde_json::json;
     fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -613,13 +632,13 @@ mod message_effect_tests {
         id: &str,
         target: Entity,
         cancel: CancellationToken,
-        step: Arc<EffectStep>,
+        step: Arc<Invocation>,
         input: MessageSequence,
     ) -> Result<
         futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
         MessageFailure,
     > {
-        dispatch_effect(
+        dispatch_invocation(
             Dispatch::capture(world, target),
             id,
             target,
@@ -689,7 +708,7 @@ mod message_effect_tests {
             "req",
             target,
             CancellationToken::new(),
-            Arc::new(EffectStep::Inference {
+            Arc::new(Invocation::Inference {
                 turn: Some("turn".into()),
                 tag: Some(tag.clone()),
             }),
@@ -778,7 +797,7 @@ mod message_effect_tests {
         let mut app = app();
         let world = app.world_mut();
         let target = world.spawn();
-        let step = Arc::new(EffectStep::ToolCall {
+        let step = Arc::new(Invocation::ToolCall {
             turn: Some("turn".into()),
         });
         let mut prepare = |input| {
@@ -859,7 +878,7 @@ mod message_effect_tests {
             "req",
             target,
             CancellationToken::new(),
-            Arc::new(EffectStep::ToolCall { turn: None }),
+            Arc::new(Invocation::ToolCall { turn: None }),
             assistant(&[("a", "{}"), ("b", "{}")]),
         )
         .unwrap();

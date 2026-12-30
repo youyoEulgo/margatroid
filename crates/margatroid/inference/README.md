@@ -27,7 +27,7 @@ Rust 适配器参考 `@earendil-works/pi-ai 1.8.0` 和 DSH `0.2.3-alpha.4` 的�
 | `ModelRoutes` / `ModelConfigFile` | 模型路由与配置文件操作 | [core 入口](core/src/lib.rs) |
 | `InferencePlugin` | 路由重读、HTTP、SSE/AWS EventStream 和客户端投递 | [plugin README](plugin/README.md) |
 
-core 依赖 mecs 与通用库；plugin 组合 Agent、Client、Tools、Storage 和 address 的公开契约。MCL 负责领域消息转换，Driver 负责显式记录历史，工具模块执行模型发出的调用。
+core 依赖 mecs 与通用库；plugin 组合 Agent、Client、Tools、Storage 和 address 的公开契约。Execution 负责领域消息转换，Driver 负责显式记录历史，工具模块执行模型发出的调用。
 
 ## provider 与 API 矩阵
 
@@ -108,7 +108,7 @@ Pi 的工具结果从实际调用取得名称。Pi 收到 `top_p` 或 `stop` 时
 2. 调用方发送含完整 Agent Entity、消息、参数及 oneshot 的 `InferenceRequest`；当前 Agent 的 Tools 固定为本次完整工具定义快照。
 3. 监督任务重读模型文件、按三层转换构造 HTTP，请求与响应通过对应 API 编解码器处理。
 4. `ProviderFragment` 经过接受门进入唯一累积器；文本变化发出累计 `content` / `reasoning` 快照，最终通过 oneshot 返回 `InferenceResponse`。
-5. MCL 将结果转换为内部消息，Driver 按需调用 `margatroid.block:append`；调用方通过句柄 `wait_finished()` 等待任务退出。
+5. Execution 将结果转换为内部消息，Driver 按需调用 `agent:run(exc.block:append(...))`；调用方通过句柄 `wait_finished()` 等待任务退出。
 
 可运行的完整例子见 [真实 HTTP 测试](../compose/tests/inference_http.rs)，其中包含配置文件、Agent、请求、应用 tick、回复及 HTTP 捕获。
 

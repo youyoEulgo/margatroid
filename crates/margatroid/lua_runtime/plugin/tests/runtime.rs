@@ -6,8 +6,8 @@ use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
 use core_plugin::{App, Entity, World};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
-use mcl_core::{
-    HostAction, HostCall, HostOutput, MclSource, MessageAction, MessageFailure, MessageGateway,
+use execution_core::{
+    HostAction, HostCall, HostOutput, ExecutionSource, MessageAction, MessageFailure, ExecutionGateway,
     Reference,
 };
 use serde_json::json;
@@ -133,7 +133,7 @@ impl Fixture {
                     }
                 })
             }));
-        let gateway = MessageGateway::new(move |call| {
+        let gateway = ExecutionGateway::new(move |call| {
             assert_eq!(call.target, owner);
             let MessageAction::Evaluate(expr) = call.action else {
                 panic!("expected an expression");
@@ -165,7 +165,7 @@ impl Fixture {
             core_plugin::system(move |world: &mut World| {
                 for event in world.event_reader::<FixtureHostCall>() {
                     let call = event.0.lock().unwrap().take().unwrap();
-                    let MclSource::Entity {
+                    let ExecutionSource::Entity {
                         entity,
                         address,
                         instance,
@@ -195,7 +195,7 @@ impl Fixture {
                         HostAction::BlockTransaction(ref ops)
                             if matches!(
                                 ops.as_slice(),
-                                [mcl_core::BlockOperation::Clear { .. }]
+                                [execution_core::BlockOperation::Clear { .. }]
                             ) =>
                         {
                             Err(MessageFailure::new("MissingBlock", "not found"))
@@ -710,7 +710,7 @@ async fn driver_state_notifications_and_snapshot_arguments() {
     let calls = fixture.host_calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 10);
     assert!(
-        matches!(&calls[8].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [mcl_core::BlockOperation::Create { blocks }] if blocks == &["a", "b", "a"]))
+        matches!(&calls[8].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [execution_core::BlockOperation::Create { blocks }] if blocks == &["a", "b", "a"]))
     );
     assert!(
         matches!(&calls[0].action, HostAction::SetDriverState(Some(v)) if *v == json!({"step":1}))
@@ -718,7 +718,7 @@ async fn driver_state_notifications_and_snapshot_arguments() {
     assert!(matches!(calls[1].action, HostAction::SetDriverState(None)));
     assert!(matches!(&calls[2].action, HostAction::Notify(v) if *v == json!({})));
     assert!(
-        matches!(&calls[3].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [mcl_core::BlockOperation::Create { blocks }] if blocks == &["ctx"]))
+        matches!(&calls[3].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [execution_core::BlockOperation::Create { blocks }] if blocks == &["ctx"]))
     );
     assert!(matches!(
         calls[4].action,
@@ -848,13 +848,13 @@ async fn duplicate_start_is_rejected_and_original_instance_remains() {
 }
 
 #[tokio::test]
-async fn standalone_message_gateway_uses_current_vm_identity() {
+async fn standalone_execution_gateway_uses_current_vm_identity() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let owner = fixture.owner;
-    let gateway = MessageGateway::new(move |call| {
-        let MclSource::Entity {
+    let gateway = ExecutionGateway::new(move |call| {
+        let ExecutionSource::Entity {
             entity,
             address,
             instance,
@@ -881,7 +881,7 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
     .with_host({
         let recorded = calls.clone();
         move |call| {
-            let MclSource::Entity {
+            let ExecutionSource::Entity {
                 entity,
                 address,
                 instance,
@@ -897,7 +897,7 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
                 HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
                 HostAction::Invoke {
                     step,
-                    input: mcl_core::MessageInput::Messages(input),
+                    input: execution_core::MessageInput::Messages(input),
                 } => {
                     assert_eq!(step.name(), "inference");
                     assert_eq!(serde_json::to_value(input).unwrap()[0]["content"], "hello");
@@ -940,7 +940,7 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
 }
 
 #[tokio::test]
-async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
+async fn execution_failures_are_values_and_same_vm_continues_until_explicit_stop() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture.start(r#"
         local agent, exc = margatroid:current_agent(), margatroid.execution

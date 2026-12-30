@@ -87,7 +87,7 @@ Margatroid 在接收请求时就把地址解析成当时的 **Entity（实体）
 
 这个区别在写客户端时也有用。`address` 适合用来选中助手；重新连接后，可以对照 `creator.address` 和 `creator.task_id` 判断当前看到的是哪次启动。实例换了，就重新读取它的状态和消息。
 
-源码入口：[DTO 的 `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) 解析地址并绑定目标；[MCL 的 `control::prepare`](../crates/margatroid/mcl/plugin/src/control.rs) 核对创建任务。
+源码入口：[DTO 的 `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) 解析地址并绑定目标；[MCL 的 `control::prepare`](../crates/margatroid/execution/plugin/src/control.rs) 核对创建任务。
 
 ## 一条消息经过了两个队列
 
@@ -112,7 +112,7 @@ Agent 的操作队列        这次操作是 Send，目标是 counter
 listen()                读取 recent，计数，写入一问一答
 ```
 
-第一处排的是**操作**。向 `counter` 发送输入、读取 `recent`、给 Block 追加消息，都会经过同一个入口 `MessageGateway`。网关按目标 Agent 分别排队。
+第一处排的是**操作**。向 `counter` 发送输入、读取 `recent`、给 Block 追加消息，都会经过同一个入口 `ExecutionGateway`。网关按目标 Agent 分别排队。
 
 第二处排的是**交给 Lua 的输入**。执行 `Send` 时，服务找到刚才那个创建任务，把 `messages` 数组里的用户消息按顺序放进它的输入队列。入队成功后，服务就可以给 A 返回 `data: true`。
 
@@ -138,14 +138,14 @@ assistant   这是你发来的第 5 条消息。
 
 浏览器发出一个请求，服务返回一次投递结果。Lua 的 `task:receive()` 却先后取到了两条输入，`listen()` 也执行了两次 `block:append`。卡片只取最后两条消息，所以最终显示第 5 次问答。实验结束后，把字段换回 `messages: [{ type: 'user', content }]`。
 
-源码入口：[协议解析](../crates/margatroid/protocol/src/lib.rs) 的 `parse_routed_message`、[请求分派](../crates/margatroid/dto/plugin/src/handler.rs) 的 `prepare_request`、[输入投递](../crates/margatroid/mcl/plugin/src/control.rs) 的 `HostAction::Send` 分支。
+源码入口：[协议解析](../crates/margatroid/protocol/src/lib.rs) 的 `parse_routed_message`、[请求分派](../crates/margatroid/dto/plugin/src/handler.rs) 的 `prepare_request`、[输入投递](../crates/margatroid/execution/plugin/src/control.rs) 的 `HostAction::Send` 分支。
 
 ## Rust 怎么知道哪个队列有事要做？
 
-打开 [MCL 插件入口](../crates/margatroid/mcl/plugin/src/lib.rs)，能看到这三行：
+打开 [MCL 插件入口](../crates/margatroid/execution/plugin/src/lib.rs)，能看到这三行：
 
 ```rust
-core_plugin::system(system::mcl_command_system)
+core_plugin::system(system::execution_system)
     .on::<gateway::Incoming>()
     .on::<gateway::QueueUnlocked>()
 ```
@@ -155,7 +155,7 @@ core_plugin::system(system::mcl_command_system)
 - `Incoming`：网关收到了新操作。例如 A 投递消息，或 B 查询 `recent`。
 - `QueueUnlocked`：前面的操作释放了执行位置，队列里还有后续操作等着处理。
 
-`mcl_command_system` 先收集这批事件涉及的目标，再对每个目标调用 `dispatch`。如果 A 和 B 同时查询同一个 `counter`，这次调度只需找到一个目标，队列里仍然保留两个请求和各自的回复地址。
+`execution_system` 先收集这批事件涉及的目标，再对每个目标调用 `dispatch`。如果 A 和 B 同时查询同一个 `counter`，这次调度只需找到一个目标，队列里仍然保留两个请求和各自的回复地址。
 
 这套调度来自 Margatroid 使用的 **MECS**，一个由事件驱动的 Rust 实体组件系统。刚才跟过的几样东西，正好可以用来理解它的几个名字：
 
@@ -163,14 +163,14 @@ core_plugin::system(system::mcl_command_system)
 | --- | --- |
 | `Entity` | 这次启动的 `counter` 实例的标识 |
 | `Component` | 挂在实体上的数据，例如 `Agent` 和 `AgentStorage` |
-| `Resource` | 多个模块共用的对象，例如 `MessageGateway` |
+| `Resource` | 多个模块共用的对象，例如 `ExecutionGateway` |
 | `Event` | 交给调度器的一项输入，例如 `Incoming` |
-| `System` | 处理这批输入的函数，例如 `mcl_command_system` |
+| `System` | 处理这批输入的函数，例如 `execution_system` |
 | `World` | 保存这些实体、组件、资源和事件的地方 |
 
 一批事件到达后，运行时推进一帧，让订阅了这些事件的 System 有机会处理它们。空闲时运行循环可以休眠。前面的 Lua 也在等 `task:receive()`，浏览器则在等 WebSocket 消息。你按下发送，就把这些等待中的程序依次唤醒了。
 
-源码入口：[事件接收](../crates/margatroid/mcl/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../crates/margatroid/mcl/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [MECS 调度](../crates/mecs/ARCHITECTURE.md)。
+源码入口：[事件接收](../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [MECS 调度](../crates/mecs/ARCHITECTURE.md)。
 
 ## 两个页面怎样读到第 3 条回复？
 
@@ -184,7 +184,7 @@ local messages = checked(recent:eval():unwrap())
 checked(margatroid.block:append("recent", pair))
 ```
 
-第一行在第十一章的 `next_count()` 里，第二行在 `listen()` 里。看起来 Lua 在直接操作数据库，其实它把读写请求交给了宿主，走的也是刚才的 `MessageGateway`。
+第一行在第十一章的 `next_count()` 里，第二行在 `listen()` 里。看起来 Lua 在直接操作数据库，其实它把读写请求交给了宿主，走的也是刚才的 `ExecutionGateway`。
 
 **浏览器里的 `agent.evaluate` 和 Lua 里的 `expr:eval()`，最终用的是同一个求值器。** 因此你在 **Context** 里试好的表达式，可以原样放进 Driver。两次查询之间如果写入了新消息，读到的就是各自求值时的内容。
 
@@ -200,7 +200,7 @@ checked(margatroid.block:append("recent", pair))
 
 这就回答了开头的问题。**请求的结果沿原连接返回，数据的变化由服务主动推送。** 两个页面收到相同的通知后，可以各自决定怎样读取。A 可以只显示一张卡片，B 可以读取最近 50 条做成聊天记录。换成其他助手的页面，核对 `address` 后就可以跳过这次刷新。
 
-源码入口：[Lua 消息调用](../crates/margatroid/tool/plugin/src/message.rs) 中的 `call`、`host`，[表达式求值](../crates/margatroid/mcl/plugin/src/evaluate.rs) 中的 `evaluate_storage`，[写入后的通知](../crates/margatroid/mcl/plugin/src/control.rs) 中的 `changed`，以及 [DTO 状态同步](../crates/margatroid/dto/plugin/src/probes.rs) 中的 `MemoryChanged`。
+源码入口：[Lua 消息调用](../crates/margatroid/tool/plugin/src/message.rs) 中的 `call`、`host`，[表达式求值](../crates/margatroid/execution/plugin/src/evaluate.rs) 中的 `evaluate_storage`，[写入后的通知](../crates/margatroid/execution/plugin/src/control.rs) 中的 `changed`，以及 [DTO 状态同步](../crates/margatroid/dto/plugin/src/probes.rs) 中的 `MemoryChanged`。
 
 ## 换成内置 Assistant，哪些地方会变？
 
@@ -224,25 +224,25 @@ counter（普通消息）                  Assistant
 
 这也是自定义 Driver 时最有用的一处分工：**Lua 决定什么时候调用什么能力，Rust 负责执行和管理这些能力。** 第十一章的 [`/ask`](11-lua-driver.md#让计数器调用模型) 就走了另一条分支。它和内置 Assistant 一样可以调用模型和工具，区别在于它只把本轮输入和最终回答写入 `recent`。
 
-源码入口：[效果分派](../crates/margatroid/mcl/plugin/src/handler.rs) 的 `submit_inference` 和 `submit_tools`、[推理插件](../crates/margatroid/inference/plugin/README.md)、[工具执行插件](../crates/margatroid/tool/plugin/README.md)。
+源码入口：[效果分派](../crates/margatroid/execution/plugin/src/handler.rs) 的 `submit_inference` 和 `submit_tools`、[推理插件](../crates/margatroid/inference/plugin/README.md)、[工具执行插件](../crates/margatroid/tool/plugin/README.md)。
 
 ## 从哪里开始读源码？
 
 如果想看整个应用怎样启动，先读 [main.rs](../apps/margatroid/src/main.rs) 的 `run()`。它准备应用目录，调用 `compose::build_app`，然后启动运行循环。打开 [compose 的 `install`](../crates/margatroid/compose/src/handler.rs)，就能看到刚才遇到的模块在哪里接到一起。
 
-以 `MessageGateway` 为例，`MclPlugin` 安装时把它放进 `World`，随后安装的 `DtoPlugin` 从 `World` 里取得它。对照 MCL 的 `core`、`plugin` 和应用的 `compose`，可以看到三者各自的职责：
+以 `ExecutionGateway` 为例，`ExecutionPlugin` 安装时把它放进 `World`，随后安装的 `DtoPlugin` 从 `World` 里取得它。对照 MCL 的 `core`、`plugin` 和应用的 `compose`，可以看到三者各自的职责：
 
-- [mcl/core](../crates/margatroid/mcl/core/src/gateway.rs) 定义调用方能提交哪些操作、带哪些参数、收到什么结果。
-- [mcl/plugin](../crates/margatroid/mcl/plugin/src/gateway.rs) 把操作接到事件、队列和执行任务上。
+- [execution/core](../crates/margatroid/execution/core/src/gateway.rs) 定义调用方能提交哪些操作、带哪些参数、收到什么结果。
+- [execution/plugin](../crates/margatroid/execution/plugin/src/gateway.rs) 把操作接到事件、队列和执行任务上。
 - [compose](../crates/margatroid/compose/src/handler.rs) 负责把各模块装配到同一个应用里。
 
 如果想从一次具体行为入手，可以在仓库根目录跑下面这个测试：
 
 ```bash
-cargo test -p compose --test mcl_commands ready_and_send_use_the_bound_creator_mailbox_without_a_vm
+cargo test -p compose --test execution_commands ready_and_send_use_the_bound_creator_mailbox_without_a_vm
 ```
 
-在 [mcl_commands.rs](../crates/margatroid/compose/tests/mcl_commands.rs) 里找到同名函数。它给测试 Agent 绑定一个接收队列，调用 `Ready`，再一次投递 `hello` 和 `again`，最后发送一条 `compact` 指令。
+在 [execution_commands.rs](../crates/margatroid/compose/tests/execution_commands.rs) 里找到同名函数。它给测试 Agent 绑定一个接收队列，调用 `Ready`，再一次投递 `hello` 和 `again`，最后发送一条 `compact` 指令。
 
 读到结尾连续取出输入的三处 `try_recv()` 时，你会依次看到两条用户消息和一条指令。测试刚好停在 Lua 即将取走输入的位置。往前追，就是本章介绍的 Rust 调度和投递；往后走，就是你在第十一章亲手写的 `listen()`。
 

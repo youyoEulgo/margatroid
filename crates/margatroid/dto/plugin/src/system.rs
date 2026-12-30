@@ -71,7 +71,7 @@ mod tests {
             .add_plugin(AxumPlugin::new(bind));
         app.world_mut().insert_resource(Clients::default());
         app.world_mut()
-            .insert_resource(mcl_core::MessageGateway::new(|_| unreachable!()));
+            .insert_resource(execution_core::ExecutionGateway::new(|_| unreachable!()));
         app.world_mut().insert_resource(
             config_core::MargatroidConfig::new(bind, config_core::LogLevel::Info, None).unwrap(),
         );

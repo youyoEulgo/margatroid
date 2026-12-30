@@ -1,7 +1,7 @@
 # lua_runtime_plugin：监督独立嵌入 VM
 
 `lua_runtime_plugin` 把 [lua_runtime_core](../core/README.md) 的独立 VM 协议接入 ECS 应用。
-它组合 Workspace、地址、Agent、存储、MCL 与任务 core，持有线程监督资源并完成启动和停止回复。
+它组合 Workspace、地址、Agent、存储、Execution 与任务 core，持有线程监督资源并完成启动和停止回复。
 工具 runner 的执行监督入口见 [tool_plugin](../../tool/plugin/README.md)。
 [Cargo 清单](Cargo.toml) 展示依赖，[lib](src/lib.rs) 展示公开插件配置。
 
@@ -9,9 +9,9 @@
 
 ## 围绕这些对象接入
 
-独立 VM 启动时从 World 克隆可选的 `mcl_core::MessageGateway`。仅在网关存在时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调。`Margatroid::enable` 在 configure 完成后统一开放这些回调。
+独立 VM 启动时从 World 克隆可选的 `execution_core::ExecutionGateway`。仅在网关存在时，[execute_lua](src/handler.rs) 通过 [message::install](src/message.rs) 注册回调。`Margatroid::enable` 在 configure 完成后统一开放这些回调。
 
-`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。Block、历史、配置、模型、回合、就绪、唤醒和工具导入等[宿主操作](../README.md#消息与宿主操作)通过 `MessageGateway::host` 直接提交，独立于 `LuaServices`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
+`GatewayHost` 将表达式求值和每个管道步骤分别交给网关的 `Evaluate` 和 `Execute`。Block、历史、配置、模型、回合、就绪、唤醒和工具导入等[宿主操作](../README.md#消息与宿主操作)通过 `ExecutionGateway::host` 直接提交，独立于 `LuaServices`。来源固定为当前 owner、启动时的地址和 `Some(start_id)`，目标也是 owner。每次调用使用实例取消令牌的新子令牌，唯一请求 ID 由网关分配。
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |

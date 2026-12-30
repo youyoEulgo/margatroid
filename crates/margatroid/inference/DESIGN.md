@@ -869,7 +869,7 @@ DomainRequest：拥有所有权的领域输入，通用内容与原样传递的�
     session_extension: Option<String>--实际Agent持久会话envelope原样快照，仅插件解释
     约束：共享请求仅此一份；provider、api_type、URL、密钥和HTTP材料留在路由与传输侧，Entity、turn、执行句柄和channel留在执行侧。
 
-InferenceMessage：第一层推理领域消息，公开枚举；由AgentMessage经MCL映射，四个变体均带可选extension对象，通用转换保留原始扩展
+InferenceMessage：第一层推理领域消息，公开枚举；由AgentMessage经Execution映射，四个变体均带可选extension对象，通用转换保留原始扩展
     System { content: String, extension: Option<Map<String,Value>> }
     User { content: String, images: Vec<InferenceImage>, extension: Option<Map<String,Value>> }--JSON字段名仅用data，images为Rust字段名
     Assistant { reasoning: Option<String>, content: Option<String>, tool_calls: Vec<InferenceToolCall>, extension: Option<Map<String,Value>> }--允许reasoning-only；本类型仅接受system/user/assistant/tool四类领域推理消息

@@ -1,4 +1,4 @@
-use crate::{invalid, validate_identifier, MclError, MclErrorKind};
+use crate::{invalid, validate_identifier, ExecutionError, ExecutionErrorKind};
 use margatroid_message::MessageSequence;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -40,7 +40,7 @@ enum Position {
 }
 
 impl Position {
-    fn parse(text: &str) -> Result<Self, MclError> {
+    fn parse(text: &str) -> Result<Self, ExecutionError> {
         let text = text.trim();
         let Some(rest) = text.strip_prefix("len") else {
             return Self::number(text).map(Self::Absolute);
@@ -58,7 +58,7 @@ impl Position {
         Ok(Self::Relative(offset))
     }
 
-    fn number(digits: &str) -> Result<u64, MclError> {
+    fn number(digits: &str) -> Result<u64, ExecutionError> {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return Err(invalid("expected a nonnegative integer"));
         }
@@ -89,7 +89,7 @@ impl Expression {
         matches!(self.node.as_ref(), Node::Index(..))
     }
 
-    pub fn parse(text: &str) -> Result<Self, MclError> {
+    pub fn parse(text: &str) -> Result<Self, ExecutionError> {
         if text.len() > MAX_BYTES {
             return Err(invalid("expression too long"));
         }
@@ -102,7 +102,7 @@ impl Expression {
     }
 
     // Count both uses of a shared subtree before expanding it in any traversal.
-    fn build(node: Node) -> Result<Self, MclError> {
+    fn build(node: Node) -> Result<Self, ExecutionError> {
         let (depth, nodes, bytes) = match &node {
             Node::Empty => (0, 1, 0),
             Node::Read(Reference::Block(s) | Reference::Resource(s)) => (0, 1, s.len()),
@@ -124,15 +124,15 @@ impl Expression {
         })
     }
 
-    pub fn concat(&self, other: &Self) -> Result<Self, MclError> {
+    pub fn concat(&self, other: &Self) -> Result<Self, ExecutionError> {
         Self::build(Node::Concat(self.clone(), other.clone()))
     }
 
-    pub fn index(&self, index: i64) -> Result<Self, MclError> {
+    pub fn index(&self, index: i64) -> Result<Self, ExecutionError> {
         Self::build(Node::Index(self.clone(), index.into()))
     }
 
-    pub fn slice(&self, start: Option<i64>, end: Option<i64>) -> Result<Self, MclError> {
+    pub fn slice(&self, start: Option<i64>, end: Option<i64>) -> Result<Self, ExecutionError> {
         Self::build(Node::Slice(
             self.clone(),
             start.unwrap_or(0).into(),
@@ -163,8 +163,8 @@ impl Expression {
     /// Resolve each distinct source once. Composition never inspects an item.
     pub fn eval_with<T: Clone>(
         &self,
-        mut read: impl FnMut(&Reference) -> Result<MessageSequence<T>, MclError>,
-    ) -> Result<MessageSequence<T>, MclError> {
+        mut read: impl FnMut(&Reference) -> Result<MessageSequence<T>, ExecutionError>,
+    ) -> Result<MessageSequence<T>, ExecutionError> {
         let mut inputs = BTreeMap::new();
         let mut remaining = MAX_ITEMS;
         for key in self.references() {
@@ -178,7 +178,7 @@ impl Expression {
     pub fn eval<T: Clone>(
         &self,
         inputs: &BTreeMap<Reference, MessageSequence<T>>,
-    ) -> Result<MessageSequence<T>, MclError> {
+    ) -> Result<MessageSequence<T>, ExecutionError> {
         let mut work = MAX_WORK;
         let layout = self.layout(&|key| inputs.get(key).map(MessageSequence::len), &mut work)?;
         Ok(layout.resolve(&|key, range| select(&inputs[key], range)))
@@ -188,9 +188,13 @@ impl Expression {
     /// Both callbacks must observe the same snapshot.
     pub fn eval_ranges<T: Clone>(
         &self,
-        mut length: impl FnMut(&Reference) -> Result<usize, MclError>,
-        mut read: impl FnMut(&Reference, usize, Range<usize>) -> Result<MessageSequence<T>, MclError>,
-    ) -> Result<MessageSequence<T>, MclError> {
+        mut length: impl FnMut(&Reference) -> Result<usize, ExecutionError>,
+        mut read: impl FnMut(
+            &Reference,
+            usize,
+            Range<usize>,
+        ) -> Result<MessageSequence<T>, ExecutionError>,
+    ) -> Result<MessageSequence<T>, ExecutionError> {
         let mut lengths = BTreeMap::new();
         let mut remaining = MAX_ITEMS;
         for key in self.references() {
@@ -211,8 +215,8 @@ impl Expression {
             }
             let value = read(key, lengths[key], range.clone())?;
             if value.len() != range.len() {
-                return Err(MclError::new(
-                    MclErrorKind::StorageFailed,
+                return Err(ExecutionError::new(
+                    ExecutionErrorKind::StorageFailed,
                     "incomplete source range",
                 ));
             }
@@ -231,13 +235,13 @@ impl Expression {
         &'a self,
         length: &impl Fn(&Reference) -> Option<usize>,
         work: &mut usize,
-    ) -> Result<Layout<'a>, MclError> {
+    ) -> Result<Layout<'a>, ExecutionError> {
         match self.node.as_ref() {
             Node::Empty => Ok(Layout::default()),
             Node::Read(key) => {
                 let len = length(key).ok_or_else(|| {
-                    MclError::new(
-                        MclErrorKind::SourceInvalid,
+                    ExecutionError::new(
+                        ExecutionErrorKind::SourceInvalid,
                         format!("missing input: {key:?}"),
                     )
                 })?;
@@ -261,8 +265,8 @@ impl Expression {
                 charge(work, 1)?;
                 let i = i.resolve(value.len);
                 if i < 0 || i >= value.len as i128 {
-                    return Err(MclError::new(
-                        MclErrorKind::InvalidRange,
+                    return Err(ExecutionError::new(
+                        ExecutionErrorKind::InvalidRange,
                         "message index out of bounds",
                     ));
                 }
@@ -328,10 +332,10 @@ impl<'a> Layout<'a> {
     }
 }
 
-fn charge(remaining: &mut usize, items: usize) -> Result<(), MclError> {
+fn charge(remaining: &mut usize, items: usize) -> Result<(), ExecutionError> {
     if items > MAX_ITEMS || items > *remaining {
-        return Err(MclError::new(
-            MclErrorKind::InvalidRange,
+        return Err(ExecutionError::new(
+            ExecutionErrorKind::InvalidRange,
             "expression message limit exceeded",
         ));
     }
@@ -352,7 +356,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect(&mut self, token: char) -> Result<(), MclError> {
+    fn expect(&mut self, token: char) -> Result<(), ExecutionError> {
         if self.take(token) {
             Ok(())
         } else {
@@ -360,7 +364,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn sum(&mut self, nesting: usize) -> Result<Expression, MclError> {
+    fn sum(&mut self, nesting: usize) -> Result<Expression, ExecutionError> {
         let mut result = self.term(nesting)?;
         while self.take('+') {
             result = result.concat(&self.term(nesting)?)?;
@@ -368,7 +372,7 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    fn term(&mut self, nesting: usize) -> Result<Expression, MclError> {
+    fn term(&mut self, nesting: usize) -> Result<Expression, ExecutionError> {
         let mut result = if self.take('(') {
             if nesting >= MAX_DEPTH {
                 return Err(invalid("expression nesting limit exceeded"));
@@ -405,7 +409,7 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    fn reference(&mut self) -> Result<Reference, MclError> {
+    fn reference(&mut self) -> Result<Reference, ExecutionError> {
         let end = self
             .0
             .find(|c: char| c.is_whitespace() || matches!(c, '+' | '(' | ')' | '[' | ']'))
@@ -540,7 +544,7 @@ mod tests {
                     .eval_ranges::<u8>(|_| Ok(n), |_, _, _| panic!("must fail before read"))
                     .unwrap_err()
                     .kind,
-                MclErrorKind::InvalidRange
+                ExecutionErrorKind::InvalidRange
             );
         }
     }

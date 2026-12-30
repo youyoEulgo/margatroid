@@ -21,7 +21,7 @@ path = "tests/fixtures/server.rs"
 
 [dev-dependencies]
 axum = { workspace = true }
-mcl_core = { path = "../../crates/margatroid/mcl/core" }
+execution_core = { path = "../../crates/margatroid/execution/core" }
 client_core = { path = "../../crates/margatroid/client/core" }
 address = { path = "../../crates/margatroid/address" }
 storage_core = { path = "../../crates/margatroid/storage/core" }

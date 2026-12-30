@@ -1,6 +1,6 @@
 # Agent
 
-Agent 是 Workspace 中承载 MCL、工具任务、推理和持久会话的运行实体。
+Agent 是 Workspace 中承载 Execution、工具任务、推理和持久会话的运行实体。
 Lua 任务通过创建请求得到 `AgentHandle`，等待 ready 后开展交互；
 创建任务通过 child 绑定监督 Agent 的关闭。
 
@@ -27,14 +27,14 @@ AgentPlugin 在调度帧中校验这些条件并创建实体，由 Agent 持有�
 工具任务、推理状态和存储，再把 handle 绑定到创建任务。
 
 发布实体前从已打开存储恢复稳定会话身份和扩展；运行实例身份每次重新生成。扩展更新经统一 World 入口先提交存储，成功后才改变内存并发布，失败保持原值。
-调用方获得 handle 后，通过 ready 流程进入 Running，随后使用 MCL 开始回合。
+调用方获得 handle 后，通过 ready 流程进入 Running，随后使用 Execution 开始回合。
 
 创建实体时通过 `WorldAddressExt::register_address` 同步注册地址，挂载返回的 `Address`。实体销毁时组件自动注销地址。
 
 关闭可以从 `AgentHandle::close()` 发起，也可提交绑定完整代际 `Entity` 的 `StopAgent`。地址复用后，旧请求仍只针对原代际。
 前者关闭该 Agent；后者找到其创建任务并等待任务 finish，同时等待所有绑定的 Agent 关闭。
 
-关闭过程等待子任务、推理、来源观察、MCL 和存储清理。最终移除时先取出 `TaskChildBinding`，实体销毁及移除通知成功后才确认关闭，凭证析构时自动解除父任务的登记。
+关闭过程等待子任务、推理、来源观察、Execution 和存储清理。最终移除时先取出 `TaskChildBinding`，实体销毁及移除通知成功后才确认关闭，凭证析构时自动解除父任务的登记。
 
 直接 `despawn` 会跳过清理确认，后续关闭返回 `CleanupFailed`。主动关闭使用 `AgentHandle::close()`。
 完整创建夹具与两种关闭路径见 [生命周期测试](plugin/tests/lifecycle.rs)。

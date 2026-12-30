@@ -70,7 +70,7 @@ Worker 的 `Send` 帧携带显式来源选择及可选目标代际，`Input` 帧
 
 Agent 数据服务按执行绑定核对自身和目标。只有自身可以写入，跨 Agent 仅可读取同 Workspace 的公开键。运行时在 World 调度之外监督阻塞存储操作。
 
-构建测试 runner 后，`cargo test -p compose --test mcl_commands real_driver_` 覆盖真实工具批次、委托回执、目标退出、私有数据与跨 Workspace 访问错误。`cargo test -p tool_plugin --test execution task_source` 覆盖旧代际与伪造来源。
+构建测试 runner 后，`cargo test -p compose --test execution_commands real_driver_` 覆盖真实工具批次、委托回执、目标退出、私有数据与跨 Workspace 访问错误。`cargo test -p tool_plugin --test execution task_source` 覆盖旧代际与伪造来源。
 
 动态注册要求显式 `script_path`。描述选用 `description` 字符串或 `description_path` 文件，schema 选用 `input_schema` 值或 `schema_path` 文件，每对来源各选一项。异步 worker 读取并校验材料，World 阶段复核执行身份、目标及 `lifetime`，再原子发布整批值快照。
 
@@ -117,7 +117,7 @@ end
 
 [消息桥](src/message.rs) 使用 `RunnerFrame::Host`。每次执行独占宿主表，最多 1024 个随机 128 位句柄，每条序列最多 65536 项，合计最多 1048576 项。最后一个 Lua 引用回收后，下次消息请求批量释放句柄。退出时取消并等待在途调用，再清空整表。
 
-仅 `from_table` 和 `to_table` 传输完整消息，效果中间值留在宿主。[宿主操作](../../lua_runtime/README.md#消息与宿主操作)、`eval` 和 `run` 的每一步都通过宿主请求复核任务、来源及 Workspace。宿主携带真实执行实例和取消令牌调用 World 中的 `mcl_core::MessageGateway`。
+仅 `from_table` 和 `to_table` 传输完整消息，效果中间值留在宿主。[宿主操作](../../lua_runtime/README.md#消息与宿主操作)、`eval` 和 `run` 的每一步都通过宿主请求复核任务、来源及 Workspace。宿主携带真实执行实例和取消令牌调用 World 中的 `execution_core::ExecutionGateway`。
 
 宿主选择执行实例唯一绑定的存活 Agent。仅在绑定为空时使用任务所属 Agent。多重绑定或绑定失效时返回错误。
 

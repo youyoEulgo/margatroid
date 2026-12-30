@@ -1,6 +1,6 @@
 //! A Block transaction is one serial gateway request and one working-index commit.
+use execution_core::{BlockInput, BlockOperation, ExecutionError, ExecutionErrorKind, Reference};
 use margatroid_message::MessageSequence;
-use mcl_core::{BlockInput, BlockOperation, MclError, MclErrorKind, Reference};
 use storage_core::{AgentStorage, PageRef, PageStore, StorageError, StorageErrorKind as K};
 use tokio_util::sync::CancellationToken;
 
@@ -24,17 +24,18 @@ fn resolve(
             super::data::pointers(storage, pages, messages)
         }
         BlockInput::Expression(expr) => {
-            fn name(key: &Reference) -> Result<&str, MclError> {
+            fn name(key: &Reference) -> Result<&str, ExecutionError> {
                 match key {
                     Reference::Block(name) => Ok(name),
-                    Reference::Resource(_) => Err(MclError::new(
-                        MclErrorKind::SourceInvalid,
+                    Reference::Resource(_) => Err(ExecutionError::new(
+                        ExecutionErrorKind::SourceInvalid,
                         "Block transactions accept only Block references",
                     )),
                 }
             }
-            let failed =
-                |e: StorageError| MclError::new(MclErrorKind::StorageFailed, e.to_string());
+            let failed = |e: StorageError| {
+                ExecutionError::new(ExecutionErrorKind::StorageFailed, e.to_string())
+            };
             let refs = expr
                 .eval_ranges(
                     |key| pages.block_len(name(key)?).map_err(failed),
@@ -43,8 +44,8 @@ fn resolve(
                 .map_err(|e| {
                     StorageError::new(
                         match e.kind {
-                            MclErrorKind::StorageFailed => K::ReadFailed,
-                            MclErrorKind::InvalidRange => K::InvalidRange,
+                            ExecutionErrorKind::StorageFailed => K::ReadFailed,
+                            ExecutionErrorKind::InvalidRange => K::InvalidRange,
                             _ => K::InvalidRequest,
                         },
                         e,

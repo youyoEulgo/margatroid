@@ -53,7 +53,7 @@ let (lua, host) = create_environment(
 | `text:search` | [正则文本查询](src/host/text.rs) |
 | `process:start`、进程读写与等待 | [进程 registry](src/host/process.rs)、[进程测试](tests/internal/process.rs) |
 | `http:request` | [HTTP 实现](src/host/http.rs)、[本地服务测试](tests/http.rs) |
-| `mcl/message/block/config/inference/turn/agent/workspace/tools/task` | [共享命名空间](src/host.rs) 统一操作参数解析和返回值约定；业务接入见 [消息桥](../../tool/plugin/src/message.rs) 与 [Tool services](../../tool/plugin/src/services.rs) |
+| `execution/message/agent/workspace/tools/task` | [共享命名空间](src/host.rs) 统一操作参数解析和返回值约定；业务接入见 [消息桥](../../tool/plugin/src/message.rs) 与 [Tool services](../../tool/plugin/src/services.rs) |
 
 进程测试与 Driver 集成测试共用 [Rust 子进程程序](../tests/process_fixture.rs)，由 `rustc` 在测试时编译到测试二进制所在目录。Linux 专用的管道容量测试另需 `/usr/bin/python3`。
 

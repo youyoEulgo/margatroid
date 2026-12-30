@@ -6,14 +6,14 @@ use lua_runtime_core::host::{
 #[cfg(test)]
 use margatroid_message::AgentMessage;
 use margatroid_message::MessageSequence;
-use mcl_core::{EffectStep, Expression, MclSource, MessageAction, MessageGateway};
-use mcl_core::{HostAction, HostOutput};
+use execution_core::{Invocation, Expression, ExecutionSource, MessageAction, ExecutionGateway};
+use execution_core::{HostAction, HostOutput};
 use mlua::{AnyUserData, Error, Lua, MetaMethod, Result, Table, UserData, UserDataMethods, Value};
 #[cfg(test)]
 use serde_json::json;
 use std::sync::Arc;
 
-pub use mcl_core::MessageFailure as Failure;
+pub use execution_core::MessageFailure as Failure;
 
 pub type Computation = BoxFuture<'static, std::result::Result<MessageSequence, Failure>>;
 
@@ -32,13 +32,13 @@ pub trait Host: Send + Sync + 'static {
 }
 
 pub(crate) struct GatewayHost {
-    pub gateway: MessageGateway,
+    pub gateway: ExecutionGateway,
     pub identity: lua_runtime_core::LuaExecutionIdentity,
 }
 
 impl GatewayHost {
-    fn source(&self) -> MclSource {
-        MclSource::Entity {
+    fn source(&self) -> ExecutionSource {
+        ExecutionSource::Entity {
             entity: self.identity.source,
             address: self.identity.address.clone(),
             instance: Some(self.identity.instance.clone()),
@@ -123,7 +123,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
     let target = host.clone();
     lua.set_app_data(lua_runtime_core::host::execution::CallCheck(
         |name, options| {
-            mcl_core::EffectStep::parse(name, options)
+            execution_core::Invocation::parse(name, options)
                 .map(|_| ())
                 .map_err(Error::runtime)
         },
@@ -139,7 +139,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                 expr.1
                     .references()
                     .iter()
-                    .all(|key| matches!(key, mcl_core::Reference::Block(_)))
+                    .all(|key| matches!(key, execution_core::Reference::Block(_)))
             })
         },
     ));
@@ -147,7 +147,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
         let target = target.clone();
         async move {
             use lua_runtime_core::host::execution::Command;
-            use mcl_core::{BlockInput, BlockOperation};
+            use execution_core::{BlockInput, BlockOperation};
             if target.address().is_some_and(|expected| address != expected) {
                 return Err(Error::runtime("different Agent target"));
             }
@@ -187,7 +187,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                     input: arg,
                     options,
                 } => {
-                    let step = EffectStep::parse(name, options).map_err(Error::runtime)?;
+                    let step = Invocation::parse(name, options).map_err(Error::runtime)?;
                     let action = HostAction::Invoke {
                         step,
                         input: input(arg)?,
@@ -301,7 +301,7 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
 mod tests {
     use super::*;
     use lua_runtime_core::host::{HostDefinition, HostKind, Margatroid};
-    use mcl_core::Reference;
+    use execution_core::Reference;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -337,11 +337,11 @@ mod tests {
                 }),
                 HostAction::Invoke {
                     step,
-                    input: mcl_core::MessageInput::Messages(input),
+                    input: execution_core::MessageInput::Messages(input),
                 } => {
                     self.0.lock().unwrap().push(step.name());
                     Box::pin(async move {
-                        if let EffectStep::Inference { turn, .. } = step {
+                        if let Invocation::Inference { turn, .. } = step {
                             assert_eq!(turn.as_deref(), Some("turn"));
                             assert_eq!(input.len(), 1);
                             Ok(HostOutput::Message(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap()))

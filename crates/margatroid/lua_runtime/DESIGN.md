@@ -138,7 +138,7 @@ lookup_driver_turn_system(world: &mut World)
 ```text
 -- plugin/src/message.rs
 install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> mlua::Result<()>
-    行为：调用install_operations安装异步操作，并将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。execute_lua在当前实例具备MessageGateway时安装GatewayHost。
+    行为：调用install_operations安装异步操作，并将mcl_expression、mcl_effect、message_from_table写入传给Margatroid::enable的回调表。execute_lua在当前实例具备ExecutionGateway时安装GatewayHost。
         前两者调用Expression::parse、Effect::new；后者要求消息数组，显式指定sequence或条数超过65536时返回错误，校验通过后反序列化为MessageSequence。
 failure(stage: &str, step: Option<usize>, error: Failure) -> Value
     行为：调用core/src/host.rs的message_failure，保留stage、kind、message、retryable及存在的step、request_id和details。
@@ -218,17 +218,17 @@ execute_lua(context, environment, logger, processes) -> Future<Output = Result<(
 
 ```text
 -- plugin/src/message.rs
-Failure：重导出mcl_core::MessageFailure
-GatewayHost：gateway: MessageGateway、identity: LuaExecutionIdentity
-    source() -> MclSource::Entity--使用当前owner、地址及启动实例
-    host(action: HostAction)--同一来源、目标与子令牌规则，等待MessageGateway::host
+Failure：重导出execution_core::MessageFailure
+GatewayHost：gateway: ExecutionGateway、identity: LuaExecutionIdentity
+    source() -> ExecutionSource::Entity--使用当前owner、地址及启动实例
+    host(action: HostAction)--同一来源、目标与子令牌规则，等待ExecutionGateway::host
     call(&self, action: MessageAction) -> Computation--固定当前VM的owner、地址及实例，以owner为目标并传入实例取消子令牌。
     impl Host--evaluate提交Evaluate，execute提交Execute，直接传递结构化请求。
 Computation = BoxFuture<'static, Result<MessageSequence, Failure>>
 Host：Send + Sync + 'static
     evaluate(&self, expression: Expression) -> Computation
     host(&self, action: HostAction) -> BoxFuture<'static, Result<HostOutput, Failure>>--默认实现返回Unavailable
-    execute(&self, step: Arc<EffectStep>, input: MessageSequence) -> Computation
+    execute(&self, step: Arc<Invocation>, input: MessageSequence) -> Computation
 Bound<T>(Arc<dyn Host>, T)：为Expression和MessageSequence分别实现UserData；相加要求同一宿主且同类，消息合并上限65536条。
 Plan(Effect)：实现UserData的右移组合，调用Effect::then。
 Outcome(Result<Bound<MessageSequence>, Value>)：实现UserData的unwrap，多次解包复用同一次执行结果。
@@ -263,7 +263,7 @@ ThreadDone：plugin私有线程退出guard
     impl Drop
         行为：线程执行返回或panic时将done置true，独立join监督随后取得真实线程结果。
 RunContext：执行上下文--instance、program、environment、wake、ready发送端存储、ended发送端、cancel、events: RuntimeEventSender、workspace、LuaServices及宿主注入的日志/任务回调
-    message_gateway: Option<MessageGateway>--启动时从World克隆
+    execution_gateway: Option<ExecutionGateway>--启动时从World克隆
     execution_task: Option<tool_core::ToolTaskHandle>--plugin捕获并校验的本次真实任务能力，仅由宿主提供
 StartResult(Result<StartOutput, StartError>)：plugin私有具名事件，impl Event + Clone
 StopResult(Result<StopOutput, StopError>)：plugin私有具名事件，impl Event + Clone
@@ -480,7 +480,7 @@ HttpContext::close_and_wait(&self) -> Future<Output = ()>
 ```
 
 ```text
--- plugin/src/message.rs在提供MessageGateway时安装的Lua接口
+-- plugin/src/message.rs在提供ExecutionGateway时安装的Lua接口
 margatroid.mcl:expression(text: String) -> Expression
     行为：只构造消息表达式。字符串仅作表达式输入，引用和组合均为Expression，消息通过eval取得。
 margatroid.mcl:effect(name: String, options?: Table) -> Effect
@@ -523,7 +523,7 @@ install_operations(lua, callbacks, call)--按OPERATIONS注册异步回调。oper
     Driver要求Bound<MessageSequence>与目标Arc相同；decode_host_action!匹配操作与可选消息，复核状态为数组、对象或空值且通知为对象，构造HostAction后调用Host::host。
     HostOutput::Message重新绑定同一宿主；host_value将空值转true，其他值由data::to_lua转换。失败保留kind、message、retryable和可选details，stage为host。
 margatroid.agent:stop(target: String) -> Future<Value>
-    行为：复用工具bin公共注入服务，沿独立于MCL的路径直接提交原StopAgent并由外部监督；创建者VM由原宿主独立持有和运行。
+    行为：复用工具bin公共注入服务，沿独立于Execution的路径直接提交原StopAgent并由外部监督；创建者VM由原宿主独立持有和运行。
 margatroid.agent:create({node_name: Option<String>, alias: Option<String>, project_root: String, config_path: String, ui_path: String}) -> Future<Value>
     行为：Lua绑定只把参数交给LuaServices，真实实现由tool_plugin注入；执行上下文固定Driver实际路径、原arguments、Workspace、parent与task_id。
         公共服务按Tool设计检查节点归属、准备文件、连接存储、登记记录，再发送携带已连接句柄的StartAgent等待原reply；创建的Agent绑定真实创建任务，Lua Future取消后创建监督继续运行。

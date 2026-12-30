@@ -629,7 +629,7 @@ fn result_success_error_and_page_cursor_presence_are_strict() {
 }
 
 #[test]
-fn complete_workspace_agent_tool_and_mcl_business_data_are_preserved() {
+fn complete_workspace_agent_tool_and_execution_business_data_are_preserved() {
     let workspace = workspace_snapshot();
     let message: ServerMessage = serde_json::from_value(workspace.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), workspace);

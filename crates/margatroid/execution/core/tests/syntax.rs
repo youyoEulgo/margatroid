@@ -1,4 +1,4 @@
-use mcl_core::{Expression, Reference};
+use execution_core::{Expression, Reference};
 #[test]
 fn commands_are_not_expressions() {
     for source in [

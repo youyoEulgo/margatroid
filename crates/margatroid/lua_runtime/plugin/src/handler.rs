@@ -142,7 +142,7 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
         services: world
             .get_resource::<lua_runtime_core::LuaServices>()
             .cloned(),
-        message_gateway: world.get_resource::<mcl_core::MessageGateway>().cloned(),
+        execution_gateway: world.get_resource::<execution_core::ExecutionGateway>().cloned(),
         storage,
         execution_task,
         root,
@@ -995,7 +995,7 @@ async fn execute_lua(
             host::http::install_http(&lua, http.clone()).map_err(lua_error)?,
         )
         .map_err(lua_error)?;
-    if let Some(gateway) = context.message_gateway.clone() {
+    if let Some(gateway) = context.execution_gateway.clone() {
         let host = crate::message::GatewayHost {
             gateway,
             identity: logger.identity.clone(),

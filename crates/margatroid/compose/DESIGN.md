@@ -69,7 +69,7 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP直接通过AsyncRuntimeHandle::spawn运行Axum服务，ECS继续推进。
         handler自行选择直接返回Response、使用专用channel/oneshot或发送领域事件。
         DTO/UI仅将AxumPlugin作为基础设施依赖。业务plugin的领域依赖仅指向core和mecs。
-        沿用mecs调度实现及现有metadata。安装时将abort_control_system固定在RuntimePlugin::PRE_UPDATE；mcl_command_system、inference_system和tool_execute_system仅接受UPDATE或POST_UPDATE，PRE_UPDATE及顺序待定的自定义schedule触发安装错误。
+        沿用mecs调度实现及现有metadata。安装时将abort_control_system固定在RuntimePlugin::PRE_UPDATE；execution_system、inference_system和tool_execute_system仅接受UPDATE或POST_UPDATE，PRE_UPDATE及顺序待定的自定义schedule触发安装错误。
         同帧中止先清turn，再取消已受理的推理和仍待return的工具。业务System在执行前校验turn并拦截旧turn事件。
         Workspace仅在初始化schedule扫描目录；Installed探针以实际数据库提交watch取代Workspace YAML监控。创建和删除提交及Workspace状态变化沿各自统一入口更新公共视图。
         Agent Installed绑定组件和工具/任务集合探针；实际UI及存储SourcesInstalled后建立UI、设置和已提交记录的异步监控，SourcesClosing取消并等待真实monitor/worker退出，再退休视图。

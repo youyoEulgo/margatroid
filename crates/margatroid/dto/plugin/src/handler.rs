@@ -7,7 +7,7 @@ use futures_util::{
     stream::{FuturesUnordered, StreamExt},
 };
 use margatroid_protocol::*;
-use mcl_core::{EffectStep, Expression, HostAction, HostOutput, MessageAction, MessageFailure};
+use execution_core::{Invocation, Expression, HostAction, HostOutput, MessageAction, MessageFailure};
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -466,7 +466,7 @@ fn agent_operation(state: &DtoState, r: AgentOperation) {
                 "Client identity exceeds length limit",
             ));
         }
-        let source = mcl_core::MclSource::External {
+        let source = execution_core::ExecutionSource::External {
             identity: client_identity,
             cancel: cancel.clone(),
         };
@@ -1018,7 +1018,7 @@ fn prepare_request(
         ClientMessage::AgentToolCall { message: m, .. } => operation!(
             m,
             Message(MessageAction::Execute(
-                Arc::new(EffectStep::ToolCall { turn: m.turn }),
+                Arc::new(Invocation::ToolCall { turn: m.turn }),
                 messages(m.messages)?
             ))
         ),

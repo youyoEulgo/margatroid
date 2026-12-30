@@ -10,7 +10,7 @@ use core_plugin::{App, Entity, World};
 use dto_plugin::DtoPlugin;
 use futures_util::{SinkExt, StreamExt};
 use inference_core::{ActiveInference, InferenceHandle, InferenceRequest};
-use mcl_plugin::MclPlugin;
+use execution_plugin::ExecutionPlugin;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -85,7 +85,7 @@ impl Harness {
             .add_plugin(AxumPlugin::bind("127.0.0.1:0".parse().unwrap()))
             .add_plugin(ClientPlugin::new())
             .add_plugin(StoragePlugin::new())
-            .add_plugin(MclPlugin::new());
+            .add_plugin(ExecutionPlugin::new());
         app.world_mut().insert_resource(
             MargatroidConfig::new("127.0.0.1:0".parse().unwrap(), LogLevel::Info, None)
                 .unwrap()

@@ -3,7 +3,7 @@ use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
 use core_plugin::{App, Entity};
-use mcl_core::{EffectStep, HostAction, MclSource, MessageAction, MessageGateway};
+use execution_core::{Invocation, HostAction, ExecutionSource, MessageAction, ExecutionGateway};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -147,7 +147,7 @@ async fn mount(
     workspace: Entity,
     node: &str,
     task_id: &str,
-) -> (AgentHandle, WorkspaceAgent, MclSource) {
+) -> (AgentHandle, WorkspaceAgent, ExecutionSource) {
     let database = app
         .world()
         .get_component::<Workspace>(workspace)
@@ -175,7 +175,7 @@ async fn mount(
     .unwrap();
     let record = database.commit_agent(&operation, candidate).unwrap();
     let task = create_task(app, workspace, task_id);
-    let source = MclSource::Entity {
+    let source = ExecutionSource::Entity {
         entity: workspace,
         address: app
             .world()
@@ -232,13 +232,13 @@ async fn shutdown(app: &mut App) {
 }
 
 #[tokio::test]
-async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
+async fn execution_reaches_domains_and_stale_explicit_turns_never_start_work() {
     let (_root, mut app, workspace) = fixture().await;
     let (handle, _, source) = mount(&mut app, workspace, "coder", "driver").await;
     let entity = handle.entity();
     let gateway = app
         .world()
-        .get_resource::<MessageGateway>()
+        .get_resource::<ExecutionGateway>()
         .unwrap()
         .clone();
     let host = |action| gateway.host(source.clone(), entity, CancellationToken::new(), action);
@@ -264,7 +264,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
         }
         let turn = Some("stale-turn".to_owned());
         let inference = execute(
-            EffectStep::Inference {
+            Invocation::Inference {
                 turn: turn.clone(),
                 tag: None,
             },
@@ -277,7 +277,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
         assert!(rows[0]["content"].is_null());
         assert_eq!(rows[0]["tool_calls"], json!([]));
         let tools = execute(
-            EffectStep::ToolCall { turn },
+            Invocation::ToolCall { turn },
             json!([{"type":"assistant","tool_calls":[
                 {"id":"stale-call","tool_name":"unregistered","arguments":"{}"}
             ]}]),
@@ -310,7 +310,7 @@ async fn mcl_reaches_domains_and_stale_explicit_turns_never_start_work() {
         );
     }
     let inference = execute(
-        EffectStep::Inference {
+        Invocation::Inference {
             turn: None,
             tag: None,
         },

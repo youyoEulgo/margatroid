@@ -41,7 +41,7 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
         "workspace",
         "lua_runtime",
         "storage",
-        "mcl",
+        "execution",
         "tool",
         "inference",
         "tool_resource",

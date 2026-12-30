@@ -346,14 +346,14 @@ dependencies = [
  "config_plugin",
  "core_plugin",
  "dto_plugin",
+ "execution_core",
+ "execution_plugin",
  "futures-util",
  "inference_core",
  "inference_plugin",
  "lua_runtime_core",
  "lua_runtime_plugin",
  "margatroid_protocol",
- "mcl_core",
- "mcl_plugin",
  "prompt_resource_core",
  "rusqlite",
  "serde_json",
@@ -524,11 +524,11 @@ dependencies = [
  "client_core",
  "config_core",
  "core_plugin",
+ "execution_core",
  "futures-util",
  "inference_core",
  "libc",
  "margatroid_protocol",
- "mcl_core",
  "notify",
  "rusqlite",
  "serde",
@@ -590,6 +590,45 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "execution_core"
+version = "0.0.0-nightly"
+dependencies = [
+ "core_plugin",
+ "margatroid_message",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "execution_plugin"
+version = "0.0.0-nightly"
+dependencies = [
+ "address",
+ "agent_core",
+ "app_runtime_plugin",
+ "async_runtime_plugin",
+ "core_plugin",
+ "execution_core",
+ "futures-util",
+ "inference_core",
+ "lua_runtime_core",
+ "margatroid_message",
+ "prompt_resource_core",
+ "serde",
+ "serde_json",
+ "storage_core",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tool_core",
+ "tool_resource_core",
+ "wrapper_resource_core",
 ]
 
 [[package]]
@@ -1335,10 +1374,10 @@ dependencies = [
  "app_runtime_plugin",
  "async_runtime_plugin",
  "core_plugin",
+ "execution_core",
  "futures-util",
  "lua_runtime_core",
  "margatroid_message",
- "mcl_core",
  "mlua",
  "serde_json",
  "storage_core",
@@ -1418,45 +1457,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
-name = "mcl_core"
-version = "0.0.0-nightly"
-dependencies = [
- "core_plugin",
- "margatroid_message",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "mcl_plugin"
-version = "0.0.0-nightly"
-dependencies = [
- "address",
- "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
- "futures-util",
- "inference_core",
- "lua_runtime_core",
- "margatroid_message",
- "mcl_core",
- "prompt_resource_core",
- "serde",
- "serde_json",
- "storage_core",
- "tempfile",
- "tokio",
- "tokio-util",
- "toml",
- "tool_core",
- "tool_resource_core",
- "wrapper_resource_core",
-]
-
-[[package]]
 name = "mcp-client"
 version = "0.0.0-nightly"
 dependencies = [
@@ -1467,9 +1467,9 @@ dependencies = [
  "axum",
  "client_core",
  "core_plugin",
+ "execution_core",
  "futures-util",
  "libc",
- "mcl_core",
  "reqwest",
  "serde",
  "serde_json",
@@ -2753,6 +2753,7 @@ dependencies = [
  "async_runtime_plugin",
  "base64",
  "core_plugin",
+ "execution_core",
  "futures-util",
  "getrandom 0.3.4",
  "image",
@@ -2760,7 +2761,6 @@ dependencies = [
  "jsonschema",
  "lua_runtime_core",
  "margatroid_message",
- "mcl_core",
  "mlua",
  "nix",
  "serde",
