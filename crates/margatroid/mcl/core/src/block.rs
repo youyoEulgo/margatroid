@@ -3,10 +3,12 @@ use margatroid_message::MessageSequence;
 
 /// A fixed sequence or a selection resolved against the current transaction view.
 #[derive(Clone, Debug)]
-pub enum BlockInput {
+pub enum MessageInput {
     Messages(MessageSequence),
     Expression(Expression),
 }
+
+pub use MessageInput as BlockInput;
 
 /// Only mutations of the current working index can participate. No nesting,
 /// snapshot publication, external effects, or intermediate Lua results.

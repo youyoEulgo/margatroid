@@ -324,27 +324,60 @@ impl Dispatch {
     }
 }
 pub(crate) fn prepare_message_effect(
-    world: &mut World,
-    id: &str,
+    world: &World,
+    id: String,
     target: Entity,
     cancel: CancellationToken,
     step: Arc<EffectStep>,
-    input: MessageSequence,
-) -> Result<
-    futures_util::future::BoxFuture<'static, Result<MessageSequence, MessageFailure>>,
-    MessageFailure,
-> {
+    input: MessageInput,
+    storage: storage_core::AgentStorage,
+    prepared: Option<oneshot::Sender<()>>,
+) -> crate::gateway::Work {
     let dispatch = Dispatch::capture(world, target);
-    let id = id.to_owned();
-    Ok(async move {
+    let roots = world.get_resource::<address::ResourceRoots>().cloned();
+    async move {
+        let input = match input {
+            MessageInput::Messages(input) => input,
+            MessageInput::Expression(expr) => {
+                let roots = roots
+                    .ok_or_else(|| MessageFailure::new("SourceInvalid", "message roots missing"))?;
+                crate::evaluate_storage(
+                    expr,
+                    roots,
+                    Default::default(),
+                    cancel.clone(),
+                    storage.clone(),
+                )
+                .await
+                .map_err(message_failure)?
+            }
+        };
         let job = tokio::task::spawn_blocking(move || {
             dispatch_effect(dispatch, &id, target, cancel, step, input)
         })
         .await
         .map_err(|e| MessageFailure::new("CleanupFailed", e.to_string()))??;
-        job.await
+        // The request has been handed off. Waiting for the reply must not block
+        // tools from submitting commands to this same Agent.
+        if let Some(prepared) = prepared {
+            let _ = prepared.send(());
+        }
+        let result = job.await?;
+        tokio::task::spawn_blocking(move || crate::data::save_effect(&storage, result))
+            .await
+            .map_err(|e| MessageFailure::new("CommitUnknown", e.to_string()))?
+            .map(HostOutput::Message)
+            .map_err(|e| {
+                if e.kind == "InvalidMessage" {
+                    return e;
+                }
+                MessageFailure::new(
+                    "CommitUnknown",
+                    format!("effect completed but storage failed: {}", e.message),
+                )
+            })
     }
-    .boxed())
+    .boxed()
 }
 fn dispatch_effect(
     dispatch: Dispatch,

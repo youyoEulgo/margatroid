@@ -3,14 +3,18 @@ use core_plugin::{Entity, Resource};
 use margatroid_message::MessageSequence;
 use serde_json::Value;
 use std::sync::{
-    Arc,
     atomic::{AtomicU64, Ordering},
+    Arc,
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub enum HostAction {
+    Invoke {
+        step: EffectStep,
+        input: crate::MessageInput,
+    },
     Materialize(MessageSequence),
     BlockTransaction(Vec<crate::BlockOperation>),
     Send(MessageSequence),

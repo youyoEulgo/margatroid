@@ -33,8 +33,8 @@ pub struct EffectFailure<E> {
     pub error: E,
 }
 
-impl Effect {
-    pub fn new(name: &str, mut options: Map<String, Value>) -> Result<Self, &'static str> {
+impl EffectStep {
+    pub fn parse(name: &str, mut options: Map<String, Value>) -> Result<Self, &'static str> {
         let turn = match options.remove("turn") {
             None => None,
             Some(Value::String(s))
@@ -59,7 +59,15 @@ impl Effect {
         if !options.is_empty() {
             return Err("unknown effect option");
         }
-        Ok(Self(Arc::new([Arc::new(step)])))
+        Ok(step)
+    }
+}
+
+impl Effect {
+    pub fn new(name: &str, options: Map<String, Value>) -> Result<Self, &'static str> {
+        Ok(Self(Arc::new([Arc::new(EffectStep::parse(
+            name, options,
+        )?)])))
     }
 
     pub fn then(&self, next: &Self) -> Result<Self, &'static str> {

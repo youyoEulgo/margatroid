@@ -158,6 +158,20 @@ impl OperationPermit {
         }
         true
     }
+    /// Preparation has fixed all mutable inputs. Keep this operation active for
+    /// cancellation and drain, but let the next ticket enter the serial lane.
+    pub fn allow_concurrent(&mut self) {
+        let mut state = self.queue.0.state.lock().unwrap();
+        let entry = state.entries.get_mut(&self.id).expect("live permit");
+        assert_eq!(entry.mode, Some(OperationMode::Serial));
+        entry.mode = Some(OperationMode::Concurrent);
+        state.serial = false;
+        let next = state.next_wake();
+        drop(state);
+        if let Some(wake) = next {
+            wake();
+        }
+    }
     pub fn finish(mut self, failure: Option<AgentError>) {
         self.release(failure);
     }

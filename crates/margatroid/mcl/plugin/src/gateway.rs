@@ -260,12 +260,29 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
             );
             continue;
         };
+        let (handoff, ready) = if matches!(action, Action::Host(HostAction::Invoke { .. })) {
+            let (send, recv) = oneshot::channel();
+            (Some(send), Some(recv))
+        } else {
+            (None, None)
+        };
         let supervise = async move {
-            let Ok((prepared, reply, permit)) = rx.await else {
+            let Ok((prepared, reply, mut permit)) = rx.await else {
                 return;
             };
             let work = async {
-                let mut job = prepared?;
+                let mut task = prepared?;
+                let job = async {
+                    if let Some(ready) = ready {
+                        tokio::select! {
+                            biased;
+                            Ok(()) = ready => permit.allow_concurrent(),
+                            outcome=&mut task=>return outcome,
+                        }
+                    }
+                    task.await
+                };
+                tokio::pin!(job);
                 tokio::select! {
                     biased;
                     _=caller.cancelled()=> {token.cancel();job.await},
@@ -306,33 +323,32 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                     }
                     .boxed()
                 }),
+            Action::Host(HostAction::Invoke { step, input }) => {
+                Ok(handler::prepare_message_effect(
+                    world,
+                    id,
+                    target,
+                    cancel,
+                    Arc::new(step),
+                    input,
+                    storage,
+                    handoff,
+                ))
+            }
             Action::Host(action) => {
                 control::prepare(world, target, storage, &source, cancel, action)
             }
             Action::Message(MessageAction::Execute(step, input)) => {
-                handler::prepare_message_effect(world, &id, target, cancel, step, input).map(
-                    |job| {
-                        async move {
-                            let result = job.await?;
-                            tokio::task::spawn_blocking(move || {
-                                crate::data::save_effect(&storage, result)
-                            })
-                            .await
-                            .map_err(|e| MessageFailure::new("CommitUnknown", e.to_string()))?
-                            .map(HostOutput::Message)
-                            .map_err(|e| {
-                                if e.kind == "InvalidMessage" {
-                                    return e;
-                                }
-                                MessageFailure::new(
-                                    "CommitUnknown",
-                                    format!("effect completed but storage failed: {}", e.message),
-                                )
-                            })
-                        }
-                        .boxed()
-                    },
-                )
+                Ok(handler::prepare_message_effect(
+                    world,
+                    id,
+                    target,
+                    cancel,
+                    step,
+                    mcl_core::MessageInput::Messages(input),
+                    storage,
+                    None,
+                ))
             }
         };
         if let Err((_, reply, permit)) = tx.send((work, reply, permit)) {

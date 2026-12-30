@@ -726,6 +726,49 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
 }
 
 #[tokio::test]
+async fn invocation_freezes_expression_before_clear_but_does_not_hold_the_lane_for_the_reply() {
+    let mut f = Fixture::new();
+    f.auto_inference.store(false, Ordering::Release);
+    f.create("context").await;
+    f.set("context", json!([user("original")])).await;
+    let g = f.gateway();
+    let mut invoke = std::pin::pin!(g.host(
+        external(),
+        f.owner,
+        Default::default(),
+        Host::Invoke {
+            step: EffectStep::Inference {
+                turn: None,
+                tag: None
+            },
+            input: mcl_core::MessageInput::Expression(Expression::parse("context").unwrap()),
+        }
+    ));
+    assert!(futures_util::poll!(&mut invoke).is_pending());
+    f.host(Host::Clear {
+        block: "context".into(),
+    })
+    .await
+    .unwrap();
+    assert!(f.read("context").await.is_empty());
+    assert!(futures_util::poll!(&mut invoke).is_pending());
+    let req = f.inference.lock().unwrap()[0].clone();
+    assert_eq!(json!(req.messages)[0]["content"], "original");
+    req.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    let HostOutput::Message(output) = drive(&mut f.app, invoke).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(output.len(), 1);
+    f.drain().await.unwrap();
+}
+
+#[tokio::test]
 async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     let mut f = Fixture::new();
     f.create("typed").await;

@@ -1,5 +1,5 @@
 mod block;
-pub use block::{BlockInput, BlockOperation};
+pub use block::{BlockInput, BlockOperation, MessageInput};
 mod effect;
 mod error;
 mod expression;
