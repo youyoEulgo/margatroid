@@ -25,12 +25,25 @@
 | 新建文件或替换整份内容 | `write_file` |
 | 执行一条命令 | Linux、macOS 用 `bash_exec`，Windows 用 `pwsh_exec` |
 | 打开持续交互的终端 | Linux、macOS 用 `bash`，Windows 用 `pwsh` |
+| 过一段时间再回来检查进度 | `alarm` |
 
 工具列表跟随运行助手的电脑。比如从 Mac 浏览器连接 Windows 服务，助手使用 Windows 服务端的 PowerShell。需要确认版本时可以让助手查看 `$PSVersionTable.PSVersion`。通过 `.mga` 导入助手时，平台工具由目标电脑的 Driver 提供。
 
-选了 `read_only`，列表里依然有 `write_file`。接下来试试调用它会发生什么。
+### 让助手稍后再检查
+
+比如 CI 已经开始运行，可以告诉助手：「十分钟后再检查这次构建，先不用轮询。」助手可以设置一个一次性闹钟：
+
+```json
+{"seconds":600,"message":"检查 CI 运行 12345 的结果，向用户汇报失败的步骤。"}
+```
+
+`alarm` 立即返回任务编号。助手可以结束当前回合，等待本身不调用模型。到点后提醒排入同一个助手的输入队列；如果它正在工作，会等当前回合结束再处理。新回合会正常调用模型。
+
+闹钟可设 1 秒到 7 天。可以让助手用 `task_finish` 取消尚未触发的闹钟。停止或重启 Agent 后闹钟失效，不能用它唤醒已退出的服务。旧助手若没有这个工具，更新内置资源后，在其 `setting.toml` 的 `[tools]` 下加上 `alarm = "tool:margatroid/alarm:dev"`，再重启助手。
 
 ## 2. 试试只读模式
+
+选了 `read_only`，列表里依然有 `write_file`。接下来试试调用它会发生什么。
 
 点击输入框，沿用[第二章](02-overview.md)的 `note.txt`，发送：
 

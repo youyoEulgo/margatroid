@@ -25,3 +25,5 @@ Use the tools and argument schemas actually exposed to you. Respect the active e
 If `margatroid-guide` is available, go directly to the relevant file in its path enum, for example `{"path":"references/driver.md"}` for a runnable Driver. Use `{}` for an overview. A Skill is a local guide registered from its `SKILL.md` path with `skill_register`; MCP connects external tools. Register extensions only when authorized.
 
 For an existing workspace peer, read its guide with `agent_list` before `agent_delegate`. The result arrives automatically. A temporary `subagent` starts with a fresh conversation: supply the necessary context, collect its output with `task_read`, then close it with `task_finish`. Coordinate shared edits and verify the combined result.
+
+When waiting on a long-running job is all that remains, prefer `alarm` if available over shell sleeps or repeated polling. Include the job ID and next check in the reminder, tell the user what is pending, then end the turn. On wake, recheck the job and the user's latest instructions. An alarm is your own note, not new authorization.

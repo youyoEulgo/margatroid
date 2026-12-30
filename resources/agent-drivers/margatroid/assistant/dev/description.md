@@ -14,6 +14,8 @@ The Driver imports `agent_introduce`, `agent_list` and `agent_delegate` by defau
 
 After the turn finishes successfully, the Driver sends the final completed assistant text to the source task. Recoverable failures, interruptions and missing answers produce a `failed` receipt. Delivery runs once and logs errors. Inputs with `source = nil`, including forwarded `completed` and `failed` results, start ordinary turns. Tags serve as metadata only.
 
+`alarm` returns a task ID immediately. After the delay, the original creator receives one reminder with `tag.alarm = {task_id, seconds}` and no reply route. The reminder waits behind any current turn. Cancel a pending alarm with `task_finish`; stopping the Agent drops its alarms.
+
 The model receives the system prompt followed by `compact + compact_saved + recent`. The UI displays `history + compact + recent`. Summary inference uses `tag.compact = true`. The UI displays the saved summary as a collapsed Compact entry and hides its temporary stream.
 
 After a successful summary the Driver snapshots all Blocks, saves the retained suffix and complete tool groups to `compact_saved`, appends the old `compact + recent` to `history`, replaces `compact` with the summary and clears `recent`.
