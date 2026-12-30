@@ -1,0 +1,1 @@
+Wake this Agent once after a delay, without polling. Returns {task_id, seconds} immediately. End your turn if waiting is all that remains. The reminder queues a new turn, not a user instruction or delegation. No reply or acknowledgment is required. Cancel a pending alarm with task_finish. Alarms do not survive an Agent or service restart.

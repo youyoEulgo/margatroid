@@ -2744,6 +2744,83 @@ async fn real_driver_agent_data_is_private_by_default_and_scoped_to_workspace() 
 }
 
 #[tokio::test]
+async fn real_driver_alarm_wakes_its_creator_once_after_the_turn_and_can_be_cancelled() {
+    let (mut f, driver, _) = real_driver().await;
+    let recorded = f.inference.clone();
+    let tasks = f
+        .app
+        .world()
+        .get_component::<ToolTasks>(f.owner)
+        .unwrap()
+        .clone();
+    let cancel = real_call(
+        &mut f,
+        "alarm",
+        json!({"seconds":600,"message":"cancel me"}),
+    )
+    .await;
+    let pending = tasks.get(cancel["task_id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        real_call(&mut f, "task_finish", json!({"task_id":cancel["task_id"]})).await,
+        json!({"closed":true})
+    );
+    assert!(pending.is_cleanup_complete());
+
+    let start = Instant::now();
+    request_tool_round(
+        &mut f,
+        vec![tool_request(
+            "timer",
+            "alarm",
+            json!({"seconds":1,"message":"check run 42"}),
+        )],
+    )
+    .await;
+    tick_until(&mut f.app, || recorded.lock().unwrap().len() == 2).await;
+    let rows = f.read("recent").await;
+    let result = rows.last().unwrap();
+    assert_eq!(result["failed"], false, "{result}");
+    let ack: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    let id = ack["task_id"].as_str().unwrap();
+    let alarm = tasks.get(id).unwrap();
+    let first = recorded.lock().unwrap()[1].clone();
+    first
+        .reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    tick_until(&mut f.app, || recorded.lock().unwrap().len() >= 3).await;
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    let wake = recorded.lock().unwrap()[2].clone();
+    assert_eq!(wake.agent, f.owner);
+    assert_ne!(wake.turn, first.turn);
+    let rows = f.read("recent").await;
+    let last = rows.last().unwrap();
+    assert_eq!(last["tag"], json!({"alarm":{"task_id":id,"seconds":1}}));
+    assert!(last["content"].as_str().unwrap().ends_with("check run 42"));
+    // The alarm finishes without waiting for a reply from the new turn.
+    tick_until(&mut f.app, || alarm.is_cleanup_complete()).await;
+    wake.reply
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(Ok(response()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.agent().turn().is_some() {
+        f.app.tick();
+        tokio::task::yield_now().await;
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(recorded.lock().unwrap().len(), 3);
+    drive(&mut f.app, driver.finish()).await.unwrap();
+}
+
+#[tokio::test]
 async fn real_driver_delegation_round_trip_and_target_exit() {
     let (mut f, a_driver, _) = real_driver().await;
     let a = f.owner;

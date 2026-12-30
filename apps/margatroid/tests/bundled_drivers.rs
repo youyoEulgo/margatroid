@@ -49,7 +49,7 @@ fn all_bundled_drivers_and_declared_resource_files_are_readable_with_the_new_con
         );
         assert_eq!(settings["execution"]["wrapper"], "workspace_write");
         assert!(settings["wrappers"]["workspace_write"].is_string());
-        for alias in ["agent_introduce", "agent_list", "agent_delegate"] {
+        for alias in ["agent_introduce", "agent_list", "agent_delegate", "alarm"] {
             assert_eq!(
                 settings["tools"][alias],
                 format!("tool:margatroid/{}:dev", alias.replace('_', "-"))
