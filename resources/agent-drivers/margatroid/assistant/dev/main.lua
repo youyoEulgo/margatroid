@@ -37,11 +37,6 @@ function execute(argument)
 
     local msg, exc = margatroid.message, margatroid.execution
 
-    local function checked(value, err)
-        if err then error(err.message or tostring(err), 2) end
-        return value
-    end
-
     local function settings()
         local config = agent:run(exc.config:get())
         assert(type(config) == "table", "Agent config must be an object")
@@ -89,11 +84,11 @@ function execute(argument)
         end
         agent:run(exc.tools:set_wrapper(config.execution.wrapper))
         for index, item in ipairs((config.initialization or {}).custom or {}) do
-            local request = msg:from_table({{type = "assistant", tool_calls = {{
+            local request = msg:assistant({tool_calls = {{
                 id = "initialize-" .. index, tool_name = item.tool, arguments = item.arguments,
-            }}}})
-            local result = checked(request:run(margatroid.mcl:effect("toolcall")):unwrap())
-            local reply = checked(result:to_table():unwrap())[1]
+            }}})
+            local results = agent:run(exc.tools:call(request))
+            local reply = results[0]:to_table()
             assert(not reply.failed, reply.content)
         end
         if not subdriver then
@@ -112,7 +107,7 @@ function execute(argument)
     local archive = msg:expression("compact + recent")
 
     local function evaluate(expr)
-        return checked(expr:eval():unwrap())
+        return agent:run(exc.message:eval(expr))
     end
 
     local function resource(address)
@@ -124,6 +119,7 @@ function execute(argument)
     end
 
     local function report_failure(err)
+        if type(err) ~= "table" then error(err, 0) end
         -- Do not continue writing state when the host cannot confirm an operation.
         if err.kind == "CommitUnknown" or err.kind == "CleanupFailed" then error(err.message, 2) end
         local details = err.details
@@ -138,7 +134,7 @@ function execute(argument)
     local function compaction_split(messages, keep)
         -- Only split before a prompt or assistant, never inside a tool result group.
         for index = messages:len() - 1, 0, -1 do
-            local kind = messages[index]:kind()
+            local kind = agent:run(exc.message:materialize(messages[index])):kind()
             if kind == "user" or kind == "assistant" then
                 keep = keep - 1
                 if keep == 0 then return index end
@@ -167,8 +163,9 @@ function execute(argument)
         end
         local input = evaluate(resource(config.messages.soul)) + messages:slice(0, split)
             + evaluate(resource(config.messages.compact))
-        local summary, err = input:run(margatroid.mcl:effect("inference", {tag = {compact = true}})):unwrap()
-        return summary, err, messages:slice(split, nil)
+        local ok, summary = pcall(agent.run, agent, exc.inference:call(input, {tag = {compact = true}}))
+        if not ok then return nil, summary end
+        return summary, nil, messages:slice(split, nil)
     end
 
     local function process_compaction(summary, err, retained)
@@ -201,9 +198,10 @@ function execute(argument)
         local delay_ms = 5000
         for attempt = 0, 5 do
             phase("inference")
-            local input = evaluate(resource(settings().messages.soul) + conversation)
-            local response, err = input:run(margatroid.mcl:effect("inference", {turn = turn, tag = tag})):unwrap()
-            if response then return response end
+            local input = resource(settings().messages.soul) + conversation
+            local ok, response = pcall(agent.run, agent, exc.inference:call(input, {turn = turn, tag = tag}))
+            if ok then return response end
+            local err = response
             report_failure(err)
             if attempt == 5 then
                 margatroid:log("error", "Inference retries exhausted", {
@@ -230,7 +228,7 @@ function execute(argument)
 
     -- Recheck the persisted tail at dequeue time, not a stale UI snapshot.
     local function can_continue()
-        local messages = agent:run(exc.message:eval(msg:expression("history + compact + recent")))
+        local messages = evaluate(msg:expression("history + compact + recent"))
         if messages:empty() then return false end
         local last = agent:run(exc.message:materialize(messages[-1]))
         return last:kind() ~= "assistant" or last:stop_reason() ~= "completed"
@@ -271,7 +269,7 @@ function execute(argument)
                 -- Publish one complete group or none. Never retry a tool batch:
                 -- a missing reply does not mean the tool had no side effects.
                 phase("toolcall")
-                local results = checked(message:run(margatroid.mcl:effect("toolcall", {turn = turn})):unwrap())
+                local results = agent:run(exc.tools:call(message, {turn = turn}))
                 append(message + results)
             elseif content and content:find("%S") then
                 append(message)

@@ -93,10 +93,48 @@ impl Commands {
         Ok(())
     }
 
+    fn evaluate(&mut self, expr: mcl_core::Expression) -> Result<HostOutput, MessageFailure> {
+        let mut bindings = BTreeMap::new();
+        for reference in expr.references() {
+            let (name, rows) = match &reference {
+                Reference::Block(name) => {
+                    assert!(matches!(
+                        name.as_str(),
+                        "history" | "compact" | "compact_saved" | "recent"
+                    ));
+                    ("eval block", json!(self.block(name)))
+                }
+                Reference::Resource(name) if name == "message:margatroid/assistant-soul:dev" => {
+                    ("eval soul", json!([{"type":"system","content":"soul"}]))
+                }
+                Reference::Resource(name) if name == "message:margatroid/compact:dev" => {
+                    ("eval compact", json!([{"type":"user","content":"compact"}]))
+                }
+                _ => panic!("unexpected reference {reference:?}"),
+            };
+            self.visit(name)?;
+            bindings.insert(reference, serde_json::from_value(rows).unwrap());
+        }
+        Ok(HostOutput::Message(expr.eval(&bindings).unwrap()))
+    }
+
     fn host(&mut self, action: HostAction) -> Result<HostOutput, MessageFailure> {
         use HostAction::*;
         let ok = HostOutput::Value(json!(true));
         match action {
+            Invoke { step, input } => {
+                let messages = match input {
+                    mcl_core::MessageInput::Messages(msg) => msg,
+                    mcl_core::MessageInput::Expression(expr) => {
+                        let HostOutput::Message(msg) = self.evaluate(expr)? else {
+                            unreachable!()
+                        };
+                        msg
+                    }
+                };
+                let value = self.effect(&step, rows(json!(messages)))?;
+                return Ok(HostOutput::Message(serde_json::from_value(value).unwrap()));
+            }
             Materialize(messages) => return Ok(HostOutput::Value(json!(messages))),
             ConfigGet => {
                 self.visit("config.get")?;
@@ -411,37 +449,12 @@ impl Fixture {
         let gateway = MessageGateway::new(move |call| {
             let mut state = state.lock().unwrap();
             let result = match call.action {
-                MessageAction::Evaluate(expr) => {
-                    let mut bindings = BTreeMap::new();
-                    for reference in expr.references() {
-                        let (name, rows) = match &reference {
-                            Reference::Block(name) => {
-                                assert!(matches!(
-                                    name.as_str(),
-                                    "history" | "compact" | "compact_saved" | "recent"
-                                ));
-                                ("eval block", json!(state.block(name)))
-                            }
-                            Reference::Resource(name)
-                                if name == "message:margatroid/assistant-soul:dev" =>
-                            {
-                                ("eval soul", json!([{"type":"system","content":"soul"}]))
-                            }
-                            Reference::Resource(name)
-                                if name == "message:margatroid/compact:dev" =>
-                            {
-                                ("eval compact", json!([{"type":"user","content":"compact"}]))
-                            }
-                            _ => panic!("unexpected reference {reference:?}"),
-                        };
-                        if let Err(err) = state.visit(name) {
-                            let _ = call.reply.send(Err(err));
-                            return;
-                        }
-                        bindings.insert(reference, serde_json::from_value(rows).unwrap());
-                    }
-                    Ok(expr.eval(&bindings).unwrap())
-                }
+                MessageAction::Evaluate(expr) => state.evaluate(expr).map(|output| {
+                    let HostOutput::Message(msg) = output else {
+                        unreachable!()
+                    };
+                    msg
+                }),
                 MessageAction::Execute(step, input) => state
                     .effect(&step, rows(json!(input)))
                     .map(|output| serde_json::from_value(output).unwrap()),
@@ -804,7 +817,7 @@ async fn compaction_snapshots_before_replacement_and_preserves_context_on_snapsh
                 r#"{prefix}
 local before = evaluate(conversation):len()
 local function assistant(usage)
-    return margatroid.message:from_table({{{{type="assistant", content="answer", usage=usage}}}})
+    return margatroid.message:assistant({{content="answer", usage=usage}})
 end
 assert(maybe_compact(assistant()) == false)
 local needed = maybe_compact(assistant({{input_tokens = {tokens}, output_tokens = 0}}))
