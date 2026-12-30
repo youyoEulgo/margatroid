@@ -1,5 +1,7 @@
 # 安装 Margatroid
 
+[English](en/install.md) · 简体中文
+
 ## Windows 安装包
 
 如果你已有 `Margatroid-<版本>-windows-x64-setup.exe`，运行安装程序，选择安装位置。安装完成后，从开始菜单打开 **Margatroid**。桌面端会启动本机服务并打开工作台。

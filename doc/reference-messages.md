@@ -1,5 +1,7 @@
 # 消息与表达式参考
 
+[English](en/reference-messages.md) · 简体中文
+
 ## Execution 消息值
 
 `margatroid.message` 的 `user`、`system`、`assistant` 接受文本或对应字段表，`tool_call` 接受工具回执字段表。类型由构造器确定，不传 `type`。`sequence` 接受由单条消息组成的 Lua 数组。构造、组合和字段读取都在本地完成。

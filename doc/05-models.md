@@ -1,5 +1,7 @@
 # 第五章：模型与推理
 
+[English](en/05-models.md) · 简体中文
+
 第一章里，你给 `deepseek-flash` 起了个名字 `deepseek`。这次用同一个模型和 API Key，再配一个关闭思考模式的选项 `deepseek-quick`，方便翻译、改标题时直接切换。
 
 ## 1. 找到模型设置

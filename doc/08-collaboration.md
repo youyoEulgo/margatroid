@@ -1,5 +1,7 @@
 # 第八章：多 Agent 协作
 
+[English](en/08-collaboration.md) · 简体中文
+
 写 README 时，你可以直接说：
 
 > 帮我把 README 翻译成英文，再检查一下拼写。

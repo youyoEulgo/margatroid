@@ -1,5 +1,7 @@
 # Margatroid
 
+[English](README.en.md) · 简体中文
+
 Margatroid 是一个在本机运行的 AI 助手框架。选一个项目目录，接入你常用的模型，就可以在浏览器或桌面端让助手读代码、修改文件、运行命令。
 
 ## 特点
@@ -19,6 +21,8 @@ Margatroid 是一个在本机运行的 AI 助手框架。选一个项目目录�
 3. 点击工作区名称旁的 **+**，启动 **Assistant**。在对话框下方选择模型，试着问：“这个项目从哪个文件开始运行？”
 
 第一次配置模型？[图文教程](doc/01-first-assistant.md) 以 DeepSeek 为例，从申请 API Key 讲到收到第一条回复。
+
+在 **Settings → Connection → Language** 中选择 **简体中文**，即可切换界面语言，不会修改对话内容。
 
 ## 文档
 

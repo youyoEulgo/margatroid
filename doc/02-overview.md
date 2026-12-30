@@ -1,5 +1,7 @@
 # 第二章：认识 Margatroid
 
+[English](en/02-overview.md) · 简体中文
+
 上一章，你和 Assistant 打了个招呼。这次请它读一份文件，看看它是怎么找到答案的。
 
 ## 1. 看看你正在和谁对话

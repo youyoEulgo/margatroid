@@ -1,5 +1,7 @@
 # 第一章：启动你的第一个 Assistant
 
+[English](en/01-first-assistant.md) · 简体中文
+
 ## 1. 准备 API
 
 以 DeepSeek 为例，登录 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)，创建一个 API Key，复制并保存到密码管理器。确认账户有可用余额。
@@ -25,6 +27,8 @@
 打开[安装指南](install.md)，按你的操作系统选择安装方式。Windows 桌面端启动后会自动打开工作台。如果你从终端启动服务，请保持终端打开，在浏览器访问它显示的地址，默认为 [http://127.0.0.1:3939](http://127.0.0.1:3939)。
 
 左上角显示 **Connected** 后，点击右上角的设置按钮。
+
+如果习惯使用中文，在 **Connection → Language** 中选择 **简体中文**。设置会立即生效，无需重新连接。下文和截图使用英文界面。
 
 ![工作台右上角的设置按钮](images/01/top.png)
 

@@ -1,5 +1,7 @@
 # WebSocket API
 
+[English](en/reference-websocket.md) · 简体中文
+
 ## 接口目录
 
 ```text

@@ -1,5 +1,7 @@
 # Margatroid 文档
 
+[English](en/README.md) · 简体中文
+
 ## 快速上手
 
 第一次使用请从第 1 章开始。如果只想查安装命令、更新方法或数据目录，请看[安装指南](install.md)。
