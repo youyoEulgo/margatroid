@@ -154,7 +154,6 @@ const channelLabel = computed(() => {
   return t('No agent selected');
 });
 const uiState = computed(() => {
-  if (!selectedAgent.value) return t('Choose an agent to load its Driver UI.');
   if (agentUiLoading.value) return t('Loading Driver UI…');
   if (agentUiError.value) return agentUiError.value;
   if (!agentUiBundle.value) return t('No Driver UI.');
@@ -541,7 +540,7 @@ onBeforeUnmount(() => {
           :aria-selected="viewMode === 'driver'"
           @click="viewMode = 'driver'"
         >
-          <Bot :size="13" /> {{ t('Driver') }}
+          <Bot :size="13" /> {{ t('Agent') }}
         </button>
         <button
           type="button"
@@ -649,7 +648,7 @@ onBeforeUnmount(() => {
           <div v-else class="shell-empty">
             <div class="empty-icon"><MessageSquare :size="22" /></div>
             <strong>{{ channelLabel }}</strong>
-            <span>{{ driverDocumentError ? t('Driver UI failed to load') : uiState }}</span>
+            <span v-if="selectedAgent">{{ driverDocumentError ? t('Driver UI failed to load') : uiState }}</span>
             <span v-if="!selectedAgent && !workspaces.length" class="shell-empty-hint">
               <UsersRound :size="14" /> {{ t('Start a workspace from the sidebar.') }}
             </span>

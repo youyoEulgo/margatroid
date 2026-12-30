@@ -173,7 +173,6 @@ onMounted(async () => {
     <div v-if="!selectedAgent" class="shell-empty">
       <div class="empty-icon"><Boxes :size="22" /></div>
       <strong>{{ t('No agent selected') }}</strong>
-      <span>{{ t('Select an Agent to inspect its resources.') }}</span>
     </div>
     <template v-else>
       <div class="info-scroll">

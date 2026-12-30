@@ -42,7 +42,6 @@ export default {
   '{count} routes': '{count} 条路由',
   'Edit TOML': '编辑 TOML',
   'Edit form': '编辑表单',
-  'Global daemon model routes. Every route needs a unique id, provider/API pair, base URL and valid credentials. The composer lists route ids.': '所有工作区共享模型路由。请为每条路由设置唯一的 ID、匹配的提供商和 API 类型、服务地址及凭据。在对话框下方按路由 ID 选择模型。',
   'The model file changed outside this editor.': '模型文件已在此编辑器之外被修改。',
   'Use server version': '使用服务器版本',
   'Model configuration sync failed: {error}': '模型配置同步失败：{error}',

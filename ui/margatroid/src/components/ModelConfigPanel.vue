@@ -449,9 +449,6 @@ async function save() {
         </button>
       </div>
     </div>
-    <p class="field-hint">
-      {{ t('Global daemon model routes. Every route needs a unique id, provider/API pair, base URL and valid credentials. The composer lists route ids.') }}
-    </p>
     <p v-if="externalChange" class="model-config-notice" role="status">
       {{ t('The model file changed outside this editor.') }}
       <button type="button" class="text-button" @click="useServerVersion">
