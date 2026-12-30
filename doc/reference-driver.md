@@ -52,6 +52,8 @@ HostError                       * HostError
 
 `margatroid:create_agent(options)` 使用与 `margatroid.agent:create` 相同的创建参数，返回带有只读 `address` 和 `run` 的 Agent 句柄。宿主仍核对实际任务、目标和执行实例；句柄不能用来指定任意地址。当前一个任务有多个候选目标时拒绝执行。
 
+独立 Lua VM 和已有 Agent 中的工具可用 `margatroid:current_agent()` 取得当前执行来源的句柄。它不接受地址，不创建 Agent，也不改变宿主绑定；在 Workspace 启动的 Driver 中，请使用 `create_agent` 的返回值。
+
 `margatroid.execution` 下的方法只构造命令。`agent:run(command)` 才向目标队列提交一次，等待并直接返回结果。宿主失败抛出结构化错误，按需使用 `pcall(agent.run, agent, command)` 捕获。参数错误可能在构造时就抛出。
 
 ```lua

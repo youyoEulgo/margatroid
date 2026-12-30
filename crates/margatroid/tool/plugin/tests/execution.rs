@@ -402,7 +402,7 @@ frame({'type': 'stopped', 'result': {'Ok': None}, 'cleanup_proven': True})
 }
 
 #[test]
-fn worker_message_handles_and_effect_pipeline() {
+fn worker_message_references_and_explicit_calls() {
     use margatroid_message::{AgentMessage, MessageSequence, PageSource};
     use mcl_core::{
         EffectStep, HostAction, HostOutput, MclSource, MessageAction, MessageFailure,
@@ -422,6 +422,7 @@ fn worker_message_handles_and_effect_pipeline() {
     let mut fixture = Fixture::new();
     let owner = fixture.agent;
     let calls = Arc::new(Mutex::new(Vec::new()));
+    let invoked = calls.clone();
     let seen = calls.clone();
     fixture.app.world_mut().insert_resource(MessageGateway::new(move |call| {
         assert_eq!(call.target, owner);
@@ -433,14 +434,21 @@ fn worker_message_handles_and_effect_pipeline() {
                 let input = MessageSequence::deferred(Arc::new(Pages), 2);
                 expr.eval(&[(Reference::Block("ctx".into()),input.index(0).unwrap()), (Reference::Block("broken".into()), input)].into()).map_err(|e| MessageFailure::new("Missing",e.to_string()))
             }
-            MessageAction::Execute(step,msg) => {
-                calls.push(step.name());
-                match step.as_ref() {
+            _=>panic!("expected eval"),
+        };
+        call.reply.send(result).unwrap();
+    }).with_host(move |call| {
+        assert_eq!(call.target, owner);
+        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
+        let result = match call.action {
+            HostAction::Invoke{step,input:mcl_core::MessageInput::Messages(msg)} => {
+                invoked.lock().unwrap().push(step.name());
+                match step {
                     EffectStep::Inference{turn,..} => {
                         assert_eq!(turn.as_deref(),Some("turn"));
                         assert_eq!(msg.len(),1);
                         assert!(!msg.is_materialized());
-                        Ok(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap())
+                        Ok(HostOutput::Message(serde_json::from_value(json!([{"type":"assistant","content":"answer","stop_reason":"completed"}])).unwrap()))
                     }
                     EffectStep::ToolCall{..} => {
                         assert_eq!(json!(msg)[0]["content"],"answer");
@@ -448,59 +456,52 @@ fn worker_message_handles_and_effect_pipeline() {
                     }
                 }
             }
+            HostAction::Materialize(msg)=> msg.export_json().map(HostOutput::Value).map_err(|e|MessageFailure::new("ReadFailed",e)),
+            HostAction::Notify(v) => {assert_eq!(v,json!({"done":true}));Ok(HostOutput::Value(Value::Null))},
+            HostAction::SetDriverState(Some(v)) => {assert_eq!(v,json!([1,2]));Ok(HostOutput::Value(Value::Null))},
+            HostAction::SetDriverState(None) => Ok(HostOutput::Value(Value::Null)),
+            other => panic!("unexpected action {other:?}"),
         };
         call.reply.send(result).unwrap();
-    }).with_host(move |call| {
-        assert_eq!(call.target, owner);
-        assert!(matches!(&call.source, MclSource::Entity{ entity, instance:Some(id), .. } if *entity==owner && id.starts_with("task-instance:")));
-        match call.action {
-            HostAction::Notify(v) => assert_eq!(v, json!({"done":true})),
-            HostAction::SetDriverState(Some(v)) => assert_eq!(v, json!([1,2])),
-            HostAction::SetDriverState(None) => (),
-            other => panic!("unexpected action {other:?}"),
-        }
-        call.reply.send(Ok(HostOutput::Value(Value::Null))).unwrap();
     }));
     fixture.tool("messages",r#"
         function execute()
-            local m = margatroid.mcl
+            local agent, exc, m = margatroid:current_agent(), margatroid.execution, margatroid.message
             local ctx = m:expression('ctx')
-            local opts = {turn='turn'}
-            local infer = m:effect('inference',opts)
-            opts.turn='changed'
-            local tools = m:effect('toolcall')
-            local result = (ctx+ctx):slice(1,nil)[-1]:eval()
-            local msg, err = result:unwrap()
-            assert(not err and msg:len()==1 and not msg:empty())
-            local t, failure=msg:to_table():unwrap()
-            assert(not failure and msg:kind()=='user' and msg:content()=='input')
+            local refs = agent:run(exc.message:eval((ctx+ctx):slice(1,nil)))
+            assert(refs:len()==1 and not refs:empty())
+            local msg = agent:run(exc.message:materialize(refs[-1]))
+            assert(msg:kind()=='user' and msg:content()=='input')
             assert(not msg:has_data() and not msg:has_reasoning())
-            local function success(v,e) assert(v==true and e==nil) end
-            success(margatroid.agent:set_driver_state({1,2}))
-            success(margatroid.agent:set_driver_state(nil))
-            success(margatroid.agent:notify({done=true}))
-            local imported=margatroid.message:from_table(t)
-            t[1].content='changed'
-            assert(result:unwrap():to_table():unwrap()[1].content=='input')
-            assert((msg+imported):slice(1,nil)[0]:to_table():unwrap()[1].content=='input')
-            for i=1,1100 do local temporary = msg[0] end
-            assert(not pcall(function() return msg[1] end))
+            agent:run(exc.driver:set_state({1,2}))
+            agent:run(exc.driver:set_state(nil))
+            agent:run(exc.driver:notify({done=true}))
+            local fields=msg:to_table()
+            fields.content='changed'
+            assert(msg:content()=='input')
+            assert((msg+msg):slice(1,nil)[0]:content()=='input')
+            for i=1,1100 do local temporary = refs[0] end
+            assert(not pcall(function() return refs[1] end))
             assert(not pcall(function() return msg+ctx end))
-            assert(not pcall(function() return margatroid.message:from_table({{type='user',content='x',sequence=1}}) end))
-            assert(margatroid.message:from_table({}):empty())
-            local out,failure=msg:run(infer >> tools >> infer):unwrap()
-            assert(not out and failure.stage=='toolcall' and failure.step==2 and failure.retryable and failure.details.code==42)
+            assert(not pcall(function() m:user({content='x',sequence=1}) end))
+            assert(m:sequence({}):empty())
+            local opts={turn='turn'}
+            local infer=exc.inference:call(refs,opts)
+            opts.turn='changed'
+            local reply=agent:run(infer)
+            local ok,failure=pcall(agent.run,agent,exc.tools:call(reply))
+            assert(not ok and failure.stage=='toolcall' and failure.retryable and failure.details.code==42)
             assert(failure.request_id=='host-id')
-            local answer=assert(msg:run(infer):unwrap())
+            local answer=agent:run(infer)
             assert(answer:stop_reason()=='completed' and not answer:has_tool_calls() and answer:usage()==nil)
-            local broken=assert(m:expression('broken'):eval():unwrap())
+            local broken=agent:run(exc.message:eval(m:expression('broken')))
             assert(broken:len()==2 and not broken:empty())
-            local rows, reason=broken[1]:to_table():unwrap()
-            assert(not rows and reason.message:find('missing page'))
+            local loaded, reason=pcall(agent.run,agent,exc.message:materialize(broken[1]))
+            assert(not loaded and reason.message:find('missing page'))
             assert(not pcall(function() return broken[1]:content() end))
             assert(not pcall(function() return broken:has_data() end))
-            local missing, e=m:expression('absent'):eval():unwrap()
-            assert(not missing and e.stage=='eval' and e.kind=='Missing' and e.step==nil)
+            local found, e=pcall(agent.run,agent,exc.message:eval(m:expression('absent')))
+            assert(not found and e.stage=='eval' and e.kind=='Missing' and e.step==nil)
             margatroid.task:return_result('ok')
         end
     "#);

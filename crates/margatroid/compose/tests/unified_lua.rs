@@ -21,24 +21,22 @@ function execute(args)
  local context=margatroid.context
  assert(context.temp_dir==nil and context.data_dir==nil)
  assert(not pcall(function()margatroid.agent:create({owner='forged',node_name='invalid'})end))
- local agent=margatroid.agent:create({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=args.config_path or context.resource_dir..'/setting.toml',ui_path=args.ui_path or context.resource_dir..'/ui'})
+ local agent=margatroid:create_agent({node_name=args.node_name,alias=args.alias,project_root=context.project_root,config_path=args.config_path or context.resource_dir..'/setting.toml',ui_path=args.ui_path or context.resource_dir..'/ui'})
  local function user(content)
-  return margatroid.message:from_table({{type='user',content=content}})
+  return margatroid.message:user(content)
  end
  assert(type(margatroid.agent:data_dir(agent.address))=='string')
  assert(not pcall(function()margatroid.agent:data_dir()end))
- local created,err=margatroid.block:create('saved')
- assert(created==true and not err)
- local bad,failure=margatroid.block:create('invalid',{temporary=true})
- assert(not bad and type(failure.message)=='string')
- assert(margatroid.block:create('visits'))
- local previous=assert(margatroid.mcl:expression('visits'):eval():unwrap()):to_table():unwrap()
- assert(margatroid.block:append('visits',user(tostring(#previous+1))))
- assert(margatroid.agent:ready())
- if args.append then assert(margatroid.block:append('saved',user(args.append))) end
+ local exc=margatroid.execution
+ agent:run(exc.block:create('saved'))
+ assert(not pcall(function() exc.block:create('invalid',{temporary=true}) end))
+ agent:run(exc.block:create('visits'))
+ local previous=agent:run(exc.message:eval(margatroid.message:expression('visits')))
+ agent:run(exc.block:append('visits',user(tostring(previous:len()+1))))
+ agent:run(exc.driver:ready())
+ if args.append then agent:run(exc.block:append('saved',user(args.append))) end
  if args.model then
-  local result,err=margatroid.inference:set_model({model='offline'})
-  assert(result==true and not err)
+  agent:run(exc.inference:set_model({model='offline'}))
   local model=margatroid.agent:info(agent.address).model
   assert(model.id=='offline' and model.context_window_tokens==128000)
  end
@@ -236,8 +234,8 @@ fn nested_creators_own_actual_task_identity_and_close_descendants(runner: PathBu
     let path = h.driver(
         "shared",
         &DRIVER.replace(
-            "assert(margatroid.agent:ready())",
-            "assert(margatroid.agent:ready())\n margatroid:log('warn',agent.address,{attempt=2,total=5})",
+            "agent:run(exc.driver:ready())",
+            "agent:run(exc.driver:ready())\n margatroid:log('warn',agent.address,{attempt=2,total=5})",
         ),
     );
     let parent = h.start(
@@ -472,6 +470,22 @@ end
 "#,
     );
     let agent = h.start(h.workspace, &path, json!({"node_name":"atomic"}));
+    let inspect = h.driver(
+        "inspect",
+        r#"
+function configure() return {timeout_ms=0} end
+function execute()
+    local current = margatroid:current_agent()
+    assert(current.address == '/demo/atomic')
+    assert(not pcall(function() margatroid:current_agent('/demo/other') end))
+    local exc = margatroid.execution
+    local last = current:run(exc.message:eval(margatroid.message:expression('recent[len-1]')))
+    margatroid.task:return_result(current:run(exc.message:materialize(last)):content())
+end
+"#,
+    );
+    let result = h.execute(agent, &inspect, json!({})).unwrap();
+    assert_eq!(result.content, "nothing to call");
     h.stop(agent);
     h.close();
 }

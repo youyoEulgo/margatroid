@@ -198,11 +198,30 @@ impl UserData for Agent {
 impl Agent {
     pub(super) async fn create(lua: Lua, callbacks: Callbacks, args: MultiValue) -> Result<Self> {
         let create = callback(&callbacks, "agent_create")?;
-        let submit = callback(&callbacks, "execution_run")?;
+        let run = Self::runner(&lua, &callbacks)?;
+        let row: mlua::Table = create.call_async(args).await?;
+        let address = row.get::<String>("address")?;
+        Ok(Self { address, run })
+    }
+    pub(super) fn current(lua: &Lua, host: &super::Margatroid) -> Result<Self> {
+        let context = &host.definition.context;
+        let address = match host.definition.kind {
+            super::HostKind::Tool => &context["agent_info"]["address"],
+            super::HostKind::Driver => &context["task_address"],
+        }
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::runtime("no current Agent"))?;
+        Ok(Self {
+            address: address.to_owned(),
+            run: Self::runner(lua, &host.callbacks)?,
+        })
+    }
+    fn runner(lua: &Lua, callbacks: &Callbacks) -> Result<Function> {
+        let submit = callback(callbacks, "execution_run")?;
         // Throw in Lua, not across a Rust callback: pcall must get the error table.
-        let run = lua
-            .load(
-                r#"
+        lua.load(
+            r#"
             local submit, raise, meta = ...
             return function(self, ...)
                 local value, err = submit(self, ...)
@@ -213,15 +232,12 @@ impl Agent {
                 return value
             end
         "#,
-            )
-            .call((
-                submit,
-                lua.globals().get::<Function>("error")?,
-                lua.globals().get::<Function>("setmetatable")?,
-            ))?;
-        let row: mlua::Table = create.call_async(args).await?;
-        let address = row.get::<String>("address")?;
-        Ok(Self { address, run })
+        )
+        .call((
+            submit,
+            lua.globals().get::<Function>("error")?,
+            lua.globals().get::<Function>("setmetatable")?,
+        ))
     }
 }
 

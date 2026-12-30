@@ -940,6 +940,10 @@ impl UserData for Margatroid {
         }
     }
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("current_agent", |lua, this, values| {
+            let [] = args(values)?;
+            execution::Agent::current(lua, this)
+        });
         methods.add_async_method("create_agent", |lua, this, args: MultiValue| async move {
             execution::Agent::create(lua, this.callbacks.clone(), args).await
         });

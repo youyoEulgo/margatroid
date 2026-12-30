@@ -191,6 +191,7 @@ impl Fixture {
                                 .unwrap();
                             Ok(HostOutput::Value(json!(true)))
                         }
+                        HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
                         HostAction::Create { .. }
                         | HostAction::Snapshot { .. }
                         | HostAction::Snapshots
@@ -861,40 +862,67 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
                     .eval(&[(Reference::Block("ctx".into()), input)].into())
                     .unwrap())
             }
-            MessageAction::Execute(step, input) => {
-                assert_eq!(step.name(), "inference");
-                assert_eq!(serde_json::to_value(input).unwrap()[0]["content"], "hello");
-                Err(MessageFailure {
-                    request_id: Some("host-id".into()),
-                    kind: "Busy".into(),
-                    message: "try again".into(),
-                    retryable: true,
-                    details: Some(json!({"delay": 2})),
-                })
-            }
+            _ => panic!("expected evaluation"),
         };
         call.reply.send(result).unwrap();
+    })
+    .with_host({
+        let recorded = calls.clone();
+        move |call| {
+            let MclSource::Entity {
+                entity,
+                address,
+                instance,
+            } = call.source
+            else {
+                panic!()
+            };
+            assert_eq!((entity, call.target), (owner, owner));
+            assert_eq!(address, "/test/runtime");
+            assert!(!call.cancel.is_cancelled());
+            recorded.lock().unwrap().push((call.id, instance.unwrap()));
+            let result = match call.action {
+                HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
+                HostAction::Invoke {
+                    step,
+                    input: mcl_core::MessageInput::Messages(input),
+                } => {
+                    assert_eq!(step.name(), "inference");
+                    assert_eq!(serde_json::to_value(input).unwrap()[0]["content"], "hello");
+                    Err(MessageFailure {
+                        request_id: Some("host-id".into()),
+                        kind: "Busy".into(),
+                        message: "try again".into(),
+                        retryable: true,
+                        details: Some(json!({"delay": 2})),
+                    })
+                }
+                _ => panic!("unexpected operation"),
+            };
+            call.reply.send(result).unwrap();
+        }
     });
     fixture.app.world_mut().insert_resource(gateway);
     let instance = fixture
         .start(
             r#"
-        local m = margatroid.mcl
-        local msg = assert(m:expression('ctx'):eval():unwrap())
-        local out, err = msg:run(m:effect('inference')):unwrap()
-        assert(not out and err.stage == 'inference' and err.step == 1)
+        local agent, exc = margatroid:current_agent(), margatroid.execution
+        assert(agent.address == '/test/runtime')
+        assert(not pcall(function() margatroid:current_agent('/other') end))
+        local refs = agent:run(exc.message:eval(margatroid.message:expression('ctx')))
+        local ok, err = pcall(agent.run, agent, exc.inference:call(refs))
+        assert(not ok and err.stage == 'inference' and err.step == nil)
         assert(err.kind == 'Busy' and err.message == 'try again')
         assert(err.request_id == 'host-id')
         assert(err.retryable and err.details.delay == 2)
-        local rows, failure = msg:to_table():unwrap()
-        assert(not failure and margatroid.message:from_table(rows):len() == 1)
+        assert(agent:run(exc.message:materialize(refs))[0]:content() == 'hello')
     "#,
         )
         .await
         .unwrap();
     fixture.close().await;
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_ne!(calls[0].0, calls[1].0);
     assert!(calls.iter().all(|(_, id)| id == &instance.start_id));
 }
@@ -903,22 +931,23 @@ async fn standalone_message_gateway_uses_current_vm_identity() {
 async fn mcl_failures_are_values_and_same_vm_continues_until_explicit_stop() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture.start(r#"
+        local agent, exc = margatroid:current_agent(), margatroid.execution
         for block, kind in pairs({rejected='EffectFailed', cancelled='Cancelled', lost='CleanupFailed'}) do
-            local result, err = margatroid.mcl:expression(block):eval():unwrap()
+            local result, err = pcall(agent.run,agent,exc.message:eval(margatroid.message:expression(block)))
             assert(not result and err.stage == 'eval' and err.kind == kind)
             assert(type(err.message) == 'string' and not err.retryable)
         end
         local cleared, failure = margatroid.block:clear('missing')
         assert(not cleared and failure.stage == 'host' and failure.kind == 'MissingBlock')
         for _, args in ipairs({{}, {''}, {true}, {'ctx', 'extra'}}) do
-            assert(not pcall(function() margatroid.mcl:expression(table.unpack(args)) end))
+            assert(not pcall(function() margatroid.message:expression(table.unpack(args)) end))
         end
         local cycle = {}; cycle.self = cycle
         for _, invalid in ipairs({{[2]=true}, function() end, cycle}) do
-            assert(not pcall(function() margatroid.message:from_table(invalid) end))
+            assert(not pcall(function() margatroid.message:sequence(invalid) end))
         end
-        local result = assert(margatroid.mcl:expression('ctx'):eval():unwrap())
-        assert(result:to_table():unwrap()[1].content == 'after error')
+        local result = agent:run(exc.message:eval(margatroid.message:expression('ctx')))
+        assert(agent:run(exc.message:materialize(result))[0]:content() == 'after error')
         assert(margatroid.agent:ready())
         while true do margatroid:wait('/test/runtime') end
     "#).await.unwrap();

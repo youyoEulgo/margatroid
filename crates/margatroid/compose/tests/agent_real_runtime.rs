@@ -36,25 +36,24 @@ fn worker_evaluates_typed_messages_and_reports_effect_errors() {
         "[[messages]]\ntype='system'\ncontent='fixture system'\n",
     );
     let script = DRIVER.replace(
-        " assert(margatroid.agent:ready())",
+        " agent:run(exc.driver:ready())",
         r#"
- local mcl = margatroid.mcl
- local expr = mcl:expression('@message:probe/sys:dev + visits')
- local snapshot, err = expr:eval():unwrap()
- assert(not err and snapshot:len() == 2)
- assert(margatroid.block:set('visits', margatroid.message:from_table({})))
- assert(snapshot[-1]:to_table():unwrap()[1].content == '1')
- local edited = assert(expr:eval():unwrap())
- assert(edited:len() == 1 and edited:to_table():unwrap()[1].content == 'fixture system')
- local missing, failure = mcl:expression('absent'):eval():unwrap()
- assert(not missing and failure.stage == 'eval')
- local answer = margatroid.message:from_table({{type='assistant', content='done'}})
- local tools = mcl:effect('toolcall')
- local empty = assert(answer:run(tools):unwrap())
- assert(empty:empty())
- local response, reason = snapshot:run(mcl:effect('inference') >> tools):unwrap()
- assert(not response and reason.stage == 'inference' and reason.step == 1)
- assert(margatroid.agent:ready())"#,
+ local msg = margatroid.message
+ local expr = msg:expression('@message:probe/sys:dev + visits')
+ local select = exc.message:eval(expr)
+ local snapshot = agent:run(select)
+ assert(snapshot:len() == 2)
+ agent:run(exc.block:clear('visits'))
+ assert(agent:run(exc.message:materialize(snapshot[-1])):content() == '1')
+ local edited = agent:run(select)
+ assert(edited:len() == 1 and agent:run(exc.message:materialize(edited[0])):content() == 'fixture system')
+ local ok, failure = pcall(agent.run, agent, exc.message:eval(msg:expression('absent')))
+ assert(not ok and failure.stage == 'eval')
+ local answer = msg:assistant('done')
+ assert(agent:run(exc.tools:call(answer)):empty())
+ local success, reason = pcall(agent.run, agent, exc.inference:call(snapshot))
+ assert(not success and reason.stage == 'inference')
+ agent:run(exc.driver:ready())"#,
     );
     let driver = h.driver("typed", &script);
     let agent = h.start(h.workspace, &driver, json!({"node_name":"typed"}));
