@@ -35,18 +35,33 @@
       if (!href) return;
       event.preventDefault();
       const menu = doc.createElement('dialog');
-      menu.style.cssText = `position:fixed; margin:0; padding:4px; border:1px solid #8886;
-        border-radius:10px; background:Canvas; color:CanvasText; color-scheme:light dark;
-        box-shadow:0 6px 24px #0003; font:14px system-ui`;
+      menu.className = 'mg-link-menu';
+      const style = doc.createElement('style');
+      // Custom Driver documents may not load the workbench theme.
+      style.textContent = `
+        .mg-link-menu {
+          position:fixed; margin:0; padding:4px; border:1px solid var(--mg-border, #8884);
+          border-radius:10px; background:var(--mg-bg-elevated, Canvas);
+          color:var(--mg-text-primary, CanvasText); color-scheme:light dark;
+          box-shadow:var(--mg-shadow-card, 0 6px 24px #0003);
+          font:13px var(--mg-font-sans, system-ui);
+        }
+        .mg-link-menu::backdrop { background:transparent; }
+        .mg-link-menu button {
+          display:block; width:100%; text-align:left; padding:8px 12px; appearance:none;
+          background:transparent; color:inherit; border:0; border-radius:6px;
+          font:inherit; cursor:pointer;
+        }
+        .mg-link-menu button:is(:hover, :focus-visible) {
+          outline:none; background:var(--mg-bg-hover, #8883);
+        }
+      `;
+      menu.append(style);
       menu.setAttribute('aria-label', '链接操作');
       function item(label, action) {
         const button = doc.createElement('button');
         button.type = 'button';
-        button.style.cssText = `display:block; width:100%; text-align:left; padding:7px 12px;
-          background:transparent; color:inherit; border:0; border-radius:6px; font:inherit`;
         button.textContent = label;
-        button.onmouseenter = () => button.style.background = '#8883';
-        button.onmouseleave = () => button.style.background = 'transparent';
         button.onclick = e => {
           if (!e.isTrusted) return;
           menu.close();

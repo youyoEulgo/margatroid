@@ -78,15 +78,31 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
         <Check v-if="active === option.alias" :size="14" aria-label="Active" />
       </button>
     </div>
-    <dialog ref="warning" aria-labelledby="sandbox-warning" aria-describedby="sandbox-risk"
-      @keydown.esc.stop @close="pendingTarget = undefined">
-      <h3 id="sandbox-warning">Disable the sandbox for this Agent?</h3>
-      <p id="sandbox-risk">Future tools will run directly with the host user's permissions.
-        This choice will also be saved for restart. Running tools are unchanged.</p>
-      <footer>
-        <button type="button" autofocus @click="warning?.close()">Cancel</button>
-        <button type="button" class="disable" @click="confirmDirect"
-          :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'">
+    <dialog
+      ref="warning"
+      class="dialog sandbox-warning"
+      aria-labelledby="sandbox-warning"
+      aria-describedby="sandbox-risk"
+      @keydown.esc.stop
+      @close="pendingTarget = undefined"
+    >
+      <header class="dialog-header">
+        <h2 id="sandbox-warning" tabindex="-1" autofocus>Disable sandbox for this Agent?</h2>
+      </header>
+      <p id="sandbox-risk">
+        New tools will run with the host user's permissions.
+        This setting persists after restart. Running tools are unaffected.
+      </p>
+      <footer class="dialog-actions">
+        <button type="button" class="secondary-button" @click="warning?.close()">
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="primary-button disable-sandbox"
+          :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'"
+          @click="confirmDirect"
+        >
           Disable sandbox
         </button>
       </footer>
@@ -109,21 +125,31 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
 .sandbox-choice[aria-pressed="true"] svg { color: var(--mg-brand); }
 .sandbox-choice.direct :is(code, svg) { color: var(--mg-error); }
 .sandbox-choice:disabled { opacity: .6; cursor: default; }
-p { margin-top: 10px; overflow-wrap: anywhere; }
-dialog {
-  width: min(380px, 90vw);
+p[role="status"] { margin-top: 10px; overflow-wrap: anywhere; }
+.sandbox-warning {
+  width: min(400px, 100vw - 32px);
   margin: auto;
-  padding: 20px;
-  border: 1px solid var(--mg-border);
-  border-radius: 14px;
-  background: var(--mg-bg-elevated);
   color: var(--mg-text-primary);
-  font-size: 14px;
-  line-height: 1.5;
   white-space: normal;
 }
-dialog::backdrop { background: rgb(0 0 0 / 40%); }
-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-footer button { background: var(--mg-bg-active); padding: 7px 12px; border-radius: 8px; }
-footer .disable { background: #b42318; color: white; }
+.sandbox-warning::backdrop {
+  background: rgba(15, 17, 21, 0.42);
+  backdrop-filter: blur(3px);
+}
+.dialog-header { margin-bottom: 10px; }
+.dialog-header h2 { margin: 0; outline: none; }
+#sandbox-risk {
+  margin: 0;
+  color: var(--mg-text-secondary);
+  font-size: 14px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.dialog-actions { flex-wrap: wrap; }
+.dialog-actions button { appearance: none; border: 0; }
+.secondary-button { background: var(--mg-bg-hover); }
+.secondary-button:hover { background: var(--mg-bg-active); }
+.primary-button.disable-sandbox { background: color-mix(in srgb, var(--mg-error) 80%, black); }
+.disable-sandbox:hover:not(:disabled) { background: color-mix(in srgb, var(--mg-error) 70%, black); }
+.disable-sandbox:disabled { opacity: .55; cursor: default; }
 </style>
