@@ -97,6 +97,7 @@ impl Commands {
         use HostAction::*;
         let ok = HostOutput::Value(json!(true));
         match action {
+            Materialize(messages) => return Ok(HostOutput::Value(json!(messages))),
             ConfigGet => {
                 self.visit("config.get")?;
                 if std::mem::take(&mut self.malformed_config) {

@@ -230,9 +230,9 @@ function execute(argument)
 
     -- Recheck the persisted tail at dequeue time, not a stale UI snapshot.
     local function can_continue()
-        local messages = evaluate(msg:expression("history + compact + recent"))
+        local messages = agent:run(exc.message:eval(msg:expression("history + compact + recent")))
         if messages:empty() then return false end
-        local last = messages[-1]
+        local last = agent:run(exc.message:materialize(messages[-1]))
         return last:kind() ~= "assistant" or last:stop_reason() ~= "completed"
     end
 

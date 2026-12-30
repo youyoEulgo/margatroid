@@ -137,3 +137,96 @@ pub(super) fn construct(lua: &Lua, name: &str, values: MultiValue) -> Result<Val
     lua.create_userdata(Message(Arc::new(message)))
         .map(Value::UserData)
 }
+
+/// One immutable window into a VM sequence or a runner lease. Selecting a row
+/// never requests its body, allocates another remote handle, or submits work.
+#[derive(Clone)]
+pub struct View {
+    pub source: AnyUserData,
+    pub start: usize,
+    pub end: usize,
+}
+struct MessageRef(View);
+struct SequenceRef(View);
+impl UserData for MessageRef {}
+impl UserData for SequenceRef {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("len", |_, this, values| {
+            let [] = args(values)?;
+            Ok(this.0.end - this.0.start)
+        });
+        m.add_method("empty", |_, this, values| {
+            let [] = args(values)?;
+            Ok(this.0.start == this.0.end)
+        });
+        m.add_meta_method(MetaMethod::Index, |_, this, key| {
+            let view = &this.0;
+            let i = integer(key)?;
+            let index = if i < 0 {
+                view.end as i128
+            } else {
+                view.start as i128
+            } + i128::from(i);
+            if !(view.start as i128..view.end as i128).contains(&index) {
+                return Err(Error::runtime("message index out of bounds"));
+            }
+            Ok(MessageRef(View {
+                source: view.source.clone(),
+                start: index as usize,
+                end: index as usize + 1,
+            }))
+        });
+        m.add_method("slice", |_, this, values| {
+            let (a, b) = bounds(values)?;
+            let view = &this.0;
+            let pivot = |i: i64| {
+                let base = if i < 0 { view.end } else { view.start };
+                (base as i128 + i128::from(i)).clamp(view.start as i128, view.end as i128) as usize
+            };
+            let start = a.map_or(view.start, pivot);
+            let end = b.map_or(view.end, pivot).max(start);
+            Ok(Self(View {
+                source: view.source.clone(),
+                start,
+                end,
+            }))
+        });
+    }
+}
+pub fn reference(lua: &Lua, source: AnyUserData, len: usize, single: bool) -> Result<Value> {
+    let view = View {
+        source,
+        start: 0,
+        end: len,
+    };
+    if single {
+        if len != 1 {
+            return Err(Error::runtime("expected one message reference"));
+        }
+        lua.create_userdata(MessageRef(view)).map(Value::UserData)
+    } else {
+        lua.create_userdata(SequenceRef(view)).map(Value::UserData)
+    }
+}
+pub fn view(object: &AnyUserData) -> Option<(View, bool)> {
+    if let Ok(row) = object.borrow::<MessageRef>() {
+        Some((row.0.clone(), true))
+    } else {
+        object
+            .borrow::<SequenceRef>()
+            .ok()
+            .map(|rows| (rows.0.clone(), false))
+    }
+}
+pub fn materialized(lua: &Lua, rows: serde_json::Value, single: bool) -> Result<Value> {
+    let seq: MessageSequence = serde_json::from_value(rows).map_err(Error::external)?;
+    if single {
+        let [row] = seq.items() else {
+            return Err(Error::runtime("expected one message"));
+        };
+        lua.create_userdata(Message(row.clone()))
+            .map(Value::UserData)
+    } else {
+        lua.create_userdata(Sequence(seq)).map(Value::UserData)
+    }
+}

@@ -8,6 +8,8 @@ use mlua::{
 pub type Statement = (HostOperation, Option<AnyUserData>);
 #[derive(Clone)]
 pub enum Command {
+    Evaluate(AnyUserData),
+    Materialize(super::message::View, bool),
     Single(Statement),
     Transaction(Vec<Statement>),
 }
@@ -18,7 +20,8 @@ pub struct BlockInputCheck(pub fn(&AnyUserData) -> bool);
 fn statement(lua: &Lua, key: &str, args: MultiValue) -> Result<Statement> {
     let stmt = operation(lua, key, args)?;
     if let Some(input) = &stmt.1 {
-        if !super::message::is_value(input)
+        if super::message::view(input).is_none()
+            && !super::message::is_value(input)
             && !lua
                 .app_data_ref::<BlockInputCheck>()
                 .is_some_and(|check| (check.0)(input))
@@ -58,6 +61,25 @@ impl UserData for Transaction {
 }
 
 pub(super) struct Execution;
+struct Messages;
+impl UserData for Messages {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("eval", |_, _, values| {
+            let [mlua::Value::UserData(input)] = super::args(values)? else {
+                return Err(Error::runtime("expected expression"));
+            };
+            Ok(Plan(Command::Evaluate(input)))
+        });
+        m.add_method("materialize", |_, _, values| {
+            let [mlua::Value::UserData(input)] = super::args(values)? else {
+                return Err(Error::runtime("expected message reference"));
+            };
+            let (view, single) = super::message::view(&input)
+                .ok_or_else(|| Error::runtime("expected message reference"))?;
+            Ok(Plan(Command::Materialize(view, single)))
+        });
+    }
+}
 struct Block;
 impl UserData for Block {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
@@ -82,6 +104,7 @@ macro_rules! domains {
     ($($domain:ident $name:literal { $($method:literal => $key:literal),* }),*) => {
         impl UserData for Execution {
             fn add_fields<F:UserDataFields<Self>>(fields:&mut F) {
+                fields.add_field_method_get("message",|_,_|Ok(Messages));
                 fields.add_field_method_get("block",|_,_|Ok(Block));
                 $(fields.add_field_method_get($name,|_,_|Ok($domain));)*
             }

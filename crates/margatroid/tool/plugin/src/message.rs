@@ -38,6 +38,8 @@ struct Request {
 
 #[derive(Serialize, Deserialize)]
 enum Op {
+    Evaluate(String, Vec<Token>),
+    Materialize(String, Window),
     FromTable(Value),
     Inspect(Id, String),
     Add(Id, Id),
@@ -50,13 +52,22 @@ enum Op {
 }
 
 #[derive(Serialize, Deserialize)]
+struct Window {
+    id: Id,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Serialize, Deserialize)]
 enum Input {
+    Window(Window),
     Messages(Id),
     Expression(Vec<Token>),
 }
 
 #[derive(Serialize, Deserialize)]
 enum HostReply {
+    Reference(Id, usize, bool),
     Message(Id),
     Value(Value),
     Failure(Value),
@@ -282,6 +293,14 @@ impl Session {
         self.handles.lock().unwrap().get(id)
     }
 
+    fn select(&self, window: Window) -> Result<MessageSequence, ToolError> {
+        let msg = self.get(window.id)?;
+        if window.start > window.end || window.end > msg.len() {
+            return Err(invalid("invalid message window"));
+        }
+        Ok(msg.slice(Some(window.start as i64), Some(window.end as i64)))
+    }
+
     async fn dispatch(&self, request: Request) -> Result<Value, ToolError> {
         if self.cancel.is_cancelled() {
             return Err(invalid("message session closed"));
@@ -292,13 +311,47 @@ impl Session {
             if handles.live.len() + handles.pending.len() >= MAX_HANDLES
                 && !matches!(
                     request.op,
-                    Op::Inspect(..) | Op::Host(..) | Op::BlockTransaction(..)
+                    Op::Inspect(..) | Op::Host(..) | Op::BlockTransaction(..) | Op::Materialize(..)
                 )
             {
                 return Err(invalid("message handle budget exceeded"));
             }
         }
         let msg = match request.op {
+            Op::Evaluate(expected, tokens) => {
+                let expr = expression(tokens)?;
+                let single = expr.is_single();
+                let result = async {
+                    let (gateway, source, target, _) = self.route(Some(expected)).await?;
+                    gateway
+                        .call(
+                            source,
+                            target,
+                            self.cancel.clone(),
+                            MessageAction::Evaluate(expr),
+                        )
+                        .await
+                }
+                .await;
+                let reply = match result {
+                    Ok(msg) => {
+                        let len = msg.len();
+                        HostReply::Reference(self.handles.lock().unwrap().insert(msg)?, len, single)
+                    }
+                    Err(e) => HostReply::Failure(failure("eval", None, e)),
+                };
+                return serde_json::to_value(reply).map_err(invalid);
+            }
+            Op::Materialize(expected, window) => {
+                let reply = self
+                    .submit(
+                        HostAction::Materialize(self.select(window)?),
+                        Some(expected),
+                    )
+                    .await
+                    .unwrap_or_else(|e| HostReply::Failure(failure("materialize", None, e)));
+                return serde_json::to_value(reply).map_err(invalid);
+            }
             Op::BlockTransaction(expected, ops) => {
                 use mcl_core::{BlockInput, BlockOperation};
                 if !(1..=256).contains(&ops.len()) {
@@ -312,8 +365,12 @@ impl Session {
                         Some(Input::Expression(tokens)) => {
                             Some(BlockInput::Expression(expression(tokens)?))
                         }
-                        Some(Input::Messages(id)) => {
-                            let msg = self.get(id)?;
+                        Some(input) => {
+                            let msg = match input {
+                                Input::Messages(id) => self.get(id)?,
+                                Input::Window(window) => self.select(window)?,
+                                Input::Expression(_) => unreachable!(),
+                            };
                             remaining = remaining
                                 .checked_sub(msg.len())
                                 .ok_or_else(|| invalid("transaction input too large"))?;
@@ -725,9 +782,35 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                 Ok(msg.clone())
             };
             // Retain the command (and its leases) until the host consumes the request.
+            use lua_runtime_core::host::message as typed;
+            let window = |view: typed::View| {
+                let source = remote(&view.source);
+                async move {
+                    Ok::<_, Error>(Window {
+                        id: source?.id().await?,
+                        start: view.start,
+                        end: view.end,
+                    })
+                }
+            };
             let mut uploads = Vec::new();
             let request = async {
+                let expected = || {
+                    address
+                        .clone()
+                        .ok_or_else(|| Error::runtime("missing Agent"))
+                };
                 let op = match &command {
+                    Command::Evaluate(input) => {
+                        let expr = input.borrow::<Expr>()?;
+                        if !Arc::ptr_eq(&client, &expr.0) {
+                            return Err(Error::runtime("different expression targets"));
+                        }
+                        Op::Evaluate(expected()?, expr.2.clone())
+                    }
+                    Command::Materialize(view, _) => {
+                        Op::Materialize(expected()?, window(view.clone()).await?)
+                    }
                     Command::Single((op, input)) => {
                         let id = match input {
                             Some(obj) => Some(remote(obj)?.id().await?),
@@ -755,7 +838,10 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
                                     uploads.push(lease);
                                     Some(Input::Messages(id))
                                 }
-                                Some(obj) => Some(Input::Messages(remote(obj)?.id().await?)),
+                                Some(obj) => Some(match typed::view(obj) {
+                                    Some((view, _)) => Input::Window(window(view).await?),
+                                    None => Input::Messages(remote(obj)?.id().await?),
+                                }),
                                 None => None,
                             };
                             statements.push((op.clone(), value));
@@ -780,10 +866,19 @@ pub(super) fn install(lua: &Lua, callbacks: &Table, bridge: SharedBridge) -> Lua
             };
             Ok(
                 match serde_json::from_value(result).map_err(Error::external)? {
+                    HostReply::Reference(id, len, single) => {
+                        let source = lua.create_userdata(Remote::new(client, State::Handle(id)))?;
+                        Ok(typed::reference(&lua, source, len, single)?)
+                    }
                     HostReply::Message(id) => Ok(LuaValue::UserData(
                         lua.create_userdata(Remote::new(client, State::Handle(id)))?,
                     )),
-                    HostReply::Value(value) => Ok(host_value(&lua, value)?),
+                    HostReply::Value(value) => match command {
+                        Command::Materialize(_, single) => {
+                            Ok(typed::materialized(&lua, value, single)?)
+                        }
+                        _ => Ok(host_value(&lua, value)?),
+                    },
                     HostReply::Failure(e) => Err(e),
                 },
             )

@@ -84,6 +84,11 @@ impl From<i64> for Position {
 }
 
 impl Expression {
+    /// Shape follows the final selector, never the number of rows returned.
+    pub fn is_single(&self) -> bool {
+        matches!(self.node.as_ref(), Node::Index(..))
+    }
+
     pub fn parse(text: &str) -> Result<Self, MclError> {
         if text.len() > MAX_BYTES {
             return Err(invalid("expression too long"));

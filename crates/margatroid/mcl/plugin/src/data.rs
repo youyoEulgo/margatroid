@@ -185,6 +185,23 @@ pub(crate) fn execute(
         })
     }
     match action {
+        Materialize(messages) => {
+            for entry in messages.entries() {
+                if let margatroid_message::Entry::Stored(source, _) = entry {
+                    let batch = (&*source as &dyn std::any::Any).downcast_ref::<Batch>();
+                    if !batch.is_some_and(|b| storage.same_database(&b.storage)) {
+                        return Err(MessageFailure::new(
+                            "InvalidRequest",
+                            "foreign message source",
+                        ));
+                    }
+                }
+            }
+            return messages
+                .export_json()
+                .map(HostOutput::Value)
+                .map_err(|e| MessageFailure::new("ReadFailed", e));
+        }
         BlockTransaction(operations) => write(storage, changed, |p| {
             crate::block::transaction(storage, p, operations, cancel)
         })
@@ -492,8 +509,16 @@ mod tests {
             )
             .is_err()
         );
+        assert_eq!(
+            execute(&dst, Materialize(head.clone())).unwrap_err().kind,
+            "InvalidRequest"
+        );
         storage_core::close_storage(&storage).unwrap();
         assert!(head.materialize().is_err());
+        assert_eq!(
+            execute(&storage, Materialize(head)).unwrap_err().kind,
+            "ReadFailed"
+        );
     }
 
     #[test]

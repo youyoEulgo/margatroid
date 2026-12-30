@@ -72,7 +72,7 @@ agent:run(archive)
 
 其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_state/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
 
-迁移期间，下文的旧入口仍可用；旧方法可能直接入队。推理、工具调用和独立消息求值仍使用旧接口。
+迁移期间，下文的旧入口仍可用；旧方法可能直接入队。推理和工具调用仍使用旧接口。新求值与物化入口见[消息引用](reference-mcl.md#消息引用)。
 
 ## Driver 资源
 

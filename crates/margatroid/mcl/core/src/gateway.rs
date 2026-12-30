@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub enum HostAction {
+    Materialize(MessageSequence),
     BlockTransaction(Vec<crate::BlockOperation>),
     Send(MessageSequence),
     DriverSend(Value),

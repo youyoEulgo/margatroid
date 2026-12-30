@@ -316,17 +316,46 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                 return Err(Error::runtime("different Agent target"));
             }
             let mut remaining = 65536usize;
-            let mut sequence = |object: AnyUserData| {
+            let sequence = |object: AnyUserData| {
                 let bound = object.borrow::<Bound<MessageSequence>>()?;
                 if !Arc::ptr_eq(&target, &bound.0) {
                     return Err(Error::runtime("different message targets"));
                 }
-                remaining = remaining
-                    .checked_sub(bound.1.len())
-                    .ok_or_else(|| Error::runtime("too many input messages"))?;
                 Ok(bound.1.clone())
             };
+            use lua_runtime_core::host::message as typed;
+            let select = |v: typed::View| -> Result<MessageSequence> {
+                let source = v.source.borrow::<Bound<MessageSequence>>()?;
+                if !Arc::ptr_eq(&target, &source.0) {
+                    return Err(Error::runtime("different message targets"));
+                }
+                Ok(source.1.slice(Some(v.start as i64), Some(v.end as i64)))
+            };
             let action = match command {
+                Command::Evaluate(input) => {
+                    let expr = input.borrow::<Bound<Expression>>()?.clone();
+                    if !Arc::ptr_eq(&target, &expr.0) {
+                        return Err(Error::runtime("different expression targets"));
+                    }
+                    let single = expr.1.is_single();
+                    return match target.evaluate(expr.1).await {
+                        Ok(msg) => {
+                            let len = msg.len();
+                            let source = lua.create_userdata(Bound(target, msg))?;
+                            Ok(Ok(typed::reference(&lua, source, len, single)?))
+                        }
+                        Err(e) => Ok(Err(failure("eval", None, e))),
+                    };
+                }
+                Command::Materialize(view, single) => {
+                    return match target.host(HostAction::Materialize(select(view)?)).await {
+                        Ok(HostOutput::Value(rows)) => {
+                            Ok(Ok(typed::materialized(&lua, rows, single)?))
+                        }
+                        Ok(_) => Err(Error::runtime("invalid materialize response")),
+                        Err(e) => Ok(Err(failure("materialize", None, e))),
+                    };
+                }
                 Command::Single((op, input)) => {
                     let message = input.map(sequence).transpose()?;
                     lua_runtime_core::decode_host_action!(op, message, HostAction)
@@ -349,8 +378,16 @@ pub fn install(lua: &Lua, callbacks: &Table, host: Arc<dyn Host>) -> Result<()> 
                                     lua_runtime_core::host::message::sequence(&obj)?,
                                 ))
                             }
-                            Some(obj) => Some(BlockInput::Messages(sequence(obj)?)),
+                            Some(obj) => Some(BlockInput::Messages(match typed::view(&obj) {
+                                Some((v, _)) => select(v)?,
+                                None => sequence(obj)?,
+                            })),
                         };
+                        if let Some(BlockInput::Messages(rows)) = &message {
+                            remaining = remaining
+                                .checked_sub(rows.len())
+                                .ok_or_else(|| Error::runtime("too many input messages"))?;
+                        }
                         statements.push(
                             lua_runtime_core::decode_block_operation!(op, message, BlockOperation)
                                 .ok_or_else(|| Error::runtime("invalid Block operation"))?,

@@ -15,6 +15,23 @@ agent:run(margatroid.execution.block:append("recent", last))
 
 单条消息提供 `kind()`、`content()` 等字段方法；序列提供 `len()`、`empty()`、零基索引和半开切片。任意两个消息值或序列相加都得到序列。`to_table()` 直接返回单个对象或数组，不需要 `unwrap()`。下文的 `from_table` 和旧求值接口在迁移期间仍沿用原来的序列类型。
 
+## 消息引用
+
+`agent:run(exc.message:eval(expr))` 在执行时固定选中的消息。最外层是单条索引时返回 `MessageRef`，否则返回 `MessageSequenceRef`，不按结果条数猜测类型。引用可以直接写入 Block，不必读取正文。
+
+```lua
+local exc = margatroid.execution
+local select = exc.message:eval(margatroid.message:expression("recent"))
+local refs = agent:run(select)
+if not refs:empty() then
+    local last = agent:run(exc.message:materialize(refs[-1]))
+    local tail = agent:run(exc.message:materialize(refs:slice(-1, nil)))
+    assert(tail:len() == 1 and tail[0]:kind() == last:kind())
+end
+```
+
+序列引用的 `len`、`empty`、索引和切片都在本地完成。`materialize` 将单条引用读成 `Message`，将序列引用读成 `MessageSequence`。修改 Block 不会改变已取得的引用；重新执行同一条 `select` 才会观察到新内容。存储关闭后，旧页引用可能无法再物化。
+
 ## 接口目录
 
 ```text
