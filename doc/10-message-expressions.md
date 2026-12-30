@@ -1,200 +1,200 @@
-# 第十章：消息、Block 与表达式
+# Chapter 10: Messages, Blocks, and Expressions
 
-[English](en/10-message-expressions.md) · 简体中文
+[简体中文](zh-CN/10-message-expressions.md)
 
-[第二章](02-overview.md)里，我们请助手读了一次 `note.txt`。你只问了一句话，助手却调用了两次模型。
+In [Chapter 2](02-overview.md), we asked the assistant to read `note.txt`. You asked one question, but the assistant called the model twice.
 
-第一次，模型请求读取文件。第二次，模型已经能告诉你文件里写了什么。
+On the first call, the model asked to read the file. On the second, it could tell you what the file said.
 
-**第二次调用时，助手究竟多发了什么给模型？**
+**What exactly did the assistant send the model on the second call that it hadn't sent on the first?**
 
-这次我们把两次调用用到的消息分别取出来，对照着看。
+Let's pull up the messages for each call and compare them side by side.
 
-## 在对话里找到那次文件读取
+## Find the file read in the conversation
 
-在 `project` 目录里准备一份 `note.txt`，里面只写一行 `Margatroid`。选中内置的 `assistant`，发送：
+In your `project` directory, create a file named `note.txt` containing just one line: `Margatroid`. Select the built-in `assistant` and send this message:
 
-> 请用 read_file 读取 note.txt，告诉我内容是什么。
+> Please use read_file to read note.txt and tell me what it says.
 
-等助手回答后，打开输入框下方的 **Advanced → Context**。上方的 **Message expression** 里填着 `recent`，左侧列出了最近的对话。
+Once the assistant replies, open **Advanced → Context** below the input box. The **Message expression** field at the top contains `recent`, and the list on the left shows your recent conversation.
 
-**Block**：一组有名字、按顺序保存的消息。内置助手把近期对话放在名为 `recent` 的 Block 里。
+A **Block** is a named collection of messages stored in order. The built-in assistant keeps recent conversation in a Block called `recent`.
 
-图里用的是一个新助手。如果你沿用了之前的对话，从列表底部往上找，找到刚才发出的那句话。
+The screenshot shows a fresh assistant. If you're continuing an earlier conversation, start at the bottom of the list and work your way up to the question you just asked.
 
-![recent 里的四条消息，右侧显示 read_file 读到的文件内容](images/10/recent.png)
+![Four messages in recent, with the file contents returned by read_file on the right](images/10/recent.png)
 
-从你的问题到助手的回答，图里一共有四条消息：
+From your question to the assistant's answer, the screenshot shows four messages:
 
-| 位置 | 类型 | 内容 |
+| Position | Type | Content |
 | --- | --- | --- |
-| #0 | `user` | 你问 `note.txt` 里写了什么 |
-| #1 | `assistant` | 模型要求调用 `read_file`，读取 `note.txt` |
-| #2 | `tool_call` | `read_file` 返回文件内容 `Margatroid` |
-| #3 | `assistant` | 模型回答「文件内容是 Margatroid。」 |
+| #0 | `user` | You ask what's in `note.txt`. |
+| #1 | `assistant` | The model requests a call to `read_file` to read `note.txt`. |
+| #2 | `tool_call` | `read_file` returns the file contents: `Margatroid`. |
+| #3 | `assistant` | The model replies, “The file contains Margatroid.” |
 
-点一下 **#1 · assistant**。这条消息的正文可能是空的。展开右侧的 **Raw JSON · read only**，在 `tool_calls` 里就能找到模型要求调用的工具和参数。
+Click **#1 · assistant**. The body of this message may be empty. Expand **Raw JSON · read only** on the right and look in `tool_calls` for the tool the model requested and the arguments it supplied.
 
-再点 **#2 · tool_call**。这次右侧显示的是工具读到的原文。聊天界面把这两条消息折叠在了同一个 **1 tool call** 下面。
+Now click **#2 · tool_call**. The right pane shows the exact text the tool read. In the chat view, both messages appear under a single **1 tool call** entry.
 
-## 从四条消息里取出一条
+## Select one of the four messages
 
-先取最容易认出来的那条，也就是最后的回答。把 **Message expression** 里的 `recent` 改成下面这行，点击 **Evaluate**：
+Start with the easiest one to recognize: the final answer. Replace `recent` in **Message expression** with the following line and click **Evaluate**:
 
 ```text
 recent[len-1]
 ```
 
-![输入 recent[len-1] 后，列表里只剩下最后一条回答](images/10/last.png)
+![Only the final answer remains in the list after entering recent[len-1]](images/10/last.png)
 
-刚才输入的这一行就是一条 **消息表达式**。
+The line you just entered is a **message expression**.
 
-**消息表达式**：Margatroid 用来选取和组合消息的语言。这里的 `recent` 指定从哪里读，方括号里的 `len-1` 指定读哪一条。
+**Message expressions** are Margatroid's language for selecting and combining messages. Here, `recent` tells Margatroid where to look, and `len-1` in brackets tells it which message to read.
 
-为什么要减 1？图里的 `recent` 有 4 条消息，所以 `len` 的值是 4。消息的位置从 0 开始编号，最后一条的位置正好是 3。
+Why subtract 1? In the screenshot, `recent` holds four messages, so `len` is 4. Positions start at 0, making the last position 3.
 
-| 消息 | 你的问题 | 读取请求 | 文件内容 | 最终回答 |
+| Message | Your question | Read request | File contents | Final answer |
 | --- | --- | --- | --- | --- |
-| 下标 | `0` | `1` | `2` | `3` |
-| 用长度表示 | `len-4` | `len-3` | `len-2` | `len-1` |
+| Index | `0` | `1` | `2` | `3` |
+| Index relative to length | `len-4` | `len-3` | `len-2` | `len-1` |
 
-现在试试把 `len-1` 改成 `len-2`，再点 **Evaluate**。这次看到的应该是文件原文。
+Now change `len-1` to `len-2` and click **Evaluate** again. You should see the original text of the file.
 
-留意左侧的编号。刚才的回答和现在的文件原文都显示为 **#0**，因为每次查询的结果里都只有一条消息。把输入框改回 `recent`，点 **Reload**，原来的四条消息仍在各自的位置上。
+Notice the numbering on the left. Both the answer you saw earlier and the file contents you see now are labeled **#0** because each query returned just one message. Change the field back to `recent` and click **Reload**. All four messages are still in their original positions.
 
-## 第二次调用时，多了哪两条消息？
+## Which two messages did the second call add?
 
-第一次调用模型时，助手已经收到了你的问题。等到第二次调用，助手手上又多了一份读取请求和一份工具结果。最后那句「文件内容是 Margatroid」是第二次调用的结果。
+By the time the assistant first called the model, it already had your question. By the second call, it also had a read request and a tool result. The final answer, “The file contains Margatroid,” came *from* the second call.
 
-正好是表格中间的两条。要把它们一起取出来，可以这样写：
+The two new messages are the middle rows of the table. Here's how to select both at once:
 
 ```text
 recent[len-3:len-1]
 ```
 
-**切片**：从列表里取出连续的一段消息。冒号两边分别写起点和终点，从起点开始取，在终点之前停下。
+A **slice** selects a consecutive range of messages from a list. Put the start and end positions on either side of the colon. The slice includes the start but stops just before the end.
 
-图里 `len` 是 4，所以上面这行等同于 `recent[1:3]`。从 #1 开始，取了 #1 和 #2，到 #3 就停下。
+In the screenshot, `len` is 4, so this expression is equivalent to `recent[1:3]`. It starts at #1, takes #1 and #2, and stops before #3.
 
-![切片的结果里，第一条是助手的读取请求，第二条是工具返回的文件原文](images/10/pair.png)
+![The slice shows the assistant's read request followed by the file contents returned by the tool](images/10/pair.png)
 
-现在列表里刚好剩下这次工具调用的两条记录。分别展开它们的 **Raw JSON · read only**，对照下面这两个字段：
+The list now shows just the two messages for this tool call. Expand **Raw JSON · read only** for each and compare these fields:
 
-- 第一条 `assistant` 消息里，`tool_calls` 数组中这次调用的 `id`。
-- 第二条 `tool_call` 消息里的 `tool_call_id`。
+- In the first message (`assistant`), find the `id` of this call in the `tool_calls` array.
+- In the second message (`tool_call`), find `tool_call_id`.
 
-你会看到两个值相同。假如你让助手同时读 `note.txt` 和 `README.md`，模型可以在同一条 `assistant` 消息里提出两个读取请求。每个请求都有自己的 `id`。拿工具结果的 `tool_call_id` 回去找，就知道返回的是哪个文件的内容了。
+The values match. If you ask the assistant to read both `note.txt` and `README.md`, the model can request both reads in one `assistant` message. Each request has its own `id`. Match the `tool_call_id` in a result to the request's `id` to tell which file the result came from.
 
-这也解释了为什么有时你会看到五条甚至更多消息。**切片按位置取消息。** 先在 `recent` 里找到实际位置，再调整切片的起点和终点。
+That's also why you might see five or more messages. **Slices select messages by position.** Find the actual positions in `recent` first, then adjust the start and end of your slice.
 
-## 还原两次调用时的对话
+## Reconstruct what the model saw on each call
 
-现在换个角度。假如只想把这次问答展示给别人看，可以留下第一条和最后一条，跳过中间读文件的过程。用 `+` 就能把相隔两行的消息拼到一起：
+Let's look at the exchange from another angle. If you just want to show someone the question and answer, keep the first and last messages and skip the file read in between. Use `+` to join the two nonadjacent messages:
 
 ```text
 recent[len-4] + recent[len-1]
 ```
 
-![拼接后的列表里只有用户的问题和助手的最终回答](images/10/join.png)
+![The combined list shows only the user's question and the assistant's final answer](images/10/join.png)
 
-这两条消息适合展示给人看。要还原模型当时看到的内容，我们得把最后的回答拿掉，再把中间的工具请求和结果放回来。
+Those two messages work well for a human reader. To reconstruct what the model saw, we need to remove the final answer and put the tool request and result back in.
 
-仍以图里的新助手为例，在 **Message expression** 里输入：
+Using the fresh assistant in the screenshot, enter this in **Message expression**:
 
 ```text
 @message:margatroid/assistant-soul:dev + recent[0:1]
 ```
 
-这次列表里有两条消息。除了你的问题，前面还多了一条 `system`。点开它，就能读到内置助手默认的系统提示。
+The list now has two messages: a `system` message followed by your question. Click the first one to read the built-in assistant's default system prompt.
 
-**消息资源**：保存在对话之外、可以按地址读取的一组消息。消息表达式用 `@` 引用它。这里用的是内置 Assistant 默认配置里的 `messages.soul`。
+A **message resource** is a collection of messages stored outside the conversation that you can retrieve by address. Use `@` to reference it in a message expression. Here we're using the resource specified by `messages.soul` in the built-in Assistant's default configuration.
 
-这就是第一次调用时的消息列表。现在只改一个数字，把终点从 `1` 改成 `3`：
+That's the message list for the first call. Now change just one number: move the end of the slice from `1` to `3`.
 
 ```text
 @message:margatroid/assistant-soul:dev + recent[0:3]
 ```
 
-这次模型能看到四条消息。把两次的结果放在一起，差别就很清楚了：
+This time the model sees four messages. Compare the two lists side by side:
 
-| 第一次调用时 | 第二次调用时 |
+| First call | Second call |
 | --- | --- |
-| 系统提示 | 系统提示 |
-| 你的问题 | 你的问题 |
-| | 模型刚才发出的读取请求 |
-| | 工具返回的文件原文 |
+| System prompt | System prompt |
+| Your question | Your question |
+| | The model's read request |
+| | The file contents returned by the tool |
 
-第二次调用保留了原来的问题，也带上了模型自己提出的请求和对应的结果。模型这才有了回答问题所需的内容。
+The second call included the original question along with the model's own request and the corresponding result. Now the model had what it needed to answer.
 
-如果 `recent` 前面还有旧对话，想把它们也算进去，可以从末尾往前数。假设这轮恰好有四条消息，对话还处在首次压缩之前：
+If `recent` contains earlier conversation that you want to include, count back from the end. Assuming this exchange took exactly four messages and the conversation hasn't been compacted yet:
 
-- 第一次用 `recent[0:len-3]`，保留到你的问题为止。
-- 第二次用 `recent[0:len-1]`，保留到工具返回文件原文为止。
+- For the first call, use `recent[0:len-3]` to include everything through your question.
+- For the second, use `recent[0:len-1]` to include everything through the file contents returned by the tool.
 
-## 聊天界面和模型各自读取哪些 Block？
+## Which Blocks do the chat view and the model read?
 
-上面两次都从 `recent` 里取对话。还记得[第七章](07-memory.md)压缩记忆后发生了什么吗？你依然能在聊天界面翻到第一句话，而助手接下来参考的是摘要和最近的原文。
+Both calls above drew their conversation from `recent`. Remember what happened after memory compaction in [Chapter 7](07-memory.md)? You could still scroll back to the first message in chat, but the assistant went on to use a summary and the most recent messages in full.
 
-现在我们已经会用 `+` 了，可以直接看看内置助手是怎样把这两份内容拼出来的。先看聊天界面里的对话：
+Now that we know how to use `+`, we can see how the built-in assistant puts together these two views. First, here's the conversation you see in chat:
 
 ```text
 history + compact + recent
 ```
 
-再看助手按默认配置为下一次推理准备的消息：
+And here are the messages the assistant prepares for the next model call by default:
 
 ```text
 @message:margatroid/assistant-soul:dev + compact + compact_saved + recent
 ```
 
-![首次压缩前，系统提示加上刚才的四条消息，一共五条](images/10/full.png)
+![Before the first compaction, the system prompt and the four messages above make five messages in all](images/10/full.png)
 
-如果你用的是刚才那个新助手，第二个结果里只有五条消息：系统提示和完整的一轮问答。此时 `history`、`compact` 和 `compact_saved` 都是空的。
+If you're still using the fresh assistant, the second expression returns just five messages: the system prompt and the complete exchange. At this point, `history`, `compact`, and `compact_saved` are all empty.
 
-假设再聊一段时间，助手第一次压缩了对话。拿最开始那句「请用 read_file 读取 note.txt」来说，它会去哪里？
+Suppose you keep chatting until the assistant compacts the conversation for the first time. What happens to that first message, “Please use read_file to read note.txt”?
 
-- 打开 `history`，可以找到压缩前的对话原文，聊天界面靠它让你翻回去看。
-- 打开 `compact`，可以读到模型写的摘要。里面可能只提到「项目名是 Margatroid」。
-- 打开 `compact_saved`，可以看到压缩时特意保留下来的最近几条原文。更早的原文可以从 `history` 里找。
-- 再发一条消息，它和新的回复会出现在 `recent` 里。
+- Open `history` to find the original conversation from before compaction. This is what lets you scroll back in chat.
+- Open `compact` to read the model's summary. It might say only that the project is called Margatroid.
+- Open `compact_saved` to see the last few messages that compaction specifically kept in full. You'll find older messages in `history`.
+- Send another message. It and the new reply will appear in `recent`.
 
-`compact_saved` 里保留的那几条原文，在 `history` 里也能找到。所以给模型准备消息时要加上 `compact_saved`，而在聊天界面里再加一次，就会看到重复的对话。
+The messages in `compact_saved` are also in `history`. That's why we include `compact_saved` when preparing messages for the model but leave it out of the chat view. Otherwise, you'd see those messages twice.
 
-同一句话出现在两个 Block 里，磁盘上也要存两份吗？这里两个 Block 记下的都是同一个消息页的编号，正文只存一份。如果你在其中一个 Block 里改了这句话，Margatroid 会把新内容写到新页，只替换这个 Block 里对应的编号。另一个 Block 读到的仍是原文。
+If the same message appears in two Blocks, does it take up twice the space on disk? Here, both Blocks record the same message page ID, so the body is stored only once. If you edit the message in one Block, Margatroid writes the new content to a new page and replaces the ID only in that Block. The other Block still reads the original text.
 
-这里就能看出 消息表达式的一个特点：**消息怎么存，和每次拿哪些消息来用，可以分开考虑。** 比如想看看助手只读摘要和最近两条消息时会得到什么，试一下 `compact + recent[len-2:len]` 就行。这次查询只改变面板里的显示内容，原来的对话和助手的推理设置都保持原样。
+This illustrates a useful feature of message expressions: **you can decide how to store messages separately from which ones to use each time.** For example, try `compact + recent[len-2:len]` to see what the assistant would get if it read only the summary and the last two messages. The query changes only what the panel displays. It leaves the conversation and the assistant's inference settings untouched.
 
-### 只读最近一页
+### Read just the latest page
 
-假设刚压缩完，你又问了一句，助手直接给出了回答。`recent` 里只有这两条消息。现在要给聊天界面取最近 50 条，该从哪里读？
+Suppose the assistant has just compacted the conversation. You ask another question and get a direct answer. Those are the only two messages in `recent`. Where should the chat view look for the last 50 messages?
 
-把前面展示对话的表达式用括号括起来，再取最后 50 条：
+Put parentheses around the expression for the chat view, then take the last 50 messages:
 
 ```text
 (history + compact + recent)[len-50:len]
 ```
 
-这里的 `len` 是三个 Block 拼起来以后的总长度。即使 `recent` 里只有两条，也能从前面的摘要和历史里接着往前取。总数少于 50 条时，切片会把已有的消息全部返回。
+Here, `len` is the combined length of all three Blocks. Even if `recent` has just two messages, the slice can reach back into the summary and history. If there are fewer than 50 messages in total, it returns all of them.
 
-试着去掉括号：
+Try removing the parentheses:
 
 ```text
 history + compact + recent[len-50:len]
 ```
 
-这次只有 `recent` 被切片，前面的 `history` 和 `compact` 会完整返回。历史越长，两种写法的差别就越明显。
+Now the slice applies only to `recent`. You get all of `history` and `compact` in full. The longer the history, the more obvious the difference.
 
-要再往前翻一页，把刚才的起点当成这一页的终点：
+To go back one more page, use the start of the last slice as the end of this one:
 
 ```text
 (history + compact + recent)[len-100:len-50]
 ```
 
-如果两次读取之间又多了一条消息，`len` 也会跟着增加 1。上一页的末尾就会和刚才那一页的开头重叠一条。遇到这种情况，可以用 `[len-100:len]` 一次重读这两页，按新的结果更新列表。
+If a new message arrives between reads, `len` increases by 1. The last message on the older page will overlap with the first message on the page you just read. If that happens, use `[len-100:len]` to reread both pages at once and update the list with the new results.
 
-## 让 Driver 来读消息
+## Read messages from a Driver
 
-到这里，我们一直在 **Context** 里手动点击 **Evaluate**。在 Lua 里，Driver 也能使用相同的表达式。比如，要在每次收到新输入时查看 `recent` 里上一条消息的类型，可以这样写：
+So far we've been clicking **Evaluate** manually in **Context**. A Driver can use the same expressions in Lua. For example, here's how to check the type of the last message in `recent` whenever new input arrives:
 
 ```lua
 local exc = margatroid.execution
@@ -207,12 +207,12 @@ local function last_kind(agent)
 end
 ```
 
-这里有个小区别。前面取最后一条用的是 `recent[len-1]`，这次却用了切片 `recent[len-1:len]`。新助手的 `recent` 是空的。按下标读取会越界，切片则返回空列表，函数可以用 `empty()` 识别这种情况。
+There's a small difference here. Earlier we used `recent[len-1]` to get the last message. Here we use the slice `recent[len-1:len]` instead. A fresh assistant starts with an empty `recent`. An index would be out of bounds, but a slice returns an empty list, which the function can detect with `empty()`.
 
-`tail` 只需要创建一次。每次调用 `agent:run(exc.message:eval(tail))`，就相当于再点一次 **Evaluate**，读取那一刻的 `recent`。启动时取得的那份结果只包含当时的消息。
+You only need to create `tail` once. Each call to `agent:run(exc.message:eval(tail))` is like clicking **Evaluate** again: it reads `recent` as it stands at that moment. A result obtained at startup would contain only the messages present then.
 
-下一章我们会用这个办法写一个计数器。每当你发来一句话，它就读一次 `recent`，数一数你之前发过几条，再把这次的问题和回复一起保存下来。
+In the next chapter, we'll use this technique to build a counter. Every time you send a message, it will read `recent`, count how many messages you've already sent, and save your new question and its reply together.
 
 ---
 
-[上一章：Skill 与 MCP](09-extensions.md) · [返回目录](README.md) · [消息与表达式参考](reference-messages.md) · [下一章：用 Lua 写一个 Driver](11-lua-driver.md)
+[Previous: Skills and MCP](09-extensions.md) · [Contents](README.md) · [Messages and Expressions Reference](reference-messages.md) · [Next: Writing a Driver in Lua](11-lua-driver.md)

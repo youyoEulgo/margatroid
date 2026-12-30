@@ -1,32 +1,32 @@
-# 第十二章：WebSocket API 与自定义 UI
+# Chapter 12: The WebSocket API and Custom UIs
 
-[English](en/12-driver-ui.md) · 简体中文
+[简体中文](zh-CN/12-driver-ui.md)
 
-[上一章](11-lua-driver.md)写的计数器有个有趣的地方。普通消息的计数和回复都是 Lua 做的，我们却得先在聊天框里选一个模型，才能发出第一条消息。
+There’s something curious about the counter we wrote in the [previous chapter](11-lua-driver.md). Lua counts ordinary messages and replies to them, yet we had to select a model in the chat box before we could send even the first message.
 
-这个要求是从哪里来的？
+Where did that requirement come from?
 
-回头看一下 `main.lua`。普通消息由 `listen()` 直接计数，只有 `/ask` 分支需要模型。每次发送前都检查模型选择的，是我们借用的聊天界面。
+Look back at `main.lua`. The `listen()` function counts ordinary messages itself. Only the `/ask` branch needs a model. It’s the chat interface we borrowed that checks for a selected model before every send.
 
-在 Margatroid 里，**每个 Driver 都可以带上自己的界面（Driver UI）**。同一个工作台里，我们可以让 `assistant` 保留完整的聊天界面，给 `counter` 单独做一张计数卡片，下面只留一个输入框和发送按钮。
+In Margatroid, **each Driver can provide its own interface (a Driver UI)**. In the same workbench, we can keep the full chat interface for `assistant` and give `counter` a card that displays the count, with just a text field and a send button below it.
 
-![工作台里选中了 counter，右侧的消息计数器显示上一次提问和回复](images/12/second.png)
+![The workbench with counter selected and the message counter on the right showing the last question and reply](images/12/second.png)
 
-## 接入工作台
+## Connecting to the workbench
 
-先在工作台里选中正在运行的 `counter`。还记得创建 Agent 时给 `margatroid:create_agent` 传的这个参数吗？
+First, select the running `counter` in the workbench. Remember this argument we passed to `margatroid:create_agent` when we created the Agent?
 
 ```text
 ui_path = ctx.resource_dir .. "/ui",
 ```
 
-它告诉 Margatroid 去哪里找这个助手的界面。按上一章的目录结构，入口文件就是：
+It tells Margatroid where to find the Agent’s interface. With the directory layout from the previous chapter, the entry point is:
 
 ```text
 ~/.margatroid/agent-drivers/local/counter/dev/ui/index.html
 ```
 
-这次只改 `counter` 目录下的这份 `index.html`，让 `main.lua` 继续运行。先把文件内容换成下面这段：
+This time, leave `main.lua` running and edit only this `index.html` under `counter`. The example keeps the Chinese labels from the screenshots: “消息计数器” means “Message counter”, “写一句话” means “Type a message”, and “发送” means “Send”. Start by replacing the file contents with the following:
 
 ```html
 <!doctype html>
@@ -65,31 +65,31 @@ ui_path = ctx.resource_dir .. "/ui",
     const $ = selector => document.querySelector(selector);
     $('#where').textContent = `${address} · ${endpoint}`;
 
-    // 后面的 JavaScript 依次写在这里
+    // Add the JavaScript snippets here in order
   </script>
 </body>
 </html>
 ```
 
-保存文件，回到工作台的 **Driver** 页。原来的聊天界面会换成一张空卡片。看一下标题上方，按默认设置，你会看到类似这样的一行字：
+Save the file and go back to the **Driver** tab in the workbench. An empty card should replace the chat interface. With the default settings, you’ll see something like this above the heading:
 
 ```text
 /project/counter · ws://127.0.0.1:3939/ws
 ```
 
-工作台在加载界面时把这两个值放进 `window.__MARGATROID_DRIVER__`。`address` 是你在左侧选中的助手地址，`endpoint` 是当前工作台连接的服务地址。
+When the workbench loads the interface, it puts these two values in `window.__MARGATROID_DRIVER__`. The `address` identifies the Agent you selected on the left. The `endpoint` is the address of the server the workbench is connected to.
 
-所以同一个 `index.html` 可以给多个助手使用。切换到另一个使用这套界面的助手，工作台就会传入它的地址。独立运行这个页面时，需要自己提供 `address` 和 `endpoint`。
+That means several Agents can share one `index.html`. Switch to another Agent that uses this interface and the workbench passes in that Agent’s address. If you run the page on its own, you’ll need to supply `address` and `endpoint` yourself.
 
-## 先读出上一章留下的对话
+## Reading the conversation from the previous chapter
 
-在第十章，我们把 `recent[len-2:len]` 填进 **Context**，点一下 **Evaluate** 就能读到最后两条消息。现在想让卡片在打开时就显示这两条消息，JavaScript 要把同一条表达式发给谁？
+In Chapter 10, we entered `recent[len-2:len]` in **Context** and clicked **Evaluate** to read the last two messages. We want the card to show those messages as soon as it opens. Where should JavaScript send that same expression?
 
-刚才页面上显示的 `ws://127.0.0.1:3939/ws` 就是接收请求的地方。
+The address we just saw on the page, `ws://127.0.0.1:3939/ws`, is where the request goes.
 
-**WebSocket**：浏览器和服务之间一条持续打开的双向连接。页面可以通过它发出请求，服务也可以主动告诉页面「有新消息了」。
+A **WebSocket** is a two-way connection that stays open between the browser and the server. The page can send requests over it, and the server can tell the page when a new message arrives without waiting for a request.
 
-下面几段 JavaScript 都接着写在同一个 `<script>` 里，放在 `</script>` 之前。
+Add the following JavaScript snippets in order inside the same `<script>` element, just before `</script>`.
 
 ```js
 const ws = new WebSocket(endpoint);
@@ -121,9 +121,9 @@ ws.onclose = () => {
 };
 ```
 
-`request` 给每次请求编了一个号，放在 `id` 里。比如页面发出的第一个请求是登记连接，第二个请求是查询助手。服务回复时带回相同的编号，我们就能从 `pending` 里找到对应的处理函数。
+`request` assigns each request a number and stores it in `id`. For example, the page’s first request registers the connection and the second queries the Agent. The server echoes the number in its reply, so we can look up the right handler in `pending`.
 
-等连接打开，我们先用 `connection.register` 把页面登记为 `webui` 客户端。登记成功后，用 `agent.req` 查询助手的运行状态，确认 `counter` 已经就绪，再用 `agent.evaluate` 读取它的 `recent`。
+Once the connection opens, we use `connection.register` to register the page as a `webui` client. If registration succeeds, we use `agent.req` to check the Agent’s status. Once we know `counter` is running, we use `agent.evaluate` to read its `recent` Block.
 
 ```js
 let ready = false;
@@ -159,21 +159,23 @@ function showPair(reply) {
 }
 ```
 
-保存后，卡片里的「等待读取…」应该变成了上一章最后一轮问答。新建的计数器会显示「发一句话试试」。
+If the counter isn’t running, “请先启动计数器” means “Start the counter first”. Otherwise, the page shows the workspace (工作区) and current Agent (当前助手). If the connection drops, “连接已断开，请刷新工作台” asks you to reload the workbench.
 
-试着把 `<h1>消息计数器</h1>` 改成 `<h1>我的计数器</h1>`，再保存一次。
+Save the file. The last exchange from the previous chapter should replace “等待读取…” (“Loading…”) on the card. A brand-new counter will show “发一句话试试” (“Try sending a message”).
 
-<img src="images/12/renamed.png" width="540" alt="标题改成我的计数器，卡片里仍然是上一轮问答">
+Try changing `<h1>消息计数器</h1>` to `<h1>我的计数器</h1> (“My counter”)` and save again.
 
-注意，刚才只保存了一次文件，标题就变了。**工作台会监看 `ui_path` 里的文件，内容变化时自动重新加载界面。** 调样式、改交互时，可以让 Lua 程序一直跑着，边改边看效果。
+<img src="images/12/renamed.png" width="540" alt="The heading now reads My counter, but the card still shows the previous exchange">
 
-页面重新加载后，JavaScript 变量都重新初始化了，图里的计数为什么还是 2？因为新页面一连上服务，就又读了一遍 `recent`。如果你还做了上一章的 `/ask` 练习，这里会显示模型最后一次的回答。
+Notice that all you had to do to change the heading was save the file. **The workbench watches the files in `ui_path` and automatically reloads the interface when their contents change.** You can leave the Lua program running while you tweak the styling or behavior and see the results as you go.
 
-### 看看浏览器实际发了什么
+Reloading the page reinitializes all the JavaScript variables. So why is the count in the screenshot still 2? As soon as the new page connects to the server, it reads `recent` again. If you also tried the `/ask` exercise in the previous chapter, you’ll see the model’s last answer here.
 
-打开浏览器开发者工具，切到 **Network → WS**，刷新工作台，重新选中 `counter`。工作台和计数器各有一条连接。查看连接里的 **Messages**，找到带有 `recent[len-2:len]` 的那一条。
+### Inspecting what the browser actually sent
 
-刚才 `refresh()` 发出的请求是这样的：
+Open your browser’s developer tools, switch to **Network → WS**, reload the workbench, and select `counter` again. The workbench and the counter each have their own connection. Look through **Messages** for the entry containing `recent[len-2:len]`.
+
+Here’s the request `refresh()` just sent:
 
 ```json
 {
@@ -186,15 +188,15 @@ function showPair(reply) {
 }
 ```
 
-找到同样带有 `"id": "3"` 的 `agent.evaluate.result`，展开 `data`。第一项是你上次发的 `user` 消息，第二项是 Lua 写入的 `assistant` 回复。`showPair()` 正是按这个顺序把它们填进卡片的。
+Find the `agent.evaluate.result` with the same `"id": "3"` and expand `data`. The first item is the last `user` message you sent. The second is the `assistant` reply Lua wrote. That’s the order `showPair()` uses to fill in the card.
 
-顺便看看前两次请求的回复。注册结果 `connection.register.result` 里有 `client`，查询结果 `agent.res` 里有 `agents`。所以 `showAgent()` 读的是 `reply.agents`，而 `showPair()` 读的是 `reply.data`。写其他功能时，可以在 [WebSocket API 参考](reference-websocket.md) 里按请求名查返回字段。
+Take a look at the first two replies as well. The registration result, `connection.register.result`, contains `client`, and the query result, `agent.res`, contains `agents`. That’s why `showAgent()` reads `reply.agents` while `showPair()` reads `reply.data`. As you add features, you can look up the response fields by request name in the [WebSocket API Reference](reference-websocket.md).
 
-## 把输入框里的话交给 Lua
+## Sending text from the input field to Lua
 
-上一章里，`listen()` 一直在 `margatroid.task:receive()` 那一行等着。现在我们用 `agent.message.send` 给它发一条消息。
+In the previous chapter, `listen()` was waiting at `margatroid.task:receive()`. Let’s send it a message using `agent.message.send`.
 
-继续在 `</script>` 前添加：
+Add this just before `</script>`:
 
 ```js
 const input = $('input');
@@ -217,39 +219,39 @@ $('form').onsubmit = event => {
 };
 ```
 
-现在发送按钮还处于禁用状态。在 `showAgent()` 里找到 `ready = true;`，紧接着加一行 `button.disabled = false;`，让页面确认助手正在运行后再开放发送。
+The send button is still disabled. In `showAgent()`, add `button.disabled = false;` immediately after `ready = true;` so the page enables sending only once it knows the Agent is running.
 
-保存文件。在 **Network** 面板勾选 **Preserve log**，让浏览器在刷新后保留这次通信记录。然后在计数器里输入「新界面也能继续数」，点击 **发送**。
+Save the file. In the **Network** panel, check **Preserve log** so the browser keeps this traffic in the log across reloads. Then type “新界面也能继续数” (“Still counting in the new UI”) into the counter and click **发送** (Send).
 
-你会看到输入框清空了，**卡片却还停在上一条回复**。这时刷新工作台，重新选中 `counter`，刚才那条回复就出现了。
+The input field clears, **but the card still shows the previous reply**. Reload the workbench and select `counter` again. Now the new reply appears.
 
-<img src="images/12/third.png" width="540" alt="重新读取 recent 后，卡片显示新界面也能继续数和第 3 条回复">
+<img src="images/12/third.png" width="540" alt="After rereading recent, the card shows Still counting in the new UI and reply number 3">
 
-为什么刷新后才看到回复？回到 **Network → WS** 看看刷新之前那条连接里的发送结果。
+Why did you have to reload to see the reply? Go back to **Network → WS** and check the send result on the connection from before the reload.
 
 ```json
 {"type":"agent.message.send.result","id":"4","success":true,"data":true}
 ```
 
-这里的 `true` 表示消息已经投递给 Driver。Lua 生成的回复保存在 `recent` 里。页面目前只在打开时调用 `refresh()`，所以重新打开页面时才读到新的问答。
+Here, `true` means the message reached the Driver. Lua saves its reply in `recent`. So far, the page calls `refresh()` only when it opens, so it doesn’t read the new exchange until you reopen it.
 
-## 什么时候再读一次 recent？
+## When should we read `recent` again?
 
-最直接的想法是把 `refresh()` 写在清空输入框的下一行。如果这次读取发生在 Lua 执行 `block:append` 之前，页面读到的就是上一轮的内容。
+The obvious place to call `refresh()` is right after clearing the input field. But if the read happens before Lua runs `block:append`, the page will get the previous exchange.
 
-我们真正想知道的是：**Lua 什么时候把新的问答写进了 Block？**
+The question we really need to answer is: **When does Lua finish writing the new exchange to the Block?**
 
-在刚才那条连接里找一找，除了发送结果，你还会看到一条这样的消息：
+Look through that same connection. Alongside the send result, you’ll see a message like this:
 
 ```json
 {"type":"agent.block.sync","address":"/project/counter","revision":8}
 ```
 
-这是服务主动发来的通知。`address` 告诉我们哪个助手的记录变了，`revision` 是这次变化对应的版本号。追加消息和恢复快照都会更新这个版本号。
+The server pushed this notification to the page. The `address` tells us which Agent’s history changed, and `revision` gives us the version number for that change. Appending messages and restoring snapshots both update the version number.
 
-前面写的 `ws.onmessage` 只处理带请求编号 `id` 的回复。服务主动推送的通知要按 `type` 和 `address` 处理。
+Our `ws.onmessage` handler only handles replies with a request `id` so far. For notifications pushed by the server, we need to check `type` and `address` instead.
 
-在 `ws.onmessage` 里找到 `const reply = JSON.parse(event.data);`，把下面这段放在它和 `pending.get(reply.id)` 之间，先处理通知，再按编号查找请求：
+In `ws.onmessage`, insert this code between `const reply = JSON.parse(event.data);` and the call to `pending.get(reply.id)`. That way, we handle notifications before looking up requests by ID:
 
 ```js
 if (reply.type === 'agent.block.sync') {
@@ -258,28 +260,28 @@ if (reply.type === 'agent.block.sync') {
 }
 ```
 
-保存后再发一句话。这里核对 `address`，是因为其他助手写入消息时，这个页面也会收到通知。
+Save and send another message. We check `address` because the page also gets notifications when other Agents write messages.
 
-这一次，Lua 写入 `recent`，服务通知页面，页面重新读取最后两条消息，卡片就跟着更新了。
+This time, Lua writes to `recent`, the server notifies the page, and the page rereads the last two messages and updates the card.
 
-这里有两件事可以分别处理：**发送成功就清空输入框，记录变化就更新卡片。** 即使通知先到，页面也能正常工作。
+We can handle the two events independently: **clear the input field when the send succeeds, and update the card when the history changes.** The page works even if the notification arrives first.
 
-## 在另一个标签页发一句话
+## Sending a message from another tab
 
-把工作台再打开一份，两个标签页都选中同一个 `counter`。在第一个页面的输入框里写「这是一条草稿」，先留着。切到第二个页面，发送「从另一个窗口发来」。
+Open the workbench in a second tab and select the same `counter` in both tabs. In the first tab, type “这是一条草稿” (“This is a draft”) and leave it unsent. Switch to the second tab and send “从另一个窗口发来” (“Sent from another window”).
 
-回到第一个页面，看看这两个地方：
+Go back to the first tab and check two things:
 
-- 卡片显示了「从另一个窗口发来」和新的计数。
-- 输入框里仍然是「这是一条草稿」。
+- The card shows “从另一个窗口发来” and the new count.
+- The input field still contains “这是一条草稿”.
 
-两个页面都收到了 `agent.block.sync`，所以都会重读 `recent`。只有第二个页面发起过那次发送请求，也只有它会收到对应的成功回执，清空自己的输入框。
+Both pages received `agent.block.sync`, so both reread `recent`. Only the second page made the send request, so only that page gets the acknowledgment and clears its input field.
 
-### 如果两边接连发了好几条呢？
+### What if both tabs send several messages in quick succession?
 
-假设页面正在读第 5 次问答，另一边又发来了第 6 条。按现在的写法，页面会同时等两次查询的结果。如果第 6 次的结果先回来，迟到的第 5 次结果就可能把卡片上的数字改回 5。
+Suppose the page is reading the fifth exchange when the other tab sends message 6. As written, the page will be waiting for two queries at once. If the result for exchange 6 comes back first, a late result for exchange 5 could put the count back to 5.
 
-可以让页面一次只发一个读取请求。等结果的过程中，如果又收到变化通知，就记下「需要再读一次」。把原来的 `refresh()` 换成下面这段：
+We can limit the page to one read request at a time. If another change notification arrives while the page is waiting, it sets a flag to read again. Replace `refresh()` with this version:
 
 ```js
 let reading = false;
@@ -303,10 +305,10 @@ function refresh() {
 }
 ```
 
-这样，读第 5 次问答时，如果第 6、7 次问答都已经写进去了，页面就跳过这份可能过时的结果，再查一次 `recent`，直接显示第 7 次问答。
+Now, if exchanges 6 and 7 are both written while the page is reading exchange 5, it skips the potentially stale result, queries `recent` again, and goes straight to exchange 7.
 
-这正好符合这张卡片的用途：它只展示最近一次问答。要是你想改成完整的聊天记录，就得像[第十章](10-message-expressions.md#只读最近一页)那样读取一整页消息。从第 5 次直接跳到第 7 次时，重读一整页就能把第 6 次问答也带回来。
+That’s exactly what we want for a card that shows only the latest exchange. For a full chat history, you’d read a whole page of messages as we did in [Chapter 10](10-message-expressions.md#read-just-the-latest-page). When the count jumps from 5 to 7, rereading the whole page brings back exchange 6 as well.
 
 ---
 
-[上一章：用 Lua 写一个 Driver](11-lua-driver.md) · [返回目录](README.md) · [WebSocket API 参考](reference-websocket.md) · [下一章：消息存储与写时重定向（RoW）](13-data.md)
+[Previous: Writing a Driver in Lua](11-lua-driver.md) · [Contents](README.md) · [WebSocket API Reference](reference-websocket.md) · [Next: Message Storage and Redirect-on-Write (RoW)](13-data.md)

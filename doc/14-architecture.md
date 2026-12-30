@@ -1,43 +1,43 @@
-# 第十四章：架构导读
+# Chapter 14: Architecture Overview
 
-[English](en/14-architecture.md) · 简体中文
+[简体中文](zh-CN/14-architecture.md)
 
-在[第十二章](12-driver-ui.md)的最后，我们打开了两个浏览器标签页，都选中 `/project/counter`。在 A 里发一句话，B 里的卡片也跟着更新了。可 B 输入框里那句写到一半的草稿，仍然好好地留在那里。
+At the end of [Chapter 12](12-driver-ui.md), we opened two browser tabs and selected `/project/counter` in both. When we sent a message from tab A, the card in tab B updated too. Yet the half-written draft in B’s input field stayed right where it was.
 
-**服务怎么知道，哪条消息该单独回给 A，哪条消息该同时发给 A 和 B？**
+**How does the server know which messages to send back to A alone and which to send to both A and B?**
 
-这次我们跟着那句话，从浏览器一路走到 Lua 和数据库，再回到两个页面。想对照源码的话，每一节都标出了这一步的入口。
+This time we’ll follow that message from the browser to Lua and the database, then back to both pages. Each section points you to the relevant source code if you’d like to follow along.
 
-## 先看看两边各自收到了什么
+## What did each tab receive?
 
-这次用一个新启动的计数器。和第十一章一样，先完成两次问答，拍一份快照，再打开两个标签页。按第十二章的方法，在 **Network → WS** 里找到查询 `recent[len-2:len]` 的那条连接。现在从 A 发送「从 A 发来」。
+Start with a freshly launched counter. As in Chapter 11, complete two exchanges and take a snapshot, then open two tabs. Follow the steps in Chapter 12 to find the connection that queries `recent[len-2:len]` under **Network → WS**. Now send “从 A 发来” (“Sent from A”) from tab A.
 
-下面是一次实际通信记录。左右两列各自按收发顺序排列，编号取自请求的 `id`。
+Here’s an actual trace. Each column shows one tab’s traffic in the order it was sent and received. The numbers labeled `id` come from the requests.
 
 ```text
-标签页 A                                  标签页 B
-发 → agent.message.send         id=4
-收 ← agent.message.send.result  id=4
-收 ← agent.block.sync           revision=5   收 ← agent.block.sync       revision=5
-发 → agent.evaluate             id=5         发 → agent.evaluate         id=4
-收 ← agent.evaluate.result      id=5         收 ← agent.evaluate.result  id=4
+Tab A                                            Tab B
+Send → agent.message.send         id=4
+Recv ← agent.message.send.result  id=4
+Recv ← agent.block.sync           revision=5     Recv ← agent.block.sync       revision=5
+Send → agent.evaluate             id=5           Send → agent.evaluate         id=4
+Recv ← agent.evaluate.result      id=5           Recv ← agent.evaluate.result  id=4
 ```
 
-两边都有一个 `id=4`。在 A 里，它指的是发送消息；在 B 里，它指的是读取消息。服务把每个请求的结果送回发起它的连接，所以两个页面可以各自从 1 开始编号。
+Both tabs use `id=4`. In A it identifies a send request; in B it identifies a read request. The server sends each result back over the connection that made the request, so each page can start numbering its own requests at 1.
 
-两边收到的 `agent.block.sync` 却一模一样：
+Both tabs, however, receive exactly the same `agent.block.sync`:
 
 ```json
 {"type":"agent.block.sync","address":"/project/counter","revision":5}
 ```
 
-这条通知说的是 `/project/counter` 的记录发生了变化。两个页面各读了一次 `recent`，拿到了同一份新回复。至于清空草稿，那是 A 在收到自己那条 `agent.message.send.result` 后做的事。
+This notification says that the history for `/project/counter` has changed. Each page reads `recent` once and gets the same new reply. A clears its draft in response to its own `agent.message.send.result`.
 
-记录里的 `revision` 是 5，计数器却只数到了 3。可以把这五次变化逐一数出来：启动时批量创建 Block 算一次，前两次问答各追加一次，创建快照算一次，刚才又追加了一次。`revision` 记录这个实例的记忆变更次数，计数器数的是你发来的消息。
+The trace shows `revision` 5, but the counter has only reached 3. We can account for all five changes: creating the Blocks in a batch at startup counted as one, appending the first two exchanges counted as one each, taking a snapshot counted as one, and we just appended another exchange. The `revision` tracks changes to this instance’s memory. The counter counts messages you send.
 
-## 先找到接收这句话的程序
+## Find the program that receives the message
 
-A 发出的请求里有助手地址和消息正文：
+A’s request contains the Agent’s address and the message body:
 
 ```json
 {
@@ -50,9 +50,9 @@ A 发出的请求里有助手地址和消息正文：
 }
 ```
 
-如果你来写后端，拿到 `/project/counter` 之后，下一步怎么找到正在等待输入的 `listen()`？
+If you were writing the backend, how would you get from `/project/counter` to the `listen()` function waiting for input?
 
-回到页面刚打开时收到的 `agent.res`，在 `agents` 数组中找到 `counter`。这里摘出地址、运行状态和创建任务的信息：
+Go back to the `agent.res` the page received when it opened and find `counter` in the `agents` array. Here are the fields for its address, status, and creator task:
 
 ```text
 address          /project/counter
@@ -61,66 +61,66 @@ creator.address  /project
 creator.task_id  tool-path:42045:1
 ```
 
-`address` 是计数器自己的地址。`creator` 里的地址却少了一段，指向它所属的工作区 `/project`。这是因为当初点击 **Start Agent** 时，是工作区启动了执行 `main.lua` 的任务。这个任务调用 `margatroid:create_agent()` 创建计数器，随后就在 `listen()` 里等你发消息。
+`address` is the counter’s own address. The address under `creator` is one segment shorter: it points to the parent workspace, `/project`. That’s because when you clicked **Start Agent**, the workspace started the task that runs `main.lua`. That task called `margatroid:create_agent()` to create the counter, then waited in `listen()` for your messages.
 
-**创建任务**：创建并维持这个 Agent 运行的任务。`creator.address` 指明去哪个节点找任务，`creator.task_id` 指明找其中哪一个。
+The **creator task** is the task that creates the Agent and keeps it running. `creator.address` tells you which node to look on, and `creator.task_id` tells you which task to look for there.
 
 ```text
-/project                         工作区
-  ├─ 任务 tool-path:42045:1      执行 counter 的 main.lua
-  │     └─ task:receive()        等待输入
-  └─ /project/counter            由这个任务创建的 Agent
-        ├─ 当前运行状态
-        ├─ 操作队列
-        └─ 消息存储
+/project                         Workspace
+  ├─ Task tool-path:42045:1      Runs the counter’s main.lua
+  │     └─ task:receive()        Waits for input
+  └─ /project/counter            Agent created by this task
+        ├─ Current runtime state
+        ├─ Operation queue
+        └─ Message storage
 ```
 
-这也解释了第十一章里看似矛盾的两行代码：`task:return_result()` 已经把启动结果交给工作台，下一行 `listen()` 仍可以一直运行。前者完成的是一次启动请求，后者决定这个任务接下来怎样工作。
+That explains two seemingly contradictory lines in Chapter 11: `task:return_result()` has already returned the startup result to the workbench, yet `listen()` on the next line can keep running indefinitely. The first line completes a startup request. The second determines what the task does next.
 
-源码入口：[工作区如何启动 Driver](../crates/margatroid/workspace/plugin/src/handler.rs) 的 `start_agent`，以及 [Agent 与创建任务的关系](../crates/margatroid/agent/README.md)。
+In the source: see `start_agent` in [how the workspace starts a Driver](../crates/margatroid/workspace/plugin/src/handler.rs) and [the relationship between an Agent and its creator task](../crates/margatroid/agent/README.md).
 
-## 地址相同，重启后还是原来的助手吗？
+## Same address, same Agent after a restart?
 
-从聊天记录看，是的。重新启动同一个普通节点，`counter` 还能读到上次保存的 `recent`。从程序运行的角度看，原来的 Lua 循环已经退出，这次有了新的创建任务。
+From the perspective of chat history, yes. Restart the same normal node and `counter` can still read the `recent` Block it saved last time. From the program’s perspective, the old Lua loop has exited and there’s a new creator task.
 
-假设你在 A 发出消息后，立刻从 B 停止并重启 `counter`。旧请求如果在重启后才轮到执行，该把它交给谁？
+Suppose you send a message in A, then immediately stop and restart `counter` from B. If the old request doesn’t get its turn until after the restart, who should receive it?
 
-Margatroid 在接收请求时就把地址解析成当时的 **Entity（实体）**。这个标识包含代际信息，即使后来另一个实例沿用了 `/project/counter`，原请求绑定的仍是先前那个实例。投递前，服务还会核对创建任务的执行身份。目标已经关闭时，旧请求走失败路径。
+As soon as Margatroid receives a request, it resolves the address to the **Entity** that exists at that moment. This identifier includes a generation number. Even if another instance later takes over `/project/counter`, the original request remains bound to the earlier instance. Before delivery, the server also checks the execution identity of the creator task. If the target has shut down, the old request fails.
 
-这个区别在写客户端时也有用。`address` 适合用来选中助手；重新连接后，可以对照 `creator.address` 和 `creator.task_id` 判断当前看到的是哪次启动。实例换了，就重新读取它的状态和消息。
+This distinction is useful when writing a client, too. Use `address` to select an Agent. After reconnecting, compare `creator.address` and `creator.task_id` with their earlier values to tell which run you’re looking at. If the instance has changed, reread its state and messages.
 
-源码入口：[DTO 的 `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) 解析地址并绑定目标；[Execution 的 `control::prepare`](../crates/margatroid/execution/plugin/src/control.rs) 核对创建任务。
+In the source: [DTO’s `agent_operation`](../crates/margatroid/dto/plugin/src/handler.rs) resolves the address and binds the target; [Execution’s `control::prepare`](../crates/margatroid/execution/plugin/src/control.rs) checks the creator task.
 
-## 一条消息经过了两个队列
+## One message passes through two queues
 
-在 `counter` 里，真正收到这句话的地方是：
+In `counter`, this is where the message actually arrives:
 
 ```lua
 local input = margatroid.task:receive()
 ```
 
-在它执行之前，服务还要处理一次发给 Agent 的操作。把两处排队的内容放在一起看，就能分清它们各自负责什么。
+Before Lua can pick it up, the server has to process an operation addressed to the Agent. Looking at the contents of both queues makes their roles clear.
 
 ```text
-浏览器 A
+Browser tab A
   │ agent.message.send
   ▼
-Agent 的操作队列        这次操作是 Send，目标是 counter
+Agent’s operation queue       Operation: Send; target: counter
   │ send_batch
   ▼
-创建任务的输入队列      等待 Lua 取走的 user 消息
+Creator task’s input queue    A user message waiting for Lua to pick it up
   │ task:receive()
   ▼
-listen()                读取 recent，计数，写入一问一答
+listen()                      Reads recent, counts messages, writes the exchange
 ```
 
-第一处排的是**操作**。向 `counter` 发送输入、读取 `recent`、给 Block 追加消息，都会经过同一个入口 `ExecutionGateway`。网关按目标 Agent 分别排队。
+The first queue holds **operations**. Sending input to `counter`, reading `recent`, and appending messages to a Block all go through the same entry point, `ExecutionGateway`. The gateway maintains a separate queue for each target Agent.
 
-第二处排的是**交给 Lua 的输入**。执行 `Send` 时，服务找到刚才那个创建任务，把 `messages` 数组里的用户消息按顺序放进它的输入队列。入队成功后，服务就可以给 A 返回 `data: true`。
+The second queue holds **input for Lua**. When executing `Send`, the server finds the creator task we just identified and puts the user messages from the `messages` array into its input queue in order. Once they’re queued, the server can return `data: true` to A.
 
-### 一次发两句话会怎样？
+### What if we send two messages at once?
 
-在第十二章的 `index.html` 里，找到提交表单的 `messages` 字段。把它临时改成下面这样，保存后在输入框里写「第一条」，点一次发送：
+In the `index.html` from Chapter 12, find the `messages` field in the form submission handler. Temporarily change it to the following, save, type “第一条” (“First message”) in the input field, and click the send button once. The second message, “第二条”, means “Second message”.
 
 ```js
 messages: [
@@ -129,7 +129,7 @@ messages: [
 ]
 ```
 
-假设刚才「从 A 发来」是第三次问答，打开 **Info → Context**，末尾会多出四条消息：
+Assuming “Sent from A” was the third exchange, open **Info → Context**. You’ll see four new messages at the end:
 
 ```text
 user        第一条
@@ -138,13 +138,13 @@ user        第二条
 assistant   这是你发来的第 5 条消息。
 ```
 
-浏览器发出一个请求，服务返回一次投递结果。Lua 的 `task:receive()` 却先后取到了两条输入，`listen()` 也执行了两次 `block:append`。卡片只取最后两条消息，所以最终显示第 5 次问答。实验结束后，把字段换回 `messages: [{ type: 'user', content }]`。
+The browser sent one request and the server returned one delivery result. But Lua’s `task:receive()` picked up two inputs in succession, and `listen()` called `block:append` twice. The replies identify the inputs as messages 4 and 5. The card reads only the last two messages, so it ends up showing exchange 5. When you’re done experimenting, change the field back to `messages: [{ type: 'user', content }]`.
 
-源码入口：[协议解析](../crates/margatroid/protocol/src/lib.rs) 的 `parse_routed_message`、[请求分派](../crates/margatroid/dto/plugin/src/handler.rs) 的 `prepare_request`、[输入投递](../crates/margatroid/execution/plugin/src/control.rs) 的 `HostAction::Send` 分支。
+In the source: see `parse_routed_message` in [protocol parsing](../crates/margatroid/protocol/src/lib.rs), `prepare_request` in [request dispatch](../crates/margatroid/dto/plugin/src/handler.rs), and the `HostAction::Send` branch in [input delivery](../crates/margatroid/execution/plugin/src/control.rs).
 
-## Rust 怎么知道哪个队列有事要做？
+## How does Rust know which queue has work to do?
 
-打开 [Execution 插件入口](../crates/margatroid/execution/plugin/src/lib.rs)，能看到这三行：
+Open the [Execution plugin entry point](../crates/margatroid/execution/plugin/src/lib.rs) and you’ll find these three lines:
 
 ```rust
 core_plugin::system(system::execution_system)
@@ -152,31 +152,31 @@ core_plugin::system(system::execution_system)
     .on::<gateway::QueueUnlocked>()
 ```
 
-读这段代码时，可以把 `.on` 理解成「发生这件事时，运行上面那个函数」。
+You can read `.on` as “when this happens, run the function above.”
 
-- `Incoming`：网关收到了新操作。例如 A 投递消息，或 B 查询 `recent`。
-- `QueueUnlocked`：前面的操作释放了执行位置，队列里还有后续操作等着处理。
+- `Incoming`: the gateway received a new operation. For example, A sent a message or B queried `recent`.
+- `QueueUnlocked`: the preceding operation freed up the execution slot and more operations are waiting in the queue.
 
-`execution_system` 先收集这批事件涉及的目标，再对每个目标调用 `dispatch`。如果 A 和 B 同时查询同一个 `counter`，这次调度只需找到一个目标，队列里仍然保留两个请求和各自的回复地址。
+`execution_system` first collects the targets involved in this batch of events, then calls `dispatch` for each target. If A and B query the same `counter` at the same time, the scheduler only needs to identify one target for this batch. The queue still holds both requests, each with its own return address.
 
-这套调度来自 Margatroid 使用的 **MECS**，一个由事件驱动的 Rust 实体组件系统。刚才跟过的几样东西，正好可以用来理解它的几个名字：
+Margatroid uses **MECS**, an event-driven entity-component system written in Rust, for this scheduling. We’ve already seen examples of several MECS concepts on the path of our message:
 
-| 名字 | 在这次发送里指什么 |
+| Term | What it means in this example |
 | --- | --- |
-| `Entity` | 这次启动的 `counter` 实例的标识 |
-| `Component` | 挂在实体上的数据，例如 `Agent` 和 `AgentStorage` |
-| `Resource` | 多个模块共用的对象，例如 `ExecutionGateway` |
-| `Event` | 交给调度器的一项输入，例如 `Incoming` |
-| `System` | 处理这批输入的函数，例如 `execution_system` |
-| `World` | 保存这些实体、组件、资源和事件的地方 |
+| `Entity` | The identifier for this instance of `counter` |
+| `Component` | Data attached to an entity, such as `Agent` and `AgentStorage` |
+| `Resource` | An object shared by multiple modules, such as `ExecutionGateway` |
+| `Event` | An input to the scheduler, such as `Incoming` |
+| `System` | A function that processes the batch of inputs, such as `execution_system` |
+| `World` | Where the entities, components, resources, and events live |
 
-一批事件到达后，运行时推进一帧，让订阅了这些事件的 System 有机会处理它们。空闲时运行循环可以休眠。前面的 Lua 也在等 `task:receive()`，浏览器则在等 WebSocket 消息。你按下发送，就把这些等待中的程序依次唤醒了。
+When a batch of events arrives, the runtime advances one frame so the systems subscribed to those events can process them. The run loop can sleep when idle. Meanwhile, Lua is waiting at `task:receive()` and the browser is waiting for WebSocket messages. Clicking send wakes each of these programs in turn.
 
-源码入口：[事件接收](../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [MECS 调度](../crates/mecs/ARCHITECTURE.md)。
+In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [MECS scheduling](../crates/mecs/ARCHITECTURE.md).
 
-## 两个页面怎样读到第 3 条回复？
+## How do both pages read reply number 3?
 
-回到最初那次发送。Lua 接到「从 A 发来」以后，做了两次和消息有关的操作：
+Back to our original send. After Lua received “Sent from A”, it performed two message operations:
 
 ```lua
 local messages = agent:run(exc.message:eval(recent))
@@ -186,68 +186,68 @@ local messages = agent:run(exc.message:eval(recent))
 agent:run(exc.block:append("recent", pair))
 ```
 
-第一行在第十一章的 `next_count()` 里，第二行在 `listen()` 里。看起来 Lua 在直接操作数据库，其实它把读写请求交给了宿主，走的也是刚才的 `ExecutionGateway`。
+The first line comes from `next_count()` in Chapter 11, and the second from `listen()`. It looks as though Lua is working directly with the database. In fact, it hands the read and write requests to the host, which routes them through the same `ExecutionGateway` we just saw.
 
-**浏览器里的 `agent.evaluate` 和 Lua 里的 `agent:run(exc.message:eval(expr))`，最终用的是同一个求值器。** 因此你在 **Context** 里试好的表达式，可以原样放进 Driver。两次查询之间如果写入了新消息，读到的就是各自求值时的内容。
+**The browser’s `agent.evaluate` and Lua’s `agent:run(exc.message:eval(expr))` ultimately use the same evaluator.** You can take an expression you’ve tested in **Context** and use it unchanged in a Driver. If new messages arrive between queries, each query sees the content available at the time it runs.
 
-这次计数器读到了四条旧消息，算出序号 3。随后 `block:append` 把新的一问一答写入[上一章介绍的页池和索引](13-data.md)。写入成功且索引发生变化，宿主就会发出 `MemoryChanged` 通知。
+This time the counter read four existing messages and calculated the next number, 3. Then `block:append` wrote the new exchange to the [page pool and index from the previous chapter](13-data.md). When a write succeeds and changes the index, the host emits a `MemoryChanged` notification.
 
-负责把内部状态转换成网络消息的 DTO 模块在这里做了两件事：取出 Agent 地址和变更版本，组装成 `agent.block.sync`；把它送给已注册的 `webui` 连接。
-
-```text
-                          ┌─ A 收到通知 → 查询 recent → 更新卡片
-写入 recent → Block 变化 ─┤
-                          └─ B 收到通知 → 查询 recent → 更新卡片
-```
-
-这就回答了开头的问题。**请求的结果沿原连接返回，数据的变化由服务主动推送。** 两个页面收到相同的通知后，可以各自决定怎样读取。A 可以只显示一张卡片，B 可以读取最近 50 条做成聊天记录。换成其他助手的页面，核对 `address` 后就可以跳过这次刷新。
-
-源码入口：[Lua 消息调用](../crates/margatroid/tool/plugin/src/message.rs) 中的 `dispatch`、`submit`，[表达式求值](../crates/margatroid/execution/plugin/src/evaluate.rs) 中的 `evaluate_storage`，[写入后的通知](../crates/margatroid/execution/plugin/src/control.rs) 中的 `changed`，以及 [DTO 状态同步](../crates/margatroid/dto/plugin/src/probes.rs) 中的 `MemoryChanged`。
-
-## 换成内置 Assistant，哪些地方会变？
-
-还记得第二章读 `note.txt` 的例子吗？把目标从 `/project/counter` 换成 `/project/assistant`，发送请求仍然用 `agent.message.send`，接收输入仍然用 `task:receive()`。分岔发生在 Driver 取到消息之后。
+The DTO module translates internal state into network messages. Here it does two things: it builds an `agent.block.sync` message from the Agent address and revision, then sends it to registered `webui` connections.
 
 ```text
-counter（普通消息）                  Assistant
-收到用户输入                          收到用户输入
-读取 recent，统计 user 条数           保存用户输入，开始回合
-                                     读取上下文，调用模型
-                                     模型提出 read_file 请求
-                                     执行工具，保存调用和结果
-                                     再读上下文，调用模型
-把序号写进回复                        取得模型的最终回答
-一起保存输入和回复                    保存回答，结束回合
+                                ┌─ A gets notification → queries recent → updates card
+Write to recent → Block changes ┤
+                                └─ B gets notification → queries recent → updates card
 ```
 
-在[内置 Assistant 的 main.lua](../resources/agent-drivers/margatroid/assistant/dev/main.lua) 里搜索 `run_turn`。这个函数负责安排一次问答。`infer` 调用模型，`message:has_tool_calls()` 决定是否执行工具，再由循环决定何时开始下一次推理。
+That answers our opening question. **Request results go back over the originating connection. The server pushes notifications when data changes.** After receiving the same notification, each page can decide what to read. A might display just a card while B reads the last 50 messages for a chat view. A page showing another Agent can check `address` and skip this refresh.
 
-推理和工具执行的实现放在 Rust 里。Execution 分别提交 `InferenceRequest` 和 `ToolExecuteRequest::Registered`，由对应插件处理。等待模型或工具返回期间，网关仍可处理后续读取，所以你可以在助手工作时打开 **Context** 查看已经保存的消息。
+In the source: see `dispatch` and `submit` in [Lua message calls](../crates/margatroid/tool/plugin/src/message.rs), `evaluate_storage` in [expression evaluation](../crates/margatroid/execution/plugin/src/evaluate.rs), `changed` in [post-write notifications](../crates/margatroid/execution/plugin/src/control.rs), and `MemoryChanged` in [DTO state synchronization](../crates/margatroid/dto/plugin/src/probes.rs).
 
-这也是自定义 Driver 时最有用的一处分工：**Lua 决定什么时候调用什么能力，Rust 负责执行和管理这些能力。** 第十一章的 [`/ask`](11-lua-driver.md#让计数器调用模型) 就走了另一条分支。它和内置 Assistant 一样可以调用模型和工具，区别在于它只把本轮输入和最终回答写入 `recent`。
+## What changes with the built-in Assistant?
 
-源码入口：[效果分派](../crates/margatroid/execution/plugin/src/handler.rs) 的 `submit_inference` 和 `submit_tools`、[推理插件](../crates/margatroid/inference/plugin/README.md)、[工具执行插件](../crates/margatroid/tool/plugin/README.md)。
+Remember reading `note.txt` in Chapter 2? Change the target from `/project/counter` to `/project/assistant` and the request still uses `agent.message.send`. The Driver still receives input with `task:receive()`. The paths diverge once the Driver picks up the message.
 
-## 从哪里开始读源码？
+```text
+counter (ordinary message)             Assistant
+Receive user input                     Receive user input
+Read recent and count user messages    Save user input and start the turn
+                                       Read context and call the model
+                                       Model requests read_file
+                                       Run the tool and save the call and result
+                                       Read context again and call the model
+Put the message number in the reply    Get the model’s final answer
+Save input and reply together          Save the answer and end the turn
+```
 
-如果想看整个应用怎样启动，先读 [main.rs](../apps/margatroid/src/main.rs) 的 `run()`。它准备应用目录，调用 `compose::build_app`，然后启动运行循环。打开 [compose 的 `install`](../crates/margatroid/compose/src/handler.rs)，就能看到刚才遇到的模块在哪里接到一起。
+Search for `run_turn` in the [built-in Assistant’s main.lua](../resources/agent-drivers/margatroid/assistant/dev/main.lua). This function coordinates an exchange. `infer` calls the model, `message:has_tool_calls()` determines whether to run tools, and the loop decides when to start the next inference call.
 
-以 `ExecutionGateway` 为例，`ExecutionPlugin` 安装时把它放进 `World`，随后安装的 `DtoPlugin` 从 `World` 里取得它。对照 Execution 的 `core`、`plugin` 和应用的 `compose`，可以看到三者各自的职责：
+Rust implements inference and tool execution. Execution submits `InferenceRequest` and `ToolExecuteRequest::Registered` to the respective plugins. While waiting for the model or a tool to return, the gateway can still process subsequent reads. That’s why you can open **Context** while the assistant is working and inspect the messages it has already saved.
 
-- [execution/core](../crates/margatroid/execution/core/src/gateway.rs) 定义调用方能提交哪些操作、带哪些参数、收到什么结果。
-- [execution/plugin](../crates/margatroid/execution/plugin/src/gateway.rs) 把操作接到事件、队列和执行任务上。
-- [compose](../crates/margatroid/compose/src/handler.rs) 负责把各模块装配到同一个应用里。
+This division of responsibilities is especially useful when writing a custom Driver: **Lua decides which capabilities to use and when. Rust runs and manages them.** The [`/ask` command in Chapter 11](11-lua-driver.md#have-the-counter-call-a-model) takes a different path. Like the built-in Assistant, it can call a model and use tools, but it writes only the current turn’s input and final answer to `recent`.
 
-如果想从一次具体行为入手，可以在仓库根目录跑下面这个测试：
+In the source: see `submit_inference` and `submit_tools` in [effect dispatch](../crates/margatroid/execution/plugin/src/handler.rs), the [inference plugin](../crates/margatroid/inference/plugin/README.md), and the [tool execution plugin](../crates/margatroid/tool/plugin/README.md).
+
+## Where should I start reading the source?
+
+To see how the application starts up, begin with `run()` in [main.rs](../apps/margatroid/src/main.rs). It prepares the application directory, calls `compose::build_app`, then starts the run loop. Open [`install` in compose](../crates/margatroid/compose/src/handler.rs) to see where the modules we’ve encountered fit together.
+
+Take `ExecutionGateway`. When `ExecutionPlugin` is installed, it puts the gateway in the `World`. Installed later, `DtoPlugin` retrieves it from the `World`. Comparing Execution’s `core` and `plugin` with the application’s `compose` shows what each is responsible for:
+
+- [execution/core](../crates/margatroid/execution/core/src/gateway.rs) defines which operations callers can submit, which arguments they take, and what results callers receive.
+- [execution/plugin](../crates/margatroid/execution/plugin/src/gateway.rs) connects those operations to events, queues, and execution tasks.
+- [compose](../crates/margatroid/compose/src/handler.rs) assembles the modules into a single application.
+
+If you’d rather start with a specific behavior, run this test from the repository root:
 
 ```bash
 cargo test -p compose --test execution_commands ready_and_send_use_the_bound_creator_mailbox_without_a_vm
 ```
 
-在 [execution_commands.rs](../crates/margatroid/compose/tests/execution_commands.rs) 里找到同名函数。它给测试 Agent 绑定一个接收队列，调用 `Ready`，再一次投递 `hello` 和 `again`，最后发送一条 `compact` 指令。
+Find the function with the same name in [execution_commands.rs](../crates/margatroid/compose/tests/execution_commands.rs). It binds a receive queue to a test Agent, calls `Ready`, delivers `hello` and `again` in one batch, then sends a `compact` command.
 
-读到结尾连续取出输入的三处 `try_recv()` 时，你会依次看到两条用户消息和一条指令。测试刚好停在 Lua 即将取走输入的位置。往前追，就是本章介绍的 Rust 调度和投递；往后走，就是你在第十一章亲手写的 `listen()`。
+At the end, three consecutive `try_recv()` calls pull out two user messages and then a command. The test stops just where Lua would pick up the input. Trace backward and you’ll find the Rust scheduling and delivery code we explored in this chapter. Take the next step forward and you’re in the `listen()` function you wrote in Chapter 11.
 
 ---
 
-[上一章：消息存储与写时重定向（RoW）](13-data.md) · [返回目录](README.md) · [WebSocket API](reference-websocket.md) · [Lua Driver 参考](reference-driver.md)
+[Previous: Message Storage and Redirect-on-Write (RoW)](13-data.md) · [Contents](README.md) · [WebSocket API](reference-websocket.md) · [Lua Driver Reference](reference-driver.md)

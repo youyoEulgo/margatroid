@@ -1,18 +1,18 @@
-# 第九章：Skill 与 MCP
+# Chapter 9: Skills and MCP
 
-[English](en/09-extensions.md) · 简体中文
+[简体中文](zh-CN/09-extensions.md)
 
-想让助手按照项目规范审阅代码，可以把规范写成一份 Skill。想让它查询工单、日历或其他系统里的实时数据，可以接入 MCP 服务。
+To have the assistant review code against your project's standards, write those standards up as a Skill. To let it look up live data from a ticket tracker, calendar, or another system, connect an MCP server.
 
-**MCP**：让助手发现并调用外部工具的通信协议。提供这些工具的程序就叫 MCP 服务。
+**MCP**: A communication protocol that lets assistants discover and call external tools. The program that provides those tools is called an MCP server.
 
-## 1. 给助手添加一份 Skill
+## 1. Add a Skill to the assistant
 
-**Skill**：一份给模型看的操作指南，说明遇到某类任务时该怎么做。
+**Skill**: A guide for the model that explains how to handle a particular kind of task.
 
-Margatroid 的使用与开发指南打包在一份英文 Skill 里，名称是 `margatroid-guide`。打开 `~/.margatroid/skills/margatroid/`，把整个 `margatroid-guide` 文件夹复制到第一章的 `project` 目录。使用自定义应用目录时，从 `$MARGATROID_HOME/skills/margatroid/` 进入。
+Margatroid's user and developer guides come packaged as an English-language Skill named `margatroid-guide`. Open `~/.margatroid/skills/margatroid/` and copy the entire `margatroid-guide` folder into the `project` directory from Chapter 1. If you use a custom application directory, start at `$MARGATROID_HOME/skills/margatroid/` instead.
 
-下面列出入口和几份常用附件：
+Here's the entry file and a selection of frequently used reference files:
 
 ```text
 project/
@@ -26,77 +26,77 @@ project/
         └── …
 ```
 
-在工作台选中以 `project` 为工作目录的 `assistant`，发送：
+In the workbench, select the `assistant` whose working directory is `project` and send:
 
-> 请给当前助手注册这个 Skill：margatroid-guide/SKILL.md
+> Please register this Skill for the current assistant: margatroid-guide/SKILL.md
 
-展开 `skill_register` 的调用记录，查看返回的 `alias` 和 `files`。`alias` 是工具名 `margatroid-guide`，`files` 列出了入口和各领域的参考文件。在 **Resources Panel → Tools** 里可以看到这个工具。
+Expand the `skill_register` call and check the returned `alias` and `files`. The `alias` is the tool name, `margatroid-guide`. The `files` list includes the entry file and references for each topic. You'll find the tool under **Resources Panel → Tools**.
 
-也可以直接提供已安装的 `SKILL.md` 的绝对路径。注册后请保留整个目录，助手会从注册的位置读取文件。
+You can also supply the absolute path of the installed `SKILL.md` directly. Keep the whole directory in place after registration. The assistant reads the files from the registered location.
 
-## 2. 让助手带你操作
+## 2. Ask the assistant to walk you through a task
 
-像平时一样用中文提问：
+You can ask in Chinese as usual. Here's an example in English:
 
-> 我想用手机访问电脑上的 Margatroid，第一步做什么？
+> I want to access Margatroid on my computer from my phone. What should I do first?
 
-模型能看到 `margatroid-guide` 的介绍和可选文件列表。它可以直接读取服务配置，结合你的问题用中文回答。展开工具记录，可以查看这次调用的参数。例如：
+The model can see the description of `margatroid-guide` and the list of available files. It can read the server configuration guide directly and answer your question in Chinese. Expand the tool call to see its arguments. For example:
 
 ```json
 {"path":"references/server.md"}
 ```
 
-再问「帮我写个统计文本长度的 Lua 工具」，同一个工具传入 `{"path":"references/tools.md"}` 就能读到工具目录、参数定义、实现代码和测试方法。
+Now ask, “Help me write a Lua tool that measures the length of a text.” The same tool can take `{"path":"references/tools.md"}` to read about the tool directory, parameter definitions, implementation code, and testing procedures.
 
-每次调用读取一份文件。传入 `{}` 读取 `SKILL.md` 中的领域索引和常用操作，传入 `path` 直接读取指定的参考文件。新增附件后，重启已保存注册设置的助手即可刷新文件清单。
+Each call reads one file. Pass `{}` to read the topic index and common procedures in `SKILL.md`, or pass `path` to read a specific reference directly. After adding reference files, restart the assistant with the saved registration settings to refresh the file list.
 
-## 3. 接入一个 MCP 服务
+## 3. Connect an MCP server
 
-先从你使用的 MCP 服务里找到连接方式和地址。这里以一台运行在本机的示例时间服务为例。它提供 `now` 工具，可以查询指定时区的当前时间。
+First, find the connection method and address for your MCP server. This example uses a local time server that provides a `now` tool for looking up the current time in a specified time zone.
 
-| 需要的信息 | 本章示例 |
+| What you need | Example |
 | --- | --- |
-| 连接方式 | HTTP |
-| 服务地址 | `http://127.0.0.1:8307/mcp` |
-| 工具名前缀 | `time_`，由你取名 |
+| Connection method | HTTP |
+| Server URL | `http://127.0.0.1:8307/mcp` |
+| Tool name prefix | `time_` (you choose the prefix) |
 
-`8307` 是演示用的时间服务端口。实际操作时，请先启动自己的 MCP 服务，再把下面的地址换成它提供的地址。`127.0.0.1` 指运行 Margatroid 的电脑。
+`8307` is the port for the demo time server. To follow along, start your own MCP server first and replace the URL below with the one it provides. `127.0.0.1` refers to the computer running Margatroid.
 
-> 请给当前助手接入一个 HTTP MCP 服务，工具名前缀用 time_，地址是 http://127.0.0.1:8307/mcp
+> Please connect the current assistant to an HTTP MCP server at http://127.0.0.1:8307/mcp using time_ as the tool name prefix.
 
-展开 `mcp_register`，看返回的 `aliases`。示例里有两个名字：
+Expand `mcp_register` and check the returned `aliases`. In this example, there are two names:
 
-- `time_now`：时间服务提供的 `now` 工具，加上了你指定的前缀。
-- `time_update`：Margatroid 提供的连接更新工具，例如服务换了地址时可以用它重新连接。
+- `time_now`: The time server's `now` tool with your chosen prefix.
+- `time_update`: A tool Margatroid provides to update the connection. For example, use it to reconnect if the server address changes.
 
-![mcp_register 返回连接任务 ID 和两个工具名](images/09/mcp.png)
+![mcp_register returns the connection task ID and two tool names](images/09/mcp.png)
 
-有些 MCP 服务提供的是一条启动命令。这种连接方式叫 **stdio**。确认程序来源和启动参数后，可以把服务商提供的命令交给助手，说明「请用 stdio 方式接入这个 MCP 服务」。
+Some MCP servers provide a startup command instead. This connection method is called **stdio**. Once you've verified the program's source and startup arguments, give the assistant the provider's command and say, “Please connect to this MCP server using stdio.”
 
-## 4. 试用新工具
+## 4. Try the new tool
 
-接入时间服务后，直接问：
+Once the time server is connected, ask:
 
-> 现在上海几点了？
+> What time is it in Shanghai now?
 
-展开回答上方的工具记录。图里助手把 `Asia/Shanghai` 交给 `time_now`，服务返回了查询时的当地时间。
+Expand the tool call above the answer. In the screenshot, the assistant passed `Asia/Shanghai` to `time_now`, and the server returned the local time at the moment of the query.
 
-![time_now 查询上海时区并返回 21:53:49](images/09/time.png)
+![time_now looks up the Shanghai time zone and returns 21:53:49](images/09/time.png)
 
-如果你接入的是其他服务，可以先问「刚接入的服务提供了哪些工具？」再挑一个查询类工具试用。
+If you connected a different server, start by asking, “What tools does the server we just connected to provide?” Then pick a lookup tool to try.
 
-## 5. 下次启动时会发生什么？
+## 5. What happens at the next startup?
 
-注册成功并保存启动设置后，这个助手会在下次启动时重新加载 Skill、连接 MCP 服务。你可以在 **Resources Panel → Tools** 里核对工具名。
+Once registration succeeds and the startup settings are saved, the assistant reloads the Skill and reconnects to the MCP server the next time it starts. Check the tool names under **Resources Panel → Tools**.
 
-<img src="images/09/restart.png" width="368" alt="重新启动助手后，工具列表里仍有 time_now 和 time_update">
+<img src="images/09/restart.png" width="368" alt="The tool list still includes time_now and time_update after restarting the assistant">
 
-启动时遇到问题，可以按注册类型检查：
+If you run into problems at startup, check the following:
 
-- Skill：核对 `SKILL.md` 的位置。
-- HTTP MCP：确认服务地址和运行状态。
-- 注册结果提示仅本次会话生效：检查 **Advanced → Configuration** 里的 `initialization.custom`。
+- Skill: Verify the location of `SKILL.md`.
+- HTTP MCP: Verify the server address and make sure the server is running.
+- If the registration result says it applies only to the current session, check `initialization.custom` under **Advanced → Configuration**.
 
 ---
 
-[上一章：多 Agent 协作](08-collaboration.md) · [返回目录](README.md) · [进入开发文档：消息、Block 与表达式](10-message-expressions.md)
+[Previous: Multi-Agent Collaboration](08-collaboration.md) · [Contents](../README.md) · [Developer docs: Messages, Blocks, and Expressions](10-message-expressions.md)

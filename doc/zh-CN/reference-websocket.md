@@ -1,8 +1,8 @@
 # WebSocket API
 
-[简体中文](../reference-websocket.md)
+[English](../reference-websocket.md) · 简体中文
 
-## API index
+## 接口目录
 
 ```text
 methods:
@@ -94,79 +94,79 @@ agent                           - agent
 
 ## AgentMessage
 
-The standard message format that Agents use to exchange and store messages. The `type` field determines which fields apply.
+Agent 之间交换和存储的标准消息。字段由 `type` 决定。
 
 - `type` : string · required <br>
-  `Possible values` : system, user, assistant, tool_call <br>
-  Message type.
+  `Possible values` : system、user、assistant、tool_call <br>
+  消息类型。
 
 - `created_at_ms` : integer · optional · nullable <br>
-  Time the message page was written, in milliseconds since the Unix epoch. The host sets this value when creating or replacing a page and preserves it when moving or restoring the page.
+  消息页写入时间，单位为 Unix 毫秒。新建和替换消息页时由宿主赋值，移动和恢复时沿用原值。
 
 - `tag` : object · optional <br>
-  Message tag defined by the Driver.
+  Driver 定义的消息标签。
 
 - `extension` : object · optional <br>
-  Message extension data. Blocks and snapshots preserve it unchanged. Inference adapters parse it according to its source.
+  消息扩展数据。Block 和快照原样保存，推理适配器按来源解析。
 
 - `content` : string · required for system/user/tool_call; optional · nullable for assistant <br>
-  Message body. When writing a message page, an `assistant` message must include a valid body, at least one tool call, or both.
+  消息正文。写入消息页时，`assistant` 至少提供一项：有效正文或工具调用。
 
 - `data` : array · optional for user/tool_call <br>
-  List of media items. Defaults to `[]`.
+  媒体列表，默认值为 `[]`。
 
   - object
 
     - `media_type` : string · required <br>
-      MIME type of the media.
+      媒体 MIME 类型。
 
     - `data` : string · required <br>
-      Raw media bytes encoded using standard Base64.
+      媒体原始字节的标准 Base64 编码。
 
 - `request_id` : string · optional for assistant · nullable <br>
-  ID of the associated inference request.
+  关联的推理请求 ID。
 
 - `reasoning` : string · optional for assistant · nullable <br>
-  Reasoning text accumulated so far.
+  累计思考文本。
 
 - `tool_calls` : array · optional for assistant <br>
-  List of tool calls. Defaults to `[]`. Each message can store up to 256 calls.
+  工具调用列表，默认值为 `[]`。每条消息最多保存 256 个调用。
 
   - object
 
     - `id` : string · required <br>
-      Call ID, unique within the message. Must be 1 to 256 bytes long and contain at least one visible character.
+      调用 ID，单条消息内唯一，长度为 1 至 256 字节，至少含一个可见字符。
 
     - `tool_name` : string · required <br>
-      Tool name. Must be 1 to 64 bytes long and contain at least one visible character.
+      工具名称，长度为 1 至 64 字节，至少含一个可见字符。
 
     - `arguments` : string · required <br>
-      JSON argument object encoded as a string.
+      编码为字符串的 JSON 参数对象。
 
 - `usage` : object · optional for assistant · nullable <br>
-  Token usage for this inference request.
+  本次推理的 token 用量。
 
   - `input_tokens` : integer · required <br>
-    Number of input tokens.
+    输入 token 数。
 
   - `output_tokens` : integer · required <br>
-    Number of output tokens.
+    输出 token 数。
 
   - `cache_hit_tokens` : integer · required · nullable <br>
-    Number of tokens served from the cache. A value of `null` means the provider omitted this metric.
+    缓存命中 token 数。`null` 表示服务商省略了该统计项。
 
 - `stop_reason` : string · optional for assistant <br>
-  `Possible values` : completed, tool_calls, length, content_filter <br>
-  Reason generation stopped. `tool_calls` means the message contains tool calls.
+  `Possible values` : completed、tool_calls、length、content_filter <br>
+  生成结束原因。`tool_calls` 表示本条消息含工具调用。
 
 - `tool_call_id` : string · required for tool_call <br>
-  The `id` of the corresponding entry in `tool_calls`.
+  对应 `tool_calls` 项的 `id`。
 
 - `tool_name` : string · required for tool_call <br>
-  Name of the tool that executed the call.
+  执行调用的工具名称。
 
 - `failed` : boolean · required for tool_call <br>
-  `true` if the tool failed, `false` if it succeeded.
+  `true` 表示工具执行失败，`false` 表示执行成功。
 
 example:
 
@@ -182,19 +182,19 @@ example:
 
 ## model.config.req
 
-Reads the global model configuration file.
+读取全局模型配置文件。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : model.config.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  An empty object (`{}`).
+  空对象 `{}`。
 
 example:
 
@@ -208,34 +208,34 @@ example:
 
 ## model.config.res
 
-Returns the original UTF-8 text of the model configuration file.
+返回模型配置文件的 UTF-8 原文。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : model.config.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `content` : string · required when success=true <br>
-  Full configuration text, including comments and credentials, in the original order.
+  完整配置文本，保留注释、顺序和凭据。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -264,28 +264,28 @@ failure:
 
 ## model.config.sync
 
-The server sends the latest configuration whenever the file contents or read status change. If parsing fails, the server keeps the original text and clears the list of available routes.
+模型配置文件内容或读取状态变化时，推送最新配置。解析失败时，服务端保留原文并清空可用路由。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : model.config.sync <br>
-  Message name.
+  消息名称。
 
 - `content` : string · required · nullable <br>
-  Original configuration file text, or `null` during the initial read or if the read fails.
+  配置文件原文。初次读取期间或读取失败时为 `null`。
 
 - `error` : object · required · nullable <br>
-  Error information if the read fails. Set to `null` during the initial read and after a successful read.
+  读取失败时的错误信息。初次读取期间和读取成功时为 `null`。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 example:
 
@@ -312,22 +312,22 @@ failure:
 
 ## model.config.update
 
-Validates and replaces the global model configuration file. The new configuration takes effect on the next inference request.
+校验并替换全局模型配置文件。新配置从下一次推理生效。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : model.config.update <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `content` : string · required <br>
-    Complete TOML document encoded in UTF-8, up to 1 MiB. For field definitions, see [Inference configuration](../../crates/margatroid/inference/plugin/README.md).
+    完整 TOML 文本，UTF-8 编码，最大 1 MiB。字段见[推理配置](../../crates/margatroid/inference/plugin/README.md)。
 
 example:
 
@@ -343,31 +343,31 @@ example:
 
 ## model.config.update.result
 
-Returns the result of updating the model configuration.
+返回模型配置更新结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : model.config.update.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -395,29 +395,29 @@ failure:
 
 ## resource.req
 
-Looks up resource entry points by type, scope, and name.
+按类别、作用域和名称查询资源入口。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : resource.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  All supplied filters must match exactly. Use `{}` to list all resources.
+  各筛选条件同时精确匹配。`{}` 查询全部资源。
 
   - `type` : string · optional <br>
-    `Possible values` : driver, tool, message, wrapper <br>
-    Resource type.
+    `Possible values` : driver、tool、message、wrapper <br>
+    资源类别。
 
   - `scope` : string · optional <br>
-    Resource scope, expressed as a single path segment. Leading and trailing spaces are preserved.
+    资源作用域，使用单个路径段，保留首尾空格。
 
   - `name` : string · optional <br>
-    Resource name, in the same format as `scope`.
+    资源名称，格式同 `scope`。
 
 example:
 
@@ -435,58 +435,58 @@ example:
 
 ## resource.res
 
-Returns matching resources sorted in ascending order by `type`, then `scope`, `name`, and `tag`.
+返回匹配的资源，按 `type`、`scope`、`name`、`tag` 依次升序排列。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : resource.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `resources` : array · required when success=true <br>
-  List of matching resources, or `[]` if none match.
+  匹配的资源列表。匹配数量为零时返回 `[]`。
 
   - object
 
     - `address` : string · required <br>
-      Resource identifier in the format `type:scope/name:tag`, for example `driver:margatroid/assistant:dev`.
+      资源标识，格式为 `type:scope/name:tag`，例如 `driver:margatroid/assistant:dev`。
 
     - `type` : string · required <br>
-      `Possible values` : driver, tool, message, wrapper <br>
-      Resource type.
+      `Possible values` : driver、tool、message、wrapper <br>
+      资源类别。
 
     - `scope` : string · required <br>
-      Resource scope.
+      资源作用域。
 
     - `name` : string · required <br>
-      Resource name.
+      资源名称。
 
     - `tag` : string · required <br>
-      Resource version tag.
+      资源版本标签。
 
     - `path` : string · required <br>
-      Absolute path to the entry file. Both `driver` and `tool` use `main.lua`. A `message` resource uses `message.toml`. A `wrapper` uses `main.cmd` on Windows and `main.sh` on Unix.
+      入口文件的绝对路径。`driver` 和 `tool` 使用 `main.lua`，`message` 使用 `message.toml`，`wrapper` 在 Windows 使用 `main.cmd`，在 Unix 使用 `main.sh`。
 
     - `tool_path` : string · required · nullable <br>
-      Launch path for `driver` and `tool` resources, identical to `path`. Set to `null` for `message` and `wrapper` resources.
+      `driver` 和 `tool` 的启动路径，值同 `path`。`message` 和 `wrapper` 取 `null`。
 
 - `error` : object · required when success=false <br>
-  Query error.
+  查询错误。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -525,19 +525,19 @@ failure:
 
 ## workspace.req
 
-Lists loaded Workspaces and their Agent registrations.
+查询已加载的 Workspace 及其 Agent 登记。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : workspace.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  An empty object (`{}`).
+  空对象 `{}`。
 
 example:
 
@@ -551,82 +551,82 @@ example:
 
 ## workspace.res
 
-Returns the list of Workspaces and their Agent registrations.
+返回 Workspace 列表及其 Agent 登记。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : workspace.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `workspaces` : array · required when success=true <br>
-  List of currently loaded Workspaces.
+  当前已加载的 Workspace 列表。
 
   - object
 
     - `address` : string · required <br>
-      Absolute Workspace address, for example `/demo`.
+      Workspace 绝对地址，例如 `/demo`。
 
     - `alias` : string · required <br>
-      Workspace display name.
+      Workspace 展示名称。
 
     - `project_root` : string · required <br>
-      Absolute path to the project root directory.
+      项目根目录的绝对路径。
 
     - `status` : string · required <br>
-      `Possible values` : running, deleting, error <br>
-      Workspace runtime status.
+      `Possible values` : running、deleting、error <br>
+      Workspace 运行状态。
 
     - `agents` : array · required <br>
-      All Agent registrations in this Workspace, including normal, temporary, and archived records.
+      该 Workspace 的全部 Agent 登记，含普通、临时和归档记录。
 
       - object
 
         - `id` : string · required <br>
-          Agent registration ID. This ID stays the same after archiving.
+          Agent 登记 ID，归档后沿用原值。
 
         - `parent_node` : string · required <br>
-          Address of the creator, either the parent Workspace or the parent Agent.
+          创建者地址，指向父 Workspace 或 Agent。
 
         - `node_name` : string · required · nullable <br>
-          Node name within the Workspace. Set to `null` for temporary and archived records.
+          Workspace 内的节点名。临时和归档记录取 `null`。
 
         - `alias` : string · required · nullable <br>
-          Display alias. Aliases need not be unique.
+          展示别名，允许重名。
 
         - `category` : string · required <br>
-          `Possible values` : normal, temporary, archived <br>
-          Registration type. For runtime status, see [agent.res](#agentres).
+          `Possible values` : normal、temporary、archived <br>
+          登记类别。运行状态见 [agent.res](#agentres)。
 
         - `tool_path` : string · required <br>
-          Absolute path to the entry file of the Driver that created this Agent.
+          创建该 Agent 的 Driver 入口文件绝对路径。
 
         - `tool_arguments` : object · required <br>
-          Driver arguments recorded at the last start. On restart, `node_name` and `alias` come from the current registration.
+          上次启动时登记的 Driver 参数。再次启动时，`node_name` 和 `alias` 取当前登记值。
 
         - `previous_node_name` : string · required · nullable <br>
-          Node name before archiving. Defaults to `null`.
+          归档前的节点名，默认值为 `null`。
 
         - `previous_alias` : string · required · nullable <br>
-          Alias before archiving. Defaults to `null`.
+          归档前的别名，默认值为 `null`。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -679,64 +679,64 @@ failure:
 
 ## workspace.sync
 
-The server sends the full list whenever a Workspace changes state or an Agent registration changes.
+Workspace 状态或 Agent 登记变化时，推送完整列表。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : workspace.sync <br>
-  Message name.
+  消息名称。
 
 - `workspaces` : array · required <br>
-  List of currently loaded Workspaces.
+  当前已加载的 Workspace 列表。
 
   - object
 
     - `address` : string · required <br>
-      Absolute Workspace address, for example `/demo`.
+      Workspace 绝对地址，例如 `/demo`。
 
     - `alias` : string · required <br>
-      Workspace display name.
+      Workspace 展示名称。
 
     - `project_root` : string · required <br>
-      Absolute path to the project root directory.
+      项目根目录的绝对路径。
 
     - `status` : string · required <br>
-      `Possible values` : running, deleting, error <br>
-      Workspace runtime status.
+      `Possible values` : running、deleting、error <br>
+      Workspace 运行状态。
 
     - `agents` : array · required <br>
-      All Agent registrations in this Workspace, including normal, temporary, and archived records.
+      该 Workspace 的全部 Agent 登记，含普通、临时和归档记录。
 
       - object
 
         - `id` : string · required <br>
-          Agent registration ID. This ID stays the same after archiving.
+          Agent 登记 ID，归档后沿用原值。
 
         - `parent_node` : string · required <br>
-          Address of the creator, either the parent Workspace or the parent Agent.
+          创建者地址，指向父 Workspace 或 Agent。
 
         - `node_name` : string · required · nullable <br>
-          Node name within the Workspace. Set to `null` for temporary and archived records.
+          Workspace 内的节点名。临时和归档记录取 `null`。
 
         - `alias` : string · required · nullable <br>
-          Display alias. Aliases need not be unique.
+          展示别名，允许重名。
 
         - `category` : string · required <br>
-          `Possible values` : normal, temporary, archived <br>
-          Registration type. For runtime status, see [agent.res](#agentres).
+          `Possible values` : normal、temporary、archived <br>
+          登记类别。运行状态见 [agent.res](#agentres)。
 
         - `tool_path` : string · required <br>
-          Absolute path to the entry file of the Driver that created this Agent.
+          创建该 Agent 的 Driver 入口文件绝对路径。
 
         - `tool_arguments` : object · required <br>
-          Driver arguments recorded at the last start. On restart, `node_name` and `alias` come from the current registration.
+          上次启动时登记的 Driver 参数。再次启动时，`node_name` 和 `alias` 取当前登记值。
 
         - `previous_node_name` : string · required · nullable <br>
-          Node name before archiving. Defaults to `null`.
+          归档前的节点名，默认值为 `null`。
 
         - `previous_alias` : string · required · nullable <br>
-          Alias before archiving. Defaults to `null`.
+          归档前的别名，默认值为 `null`。
 
 example:
 
@@ -773,28 +773,28 @@ example:
 
 ## workspace.create
 
-Creates the Workspace management directory and database, then mounts the Workspace.
+创建 Workspace 管理目录和数据库，挂载工作区。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : workspace.create <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `address` : string · required <br>
-    Absolute Workspace address consisting of a single path segment under the root, for example `/demo`.
+    Workspace 绝对地址，根节点下的单段路径，例如 `/demo`。
 
   - `alias` : string · required <br>
-    Workspace display alias.
+    Workspace 展示别名。
 
   - `project_root` : string · required <br>
-    Absolute path to an existing project root directory.
+    已有项目根目录的绝对路径。
 
 example:
 
@@ -812,31 +812,31 @@ example:
 
 ## workspace.create.result
 
-Returns the result of creating the Workspace.
+返回 Workspace 创建结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : workspace.create.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -864,22 +864,22 @@ failure:
 
 ## workspace.delete
 
-Stops the tasks and Agents in the Workspace and deletes its management directory, leaving project files intact.
+关闭工作区内的任务与 Agent，删除管理目录，保留项目文件。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : workspace.delete <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `address` : string · required <br>
-    Address of the Workspace to delete.
+    待删除的 Workspace 地址。
 
 example:
 
@@ -895,31 +895,31 @@ example:
 
 ## workspace.delete.result
 
-Returns the result of deleting the Workspace.
+返回 Workspace 删除结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : workspace.delete.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -947,25 +947,25 @@ failure:
 
 ## workspace.rename
 
-Changes the display alias of a running Workspace.
+修改运行中 Workspace 的展示别名。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : workspace.rename <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for changing the alias.
+  别名修改参数。
 
   - `address` : string · required <br>
-    Absolute Workspace address, for example `/demo`.
+    Workspace 绝对地址，例如 `/demo`。
 
   - `alias` : string · required <br>
-    New alias. Use printable characters, including at least one visible character. Leading and trailing spaces are preserved. Aliases need not be unique.
+    新别名。使用可打印字符，至少含一个可见字符，保留首尾空格，允许重名。
 
 example:
 
@@ -982,31 +982,31 @@ example:
 
 ## workspace.rename.result
 
-Returns the result of changing the alias.
+返回别名修改结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : workspace.rename.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1034,26 +1034,26 @@ failure:
 
 ## connection.register
 
-Registers the current WebSocket connection. Register each connection once and wait for registration to succeed before sending application requests.
+注册当前 WebSocket 连接。每条连接注册一次，注册成功后发送业务请求。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : connection.register <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Connection registration details.
+  连接注册信息。
 
   - `client_type` : string · required <br>
     `Possible values` : webui <br>
-    Client type used by the workbench or Driver UI.
+    工作台与 Driver UI 使用的客户端类型。
 
   - `name` : string · optional <br>
-    Name of the current connection. Must be unique among registered connections. The server assigns a name if omitted.
+    当前连接名称，在已注册连接中唯一。省略时由服务端分配。
 
 example:
 
@@ -1070,41 +1070,41 @@ example:
 
 ## connection.register.result
 
-Returns the registration result and connection identity.
+返回注册结果和连接身份。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : connection.register.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `client` : object · required when success=true <br>
-  Identity of the current connection.
+  当前连接身份。
 
   - `name` : string · required <br>
-    Connection name confirmed by the server.
+    服务端确认的连接名称。
 
   - `client_type` : string · required <br>
     `Possible values` : webui <br>
-    Client type.
+    客户端类型。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1136,19 +1136,19 @@ failure:
 
 ## agent.req
 
-Lists currently active Agent instances.
+查询当前活动的 Agent 实例。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  An empty object (`{}`).
+  空对象 `{}`。
 
 example:
 
@@ -1162,130 +1162,130 @@ example:
 
 ## agent.res
 
-Returns the list of currently active Agent instances.
+返回当前活动的 Agent 实例列表。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 - `agents` : array · required when success=true <br>
-  All active instances.
+  全部活动实例。
 
   - object
 
     - `address` : string · required <br>
-      Absolute Agent address.
+      Agent 绝对地址。
 
     - `workspace` : string · required <br>
-      Absolute address of the Workspace that owns the Agent.
+      所属 Workspace 的绝对地址。
 
     - `driver_state` : JSON · required · nullable <br>
-      Status published by the Driver. Set to `null` initially and whenever the status is cleared.
+      Driver 发布的状态。初始值和清空后的值为 `null`。
 
     - `creator` : object · required <br>
-      Task that created the Agent.
+      创建该 Agent 的任务。
 
       - `address` : string · required <br>
-        Workspace or Agent address of the creator.
+        创建者的 Workspace 或 Agent 地址。
 
       - `task_id` : string · required <br>
-        ID of the task that created the Agent, as assigned by the parent node.
+        创建任务在父节点中的 ID。
 
     - `status` : string · required <br>
-      `Possible values` : starting, running, closing <br>
-      Instance status. The status is `closing` during cleanup. The server removes the instance from the list when cleanup finishes.
+      `Possible values` : starting、running、closing <br>
+      实例状态。清理期间为 `closing`，清理完成后移出列表。
 
     - `tools` : array · required <br>
-      List of imported and dynamically registered tools.
+      已导入和动态注册的工具列表。
 
       - object
 
         - `alias` : string · required <br>
-          Alias used to call the tool.
+          工具调用别名。
 
         - `script_path` : string · required <br>
-          Absolute path to the tool's entry file, `main.lua`.
+          工具入口 `main.lua` 的绝对路径。
 
         - `description` : string · required <br>
-          Tool description.
+          工具说明。
 
         - `input_schema` : object · required <br>
-          JSON Schema for the tool arguments.
+          工具参数的 JSON Schema。
 
         - `owner_task_id` : string · required · nullable <br>
-          ID of the task that owns the tool. The tool is removed when the task ends. Set to `null` for static tools.
+          持有该工具的任务 ID。任务结束时移除工具，静态工具取 `null`。
 
         - `binding` : JSON · required · nullable <br>
-          JSON data bound to the tool. Defaults to `null`.
+          工具绑定的 JSON 数据，默认值为 `null`。
 
     - `wrappers` : array · required <br>
-      List of registered wrappers.
+      已登记的 wrapper 列表。
 
       - object
 
         - `alias` : string · required <br>
-          Wrapper resource alias.
+          wrapper 资源别名。
 
         - `path` : string · required <br>
-          Absolute path to the wrapper entry file (`main.cmd` on Windows or `main.sh` on Unix).
+          wrapper 入口的绝对路径（Windows 为 `main.cmd`，Unix 为 `main.sh`）。
 
     - `wrapper` : string · required · nullable <br>
-      Alias of the currently selected wrapper. Defaults to `null`.
+      当前选中的 wrapper 别名，默认值为 `null`。
 
     - `model` : object · required · nullable <br>
-      Current model route information. Set to `null` until the route is ready.
+      当前模型路由信息。路由就绪前为 `null`。
 
       - `id` : string · required <br>
-        Model route ID.
+        模型路由 ID。
 
       - `model` : string · required <br>
-        Model name.
+        模型名称。
 
       - `provider` : string · required <br>
-        Model provider.
+        模型服务商。
 
       - `api_type` : string · required <br>
-        API type used by the route.
+        路由使用的 API 类型。
 
       - `context_window_tokens` : integer · required <br>
-        Context window size in tokens.
+        上下文窗口大小，单位为 token。
 
       - `thinking` : string · required · nullable <br>
-        Thinking mode. Defaults to `null`.
+        思考模式，默认值为 `null`。
 
       - `reasoning_effort` : string · required · nullable <br>
-        Reasoning effort. Defaults to `null`.
+        推理强度，默认值为 `null`。
 
     - `error` : object · required · nullable <br>
-      Error information for the task that created the Agent, or `null` if no error occurred.
+      创建任务的错误信息，正常时为 `null`。
 
       - `code` : string · required <br>
-        Error code.
+        错误码。
 
       - `message` : string · required <br>
-        Error description.
+        错误说明。
 
       - `details` : object · optional <br>
-        Structured error details.
+        结构化错误详情。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1350,113 +1350,113 @@ failure:
 
 ## agent.sync
 
-The server sends the full list of instances whenever an Agent instance changes state.
+Agent 实例状态变化时，推送完整实例列表。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.sync <br>
-  Message name.
+  消息名称。
 
 - `agents` : array · required <br>
-  All active instances.
+  全部活动实例。
 
   - object
 
     - `address` : string · required <br>
-      Absolute Agent address.
+      Agent 绝对地址。
 
     - `workspace` : string · required <br>
-      Absolute address of the Workspace that owns the Agent.
+      所属 Workspace 的绝对地址。
 
     - `driver_state` : JSON · required · nullable <br>
-      Status published by the Driver. Set to `null` initially and whenever the status is cleared.
+      Driver 发布的状态。初始值和清空后的值为 `null`。
 
     - `creator` : object · required <br>
-      Task that created the Agent.
+      创建该 Agent 的任务。
 
       - `address` : string · required <br>
-        Workspace or Agent address of the creator.
+        创建者的 Workspace 或 Agent 地址。
 
       - `task_id` : string · required <br>
-        ID of the task that created the Agent, as assigned by the parent node.
+        创建任务在父节点中的 ID。
 
     - `status` : string · required <br>
-      `Possible values` : starting, running, closing <br>
-      Instance status. The status is `closing` during cleanup. The server removes the instance from the list when cleanup finishes.
+      `Possible values` : starting、running、closing <br>
+      实例状态。清理期间为 `closing`，清理完成后移出列表。
 
     - `tools` : array · required <br>
-      List of imported and dynamically registered tools.
+      已导入和动态注册的工具列表。
 
       - object
 
         - `alias` : string · required <br>
-          Alias used to call the tool.
+          工具调用别名。
 
         - `script_path` : string · required <br>
-          Absolute path to the tool's entry file, `main.lua`.
+          工具入口 `main.lua` 的绝对路径。
 
         - `description` : string · required <br>
-          Tool description.
+          工具说明。
 
         - `input_schema` : object · required <br>
-          JSON Schema for the tool arguments.
+          工具参数的 JSON Schema。
 
         - `owner_task_id` : string · required · nullable <br>
-          ID of the task that owns the tool. The tool is removed when the task ends. Set to `null` for static tools.
+          持有该工具的任务 ID。任务结束时移除工具，静态工具取 `null`。
 
         - `binding` : JSON · required · nullable <br>
-          JSON data bound to the tool. Defaults to `null`.
+          工具绑定的 JSON 数据，默认值为 `null`。
 
     - `wrappers` : array · required <br>
-      List of registered wrappers.
+      已登记的 wrapper 列表。
 
       - object
 
         - `alias` : string · required <br>
-          Wrapper resource alias.
+          wrapper 资源别名。
 
         - `path` : string · required <br>
-          Absolute path to the wrapper entry file (`main.cmd` on Windows or `main.sh` on Unix).
+          wrapper 入口的绝对路径（Windows 为 `main.cmd`，Unix 为 `main.sh`）。
 
     - `wrapper` : string · required · nullable <br>
-      Alias of the currently selected wrapper. Defaults to `null`.
+      当前选中的 wrapper 别名，默认值为 `null`。
 
     - `model` : object · required · nullable <br>
-      Current model route information. Set to `null` until the route is ready.
+      当前模型路由信息。路由就绪前为 `null`。
 
       - `id` : string · required <br>
-        Model route ID.
+        模型路由 ID。
 
       - `model` : string · required <br>
-        Model name.
+        模型名称。
 
       - `provider` : string · required <br>
-        Model provider.
+        模型服务商。
 
       - `api_type` : string · required <br>
-        API type used by the route.
+        路由使用的 API 类型。
 
       - `context_window_tokens` : integer · required <br>
-        Context window size in tokens.
+        上下文窗口大小，单位为 token。
 
       - `thinking` : string · required · nullable <br>
-        Thinking mode. Defaults to `null`.
+        思考模式，默认值为 `null`。
 
       - `reasoning_effort` : string · required · nullable <br>
-        Reasoning effort. Defaults to `null`.
+        推理强度，默认值为 `null`。
 
     - `error` : object · required · nullable <br>
-      Error information for the task that created the Agent, or `null` if no error occurred.
+      创建任务的错误信息，正常时为 `null`。
 
       - `code` : string · required <br>
-        Error code.
+        错误码。
 
       - `message` : string · required <br>
-        Error description.
+        错误说明。
 
       - `details` : object · optional <br>
-        Structured error details.
+        结构化错误详情。
 
 example:
 
@@ -1505,35 +1505,35 @@ example:
 
 ## agent.start
 
-Starts an Agent. Use `existing` to start a registered Agent or `new` to use the specified Driver and arguments.
+启动 Agent。`existing` 使用已有登记，`new` 使用指定的 Driver 和参数。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.start <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Startup parameters. The `mode` field determines which fields to supply.
+  启动参数。`mode` 决定字段组合。
 
   - `mode` : string · required <br>
-    `Possible values` : existing, new <br>
-    Startup mode.
+    `Possible values` : existing、new <br>
+    启动方式。
 
   - `workspace` : string · required <br>
-    Absolute address of the Workspace that owns the Agent.
+    所属 Workspace 的绝对地址。
 
   - `node_name` : string · required when mode=existing <br>
-    Name of a registered normal node. To start a child Agent, its original parent node must be running.
+    已登记的普通节点名。子 Agent 启动时原父节点处于运行状态。
 
   - `tool_path` : string · required when mode=new <br>
-    Absolute path to the Driver entry file, taken from `tool_path` in [resource.res](#resourceres).
+    Driver 入口文件的绝对路径，取自 [resource.res](#resourceres) 的 `tool_path`。
 
   - `arguments` : object · required when mode=new <br>
-    Object matching the Driver's argument definitions. The built-in Assistant uses `node_name`, `alias`, and `path`. Omit `node_name` to create a temporary node.
+    符合 Driver 参数定义的对象。内置助手使用 `node_name`、`alias`、`path`，省略 `node_name` 时创建临时节点。
 
 example (existing):
 
@@ -1570,31 +1570,31 @@ example (new):
 
 ## agent.start.result
 
-Returns the result of the Driver startup call. When the instance is ready, `status` in [agent.sync](#agentsync) is `running`.
+返回 Driver 启动调用的结果。实例就绪时，[agent.sync](#agentsync) 中的 `status` 为 `running`。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.start.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1622,22 +1622,22 @@ failure:
 
 ## agent.stop
 
-Stops the task that created the Agent and all Agents bound to that task. Node registrations and persistent data are preserved.
+关闭创建任务及其绑定的全部 Agent，保留节点登记和持久数据。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.stop <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent, for example `/demo/coder`.
+    目标 Agent 绝对地址，例如 `/demo/coder`。
 
 example:
 
@@ -1653,31 +1653,31 @@ example:
 
 ## agent.stop.result
 
-Returns the result of stopping the task that created the Agent and its associated instances.
+返回创建任务及绑定实例的关闭结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.stop.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1705,25 +1705,25 @@ failure:
 
 ## agent.archive
 
-Archives the specified normal node. If the node is running, the server first stops the task that created it, then moves the directory and updates the registration.
+归档指定的普通节点。运行中的节点先关闭创建任务，再移动目录并更新登记。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.archive <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `workspace` : string · required <br>
-    Absolute address of the Workspace that owns the Agent.
+    所属 Workspace 的绝对地址。
 
   - `node_name` : string · required <br>
-    Name of the normal node to archive.
+    待归档的普通节点名。
 
 example:
 
@@ -1740,31 +1740,31 @@ example:
 
 ## agent.archive.result
 
-Returns the result of archiving the Agent.
+返回 Agent 归档结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.archive.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1792,28 +1792,28 @@ failure:
 
 ## agent.rename
 
-Changes the display alias of a normal, temporary, or archived Agent by registration ID.
+按登记 ID 修改普通、临时或归档 Agent 的展示别名。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.rename <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for changing the alias.
+  别名修改参数。
 
   - `workspace` : string · required <br>
-    Absolute address of the Workspace that owns the Agent, for example `/demo`.
+    所属 Workspace 绝对地址，例如 `/demo`。
 
   - `agent_id` : string · required <br>
-    Agent registration ID from `workspace.res`, 1 to 512 bytes long. The value must match exactly.
+    `workspace.res` 中的 Agent 登记 ID，长度为 1 至 512 字节，按原值匹配。
 
   - `alias` : string · required · nullable <br>
-    New alias. The same string rules apply as in [workspace.rename](#workspacerename). Pass `null` to clear the alias.
+    新别名。字符串规则同 [workspace.rename](#workspacerename)，传 `null` 清除别名。
 
 example:
 
@@ -1845,31 +1845,31 @@ example:
 
 ## agent.rename.result
 
-Returns the result of changing the alias.
+返回别名修改结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.rename.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -1897,22 +1897,22 @@ failure:
 
 ## agent.ui.req
 
-Requests the Driver UI resources for the specified Agent.
+查询指定 Agent 的 Driver UI 资源。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.ui.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Request parameters.
+  本次请求参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 绝对地址。
 
 example:
 
@@ -1928,58 +1928,58 @@ example:
 
 ## agent.ui.res
 
-Returns the current UI resources. Returns `AgentUiNotReady` while the initial read is in progress.
+返回当前 UI 资源。首次读取期间返回 `AgentUiNotReady`。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.ui.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `ui` : object · required when success=true · nullable <br>
-  Complete set of UI resources, or `null` if the directory is missing.
+  完整 UI 资源。目录缺失时为 `null`。
 
   - `revision` : string · required <br>
-    Digest of resource paths, media types, and file contents, formatted as `sha256:` followed by 64 lowercase hexadecimal digits.
+    资源路径、媒体类型和文件内容的摘要，格式为 `sha256:` 加 64 位小写十六进制字符串。
 
   - `entry` : string · required <br>
     `Possible values` : index.html <br>
-    Name of the entry file. Must match a file in `files`.
+    入口文件名，对应 `files` 中的一个文件。
 
   - `files` : array · required <br>
-    Complete list of files sorted by `path` in ascending order. Each path is unique.
+    完整文件列表，按 `path` 升序排列，路径唯一。
 
     - object
 
       - `path` : string · required <br>
-        File path relative to the UI root directory, with `/` as the separator.
+        相对 UI 根目录的文件路径，分隔符为 `/`。
 
       - `media_type` : string · required <br>
-        File Content-Type, including the charset where applicable.
+        文件的 Content-Type，包含适用字符集。
 
       - `data` : string · required <br>
-        File contents encoded using standard Base64.
+        文件内容的标准 Base64 编码。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -2020,52 +2020,52 @@ failure:
 
 ## agent.ui.sync
 
-The server sends the complete set of resources when UI files or directories change. It batches consecutive changes and sends them once the files have been stable for 100 ms.
+UI 文件或目录变化时，推送完整资源。连续变化合并至文件稳定 100 ms 后发布。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.ui.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the Agent that owns the UI.
+  UI 所属 Agent 的绝对地址。
 
 - `ui` : object · required · nullable <br>
-  Complete set of UI resources, or `null` if the directory is missing or the read fails.
+  完整 UI 资源。目录缺失或读取失败时为 `null`。
 
   - `revision` : string · required <br>
-    Digest of resource paths, media types, and file contents, formatted as `sha256:` followed by 64 lowercase hexadecimal digits.
+    资源路径、媒体类型和文件内容的摘要，格式为 `sha256:` 加 64 位小写十六进制字符串。
 
   - `entry` : string · required <br>
     `Possible values` : index.html <br>
-    Name of the entry file. Must match a file in `files`.
+    入口文件名，对应 `files` 中的一个文件。
 
   - `files` : array · required <br>
-    Complete list of files sorted by `path` in ascending order. Each path is unique.
+    完整文件列表，按 `path` 升序排列，路径唯一。
 
     - object
 
       - `path` : string · required <br>
-        File path relative to the UI root directory, with `/` as the separator.
+        相对 UI 根目录的文件路径，分隔符为 `/`。
 
       - `media_type` : string · required <br>
-        File Content-Type, including the charset where applicable.
+        文件的 Content-Type，包含适用字符集。
 
       - `data` : string · required <br>
-        File contents encoded using standard Base64.
+        文件内容的标准 Base64 编码。
 
 - `error` : object · required · nullable <br>
-  Error information if the read fails, otherwise `null`. The server sends the complete set of resources when reads resume successfully.
+  读取失败时的错误信息，其他情况为 `null`。读取恢复时推送完整资源。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 example:
 
@@ -2104,22 +2104,22 @@ failure:
 
 ## agent.turn.req
 
-Requests the Agent's current turn.
+查询 Agent 的当前回合。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Query parameters.
+  查询参数。
 
   - `address` : string · required <br>
-    Absolute Agent address.
+    Agent 绝对地址。
 
 example:
 
@@ -2135,40 +2135,40 @@ example:
 
 ## agent.turn.res
 
-Returns the state of the current turn.
+返回当前回合状态。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `state` : object · required when success=true <br>
-  State of the current turn.
+  当前回合状态。
 
   - `address` : string · required <br>
-    Absolute Agent address.
+    Agent 绝对地址。
 
   - `turn` : string · required · nullable <br>
-    Current turn ID, or `null` when idle.
+    当前回合 ID。空闲时为 `null`。
 
 - `error` : object · required when success=false <br>
-  Query error.
+  查询错误。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -2200,19 +2200,19 @@ failure:
 
 ## agent.turn.sync
 
-The server sends the current turn state when a turn starts, changes, or ends.
+回合开始、切换或结束时，推送当前回合状态。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute Agent address.
+  Agent 绝对地址。
 
 - `turn` : string · required · nullable <br>
-  Current turn ID, or `null` when idle.
+  当前回合 ID。空闲时为 `null`。
 
 example:
 
@@ -2226,25 +2226,25 @@ example:
 
 ## agent.turn.abort
 
-Aborts the specified turn of the specified Agent.
+中止指定 Agent 的指定回合。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.abort <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Target of the abort request.
+  中止目标。
 
   - `address` : string · required <br>
-    Absolute Agent address.
+    Agent 绝对地址。
 
   - `turn` : string · required <br>
-    Target turn ID. The server returns `TargetChanged` if the active turn has changed.
+    目标回合 ID。回合已切换时返回 `TargetChanged`。
 
 example:
 
@@ -2261,31 +2261,31 @@ example:
 
 ## agent.turn.abort.result
 
-Returns the result of aborting the specified turn.
+返回指定回合的中止结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.abort.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -2313,22 +2313,22 @@ failure:
 
 ## agent.task.req
 
-Requests the specified Agent's active tool tasks and their current output.
+查询指定 Agent 的活跃工具任务和当前输出。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.task.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Query parameters.
+  查询参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 绝对地址。
 
 example:
 
@@ -2344,66 +2344,66 @@ example:
 
 ## agent.task.res
 
-Returns the full list of active tasks.
+返回活跃任务的完整列表。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.task.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `tasks` : array · required when success=true <br>
-  All active tasks, including those still running after delivering a result.
+  全部活跃任务，含已交付结果且仍在运行的任务。
 
   - object
 
     - `task_id` : string · required <br>
-      Task ID within the current Agent.
+      当前 Agent 内的任务 ID。
 
     - `call_id` : string · required <br>
-      ID of the original tool call that created the task.
+      创建该任务的原工具调用 ID。
 
     - `alias` : string · required <br>
-      Tool alias at the time the task started.
+      任务启动时的工具别名。
 
     - `returned` : boolean · required <br>
-      `true` if the task has delivered a result to the caller. The task can continue running after delivery.
+      `true` 表示任务已向调用方交付结果。交付后任务可以继续运行。
 
     - `output` : array · required <br>
-      Entire output window currently retained by the task. Reading it does not move the script's read cursor.
+      任务当前保留的完整输出窗口。脚本的读取游标保持原位。
 
     - `error` : object · required · nullable <br>
-      Task error information, or `null` if no error occurred.
+      任务错误信息，正常时为 `null`。
 
       - `code` : string · required <br>
-        Error code.
+        错误码。
 
       - `message` : string · required <br>
-        Error description.
+        错误说明。
 
       - `details` : object · optional <br>
-        Structured error details.
+        结构化错误详情。
 
 - `error` : object · required when success=false <br>
-  Query error.
+  查询错误。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -2445,48 +2445,48 @@ failure:
 
 ## agent.task.sync
 
-The server sends all active tasks and their current output whenever a task's state or output changes.
+任务状态或输出变化时，推送全部活跃任务及其当前输出。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.task.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the Agent that owns the task.
+  任务所属 Agent 的绝对地址。
 
 - `tasks` : array · required <br>
-  All active tasks. An empty array means there are no active tasks.
+  全部活跃任务。空数组表示任务数为零。
 
   - object
 
     - `task_id` : string · required <br>
-      Task ID within the current Agent.
+      当前 Agent 内的任务 ID。
 
     - `call_id` : string · required <br>
-      ID of the original tool call that created the task.
+      创建该任务的原工具调用 ID。
 
     - `alias` : string · required <br>
-      Tool alias at the time the task started.
+      任务启动时的工具别名。
 
     - `returned` : boolean · required <br>
-      `true` if the task has delivered a result to the caller. The task can continue running after delivery.
+      `true` 表示任务已向调用方交付结果。交付后任务可以继续运行。
 
     - `output` : array · required <br>
-      Entire output window currently retained by the task. Reading it does not move the script's read cursor.
+      任务当前保留的完整输出窗口。脚本的读取游标保持原位。
 
     - `error` : object · required · nullable <br>
-      Task error information, or `null` if no error occurred.
+      任务错误信息，正常时为 `null`。
 
       - `code` : string · required <br>
-        Error code.
+        错误码。
 
       - `message` : string · required <br>
-        Error description.
+        错误说明。
 
       - `details` : object · optional <br>
-        Structured error details.
+        结构化错误详情。
 
 example:
 
@@ -2521,22 +2521,22 @@ example:
 
 ## agent.usage.req
 
-Requests the Agent's cumulative inference usage.
+查询 Agent 的累计推理用量。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.usage.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Query parameters.
+  查询参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
 example:
 
@@ -2552,57 +2552,57 @@ example:
 
 ## agent.usage.res
 
-Returns the Agent's cumulative inference usage.
+返回 Agent 的累计推理用量。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.usage.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `revision` : integer · required when success=true <br>
-  Usage revision. Starts at 0 and equals `usage.inference_count`.
+  用量版本，初始值为 0，等于 `usage.inference_count`。
 
 - `usage` : object · required when success=true <br>
-  Cumulative usage. All counters are u64 values and start at 0.
+  累计用量。各项均为 u64，初始值为 0。
 
   - `input_tokens` : integer · required <br>
-    Total number of input tokens.
+    累计输入 token 数。
 
   - `output_tokens` : integer · required <br>
-    Total number of output tokens.
+    累计输出 token 数。
 
   - `cache_hit_tokens` : integer · required <br>
-    Total number of input tokens served from the cache.
+    累计命中的输入 token 数。
 
   - `cache_reported_input_tokens` : integer · required <br>
-    Counts input tokens only for requests that report a cache hit count, including those that report zero hits.
+    仅累计报告缓存命中数的请求所用的输入 token，命中数为 0 时也计入。
 
   - `inference_count` : integer · required <br>
-    Number of successful inference usage submissions.
+    成功提交推理用量的次数。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
-When the denominator is greater than 0, the cache hit rate is `cache_hit_tokens / cache_reported_input_tokens`.
+分母大于 0 时，缓存命中率为 `cache_hit_tokens / cache_reported_input_tokens`。
 
 success:
 
@@ -2640,37 +2640,37 @@ failure:
 
 ## agent.usage.sync
 
-The server sends the latest totals after each inference usage submission.
+推理用量提交后，推送最新累计值。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.usage.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `revision` : integer · required <br>
-  Usage revision. Starts at 0 and equals `usage.inference_count`.
+  用量版本，初始值为 0，等于 `usage.inference_count`。
 
 - `usage` : object · required <br>
-  Cumulative usage. All counters are u64 values and start at 0.
+  累计用量。各项均为 u64，初始值为 0。
 
   - `input_tokens` : integer · required <br>
-    Total number of input tokens.
+    累计输入 token 数。
 
   - `output_tokens` : integer · required <br>
-    Total number of output tokens.
+    累计输出 token 数。
 
   - `cache_hit_tokens` : integer · required <br>
-    Total number of input tokens served from the cache.
+    累计命中的输入 token 数。
 
   - `cache_reported_input_tokens` : integer · required <br>
-    Counts input tokens only for requests that report a cache hit count, including those that report zero hits.
+    仅累计报告缓存命中数的请求所用的输入 token，命中数为 0 时也计入。
 
   - `inference_count` : integer · required <br>
-    Number of successful inference usage submissions.
+    成功提交推理用量的次数。
 
 example:
 
@@ -2691,19 +2691,19 @@ example:
 
 ## agent.driver.notify
 
-The server forwards a one-time notification from the Driver.
+推送 Driver 发出的一次性通知。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.driver.notify <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `value` : JSON · required · nullable <br>
-  Notification payload defined by the Driver.
+  Driver 自定义的通知内容。
 
 example:
 
@@ -2724,19 +2724,19 @@ example:
 
 ## agent.block.sync
 
-The server sends the current revision whenever the Agent's Blocks change.
+Agent 的 Block 发生变化时，推送当前版本。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `revision` : integer · required <br>
-  Block change counter for the current instance (u64). Use [agent.evaluate](#agentevaluate) to retrieve message contents.
+  当前实例的 Block 变更计数（u64）。消息内容通过 [agent.evaluate](#agentevaluate) 查询。
 
 example:
 
@@ -2750,31 +2750,31 @@ example:
 
 ## agent.log.req
 
-Requests one page of session logs for the specified Agent. Results are sorted by `sequence` in ascending order.
+查询指定 Agent 的一页会话日志。结果按 `sequence` 升序排列。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.log.req <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  The default is the most recent page. Specify an upper bound to read backward or a lower bound to read forward from that bound.
+  默认读取最近一页。指定上界时向前读取；指定下界时从下界向后读取。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 绝对地址。
 
   - `before_sequence` : integer · optional <br>
-    Upper sequence bound, from 0 to 2⁶³−1. Only records with sequence numbers below this value are returned.
+    序号上界，范围为 0 至 2⁶³−1。返回序号小于该值的记录。
 
   - `after_sequence` : integer · optional <br>
-    Lower sequence bound, from 0 to 2⁶³−1. Only records with sequence numbers above this value are returned. If both bounds are specified, the lower bound must be less than the upper bound.
+    序号下界，范围为 0 至 2⁶³−1。返回序号大于该值的记录。双边查询时下界小于上界。
 
   - `limit` : integer · optional <br>
-    Maximum number of records per page. Must be a positive integer. Defaults to 50.
+    每页条数上限，取正整数，默认值为 50。
 
 example:
 
@@ -2791,78 +2791,78 @@ example:
 
 ## agent.log.res
 
-Returns one page of log records sorted by `sequence` in ascending order.
+返回一页按 `sequence` 升序排列的日志。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.log.res <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 的绝对地址。
 
 - `records` : array · required when success=true <br>
-  Log records on the current page, or `[]` for an empty page.
+  当前页的日志记录。空页返回 `[]`。
 
   - object
 
     - `sequence` : integer · required <br>
-      Agent log sequence number, from 1 to 2⁶³−1.
+      Agent 日志序号，范围为 1 至 2⁶³−1。
 
     - `created_at_ms` : integer · required <br>
-      Time the record was saved, in milliseconds since the Unix epoch.
+      持久化时间，单位为 Unix 毫秒。
 
     - `level` : string · required <br>
-      Log level: `debug`, `info`, `warn`, or `error`.
+      日志级别：`debug`、`info`、`warn`、`error`。
 
     - `source` : string · required <br>
-      Log source: `driver`, `tool`, or `host`. The `host` source indicates execution diagnostics from the current Agent's host.
+      日志来源：`driver`、`tool`、`host`。`host` 表示当前 Agent 的宿主执行诊断。
 
     - `stage` : string · required <br>
-      Execution stage, for example `load`, `configure`, or `execute`.
+      执行阶段，例如 `load`、`configure`、`execute`。
 
     - `message` : string · required <br>
-      Log message.
+      日志正文。
 
     - `details_json` : JSON · required · nullable <br>
-      Additional log data.
+      日志附加数据。
 
     - `context_json` : JSON · required · nullable <br>
-      Related context, such as the turn, task, call, and tool alias.
+      回合、任务、调用和工具别名等关联信息。
 
     - `origin` : string · required · nullable <br>
-      Program origin.
+      程序来源。
 
     - `raw_error` : string · required · nullable <br>
-      Original error text.
+      原始错误文本。
 
     - `traceback` : string · required · nullable <br>
-      Lua call stack.
+      Lua 调用栈。
 
 - `next_before_sequence` : integer · required when success=true · nullable <br>
-  Cursor for fetching earlier records. Set to `null` at the start of the range.
+  向前翻页的游标。到达区间起点时为 `null`。
 
 - `next_after_sequence` : integer · required when success=true · nullable <br>
-  Cursor for fetching later records. Set to `null` at the end of the range. Keep the original upper bound when requesting subsequent pages.
+  向后翻页的游标。到达区间终点时为 `null`，翻页时保留原上界。
 
 - `error` : object · required when success=false <br>
-  Query error.
+  查询错误。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -2915,54 +2915,54 @@ failure:
 
 ## agent.log.sync
 
-The server sends newly added log records after they are committed.
+日志提交后，推送本次新增的记录。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.log.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the target Agent.
+  目标 Agent 绝对地址。
 
 - `records` : array · required <br>
-  New log records sorted by `sequence` in ascending order. The combination of `address` and `sequence` identifies each record.
+  新增日志，按 `sequence` 升序排列。记录由 `address` 和 `sequence` 共同标识。
 
   - object
 
     - `sequence` : integer · required <br>
-      Agent log sequence number, from 1 to 2⁶³−1.
+      Agent 日志序号，范围为 1 至 2⁶³−1。
 
     - `created_at_ms` : integer · required <br>
-      Time the record was saved, in milliseconds since the Unix epoch.
+      持久化时间，单位为 Unix 毫秒。
 
     - `level` : string · required <br>
-      Log level: `debug`, `info`, `warn`, or `error`.
+      日志级别：`debug`、`info`、`warn`、`error`。
 
     - `source` : string · required <br>
-      Log source: `driver`, `tool`, or `host`. The `host` source indicates execution diagnostics from the current Agent's host.
+      日志来源：`driver`、`tool`、`host`。`host` 表示当前 Agent 的宿主执行诊断。
 
     - `stage` : string · required <br>
-      Execution stage, for example `load`, `configure`, or `execute`.
+      执行阶段，例如 `load`、`configure`、`execute`。
 
     - `message` : string · required <br>
-      Log message.
+      日志正文。
 
     - `details_json` : JSON · required · nullable <br>
-      Additional log data.
+      日志附加数据。
 
     - `context_json` : JSON · required · nullable <br>
-      Related context, such as the turn, task, call, and tool alias.
+      回合、任务、调用和工具别名等关联信息。
 
     - `origin` : string · required · nullable <br>
-      Program origin.
+      程序来源。
 
     - `raw_error` : string · required · nullable <br>
-      Original error text.
+      原始错误文本。
 
     - `traceback` : string · required · nullable <br>
-      Lua call stack.
+      Lua 调用栈。
 
 example:
 
@@ -2996,34 +2996,34 @@ example:
 
 ## agent.message.chunk.sync
 
-The server sends the message body and reasoning text accumulated so far in this generation. At least one must be nonempty.
+推送本次生成的累计正文和思考文本。两项至少一项有内容。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.message.chunk.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the Agent that owns the message.
+  所属 Agent 的绝对地址。
 
 - `turn` : string · required · nullable <br>
-  Associated turn ID, or `null` for a standalone call.
+  关联的回合 ID。独立调用时为 `null`。
 
 - `tag` : object · required · nullable <br>
-  Tag supplied by the Driver. It stays the same throughout a generation and defaults to `null`.
+  Driver 提供的标签，同一次生成中保持一致，默认值为 `null`。
 
 - `generation` : string · required <br>
-  Unique identifier for this generation.
+  本次生成的唯一标识。
 
 - `sequence` : integer · required <br>
-  Streaming snapshot sequence number. Must be a positive integer and strictly increase for each `address` and `generation` pair.
+  流式快照序号，取正整数，在同一 `address` 和 `generation` 内严格递增。
 
 - `content` : string · required <br>
-  Message body accumulated so far. Initially `""`.
+  累计正文，初始值为 `""`。
 
 - `reasoning` : string · required <br>
-  Reasoning text accumulated so far. Initially `""`.
+  累计思考文本，初始值为 `""`。
 
 example:
 
@@ -3042,28 +3042,28 @@ example:
 
 ## agent.message.full.sync
 
-The server sends the complete `assistant` message when generation finishes. It reports Block changes separately via [agent.block.sync](#agentblocksync).
+生成完成时推送完整的 `assistant` 消息。Block 变更由 [agent.block.sync](#agentblocksync) 推送。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.message.full.sync <br>
-  Message name.
+  消息名称。
 
 - `address` : string · required <br>
-  Absolute address of the Agent that owns the message.
+  所属 Agent 的绝对地址。
 
 - `turn` : string · required · nullable <br>
-  Associated turn ID, or `null` for a standalone call.
+  关联的回合 ID。独立调用时为 `null`。
 
 - `tag` : object · required · nullable <br>
-  Tag supplied by the Driver. It stays the same throughout a generation and defaults to `null`.
+  Driver 提供的标签，同一次生成中保持一致，默认值为 `null`。
 
 - `generation` : string · required <br>
-  Unique identifier for this generation, shared with the corresponding `chunk`.
+  本次生成的唯一标识，与对应的 `chunk` 共用。
 
 - `message` : object · required <br>
-  An [AgentMessage](#agentmessage) of type `assistant`. If the top-level `tag` is an object, `message.tag` has the same value. If it is `null`, the server omits `message.tag`.
+  [AgentMessage](#agentmessage) 中的 `assistant` 消息。顶层 `tag` 为对象时，`message.tag` 取相同值；为 `null` 时省略 `message.tag`。
 
 example:
 
@@ -3087,25 +3087,25 @@ example:
 
 ## agent.message.send
 
-Delivers user messages to a running Agent.
+向运行中的 Agent 投递用户消息。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.message.send <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Message delivery parameters.
+  消息投递参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `messages` : array · required <br>
-    List of one or more [AgentMessage](#agentmessage) objects of type `user`, delivered in order.
+    按顺序投递的 [AgentMessage](#agentmessage) 列表，至少一条，类型为 `user`。
 
 example:
 
@@ -3127,35 +3127,35 @@ example:
 
 ## agent.message.send.result
 
-Returns the message delivery result.
+返回消息投递结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.message.send.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The messages have entered the receive queue of the task that created the Agent.
+  消息已进入创建任务的接收队列。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3184,25 +3184,25 @@ failure:
 
 ## agent.evaluate
 
-Retrieves messages using a message expression.
+按 消息表达式读取消息。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.evaluate <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Expression evaluation parameters.
+  表达式求值参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `expression` : string · required <br>
-    A [message expression](reference-messages.md#expression-syntax) of up to 16 KiB. For example, `recent[len-10:len]` reads up to the last 10 messages.
+    [消息表达式](reference-messages.md#文本语法)，最长 16 KiB。例如 `recent[len-10:len]` 读取最后至多 10 条消息。
 
 example:
 
@@ -3219,34 +3219,34 @@ example:
 
 ## agent.evaluate.result
 
-Returns the result of evaluating the expression.
+返回表达式求值结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.evaluate.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : array · required when success=true <br>
-  List of [AgentMessage](#agentmessage) objects in expression order, or `[]` for an empty sequence.
+  按表达式顺序排列的 [AgentMessage](#agentmessage) 列表，空序列为 `[]`。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3280,22 +3280,22 @@ failure:
 
 ## agent.config.get
 
-Reads the Agent's `setting.toml` file and parses it into a configuration object.
+读取 Agent 的 `setting.toml` 并解析为配置对象。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.config.get <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Configuration query parameters.
+  配置查询参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
 example:
 
@@ -3311,34 +3311,34 @@ example:
 
 ## agent.config.get.result
 
-Returns the configuration query result.
+返回配置查询结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.config.get.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : object · required when success=true <br>
-  Complete configuration object.
+  完整配置对象。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3371,28 +3371,28 @@ failure:
 
 ## agent.config.set
 
-Writes the specified configuration entry.
+写入指定配置项。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.config.set <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for writing a configuration entry.
+  配置项写入参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `path` : string · required <br>
-    Dot-separated configuration key path, for example `display.language`. Maximum length: 4096 bytes.
+    点分隔的配置键路径，例如 `display.language`，最长 4096 字节。
 
   - `value` : JSON · required <br>
-    A configuration value that can be converted to TOML. To delete an entry, use [agent.config.delete](#agentconfigdelete).
+    可转换为 TOML 的配置值。删除配置项使用 [agent.config.delete](#agentconfigdelete)。
 
 example:
 
@@ -3410,35 +3410,35 @@ example:
 
 ## agent.config.set.result
 
-Returns the result of writing the configuration entry.
+返回配置项写入结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.config.set.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The configuration entry has been saved.
+  配置项已保存。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3467,25 +3467,25 @@ failure:
 
 ## agent.config.delete
 
-Deletes the specified configuration entry.
+删除指定配置项。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.config.delete <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for deleting a configuration entry.
+  配置项删除参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `path` : string · required <br>
-    Dot-separated configuration key path, for example `display.language`. Maximum length: 4096 bytes.
+    点分隔的配置键路径，例如 `display.language`，最长 4096 字节。
 
 example:
 
@@ -3502,35 +3502,35 @@ example:
 
 ## agent.config.delete.result
 
-Returns the result of deleting the configuration entry.
+返回配置项删除结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.config.delete.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The configuration entry has been deleted.
+  配置项删除完成。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3559,22 +3559,22 @@ failure:
 
 ## agent.config.read
 
-Reads the original text and revision of the Agent's `setting.toml` file.
+读取 Agent 的 `setting.toml` 原文和版本。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.config.read <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for reading the raw configuration text.
+  配置原文读取参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
 example:
 
@@ -3590,40 +3590,40 @@ example:
 
 ## agent.config.read.result
 
-Returns the result of reading the raw configuration text.
+返回配置原文读取结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.config.read.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : object · required when success=true <br>
-  File contents and revision from the same read.
+  同一次读取的文件内容和版本。
 
   - `content` : string · required <br>
-    Full original UTF-8 text, preserving comments, whitespace, and line breaks.
+    完整 UTF-8 原文，保留注释、空白和换行。
 
   - `revision` : string · required <br>
-    SHA-256 digest of the original UTF-8 bytes, expressed as 64 lowercase hexadecimal digits.
+    原文 UTF-8 字节的 SHA-256 摘要，64 位小写十六进制字符串。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3655,28 +3655,28 @@ failure:
 
 ## agent.config.update
 
-Replaces the entire contents of the Agent's `setting.toml` file if the revision matches.
+按版本替换 Agent 的 `setting.toml` 全文。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.config.update <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Configuration update parameters.
+  配置更新参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `content` : string · required <br>
-    Complete TOML document encoded in UTF-8, up to 1 MiB. An empty string is allowed.
+    完整 TOML 文本，UTF-8 编码，最大 1 MiB，允许空字符串。
 
   - `revision` : string · required <br>
-    The `data.revision` value returned by [agent.config.read.result](#agentconfigreadresult).
+    [agent.config.read.result](#agentconfigreadresult) 返回的 `data.revision`。
 
 example:
 
@@ -3694,35 +3694,35 @@ example:
 
 ## agent.config.update.result
 
-Returns the configuration update result.
+返回配置更新结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.config.update.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The configuration has been saved. Use [agent.model.set](#agentmodelset) to activate the model at runtime.
+  配置已保存。运行时模型通过 [agent.model.set](#agentmodelset) 激活。
 
 - `error` : object · required when success=false <br>
-  On a revision conflict, the server returns `ConfigConflict` and leaves the current configuration unchanged.
+  版本冲突时返回 `ConfigConflict`，保留当前配置。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3751,25 +3751,25 @@ failure:
 
 ## agent.wrapper.set
 
-Switches the runtime wrapper for the current Agent.
+切换当前 Agent 的运行时 wrapper。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.wrapper.set <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Wrapper selection parameters.
+  wrapper 选择参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `alias` : string · required · nullable <br>
-    Use a `wrappers[].alias` value from `agent.res`. Pass `null` to clear the selection.
+    取 `agent.res` 中 `wrappers[].alias` 的值。`null` 表示取消选择。
 
 example (select):
 
@@ -3799,35 +3799,35 @@ example (clear):
 
 ## agent.wrapper.set.result
 
-Returns the wrapper selection result.
+返回 wrapper 选择结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.wrapper.set.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The selection has taken effect. The `wrapper` field in `agent.sync` shows the current selection.
+  选择已生效。`agent.sync` 中的 `wrapper` 表示当前选择。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3856,40 +3856,40 @@ failure:
 
 ## agent.model.set
 
-Sets runtime inference parameters for the current Agent.
+设置当前 Agent 的运行时推理参数。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.model.set <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Model settings.
+  模型设置参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `parameters` : object · required <br>
-    Model route and inference options.
+    模型路由和推理选项。
 
     - `model` : string · required <br>
-      ID of a configured model route.
+      已配置的模型路由 ID。
 
     - `temperature` : number · optional <br>
-      Sampling temperature, from 0 to 2.
+      采样温度，范围为 0 至 2。
 
     - `top_p` : number · optional <br>
-      Nucleus sampling probability, from 0 to 1.
+      核采样概率，范围为 0 至 1。
 
     - `max_output_tokens` : integer · optional <br>
-      Maximum number of output tokens. Must be a positive integer.
+      输出 token 数上限，取正整数。
 
     - `stop` : array · optional <br>
-      List of stop strings.
+      停止字符串列表。
 
 example:
 
@@ -3909,35 +3909,35 @@ example:
 
 ## agent.model.set.result
 
-Returns the result of applying the model settings.
+返回模型设置结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.model.set.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The inference parameters have taken effect. The `model` field in `agent.res` and `agent.sync` provides current model information.
+  推理参数已生效。`agent.res` 和 `agent.sync` 中的 `model` 提供当前模型信息。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -3966,25 +3966,25 @@ failure:
 
 ## agent.block.create
 
-Creates a Block by name. If a Block with that name already exists, its contents are preserved.
+按名称创建 Block，同名 Block 保留原内容。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.create <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Block creation parameters.
+  Block 创建参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `block` : string · required <br>
-    Block name in the format `[A-Za-z_][A-Za-z0-9_-]*`.
+    Block 名称，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
 example:
 
@@ -4001,35 +4001,35 @@ example:
 
 ## agent.block.create.result
 
-Returns the result of creating the Block.
+返回 Block 创建结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.create.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The Block is ready.
+  Block 已就绪。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4058,25 +4058,25 @@ failure:
 
 ## agent.block.read
 
-Reads all messages in the specified Block and the revision to use for edits.
+读取指定 Block 的全部消息和编辑版本。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.read <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for reading a Block.
+  Block 读取参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `block` : string · required <br>
-    Block name in the format `[A-Za-z_][A-Za-z0-9_-]*`.
+    Block 名称，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
 example:
 
@@ -4093,40 +4093,40 @@ example:
 
 ## agent.block.read.result
 
-Returns the result of reading the Block.
+返回 Block 读取结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.read.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : object · required when success=true <br>
-  Message list and revision from the same read.
+  同一次读取的消息列表和版本。
 
   - `messages` : array · required <br>
-    List of [AgentMessage](#agentmessage) objects in their original order, or `[]` for an empty Block.
+    按原位置排列的 [AgentMessage](#agentmessage) 列表，空块为 `[]`。
 
   - `revision` : string · required <br>
-    Revision of the complete message list, expressed as 64 lowercase hexadecimal digits.
+    完整消息列表的版本，64 位小写十六进制字符串。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4167,34 +4167,34 @@ failure:
 
 ## agent.block.edit
 
-Replaces or deletes one message in a Block if the revision matches.
+按版本替换或删除 Block 中的一条消息。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.edit <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Block editing parameters.
+  Block 编辑参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `block` : string · required <br>
-    Block name in the format `[A-Za-z_][A-Za-z0-9_-]*`.
+    Block 名称，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
   - `index` : integer · required <br>
-    Zero-based index (u64) of the original message in the full Block.
+    原消息在完整 Block 中的下标（u64），从 0 开始。
 
   - `revision` : string · required <br>
-    The `data.revision` value returned by [agent.block.read.result](#agentblockreadresult).
+    [agent.block.read.result](#agentblockreadresult) 返回的 `data.revision`。
 
   - `messages` : array · required <br>
-    Supply a single [AgentMessage](#agentmessage) in the array to replace the message in place, or `[]` to delete it.
+    一条 [AgentMessage](#agentmessage) 表示原位替换，`[]` 表示删除。
 
 example (replace):
 
@@ -4235,35 +4235,35 @@ example (delete):
 
 ## agent.block.edit.result
 
-Returns the result of editing the Block.
+返回 Block 编辑结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.edit.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The edit has been committed. Deleting a message decreases the index of each subsequent message by 1.
+  编辑已提交。删除后，后续消息下标依次减 1。
 
 - `error` : object · required when success=false <br>
-  On a revision conflict, the server returns `BlockConflict` and leaves the current Block unchanged.
+  版本冲突时返回 `BlockConflict`，保留当前 Block。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4292,28 +4292,28 @@ failure:
 
 ## agent.block.set
 
-Replaces the entire message list in a Block.
+整体替换 Block 的消息列表。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.set <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Block replacement parameters.
+  Block 替换参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `block` : string · required <br>
-    Block name in the format `[A-Za-z_][A-Za-z0-9_-]*`.
+    Block 名称，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
   - `messages` : array · required <br>
-    New list of [AgentMessage](#agentmessage) objects. Use `[]` to clear the Block.
+    新的 [AgentMessage](#agentmessage) 列表，`[]` 表示清空。
 
 example:
 
@@ -4336,35 +4336,35 @@ example:
 
 ## agent.block.set.result
 
-Returns the result of replacing the Block contents.
+返回 Block 替换结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.set.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The Block contents have been replaced.
+  Block 内容已替换。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4393,28 +4393,28 @@ failure:
 
 ## agent.block.append
 
-Appends messages to the end of a Block in array order.
+按数组顺序向 Block 末尾追加消息。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.append <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for appending messages.
+  消息追加参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `block` : string · required <br>
-    Block name in the format `[A-Za-z_][A-Za-z0-9_-]*`.
+    Block 名称，格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
   - `messages` : array · required <br>
-    List of [AgentMessage](#agentmessage) objects to append.
+    待追加的 [AgentMessage](#agentmessage) 列表。
 
 example:
 
@@ -4437,35 +4437,35 @@ example:
 
 ## agent.block.append.result
 
-Returns the result of appending the messages.
+返回消息追加结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.append.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The messages have been written to the Block.
+  消息已写入 Block。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4494,25 +4494,25 @@ failure:
 
 ## agent.block.snapshot
 
-Creates a single snapshot of all Blocks belonging to the current Agent.
+为当前 Agent 的全部 Block 创建一份快照。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.snapshot <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Snapshot creation parameters.
+  快照创建参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `name` : string · optional <br>
-    Unique name, 1 to 200 bytes long. Use letters, digits, `_`, and `-`. A `.` is also allowed except at the beginning or end. If omitted, the name is generated automatically.
+    唯一名称，长度为 1 至 200 字节。可用字母、数字、`_`、`-`，中间可含 `.`。省略时自动命名。
 
 example:
 
@@ -4529,35 +4529,35 @@ example:
 
 ## agent.block.snapshot.result
 
-Returns the result of creating the snapshot.
+返回快照创建结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.snapshot.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The snapshot has been created. For its ID, see [agent.block.snapshots](#agentblocksnapshots).
+  快照已创建。编号见 [agent.block.snapshots](#agentblocksnapshots)。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4586,22 +4586,22 @@ failure:
 
 ## agent.block.snapshots
 
-Lists the Agent's current timeline and all Block snapshots.
+列出 Agent 的当前时间线及全部 Block 快照。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.snapshots <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Snapshot query parameters.
+  快照查询参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
 example:
 
@@ -4617,66 +4617,66 @@ example:
 
 ## agent.block.snapshots.result
 
-Returns the snapshot query result.
+返回快照查询结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.snapshots.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : object · required when success=true <br>
-  Timeline and snapshot catalog.
+  时间线和快照目录。
 
   - `timeline` : object · required <br>
-    Current timeline.
+    当前时间线。
 
     - `snapshot_id` : integer · required <br>
-      ID of the current timeline. Always 0.
+      当前时间线的编号，固定为 0。
 
     - `name` : string · required <br>
-      Name of the current timeline.
+      当前时间线名称。
 
     - `file_name` : string · required <br>
-      Name of the corresponding index file.
+      对应的索引文件名。
 
     - `upstream_id` : integer · required · nullable <br>
-      Parent snapshot ID, or `null` for the root node.
+      上游快照编号，根节点取 `null`。
 
   - `snapshots` : array · required <br>
-    List of saved snapshots.
+    已保存的快照列表。
 
     - object
 
       - `snapshot_id` : integer · required <br>
-        Snapshot ID. Must be a positive integer.
+        快照编号，取正整数。
 
       - `name` : string · required <br>
-        Snapshot name.
+        快照名称。
 
       - `file_name` : string · required <br>
-        Name of the corresponding index file.
+        对应的索引文件名。
 
       - `upstream_id` : integer · required · nullable <br>
-        Parent snapshot ID, or `null` for the root node.
+        上游快照编号，根节点取 `null`。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4720,25 +4720,25 @@ failure:
 
 ## agent.block.restore
 
-Archives the current timeline and restores all Blocks to the specified snapshot.
+归档当前时间线，将全部 Block 恢复到指定快照。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.block.restore <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Snapshot restore parameters.
+  快照恢复参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `id` : integer · required <br>
-    The positive integer `snapshot_id` returned by [agent.block.snapshots](#agentblocksnapshots).
+    [agent.block.snapshots](#agentblocksnapshots) 返回的正整数 `snapshot_id`。
 
 example:
 
@@ -4755,35 +4755,35 @@ example:
 
 ## agent.block.restore.result
 
-Returns the result of restoring the snapshot.
+返回快照恢复结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.block.restore.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The snapshot has been restored.
+  快照恢复完成。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4812,22 +4812,22 @@ failure:
 
 ## agent.turn.start
 
-Starts a turn for the specified Agent.
+为指定 Agent 开始一个回合。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.start <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for starting a turn.
+  回合启动参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
 example:
 
@@ -4843,34 +4843,34 @@ example:
 
 ## agent.turn.start.result
 
-Returns the result of starting the turn.
+返回回合启动结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.start.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : string · required when success=true <br>
-  ID of the new turn. Use it to finish or abort the turn or to associate tool calls with it.
+  新回合 ID，用于结束回合、中止回合或关联工具调用。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4899,25 +4899,25 @@ failure:
 
 ## agent.turn.finish
 
-Waits for cleanup of the associated inference to finish, then ends the specified turn.
+等待关联推理清理完成，结束指定回合。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.finish <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Parameters for finishing a turn.
+  回合结束参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `turn` : string · required <br>
-    Turn ID returned by [agent.turn.start.result](#agentturnstartresult).
+    [agent.turn.start.result](#agentturnstartresult) 返回的回合 ID。
 
 example:
 
@@ -4934,35 +4934,35 @@ example:
 
 ## agent.turn.finish.result
 
-Returns the result of finishing the turn.
+返回回合结束结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.turn.finish.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The specified turn has ended.
+  指定回合已结束。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -4991,25 +4991,25 @@ failure:
 
 ## agent.driver.send
 
-Delivers a JSON value to the task that created the Agent.
+向 Agent 的创建任务投递一个 JSON 值。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.driver.send <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Driver input delivery parameters.
+  Driver 输入投递参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `value` : JSON · required · nullable <br>
-    Input read by `task:receive()`. The built-in Assistant supports `{"type":"continue"}` and `{"type":"compact"}`.
+    `task:receive()` 读取的输入。内置 Assistant 支持 `{"type":"continue"}` 和 `{"type":"compact"}`。
 
 example:
 
@@ -5028,35 +5028,35 @@ example:
 
 ## agent.driver.send.result
 
-Returns the Driver input delivery result.
+返回 Driver 输入投递结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.driver.send.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The input has entered the receive queue of the task that created the Agent.
+  输入已进入创建任务的接收队列。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -5085,28 +5085,28 @@ failure:
 
 ## agent.tool.import
 
-Imports a tool for an Agent.
+为 Agent 导入工具。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.tool.import <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Tool import parameters.
+  工具导入参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `alias` : string · required <br>
-    Alias used to call the tool. It shares a namespace with existing tools and wrappers and must match `[A-Za-z_][A-Za-z0-9_-]*`.
+    工具调用别名，与当前工具及 wrapper 共用名称空间。格式为 `[A-Za-z_][A-Za-z0-9_-]*`。
 
   - `locator` : string · required <br>
-    Tool resource identifier in the format `tool:scope/name:tag`.
+    工具资源标识，格式为 `tool:scope/name:tag`。
 
 example:
 
@@ -5124,35 +5124,35 @@ example:
 
 ## agent.tool.import.result
 
-Returns the result of importing the tool.
+返回工具导入结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.tool.import.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The tool has been imported. For its definition, see `tools` in `agent.res` or `agent.sync`.
+  工具已导入。工具定义见 `agent.res` 或 `agent.sync` 中的 `tools`。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 
@@ -5181,28 +5181,28 @@ failure:
 
 ## agent.tool.call
 
-Executes the tool calls in a single assistant message.
+执行一条助手消息中的工具调用。
 
 client -> server
 
 - `type` : string · required <br>
   `Possible values` : agent.tool.call <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
+  请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  Tool call parameters.
+  工具调用参数。
 
   - `address` : string · required <br>
-    Absolute address of the target Agent.
+    目标 Agent 的绝对地址。
 
   - `messages` : array · required <br>
-    Contains one [AgentMessage](#agentmessage) of type `assistant`. Each `tool_calls[].arguments` value is a JSON string.
+    包含一条 `assistant` 类型的 [AgentMessage](#agentmessage)。每项 `tool_calls[].arguments` 为 JSON 字符串。
 
   - `turn` : string · optional <br>
-    Associated turn ID. If omitted, the calls run independently of any turn.
+    关联的回合 ID。省略时独立执行。
 
 example:
 
@@ -5231,34 +5231,34 @@ example:
 
 ## agent.tool.call.result
 
-Returns the tool call results.
+返回工具调用结果。
 
 server -> client
 
 - `type` : string · required <br>
   `Possible values` : agent.tool.call.result <br>
-  Message name.
+  消息名称。
 
 - `id` : string · required <br>
-  The `id` of the original request.
+  原请求的 `id`。
 
 - `success` : boolean · required <br>
-  `true` on success, `false` on failure.
+  `true` 表示成功，`false` 表示失败。
 
 - `data` : array · required when success=true <br>
-  List of [AgentMessage](#agentmessage) objects of type `tool_call` in call order. Each `tool_call_id` links the result to its request, and `failed` indicates whether that individual call failed.
+  按调用顺序排列的 `tool_call` 类型 [AgentMessage](#agentmessage) 列表。`tool_call_id` 关联请求，`failed` 表示单项执行结果。
 
 - `error` : object · required when success=false <br>
-  Error information.
+  错误信息。
 
   - `code` : string · required <br>
-    Error code.
+    错误码。
 
   - `message` : string · required <br>
-    Error description.
+    错误说明。
 
   - `details` : object · optional <br>
-    Structured error details.
+    结构化错误详情。
 
 success:
 

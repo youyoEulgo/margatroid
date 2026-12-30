@@ -1,83 +1,83 @@
-# 第一章：启动你的第一个 Assistant
+# Chapter 1: Start Your First Assistant
 
-[English](en/01-first-assistant.md) · 简体中文
+[简体中文](zh-CN/01-first-assistant.md)
 
-## 1. 准备 API
+## 1. Set up API access
 
-以 DeepSeek 为例，登录 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)，创建一个 API Key，复制并保存到密码管理器。确认账户有可用余额。
+We'll use DeepSeek as an example. Sign in to the [DeepSeek Platform](https://platform.deepseek.com/api_keys), create an API key, and copy it into your password manager. Make sure you have credit in your account.
 
-**API Key**：模型服务用来识别你的账户、记录用量的密钥。请像保管密码一样保管它。
+**API key**: A secret key the model provider uses to identify your account and track usage. Keep it as secure as a password.
 
-记下这三项，稍后会用到：
+You'll need these three details later:
 
-| 项目 | DeepSeek 示例 |
+| Item | DeepSeek example |
 | --- | --- |
-| API Key | `sk-0123456789abcdef0123456789abcdef`（示例，填写你自己的密钥） |
-| 模型 ID | `deepseek-flash` |
-| 服务地址 | `https://api.deepseek.com` |
+| API key | `sk-0123456789abcdef0123456789abcdef` (example only; use your own key) |
+| Model ID | `deepseek-flash` |
+| Service URL | `https://api.deepseek.com` |
 
-模型 ID 和服务地址可以在 [DeepSeek API 文档](https://api-docs.deepseek.com/zh-cn/)中查到。
+You can find the model ID and service URL in the [DeepSeek API documentation](https://api-docs.deepseek.com/).
 
-## 2. 准备工作目录
+## 2. Choose a working directory
 
-选择一个项目文件夹，复制它的完整路径，例如 Windows 上的 `D:\Projects\demo`，或 Linux 上的 `/home/me/demo`。助手会在这个目录里工作。第一次试用也可以新建一个空文件夹。
+Choose a project folder and copy its full path, such as `D:\Projects\demo` on Windows or `/home/me/demo` on Linux. This is where the assistant will work. You can also create an empty folder for your first session.
 
-## 3. 安装并启动 Margatroid
+## 3. Install and start Margatroid
 
-打开[安装指南](install.md)，按你的操作系统选择安装方式。Windows 桌面端启动后会自动打开工作台。如果你从终端启动服务，请保持终端打开，在浏览器访问它显示的地址，默认为 [http://127.0.0.1:3939](http://127.0.0.1:3939)。
+Open the [installation guide](install.md) and follow the instructions for your operating system. The Windows desktop app opens the workbench automatically. If you start the server from a terminal, leave it open and visit the address it displays in your browser. The default is [http://127.0.0.1:3939](http://127.0.0.1:3939).
 
-左上角显示 **Connected** 后，点击右上角的设置按钮。
+Once you see **Connected** in the upper left, click the settings button in the upper right.
 
-如果习惯使用中文，在 **Connection → Language** 中选择 **简体中文**。设置会立即生效，无需重新连接。下文和截图使用英文界面。
+You can switch between English and Simplified Chinese under **Connection → Language** without reconnecting. This guide uses the English interface.
 
-![工作台右上角的设置按钮](images/01/top.png)
+![Settings button in the upper-right corner of the workbench](images/01/top.png)
 
-## 4. 添加模型
+## 4. Add a model
 
-选择 **Models**，点击 **Add route**。
+Select **Models** and click **Add route**.
 
-- **Route id** 是你给模型起的名字，这里填 `deepseek`。
-- **Provider** 选 `deepseek`，**API type** 选 `chat_completions`。
-- 将第一步的模型 ID、服务地址和密钥分别填入 **Model name**、**Base URL** 和 **API key**。
+- **Route id** is the name you give the model. Enter `deepseek` here.
+- Set **Provider** to `deepseek` and **API type** to `chat_completions`.
+- Enter the model ID, service URL, and key from step 1 in **Model name**, **Base URL**, and **API key**, respectively.
 
-![DeepSeek 模型配置示例](images/01/model.png)
+![Example DeepSeek model settings](images/01/model.png)
 
-点击 **Save models**，看到 **Model configuration saved.** 后关闭设置。
+Click **Save models**. When you see **Model configuration saved.**, close settings.
 
-## 5. 创建工作区
+## 5. Create a workspace
 
-点击左侧 **Workspaces** 旁的 **+**。
+Click the **+** next to **Workspaces** on the left.
 
-![创建工作区的加号](images/01/create.png)
+![Plus button for creating a workspace](images/01/create.png)
 
-在 **Workspace directory** 中粘贴第二步复制的文件夹路径，点击 **Create**。
+Paste the folder path you copied in step 2 into **Workspace directory** and click **Create**.
 
-![新建工作区，填写自己的项目目录](images/01/workspace.png)
+![Enter your project directory for the new workspace](images/01/workspace.png)
 
-## 6. 启动 Assistant
+## 6. Start the Assistant
 
-把鼠标移到刚创建的工作区上，点击工作区名称右侧的 **+**。
+Hover over the workspace you just created and click the **+** to the right of its name.
 
-![点击 project 这一行的加号添加 Agent](images/01/add.png)
+![Click the plus button in the project row to add an Agent](images/01/add.png)
 
-在 **Driver** 中选择 `driver:margatroid/assistant:dev`，点击 **Start Agent**。
+Under **Driver**, select `driver:margatroid/assistant:dev` and click **Start Agent**.
 
-**Driver**：决定助手如何处理消息的程序。这里选的是 Margatroid 自带的对话助手。
+**Driver**: The program that determines how the assistant handles messages. Here you're choosing Margatroid's built-in chat assistant.
 
-![选择内置 Assistant 并启动](images/01/agent.png)
+![Select and start the built-in Assistant](images/01/agent.png)
 
-## 7. 开始对话
+## 7. Start a conversation
 
-在左侧选中 **assistant**。点击输入框右下角的 **Select model**，选择刚才起的名字 `deepseek`。
+Select **assistant** on the left. Click **Select model** in the lower-right corner of the message box and choose the name you entered earlier, `deepseek`.
 
-![在对话框中选择 deepseek](images/01/select.png)
+![Select deepseek in the message box](images/01/select.png)
 
-输入一句话，点击蓝色的发送按钮。比如：
+Type a message and click the blue send button. For example:
 
-> 你好，请介绍一下你能帮我做什么。
+> Hi! What can you help me with?
 
-![发送第一条消息](images/01/send.png)
+![Send your first message](images/01/send.png)
 
-收到回复后，就可以开始使用了。
+Once you get a reply, you're ready to go.
 
-[下一章：认识 Margatroid](02-overview.md)
+[Next: Get to Know Margatroid](02-overview.md)

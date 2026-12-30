@@ -716,7 +716,7 @@ if not refs:empty() then
 end
 ```
 
-单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](../../../doc/reference-messages.md)及[命令与 Block 事务](../../../doc/reference-driver.md)。
+单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](../../../doc/zh-CN/reference-messages.md)及[命令与 Block 事务](../../../doc/zh-CN/reference-driver.md)。
 
 ## Agent 数据及创建任务
 

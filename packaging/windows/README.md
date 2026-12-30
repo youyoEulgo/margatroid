@@ -1,8 +1,8 @@
 # 构建 Windows 安装包
 
-如果你只想安装或更新 Margatroid，请看[安装指南](../../doc/install.md)。
+如果你只想安装或更新 Margatroid，请看[安装指南](../../doc/zh-CN/install.md)。
 
-在 Windows x64 上准备好[源码构建工具](../../doc/install.md#从源码安装)。在 Git 仓库根目录运行：
+在 Windows x64 上准备好[源码构建工具](../../doc/zh-CN/install.md#从源码安装)。在 Git 仓库根目录运行：
 
 ```powershell
 bun packaging/windows/build.ts

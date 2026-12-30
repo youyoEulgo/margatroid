@@ -1,76 +1,76 @@
-# 第二章：认识 Margatroid
+# Chapter 2: Get to Know Margatroid
 
-[English](en/02-overview.md) · 简体中文
+[简体中文](zh-CN/02-overview.md)
 
-上一章，你和 Assistant 打了个招呼。这次请它读一份文件，看看它是怎么找到答案的。
+In the last chapter, you said hello to the Assistant. Now ask it to read a file and see how it finds the answer.
 
-## 1. 看看你正在和谁对话
+## 1. See who you're talking to
 
-打开工作台，在左侧选中上一章创建的 `assistant`。
+Open the workbench. On the left, select the `assistant` you created in the last chapter.
 
-![工作台左侧的 project 下选中了 assistant，右侧显示上一章的对话](images/02/conversation.png)
+![The workbench shows assistant selected under project on the left and the previous conversation on the right](images/02/conversation.png)
 
-左侧的 `project` 是你的工作区（Workspace），对应你选的项目文件夹。它下面的 `assistant` 就是刚才和你对话的 Agent。
+On the left, `project` is your workspace. It corresponds to the project folder you chose. The `assistant` listed under it is the Agent you just talked to.
 
-**Agent**：在工作区里独立运行的助手，有自己的地址、设置和对话记录。
+**Agent**: An assistant that runs independently in a workspace, with its own address, settings, and conversation history.
 
-点击顶部的 **Info**，看看这个助手的资料。
+Click **Info** at the top to see the assistant's details.
 
-![Info 面板展示 Agent 地址、所属工作区、当前模型和累计调用次数](images/02/info.png)
+![Info shows the Agent's address, workspace, current model, and total model calls](images/02/info.png)
 
-- **`/project/assistant`** 是助手在 Margatroid 里的地址。同一个工作区可以有多个助手。
-- **Model** 显示当前选用的模型。图中的 `deepseek` 是上一章填写的 **Route id**。
-- **Usage → Inferences** 显示这个助手累计调用模型的次数。记一下你看到的数字，图里是 **1**。
+- **`/project/assistant`** is the assistant's address in Margatroid. A workspace can have multiple assistants.
+- **Model** shows the selected model. In the screenshot, `deepseek` is the **Route id** you entered in the last chapter.
+- **Usage → Inferences** shows how many times this assistant has called the model. Note the number you see. In the screenshot, it's **1**.
 
-## 2. 请 Assistant 读一份文件
+## 2. Ask the Assistant to read a file
 
-在工作区对应的文件夹里新建一个纯文本文件，取名 `note.txt`。写入任意文字并保存。
+In your workspace folder, create a plain text file named `note.txt`. Write anything you like and save it.
 
-例：note.txt
+Example: note.txt
 > Margatroid
 
-平时直接问「`note.txt` 里写了什么？」就可以。模型会根据你的问题自行选择工具。
+Normally, you can just ask, “What's in `note.txt`?” The model chooses a tool based on your question.
 
-这次为了方便你对照工具记录，我们把工具名也写进问题里。回到工作台，点击顶部的 **Driver**，发送：
+This time, include the tool name so you can match it to the tool call in the conversation. Return to the workbench, click **Driver** at the top, and send:
 
-> 请用 read_file 读取 note.txt，告诉我内容是什么。
+> Please use read_file to read note.txt and tell me what it says.
 
-工具读到的内容会发给你选用的模型服务，练习时用这一行示例文字就够了。
+Whatever the tool reads will go to your chosen model provider, so the single line above is enough for this exercise.
 
-![问题和回答之间出现了 1 tool call](images/02/tool-call.png)
+![1 tool call appears between the question and the answer](images/02/tool-call.png)
 
-## 3. 看看答案从哪里来
+## 3. Trace the answer to its source
 
-点击回答上方的 **1 tool call**，再点击 **read_file**。
+Click **1 tool call** above the answer, then click **read_file**.
 
-![展开 read_file，第一栏显示文件路径，第二栏显示实际读到的第一行文字](images/02/tool-result.png)
+![Expanded read_file call showing the file path in the first field and the first line of text in the second](images/02/tool-result.png)
 
-`path` 是模型请求读取的文件名。下面的 `1` 是行号，后面的「Margatroid」是工具从文件里读到的原文。把它和你刚才保存的内容对照一下。
+`path` names the file the model asked to read. Below it, `1` is the line number and “Margatroid” is the exact text the tool read from the file. Compare it with what you saved.
 
-**模型**决定调用哪个工具，**工具**在你的电脑上执行具体操作。把问题交给模型、执行模型提出的工具调用、再把结果送回模型，这一连串步骤由 **Driver** 安排。你在上一章选的就是内置的 Assistant Driver。
+The **model** decides which tool to call. The **tool** performs the operation on your computer. The **Driver** coordinates the steps: sending your question to the model, running the tool calls it requests, and returning the results to the model. In the last chapter, you chose the built-in Assistant Driver.
 
-## 4. 为什么问了一次，模型却调用了两次？
+## 4. Why did one question take two model calls?
 
-再点 **Info**，看看 **Usage → Inferences**。图里的数字从 **1** 变成了 **3**。
+Click **Info** again and check **Usage → Inferences**. In the screenshot, the count went from **1** to **3**.
 
-![读完文件后，Inferences 显示为 3](images/02/usage.png)
+On the first call, the model received your question and asked to read `note.txt`. On the second, it received the file contents and answered, “The file says Margatroid.”
 
-这次对话里，模型第一次收到问题，提出读取 `note.txt`；第二次收到文件内容，回答「文件内容是 Margatroid」。
+![Inferences shows 3 after the file was read](images/02/usage.png)
 
-这一回合里，工具执行了 **1 次**，模型调用了 **2 次**。
+That turn took **one tool call** and **two model calls**.
 
-**回合（Turn）**：助手从收到你的问题到完成这次回答的整个过程。
+**Turn**: Everything that happens from the moment the assistant receives your question until it finishes answering.
 
-你的助手也可能先查看目录，再读取文件，每一步都可以在对话里展开查看。
+Your assistant might list the directory before reading the file. You can expand each step in the conversation.
 
-回到 **Driver**，试着追问：
+Return to **Driver** and try a follow-up:
 
-> 给这个项目写一句介绍。
+> Write a one-sentence introduction to this project.
 
-![Assistant 沿用上一轮读到的项目名 Margatroid 写了一句介绍](images/02/follow-up.png)
+![The Assistant uses the project name Margatroid from the previous turn in its introduction](images/02/follow-up.png)
 
-上一轮的文件内容已经在对话记忆里，模型可以直接用它继续。
+The file contents from the previous turn are already in conversation memory, so the model can use them right away.
 
 ---
 
-[上一章：启动你的第一个 Assistant](01-first-assistant.md) · [返回目录](README.md) · [下一章：服务配置与访问控制](03-server.md)
+[Previous: Start Your First Assistant](01-first-assistant.md) · [Contents](../README.md) · [Next: Server Configuration and Access Control](03-server.md)

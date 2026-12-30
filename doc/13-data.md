@@ -1,54 +1,54 @@
-# 第十三章：消息存储与写时重定向（RoW）
+# Chapter 13: Message Storage and Redirect-on-Write (RoW)
 
-[English](en/13-data.md) · 简体中文
+[简体中文](zh-CN/13-data.md)
 
-在[第七章](07-memory.md)，我们给一段对话拍了快照。后来即使改了其中一句话，恢复快照时，原来的那句话也会回来。
+In [Chapter 7](07-memory.md), we took a snapshot of a conversation. Even after we edited a message, restoring the snapshot brought back the original wording.
 
-如果对话里还有几百张图片，每拍一次快照，磁盘上就要多存几百张图片吗？
+What if the conversation also contains hundreds of images? Does every snapshot put hundreds more images on disk?
 
-在 Margatroid 里，这些图片和消息正文都保存在同一个地方。快照保存的是另一份数据：**当时每个 Block 引用了哪些消息，以及这些消息按什么顺序排列。**
+Margatroid stores the images and message bodies together. A snapshot records something else: **which messages each Block referenced at the time, and in what order.**
 
-把「你好」改成「早上好」时，Margatroid 会把「早上好」写到新的位置，再让当前对话指向它。快照仍然指向「你好」。
+When you change “Hello” to “Good morning”, Margatroid writes “Good morning” to a new location and points the current conversation to it. The snapshot still points to “Hello”.
 
-**写时重定向（Redirect-on-Write，RoW）**：把修改后的内容写到新位置，再更新指向它的引用。Margatroid 以一条消息为单位进行重定向。
+**Redirect-on-Write (RoW)** means writing the modified content to a new location and then updating the reference to point there. In Margatroid, the unit of redirection is a single message.
 
-## 一条消息是怎样存下来的？
+## How does Margatroid store a message?
 
-用[第十一章](11-lua-driver.md)的计数器举例。下文从一个空的测试节点开始，页号从 1 排起。你发了一句「你好」，计数器回答「这是你发来的第 1 条消息。」Lua 用下面两行代码把这次问答写进 `recent`：
+Take the counter from [Chapter 11](11-lua-driver.md). We’ll start with an empty test node, with page IDs starting at 1. You send “你好” (“Hello”) and the counter replies, “这是你发来的第 1 条消息。” (“This is message number 1 from you.”) Lua writes the exchange to `recent` with these two lines:
 
 ```lua
 local pair = msg:user(input.content) + reply
 agent:run(exc.block:append("recent", pair))
 ```
 
-从 Lua 看，这是一次追加。从存储层看，这里写了两样东西。
+From Lua’s perspective, that’s one append. The storage layer writes two kinds of data.
 
-第一步，把 `input` 和 `reply` 分别保存为一条**消息页**。每页有自己的编号 `page_id`，同一个 Agent 的消息页放在一起，称为**页池**。
+First, it saves `input` and `reply` as separate **message pages**. Each page has its own ID, `page_id`. All the message pages for one Agent make up its **page pool**.
 
-第二步，把这两个页号按顺序追加到 `recent` 的**索引**里。索引记录每个位置指向哪一页。
+Second, it appends the two page IDs, in order, to the **index** for `recent`. The index records which page each position points to.
 
-再发一句「再试一次」，就有了下面这四页。为了方便对照，图里只列出消息类型和正文。
+Send “再试一次” (“Try again”) and you’ll have the four pages below. For clarity, the diagram shows only the message type and body for each page.
 
 ```text
-页池
-页号    类型          正文
-  1     user          你好
-  2     assistant     这是你发来的第 1 条消息。
-  3     user          再试一次
-  4     assistant     这是你发来的第 2 条消息。
+Page pool
+Page ID   Type          Body
+  1       user          你好
+  2       assistant     这是你发来的第 1 条消息。
+  3       user          再试一次
+  4       assistant     这是你发来的第 2 条消息。
 
-recent 的索引
-下标      0   1   2   3
-页号      1   2   3   4
+Index for recent
+Subscript    0   1   2   3
+Page ID      1   2   3   4
 ```
 
-这里有两套编号。**下标用来找位置，页号用来找内容。** 比如 `recent[0]` 先取索引里的第一项，得到页号 1，再从页池读出「你好」。
+There are two numbering schemes here. **A subscript identifies a position; a page ID identifies the content.** For example, `recent[0]` looks up the first entry in the index, gets page ID 1, then reads “Hello” from the page pool.
 
-**消息页和 SQLite 数据页各有自己的粒度。** Margatroid 把一条消息记作一页，SQLite 则按固定大小分配磁盘页。一条带图片的消息可以占用多个 SQLite 数据页。
+**Message pages and SQLite pages have different units of storage.** Margatroid treats one message as one page, whereas SQLite allocates fixed-size pages on disk. A message with an image can span several SQLite pages.
 
-## 两个 Block 可以共用一条消息
+## Two Blocks can share a message
 
-假设我们想把第一轮问答摘出来，单独放进名为 `excerpt` 的 Block。在 `listen()` 里，紧接着刚才的 `block:append` 加上下面这段代码，沿用第十一章的 `checked` 函数：
+Suppose we want to take the first exchange and put it in a separate Block called `excerpt`. In `listen()`, add the following code immediately after the `block:append` call above. Keep using the `checked` function from Chapter 11.
 
 ```lua
 if count == 2 then
@@ -60,115 +60,115 @@ if count == 2 then
 end
 ```
 
-现在 `recent` 有四条消息，`excerpt` 有两条。猜猜页池里有几页？
+Now `recent` has four messages and `excerpt` has two. How many pages do you think the pool contains?
 
 ```text
 recent     [1, 2, 3, 4]
 excerpt    [1, 2]
 
-页池        1  2  3  4
+Page pool   1  2  3  4
 ```
 
-仍然是四页。`first_pair` 保留着原来的页引用。把它交给 `block:set` 时，存储层直接把页号 1 和 2 写入 `excerpt` 的索引。
+Still just four. `first_pair` retains the original page references. When you pass it to `block:set`, the storage layer writes page IDs 1 and 2 directly into the index for `excerpt`.
 
-这也是[第十章](10-message-expressions.md)里 `history` 和 `compact_saved` 可以同时保留同一段原文的原因。压缩时，Driver 把原文留给聊天界面，再选出其中一段供下一次推理使用。两边的消息顺序各自由自己的索引决定。
+That’s also how `history` and `compact_saved` in [Chapter 10](10-message-expressions.md) can both retain the same original text. During compaction, the Driver keeps the original messages for the chat view and selects a portion of them for the next inference call. Each Block’s index determines its own message order.
 
-### 两次发送「你好」也会共用一页吗？
+### If I send “Hello” twice, will both messages share a page?
 
-如果你在聊天框里连续发两次「你好」，这两次输入各自生成一条新消息。即使文字一样，它们也会分配各自的页号。
+If you type “Hello” into the chat box and send it twice in a row, each input creates a new message. The messages get separate page IDs even though the text is identical.
 
-区别在于写入时交给存储层的是什么：
+What matters is what you pass to the storage layer when you write:
 
-- `block:set("excerpt", first_pair)` 传入从同一页池读出的序列，可以沿用页号。
-- `msg:user(text)` 根据正文构造新消息。即使文字来自同一个消息页，重新构造后再写入也会保存新页。
+- `block:set("excerpt", first_pair)` passes a sequence read from the same page pool, so the storage layer can reuse the page IDs.
+- `msg:user(text)` constructs a new message from the body. Even if the text comes from that same message page, writing the reconstructed message creates a new page.
 
-因此，给已有消息排序、截取一段对话、把工具请求和结果拼成一组时，可以直接操作消息序列。需要改写正文时，再把相应消息转成 Lua 表处理。
+So when you reorder existing messages, extract part of a conversation, or group tool requests with their results, you can work directly with message sequences. Convert individual messages to Lua tables when you need to rewrite their bodies.
 
-## 修改第一句话时，哪个位置发生了变化？
+## What changes when you edit the first message?
 
-在第二轮问答结束后，给当前 Agent 拍一份名为 `two` 的快照。此时 `recent` 和 `excerpt` 都以「你好」开头。
+After the second exchange, take a snapshot of the current Agent and name it `two`. At this point, both `recent` and `excerpt` start with “Hello”.
 
 ```text
-                    recent          excerpt
-当前对话            [1, 2, 3, 4]    [1, 2]
-快照 two            [1, 2, 3, 4]    [1, 2]
+                        recent          excerpt
+Current conversation    [1, 2, 3, 4]    [1, 2]
+Snapshot two            [1, 2, 3, 4]    [1, 2]
 ```
 
-现在通过 [agent.block.edit](reference-websocket.md#agentblockedit) 把当前 `recent` 里的第一句改成「早上好」。如果直接改写第 1 页，四处引用都会读到「早上好」，连修改之前拍下的快照也会跟着变。
+Now use [agent.block.edit](reference-websocket.md#agentblockedit) to change the first message in the current `recent` to “早上好” (“Good morning”). If we overwrote page 1, all four references would return “Good morning”. Even the snapshot taken before the edit would change.
 
-Margatroid 把消息页设计成**写入后只读**。这次编辑分两步完成：
+Margatroid makes message pages **read-only once written**. The edit takes two steps:
 
-1. 在页池末尾写入第 5 页，保存新的 `user` 消息「早上好」。
-2. 把当前 `recent` 下标 0 对应的页号从 1 改成 5。
+1. Append page 5 to the pool to store the new `user` message, “Good morning”.
+2. Change the page ID at subscript 0 in the current `recent` from 1 to 5.
 
 ```text
-                    recent          excerpt
-当前对话            [5, 2, 3, 4]    [1, 2]
-快照 two            [1, 2, 3, 4]    [1, 2]
+                        recent          excerpt
+Current conversation    [5, 2, 3, 4]    [1, 2]
+Snapshot two            [1, 2, 3, 4]    [1, 2]
 
-第 1 页    user    你好
-第 5 页    user    早上好
+Page 1    user    你好
+Page 5    user    早上好
 ```
 
-再读 `recent[0]`，得到「早上好」。读 `excerpt[0]`，得到「你好」。同样是下标 0，两个 Block 现在指向了各自的版本。
+Read `recent[0]` again and you get “Good morning”. Read `excerpt[0]` and you get “Hello”. At the same subscript, 0, the two Blocks now point to different versions.
 
-这时还有一个有意思的现象：第 5 页是最后写入的消息，打开对话时，它却排在第一条。**对话顺序由 Block 索引决定。** 如果按 `page_id` 或写入时间排序，「早上好」就会跑到第二轮问答后面。
+Notice something else: page 5 was the last message written, yet it appears first when you open the conversation. **The Block index determines conversation order.** Sorting by `page_id` or write time would put “Good morning” after the second exchange.
 
-### 这和写时复制有什么区别？
+### How does this differ from copy-on-write?
 
-写时复制（Copy-on-Write，CoW）和写时重定向都能让多个版本共享已有数据。区别可以从这次编辑里看出来。
+Both copy-on-write (CoW) and redirect-on-write let multiple versions share existing data. The edit above illustrates the difference.
 
-一种常见的 CoW 做法是，修改共享数据前，先为写入方复制一份，再修改副本。Margatroid 的编辑接口接收的是整条替换消息，它直接把新版本追加到页池，再改索引。即使第 1 页只有一处引用，编辑也沿用这套流程。
+A common CoW approach is to make a private copy for the writer before modifying shared data, then edit the copy. Margatroid’s edit interface takes a complete replacement message. It appends the new version directly to the pool and updates the index. It follows the same procedure even if only one reference points to page 1.
 
-所以这里用 RoW 描述**消息正文的写入方式**。至于快照本身，创建时就会复制一份完整的索引库。快照越多，索引副本也越多。
+So RoW describes **how Margatroid writes message bodies**. Creating a snapshot, on the other hand, copies the entire index database. The more snapshots you take, the more copies of the index you have.
 
-## 为什么删掉消息后，磁盘空间还在？
+## Why doesn’t deleting a message free up disk space?
 
-接着上面的例子，再次读取 `recent`，用最新版本调用 `agent.block.edit`，传入 `index: 0` 和 `messages: []` 删除「早上好」。存储层从当前索引里移除指向第 5 页的那一项。
+Continuing the example, read `recent` again and call `agent.block.edit` with the latest revision, `index: 0`, and `messages: []` to delete “Good morning”. The storage layer removes the entry pointing to page 5 from the current index.
 
 ```text
-                    recent          excerpt
-当前对话            [2, 3, 4]       [1, 2]
-快照 two            [1, 2, 3, 4]    [1, 2]
+                        recent          excerpt
+Current conversation    [2, 3, 4]       [1, 2]
+Snapshot two            [1, 2, 3, 4]    [1, 2]
 
-页池                1  2  3  4  5
+Page pool               1  2  3  4  5
 ```
 
-第 1 页还有 `excerpt` 和快照在用。第 5 页的引用数已经降到零，当前实现仍然保留这一页。此时按 `recent[0]` 读取，原来排在第二位的助手回复就成了第一条。
+Both `excerpt` and the snapshot still use page 1. Page 5 now has zero references, but the current implementation keeps it. If you read `recent[0]` now, the assistant reply that used to come second is the first message.
 
-这也是编辑历史时值得留意的地方。`agent.block.edit` 操作的是指定位置的一条消息，删除问题后，对应的回答仍留在原来的 Block 里。整理一轮带工具调用的对话时，还要一起核对请求和工具结果的配对关系。
+Keep that in mind when editing history. `agent.block.edit` acts on a single message at the specified position. Deleting a question leaves its answer in the original Block. When tidying up an exchange with tool calls, also check that each request still matches its tool result.
 
-**清空对话、压缩记忆和释放磁盘空间是三件事。** 清空会移除索引项；压缩会缩短后续推理使用的上下文，并写入摘要和快照；已经写入页池的正文和媒体仍占用磁盘空间。
+**Clearing a conversation, compacting memory, and freeing disk space are three different things.** Clearing removes index entries. Compaction shortens the context for subsequent inference calls and writes a summary and a snapshot. Message bodies and media already in the pool still take up disk space.
 
-## 恢复快照时，当前对话去了哪里？
+## Where does the current conversation go when you restore a snapshot?
 
-页池里仍然有第 1 页到第 4 页。要回到拍下 `two` 的时刻，只要把当时的索引重新用起来。
+Pages 1 through 4 are still in the pool. To go back to the moment we took `two`, we just need to use the index from that point again.
 
-Margatroid 先把恢复前的当前索引改名归档，再把 `two` 的索引复制为新的当前索引。假设 `two` 是第一份快照，恢复后可以看到三份索引：
+Margatroid first renames the current index to archive it, then copies the index from `two` to serve as the new current index. Assuming `two` was the first snapshot, you’ll see three indexes after the restore:
 
 ```text
-文件                  recent          excerpt
-@.sqlite              [1, 2, 3, 4]    [1, 2]    当前对话
-two.sqlite            [1, 2, 3, 4]    [1, 2]    当初保存的快照
-snapshot_2.sqlite     [2, 3, 4]       [1, 2]    恢复前自动归档的对话
+File                  recent          excerpt
+@.sqlite              [1, 2, 3, 4]    [1, 2]    Current conversation
+two.sqlite            [1, 2, 3, 4]    [1, 2]    Original snapshot
+snapshot_2.sqlite     [2, 3, 4]       [1, 2]    Conversation archived automatically before the restore
 ```
 
-`@.sqlite` 代表当前时间线。恢复 `two` 时，原来的 `@.sqlite` 改名为 `snapshot_2.sqlite`，`two.sqlite` 的副本成为新的 `@.sqlite`。
+`@.sqlite` represents the current timeline. Restoring `two` renames the old `@.sqlite` to `snapshot_2.sqlite`, and a copy of `two.sqlite` becomes the new `@.sqlite`.
 
-这就解释了第七章里的现象：每次恢复之后，快照列表里又多了一项。想回到恢复前的对话，选那一项就可以了。
+That explains what we saw in Chapter 7: every restore adds an entry to the snapshot list. Select that entry to return to the conversation as it was just before the restore.
 
-快照的范围是**同一个 Agent 的全部 Block**。恢复后，`recent` 的末项指向第 4 页，页池里却已经有了 5 页。我们在这个节点上又发了一句话，页池给它分配的编号是 6。
+A snapshot covers **all Blocks belonging to one Agent**. After the restore, the last entry in `recent` points to page 4, but the pool already contains five pages. When we send another message on this node, the pool assigns it ID 6.
 
 ```text
-当前的 recent    [1, 2, 3, 4, 6, 7]
-快照 two         [1, 2, 3, 4]
+Current recent    [1, 2, 3, 4, 6, 7]
+Snapshot two      [1, 2, 3, 4]
 ```
 
-第 6 页是新输入，第 7 页是计数器的回复。第 5 页「早上好」仍留在页池里。
+Page 6 holds the new input and page 7 holds the counter’s reply. Page 5, “Good morning”, is still in the pool.
 
-## 在磁盘上核对页号
+## Check the page IDs on disk
 
-下面以刚恢复 `two`、准备发送下一条消息的时刻为例。这是普通节点 `/project/counter` 在默认应用目录下的存储位置：
+Let’s go back to the moment just after restoring `two`, before sending the next message. Here’s where Margatroid stores the normal node `/project/counter` under the default application directory:
 
 ```text
 ~/.margatroid/workspaces/project/agents/normal/counter/
@@ -180,26 +180,26 @@ snapshot_2.sqlite     [2, 3, 4]       [1, 2]    恢复前自动归档的对话
     └── snapshot_2.sqlite
 ```
 
-`state.sqlite` 的 `pages` 表保存消息页，`block_snapshots` 表登记快照。`snapshots/` 下面的每个文件都是一份索引库，里面有一张 `blocks` 表，记录 Block 名称和对应的表号 `inode`。
+In `state.sqlite`, the `pages` table stores message pages and `block_snapshots` keeps track of snapshots. Each file under `snapshots/` is an index database. Its `blocks` table lists Block names and their corresponding table numbers, or `inode` values.
 
-想亲自查看时，等服务退出后复制整个节点目录，在副本里执行下面的只读查询。以下表名对应当前存储版本，页号和表号以自己的查询结果为准。
+To see for yourself, wait for the server to exit, copy the entire node directory, and run the following read-only queries in the copy. The table names below match the current storage format. Use the page IDs and table numbers from your own results.
 
-先查当前索引里有哪些 Block：
+First, list the Blocks in the current index:
 
 ```bash
 sqlite3 -readonly snapshots/@.sqlite 'SELECT name, inode FROM blocks ORDER BY inode;'
 ```
 
-如果 `recent` 对应的 `inode` 是 3，它的索引表就是 `block_3`。按 `position` 排列索引项，比较当前对话和恢复前的对话：
+If the `inode` for `recent` is 3, its index table is `block_3`. Sort the entries by `position` to compare the current conversation with the one from before the restore:
 
 ```bash
 sqlite3 -readonly snapshots/@.sqlite 'SELECT page_id FROM block_3 ORDER BY position;'
 sqlite3 -readonly snapshots/snapshot_2.sqlite 'SELECT page_id FROM block_3 ORDER BY position;'
 ```
 
-`position` 是数据库里的排序键。删除一项后，排序键之间可能留下空位。消息表达式的下标按查询结果从 0 重新计数。
+`position` is the database sort key. Deleting an entry can leave gaps between keys. Message expressions number the rows in the query result from 0, without gaps.
 
-再看页池里保存的两个版本：
+Now look at the two versions in the page pool:
 
 ```bash
 sqlite3 -readonly state.sqlite 'SELECT page_id, content FROM pages WHERE page_id IN (1, 5);'
@@ -210,17 +210,17 @@ sqlite3 -readonly state.sqlite 'SELECT page_id, content FROM pages WHERE page_id
 5|早上好
 ```
 
-同一个页号只在它所属的页池里有意义。备份时，`two.sqlite` 需要和对应的 `state.sqlite` 一起保存。要保留整个应用的工作区登记、节点设置和 Driver 资源，等服务完整退出后复制整个 `MARGATROID_HOME`，项目文件按各自的项目路径另行备份。
+A page ID only has meaning within its own pool. When backing up `two.sqlite`, save the corresponding `state.sqlite` with it. To preserve workspace registrations, node settings, and Driver resources for the whole application, wait for the server to shut down completely and copy all of `MARGATROID_HOME`. Back up project files separately from their respective project directories.
 
-## 写 Driver 时，怎样利用这套机制？
+## How can you use this when writing a Driver?
 
-- **复用原文**：把 表达式求值得到的序列直接交给 `block:append` 或 `block:set`。同一页池的引用可以跨 Block 复用。
-- **编辑一条消息**：用 `agent.block.read` 取得完整数组和 `revision`，再把同次读取的下标和版本交给 `agent.block.edit`。版本冲突时重新读取，核对要改的那一行。
-- **估算编辑成本**：单条替换只新增一条消息页，但服务端会先读取整个 Block 来核对版本。对话越长，版本校验读取的内容越多。
-- **处理写入错误**：消息页和索引分别提交。页池写入成功后，索引提交仍可能失败。遇到 `CommitUnknown`，先重读目标 Block，确认对话里已经有哪些消息，再决定是否重试。
+- **Reuse original messages.** Pass the sequence returned by evaluating an expression directly to `block:append` or `block:set`. Blocks can share references within the same page pool.
+- **Edit one message.** Use `agent.block.read` to get the full array and `revision`, then pass the subscript and revision from that same read to `agent.block.edit`. If there’s a revision conflict, read again and check which row you want to edit.
+- **Estimate the cost of an edit.** Replacing one message adds just one message page, but the server first reads the entire Block to check the revision. The longer the conversation, the more data that check reads.
+- **Handle write errors.** Message pages and indexes commit separately. Even if the pool write succeeds, the index commit can fail. If you get `CommitUnknown`, reread the target Block to see which messages are already in the conversation before deciding whether to retry.
 
-如果想沿着源码继续读，可以从 [Execution 怎样复用页引用](../crates/margatroid/execution/plugin/src/data.rs) 开始，再看 [单条编辑](../crates/margatroid/storage/core/src/blocks.rs)、[页池与索引](../crates/margatroid/storage/core/src/page_store.rs) 和 [快照恢复](../crates/margatroid/storage/core/src/blocks/snapshots.rs)。
+To follow the implementation, start with [how Execution reuses page references](../crates/margatroid/execution/plugin/src/data.rs), then look at [single-message edits](../crates/margatroid/storage/core/src/blocks.rs), [the page pool and indexes](../crates/margatroid/storage/core/src/page_store.rs), and [snapshot restoration](../crates/margatroid/storage/core/src/blocks/snapshots.rs).
 
 ---
 
-[上一章：WebSocket API 与自定义 UI](12-driver-ui.md) · [返回目录](README.md) · [存储接口参考](../crates/margatroid/storage/README.md) · [下一章：架构导读](14-architecture.md)
+[Previous: The WebSocket API and Custom UIs](12-driver-ui.md) · [Contents](README.md) · [Storage API Reference](../crates/margatroid/storage/README.md) · [Next: Architecture Overview](14-architecture.md)

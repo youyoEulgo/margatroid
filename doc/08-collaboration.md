@@ -1,80 +1,80 @@
-# 第八章：多 Agent 协作
+# Chapter 8: Multi-Agent Collaboration
 
-[English](en/08-collaboration.md) · 简体中文
+[简体中文](zh-CN/08-collaboration.md)
 
-写 README 时，你可以直接说：
+When working on a README, you can simply say:
 
-> 帮我把 README 翻译成英文，再检查一下拼写。
+> Translate the README into English, then check the spelling.
 
-**平时说清楚目标就够了。** 模型会自行判断是直接完成、调用工具，还是请其他助手协作。需要委托时，它可以根据工作区里各个助手的介绍选择合适的对象。
+**Usually, all you need to do is state your goal.** The model decides whether to do the work itself, call tools, or ask other assistants for help. When delegating, it can use the introductions published by assistants in the workspace to choose the right one.
 
-本章特意写出工具名、助手地址和协作方式，方便你对照两边的对话，看看任务交给了谁、结果又是怎么送回来的。
+This chapter spells out tool names, assistant addresses, and ways to collaborate so you can compare both conversations and see who received a task and how the result came back.
 
-| 想做的事 | 选择 | 结果在哪里 |
+| What you want to do | Approach | Where to find the result |
 | --- | --- | --- |
-| 把翻译交给已经在用的文档助手 | 委托同一工作区的 Agent | 译文自动送回发起委托的对话 |
-| 让另一个助手从头看一遍标题 | 创建临时子代理 | 在侧栏查看，或请主助手读取结果 |
+| Give the translation to your existing documentation assistant | Delegate to an Agent in the same workspace | The translation automatically returns to the conversation where you delegated the task. |
+| Get a fresh pair of eyes on a title | Create a temporary subagent | Open it in the sidebar or ask the main assistant to read the result. |
 
-**子代理**：主助手为当前任务临时创建的助手。它有自己的对话，任务结束后就从侧栏移除。
+**Subagent**: A temporary assistant the main assistant creates for the current task. It has its own conversation and disappears from the sidebar when the task ends.
 
-## 1. 让文档助手介绍自己
+## 1. Ask the documentation assistant to introduce itself
 
-打开 `project`，启动 `assistant` 和[第四章](04-workspace.md)里的文档助手，给两个助手各选一个模型。如果上次已将文档助手归档，可以按第四章的步骤新建一个。
+Open `project`, start `assistant` and the documentation assistant from [Chapter 4](04-workspace.md), and select a model for each. If you archived the documentation assistant last time, follow the steps in Chapter 4 to create a new one.
 
-选中文档助手，点击 **Info**，记下名字下面的地址。图里是 `/project/docs`。如果你把别名改成了「项目文档」，这里的地址仍是 `/project/docs`。
+Select the documentation assistant, click **Info**, and note the address below its name. In the screenshot, it's `/project/docs`. Even if you changed the alias to 项目文档 (Project Documentation), the address is still `/project/docs`.
 
-![文档助手的地址在 Info 页的名字下方](images/08/info.png)
+![The documentation assistant's address appears below its name in Info](images/08/info.png)
 
-回到 **Driver**，在文档助手的对话里发送：
+Return to **Driver** and send this in the documentation assistant's conversation:
 
-> 请用 agent_introduce 把你的职责登记为：负责 Margatroid 使用指南的英文翻译。委托时请附上中文原文，交付一版英文译文。
+> Please use agent_introduce to register your role: You translate the Margatroid User Guide into English. Ask anyone delegating a task to include the Chinese source text. Deliver one English translation.
 
-![文档助手登记职责和委托要求](images/08/intro.png)
+![The documentation assistant registers its role and delegation requirements](images/08/intro.png)
 
-助手用 `agent_introduce` 登记后，同一工作区的其他助手就能查到它擅长什么、接任务时需要哪些材料。
+Once the assistant registers with `agent_introduce`, other assistants in the same workspace can look up its specialties and what it needs to take on a task.
 
-## 2. 把一句话交给它翻译
+## 2. Delegate a sentence for translation
 
-切回左侧的 **assistant**，发送下面这句话。把 `/project/docs` 换成你刚才看到的地址。
+Switch back to **assistant** on the left and send the following, replacing `/project/docs` with the address you noted earlier.
 
-> 请把“安装并启动 Margatroid”交给 /project/docs 翻译成英文。
+> Please ask /project/docs to translate “安装并启动 Margatroid” into English.
 
-看到「已把翻译任务交给文档助手」时，任务已经发出。你可以切到文档助手，展开 **Task received**。旁边的 `/project/assistant` 是发起委托的助手，卡片里是它交过来的任务。
+When you see “I've sent the translation task to the documentation assistant,” the task is on its way. Switch to the documentation assistant and expand **Task received**. The adjacent address, `/project/assistant`, identifies the sender. The card contains the task it sent.
 
-![文档助手收到来自 /project/assistant 的翻译请求](images/08/recipient.png)
+![The documentation assistant receives a translation request from /project/assistant](images/08/recipient.png)
 
-回到 **assistant**。翻译完成后，这里会自动出现 **Task completed**。点击展开，就能看到 `/project/docs` 返回的原文。
+Return to **assistant**. Once the translation is ready, **Task completed** appears here automatically. Expand it to see the exact text returned by `/project/docs`.
 
-![展开 Task completed 查看译文 Install and run Margatroid.](images/08/expanded.png)
+![Expand Task completed to see the translation: Install and run Margatroid.](images/08/expanded.png)
 
-两个助手各有自己的对话记录。委托时把要处理的原文和交付要求一起说清楚，接手的助手就能直接开始工作。
+Each assistant has its own conversation history. When delegating, include both the source text and what you want back so the receiving assistant can start right away.
 
-## 3. 临时找个助手检查拼写
+## 3. Ask a temporary assistant to check spelling
 
-这次只想检查一句标题，可以直接在 **assistant** 里发送：
+This time you only need to check one title. Send this directly to **assistant**:
 
-> 请创建一个临时子代理，帮我检查 README 标题“Getting Started with Margatroid”的英文拼写。先保留子代理，方便我查看。
+> Please create a temporary subagent to check the English spelling of the README title “Getting Started with Margatroid”. Keep the subagent open for now so I can take a look.
 
-展开左侧的 `project`。在 `assistant` 下面，带 **tmp** 标记、向右缩进的那一行就是新建的子代理。
+Expand `project` on the left. The indented row marked **tmp** under `assistant` is the new subagent.
 
-<img src="images/08/child.png" width="280" alt="assistant 下方带 tmp 标记的子代理">
+<img src="images/08/child.png" width="280" alt="Subagent marked tmp under assistant">
 
-点击这一行，查看子代理收到的任务和检查结果。
+Click that row to see the task the subagent received and the result of its check.
 
-![子代理的对话从检查标题的任务开始](images/08/childview.png)
+![The subagent's conversation begins with the task of checking the title](images/08/childview.png)
 
-子代理启动时沿用主助手当时的模型和推理参数，以这条任务说明开始一段新对话。需要补充要求时，回到主助手的对话里，请它转达。
+The subagent starts with the main assistant's current model and inference settings. Its task instructions begin a fresh conversation. If you need to add requirements, return to the main conversation and ask the assistant to pass them along.
 
-## 4. 取回结果，结束子代理
+## 4. Retrieve the result and close the subagent
 
-看到检查结果后，选回 **assistant**，发送：
+Once you see the result, select **assistant** again and send:
 
-> 请读出子代理的检查结果，然后结束这个子代理。
+> Please read back the subagent's spelling check result, then close the subagent.
 
-![主助手取回拼写检查结果并结束任务](images/08/finished.png)
+![The main assistant retrieves the spelling check result and ends the task](images/08/finished.png)
 
-展开工具记录，可以看到 `task_read` 取回的文字和 `task_finish` 返回的 `closed: true`。任务结束后，子代理从侧栏消失，主助手的对话里保留着检查结果。
+Expand the tool calls to see the text retrieved by `task_read` and the `closed: true` response from `task_finish`. When the task ends, the subagent disappears from the sidebar, but the result stays in the main assistant's conversation.
 
 ---
 
-[上一章：记忆与快照](07-memory.md) · [返回目录](README.md) · [下一章：Skill 与 MCP](09-extensions.md)
+[Previous: Memory and Snapshots](07-memory.md) · [Contents](../README.md) · [Next: Skills and MCP](09-extensions.md)

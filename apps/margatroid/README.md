@@ -1,6 +1,6 @@
 # Margatroid 应用入口
 
-[main.rs](src/main.rs) 负责初始化应用目录、启动 [Compose](../../crates/margatroid/compose/README.md) 和处理退出信号。安装和更新方法见[安装指南](../../doc/install.md)。
+[main.rs](src/main.rs) 负责初始化应用目录、启动 [Compose](../../crates/margatroid/compose/README.md) 和处理退出信号。安装和更新方法见[安装指南](../../doc/zh-CN/install.md)。
 
 ## 构建与运行
 

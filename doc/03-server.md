@@ -1,62 +1,62 @@
-# 第三章：服务配置与访问控制
+# Chapter 3: Server Configuration and Access Control
 
-[English](en/03-server.md) · 简体中文
+[简体中文](zh-CN/03-server.md)
 
-只在这台电脑上使用 Margatroid，保留默认设置即可。想换个端口，或用手机访问电脑上的工作台，可以按下面的例子修改配置。
+If you only use Margatroid on this computer, the defaults are fine. To change the port or open your computer's workbench from your phone, follow the examples below.
 
-## 1. 找到配置文件
+## 1. Find the configuration file
 
-如果你用的是 Windows 安装包，在文件资源管理器的地址栏输入 `%APPDATA%\Margatroid`，按回车，再用文本编辑器打开 `config.toml`。
+If you used the Windows installer, enter `%APPDATA%\Margatroid` in the File Explorer address bar, press Enter, and open `config.toml` in a text editor.
 
-从源码安装时，配置文件默认是 `~/.margatroid/config.toml`。如果你改过数据目录，可以在启动日志中找到 `data directory`，打开该目录下的 `config.toml`。
+For installations from source, the default file is `~/.margatroid/config.toml`. If you changed the data directory, look for `data directory` in the startup log and open `config.toml` in that directory.
 
-首次启动后，文件里有这样一段：
+After the first startup, the file contains this section:
 
 ```toml
 [server]
 bind = "127.0.0.1:3939"
 ```
 
-`bind` 决定 Margatroid 在电脑上监听哪个地址和端口。`127.0.0.1` 代表本机，`3939` 是端口号。
+`bind` sets the address and port Margatroid listens on. `127.0.0.1` refers to the local computer, and `3939` is the port number.
 
-`allow` 决定哪些来源 IP 可以连接服务，默认值是 `"localhost"`，允许本机回环连接。
+`allow` specifies which source IP addresses can connect to the server. The default, `"localhost"`, allows local loopback connections.
 
-## 2. 换一个端口
+## 2. Change the port
 
-假设你想把端口从 `3939` 改成 `4949`，将 `[server]` 这一段改成：
+To change the port from `3939` to `4949`, for example, edit the `[server]` section as follows:
 
 ```toml
 [server]
 bind = "127.0.0.1:4949"
 ```
 
-保存文件，重启服务：
+Save the file and restart the server:
 
-- 如果服务由桌面端启动，在系统托盘中右键点击 Margatroid，选择 **退出 Margatroid**，然后重新打开应用。只关窗口不会重启服务。
-- 如果服务由你在终端里启动，按 `Ctrl+C`，等服务退出后再运行原来的启动命令。
+- If the desktop app started the server, right-click Margatroid in the system tray, choose **退出 Margatroid** (Quit Margatroid), then reopen the app. Closing the window alone won't restart the server.
+- If you started the server in a terminal, press `Ctrl+C`, wait for it to exit, then run the same startup command again.
 
-在浏览器打开 [http://127.0.0.1:4949](http://127.0.0.1:4949)。左上角显示 **Connected**，左侧会列出原来的工作区。
+Open [http://127.0.0.1:4949](http://127.0.0.1:4949) in your browser. You should see **Connected** in the upper left and your existing workspaces on the left.
 
-![工作台左上角显示 Connected，左侧列出 project](images/03/connected.png)
+![Connected in the upper left of the workbench and project listed on the left](images/03/connected.png)
 
-点击右上角的设置按钮，打开 **Connection**。工作台根据浏览器地址自动填写 **WebSocket endpoint**。图里的端口也变成了 `4949`。
+Click the settings button in the upper right and open **Connection**. The workbench fills in **WebSocket endpoint** based on the browser address. The screenshot shows the new port, `4949`, here too.
 
-**WebSocket endpoint**：浏览器和 Margatroid 持续收发消息的连接地址。这里是 `ws://127.0.0.1:4949/ws`。
+**WebSocket endpoint**: The address the browser uses to maintain a two-way connection with Margatroid. Here it's `ws://127.0.0.1:4949/ws`.
 
-![电脑上的连接地址为 ws://127.0.0.1:4949/ws](images/03/connection.png)
+![The computer's connection address is ws://127.0.0.1:4949/ws](images/03/connection.png)
 
-## 3. 用手机访问电脑上的工作台
+## 3. Open your computer's workbench from your phone
 
-让手机和电脑连上同一个可信的局域网。获准连接的设备可以查看模型配置、操作 Agent 和调用工具。这里以只允许本机和一部手机为例。
+Connect your phone and computer to the same trusted local network. Devices allowed to connect can view model settings, control Agents, and call tools. This example allows only the computer itself and one phone.
 
-先记下两个 IPv4 地址：
+First, note these two IPv4 addresses:
 
-| 设备 | 在哪里找 | 示例 |
+| Device | Where to look | Example |
 | --- | --- | --- |
-| 运行 Margatroid 的电脑 | 系统网络设置 → 当前网络的连接详情 | `192.168.1.10` |
-| 手机 | Wi-Fi 设置 → 当前连接的网络详情 | `192.168.1.23` |
+| Computer running Margatroid | System network settings → connection details for the current network | `192.168.1.10` |
+| Phone | Wi-Fi settings → details for the connected network | `192.168.1.23` |
 
-将电脑上 `config.toml` 的 `[server]` 段改成下面这样。把 `192.168.1.23` 换成手机的实际 IP。
+On the computer, change the `[server]` section of `config.toml` as shown below. Replace `192.168.1.23` with your phone's actual IP address.
 
 ```toml
 [server]
@@ -64,28 +64,28 @@ bind = "0.0.0.0:4949"
 allow = ["127.0.0.1", "192.168.1.23"]
 ```
 
-`0.0.0.0` 让服务在电脑的所有 IPv4 网络接口上监听。`allow` 里的 `127.0.0.1` 留给电脑本机，第二个地址留给手机。
+`0.0.0.0` makes the server listen on all IPv4 network interfaces on the computer. In `allow`, `127.0.0.1` is for the computer itself and the second address is for the phone.
 
-保存并按第 2 节的方法重启服务。电脑继续使用 `http://127.0.0.1:4949`。在手机浏览器里输入**电脑的局域网地址**和端口，例如：
+Save and restart the server as in section 2. Keep using `http://127.0.0.1:4949` on the computer. In your phone's browser, enter **the computer's local network address** and port, for example:
 
 **http://192.168.1.10:4949**
 
-点击左上角的侧栏按钮。看到电脑上创建的 `project` 和 `assistant`，就可以选中助手继续对话了。
+Tap the sidebar button in the upper left. Once you see the `project` and `assistant` you created on the computer, select the assistant to continue chatting.
 
-<img src="images/03/sidebar.png" width="390" alt="手机侧栏里的 project 和 assistant">
+<img src="images/03/sidebar.png" width="390" alt="project and assistant in the phone's sidebar">
 
-## 4. 检查手机连接
+## 4. Troubleshoot your phone connection
 
-**浏览器提示连接超时**：核对电脑当前的局域网 IP 和端口，在电脑的防火墙设置里允许这部手机访问对应的 TCP 端口。使用访客 Wi-Fi 时，检查路由器的设备隔离设置。
+**The browser reports a connection timeout**: Check the computer's current local IP address and port. In the computer's firewall settings, allow this phone to access the corresponding TCP port. If you're using guest Wi-Fi, check the router's device isolation settings.
 
-**页面能打开，工作区却一直加载失败**：打开 **Settings → Connection**，核对地址里的主机和端口与浏览器地址栏一致，末尾带有 `/ws`。修改后点击 **Connect**。
+**The page opens but workspaces keep failing to load**: Open **Settings → Connection**. Check that the host and port match the browser's address bar and that the endpoint ends in `/ws`. After making changes, tap **Connect**.
 
-<img src="images/03/mobile-settings.png" width="362" alt="手机端的连接地址为 ws://192.168.1.10:4949/ws">
+<img src="images/03/mobile-settings.png" width="362" alt="The phone's connection address is ws://192.168.1.10:4949/ws">
 
-网页和工作区数据分开加载。服务在建立 WebSocket 连接时检查手机的来源 IP。手机重新连接 Wi-Fi 后，路由器可能分配新的 IP。将新地址填入 `allow`，保存并重启服务。
+The page and workspace data load separately. The server checks the phone's source IP when establishing the WebSocket connection. Your router may assign the phone a new IP when it reconnects to Wi-Fi. Update `allow` with the new address, save, and restart the server.
 
-恢复仅本机访问时，将 `[server]` 段换回第 2 节的配置，再重启服务。
+To return to local-only access, restore the `[server]` section from section 2 and restart the server.
 
 ---
 
-[上一章：认识 Margatroid](02-overview.md) · [返回目录](README.md) · [下一章：管理工作区与 Agent](04-workspace.md)
+[Previous: Get to Know Margatroid](02-overview.md) · [Contents](../README.md) · [Next: Manage Workspaces and Agents](04-workspace.md)

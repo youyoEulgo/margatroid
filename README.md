@@ -1,37 +1,37 @@
 # Margatroid
 
-[English](README.en.md) · 简体中文
+English · [简体中文](README.zh-CN.md)
 
-Margatroid 是一个在本机运行的 AI 助手框架。选一个项目目录，接入你常用的模型，就可以在浏览器或桌面端让助手读代码、修改文件、运行命令。
+Margatroid is a framework for running AI assistants on your computer. Choose a project directory and connect a model, then ask an assistant to read code, edit files, or run commands from your browser or the desktop app.
 
-## 特点
+## Features
 
-- 把助手导出为 `.mga` 文件，换台电脑继续对话。
-- 用快照保存助手状态，随时回到之前的节点。
-- 让多个助手在同一项目中分工协作，各自保留设置和对话记录。
-- 为每个助手单独选择模型、配置工具权限。
-- 通过 MCP 和 Skill 扩展助手能力。
-- 用 Lua 编写 Driver，自定义助手的工作方式。
-- 通过浏览器或 Windows、macOS、Linux 桌面端访问同一台服务器。
+- Export an Agent as an `.mga` file and resume the conversation on another computer.
+- Take snapshots of message history and restore an earlier version.
+- Let several Agents work on the same project, each with its own settings and conversation.
+- Choose a model and tool permissions for each Agent.
+- Extend assistants with MCP servers and Skills.
+- Write a Lua Driver to decide how an assistant works.
+- Connect to the same server from a browser or the desktop app on Windows, macOS, or Linux.
 
-## 开始使用
+## Get started
 
-1. [安装并启动 Margatroid](doc/install.md)，在工作台右上角打开 **Settings → Models**，添加模型。
-2. 点击 **Workspaces** 旁的 **+**，填入项目目录的完整路径，创建工作区。
-3. 点击工作区名称旁的 **+**，启动 **Assistant**。在对话框下方选择模型，试着问：“这个项目从哪个文件开始运行？”
+1. [Install and start Margatroid](doc/install.md). Open **Settings → Models** in the upper-right corner of the workbench and add a model.
+2. Click **+** next to **Workspaces** and enter the full path to your project directory.
+3. Click **+** next to the workspace name and start **Assistant**. Select a model below the message box and ask, “Which file is the entry point for this project?”
 
-第一次配置模型？[图文教程](doc/01-first-assistant.md) 以 DeepSeek 为例，从申请 API Key 讲到收到第一条回复。
+New to model configuration? The [illustrated walkthrough](doc/01-first-assistant.md) takes you from creating a DeepSeek API key to getting your first reply.
 
-在 **Settings → Connection → Language** 中选择 **简体中文**，即可切换界面语言，不会修改对话内容。
+To switch between English and Simplified Chinese, open **Settings → Connection → Language**. This changes the interface, not the language of your conversations.
 
-## 文档
+## Documentation
 
-- [使用指南](doc/README.md#快速上手)：管理工作区、设置工具权限、让多个助手协作。
-- [开发指南](doc/README.md#开发文档)：用 Lua 编写 Driver，或通过 WebSocket 接入自己的客户端。
-- [接口参考](doc/README.md#接口参考)：查阅消息格式、Lua API 和 WebSocket 协议。
+- [User guide](doc/README.md#get-started): Manage workspaces, set tool permissions, and coordinate Agents.
+- [Developer guide](doc/README.md#developer-guide): Write Lua Drivers or connect your own client over WebSocket.
+- [API references](doc/README.md#api-references): Look up message formats, Lua methods, and the WebSocket protocol.
 
-## 许可证
+## License
 
-[代码：MIT](LICENSE) · [第三方声明](NOTICE) · [图标与插画](licenses/ARTWORK.md)
+[Code: MIT](LICENSE) · [Third-party notices](NOTICE) · [Icons and artwork](licenses/ARTWORK.md)
 
-角色图标是 youyoEulgo 绘制的《东方 Project》爱丽丝·玛格特洛依德非官方二创，原作：ZUN / 上海アリス幻樂団。
+The character icon is unofficial fan art of Alice Margatroid from Touhou Project, drawn by youyoEulgo. Original work by ZUN / Team Shanghai Alice.

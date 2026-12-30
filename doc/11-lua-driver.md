@@ -1,27 +1,27 @@
-# 第十一章：用 Lua 写一个 Driver
+# Chapter 11: Writing a Driver in Lua
 
-[English](en/11-lua-driver.md) · 简体中文
+[简体中文](zh-CN/11-lua-driver.md)
 
-假设你给助手发了两条消息，然后把它停掉。等它重新启动，你又发了一句「重启后继续」。它怎么知道这是你发来的第三条消息？
+Suppose you send the assistant two messages and then stop it. Once it's running again, you send “Let's pick up where we left off.” How does it know this is your third message?
 
-![重新启动 counter 后，前两次对话还在，新回复是「这是你发来的第 3 条消息。」](images/11/restart.png)
+![After counter restarts, the first two exchanges are still there, and the new reply says “This is message number 3 from you.”](images/11/restart.png)
 
-[上一章](10-message-expressions.md)我们已经学会了用消息表达式读取 `recent`。只要数一数里面有几条 `user` 消息，就知道你之前说过几次话了。
+In the [previous chapter](10-message-expressions.md), we learned how to read `recent` with a message expression. Count the `user` messages in that Block and you'll know how many times you've spoken so far.
 
-这次我们把这个办法写进一个叫 `counter` 的 Driver。它沿用内置助手的聊天界面，每次收到消息，都由我们写的 Lua 程序来回复。
+In this chapter, we'll put that idea into a Driver called `counter`. It uses the built-in assistant's chat interface, but a Lua program we write will reply to each message you send.
 
-**Driver**：决定一个 Agent 怎样工作的程序。收到消息后要读哪些记录、是否调用模型、最后把什么写回对话，都由它决定。
+A **Driver** is the program that determines how an Agent works. When a message arrives, the Driver decides which records to read, whether to call a model, and what to write back to the conversation.
 
-## 给 counter 准备一个目录
+## Set up a directory for counter
 
-打开 `~/.margatroid/agent-drivers/`。如果安装时指定了 `MARGATROID_HOME`，就打开该目录下的 `agent-drivers/`。
+Open `~/.margatroid/agent-drivers/`. If you set `MARGATROID_HOME` during installation, open `agent-drivers/` under that directory instead.
 
-这里已经有一个 `margatroid/assistant/dev/`，里面是内置 Assistant 的程序和界面。我们在旁边新建 `local/counter/dev/`，从内置助手那里复制两样东西过来：
+You'll find `margatroid/assistant/dev/` here already. It contains the built-in Assistant's program and UI. Create `local/counter/dev/` alongside it and copy two items from the built-in assistant into the new directory:
 
-- `ui` 文件夹：也就是前面几章一直在用的聊天界面。
-- `input.schema.json`：规定工作台启动助手时可以传入哪些参数，例如节点名、别名和工作目录。
+- The `ui` folder contains the chat interface you've been using throughout the previous chapters.
+- `input.schema.json` defines the arguments the workbench can pass when starting the assistant, such as the node name, alias, and working directory.
 
-再新建 `description.md`、`setting.toml` 和 `main.lua`。现在两个 Driver 的目录应该是这样：
+Create three more files: `description.md`, `setting.toml`, and `main.lua`. Here's how the two Driver directories should look now:
 
 ```text
 agent-drivers/
@@ -36,29 +36,29 @@ agent-drivers/
     └── main.lua
 ```
 
-对照一下目录名，`margatroid/assistant/dev/` 在工作台里的地址是 `driver:margatroid/assistant:dev`。照这个规则，我们刚建的 `local/counter/dev/` 就是 `driver:local/counter:dev`。
+Compare the directory names with the addresses in the workbench. `margatroid/assistant/dev/` has the address `driver:margatroid/assistant:dev`. By the same rule, the address of our new `local/counter/dev/` is `driver:local/counter:dev`.
 
-在 `description.md` 里写一句话，说明这个助手的用途：
+In `description.md`, write one sentence explaining what the assistant does. The example below says “Count the user messages in the current conversation.”
 
 ```text
 统计当前对话中的用户消息数。
 ```
 
-在 `setting.toml` 里给模型设置留一个空表：
+In `setting.toml`, leave an empty table for the model settings:
 
 ```toml
 [inference]
 ```
 
-剩下的代码都写在 `main.lua` 里。下面分三段写，按顺序放进同一个文件即可。
+All the remaining code goes in `main.lua`. Add the following three sections to that file in order.
 
-## 第一段：算出这是第几条消息
+## Part 1: Work out the message number
 
-先想想收到「重启后继续」时，`recent` 里有什么。下面是发送前两条消息后，在 **Advanced → Context** 里看到的记录：
+Think about what's in `recent` when “Let's pick up where we left off” arrives. Here's what **Advanced → Context** shows after the first two messages you sent:
 
-![recent 里有四条消息，其中两条是 user，另外两条是 assistant](images/11/context.png)
+![Four messages in recent: two user messages and two assistant messages](images/11/context.png)
 
-列表里有四条消息，但其中两条是计数器自己的回复。我们数出 `recent` 里的 `user` 消息，再加上刚收到的这一条。
+The list contains four messages, but two of them are the counter's own replies. We'll count the `user` messages in `recent` and add one for the message that just arrived.
 
 ```lua
 local msg, exc = margatroid.message, margatroid.execution
@@ -77,13 +77,13 @@ local function next_count(agent, recent)
 end
 ```
 
-`agent:run(exc.message:eval(recent))` 相当于在 **Context** 面板里点一次 **Evaluate**。它先固定一组消息引用。`materialize` 读出正文，`to_table()` 再把消息值转成 Lua 数组。读取失败会抛出异常，空列表则从 1 开始计数。
+Calling `agent:run(exc.message:eval(recent))` is like clicking **Evaluate** in the **Context** panel. It captures a set of message references at that moment. `materialize` reads the message bodies, and `to_table()` converts the message values into a Lua array. A failed read raises an exception. An empty list gives us a starting count of 1.
 
-你可能已经想到一个更快的办法：一问一答占两条消息，直接把总数除以 2 再加 1，会得到什么结果？先记下这个问题，等程序跑起来就能试了。
+You may already have thought of a shortcut. If each exchange takes up two messages, what happens if we divide the total by 2 and add 1? Keep that question in mind. We'll try it once the program is running.
 
-## 第二段：收到一句，回复一句
+## Part 2: Reply to each message
 
-接下来要做的，就是等你发来消息，调用刚写好的 `next_count`，再把你的话和计数器的回复放进 `recent`。
+Next, we need to wait for a message, call the `next_count` function we just wrote, and put both your message and the counter's reply in `recent`.
 
 ```lua
 local function listen(agent)
@@ -101,17 +101,17 @@ local function listen(agent)
 end
 ```
 
-空闲时，程序会停在 `task:receive()` 这一行等待。你在聊天框里发送「你好」，它才会接着往下执行。此时 `input.type` 是 `"user"`，`input.content` 就是 `"你好"`。
+While idle, the program waits at `task:receive()`. Send “你好” (“Hello”) in chat and execution resumes. At this point, `input.type` is `"user"` and `input.content` is `"你好"`.
 
-**接收消息和保存消息是两步。** `task:receive()` 先把输入交给 Driver。
+**Receiving a message and saving it are separate steps.** First, `task:receive()` passes the input to the Driver.
 
-等回复写好，`msg:user(input.content) + reply` 把两条消息按顺序组成一个序列，`block:append` 再把它们一起追加到 `recent`。下次读取时，计数器就能数到你刚说的这句话。
+Once the reply is ready, `msg:user(input.content) + reply` combines the two messages into a sequence in that order. Then `block:append` appends them together to `recent`. The next time the counter reads the Block, it can count the message you just sent.
 
-再看 `listen` 的第一行。我们把表达式建在循环外面，却把求值放在每次都会调用的 `next_count` 里。表达式一直是 `recent`，每次读到的内容却会随着对话增长。
+Look back at the first line of `listen`. We create the expression outside the loop but evaluate it inside `next_count`, which runs on every user message. The expression is always `recent`, but the messages it returns grow with the conversation.
 
-## 第三段：启动助手
+## Part 3: Start the assistant
 
-现在有了计数和回复的代码，还差一个入口。点击工作台的 **Start Agent** 时，Margatroid 会把你填的启动参数交给 `execute`。我们在这里创建 Agent，准备好聊天界面要读的几个 Block，最后调用 `listen(agent)`。
+We have the code to count messages and reply. All we need now is an entry point. When you click **Start Agent** in the workbench, Margatroid passes the startup arguments you entered to `execute`. Here we'll create the Agent, set up the Blocks the chat interface reads, and finally call `listen(agent)`.
 
 ```lua
 function configure()
@@ -145,67 +145,67 @@ function execute(argument)
 end
 ```
 
-这里用到了两个目录。`ctx.project_root` 是助手工作的项目目录，也就是例子里的 `project`。`ctx.resource_dir` 是当前 `main.lua` 所在的目录，所以配置和界面都从 `local/counter/dev/` 里找。
+This code uses two directories. `ctx.project_root` is the project directory where the assistant works, `project` in our example. `ctx.resource_dir` is the directory containing the current `main.lua`, so the program looks for both the configuration and the UI in `local/counter/dev/`.
 
-计数器只往 `recent` 里写消息，为什么还要创建 `history` 和 `compact`？回想一下上一章，内置聊天界面读取对话时用的是：
+The counter writes messages only to `recent`. Why create `history` and `compact` too? Recall the expression the built-in chat interface uses to read the conversation:
 
 ```text
 history + compact + recent
 ```
 
-这条表达式要读取三个 Block。前两个为空时，拼接结果就是 `recent`。缺少其中任意一个，整条表达式就会求值失败。
+This expression reads three Blocks. If the first two are empty, the combined result is simply `recent`. If any of the three is missing, the whole expression fails to evaluate.
 
-最后几行也值得留意。`agent:run(exc.driver:ready())` 告诉 Margatroid 这个助手已经可以接收消息了。`task:return_result()` 把助手地址和任务编号交给启动方。它返回的是这次启动的结果，Lua 还会继续执行下一行 `listen(agent)`。
+Take a closer look at the last few lines. `agent:run(exc.driver:ready())` tells Margatroid that the assistant is ready to receive messages. `task:return_result()` sends the assistant's address and task ID back to the caller that started it. That's the result of starting the assistant. Lua continues to the next line, `listen(agent)`.
 
-这也是 `configure()` 里设置 `timeout_ms = 0` 的原因。我们希望程序答完一句后可以一直等你发下一句。
+That's also why `configure()` sets `timeout_ms = 0`. After each reply, we want the program to wait as long as it takes for your next message.
 
-## 让它数两次
+## Try counting two messages
 
-保存 `main.lua`，回到工作台，点击 `project` 右侧的 **＋**。在 **Driver** 里选择 `driver:local/counter:dev`，保留默认的节点名 `counter` 和工作目录 `.`，点击 **Start Agent**。
+Save `main.lua`, return to the workbench, and click **＋** next to `project`. Under **Driver**, select `driver:local/counter:dev`. Keep the default node name `counter` and working directory `.`, then click **Start Agent**.
 
-<img src="images/11/agent.png" width="520" alt="在 Add Agent 里选择 driver:local/counter:dev">
+<img src="images/11/agent.png" width="520" alt="Select driver:local/counter:dev in Add Agent">
 
-选中左侧的 `counter`，点击 **Select model**，选择之前配置好的 `deepseek`，然后依次发送「你好」和「再试一次」。
+Select `counter` on the left, click **Select model**, and choose the `deepseek` model you configured earlier. Send “你好” (“Hello”), then “再试一次” (“Try again”).
 
-![counter 收到两条消息，分别回复第 1 条和第 2 条](images/11/chat.png)
+![counter receives two messages and identifies them as message 1 and message 2](images/11/chat.png)
 
-看一下输入框下方的 **Calls**，它仍然是 **0**。借来的聊天界面要求先选模型才能发送，刚才那两句回复却都是 `listen(agent)` 拼出来的。
+Check **Calls** below the input box. It's still **0**. The chat interface we borrowed requires you to choose a model before you can send a message, but `listen(agent)` put together both replies itself.
 
-这就是 **Agent Driver 的可编程性**。上一章的内置助手调用了两次模型来读文件，`counter` 则直接用 Lua 生成回复。你还可以把两种做法放进同一个 `listen(agent)`：收到「一共聊了几次？」就交给 Lua 统计，收到「我们都聊了些什么？」才把对话发给模型做摘要。
+This is what it means for **an Agent Driver to be programmable**. The built-in assistant in the previous chapter called the model twice to read a file. `counter` generates replies directly in Lua. You can even combine the two approaches in one `listen(agent)`: use Lua to answer “How many exchanges have we had?” and send the conversation to the model for a summary only when someone asks “What have we talked about?”
 
-打开 **Advanced → Context**，输入上一章学过的切片表达式：
+Open **Advanced → Context** and enter the slice expression from the previous chapter:
 
 ```text
 recent[len-2:len]
 ```
 
-点击 **Evaluate**。你看到的正是第二次执行 `block:append` 时写入的 `pair`：第一条是「再试一次」，第二条是「这是你发来的第 2 条消息。」
+Click **Evaluate**. You'll see exactly the `pair` written by the second call to `block:append`: first “再试一次” (“Try again”), then “这是你发来的第 2 条消息。” (“This is message number 2 from you.”).
 
-![最后一次 append 写入的两条消息](images/11/pair.png)
+![The two messages written by the last call to append](images/11/pair.png)
 
-## 重启一次，再恢复一次快照
+## Restart the Agent, then restore a snapshot
 
-先切换到 **Snapshots**，在 **Snapshot name (optional)** 里填 `two`，点击 **Create snapshot**。这份快照里有刚才的两次问答。
+Switch to **Snapshots**, enter `two` in **Snapshot name (optional)**, and click **Create snapshot**. This snapshot contains both exchanges.
 
-关闭面板，点击 `counter` 右侧的 **Ⅱ**。等绿点变灰，再点 **▶** 启动同一个 `counter`，发送「重启后继续」。
+Close the panel and click **Ⅱ** next to `counter`. Wait for the green dot to turn gray, then click **▶** to start the same `counter` again. Send “重启后继续” (“Let's pick up where we left off”).
 
-你会看到本章开头的那句回复：
+You'll see the reply from the start of this chapter:
 
-> 这是你发来的第 3 条消息。
+> 这是你发来的第 3 条消息。 (“This is message number 3 from you.”)
 
-重启时，`main.lua` 从头执行，之前的 Lua 变量都已经消失了。`block:create` 再次遇到同名 Block 时会保留里面的消息，所以 `next_count` 依然能数出两条 `user`。
+On restart, `main.lua` runs from the beginning. The old Lua variables are gone. But when `block:create` encounters a Block with the same name, it keeps the messages already in it. That's why `next_count` can still find two `user` messages.
 
-现在打开 **Advanced → Snapshots**，找到 `two.sqlite`，点 **Restore** 并确认。等对话回到第二次问答，发送「恢复后再发」。
+Now open **Advanced → Snapshots**, find `two.sqlite`, click **Restore**, and confirm. Once the conversation is back at the end of the second exchange, send “恢复后再发” (“Sending another message after restoring”).
 
-这次它会回答第 3 条，还是第 4 条？
+Will the counter say this is message 3 or message 4?
 
-> 这是你发来的第 3 条消息。
+> 这是你发来的第 3 条消息。 (“This is message number 3 from you.”)
 
-这一次程序一直在运行，变的是 `recent`。快照把对话恢复到了第二次问答结束的地方，计数器读到的也就只有前两轮对话。
+This time the program kept running. What changed was `recent`. Restoring the snapshot took the conversation back to the end of the second exchange, so the counter saw only the first two exchanges.
 
-## 直接用消息总数除以 2 会怎样？
+## What if we divide the message count by 2?
 
-现在可以回到前面那个问题了。只要 `recent` 一直是你说一句、计数器答一句，我们就能把第一段里的 `next_count` 换成下面这个版本：
+Let's revisit that earlier question. As long as `recent` always alternates between one message from you and one reply from the counter, we can replace `next_count` from Part 1 with this version:
 
 ```lua
 local function next_count(agent, recent)
@@ -214,21 +214,21 @@ local function next_count(agent, recent)
 end
 ```
 
-`messages:len()` 只取消息条数，省去了把整段对话转成 Lua 数组、再逐条检查的过程。保存 `main.lua`，重启 `counter`，接着上面的对话发一句话，它会数到 4。
+`messages:len()` gets just the number of messages. It saves us from converting the entire conversation to a Lua array and checking each entry. Save `main.lua`, restart `counter`, and send another message in the same conversation. The count will reach 4.
 
-如果把这个办法用在上一章的 `assistant` 上呢？你只问了一次 `note.txt` 里写了什么，`recent` 里就有了四条消息。再问一句，按总数除以 2 来算就会得到 3，可你明明才问了第二个问题。
+What if we tried this with the `assistant` from the previous chapter? You asked just one question about `note.txt`, and `recent` already had four messages. Ask another question and the shortcut would give you 3, even though it's only your second question.
 
-## 给计数器写一个工具
+## Write a tool for the counter
 
-现在 `counter` 会数你发了几条消息。假如你想知道「你好，Lua！」这句话有多长呢？
+Now `counter` can tell you how many messages you've sent. What if you want to know how long the string “你好，Lua！” is?
 
-在 `listen(agent)` 里加一行 `utf8.len(input.content)` 就能算出答案。可要是你还想让文档助手用同样的办法检查标题长度，可以把这段计算单独写成一个工具，两个助手都能用。
+You could get the answer by adding `utf8.len(input.content)` to `listen(agent)`. But if you also want a documentation assistant to check title lengths the same way, you can put the calculation in a separate tool both assistants can use.
 
-我们给它取名 `text_length`。先写工具，单独试一次，再把它接到 `counter` 里。
+Let's call it `text_length`. We'll write the tool, try it on its own, and then connect it to `counter`.
 
-### 工具也是一段 Lua 程序
+### A tool is a Lua program too
 
-在应用目录的 `tools` 下新建 `local/text-length/dev/`，放入三个文件：
+Under `tools` in the application directory, create `local/text-length/dev/` and add three files:
 
 ```text
 ~/.margatroid/tools/local/text-length/dev/
@@ -237,15 +237,15 @@ end
 └── main.lua
 ```
 
-先在 `description.md` 里写清楚什么时候用这个工具，以及它会返回什么。模型选择工具时能读到这段说明。
+First, explain in `description.md` when to use the tool and what it returns. The model can read this description when choosing a tool. The example below says “Count the Unicode code points and UTF-8 bytes in a piece of text. Use this to check the length of titles, summaries, and similar text. Spaces and punctuation count too.”
 
 ```text
 统计一段文字的 Unicode 码点数和 UTF-8 字节数。适用于检查标题、摘要等文本的长度。空格和标点也计入长度。
 ```
 
-**码点**：Unicode 给字符分配的编号。比如「你」占一个码点，用 UTF-8 保存时占三个字节。有些表情由多个码点组合而成。
+A **code point** is a number Unicode assigns to a character. For example, “你” takes one code point and three bytes in UTF-8. Some emoji consist of several code points.
 
-接下来写 `input.schema.json`。这个工具只收一个参数 `text`，类型为字符串，至少包含一个字符。
+Next, write `input.schema.json`. The tool takes just one argument, `text`, a string containing at least one character.
 
 ```json
 {
@@ -262,7 +262,7 @@ end
 }
 ```
 
-最后是工具目录里的 `main.lua`：
+Finally, here's `main.lua` in the tool directory:
 
 ```lua
 function configure()
@@ -287,44 +287,44 @@ function execute(argument)
 end
 ```
 
-前面启动 `counter` 时，Margatroid 也是先调用 `configure`，再调用 `execute`。这次的 `argument.text` 来自调用方填写的 `text` 字段。`utf8.len(text)` 数码点，`#text` 数 Lua 字符串占用的字节。
+Just as it did when starting `counter`, Margatroid calls `configure` first and then `execute`. This time, `argument.text` comes from the `text` field the caller supplies. `utf8.len(text)` counts code points, while `#text` counts the bytes in the Lua string.
 
-两段程序在交付结果之后走向了各自的下一步。Driver 调用 `return_result()` 交付启动信息，接着进入 `listen(agent)` 等你说话。这里的工具交付计算结果后，调用 `task:finish()` 结束这次任务。下一次调用会启动一个新任务。
+The two programs take different paths after returning their results. The Driver calls `return_result()` to report its startup information, then enters `listen(agent)` to wait for your message. The tool returns its calculation and calls `task:finish()` to end the task. The next call starts a new task.
 
-### 在工作台里试一次
+### Try the tool in the workbench
 
-使用本章的聊天界面时，选中正在运行的 `counter`，打开 **Advanced → Tools**。如果已经换成第十二章的计数卡片，可以在内置 `assistant` 上完成这次试调用。展开左侧的 **Import tool**，填入：
+If you're using this chapter's chat interface, select the running `counter` and open **Advanced → Tools**. If you've already switched to the counter card from Chapter 12, you can try the tool on the built-in `assistant` instead. Expand **Import tool** on the left and enter these values:
 
-| 字段 | 填写内容 |
+| Field | Value |
 | --- | --- |
 | Alias | `text_length` |
 | Locator | `tool:local/text-length:dev` |
 
-**Locator** 指向磁盘上的工具资源，**Alias** 是当前助手调用它时使用的名字。
+**Locator** points to the tool resource on disk. **Alias** is the name the current assistant uses to call it.
 
-点击 **Import tool**，在左侧选中 `text_length`。右侧会出现一个叫 `text` 的输入框，下面正是刚才写在参数定义里的「要统计的文字」。输入「你好，Lua！」，点击 **Call tool**。
+Click **Import tool**, then select `text_length` on the left. On the right, you'll see an input field labeled `text`. Below it is the description from the schema, “要统计的文字” (“Text to measure”). Enter `你好，Lua！` and click **Call tool**.
 
 ```text
 7 个码点，15 个字节
 ```
 
-![Tools 面板列出 text 参数、调用请求和工具返回的统计结果](images/11/tool-result.png)
+![The Tools panel shows the text argument, the call request, and the counts returned by the tool](images/11/tool-result.png)
 
-「你」「好」「，」「！」各占三个字节，`Lua` 的三个字母各占一个字节，合起来是 15 个字节。
+That's 7 code points and 15 bytes. Each of “你”, “好”, “，”, and “！” takes three bytes, and each of the three letters in `Lua` takes one byte, for a total of 15 bytes.
 
-切到 **Context** 看一眼，`recent` 仍然保留着试调用前的记录。刚才工具把结果交给了 **Tools** 面板。要让它在聊天框里回答，还需要 Driver 把结果写进对话。
+Switch to **Context**. The contents of `recent` haven't changed since before the test call. The tool sent its result to the **Tools** panel. For the answer to appear in chat, the Driver needs to write the result to the conversation.
 
-### 让 Driver 调用工具
+### Call the tool from the Driver
 
-回到 `agent-drivers/local/counter/dev/main.lua`。上一步在面板里导入的工具只供当前运行的实例使用。为了让 `counter` 每次启动都能找到它，在 `execute()` 里创建好 Agent 之后、调用 `agent:run(exc.driver:ready())` 之前，加上这一行：
+Go back to `agent-drivers/local/counter/dev/main.lua`. The tool you imported through the panel is available only to the currently running instance. To make it available every time `counter` starts, add this line in `execute()` after creating the Agent but before calling `agent:run(exc.driver:ready())`:
 
 ```lua
 agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 ```
 
-工具的说明和参数定义在导入时读取，Lua 脚本在调用时读取。修改 `description.md` 或 `input.schema.json` 后，重启 `counter` 就会重新导入工具。
+Margatroid reads the tool description and argument schema at import time and the Lua script at call time. If you edit `description.md` or `input.schema.json`, restart `counter` to import the tool again.
 
-接着在 `local function listen(agent)` **前面**写一个函数，把一段文字交给工具，取回它的回答：
+Next, **before** `local function listen(agent)`, add a function that passes some text to the tool and gets its answer back:
 
 ```lua
 local function measure(agent, text, count)
@@ -342,11 +342,11 @@ local function measure(agent, text, count)
 end
 ```
 
-还记得[第十章](10-message-expressions.md)里模型发出的 `read_file` 请求吗？这里的 `request` 和它结构相同，只是这次由 Lua 填好了工具名和参数。`arguments` 存的是 JSON 字符串，`encode` 会处理文字里的引号和换行。
+Remember the model's `read_file` request in [Chapter 10](10-message-expressions.md)? Our `request` has the same structure, but this time Lua supplies the tool name and arguments. `arguments` holds a JSON string. `encode` handles quotation marks and line breaks in the text.
 
-`agent:run` 才真正提交请求。宿主执行失败会抛出异常，`result.failed` 则表示这一个工具的业务失败。结果是序列，这里用 `results[0]` 取第一项。
+The request doesn't go out until `agent:run` executes. If the host fails to execute it, it raises an exception. By contrast, `result.failed` means the individual tool reported a failure. The results form a sequence, so we use `results[0]` to get the first one.
 
-最后，在 `listen(agent)` 里保留 `local count = next_count(agent, recent)`，把紧接着的 `local reply = ...` 换成：
+Finally, in `listen(agent)`, keep `local count = next_count(agent, recent)` and replace the `local reply = ...` line immediately after it with:
 
 ```lua
 local text = input.content:match("^/len%s+(.+)$")
@@ -354,54 +354,54 @@ local reply = msg:assistant(text and measure(agent, text, count)
     or ("这是你发来的第 " .. count .. " 条消息。"))
 ```
 
-保存并重启 `counter`，在聊天框里发送：
+Save your changes, restart `counter`, and send this in chat:
 
 > /len 你好，Lua！
 
-这次，刚才在 **Tools** 里看到的「7 个码点，15 个字节」会直接出现在对话里。再发一句「接着数」，计数器就会按原来的方式回答。刚才那条 `/len` 也算一次输入。
+This time, the result you saw in **Tools**, “7 个码点，15 个字节” (7 code points, 15 bytes), appears directly in the conversation. Send “接着数” (“Keep counting”) and the counter will reply as usual. The `/len` command counts as one input too.
 
-下面这张图用的是一个新建的 `counter`，所以「接着数」是第 2 条消息。
+The screenshot below uses a fresh `counter`, so “接着数” is message 2.
 
-![用 /len 统计文本长度，再发一句话，计数器继续计数](images/11/tool-chat.png)
+![After measuring text with /len, the counter resumes counting on the next message](images/11/tool-chat.png)
 
-### 为什么这里仍然可以除以 2？
+### Why does dividing by 2 still work?
 
-在 **Context** 里查询 `recent[len-4:len]`。刚才两次问答一共写入了四条消息。`measure()` 在函数内部用了一条工具请求和一条工具结果，最后只把统计结果的文字交给 `reply:content()`。写进 `recent` 的仍是每轮的 `input` 和 `reply`。
+Evaluate `recent[len-4:len]` in **Context**. The last two exchanges added four messages in total. `measure()` uses a tool request and a tool result internally, but only the text of the result ends up in `reply:content()`. Each exchange still writes just `input` and `reply` to `recent`.
 
-内置 Assistant 还要让模型读到工具结果，所以会把工具请求和结果一起保存，再调用模型生成回答。这正是前面比较两种计数方法时，多出来的那两条消息。
+The built-in Assistant needs the model to see the tool result, so it saves both the request and the result before calling the model again to generate an answer. Those are the two extra messages we saw when comparing the counting methods earlier.
 
-同一个 `text_length` 工具也可以在内置 Assistant 的 **Advanced → Tools** 里导入。试着对它说「帮我算一下标题『你好，Lua！』占几个 UTF-8 字节」。这次由模型根据工具说明自行决定是否调用它。`/len` 是我们给 `counter` 约定的写法。
+You can also import the same `text_length` tool under **Advanced → Tools** in the built-in Assistant. Try asking, “How many UTF-8 bytes does the title ‘你好，Lua！’ take up?” This time, the model decides whether to call the tool based on its description. The `/len` syntax is specific to our `counter`.
 
-## 让计数器调用模型
+## Have the counter call a model
 
-前面写 `/len` 时，我们在 Lua 里决定了调用哪个工具、传入哪段文字。现在换个问法：
+When we wrote `/len`, we decided in Lua which tool to call and what text to pass it. Now let's ask a different kind of question:
 
-> /ask 标题「你好，Lua！」和「你好，世界！」哪个占用的 UTF-8 字节更多？相差几个字节？
+> /ask Which title takes up more bytes in UTF-8, “你好，Lua！” or “你好，世界！”? How many more?
 
-这次让模型从问题里找出两个标题，自己决定怎样使用 `text_length`，最后用一句话告诉我们答案。
+This time, we'll let the model pick out the two titles, decide how to use `text_length`, and give us the answer in one sentence.
 
-这里的 `/ask` 和 `/len` 一样，是我们给 `counter` 约定的指令。内置 Assistant 可以直接用自然语言提问。
+Like `/len`, `/ask` is a command we defined for `counter`. With the built-in Assistant, you can simply ask in natural language.
 
-### 选好这次要用的模型
+### Choose a model for this exercise
 
-在 `counter` 的聊天框右下角选择[第一章](01-first-assistant.md)配置的 `deepseek`，也可以选择其他支持工具调用的模型。打开 **Info → Usage**，记下 **Inferences** 现在的值。
+In the lower-right corner of the `counter` chat box, select the `deepseek` model you configured in [Chapter 1](01-first-assistant.md), or choose another model that supports tool calls. Open **Info → Usage** and note the current value of **Inferences**.
 
-还记得 `execute()` 里那句 `agent:run(exc.inference:set_model(config.inference))` 吗？它在重启时恢复上次选中的模型。真正把问题发给模型的是下面这两行：
+Remember `agent:run(exc.inference:set_model(config.inference))` in `execute()`? It restores the last selected model on restart. These are the two lines that actually send the question to the model:
 
 ```lua
 local infer = exc.inference:call(messages, {turn = turn})
 local reply = agent:run(infer)
 ```
 
-第一行说明要做什么，第二行把 `messages` 交给当前模型。服务会根据选中的路由取得模型名、服务地址和密钥。使用在线服务时，问题、可用工具的说明和后续工具结果会发往该服务，调用按服务商的规则计费。
+The first line describes the operation. The second sends `messages` to the current model. The service gets the model name, endpoint, and API key from the selected route. If you use an online service, your question, the descriptions of available tools, and subsequent tool results go to that service. The provider's billing rules apply.
 
-本节使用只导入了 `text_length` 的练习节点。下面的循环会执行模型提出的工具调用，适合先在这个节点上验证。
+For this exercise, use a practice node with only `text_length` imported. The loop below executes tool calls requested by the model, so this is a good place to test it first.
 
-### 模型想调用工具时，谁来执行？
+### Who runs the tools the model requests?
 
-如果模型直接给出答案，我们就把答案放进聊天框。如果它先要求统计两个标题的长度，Driver 就要多做一步：执行工具，把结果连同请求一起交回模型。
+If the model answers directly, we put the answer in chat. If it first asks to measure the two titles, the Driver has an extra step: run the tool and send the results back to the model along with the request.
 
-在 `counter` 的 `main.lua` 里，紧接着 `measure()` 的定义，在 `listen(agent)` 前面加入下面这个函数。刚才那两行已经包含在里面。
+In `counter`'s `main.lua`, add this function immediately after the definition of `measure()` and before `listen(agent)`. It combines the two lines above into a single statement.
 
 ```lua
 local function answer(agent, question, turn)
@@ -425,9 +425,9 @@ local function answer(agent, question, turn)
 end
 ```
 
-注意 `exc.tools:call(reply, {turn = turn})`。前面 `measure()` 手写了 `tool_calls`，这里直接用模型返回的 `reply`。启动时导入的 `text_length` 已经在这个 Agent 的工具列表里，宿主会按模型给出的名字和参数执行调用。
+Notice `exc.tools:call(reply, {turn = turn})`. In `measure()`, we built `tool_calls` by hand. Here we use the model's `reply` directly. Since we imported `text_length` at startup, it's already in the Agent's tool list. The host runs the tool using the name and arguments the model supplied.
 
-假设模型一次提出两个请求，第二次执行 `agent:run(exc.inference:call(messages, {turn = turn}))` 时，`messages` 里就有了五条消息：
+Suppose the model makes both requests at once. The second time we run `agent:run(exc.inference:call(messages, {turn = turn}))`, `messages` contains five messages:
 
 ```text
 system       用中文简洁回答……
@@ -437,15 +437,17 @@ assistant    请求调用两次 text_length，分别传入两个标题
  tool_call   6 个码点，18 个字节
 ```
 
-这正是第十章里我们用消息表达式还原过的过程。`messages + reply + results` 保留了原问题，也让模型能通过调用 ID 把两个结果分别对应到两个标题。
+The system prompt asks for a concise answer in Chinese. The user asks about the two titles, and the assistant requests one measurement per title. The results are 7 code points and 15 bytes for the first title, and 6 code points and 18 bytes for the second.
 
-模型也可能分两次调用工具。示例给每个问题留了三次推理机会：前两次可以请求工具，第三次用来收尾。
+This is the same process we reconstructed with message expressions in Chapter 10. `messages + reply + results` keeps the original question and lets the model match each result to its title using the call IDs.
 
-### 给这次问答划一个回合
+The model might also request the two measurements separately. The example allows up to three model calls per question. The first two can request tools, leaving the third to give the final answer.
 
-上面两次调用都传了同一个 `turn`。这样，用户在工作台点击停止时，宿主就知道要中止哪一轮的推理和工具调用。
+### Group the exchange into a turn
 
-在 `answer()` 后面再加一个函数：
+We passed the same `turn` to both the inference and tool calls above. That tells the host which turn's inference and tool calls to cancel when the user clicks stop in the workbench.
+
+Add another function after `answer()`:
 
 ```lua
 local function ask(agent, question)
@@ -459,11 +461,11 @@ local function ask(agent, question)
 end
 ```
 
-这里用 `pcall` 接住 `answer()` 抛出的错误。即使请求超时，程序也能执行到 `turn:finish()`，把这一回合结束掉。推理失败时，打开右上角的 **Activity → Errors** 查看原因。`counter` 仍然可以接收下一条消息。
+Here, `pcall` catches errors raised by `answer()`. Even if a request times out, execution can still reach `turn:finish()` and close the turn. If inference fails, open **Activity → Errors** in the upper-right corner to see why. `counter` can still receive the next message.
 
-### 把 `/ask` 接进聊天框
+### Connect `/ask` to the chat box
 
-最后，用下面这段替换原来的整个 `listen(agent)`。保留前面的 `next_count()`、`measure()`、`answer()`、`ask()` 和后面的 `execute()`。
+Finally, replace the entire original `listen(agent)` function with the following code. Keep `next_count()`, `measure()`, `answer()`, and `ask()` above it and `execute()` below it.
 
 ```lua
 local function listen(agent)
@@ -491,17 +493,17 @@ local function listen(agent)
 end
 ```
 
-这次 `ask()` 返回的 `reply` 已经是单条助手消息。直接用 `user + reply` 拼接，就能把模型给出的正文、结束原因和用量一起保存下来。
+This time, the `reply` returned by `ask()` is already a single assistant message. Combining it directly with the user message using `user + reply` preserves the model's response text, stop reason, and usage data together.
 
-保存并重启 `counter`，确认右下角选中了模型。先发 `/len 你好，Lua！`，再发本节开头的 `/ask` 问题。你可以用下面的答案核对计算结果：
+Save your changes, restart `counter`, and check that a model is selected in the lower-right corner. Send `/len 你好，Lua！` first, then the `/ask` question from the start of this section. The example's system prompt asks for a concise answer in Chinese. Here's the expected result in English so you can check the numbers:
 
-> 「你好，世界！」占 18 个字节，「你好，Lua！」占 15 个字节，前者多 3 个字节。
+> “你好，世界！” takes 18 bytes and “你好，Lua！” takes 15 bytes, so the first title takes 3 more bytes.
 
-打开 **Info → Usage**，对比刚才记下的 **Inferences**。`/len` 直接执行工具，计数保持原值。`/ask` 如果一次请求调用两次 `text_length`，再用一次推理作答，计数就会增加 2。实际增量取决于模型选择的步骤。
+Open **Info → Usage** and compare **Inferences** with the value you noted earlier. `/len` runs the tool directly, so the count stays the same. If `/ask` gets the model to request both `text_length` calls at once and then answer on the next inference, the count goes up by 2. The actual increase depends on the steps the model chooses.
 
-再看看 **Context**。按上面两个标题一起统计的例子，模型第二次推理时看到了五条消息，`recent` 里却只多了你发来的问题和最终回复。中间的工具请求和结果留在 `answer()` 的局部变量 `messages` 里。下一次 `/ask` 会从系统提示和新问题开始。
+Look at **Context** again. In the example where the model measured both titles at once, it saw five messages on the second inference, yet `recent` gained only your question and the final reply for that exchange. The intermediate tool request and results stayed in `messages`, a local variable in `answer()`. The next `/ask` starts with the system prompt and a new question.
 
-如果希望模型能接着上一轮聊，可以在 `answer()` 里把 `messages` 的初始化改成下面这样。每次 `/ask` 都会把最近两轮问答一并发给模型，包括你发给计数器的普通消息：
+If you want the model to pick up where the previous exchange left off, change the initialization of `messages` in `answer()` as follows. Each `/ask` will now send the model the last two exchanges as well, including ordinary messages you sent to the counter:
 
 ```lua
 local system = msg:system("用中文简洁回答。统计文本长度时优先使用 text_length。")
@@ -511,12 +513,12 @@ local user = msg:user(question)
 local messages = system + history + user
 ```
 
-保存并重启后，紧接着刚才的回答发一句「/ask 把刚才那两个标题按字节数从小到大排列」。这次模型能从 `history` 里读到你说的「那两个标题」指什么。
+Save and restart, then follow up on the last answer with “/ask Sort those two titles by byte count, smallest first.” This time, the model can read `history` to see what you mean by “those two titles.”
 
-同一个 `counter` 现在有三种回答方式：普通消息交给 Lua 计数，`/len` 直接调用工具，`/ask` 交给模型决定怎样作答。**什么时候调用模型、给模型看哪些消息、把哪些结果留给下一轮，都由 Driver 决定。**
+The same `counter` now has three ways to respond: Lua counts ordinary messages, `/len` calls a tool directly, and `/ask` lets the model decide how to answer. **The Driver decides when to call the model, which messages to show it, and which results to keep for the next turn.**
 
-下一章，我们就利用 `counter` 每次写入一问一答这个特点，给它做一张只展示最近两条消息的卡片。
+In the next chapter, we'll take advantage of the fact that `counter` writes one question and one answer at a time to build a card that displays just the last two messages.
 
 ---
 
-[上一章：消息、Block 与表达式](10-message-expressions.md) · [返回目录](README.md) · [Driver 接口参考](reference-driver.md) · [下一章：WebSocket API 与自定义 UI](12-driver-ui.md)
+[Previous: Messages, Blocks, and Expressions](10-message-expressions.md) · [Contents](README.md) · [Driver Interface Reference](reference-driver.md) · [Next: The WebSocket API and Custom UIs](12-driver-ui.md)

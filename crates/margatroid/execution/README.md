@@ -1,6 +1,6 @@
 # Execution
 
-[Lua Driver 接口](../../../doc/reference-driver.md) · [消息与引用](../../../doc/reference-messages.md) · [核心](core/README.md) · [插件](plugin/README.md) · [设计](DESIGN.md)
+[Lua Driver 接口](../../../doc/zh-CN/reference-driver.md) · [消息与引用](../../../doc/zh-CN/reference-messages.md) · [核心](core/README.md) · [插件](plugin/README.md) · [设计](DESIGN.md)
 
 `margatroid.message` 构造消息值和读取表达式，`margatroid.execution` 构造命令。只有 `agent:run(command)` 把命令提交给该 Agent 的队列。创建 Agent、收取任务输入、取消和日志不通过这个入口。
 

@@ -1,96 +1,96 @@
-# 第六章：工具与执行权限
+# Chapter 6: Tools and Execution Permissions
 
-[English](en/06-tools.md) · 简体中文
+[简体中文](zh-CN/06-tools.md)
 
-有时你只想让助手读一份文件，给出修改建议；有时你希望它直接把改好的内容写进文件。这两种情况可以用同一个助手，切换一下工具的执行权限。
+Sometimes you want an assistant to read a file and suggest changes. Other times you want it to write the changes directly to the file. You can use the same assistant for both by changing its tool permissions.
 
-## 1. 查看助手有哪些工具
+## 1. See which tools the assistant has
 
-选中 `project` 下的 `assistant`，在 **Driver** 输入框下方点击 **Resources Panel**。
+Select `assistant` under `project`. In **Driver**, click **Resources Panel** below the message box.
 
-![输入框左下方的 Resources Panel 按钮](images/06/entry.png)
+![Resources Panel button below the message box on the left](images/06/entry.png)
 
-在左边的 **Sandbox** 里点 `read_only`，看到它右侧出现勾号，再看看右边的 **Tools** 列表。
+Under **Sandbox** on the left, click `read_only`. Once a check mark appears next to it, look at the **Tools** list on the right.
 
-**沙箱（Sandbox）**：工具运行时所处的环境，限制它能读写哪些文件、能否联网。
+**Sandbox**: The environment in which a tool runs. It controls which files the tool can read or write and whether it can access the network.
 
-![左侧选中 read_only，右侧列出助手可以调用的工具](images/06/tools.png)
+![read_only selected on the left and available tools listed on the right](images/06/tools.png)
 
-**平时只要说清楚想做什么，模型会自行选择工具。** 下面这张表把日常说法和工具名放在一起，方便你对照截图和调用记录。
+**Usually, you just describe what you want and the model chooses the tools.** This table pairs everyday requests with tool names so you can identify them in screenshots and tool calls.
 
-| 你想做的事 | 工具 |
+| What you want to do | Tool |
 | --- | --- |
-| 看看目录里有哪些文件 | `list_dir` |
-| 在文件里搜索一段文字 | `grep` |
-| 阅读文本文件 | `read_file` |
-| 替换文件里的一段文字 | `edit` |
-| 新建文件或替换整份内容 | `write_file` |
-| 执行一条命令 | Linux、macOS 用 `bash_exec`，Windows 用 `pwsh_exec` |
-| 打开持续交互的终端 | Linux、macOS 用 `bash`，Windows 用 `pwsh` |
-| 过一段时间再回来检查进度 | `alarm` |
+| List the files in a directory | `list_dir` |
+| Search files for text | `grep` |
+| Read a text file | `read_file` |
+| Replace a passage in a file | `edit` |
+| Create a file or replace its entire contents | `write_file` |
+| Run a command | `bash_exec` on Linux and macOS, `pwsh_exec` on Windows |
+| Open a persistent interactive terminal | `bash` on Linux and macOS, `pwsh` on Windows |
+| Come back later to check progress | `alarm` |
 
-工具列表跟随运行助手的电脑。比如从 Mac 浏览器连接 Windows 服务，助手使用 Windows 服务端的 PowerShell。需要确认版本时可以让助手查看 `$PSVersionTable.PSVersion`。通过 `.mga` 导入助手时，平台工具由目标电脑的 Driver 提供。
+The tools depend on the computer running the assistant. For example, if you connect from a Mac browser to a Windows server, the assistant uses PowerShell on the Windows server. To check the version, ask the assistant to inspect `$PSVersionTable.PSVersion`. When you import an assistant from an `.mga` file, the Driver on the destination computer supplies the platform-specific tools.
 
-### 让助手稍后再检查
+### Ask the assistant to check back later
 
-比如 CI 已经开始运行，可以告诉助手：「十分钟后再检查这次构建，先不用轮询。」助手可以设置一个一次性闹钟：
+If a CI build is already running, you can say, “Check this build again in ten minutes. Don't poll in the meantime.” The assistant can set a one-time alarm:
 
 ```json
-{"seconds":600,"message":"检查 CI 运行 12345 的结果，向用户汇报失败的步骤。"}
+{"seconds":600,"message":"Check the results of CI run 12345 and report any failed steps to the user."}
 ```
 
-`alarm` 立即返回任务编号。助手可以结束当前回合，等待本身不调用模型。到点后提醒排入同一个助手的输入队列；如果它正在工作，会等当前回合结束再处理。新回合会正常调用模型。
+`alarm` returns a task ID immediately. The assistant can end the current turn without making any model calls while it waits. When the alarm goes off, the reminder enters the same assistant's input queue. If the assistant is busy, it processes the reminder after the current turn ends. The new turn calls the model as usual.
 
-闹钟可设 1 秒到 7 天。可以让助手用 `task_finish` 取消尚未触发的闹钟。停止或重启 Agent 后闹钟失效，不能用它唤醒已退出的服务。旧助手若没有这个工具，更新内置资源后，在其 `setting.toml` 的 `[tools]` 下加上 `alarm = "tool:margatroid/alarm:dev"`，再重启助手。
+You can set an alarm for 1 second to 7 days from now. Ask the assistant to use `task_finish` to cancel a pending alarm. Stopping or restarting the Agent clears its alarms. An alarm can't wake a server that has exited. If an older assistant lacks this tool, update the built-in resources, add `alarm = "tool:margatroid/alarm:dev"` under `[tools]` in its `setting.toml`, and restart the assistant.
 
-## 2. 试试只读模式
+## 2. Try read-only mode
 
-选了 `read_only`，列表里依然有 `write_file`。接下来试试调用它会发生什么。
+Even with `read_only` selected, `write_file` still appears in the list. Let's see what happens when you call it.
 
-点击输入框，沿用[第二章](02-overview.md)的 `note.txt`，发送：
+Click the message box and use `note.txt` from [Chapter 2](02-overview.md) again. Send:
 
-> 请用 read_file 读取 note.txt，告诉我内容是什么。
+> Please use read_file to read note.txt and tell me what it says.
 
-展开 **1 tool call → read_file**，可以看到文件原文。
+Expand **1 tool call → read_file** to see the original file contents.
 
-![read_file 返回 note.txt 中的 Margatroid](images/06/read.png)
+![read_file returns Margatroid from note.txt](images/06/read.png)
 
-接下来试试写入。`write_file` 会替换同名文件的全部内容，请选一个新文件名。这里用 `test.txt`。
+Now try writing a file. Choose a new filename because `write_file` replaces the entire contents of an existing file with that name. We'll use `test.txt`.
 
-> 请用 write_file 在当前目录创建 test.txt，内容是 Margatroid。
+> Please use write_file to create test.txt in the current directory with the contents Margatroid.
 
-展开这次的 **1 tool call → write_file**。图中的红色记录显示 `Permission denied`，表示这次写入受到只读策略限制。
+Expand **1 tool call → write_file** for this turn. The red entry in the screenshot says `Permission denied`, meaning the read-only policy blocked the write.
 
-![只读模式下 write_file 返回 Permission denied](images/06/denied.png)
+![write_file returns Permission denied in read-only mode](images/06/denied.png)
 
-## 3. 允许助手写入项目目录
+## 3. Allow the assistant to write to the project directory
 
-再次打开 **Resources Panel**，选择 `workspace_write`。勾号表示当前选择，`workspace_write saved for restart` 表示下次启动也会使用这项设置。
+Open **Resources Panel** again and select `workspace_write`. The check mark indicates your current selection. The message `workspace_write saved for restart` means the setting will also apply the next time the assistant starts.
 
-<img src="images/06/write.png" width="390" alt="勾号移到 workspace_write，底部显示保存成功">
+<img src="images/06/write.png" width="390" alt="Check mark next to workspace_write and save confirmation at the bottom">
 
-权限切换从下一次启动工具时生效。已经运行的终端和后台任务会沿用启动时的权限。
+The new permissions take effect the next time a tool starts. Terminals and background tasks already running keep the permissions they started with.
 
-回到对话，发送：
+Return to the conversation and send:
 
-> 现在请再试一次。
+> Please try again now.
 
-展开 `write_file`，查看 `path` 和 `bytes`。`path` 是实际写入的位置，`bytes` 是写入的字节数。用文件管理器打开这个位置的 `test.txt`，就能看到 `Margatroid`。
+Expand `write_file` and check `path` and `bytes`. `path` shows where the tool wrote the file, and `bytes` tells you how many bytes it wrote. Open `test.txt` at that location in your file manager. You should see `Margatroid`.
 
-![写入成功，工具返回 test.txt 的路径和写入的 10 个字节](images/06/result.png)
+![Successful write showing the path to test.txt and the 10 bytes written](images/06/result.png)
 
-## 4. 平时选哪一个？
+## 4. Which setting should you use?
 
-| 选项 | 内置助手的执行权限 |
+| Option | Permissions for the built-in assistant |
 | --- | --- |
-| `read_only` | 适合阅读和审阅。工具可以读取策略允许的文件，文件写入和网络访问受限。 |
-| `workspace_write` | 默认选项，适合编辑项目和运行测试。工具可以写入当前工作目录和 `/tmp`，也可以访问网络。 |
-| `No Sandbox` | 工具直接以运行 Margatroid 的系统用户权限执行。 |
+| `read_only` | Good for reading and reviewing. Tools can read files allowed by the policy. File writes and network access are restricted. |
+| `workspace_write` | The default. Good for editing projects and running tests. Tools can write to the current working directory and `/tmp` and access the network. |
+| `No Sandbox` | Tools run directly with the permissions of the system user running Margatroid. |
 
-工作目录决定 `note.txt` 这样的相对路径从哪里开始查找。内置的两种沙箱都允许读取项目目录以外的部分文件。工具读到的内容可能随对话发送给模型服务。
+The working directory is the starting point for relative paths such as `note.txt`. Both built-in sandboxes allow tools to read some files outside the project directory. Content that tools read may go to the model provider as part of the conversation.
 
-如果接下来只想让助手提建议，可以切回 `read_only`。
+If you only want suggestions from now on, switch back to `read_only`.
 
 ---
 
-[上一章：模型与推理](05-models.md) · [返回目录](README.md) · [下一章：记忆与快照](07-memory.md)
+[Previous: Models and Inference](05-models.md) · [Contents](../README.md) · [Next: Memory and Snapshots](07-memory.md)
