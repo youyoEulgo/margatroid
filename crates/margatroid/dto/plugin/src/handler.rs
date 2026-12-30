@@ -1154,11 +1154,14 @@ pub(crate) async fn workspace_file_handler(
             return Err(Status::SERVICE_UNAVAILABLE);
         }
         let head_only = method == axum::http::Method::HEAD;
+        let download = uri
+            .query()
+            .is_some_and(|q| q.split('&').any(|field| field == "download=1"));
         // The worker owns the service guard even if the HTTP requester disconnects.
         let guard = state.lifetime.track();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            read_workspace_file(root, path, head_only)
+            read_workspace_file(root, path, head_only, download)
         })
         .await
         .map_err(|_| Status::INTERNAL_SERVER_ERROR)?
@@ -1389,6 +1392,7 @@ fn read_workspace_file(
     root: PathBuf,
     path: String,
     head_only: bool,
+    download: bool,
 ) -> Result<axum::response::Response, axum::http::StatusCode> {
     use axum::{
         body::Body,
@@ -1397,7 +1401,7 @@ fn read_workspace_file(
     validate_workspace_file_path(&path)?;
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (root, path, head_only);
+        let _ = (root, path, head_only, download);
         Err(Status::NOT_IMPLEMENTED)
     }
     #[cfg(any(unix, windows))]
@@ -1438,7 +1442,19 @@ fn read_workspace_file(
             let reader = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), length);
             Body::from_stream(tokio_util::io::ReaderStream::new(reader))
         };
-        axum::response::Response::builder()
+        let mut response = axum::response::Response::builder();
+        if download {
+            // Explicit filename prevents browsers renaming text/plain files (e.g. .md to .txt).
+            use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+            let name = path.rsplit('/').next().unwrap_or_default();
+            const ENCODE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC.remove(b'.');
+            let encoded = utf8_percent_encode(name, ENCODE);
+            response = response.header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename*=UTF-8''{encoded}"),
+            );
+        }
+        response
             .status(Status::OK)
             .header(header::CONTENT_TYPE, media_type)
             .header(header::CONTENT_LENGTH, length)

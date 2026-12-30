@@ -10,6 +10,7 @@ sha2 = "0.10"
 tempfile = "3"
 serde = { workspace = true }
 notify = "8"
+percent-encoding = "2"
 address = { path = "../../address" }
 agent_core = { path = "../../agent/core" }
 agent_driver_core = { path = "../../agent_driver/core" }

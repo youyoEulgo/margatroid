@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { Marked, type Tokens } from 'marked';
-import { workspaceFileUrl, type MarkdownResourceContext } from '@/lib/workspaceUrl';
+import { workspaceDownloadUrl, workspaceFileUrl, type MarkdownResourceContext } from '@/lib/workspaceUrl';
 
 type MathToken = Tokens.Generic & {
   text: string;
@@ -113,10 +113,14 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
       if (rewritten) element.setAttribute('src', rewritten);
     }
   } else if (element.tagName === 'A') {
+    element.removeAttribute('download');
     const href = element.getAttribute('href');
     if (href) {
       const rewritten = activeRewriter(href);
-      if (rewritten) element.setAttribute('href', rewritten);
+      if (rewritten) {
+        element.setAttribute('href', workspaceDownloadUrl(rewritten));
+        element.setAttribute('download', '');
+      }
     }
     element.setAttribute('target', '_blank');
     element.setAttribute('rel', 'noopener noreferrer');

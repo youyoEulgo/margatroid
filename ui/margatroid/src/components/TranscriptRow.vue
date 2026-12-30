@@ -52,7 +52,35 @@ function copyMessage(message: ConversationEntry) {
   emit('copy', message);
 }
 
-function openImagePreview(event: MouseEvent) {
+function onTranscriptClick(event: MouseEvent) {
+  if (event.defaultPrevented) return; // The desktop bridge already handled the link.
+  const link =
+    event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+  if (link) {
+    // Sandboxed srcdoc Drivers cannot download. Forward only a user's click on
+    // a rewritten workspace link to the same-origin shell, not arbitrary popups.
+    if (
+      event.isTrusted &&
+      link.hasAttribute('download') &&
+      window.frameElement &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      const host = window.parent.document;
+      const download = host.createElement('a');
+      download.href = link.href;
+      download.download = '';
+      download.target = '_blank';
+      download.rel = 'noopener noreferrer';
+      event.preventDefault();
+      host.body.append(download);
+      download.click();
+      download.remove();
+    }
+    return;
+  }
   const image = previewImageFromTarget(event.target);
   if (!image) return;
   event.preventDefault();
@@ -65,7 +93,7 @@ function openImagePreview(event: MouseEvent) {
   <article
     v-if="row.notice"
     class="message-row message-delegation"
-    @click="openImagePreview"
+    @click="onTranscriptClick"
   >
     <details @toggle="noticeOpen = ($event.currentTarget as HTMLDetailsElement).open">
       <summary>
@@ -117,7 +145,7 @@ function openImagePreview(event: MouseEvent) {
   <article
     v-else
     :class="['message-row', `message-row--${row.role}`, `message-kind--${row.kind}`]"
-    @click="openImagePreview"
+    @click="onTranscriptClick"
   >
     <div class="message-body">
       <details

@@ -530,6 +530,7 @@ dependencies = [
  "libc",
  "margatroid_protocol",
  "notify",
+ "percent-encoding",
  "rusqlite",
  "serde",
  "serde_json",

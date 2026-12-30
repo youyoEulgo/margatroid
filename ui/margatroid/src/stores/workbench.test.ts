@@ -11,7 +11,7 @@ import { buildConversationDisplay, collapsedGroupSummary, thinkingPreview } from
 import SidebarTree from '../components/SidebarTree.vue';
 import InfoPanel from '../shell/InfoPanel.vue';
 import ImagePreview from '../components/ImagePreview.vue';
-import { workspaceFileUrl } from '../lib/workspaceUrl';
+import { workspaceDownloadUrl, workspaceFileUrl } from '../lib/workspaceUrl';
 import {
   parseModelConfig,
   parseModelRoutes,
@@ -634,6 +634,12 @@ test('Workspace Markdown resources map to the encoded HTTP file route', async ()
   assert.equal(workspaceFileUrl('/absolute.png', context), undefined);
   assert.equal(workspaceFileUrl('../../escape.png', context), undefined);
   assert.equal(workspaceFileUrl('./mikuji.png', { workspace: context.workspace }), undefined);
+});
+
+test('workspace downloads keep file names, query encoding and fragments intact', () => {
+  const path = 'https://example.org/%2Fproject/assets/a%20b%25.pdf';
+  assert.equal(workspaceDownloadUrl(path), `${path}?download=1`);
+  assert.equal(workspaceDownloadUrl(`${path}?v=1%202#page=3`), `${path}?v=1%202&download=1#page=3`);
 });
 
 test('Markdown image and link paths encode once through the workspace route', async () => {

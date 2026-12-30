@@ -2426,6 +2426,19 @@ fn workspace_file_get_head_and_updates_use_actual_working_directory_without_agen
     );
     assert_eq!(unicode.status, 200);
     assert_eq!(unicode.body, b"unicode-image");
+    assert!(!unicode.headers.contains_key("content-disposition"));
+    let attachment = h.file_http(
+        "GET",
+        &format!("{FILE_ROOT}/docs/%E4%B8%AD%E6%96%87%20%E5%9B%BE.png?v=2&download=1"),
+        "",
+    );
+    assert_eq!(attachment.status, 200);
+    assert_eq!(
+        attachment.headers["content-disposition"],
+        "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87%20%E5%9B%BE.png"
+    );
+    assert_eq!(attachment.headers["content-type"], "image/png");
+    assert_eq!(attachment.body, unicode.body);
     let wrong = h.root.path().join("new-definition-root");
     std::fs::create_dir(&wrong).unwrap();
     std::fs::write(wrong.join("mikuji.png"), b"wrong-definition").unwrap();

@@ -75,3 +75,11 @@ export function workspaceFileUrl(
   const origin = `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}`;
   return `${origin}/${encodeURIComponent(context.workspace)}/${normalized.join('/')}${suffix}`;
 }
+
+/** File links request an attachment even when the daemon is on another origin.
+ * Keep the URL used for inline images and the original search encoding intact. */
+export function workspaceDownloadUrl(fileUrl: string): string {
+  const url = new URL(fileUrl);
+  url.search += `${url.search ? '&' : '?'}download=1`;
+  return url.href;
+}
