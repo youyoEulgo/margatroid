@@ -172,7 +172,6 @@ Let’s go back to the moment just after restoring `two`, before sending the nex
 
 ```text
 ~/.margatroid/workspaces/project/agents/normal/counter/
-├── setting.toml
 ├── state.sqlite
 └── snapshots/
     ├── @.sqlite
@@ -181,6 +180,10 @@ Let’s go back to the moment just after restoring `two`, before sending the nex
 ```
 
 In `state.sqlite`, the `pages` table stores message pages and `block_snapshots` keeps track of snapshots. Each file under `snapshots/` is an index database. Its `blocks` table lists Block names and their corresponding table numbers, or `inode` values.
+
+In schema v12, `state.sqlite` stores the Agent’s JSON merge patch in `agent_config.patch`. Each time the Agent opens, Margatroid applies the patch to the Driver’s current defaults. Objects merge recursively, arrays and scalars replace the corresponding values, and `null` masks a field. Restoring a Block snapshot does not change the patch.
+
+On first opening a v11 database, Margatroid compares the node’s old `setting.toml`, if present, with the Driver defaults and saves the field differences. The old file stays on disk but is no longer used. A compatible workspace introduction becomes an `agent_introduce` entry in `initialization.custom`. The remaining old keys appear in the `[legacy_agent_data]` configuration table. Each value is the original JSON text stored as a string, even for numbers or `null`.
 
 To see for yourself, wait for the server to exit, copy the entire node directory, and run the following read-only queries in the copy. The table names below match the current storage format. Use the page IDs and table numbers from your own results.
 

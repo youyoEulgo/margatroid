@@ -20,7 +20,7 @@ Agent                           - address / run
 margatroid.execution            - exc
   message                       - eval / materialize
   driver                        - ready / set_sync_payload / notify
-  config                        - get / set / delete
+  config                        - get / set / delete / reset
   inference                     - set_model / call
   tools                         - import / import_wrapper / set_wrapper / call
   block                         - create / append / set / insert / remove / clear / move / take / transaction
@@ -55,7 +55,7 @@ agent:run(archive)
 
 事务只覆盖当前 Block 索引，失败整体回滚，不返回中间结果。快照独立提交，不随事务撤销。快照与事务之间可以有其他命令；事务也不保护此前生成摘要期间的输入。遇到 `CommitUnknown` 不要自动重放。
 
-其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_sync_payload/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
+其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_sync_payload/notify`、`exc.config:get/set/delete/reset`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
 
 下文 `exc` 指 `margatroid.execution`，命令条目中的返回值是 `agent:run` 的执行结果。求值与物化见[消息引用](reference-messages.md#消息引用)。
 
@@ -93,7 +93,7 @@ end
   定义 `configure` 和 `execute` 接收的启动参数。
 
 - `setting.toml` : TOML <br>
-  示例 Driver 用作 `config_path` 的初始配置。后续启动使用节点保存的配置。
+  Driver 默认配置。每次打开 Agent 时，宿主读取 `config_path`，再合并节点保存的覆盖。
 
 - `ui/index.html` : HTML <br>
   示例 Driver 的页面入口。工作台随 `ui_path` 目录内容变化重新加载界面。
@@ -189,6 +189,9 @@ host -> Lua
   `Possible values` : tool、driver <br>
   执行宿主类型。
 
+- `task_address` : string · required <br>
+  当前任务所属实体地址，用于 `margatroid.task:list(ctx.task_address)`。
+
 - `task_id` : string · required <br>
   当前任务 ID。
 
@@ -226,7 +229,7 @@ Lua -> host
     创建者工作范围内的绝对目录。Driver 将相对的 `argument.path` 解析成此路径。
 
   - `config_path` : string · required <br>
-    初始 TOML 文件的绝对路径。
+    Driver 默认 TOML 文件的绝对路径。
 
   - `ui_path` : string · required <br>
     Driver UI 目录的绝对路径。
@@ -254,8 +257,8 @@ local agent = margatroid:create_agent({
 
 Lua -> host
 
-- `state` : table · required · nullable <br>
-  整体替换已有状态，传 `nil` 清空。
+- `payload` : table · required · nullable <br>
+  整体替换已有同步载荷，传 `nil` 清空。
 
 执行结果：`true`。失败抛出 [HostError](#hosterror)。
 
@@ -328,7 +331,7 @@ Lua -> host
 - `value` : JSON · required · nullable <br>
   `agent.message.send` 每次交付一条用户消息。`agent.driver.send` 和 `task:send` 每次交付一个值。JSON `null` 映射为 `margatroid.data.null`。
 
-- `source` : TaskReference · nullable <br>
+- `source` : Peer · nullable <br>
   网络投递时为 `nil`。任务间投递可携带宿主提供的只读来源引用，用于回复原任务。
 
 example:
@@ -343,8 +346,8 @@ local value, source = margatroid.task:receive()
 
 Lua -> host
 
-- `target` : string | TaskReference · required <br>
-  当前来源下的任务 ID 或 [TaskReference](../../crates/margatroid/lua_runtime/README.md#taskreference)。
+- `target` : Peer | TaskReference · required <br>
+  可信引用或显式 `{agent=address, task_id=id}` [TaskReference](../../crates/margatroid/lua_runtime/README.md#taskreference)。
 
 - `value` : JSON · required · nullable <br>
   由目标任务解释的输入值。
@@ -365,7 +368,7 @@ end
 
 ## exc.config:get
 
-读取当前 Agent 保存的完整配置。
+读取当前 Agent 的有效配置。
 
 Lua -> host
 
@@ -374,7 +377,7 @@ Lua -> host
 执行结果：`config`。失败抛出 [HostError](#hosterror)。
 
 - `config` : object · required on success <br>
-  `setting.toml` 解析后的配置对象。
+  Driver 默认配置与 Agent 私有覆盖合并后的对象。表按字段递归合并，数组和标量整体替换。
 
 example:
 
@@ -384,7 +387,7 @@ local config = agent:run(exc.config:get())
 
 ## exc.config:set
 
-写入持久配置中的一个键。运行时模型由 `inference:set_model` 激活。
+为点分路径保存显式覆盖，即使写入值与当前默认值相同。运行时模型由 `inference:set_model` 激活。
 
 Lua -> host
 
@@ -404,7 +407,7 @@ agent:run(exc.config:set("inference.model", "deepseek"))
 
 ## exc.config:delete
 
-删除指定配置项。
+屏蔽该路径，即使 Driver 提供默认值也不显示。使用 `reset` 恢复继承。
 
 Lua -> host
 
@@ -417,6 +420,23 @@ example:
 
 ```lua
 agent:run(exc.config:delete("inference.model"))
+```
+
+## exc.config:reset
+
+移除该路径的覆盖或屏蔽，恢复继承 Driver 默认值。没有默认值时，该键不存在。
+
+Lua -> host
+
+- `path` : string · required <br>
+  点分隔的配置键路径，例如 `inference.model`。
+
+执行结果：`true`。失败抛出 [HostError](#hosterror)。
+
+example:
+
+```lua
+agent:run(exc.config:reset("inference.model"))
 ```
 
 ## exc.inference:set_model

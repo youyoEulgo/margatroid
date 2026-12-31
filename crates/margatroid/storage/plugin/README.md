@@ -63,10 +63,9 @@ Future 清理期间，原 `PendingReply` 处理待提交的请求；已提交 wo
 
 Handler 保留 `Arc<PendingReply>` 到提交完成。句柄缺失、运行时停止接收或提交 panic 时，
 在 `PendingReply` 清理并尝试回复 `Cancelled` 前先回复 `WorkerFailed`。句柄缺失和运行时停止接收两条路径均有单次 tick 测试。
-`wait_without_tick` 仅等待原 oneshot，覆盖受理后移除 owner、写入成功与写入错误。Unix 下的 shutdown 测试用 FIFO 阻塞已开始的配置读取，验证关闭等待 worker 退出、回复成功且配置落盘。
+`wait_without_tick` 仅等待原 oneshot，覆盖受理后移除 owner、写入成功与写入错误。
 
 Agent 的创建、存储打开和显式关闭由所属生命周期组织。
 关闭流程先等待请求、日志和文件 worker 退出，再在 blocking worker 调用 core 的 `close_storage`。
-Agent 数据的 `get_agent_data`、`list_agent_data`、`set_agent_data`、`delete_agent_data` 均由调用方直接同步执行，结果仅通过返回值交付。
-这些同步函数与日志、分页和快照调用一样使用 [core API](../core/README.md)，
-各调用方持有句柄并等待其实际执行结果。
+配置请求通过 `StorageOperation` 交给 [core](../core/README.md) 合并 Driver 默认值和 Agent 私有覆盖。`DeleteConfig` 屏蔽字段，`ResetConfig` 恢复继承。
+日志、分页和快照仍可直接调用同步接口，各调用方持有句柄并等待其实际执行结果。

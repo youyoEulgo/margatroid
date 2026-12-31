@@ -91,6 +91,8 @@ Once registration succeeds and the startup settings are saved, the assistant rel
 
 <img src="images/09/restart.png" width="368" alt="The tool list still includes time_now and time_update after restarting the assistant">
 
+In **Advanced → Configuration**, you edit the effective TOML, not the Driver’s file. Saving keeps only changes to field values, not comments or formatting. `initialization.custom` is an array: editing it replaces the whole list. Keep the entries you still need. [Exported packages](04-workspace.md) carry these overrides, including any credentials in startup arguments.
+
 If you run into problems at startup, check the following:
 
 - Skill: Verify the location of `SKILL.md`.

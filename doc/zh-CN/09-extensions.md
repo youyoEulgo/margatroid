@@ -91,6 +91,8 @@ project/
 
 <img src="../images/09/restart.png" width="368" alt="重新启动助手后，工具列表里仍有 time_now 和 time_update">
 
+**Advanced → Configuration** 编辑的是合并后的有效 TOML，不会改写 Driver 文件。保存时只记录字段值的变化，不保留注释和格式。`initialization.custom` 是数组，修改时会整组替换，请保留仍需使用的条目。[导出的包](04-workspace.md)会携带这些配置覆盖，包括启动参数中的凭据。
+
 启动时遇到问题，可以按注册类型检查：
 
 - Skill：核对 `SKILL.md` 的位置。

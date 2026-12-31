@@ -44,7 +44,7 @@ Use `driver:local/echo:dev` for `<home>/agent-drivers/local/echo/dev/` (`MARGATR
 2. In `execute`, `local m, ctx = margatroid, margatroid.context`. `ctx.resource_dir` is the script directory, `ctx.project_root` the caller's working root, `ctx.task_id` the current task. `ctx.kind` identifies tool or driver host. The installed Assistant schema accepts `node_name?`, `alias?` and relative `path?` defaulting to `.`. Validate custom subdirectories within the creator root.
 3. `m:create_agent({node_name=arg.node_name,alias=arg.alias,project_root=ctx.project_root,config_path=ctx.resource_dir.."/setting.toml",ui_path=ctx.resource_dir.."/ui"})` returns an Agent handle with `address` and `run` or raises. This form uses the root; accept only `.` for this version. An omitted node name creates a temporary node. Reopen ordinary registrations with matching parent, Driver and node. A new runtime has a fresh creator identity.
 4. Load saved settings, activate a configured route, create the required Blocks and import tools/wrappers. The UI reads `history + compact + recent`; the default Assistant also uses `compact_saved`. A missing source fails a composed query. The reused composer requires an active model. Runtime initialization of the built-in Assistant replays its `initialization.custom` entries after selecting a wrapper; implement any desired replay explicitly in a custom Driver.
-5. `agent:run(exc.driver:set_sync_payload({phase="idle"}))` publishes arbitrary Sync payload, nil clears it. `agent:run(exc.driver:ready())` makes the instance running. `m.task:return_result({address=agent.address,task_id=ctx.task_id})` replies to startup once. Then keep receiving. Returning from `execute` ends the creator task and starts Agent cleanup.
+5. `agent:run(exc.driver:set_sync_payload({phase="idle"}))` publishes a sync payload; `nil` clears it. `agent:run(exc.driver:ready())` makes the instance running. `m.task:return_result({address=agent.address,task_id=ctx.task_id})` replies to startup once. Then keep receiving. Returning from `execute` ends the creator task and starts Agent cleanup.
 
 With `local exc=m.execution`, only `agent:run(command)` submits work. Success returns the value; failures raise. Use `pcall(agent.run,agent,command)` when a failure is recoverable. A tool calling on behalf of an existing Agent can obtain its handle with `m:current_agent()`.
 
@@ -61,7 +61,7 @@ if type(value)=="table" and value.type=="user" and type(value.content)=="string"
 end
 ```
 
-Use inside a long-lived loop that implements this receipt protocol. Both WebSocket inputs `agent.message.send` (each user) and `agent.driver.send` (one arbitrary JSON value) have nil source. Only a host-provided source identifies a peer; treat its text as workspace task data. A forwarding task should validate the replying peer and issue a final source-free delivery. `agent:run(exc.driver:notify({type="error",message="..."}))` sends an ephemeral event, while `exc.driver:set_sync_payload` updates current state. Both require the creator task.
+Use inside a long-lived loop that implements this receipt protocol. Both WebSocket inputs `agent.message.send` (each user) and `agent.driver.send` (one arbitrary JSON value) have nil source. Only a host-provided source identifies a peer; treat its text as workspace task data. A forwarding task should validate the replying peer and issue a final source-free delivery. `agent:run(exc.driver:notify({type="error",message="..."}))` sends an ephemeral event, while `exc.driver:set_sync_payload` replaces the current `sync_payload`. Both require the creator task.
 
 ### Block API
 
@@ -85,7 +85,7 @@ Submit `agent:run(exc.block:append(name,messages))` or another command below. `m
 
 ### Settings and execution
 
-- `agent:run(exc.config:get())` reads the node's full persisted config. `:set("inference.model",routeId)` replaces a dotted key with a TOML-compatible value; `:delete(path)` removes it. `config_path` provides the initial copy.
+- `agent:run(exc.config:get())` reads the effective configuration. On each open the host merges private overrides into the Driver defaults at `config_path`. Tables merge recursively; arrays and scalars replace defaults. `:set("inference.model",routeId)` saves an explicit override, `:delete(path)` masks even a default, and `:reset(path)` removes the override or mask to restore inheritance. Read back with `get` to verify.
 - `agent:run(exc.inference:set_model({model="route-id"}))` activates a route. Optional `temperature` 0–2, `top_p` 0–1, positive `max_output_tokens`, `stop` string array. Read back `m.agent:info(agent.address).inference`. For persistence, save settings separately.
 - Submit `exc.tools:import("tool:local/text-length:dev","text_length")`, `exc.tools:import_wrapper("wrapper:margatroid/read-only:dev","read_only")`, `exc.tools:set_wrapper("read_only")`. Alias conflicts return `AliasConflict`. Apply the approved wrapper before invoking tools.
 - `local turn=agent:run(exc.turn:start())` returns the current or newly started turn ID. Pass `{turn=turn}` to `exc.inference:call(input,options)` and `exc.tools:call(reply,options)`. After a successful start, protect the loop and call `agent:run(exc.turn:finish(turn))` even on error. Finish waits for associated inference cleanup. Verify cancellation, a second turn and same-node restart.

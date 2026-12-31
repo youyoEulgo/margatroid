@@ -903,7 +903,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="packageError" class="form-error" role="alert">{{ packageError }}</p>
             <p class="field-hint">
-              {{ t('Only import trusted packages. History may contain sensitive data. Credentials and startup items stay on the original device.') }}
+              {{ t('Only import trusted packages. History and configuration may contain secrets. Startup tools can run automatically.') }}
             </p>
           </div>
         </div>

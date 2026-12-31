@@ -334,7 +334,7 @@ Margatroid：共享Lua userdata
     create_agent、current_agent：返回 Agent 句柄
     message: system、user、assistant、tool_call、sequence、expression
     execution: message、block、snapshot、config、driver、inference、tools、turn
-    agent: stop、info、data_dir、creator、get_data、list_data、set_data、delete_data
+    agent: stop、info、data_dir、creator
     workspace: agents--实时成员
     wait(agent_address: String)--根对象异步方法
     tools: 工具动态注册子对象--register
@@ -350,11 +350,11 @@ Peer：只读userdata，agent、task_id、execution_id均为String；仅前两�
 peer_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value>
     行为：null返回nil，其余值须是字段集与Peer定义完全一致且各字段都有内容的对象，创建userdata。
 send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value>
-    行为：严格三参；目标为长度大于零的id、仅含task_id及可选agent的对象或Peer，Peer另提取expected执行代际；值按data::from_lua转换；来源仅nil或TaskSelf，返回{target,value,with_source,expected}。
-peer_arguments(lua: &Lua, method: &str, args: MultiValue) -> mlua::Result<Value>
-    行为：creator及delete_data接收长度大于零的字符串，wait_closed只接受Peer；get_data和list_data可带仅含agent的选项，set_data接收键值或至少含一对键值的表，选项只接受visibility，默认private。
+    行为：严格三参；目标为严格包含task_id和agent的对象或Peer，Peer另提取expected执行代际；值按data::from_lua转换；来源仅nil或TaskSelf，返回{target,value,with_source,expected}。
+peer_arguments(method: &str, args: MultiValue) -> mlua::Result<Value>
+    行为：creator接收长度大于零的字符串，wait_closed只接受Peer。
 install_peer_operations<F,Fut>(lua: &Lua, callbacks: &Table, call: F) -> mlua::Result<()>
-    行为：两种执行环境安装PEER_METHODS异步回调；peer_arguments校验后调用宿主。creator交peer_value；get_data空对象返回nil、有value则转Lua（保留JSON null）；list_data要求字符串数组；其他要求true。
+    行为：两种执行环境安装PEER_METHODS异步回调；peer_arguments校验后调用宿主。creator交peer_value；wait_closed要求true。
 
 HostDefinition：两种执行环境共用的宿主定义
     kind: HostKind
@@ -487,8 +487,8 @@ margatroid:create_agent({node_name: Option<String>, alias: Option<String>, proje
         公共服务按Tool设计检查节点归属、准备文件、连接存储、登记记录，再发送携带已连接句柄的StartAgent等待原reply；创建的Agent绑定真实创建任务，Lua Future取消后创建监督继续运行。
 margatroid:wait(agent_address: String) -> Future<()>
     行为：公共服务取得目标Agent.wake并调用agent_core::AgentWakeSlot::wait，唤醒和取消只操作相同等待代号；初次等待交接自动执行启动，Agent.ready仅作就绪信号，VM归执行宿主所有。
-margatroid.task:list() -> Future<Value>
-    行为：共享namespace将零参数调用映射task_list，执行阶段才启用。插件通过既有LuaServices或工具worker Host回调转交当前Agent的ToolTasks::list_returned，返回纯值数组，任务缓存及cursor保持原状态。
+margatroid.task:list(address: String) -> Future<Value>
+    行为：执行阶段要求一个实体地址；通过LuaServices核对同Workspace后调用ToolTasks::list_returned。当前来源保留完整摘要，其他实体仅返回task_id、tool_name；不改变缓存及cursor。
 
 HostNamespace::callback(name: &str) -> Result<Function, LuaError>
     行为：
@@ -567,8 +567,8 @@ margatroid.context.workspace
     行为：运行环境注入所属Workspace固定身份；成员快照、Entity和VM实例仅由宿主管理。
 task:receive()--独立VM由LuaServices取{value,source}，将data::to_lua和peer_value结果作为两个返回值；worker从输入帧取得对应二元组。
 工具task.read_output/send/finish
-    目标：TaskReference { agent: Option<String>, task_id: String }
-    行为：字符串仍作为当前Agent任务id的便捷输入；结构化目标支持同Workspace其他Agent，后端每次校验实际实例。
+    目标：TaskReference { agent: String>, task_id: String }
+    行为：显式目标或可信Peer，后者核对执行代际。send限同Workspace，read_output、finish仅当前来源，后两者也接受TaskSelf。
 
 
 ```

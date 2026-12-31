@@ -172,7 +172,6 @@ snapshot_2.sqlite     [2, 3, 4]       [1, 2]    恢复前自动归档的对话
 
 ```text
 ~/.margatroid/workspaces/project/agents/normal/counter/
-├── setting.toml
 ├── state.sqlite
 └── snapshots/
     ├── @.sqlite
@@ -181,6 +180,10 @@ snapshot_2.sqlite     [2, 3, 4]       [1, 2]    恢复前自动归档的对话
 ```
 
 `state.sqlite` 的 `pages` 表保存消息页，`block_snapshots` 表登记快照。`snapshots/` 下面的每个文件都是一份索引库，里面有一张 `blocks` 表，记录 Block 名称和对应的表号 `inode`。
+
+从 v12 起，`state.sqlite` 的 `agent_config.patch` 保存 Agent 的 JSON 合并补丁。每次打开 Agent 时，Margatroid 将补丁应用到 Driver 当前的默认配置上。对象按字段递归合并，数组和标量整体替换，`null` 屏蔽对应字段。恢复 Block 快照不会改变配置覆盖。
+
+首次打开 v11 数据库时，如果节点目录里有旧的 `setting.toml`，Margatroid 会将它与 Driver 默认配置比较，只保存字段差异。原文件保留在磁盘上，迁移后不再使用。符合条件的旧工作区介绍会转成 `initialization.custom` 中的 `agent_introduce` 初始化项。其他旧键保存在配置的 `[legacy_agent_data]` 表中，每个值都是原 JSON 文本字符串，数字和 `null` 也不例外。
 
 想亲自查看时，等服务退出后复制整个节点目录，在副本里执行下面的只读查询。以下表名对应当前存储版本，页号和表号以自己的查询结果为准。
 

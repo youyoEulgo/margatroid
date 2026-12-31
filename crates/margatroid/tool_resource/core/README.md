@@ -41,7 +41,7 @@ fn description(entry: &Path) -> Result<String, ToolResourceError> {
 重复 alias 返回 `AliasConflict`。`remove` 按 alias 移除，`revoke` 按 alias 与注册 ID 精确撤销。
 `get` 和 `iter` 根据注册的可用性回调筛选条目，guard 随登记移除或集合销毁而释放。
 
-动态请求通过 `agent` 选择目标，每项 `lifetime` 记录任务引用；宿主解析后生成
+动态请求通过 `agent` 选择目标，可选的 `lifetime` 必须同时提供实体地址 `agent` 和任务 ID `task_id`；宿主解析后生成
 `ToolEntry`的任务归属字段和 `RegistrationBinding`。每项要求script_path；description与description_path选择一个，input_schema与schema_path选择一个。`read_injected_definition`在注册阶段解析两组来源并校验，集合保存描述和schema值的快照。具体字段以 [类型声明](src/types.rs)
 及 [集合实现](src/components.rs) 为准。
 

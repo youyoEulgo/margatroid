@@ -1187,7 +1187,7 @@ server -> client
       所属 Workspace 的绝对地址。
 
     - `sync_payload` : JSON · required · nullable <br>
-      Driver 发布的状态。初始值和清空后的值为 `null`。
+      Driver 发布的同步载荷。初始值和清空后的值为 `null`。
 
     - `creator` : object · required <br>
       创建该 Agent 的任务。
@@ -1370,7 +1370,7 @@ server -> client
       所属 Workspace 的绝对地址。
 
     - `sync_payload` : JSON · required · nullable <br>
-      Driver 发布的状态。初始值和清空后的值为 `null`。
+      Driver 发布的同步载荷。初始值和清空后的值为 `null`。
 
     - `creator` : object · required <br>
       创建该 Agent 的任务。
@@ -3280,7 +3280,7 @@ failure:
 
 ## agent.config.get
 
-读取 Agent 的 `setting.toml` 并解析为配置对象。
+读取 Driver 默认配置与 Agent 保存的覆盖合并后的有效配置。
 
 client -> server
 
@@ -3371,7 +3371,7 @@ failure:
 
 ## agent.config.set
 
-写入指定配置项。
+写入显式覆盖。表按字段递归合并，数组和标量整体替换。
 
 client -> server
 
@@ -3467,7 +3467,7 @@ failure:
 
 ## agent.config.delete
 
-删除指定配置项。
+屏蔽该路径，即使 Driver 提供默认值也不显示。用 Driver 命令 [exc.config:reset](reference-driver.md#excconfigreset) 恢复继承。
 
 client -> server
 
@@ -3518,7 +3518,7 @@ server -> client
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  配置项删除完成。
+  已屏蔽该路径。
 
 - `error` : object · required when success=false <br>
   错误信息。
@@ -3559,7 +3559,7 @@ failure:
 
 ## agent.config.read
 
-读取 Agent 的 `setting.toml` 原文和版本。
+读取由 Agent 有效配置生成的 TOML 文本及其版本。
 
 client -> server
 
@@ -3571,7 +3571,7 @@ client -> server
   请求 ID，在当前连接的在途请求中唯一，长度为 1 至 512 字节。
 
 - `message` : object · required <br>
-  配置原文读取参数。
+  有效配置文本读取参数。
 
   - `address` : string · required <br>
     目标 Agent 的绝对地址。
@@ -3590,7 +3590,7 @@ example:
 
 ## agent.config.read.result
 
-返回配置原文读取结果。
+返回有效配置文本读取结果。
 
 server -> client
 
@@ -3605,13 +3605,13 @@ server -> client
   `true` 表示成功，`false` 表示失败。
 
 - `data` : object · required when success=true <br>
-  同一次读取的文件内容和版本。
+  同一次读取生成的 TOML 文本和版本。
 
   - `content` : string · required <br>
-    完整 UTF-8 原文，保留注释、空白和换行。
+    有效配置的 UTF-8 TOML 文本，不保留注释和格式。
 
   - `revision` : string · required <br>
-    原文 UTF-8 字节的 SHA-256 摘要，64 位小写十六进制字符串。
+    `content` 的 UTF-8 字节的 SHA-256 摘要，64 位小写十六进制字符串。
 
 - `error` : object · required when success=false <br>
   错误信息。
@@ -3633,8 +3633,8 @@ success:
   "id": "config-read-001",
   "success": true,
   "data": {
-    "content": "# Display\n[display]\nlanguage = \"zh\"\n",
-    "revision": "a397711794c4e5e441d5fbf701c25943e49270babebc11e1b2ba5d2905592477"
+    "content": "[display]\nlanguage = \"zh\"\n",
+    "revision": "68d7549817d66fb801cbbff5ba381fc0c61c9bbbf8b7d192302f81c36c399bb0"
   }
 }
 ```
@@ -3655,7 +3655,7 @@ failure:
 
 ## agent.config.update
 
-按版本替换 Agent 的 `setting.toml` 全文。
+提交编辑后的完整 TOML 和上次读取的版本。版本匹配时，服务端只保存相对有效配置的字段值差异，删去的字段会被屏蔽。未改动的覆盖和屏蔽保持不变。注释和格式不会保存，下次编辑前请重新读取。
 
 client -> server
 
@@ -3686,8 +3686,8 @@ example:
   "id": "config-update-001",
   "message": {
     "address": "/demo/coder",
-    "content": "# Display\n[display]\nlanguage = \"en\"\n",
-    "revision": "a397711794c4e5e441d5fbf701c25943e49270babebc11e1b2ba5d2905592477"
+    "content": "[display]\nlanguage = \"en\"\n",
+    "revision": "68d7549817d66fb801cbbff5ba381fc0c61c9bbbf8b7d192302f81c36c399bb0"
   }
 }
 ```

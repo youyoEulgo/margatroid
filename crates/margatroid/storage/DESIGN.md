@@ -10,7 +10,7 @@ System分别列出请求事件、结果事件、任务提交及oneshot回复，�
 # 板块格式
 
 ```text
-# lib         core/src/lib.rs；core/src/page_store.rs；core/src/blocks.rs；core/src/blocks/publication.rs；core/src/blocks/snapshots.rs；core/src/messages.rs；core/src/pages.rs；core/src/logs.rs；core/src/types.rs；plugin/src/lib.rs；core/src/close_tests.rs  数据库、快照发布、消息、分页、日志与插件安装；close_tests仅在cfg(test)下编译
+# lib         core/src/lib.rs；core/src/config.rs；core/src/page_store.rs；core/src/blocks.rs；core/src/blocks/publication.rs；core/src/blocks/snapshots.rs；core/src/messages.rs；core/src/pages.rs；core/src/logs.rs；core/src/types.rs；plugin/src/lib.rs；core/src/close_tests.rs  数据库、快照发布、消息、分页、日志与插件安装；close_tests仅在cfg(test)下编译
 # components  core/src/components.rs  AgentStorage
 # events      core/src/events.rs  存储请求
 # system      plugin/src/system.rs  请求路由
@@ -82,23 +82,24 @@ PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>
 path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>, StorageError>
     行为：短持注册表锁，升级规范路径的弱引用；升级失败或路径缺失时清除强引用数为零的条目，插入新槽的弱引用并交付强引用。等待路径锁和执行IO均在释放全局锁后进行。
 validate_package_storage(dir: &Path) -> Result<(), String>
-    行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。management_ddl提供与initialize共用的管理库结构；检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
+    行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。按v11旧结构或v12当前结构校验管理库，v12还调用config::read_patch检查JSON对象；预检不写入、不迁移，首次打开v11库才迁移。检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
-    行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；settings缺失时以独占创建方式写入默认模板，存在则读取并校验。配置与快照文件发布前刷新文件；发布后在Windows刷新目标文件的可写句柄，其他平台同步父目录。
+    行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；管理库与settings_path绝对路径不得相同。每次打开用config::parse解析Driver传入的default_settings，校验TOML与JSON往返一致。settings_path仅用于v11迁移，不创建或更新节点配置文件。快照文件发布前刷新文件；发布后在Windows刷新目标文件的可写句柄，其他平台同步父目录。
         用已有持久记录的真实最大sequence初始化record_changes通知值。消息正文按需读取。仅在初始化全部成功后返回已连接的AgentStorage，异常时关闭本次已开的连接并返回错误。
         新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、长度大于零的文本identity及可空文本extension，缺行或结构错误时直接报错并保留原库。
 
-        absolute规范路径后从DATABASES取得OpenSlot，只持该槽的锁查询和初始化共享状态。现有状态在管理锁内确认物理关闭后才可替换；关闭失败、退役但仍有连接时返回错误。新库初始化成功后槽保存其Weak，DatabaseState持有槽。释放槽锁后从SETTINGS独立取得设置路径锁，在管理连接锁内完成设置创建及校验。
-        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version检查版本，版本11继续校验会话及用量并沿用当前watch值，其他版本返回SchemaMismatch。
+        absolute规范路径后从DATABASES取得OpenSlot，只持该槽的锁查询和初始化共享状态。现有状态在管理锁内确认物理关闭后才可替换；关闭失败、退役但仍有连接时返回错误。新库初始化成功后槽保存其Weak，DatabaseState持有槽。释放槽锁后构造含本次defaults的AgentStorage，执行ReadConfig验证有效配置。
+        新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version检查版本，版本12继续校验会话及用量并沿用当前watch值，其他版本返回SchemaMismatch。
 
-get_agent_data(storage: &AgentStorage, key: &str, public_only: bool) -> Result<Option<serde_json::Value>, StorageError>
-    行为：validate_agent_data_key后调用agent_data_transaction(storage,false,...)，按key精确查询value；public_only时SQL仅匹配visibility='workspace'。查询结果为空时返回None，否则将文本反序列化为Some(value)，含JSON null；查询或解码失败返回ReadFailed。
-list_agent_data(storage: &AgentStorage, public_only: bool) -> Result<Vec<String>, StorageError>
-    行为：agent_data_transaction(storage,false,...)只查key，public_only时SQL仅匹配workspace，按key升序收集，查询失败返回ReadFailed。
-set_agent_data(storage: &AgentStorage, entries: Vec<(String, serde_json::Value, bool)>) -> Result<(), StorageError>
-    行为：最多64项；逐项validate_agent_data_key，HashSet检查键唯一性，serde_json::to_string编码单值至多65536字节；超限或重复返回InvalidRequest。true映射workspace，false映射private。全部准备好后agent_data_transaction(storage,true,...)复用同一INSERT语句，ON CONFLICT(key)更新value和visibility，每项须写入一行，否则整批失败。
-delete_agent_data(storage: &AgentStorage, key: &str) -> Result<(), StorageError>
-    行为：validate_agent_data_key后调用agent_data_transaction(storage,true,...)按key删除，键缺失时也成功。
+config::migrate(db: &Connection, legacy: &Path, defaults: &Value) -> Result<(), StorageError>
+    行为：仅在initialize的v11迁移事务内执行。legacy存在时解析旧setting.toml，调用diff(defaults,旧配置,&mut patch)，缺失时从空补丁开始；原文件保留，升级后不再读取。
+        从agent_data读取原键、JSON文本与可见性。若delegation.description和delegation.guide均为workspace可见的字符串，有效配置含tools.agent_introduce且initialization.custom是尚无此工具的数组，则追加agent_introduce初始化项，arguments为介绍和指南组成的JSON字符串。
+        其余旧键按原名保存在配置表legacy_agent_data，各值为未解码的原JSON文本字符串。需要写入而同名字段已存在时返回ConfigConflict。创建agent_config，保存补丁，删除旧agent_data表并将user_version置12。
+
+config::merge(base: Value, patch: &Value) -> Value
+    行为：对象逐键递归合并，遇到非对象底值时以空对象为底；字段值为null时移除对应键，数组和标量整体替换。缺失的父表若仅因屏蔽子键而合并为空，则不生成该表；显式空对象仍可创建空表。以Driver默认值为底合并私有补丁得到有效配置。
+config::diff(before: &Value, after: &Value, patch: &mut Value)
+    行为：值相等时不改补丁。对象按字段比较，删除写入null，新增写入新值，已有字段变化时递归处理；非对象变化整体替换。保留未编辑的显式覆盖和不可见的屏蔽项。
 
 read_session_state(storage: &AgentStorage) -> Result<AgentSessionState, StorageError>
     行为：取得同一管理连接受理锁，检查retired及Connection；DEFERRED事务中调用session_state校验并读取唯一会话行，经finish_transaction确认完成后返回；当前状态逐次读取，仅通过返回值交付。异步调用方使用blocking worker并等待真实join。
@@ -116,11 +117,11 @@ close_storage(storage: &AgentStorage) -> Result<(), StorageError>
 
 execute_storage(storage: &AgentStorage, operation: StorageOperation) -> Result<StorageValue, StorageError>
     行为：
-        取得共享受理门并检查retired为false且Connection存在，关闭后统一返回Closed；再按StorageOperation分派；Block操作通过共享受理门解析timeline，设置操作使用设置文件锁
-        设置在settings_lock内调用config_operation，逐次读取UTF-8原文，持锁至操作结束；ReadConfig解析为Config，ReadConfigText直接返回原文ConfigText，revision为原文字节SHA-256的64位小写十六进制串。
-        UpdateConfig依次校验大小、版本及格式。content超过1048576字节返回ConfigInvalid，revision与当前原文摘要有差异返回ConfigConflict，content解析为TOML表失败返回ConfigInvalid；parse_config有有效错误位置时只报告从1开始的行和字符列，省略原文和提交内容。成功按content原字节调用atomic_write(replace=true)，返回Unit。
-        SetConfig/DeleteConfig调用edit_config，以toml_edit解析原文，按点拆分路径，空段、段首尾空白及方括号均返回ConfigPathInvalid。已有值按span替换，普通表内独立赋值按所在行范围删除；其余用可编辑文档操作普通表和内联表，保留BOM、末尾换行习惯，原文含CRLF时用CRLF输出。
-        SetConfig补齐缺少的父表，DeleteConfig缺父表或末键时保留原文件并返回Unit；中间段要求表类型，类型错误返回ConfigTypeMismatch。修改结果重新校验TOML后调用atomic_write(replace=true)，返回Unit。
+        配置操作调用config_transaction，在管理连接锁内检查开放状态，关闭后返回Closed；通过config::execute读取agent_config.patch并与storage.defaults合并。
+        ReadConfig返回Config(toml::Table)。ReadConfigText用toml::to_string生成有效配置文本，返回ConfigText，revision为该文本UTF-8字节的SHA-256（64位小写十六进制）。
+        UpdateConfig按顺序校验全文大小、版本和格式。超过1048576字节或TOML无效返回ConfigInvalid；版本不匹配返回ConfigConflict。以当前有效配置为before，以提交的完整配置为after执行diff，仅保存字段值变化，不保留注释和格式。
+        SetConfig按路径写入显式覆盖（允许与默认值相同），DeleteConfig写入null屏蔽字段，ResetConfig移除路径上的覆盖或屏蔽以恢复继承。点分路径最多96段，空段、段首尾空白及方括号返回ConfigPathInvalid；已有中间值非对象返回ConfigTypeMismatch。
+        写操作调用store校验补丁可重新解析且合并结果可序列化为TOML，更新id=1行，成功返回Unit。配置不改变记录水位和用量。
         Block操作通过with_pages调用blocks::execute，管理锁仅获取一次。
 
 save_with_usage(storage: &AgentStorage, messages: &MessageSequence, usage: &margatroid_message::TokenUsage) -> Result<MessageSequence<PageRef>, StorageError>
@@ -162,7 +163,7 @@ token_usage(storage: &AgentStorage) -> AgentTokenUsage
 
 subscribe_record_changes(storage: &AgentStorage) -> RecordChanges
     行为：取得共享管理库record_changes的独立watch接收端，当前值为已提交的两个真实高水位；仅登记进程内watch观察者，业务数据保持原值。
-        同一共享数据库句柄的所有成功写入经publish_record_changes统一推进；失败、回滚、相同配置写入、分页读取和工具输出游标读取均保持原水位，通知仅针对新增记录。
+        同一共享数据库句柄的所有成功写入经publish_record_changes统一推进；失败、回滚、配置写入、分页读取和工具输出游标读取均保持原水位，通知仅针对新增记录。
         plugin在实际存储来源挂载后先取得接收端和当前高水位，再建立监控，通知可合并但读取位置以数据库真实sequence为准。
 
 with_pages<T>(storage: &AgentStorage, op: impl FnOnce(&PageStore) -> Result<T, StorageError>) -> Result<T, StorageError>
@@ -185,7 +186,7 @@ snapshot_block(storage: &AgentStorage, name: Option<&str>) -> Result<(), Storage
 read_block_snapshots(storage: &AgentStorage) -> Result<serde_json::Value, StorageError>
     行为：locked中读catalog并核对文件存在，返回timeline与按ID升序的snapshots，每项包含snapshot_id、name、file_name、upstream_id。
 restore_block(storage: &AgentStorage, id: u64) -> Result<(), StorageError>
-    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，保留原agent_data、页池、用量、日志、会话和设置。
+    行为：将id转为i64，publish(storage,None,Some(id))；改名归档当前工作指针库，再复制目标，恢复全部Block，保留页池、用量、日志、会话和agent_config补丁。
 ```
 
 私有，定义于storage_core：
@@ -194,18 +195,16 @@ range(selection: MessageSelection, len: usize, write: bool) -> Result<(usize, us
     行为：返回半开区间；零或正端点取原值，负端点换算为len+1+n。All取0..len，Range要求两端均小于零或均大于等于零；溢出、逆序或越界返回InvalidRange。
         Index写入取端点处空区间以插入；读取时零或正索引取从端点开始的一条，负索引取端点前一条，空序列读取Index(0)返回空区间。
 
-validate_agent_data_key(key: &str) -> Result<(), StorageError>
-    行为：UTF-8超过128字节、trim后为空或含char::is_control字符返回InvalidRequest，保留原键。
-agent_data_transaction<T>(storage: &AgentStorage, write: bool, operation: impl FnOnce(&Connection) -> Result<T, StorageError>) -> Result<T, StorageError>
-    行为：持管理连接锁并经open_connection检查开放状态，写用IMMEDIATE事务，读用DEFERRED事务，执行闭包后交finish_transaction提交或回滚，同步状态、记录水位和用量保持原值。
+config_transaction<T>(storage: &AgentStorage, write: bool, operation: impl FnOnce(&Connection) -> Result<T, StorageError>) -> Result<T, StorageError>
+    行为：持管理连接锁并经open_connection检查开放状态，ReadConfig和ReadConfigText用DEFERRED事务，其他配置操作用IMMEDIATE事务，执行闭包后交finish_transaction提交或回滚。
 schema_version(db: &Connection) -> Result<i64, StorageError>
     行为：读取PRAGMA user_version，查询失败返回SchemaMismatch。
 
 session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为长度大于零的文本、extension为NULL或文本，错误返回SchemaMismatch；保留原数据。
 
-initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError>
-    行为：IMMEDIATE事务内读取用户表结构和user_version。业务结构为空且版本0时执行AGENT_LOGS、AGENT_SESSION、AGENT_USAGE、AGENT_DATA、page_store::POOL与blocks::SCHEMA，版本置11，插入page_pool(1,randomblob(16))、零用量和初始会话；否则精确比较版本和规范化DDL。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
+initialize(db: &Connection, legacy: &Path, defaults: &serde_json::Value) -> Result<(bool, AgentTokenUsage), StorageError>
+    行为：IMMEDIATE事务内读取用户表结构和user_version。业务结构为空且版本0时执行management_ddl（含AGENT_CONFIG），版本置12，插入页池身份、零用量和初始会话。版本11且规范化DDL与旧结构完全匹配时调用config::migrate；其他已有库须匹配v12版本及DDL，否则返回SchemaMismatch。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
 load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
     行为：要求agent_usage仅一行并读取id=1的totals，反序列化完整汇总，要求revision等于inference_count、已报告缓存的输入量小于等于总输入量，错误返回SchemaMismatch。
 
@@ -281,7 +280,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 
 数据库结构
     Agent管理库：保留原数据库路径
-        main.agent_data：key TEXT PRIMARY KEY NOT NULL、value TEXT NOT NULL CHECK(json_valid(value))、visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','workspace'))
+        main.agent_config：id INTEGER PRIMARY KEY CHECK(id=1)、patch TEXT NOT NULL CHECK(json_valid(patch) AND json_type(patch)='object')，唯一行初值(1,'{}')
         main.agent_session：id INTEGER PRIMARY KEY CHECK(id=1)、identity TEXT NOT NULL CHECK(typeof(identity)='text' AND length(identity)>0)、extension TEXT CHECK(extension IS NULL OR typeof(extension)='text')
             创建时插入唯一id=1行，identity为SQLite randomblob(32)的64字符小写十六进制值，独立于provider会话扩展；只更新extension，独立于Block快照和回档
         main.agent_usage：id INTEGER PRIMARY KEY CHECK(id=1)、totals TEXT NOT NULL，JSON对象仅保存AgentTokenUsage汇总
@@ -314,19 +313,19 @@ StoragePlugin：存储执行插件
 ```text
 AgentStorage：Agent持久存储，公开组件
     database: StorageDatabase--私有，共享管理库、Block映射及当前文件连接能力
-    settings_path: PathBuf--私有，当前Agent设置文件
-    settings_lock: Arc<Mutex<()>>--私有，协调该文件读写
+    settings_path: PathBuf--私有，旧节点配置的迁移路径
+    defaults: Arc<serde_json::Value>--私有，本次打开时解析的Driver默认配置
     impl Component for AgentStorage
     impl Clone for AgentStorage
     is_open(&self) -> bool
         行为：同步检查共享连接存在且retired为false；仅返回受理状态，Connection由存储内部持有。
     settings_path(&self) -> &Path
-        行为：返回实际设置来源路径供plugin建立文件观察，仅访问路径字段。
+        行为：返回旧配置路径，不表示文件存在或仍为配置来源。
     data_dir(&self) -> &Path
         行为：返回本Agent实际绝对settings_path的父目录，仅计算路径。
     same_database(&self, other: &Self) -> bool
         行为：比较管理库共享状态Arc身份，供来源生命周期核对。
-        行为：共享连接、数据及设置锁；Driver与工具的host持有owned克隆作为日志能力，仅依赖storage_core；生命周期覆盖Driver及工具清理和最后一次日志写入的真实join，再释放句柄。
+        行为：克隆共享连接、数据和默认配置；Driver与工具的host持有owned克隆作为日志能力，仅依赖storage_core；生命周期覆盖Driver及工具清理和最后一次日志写入的真实join，再释放句柄。
 ```
 
 # events
@@ -476,6 +475,7 @@ StorageOperation：机械存储操作，公开枚举
     UpdateConfig { content: String, revision: String }
     SetConfig { path: String, value: toml::Value }
     DeleteConfig { path: String }
+    ResetConfig { path: String }
 
 MessageSelector：消息选择器
     block: String
@@ -550,7 +550,7 @@ Agent Entity
     │   ├── 共享串行受理门及退役标记
     │   ├── Agent管理库连接
     │   │   ├── main.pages及page_pool--只读消息页及池身份
-    │   │   ├── main.agent_data--按键存储JSON值和可见性，仅存于管理库
+    │   │   ├── main.agent_config--Agent私有JSON合并补丁
     │   │   ├── main.agent_usage--累计用量
     │   │   ├── main.agent_session--固定缓存身份及opaque推理扩展
     │   │   ├── main.agent_logs--独立会话日志
@@ -559,7 +559,7 @@ Agent Entity
     │       ├── pool--管理库独立连接
     │       └── index--snapshots/@.sqlite全部Block指针工作库
     ├── settings_path
-    └── settings_lock
+    └── defaults--本次打开的Driver默认配置
 
 监督Future
 ├── 共享reply（内部任务JoinError时使用）

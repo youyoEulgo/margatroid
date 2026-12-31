@@ -132,8 +132,8 @@ data::execute(storage: &AgentStorage, action: HostAction, changed: &mut bool, ca
         Remove调用remove，Clear用空引用序列set，Move调用move_all。Take在一次with_pages内用first取首条，有首项才edit删除，返回deferred封装的零或一条消息。
         BlockRead调用read_block_versioned(storage, block)，交付{messages, revision}；BlockEdit只接受已物化的零或一条消息，经rows转JSON，调用edit_block_message按版本与零基下标替换或删除。
         Snapshot传可选名称给snapshot_block；Snapshots返回read_block_snapshots的值；Restore按id调用restore_block。范围均为目标Agent的全部Block。
-        ConfigRead读取原文和版本并返回{content,revision}，ConfigUpdate将完整原文及期望版本交存储校验并替换，当前生效配置保持原值。
-        ConfigGet读表转JSON，ConfigSet转换为TOML，ConfigDelete按路径删除；只确认成功时返回true，数据操作范围外的动作返回UnsupportedAction。
+        ConfigRead返回有效配置生成的TOML及版本{content,revision}，ConfigUpdate将完整编辑文本和期望版本交存储校验，只保存字段差异，不自动切换运行中的模型或包装器。
+        ConfigGet读表转JSON，ConfigSet转换为TOML，ConfigDelete按路径屏蔽字段（包括默认值），ConfigReset移除本地覆盖以恢复默认值；只确认成功时返回true，数据操作范围外的动作返回UnsupportedAction。
 evaluate_storage(expression: Expression, roots: ResourceRoots, limits: PromptReadLimits, cancel: CancellationToken, storage: AgentStorage) -> Future<Result<MessageSequence, ExecutionError>>
     行为：一次spawn_blocking内先按expression.references()读取去重的Resource，resource解析路径并读文件，Budget::charge按JSON累计扣减64 MiB，此阶段在存储锁外执行。
         在一次with_pages内调用expression.eval_ranges。长度闭包取pages.block_len或资源长度；读取闭包仅对命中区间调用pages.read_range并data::deferred，资源按区间slice。求值前后和每次来源访问前check取消。存储错误返回StorageFailed，线程失败返回CleanupFailed。
@@ -227,7 +227,7 @@ HostAction = Invoke{step:Invocation,input:MessageInput} | Materialize(MessageSeq
     | Create{blocks:Vec<String>} | Set{block,messages} | Append{block,messages} | Insert{block,index:i64,messages} | Remove{block,start:i64,end:i64}
     | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:MessageSequence}
     | Clear{block} | Move{from,to} | Take{block} | Snapshot{name:Option<String>} | Snapshots | Restore{id:u64}
-    | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
+    | ConfigRead | ConfigUpdate{content:String,revision:String} | ConfigGet | ConfigSet{path,value} | ConfigDelete{path} | ConfigReset{path} | SetModel(Value) | ImportTool{address,alias} | ImportWrapper{address,alias}
     | SetWrapper(Option<String>) | StartTurn | FinishTurn(String) | Ready
 HostOutput = Message(MessageSequence) | Value(Value)
 MessageCall { id: String, source: ExecutionSource, target: Entity, cancel: CancellationToken, action: MessageAction, reply: oneshot::Sender<Result<MessageSequence, MessageFailure>> }

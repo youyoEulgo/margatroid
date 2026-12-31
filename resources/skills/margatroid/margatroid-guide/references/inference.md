@@ -24,7 +24,7 @@ function configure() return {timeout_ms=5000} end
 function execute(arg)
     local text = arg.text
     margatroid.task:return_result(string.format("%d code points, %d bytes",utf8.len(text),#text))
-    margatroid.task:finish(margatroid.context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
 ```
 

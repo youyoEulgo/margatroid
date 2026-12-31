@@ -26,7 +26,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 
 网关以 `<请求名>.result` 回复。成功时 `data` 直接承载结果：仅确认成功用 `true`，消息用数组，回合用字符串。`agent.tool.call` 只执行显式工具调用。推理、记忆写入和回合管理各自由调用方发起。
 
-`agent.config.read` 返回配置原文和版本，`agent.config.update` 按版本替换全文。DTO 原样转发配置。`agent.wrapper.set` 只改变运行时选择，显式传 `alias: null` 清除选择。配置文件保持原样。
+`agent.config.read` 返回合并后的 TOML 文本和版本，不保留格式或注释；`agent.config.update` 按版本提交全文，只将相对当前有效配置的字段变化写入 SQLite 补丁，未编辑的显式覆盖和屏蔽保留。`agent.wrapper.set` 只改变运行时选择，显式传 `alias: null` 清除选择，不修改配置。
 
 ## 接收状态变化
 

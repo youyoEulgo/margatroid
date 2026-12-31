@@ -51,7 +51,7 @@ function execute(argument, binding)
     else
         m.task:return_result({ok=false,content="Check UTF-8 at byte "..pos})
     end
-    m.task:finish(m.context.task_id)
+    m.task:finish(m.task.self)
 end
 ```
 

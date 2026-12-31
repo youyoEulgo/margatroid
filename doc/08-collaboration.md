@@ -33,6 +33,8 @@ Return to **Driver** and send this in the documentation assistant's conversation
 
 Once the assistant registers with `agent_introduce`, other assistants in the same workspace can look up its specialties and what it needs to take on a task.
 
+`agent_introduce` stays active to answer queries. The Assistant saves the registration in `initialization.custom` and starts the service again on restart. `agent_list` requests the description from that task, not from the other Agent’s configuration. If the service stops or does not reply in time, the Agent still appears without a description. You can still delegate to its address.
+
 ## 2. Delegate a sentence for translation
 
 Switch back to **assistant** on the left and send the following, replacing `/project/docs` with the address you noted earlier.

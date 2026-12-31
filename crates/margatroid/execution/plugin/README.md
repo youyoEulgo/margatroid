@@ -16,7 +16,7 @@
   - `AliasMissing`、`InvalidArguments`、`InvalidDefinition`、`ExecutionFailed`、`OutputTooLarge`、`Timeout`、`MissingReturn`、`AlreadyReturned` 及明确标记的目标 `TaskMissing` 转为按调用顺序关联的失败消息。
   - 其余 `TaskMissing`、`InvalidRequest`、`AgentMissing`、`DuplicateTask`、`ReadFailed`、`Closed`、`SubmitFailed`、`WrapperUnavailable`、`RunnerStartFailed`、`RunnerProtocolFailed`、`Cancelled`、`TaskPanicked`、`CleanupFailed`、`InputClosed`、`InputFull`、`LogFailed` 使整个效果失败，只返回错误。丢失回复按 `CleanupFailed` 处理，清理失败优先。
   - 调用成功后 `save_invocation` 对带用量的单条 Assistant 在同一事务提交用量和结果页，返回延迟序列；仅驻内存的临时回执单独计量。
-- [控制](src/control.rs)：`Send` 和 `DriverSend` 通过 Running 目标的创建任务句柄投递批次；发布状态或通知还要核对来源是否为创建者。模型、包装器、导入和回合交给相应领域。数据操作成功且 `changed` 为真时调用已绑定的内存更新通知；快照及恢复覆盖 Agent 的全部 Block。
+- [控制](src/control.rs)：`Send` 和 `DriverSend` 通过 Running 目标的创建任务句柄投递批次；发布同步载荷或通知还要核对来源是否为创建者。模型、包装器、导入和回合交给相应领域。数据操作成功且 `changed` 为真时调用已绑定的内存更新通知；快照及恢复覆盖 Agent 的全部 Block。
 
 分派前先提交监督任务。调用者或来源取消时，监督任务取消操作令牌并继续等待工作结束。工作结束后直接交付原结果并释放许可。效果已完成但保存失败时返回 `CommitUnknown`，调用方须禁止自动重放。
 

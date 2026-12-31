@@ -29,7 +29,7 @@ Under **Sandbox** on the left, click `read_only`. Once a check mark appears next
 | Open a persistent interactive terminal | `bash` on Linux and macOS, `pwsh` on Windows |
 | Come back later to check progress | `alarm` |
 
-The tools depend on the computer running the assistant. For example, if you connect from a Mac browser to a Windows server, the assistant uses PowerShell on the Windows server. To check the version, ask the assistant to inspect `$PSVersionTable.PSVersion`. When you import an assistant from an `.mga` file, the Driver on the destination computer supplies the platform-specific tools.
+The tools depend on the computer running the assistant. For example, if you connect from a Mac browser to a Windows server, the assistant uses PowerShell on the Windows server. To check the version, ask the assistant to inspect `$PSVersionTable.PSVersion`. When you import an assistant from an `.mga` file, the destination Driver supplies the platform defaults. Check any tool overrides carried in the package.
 
 ### Ask the assistant to check back later
 
@@ -41,7 +41,7 @@ If a CI build is already running, you can say, “Check this build again in ten 
 
 `alarm` returns a task ID immediately. The assistant can end the current turn without making any model calls while it waits. When the alarm goes off, the reminder enters the same assistant's input queue. If the assistant is busy, it processes the reminder after the current turn ends. The new turn calls the model as usual.
 
-You can set an alarm for 1 second to 7 days from now. Ask the assistant to use `task_finish` to cancel a pending alarm. Stopping or restarting the Agent clears its alarms. An alarm can't wake a server that has exited. If an older assistant lacks this tool, update the built-in resources, add `alarm = "tool:margatroid/alarm:dev"` under `[tools]` in its `setting.toml`, and restart the assistant.
+You can set an alarm for 1 second to 7 days from now. Ask the assistant to use `task_finish` to cancel a pending alarm. Stopping or restarting the Agent clears its alarms. An alarm can't wake a server that has exited. If an older assistant lacks this tool, update the built-in resources, add `alarm = "tool:margatroid/alarm:dev"` under `[tools]` in **Advanced → Configuration**, and restart the assistant.
 
 ## 2. Try read-only mode
 

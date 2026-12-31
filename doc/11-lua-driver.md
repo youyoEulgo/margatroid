@@ -283,13 +283,13 @@ function execute(argument)
             content = "请检查第 " .. pos .. " 个字节处的 UTF-8 编码。",
         })
     end
-    margatroid.task:finish(margatroid.context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
 ```
 
 Just as it did when starting `counter`, Margatroid calls `configure` first and then `execute`. This time, `argument.text` comes from the `text` field the caller supplies. `utf8.len(text)` counts code points, while `#text` counts the bytes in the Lua string.
 
-The two programs take different paths after returning their results. The Driver calls `return_result()` to report its startup information, then enters `listen(agent)` to wait for your message. The tool returns its calculation and calls `task:finish()` to end the task. The next call starts a new task.
+The two programs take different paths after returning their results. The Driver calls `return_result()` to report its startup information, then enters `listen(agent)` to wait for your message. The tool returns its calculation and calls `task:finish(margatroid.task.self)` to end the task. The next call starts a new task.
 
 ### Try the tool in the workbench
 

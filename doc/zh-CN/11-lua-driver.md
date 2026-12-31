@@ -283,13 +283,13 @@ function execute(argument)
             content = "请检查第 " .. pos .. " 个字节处的 UTF-8 编码。",
         })
     end
-    margatroid.task:finish(margatroid.context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
 ```
 
 前面启动 `counter` 时，Margatroid 也是先调用 `configure`，再调用 `execute`。这次的 `argument.text` 来自调用方填写的 `text` 字段。`utf8.len(text)` 数码点，`#text` 数 Lua 字符串占用的字节。
 
-两段程序在交付结果之后走向了各自的下一步。Driver 调用 `return_result()` 交付启动信息，接着进入 `listen(agent)` 等你说话。这里的工具交付计算结果后，调用 `task:finish()` 结束这次任务。下一次调用会启动一个新任务。
+两段程序在交付结果之后走向了各自的下一步。Driver 调用 `return_result()` 交付启动信息，接着进入 `listen(agent)` 等你说话。这里的工具交付计算结果后，调用 `task:finish(margatroid.task.self)` 结束这次任务。下一次调用会启动一个新任务。
 
 ### 在工作台里试一次
 

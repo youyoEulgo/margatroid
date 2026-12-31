@@ -68,9 +68,7 @@ Worker 的 `Send` 帧携带显式来源选择及可选目标代际，`Input` 帧
 
 `agent:creator` 只返回同 Workspace 运行中 Agent 的有效创建任务。执行代际由宿主按实际创建任务确定。独立 VM 的 `task_receive` 也返回值和只读引用。`wait_closed` 只观察关闭。
 
-Agent 数据服务按执行绑定核对自身和目标。只有自身可以写入，跨 Agent 仅可读取同 Workspace 的公开键。运行时在 World 调度之外监督阻塞存储操作。
-
-构建测试 runner 后，`cargo test -p compose --test execution_commands real_driver_` 覆盖真实工具批次、委托回执、目标退出、私有数据与跨 Workspace 访问错误。`cargo test -p tool_plugin --test execution task_source` 覆盖旧代际与伪造来源。
+构建测试 runner 后，`cargo test -p compose --test execution_commands real_driver_` 覆盖真实工具批次、委托回执与目标退出。`cargo test -p tool_plugin --test execution task_source` 覆盖旧代际与伪造来源。
 
 动态注册要求显式 `script_path`。描述选用 `description` 字符串或 `description_path` 文件，schema 选用 `input_schema` 值或 `schema_path` 文件，每对来源各选一项。异步 worker 读取并校验材料，World 阶段复核执行身份、目标及 `lifetime`，再原子发布整批值快照。
 

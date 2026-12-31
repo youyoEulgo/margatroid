@@ -2,9 +2,9 @@
 
 `dto_plugin` 为应用安装WebSocket入口、Workspace文件读取和状态同步。它连接 [protocol](../../protocol/README.md) 中的消息类型与各领域的执行能力。
 
-Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Margatroid-Package: 1`，接受与工作区文件相同的来源限制。归档使用标准 GNU tar 和单帧 zstd。压缩文件上限 1 GiB，解压内容合计 4 GiB，单库 2 GiB，清单最多 8192 项。传输先用临时文件承接数据，预检和导入分别校验。预检先解析系统临时目录的真实路径（例如 macOS 的 `/private/var`），再创建隔离目录，SQLite 以 `NOFOLLOW` 只读校验包内数据库。仅导出已停止的普通节点。归档只含 `manifest.json`（格式、版本、Driver 定位符）、`checksums.json`、完整的 `state.sqlite` 和 `snapshots/*.sqlite`。含 `setting.toml` 的旧包需要重新导出。历史和数据库并未脱敏。
+Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Margatroid-Package: 1`，接受与工作区文件相同的来源限制。归档使用标准 GNU tar 和单帧 zstd。压缩文件上限 1 GiB，解压内容合计 4 GiB，单库 2 GiB，清单最多 8192 项。传输先用临时文件承接数据，预检和导入分别校验。预检先解析系统临时目录的真实路径（例如 macOS 的 `/private/var`），再创建隔离目录，SQLite 以 `NOFOLLOW` 只读校验包内数据库。仅导出已停止的普通节点。归档只含 `manifest.json`（格式、版本、Driver 定位符）、`checksums.json`、完整的 `state.sqlite` 和 `snapshots/*.sqlite`。支持含 v11 管理库的包，首次打开时迁移到 v12。单独夹带 `setting.toml` 的归档不符合包格式，仍会被拒绝。历史和数据库并未脱敏。
 
-导入使用本机具名 Driver 和新的工作区登记。配置文件由目标 Driver 首次调用 `margatroid:create_agent` 时从 `config_path` 初始化，和新建节点一致。预检验证包、存储与 Driver 入口，实际工具、包装器、模型和启动项由 Driver 在启动时加载。
+导入使用本机具名 Driver 和新的工作区登记。**仅导入可信的 `.mga` 包。** v12 的 `state.sqlite` 携带配置补丁，可能包含凭据。内置 Assistant 在启动时自动执行 `initialization.custom`，其中的工具可能启动外部程序。每次启动时将补丁合并到本机 Driver 的 `config_path` 默认配置上，不生成或监听 Agent 目录中的 `setting.toml`。预检验证包、存储与 Driver 入口，实际工具、包装器、模型和启动项由 Driver 在启动时加载。
 
 ## 接入应用
 
@@ -75,7 +75,7 @@ Agent 操作和 Driver UI 查询成功时直接交付强类型响应。Block 读
 
 来源关闭会撤销投递能力，取消监控并等待在途读取完成。连接关闭从共享Clients集合移除注册身份并取消连接token。领域中已受理的任务继续沿各自的监督流程完成。
 
-`cargo test -p dto_plugin --lib` 覆盖磁盘来源过滤、原子替换、设置来源生命周期、记录/UI 监控取消后独立于 World 帧完成清理、目录与模型事件注册，以及投影待回复时停止监控。
+`cargo test -p dto_plugin --lib` 覆盖记录监控重复安装、记录/UI 监控取消后独立于 World 帧完成清理、目录与模型事件注册，以及投影待回复时停止监控。
 
 [WebSocket集成测试](../../compose/tests/dto_websocket.rs) 只使用临时存储与独立 loopback 服务。`cargo test -p compose --test dto_websocket` 覆盖 Driver 批量输入与任意 JSON、状态清除、通知只交付一次、跨 Block 快照回档、大消息求值与工具调用、日志查询和增量同步。protocol 只对客户端入站参数执行节点和深度预算校验，服务端交付完整记录。
 

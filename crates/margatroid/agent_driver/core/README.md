@@ -1,6 +1,6 @@
 # agent_driver_core
 
-`agent_driver_core` 提供 Lua 程序、初始 TOML 与 Driver UI 的文件读取能力。
+`agent_driver_core` 提供 Lua 程序、默认 TOML 与 Driver UI 的文件读取能力。
 公开 API 返回 owned 材料或共享观察状态，供资源加载与网络适配接入。
 
 ## 核心对象
@@ -36,7 +36,7 @@ fn load(program: &Path, settings: &Path, ui: &Path)
 ```
 
 read_driver 读取给定文件为 UTF-8 文本；read_initial_settings 额外校验 TOML Table。
-调用方将程序交给 LuaRuntime、初始配置交给存储入口。
+调用方将程序交给 LuaRuntime、默认配置交给存储入口与 Agent 私有覆盖合并。
 文件过大、路径错误、UTF-8 错误与 TOML 错误通过 AgentDriverError 返回。
 
 UI 默认 raw_bytes 预算为 32 MiB，计入相对路径、MIME 类型和文件数据。

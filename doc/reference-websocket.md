@@ -1187,7 +1187,7 @@ server -> client
       Absolute address of the Workspace that owns the Agent.
 
     - `sync_payload` : JSON · required · nullable <br>
-      Status published by the Driver. Set to `null` initially and whenever the status is cleared.
+      Sync payload published by the Driver. It is `null` initially and after being cleared.
 
     - `creator` : object · required <br>
       Task that created the Agent.
@@ -1370,7 +1370,7 @@ server -> client
       Absolute address of the Workspace that owns the Agent.
 
     - `sync_payload` : JSON · required · nullable <br>
-      Status published by the Driver. Set to `null` initially and whenever the status is cleared.
+      Sync payload published by the Driver. It is `null` initially and after being cleared.
 
     - `creator` : object · required <br>
       Task that created the Agent.
@@ -3280,7 +3280,7 @@ failure:
 
 ## agent.config.get
 
-Reads the Agent's `setting.toml` file and parses it into a configuration object.
+Reads the effective configuration: Driver defaults merged with the Agent’s saved overrides.
 
 client -> server
 
@@ -3371,7 +3371,7 @@ failure:
 
 ## agent.config.set
 
-Writes the specified configuration entry.
+Sets an explicit override. Tables merge recursively; arrays and scalars replace their defaults.
 
 client -> server
 
@@ -3467,7 +3467,7 @@ failure:
 
 ## agent.config.delete
 
-Deletes the specified configuration entry.
+Masks the path even if the Driver provides a default. To restore inheritance, use the Driver command [exc.config:reset](reference-driver.md#excconfigreset).
 
 client -> server
 
@@ -3518,7 +3518,7 @@ server -> client
 
 - `data` : boolean · required when success=true <br>
   `Possible values` : true <br>
-  The configuration entry has been deleted.
+  The path is masked.
 
 - `error` : object · required when success=false <br>
   Error information.
@@ -3559,7 +3559,7 @@ failure:
 
 ## agent.config.read
 
-Reads the original text and revision of the Agent's `setting.toml` file.
+Returns TOML generated from the effective configuration and its revision.
 
 client -> server
 
@@ -3571,7 +3571,7 @@ client -> server
   Request ID, 1 to 512 bytes long. Must be unique among requests in flight on this connection.
 
 - `message` : object · required <br>
-  Parameters for reading the raw configuration text.
+  Parameters for reading the effective configuration as TOML.
 
   - `address` : string · required <br>
     Absolute address of the target Agent.
@@ -3590,7 +3590,7 @@ example:
 
 ## agent.config.read.result
 
-Returns the result of reading the raw configuration text.
+Returns the result of reading the effective configuration as TOML.
 
 server -> client
 
@@ -3605,13 +3605,13 @@ server -> client
   `true` on success, `false` on failure.
 
 - `data` : object · required when success=true <br>
-  File contents and revision from the same read.
+  Generated TOML and revision from the same read.
 
   - `content` : string · required <br>
-    Full original UTF-8 text, preserving comments, whitespace, and line breaks.
+    Effective configuration in UTF-8 TOML. Comments and formatting are not preserved.
 
   - `revision` : string · required <br>
-    SHA-256 digest of the original UTF-8 bytes, expressed as 64 lowercase hexadecimal digits.
+    SHA-256 digest of the UTF-8 bytes of `content`, expressed as 64 lowercase hexadecimal digits.
 
 - `error` : object · required when success=false <br>
   Error information.
@@ -3633,8 +3633,8 @@ success:
   "id": "config-read-001",
   "success": true,
   "data": {
-    "content": "# Display\n[display]\nlanguage = \"zh\"\n",
-    "revision": "a397711794c4e5e441d5fbf701c25943e49270babebc11e1b2ba5d2905592477"
+    "content": "[display]\nlanguage = \"zh\"\n",
+    "revision": "68d7549817d66fb801cbbff5ba381fc0c61c9bbbf8b7d192302f81c36c399bb0"
   }
 }
 ```
@@ -3655,7 +3655,7 @@ failure:
 
 ## agent.config.update
 
-Replaces the entire contents of the Agent's `setting.toml` file if the revision matches.
+Submit the complete edited TOML with the revision from the last read. If it matches, the server saves only field changes relative to the effective configuration. Omitted fields are masked. Unchanged overrides and masks remain intact. Comments and formatting are discarded. Read again before the next edit.
 
 client -> server
 
@@ -3686,8 +3686,8 @@ example:
   "id": "config-update-001",
   "message": {
     "address": "/demo/coder",
-    "content": "# Display\n[display]\nlanguage = \"en\"\n",
-    "revision": "a397711794c4e5e441d5fbf701c25943e49270babebc11e1b2ba5d2905592477"
+    "content": "[display]\nlanguage = \"en\"\n",
+    "revision": "68d7549817d66fb801cbbff5ba381fc0c61c9bbbf8b7d192302f81c36c399bb0"
   }
 }
 ```

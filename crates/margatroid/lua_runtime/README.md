@@ -41,10 +41,6 @@ margatroid                         - margatroid
     stop                           * margatroid.agent:stop
     data_dir                       * margatroid.agent:data_dir
     creator                        * margatroid.agent:creator
-    get_data                       * margatroid.agent:get_data
-    list_data                      * margatroid.agent:list_data
-    set_data                       * margatroid.agent:set_data
-    delete_data                    * margatroid.agent:delete_data
   workspace                        - margatroid.workspace
     agents                         * margatroid.workspace:agents
   tools                            - margatroid.tools
@@ -86,7 +82,7 @@ end
 function execute(argument, binding)
     local content = margatroid.files:read(argument.path)
     margatroid.task:return_result(content)
-    margatroid.task:finish(margatroid.context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
 ```
 
@@ -120,6 +116,9 @@ local context = margatroid.context
 
 - `task_id` : `string` · required <br>
   工具任务ID或独立VM启动ID
+
+- `task_address` : `string` · optional <br>
+  当前任务所属实体地址；工具来源没有地址时缺失。
 
 - `resource_dir` : `string` · required <br>
   当前脚本所在资源目录
@@ -155,7 +154,7 @@ local context = margatroid.context
   动态工具所属任务ID
 
 
-独立VM额外提供 `task_address: string`，取自实际执行来源地址；`resource_dir` 取自 `LuaProgram.origin` 的父目录。其余字段来自装配方提供的 `execution_context` 或 `agent_info`，具体能力按该VM安装的回调提供。
+独立VM的 `resource_dir` 取自 `LuaProgram.origin` 的父目录。其余字段来自装配方提供的 `execution_context` 或 `agent_info`，具体能力按该VM安装的回调提供。
 
 通过当前资源目录可以显式引用自己的脚本和定义文件：
 
@@ -718,12 +717,9 @@ end
 
 单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](../../../doc/zh-CN/reference-messages.md)及[命令与 Block 事务](../../../doc/zh-CN/reference-driver.md)。
 
-## Agent 数据及创建任务
+## margatroid.agent:creator
 
-`margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。引用中的任务所属地址指向 Workspace 或父 Agent，`address` 指向被创建的 Agent。以下方法直接返回值，错误抛出 Lua 异常。
-
-- `agent:set_data(key, value[, options])` 或 `agent:set_data({key=value,...}[, options])` 原子写入自身，`agent:delete_data(key)` 删除自身键。成功返回 `true`。每次写入默认 `private`，显式 `{visibility="workspace"}` 才允许同 Workspace 读取。键最多 128 UTF-8 字节，至少含一个空白以外的字符。含控制字符的键会报错。批量至多 64 键，单值 JSON 至多 64 KiB。
-- `agent:get_data(key[, {agent=address}])` 返回值，键缺失或访问权限受限时返回 `nil`，JSON null 为 `margatroid.data.null`。`agent:list_data([{agent=address}])` 返回可见键名数组。读取范围限于同一 Workspace，默认读取自身。数据仅保存在 v11 管理库，独立于 Block 回档和配置文件。
+`margatroid.agent:creator(address)` 返回同 Workspace 运行中 Agent 的创建任务引用。引用中的任务所属地址指向 Workspace 或父 Agent，`address` 指向被创建的 Agent。错误抛出 Lua 异常。
 
 ## margatroid.agent:info
 
@@ -968,8 +964,8 @@ margatroid.task:read_output(target)
 
 参数：
 
-- `target` : TaskReference | string · required <br>
-  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+- `target` : TaskReference | Peer | margatroid.task.self · required <br>
+  只允许当前来源的[任务定位对象](#taskreference)或可信引用。
 
 返回：
 
@@ -991,8 +987,8 @@ margatroid.task:send(target, value, source)
 
 参数：
 
-- `target` : TaskReference | string · required <br>
-  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。`receive` 或 `agent:creator` 返回的可信引用只向原执行代际投递回复。同名重建的任务属于新代际。
+- `target` : TaskReference | Peer · required <br>
+  同一 Workspace 内的[任务定位对象](#taskreference)或可信引用。`receive` 或 `agent:creator` 返回的可信引用只向原执行代际投递回复。同名重建的任务属于新代际。
 
 - `value` : Value · required <br>
   由目标执行程序解释的输入值。
@@ -1032,23 +1028,26 @@ margatroid.task:receive()
 
 ## margatroid.task:list
 
-列出当前来源已return且仍存续的任务。
+列出同一 Workspace 内指定实体已 return 且仍活动的任务。
 
 Lua -> host
 
 调用：
 
 ```lua
-margatroid.task:list()
+margatroid.task:list(address)
+-- 当前来源
+local tasks = margatroid.task:list(margatroid.context.task_address)
 ```
 
 参数：
 
-零参数。
+- `address` : string · required <br>
+  持有任务集合的实体地址。
 
 返回：
 
-array<TaskListEntry>，字段见 [TaskListEntry](#tasklistentry)。
+当前来源返回 [TaskListEntry](#tasklistentry) 数组；其他实体只返回 `task_id`、`tool_name`，不包含未读状态和错误。
 
 结果按任务ID排序；查询保持输出游标和替换标记。
 
@@ -1066,8 +1065,8 @@ margatroid.task:finish(target)
 
 参数：
 
-- `target` : TaskReference | string · required <br>
-  目标任务引用或当前来源的任务ID，见 [TaskReference](#taskreference)。
+- `target` : TaskReference | Peer | margatroid.task.self · required <br>
+  只允许当前来源的[任务定位对象](#taskreference)或可信引用。
 
 返回：
 
@@ -1276,7 +1275,7 @@ Agent实际生效的通用推理参数。
 - `stop` : array<string> · required <br>
   停止字符串集合，默认空数组。
 
-`agent:run(exc.inference:set_model(parameters))` 更新运行配置；持久设置通过 `exc.config` 命令管理。推理失败的 `err.request_id` 标识宿主请求，`err.details` 保留上游详情。
+`agent:run(exc.inference:set_model(parameters))` 更新运行配置；持久设置通过 `exc.config` 命令管理。`agent:run(exc.config:delete(path))` 隐藏该键，`agent:run(exc.config:reset(path))` 移除本地覆盖并恢复资源默认值。推理失败的 `err.request_id` 标识宿主请求，`err.details` 保留上游详情。
 
 ## ActiveModelInfo
 
@@ -1317,7 +1316,7 @@ Agent创建参数。
   实际工作目录的绝对路径，位于创建来源工作范围内。Windows 下，创建参数中的工作目录、配置及 UI 路径均接受混合分隔符。
 
 - `config_path` : string · required <br>
-  初始设置TOML文件的绝对路径。
+  默认设置 TOML 文件的绝对路径。每次创建 Agent 时都会读取。
 
 - `ui_path` : string · required <br>
   Driver UI目录绝对路径。
@@ -1377,10 +1376,10 @@ Agent创建参数。
 
 ## TaskReference
 
-任务定位对象；任务方法也接受当前来源的ID字符串。
+任务定位对象 `{agent=address, task_id=id}`。不接受裸 ID 或省略地址的对象。可信引用另由宿主校验执行代际。
 
-- `agent` : string · optional <br>
-  同一 Workspace内的显式来源地址；省略时为当前调用来源。
+- `agent` : string · required <br>
+  同一 Workspace 内的实体地址。当前来源使用 `margatroid.context.task_address`。
 
 - `task_id` : string · required <br>
   目标任务ID。
@@ -1433,7 +1432,7 @@ local explicit = {agent = "/demo/assistant", task_id = "id"}
 
 ## TaskListEntry
 
-已return且仍存续任务的摘要。
+已 return 且仍存续任务的摘要。后两项仅当前来源可见。
 
 - `task_id` : string · required <br>
   任务ID。

@@ -19,7 +19,7 @@ Use `mcp_register` with the user's actual endpoint. Example for a running local 
 {"alias_prefix":"time_","server":{"transport":"http","url":"http://127.0.0.1:8307/mcp"}}
 ```
 
-For stdio use `server:{transport:"stdio",command:string,args?:string[],env?:Record<string,string>}`. Review the program and arguments with the user before launch. HTTP accepts optional `headers`. Registration stores arguments in startup configuration; handle credentials locally and redact diagnostics.
+For stdio use `server:{transport:"stdio",command:string,args?:string[],env?:Record<string,string>}`. Review the program and arguments with the user before launch. HTTP accepts optional `headers`. Saved arguments in `initialization.custom` travel with `.mga` exports and run automatically at Assistant startup. Only import trusted packages. Protect credentials and redact diagnostics. Editing the array replaces it as a whole; preserve unrelated entries.
 
 Use a distinct prefix per service (default `mcp_`). Check returned `aliases`, keep the owner `task_id` running, and test one permitted read. `<prefix>update` replaces the connection and startup entry with complete new parameters, including the desired prefix. Report session availability, saved startup state and observed restart behavior separately.
 

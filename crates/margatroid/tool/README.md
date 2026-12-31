@@ -36,7 +36,7 @@ end
 
 function execute(argument, binding)
     margatroid.task:return_result(argument)
-    margatroid.task:finish(margatroid.context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
 ```
 
@@ -56,7 +56,8 @@ end
 `agent_delegate` 向目标的创建任务发送带来源的用户输入，入队后返回任务 ID。收到目标回执或观察到目标关闭后，它向发起方 Driver 转发来源为空的结果，然后只结束委托任务。
 `task_send` 的来源为空。宿主仅按来源引用确定回执目标，消息正文和 tag 只承载内容。
 `finish` 等待目标清理，自身 finish 交由外层监督器结束执行。
-`list` 返回调用 Agent 中已回复且仍活动的任务摘要，保留输出游标与替换标记。
+`task:list(margatroid.context.task_address)` 返回当前实体中已回复且仍活动的任务摘要，保留输出游标与替换标记。同 Workspace 其他实体的 `task:list(address)` 仅含 `task_id`、`tool_name`。
+`send`、`read_output`、`finish` 的目标用 `{agent=address,task_id=id}` 或宿主可信引用，不能传裸 ID。只有当前来源能读取输出或结束任务；对自身可用 `margatroid.task.self`。
 `task-list` 资源把该摘要作为普通工具结果交付，示例见 [资源集成测试](plugin/tests/bundled.rs)。
 
 ## 按问题继续阅读

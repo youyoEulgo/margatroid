@@ -223,7 +223,7 @@ RegisterToolsRequest：Serialize + Deserialize，deny_unknown_fields
     agent: Option<String>
     tools: Vec<InjectedToolDefinition>
 TaskReference：Serialize + Deserialize，deny_unknown_fields
-    agent: Option<String>
+    agent: String
     task_id: String
 RegistrationId(u64)：Copy + PartialEq
     fresh() -> Self--进程内单调唯一

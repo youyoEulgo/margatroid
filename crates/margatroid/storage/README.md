@@ -1,6 +1,6 @@
 # Storage
 
-Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用量、运行日志、推理会话状态、消息 Block 和 TOML 设置。
+Storage 管理单个 Agent 的 消息页、累计推理用量、运行日志、推理会话状态、消息 Block 和 配置覆盖。
 首次接入可先阅读 [storage_core](core/README.md) 的同步调用示例；
 使用 ECS 请求调度时，再阅读 [storage_plugin](plugin/README.md)。
 结构、持有关系和函数行为见 [DESIGN](DESIGN.md)。
@@ -16,11 +16,10 @@ Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用�
 | 概念 | 用途 | 入口 |
 | --- | --- | --- |
 | AgentStorage | Agent Entity 上的共享存储句柄 | [组件](core/src/components.rs) |
-| Agent 数据 | 按键保存 JSON 值及 `private` 或 `workspace` 可见性 | [同步读写](core/README.md#按任务查接口) |
 | 推理会话 | 固定缓存身份及 opaque provider 会话扩展 | [会话读写](core/src/lib.rs) |
 | Agent 日志 | 使用独立 sequence 的诊断记录 | [日志](core/src/logs.rs) |
 | 消息 Block | 每个 Block 保存一条有序消息序列，支持选择、替换和快照 | [Block](core/src/blocks.rs) |
-| 设置 | 逐次读取和原子替换 TOML 文件 | [配置操作](core/src/lib.rs) |
+| 配置 | 在 Driver 默认配置上合并每个 Agent 的私有覆盖 | [配置操作](core/src/config.rs) |
 | 提交水位 | 观察日志的已提交高水位 | [分页与水位](core/src/pages.rs) |
 
 持久 Agent 使用以下布局；路径由创建 Agent 的调用方准备并传入：
@@ -28,15 +27,24 @@ Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用�
 ```text
 <Agent目录>/
   state.sqlite
-  setting.toml
   snapshots/
     @.sqlite
     <快照名>.sqlite
 ```
 
-管理库 `state.sqlite` 为 schema v11，包含 `agent_data`、 `page_pool`、`pages`、快照映射及意图、日志、累计用量和会话状态。v10 等旧版本或结构有差异时直接报错，保留原库。每个 Agent 独占目录。`@.sqlite` 是全部 Block 共用的指针工作库；每份快照保存一份完整的指针库，引用同一页池。
+管理库 `state.sqlite` 为 schema v12，包含 `agent_config`、`page_pool`、`pages`、快照映射及意图、日志、累计用量和会话状态。每个 Agent 独占目录。`@.sqlite` 是全部 Block 共用的指针工作库；每份快照保存一份完整的指针库，引用同一页池。回档不改变配置。
 
-`agent_data` 只保存在所属 Agent 的管理库，独立于 Block 快照，回档时保持原值。读取其他 Agent 对工作区开放的数据时，调用方须传 `public_only=true`；查询和键列表仅返回 `workspace` 数据。写入只更新管理库，同步状态和记录水位保持原值，写入结果仅通过返回值交付。
+### 配置与 v11 迁移
+
+打开存储时解析 Driver 提供的默认 TOML。`agent_config.patch` 的唯一一行（`id=1`）保存 JSON 合并补丁，新库初值为 `{}`。读取时对象逐字段递归合并，数组和标量整体替换，`null` 屏蔽字段。未覆盖的字段随下次打开时的默认值更新。
+
+首次打开结构匹配的 v11 库时，在同一事务中迁移到 v12：
+
+1. 若节点目录存在旧 `setting.toml`，将其与当前 Driver 默认值比较，只保存字段差异，包括旧配置中缺失的默认字段对应的屏蔽。原文件保留，迁移后不再读取或写入。没有旧文件时从空补丁开始。
+2. 若 `agent_data` 中的 `delegation.description` 和 `delegation.guide` 均为工作区可见的字符串，且有效配置提供 `tools.agent_introduce` 和尚无该项的 `initialization.custom` 数组，则追加 `agent_introduce` 自定义初始化项。
+3. 其余数据写入配置的 `[legacy_agent_data]` 表，键名按原文保留，每个值是原 JSON 字符串（包括 `null` 的文本），不按点分路径展开。若需写入而该字段已存在，返回 `ConfigConflict`。迁移成功后移除旧 `agent_data` 表。v10 等不支持的版本或结构不匹配时拒绝打开。
+
+**仅导入可信的 `.mga` 包。** 旧 v11 库随包导入后在首次打开时迁移。v12 包携带配置覆盖，可能包含凭据；内置 Assistant 启动时会自动执行 `initialization.custom`，其中的工具可能启动外部程序。
 
 ## 一次存储调用的路径
 
@@ -50,15 +58,15 @@ Storage 管理单个 Agent 的 JSON 键值数据、消息页、累计推理用�
 
 推理用量和结果页通过 `save_with_usage` 一次提交；只有用量时调用 `record_usage`，每次推理只选一个入口计量。管理库按推理更新一行累计值。`token_usage` 读取当前汇总，`subscribe_usage` 订阅确认提交后的完整汇总。回档时用量保持原值。
 
-同一开放管理库的重复打开与句柄克隆共享连接、页池、当前指针库和受理锁。设置使用额外的文件锁协调读改写。关闭使全部共享句柄退休，等待持锁操作结束并关闭 PageStore 及管理连接；成功后重开建立独立共享状态。
+同一开放管理库的重复打开与句柄克隆共享连接、页池、当前指针库和受理锁。配置操作使用管理连接锁。关闭使全部共享句柄退休，等待持锁操作结束并关闭 PageStore 及管理连接；成功后重开建立独立共享状态。
 
 ## 选择合适的接口
 
-读取设置值用 `ReadConfig`。编辑整个文件时，用 `ReadConfigText` 取得 `ConfigText { content, revision }`，再把新原文和读取时的版本一起交给 `UpdateConfig`。版本是原文 UTF-8 字节的 SHA-256（64 位小写十六进制），仅修改注释或换行也会改变版本。提交成功保留原文格式并返回 `Unit`；再次编辑前应重新读取版本。
+`ReadConfig` 返回有效配置。`ReadConfigText` 将其序列化为 TOML，返回 `ConfigText { content, revision }`。版本是生成文本 UTF-8 字节的 SHA-256（64 位小写十六进制）。`UpdateConfig` 接收完整编辑文本和读取时的版本，只将相对当前有效配置的字段值变化写入补丁。删去字段表示屏蔽，未改动的显式覆盖和屏蔽保持不变。不保存注释、空白或排版。
 
-整份更新超过 1 MiB 或 TOML 解析失败返回 `ConfigInvalid`；版本冲突返回 `ConfigConflict`，调用方重读并核对修改后再提交。错误信息省略文件片段。版本检查和原子替换共用进程内设置锁，外部编辑器仍可并发写入。Driver 字段由 Driver 解释。
+整份更新超过 1 MiB 或 TOML 无效返回 `ConfigInvalid`；版本冲突返回 `ConfigConflict`，应重读并核对修改后再提交。成功返回 `Unit`，再次编辑前重新读取。
 
-按键修改用 `SetConfig`、`DeleteConfig`，通过 `toml_edit` 局部编辑，保留其余项的注释、顺序和格式。有效路径的键或父表缺失时，删除返回成功，文件保持原样；中间值须为表，路径格式或中间值类型错误时报错。见[设置测试](core/tests/storage.rs)。
+按点分路径修改：`SetConfig` 写入显式覆盖，即使与当前默认值相同；`DeleteConfig` 写入 `null` 屏蔽该键；`ResetConfig` 移除该路径的覆盖或屏蔽，恢复继承。已有中间值必须为表。例如默认值为 `inference.model = "a"` 时，设置为 `"b"` 后读取到 `"b"`，删除后键缺失，重置后又读到 `"a"`。
 
 `read_agent_log_page` 使用排他 before/after 边界和正数 limit，结果按 sequence 升序返回。
 

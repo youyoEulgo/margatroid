@@ -18,7 +18,7 @@
 | `StorageError` / `StorageErrorKind` | 结构化错误及调用方分支依据 |
 
 对象定义见 [types](src/types.rs)，句柄访问方法见 [components](src/components.rs)。
-`settings_path()` 返回实际设置路径，`data_dir()` 返回设置文件所在目录。
+`settings_path()` 返回仅用于 v11 迁移的旧设置路径，`data_dir()` 返回其父目录。`open_storage` 的第三个参数提供本次打开的默认 TOML。
 `same_database()` 判断共享来源，`is_open()` 读取当前开放状态。
 
 ## 从打开到关闭
@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 管理连接 `CloseFailed` 时保留该连接供显式关闭重试；退休句柄访问返回 `Closed`。
 完整生命周期案例见 [close 测试](tests/close.rs)。
 
-各规范路径的数据库可并行打开；同一路径在独立槽内初始化及复用，共享状态物理关闭后才能重开。设置文件另按路径互斥。`cargo test -p storage_core --lib close_tests` 覆盖同路径共享、多路径并行、关闭失败重试和初始化失败重试。
+各规范路径的数据库可并行打开；同一路径在独立槽内初始化及复用，共享状态物理关闭后才能重开。`cargo test -p storage_core --lib close_tests` 覆盖同路径共享、多路径并行、关闭失败重试和初始化失败重试。
 
 ## 按任务查接口
 
@@ -65,12 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - 原子取首条：`take_block_message::<T>(&storage, name)` 返回 `Option<T>`。空序列返回 `None`，首条解码为 `T` 失败时保留原序列。`T` 需实现 `DeserializeOwned`，解码在锁内执行，存储访问限于外层调用。
 - 单条原地编辑：`read_block_versioned` 返回全块消息和内容摘要；`edit_block_message` 用该摘要校验后按零基位置删除（`None`）或完整替换（`Some`，携带 sequence 时报错，替换仅使用新消息字段）。`BlockConflict` 时重读确认位置，越界返回 `InvalidRange`。见[选择器测试](tests/selectors.rs)。
 - 整段移动：`move_block_messages::<T>(&storage, from, to, None)` 要求两端均已存在且名称相异，校验两端消息均能解码为 `T`，把源消息按原顺序追加到目标并清空源。只移动指针，正文保持原样。并发操作和提交失败回滚见 [选择器测试](tests/selectors.rs)。
-- Agent 包存储校验：`validate_package_storage(dir)` 同步只读检查已停止或私有隔离且校验期间保持不变的目录。存储部分只归档 `state.sqlite`（v11）、`snapshots/@.sqlite` 和 `block_snapshots` 登记的其余 `snapshots/<name>.sqlite`。检查 SQLite 完整性、结构、会话与用量、消息页、时间线和页引用；拒绝未完成的快照、缺失或多余的快照目录项及符号链接，不初始化、不恢复。忽略根目录其他文件，包括 `setting.toml`。校验不脱敏：消息页（含已无引用的页）、日志、私有 Agent 数据及会话扩展可能含敏感信息。
+- Agent 包存储校验：`validate_package_storage(dir)` 同步只读检查已停止或私有隔离且校验期间保持不变的目录。存储部分只归档 `state.sqlite`（v12，兼容 v11）、`snapshots/@.sqlite` 和 `block_snapshots` 登记的其余 `snapshots/<name>.sqlite`。检查 SQLite 完整性、结构、会话与用量、消息页、时间线和页引用；拒绝未完成的快照、缺失或多余的快照目录项及符号链接，不初始化、不恢复。忽略根目录其他文件，包括 `setting.toml`。校验不脱敏：消息页（含已无引用的页）、日志、配置覆盖及会话扩展可能含凭据等敏感信息。仅导入可信 `.mga` 包，内置 Assistant 启动时会自动执行自定义初始化项。
 - 快照与回档：`snapshot_block(&storage, name)`、`read_block_snapshots(&storage)`、`restore_block(&storage, id)` 作用于全部 Block 的指针库，见 [快照测试](tests/snapshots.rs)。
-- Agent 数据：直接调用 [core 同步函数](src/lib.rs)，见 [约束、回滚与回档测试](tests/schema.rs)。键按原文精确匹配，去掉首尾空白后长度须大于零，限可打印字符，最多 128 个 UTF-8 字节。
-  - `set_agent_data(&storage, entries)` 一次原子写入最多 64 个 `(String, serde_json::Value, bool)`，同名已有键同时替换值与可见性。`true` 表示 `workspace`，`false` 表示 `private`。单值按紧凑 JSON 编码计入引号与转义，最多 64 KiB。键校验失败、批内重复或超限时整批返回 `InvalidRequest`，保留原数据。
-  - `get_agent_data(&storage, key, public_only)` 返回 `Option<serde_json::Value>`，键缺失时为 `None`，JSON `null` 为 `Some(Value::Null)`。`list_agent_data(&storage, public_only)` 按键升序返回 `Vec<String>`。两者传 `true` 时仅可见 `workspace`，传 `false` 时包含私有键。
-  - `delete_agent_data(&storage, key)` 删除单键，键缺失时也返回成功。写删时同步状态、记录水位和用量保持原值；数据独立于 Block 快照和回档。
+- Agent 配置：`execute_storage` 的 `ReadConfig`、`ReadConfigText` 读取有效值和生成的 TOML。`UpdateConfig` 按版本提交整份 TOML，只保存字段变化，不保留格式或注释。`SetConfig` 覆盖、`DeleteConfig` 屏蔽、`ResetConfig` 恢复继承。见[配置与迁移](../README.md#配置与-v11-迁移)。
 - 推理会话：`read_session_state` 读取固定 identity 和当前 extension；`write_session_extension` 只更新 extension，见 [schema 与会话测试](tests/schema.rs)。
 - 批量创建：在 `with_pages` 内调用 `pages.create_blocks(&["history", "recent"])`，一个事务创建所有缺少的 Block。保留已有内容、顺序及引用。空批只检查开放状态；名称校验失败时直接报错，SQL 失败时整批回滚。
 - 页操作：`with_pages(&storage, |pages| ...)` 同步持锁，闭包内仅通过 `pages` 操作存储。`block_len` 与 `read_range` 在同一闭包内配对使用，区间按逻辑位置计算，独立于 SQLite 行号；`first` 只取一条。`save` 只写页池，Block 保持原状；`materialize` 按引用顺序加载消息。同次多页读取共享延迟读事务并复用查询语句，重复位置仍逐次计入预算。`cargo test -p storage_core --lib page_store` 覆盖批量建块回滚及读取失败清理。
@@ -86,9 +83,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `RecordRange.limit` 要求正数，双界要求 `after_sequence < before_sequence`，
 数值要求位于 SQLite 整数范围；范围错误返回 `InvalidRange`。
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
-设置操作按点分路径更新 TOML，具体错误与结构校验入口见 [lib](src/lib.rs)。
+按点分路径编辑 JSON 合并补丁的逻辑见 [config](src/config.rs)。
 
-管理库 schema 为 v11，新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+管理库 schema 为 v12，首次打开 v11 时迁移。新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
 默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v10 等旧版本直接报错，保留原库。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 JSON 解析由推理插件负责，扩展独立于消息页和 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。

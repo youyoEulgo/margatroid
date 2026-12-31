@@ -630,7 +630,7 @@ const checkConfigTarget = ref<() => void>();
 function requestClose() {
   if (configBusy.value) return;
   if (sessionChanged.value && !window.confirm(t('Discard this context draft?'))) return;
-  if (!dirty.value || window.confirm(t('Discard unsaved changes to setting.toml?'))) emit("close");
+  if (!dirty.value || window.confirm(t('Discard unsaved changes to configuration?'))) emit("close");
 }
 function onEscape(event: KeyboardEvent) {
   if (event.key === "Escape" && !event.isComposing) requestClose();
@@ -642,9 +642,9 @@ function setDocument(file: AgentConfigDocument) {
 }
 async function readConfig() {
   if (configBusy.value) return;
-  if (dirty.value && !window.confirm(t('Discard your draft and reload setting.toml from the Agent?'))) return;
+  if (dirty.value && !window.confirm(t('Discard your draft and reload configuration from the Agent?'))) return;
   configBusy.value = true;
-  configStatus.value = t('Reading setting.toml…');
+  configStatus.value = t('Reading configuration…');
   configError.value = "";
   try {
     const check = store.captureAgentTarget();
@@ -656,7 +656,7 @@ async function readConfig() {
     if (editor.value) editor.value.scrollTop = 0;
   } catch (error) {
     checkConfigTarget.value = undefined;
-    configError.value = error instanceof Error ? error.message : t('Cannot read setting.toml');
+    configError.value = error instanceof Error ? error.message : t('Cannot read configuration');
   } finally {
     configBusy.value = false;
     configStatus.value = "";
@@ -687,11 +687,7 @@ async function saveConfig() {
     checkConfigTarget.value();
     const file = await store.readAgentConfig();
     checkConfigTarget.value();
-    if (file.content !== text) {
-      config.value = file;
-      conflict.value = true;
-      throw new Error(t('Another writer changed the file after saving. Copy your draft before reloading.'));
-    }
+    // The server renders merged TOML; whitespace and comments do not round-trip.
     if (draft.value === text) {
       setDocument(file);
       configStatus.value = t('Saved. Active model and sandbox unchanged.');
@@ -706,7 +702,7 @@ async function saveConfig() {
     if (saved) checkConfigTarget.value = undefined;
     if (isRecord(error) && error.code === "ConfigConflict") {
       conflict.value = true;
-      configError.value = t('The Agent configuration changed. Your draft is intact. Copy it before reloading to review the latest file.');
+      configError.value = t('The Agent configuration changed. Your draft is intact. Copy it before reloading to review the latest configuration.');
     } else {
       const detail = error instanceof Error ? error.message : t('Configuration request failed');
       configError.value = saved ? t('Saved, but verification failed. Reload before saving again. {detail}', { detail }) : detail;
@@ -1090,14 +1086,14 @@ onMounted(() => {
       <div v-else class="advanced-init agent-config">
         <div class="advanced-section-heading">
           <div>
-            <strong>{{ t('setting.toml · read only') }}</strong>
+            <strong>{{ t('configuration · read only') }}</strong>
             <span>{{ selectedAgent }} · {{ t('{count} lines', { count: lineCount }) }}</span>
           </div>
           <div class="advanced-actions">
             <button type="button" class="secondary-button" :disabled="configBusy" @click="readConfig">{{ t('Reload') }}</button>
           </div>
         </div>
-        <p class="advanced-hint">{{ t('Subagent configuration is read-only. Reload to fetch the latest setting.toml.') }}</p>
+        <p class="advanced-hint">{{ t('Subagent configuration is read-only. Reload to fetch the latest configuration.') }}</p>
         <div v-if="config" class="config-source">
           <div class="config-gutter" aria-hidden="true">
             <pre :style="{ transform: `translateY(-${scrollTop}px)` }">{{ lineNumbers }}</pre>

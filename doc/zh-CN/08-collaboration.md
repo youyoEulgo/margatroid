@@ -33,6 +33,8 @@
 
 助手用 `agent_introduce` 登记后，同一工作区的其他助手就能查到它擅长什么、接任务时需要哪些材料。
 
+`agent_introduce` 会常驻后台回答查询。Assistant 会把登记参数保存到 `initialization.custom`，下次启动时自动恢复介绍服务。`agent_list` 向这个任务请求介绍，不读取其他 Agent 的配置。如果介绍服务已停止或未及时响应，列表仍会显示该 Agent，只是不显示介绍。你仍然可以按地址向它委托任务。
+
 ## 2. 把一句话交给它翻译
 
 切回左侧的 **assistant**，发送下面这句话。把 `/project/docs` 换成你刚才看到的地址。

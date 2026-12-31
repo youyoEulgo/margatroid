@@ -57,7 +57,7 @@ export default {
   'Checking package…': '正在检查包…',
   'Verified': '已验证',
   'Remove package': '移除包',
-  'Only import trusted packages. History may contain sensitive data. Credentials and startup items stay on the original device.': '请仅导入可信的包。历史记录可能包含敏感数据。凭据和启动项会保留在原设备上。',
+  'Only import trusted packages. History and configuration may contain secrets. Startup tools can run automatically.': '请仅导入可信的包。历史记录和配置可能包含敏感信息，启动工具可能自动运行。',
   'Settings': '设置',
   'Settings sections': '设置分类',
   'Connection': '连接',

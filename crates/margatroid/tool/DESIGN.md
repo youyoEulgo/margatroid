@@ -486,8 +486,8 @@ margatroid:create_agent({node_name: Option<String>, alias: Option<String>, proje
         node_name、alias和工作目录是 Driver 专用参数，来自工具arguments及Driver实际create调用。arguments声明node_name时，create须使用同一节点名。例如，声明nodeA、请求创建nodeB时返回错误。省略节点名时创建临时Agent。
         取得WorkspaceDatabase.try_operation的节点凭证；正在创建或归档时返回Busy。普通节点要求原Driver及parent_node同时匹配；任一冲突、已有运行Agent或Closing实体时返回错误。
         调用prepare_agent取得原记录或新候选记录。完整节点由实际initiator地址和runtime_name组成；省略节点名时使用~temporary-<id>，父节点仅取实际initiator。
-        在blocking worker中准备agents/normal/<node_name>或agents/temporary/<id>；数据库为state.sqlite、配置为setting.toml、Block布局沿storage_core。
-        新目录独占创建，已有记录复用其目录。已有配置保持原样，缺失配置从config_path原文复制并做通用TOML语法校验。
+        在blocking worker中准备agents/normal/<node_name>或agents/temporary/<id>；数据库为state.sqlite，配置覆盖存于agent_config.patch，节点setting.toml仅在v11迁移时读取，Block布局沿storage_core。
+        新目录独占创建，已有记录复用其目录。每次均读取config_path原文作为open_storage的defaults，不依赖本地配置是否存在。
         校验Driver提供的project_root为现有绝对目录，原路径和解析symlink后的实际路径均须位于initiator工作范围内。arguments.path的解释和拼接由Driver负责。
         同一worker调用storage_core::open_storage打开该Agent数据库，取得已连接可用的AgentStorage，再调用commit_agent保存可信Driver路径和完整tool_arguments，确认提交才通知目录变化。
         发送agent_core::StartAgent<AgentStorage>，传workspace、parent=initiator、task_id、完整节点、project_root、ui_path、已连接句柄及原创建reply；Driver仅启动一次。
@@ -516,18 +516,18 @@ cleanup_owner(context: &ToolExecutionContext) -> Future<Output = Result<(), Tool
     行为：handle.cancel关闭注册作用域并请求执行取消；在同一World队列提交屏障并等待，以屏障确认Tools撤销完成。
 resolve_agent(world: &World, source: Entity, address: Option<&str>) -> Result<Entity, ToolError>
     行为：先取得source的Workspace；指定address时用Address::validate校验，再用world.entity_by_address定位当前Entity，省略address时使用source；核对目标为同Workspace且处于Starting或Running的Agent，Closing时返回错误。
-resolve_task_entity(world: &World, source: Entity, address: Option<&str>, operation_target: bool) -> Result<Entity, ToolError>
-    行为：指定address时用Address::validate校验并用world.entity_by_address定位，省略address时使用source。仅operation_target时标记目标地址定位失败的TaskMissing。要求目标有ToolTasks，跨实体时核对同Workspace。
+resolve_task_entity(world: &World, source: Entity, address: &str, operation_target: bool) -> Result<Entity, ToolError>
+    行为：用Address::validate校验必填地址并用world.entity_by_address定位。仅operation_target时标记目标地址定位失败的TaskMissing。要求目标有ToolTasks，跨实体时核对同Workspace。
 ensure_invocation(world: &World, agent: Entity, task_id: &str, expected: &ToolTaskHandle) -> Result<(), ToolError>
     行为：核对任务表实际句柄same_task、取消令牌仍开放且cleanup_complete=false；仅允许当前执行实例操作。
-task_target(world: &World, source: Entity, target: &TaskReference) -> Result<ToolTaskHandle, ToolError>
-    行为：调用者通过检查后，Target、Read、Send以operation_target=true解析；仅标记集合内目标get失败的TaskMissing，Read另标记read时已清理。集合缺失、注册生命周期或finish清理错误保持原样。
-send_input(handle: &ToolTaskHandle, expected: Option<&str>, value: Value, source: Option<TaskSource>) -> Result<Value, ToolError>
-    行为：expected若存在须匹配execution_id；按source选择send_from或send，目标已替换或已清理时标记TaskMissing，成功返回Null。
+task_target(world: &World, source: Entity, target: &TaskReference, access: TaskAccess, expected: Option<&str>) -> Result<ToolTaskHandle, ToolError>
+    行为：以operation_target=true解析；Read和Finish要求目标实体等于来源，所有可信引用均核对expected执行代际；仅标记集合内目标get失败的TaskMissing，Read另标记read时已清理。集合缺失、注册生命周期或finish清理错误保持原样。
+send_input(handle: &ToolTaskHandle, value: Value, source: Option<TaskSource>) -> Result<Value, ToolError>
+    行为：按source选择send_from或send，目标已替换或已清理时标记TaskMissing，成功返回Null。
 workspace_agents(context: &ToolExecutionContext) -> Future<Output = Result<Value, ToolError>>
     行为：逐次通过HostRequest::Agents请求获取当前成员。
-task_reference(lua: &Lua, value: LuaValue) -> mlua::Result<TaskReference>
-    行为：字符串为当前Agent任务id；对象严格读取TaskReference，有Agent地址时仅用Address::validate校验。
+task_reference(lua: &Lua, values: MultiValue, agent: &str, id: &str) -> mlua::Result<(TaskReference, Option<String>)>
+    行为：仅接受明确包含agent及task_id的对象、Peer或TaskSelf；Peer提取隐藏代际。
 
 margatroid.task:append_output(value: LuaValue) -> Future<Output = ()>
     行为：
@@ -539,14 +539,14 @@ margatroid.task:replace_output(value: LuaValue) -> Future<Output = ()>
         仅execute阶段可用，替换当前输出缓冲，cursor=0且replaced=true
         替换与读取共用短锁，任务存活状态保持原值
 
-margatroid.task:list() -> Future<Output = Vec<TaskListEntry>>
-    行为：仅execute阶段开放，参数数量须为零；经既有task_list公共宿主回调核对执行身份，只从当前调用Agent的ToolTasks读取list_returned。
+margatroid.task:list(address: String) -> Future<Output = Value>
+    行为：仅execute阶段开放，必填一个实体地址；核对同Workspace后读取list_returned。当前来源保留完整摘要，其他实体仅投影task_id、tool_name。
         任务集合缺失时报错。当前任务在return前处于等待回复状态，列表仅包含已回复活动任务。空数组保留JSON数组身份。
         仅提取摘要字段，原调用参数与缓存正文保持原位，cursor、replaced及revision保持原值；sync仅由实际变化触发。
 
-margatroid.task:read_output(target: TaskReference | String) -> Future<Output = TaskReadResult>
+margatroid.task:read_output(target: TaskReference | Peer | TaskSelf) -> Future<Output = TaskReadResult>
     行为：
-        仅execute阶段可用，按结构化目标读取同Workspace实际任务的增量缓冲并推进cursor
+        仅execute阶段可用，按显式目标读取当前来源任务的增量缓冲并推进cursor
         活任务结果仅含replaced、output和error；已finish的目标以TaskMissing表示，completed字段始终省略
 
 margatroid.task:return_result(value: LuaValue) -> Future<Output = ()>
@@ -554,16 +554,16 @@ margatroid.task:return_result(value: LuaValue) -> Future<Output = ()>
         仅execute阶段可用，原子交付原调用一次结果，VM继续运行，输入保持开放
         与中止共用原reply裁决，重复回复报错，成功交付后异常仍只记录日志
 
-margatroid.task:finish(target: TaskReference | String) -> Future<Output = ()>
+margatroid.task:finish(target: TaskReference | Peer | TaskSelf) -> Future<Output = ()>
     行为：
-        仅execute阶段可用；结构化引用支持同Workspace任务，省略Agent时选择当前执行任务集合
+        仅execute阶段可用；只允许当前来源的任务
         自身以控制退出结束Lua，由外层监督等待JoinHandle并完成清理
         其他任务在真实清理并移除后才返回成功，已finish目标返回TaskMissing
 
-margatroid.task:send(target: TaskReference | String | Peer, value: LuaValue, source: nil | TaskSelf) -> Future<Output = ()>
+margatroid.task:send(target: TaskReference | Peer, value: LuaValue, source: nil | TaskSelf) -> Future<Output = ()>
     行为：
-        仅execute阶段可用，通过真实TaskReference定位同Workspace任务并向其输入通道投递结构化值；省略Agent使用当前执行任务集合
-        host::send_arguments校验三参，HostRequest::Send核对Caller，按with_source用实际调用者地址、任务id与execution_id构造TaskSource；send_input核验expected并投递。成功仅表示已入队，目标随后处理
+        仅execute阶段可用，通过真实TaskReference定位同Workspace任务并向其输入通道投递结构化值
+        host::send_arguments校验三参，HostRequest::Send核对Caller，按with_source用实际调用者地址、任务id与execution_id构造TaskSource；task_target核验expected后由send_input投递。成功仅表示已入队，目标随后处理
 
 margatroid.task:receive() -> Future<Output = (LuaValue, Option<Peer>)>
     行为：
@@ -625,10 +625,6 @@ creator_reference(world: &World, identity: &LuaExecutionIdentity, target: &str) 
     行为：校验执行身份，定位同Workspace运行中Agent，按task_owner定位同Workspace创建者。核对creator_execution_id、取消令牌仍开放且cleanup_complete=false，返回任务所属地址、id、执行代际。
 bound_target(world: &World, identity: &LuaExecutionIdentity) -> Result<Entity,LuaRuntimeError>
     行为：验证来源地址、Workspace、调用实例与会话。唯一绑定时核验实际Agent实例、父任务与存储身份，绑定为空时使用来源Agent，多重绑定时报错。
-data_target(world: &World, identity: &LuaExecutionIdentity, address: Option<&str>) -> Result<(AgentStorage,bool),LuaRuntimeError>
-    行为：bound_target确定自身，按可选地址查同Workspace处于Starting或Running的目标，返回目标存储与target!=own。Closing时返回错误。
-start_data(world: &World, identity: LuaExecutionIdentity, query: DataQuery, reply: ServiceReply<Value>)
-    行为：data_target后由AsyncRuntimeHandle.spawn监督spawn_blocking；执行前检查取消，调用query.execute等待存储结果并回复；提交失败记录警告，回复关闭向调用方报错。
 message_route(world: &World, identity: LuaExecutionIdentity) -> Result<MessageRoute,LuaRuntimeError>
     行为：调用bound_target取得实际目标，构造ExecutionGateway及来源路由。
 ```
@@ -674,7 +670,7 @@ TaskFinish注入闭包：每次执行的独立清理能力
         持cleanup异步锁，已清理直接成功；待清理时等待handle.wait_execution_ended并要求cleanup_proven。runner清理证明缺失时返回CleanupFailed并保留任务。
         调用services::finish_task等待在途Agent创建并释放诊断/调用登记，再finish_children及retry_cleanups，全部成功才tasks.complete_cleanup。
         清理失败时set_error并回复；下一次finish仅重试剩余清理工作，按本次执行结果回复。
-ToolContext：发送给工具worker的纯值
+ToolContext：发送给工具worker的纯值；public_value将非空agent_address作为task_address公开给Lua
     agent_name: String
     agent_address: String
     workspace: Value
@@ -704,6 +700,7 @@ ToolLaunchGuard
     fail(&mut self, failure: ToolError)
         行为：先置armed=false；能取出context则通过原reply返回错误、置cleanup_proven=true并complete_cleanup；已被监督器取走则只return_result/set_error/cancel，保留实际监督。
     impl Drop：仅armed时调用self.fail(SubmitFailed)。
+RunnerFrame::Read / Finish { request_id: String, target: TaskReference, expected: Option<String> }
 RunnerFrame::Send { request_id: String, target: TaskReference, value: Value, with_source: bool, expected: Option<String> }
 HostFrame::Input { value: Value, source: Option<TaskSource> }
 RunnerFrame::Host { request_id: String, method: String, arguments: Value }
@@ -722,19 +719,15 @@ LuaServices安装（plugin/src/services.rs）
     ServiceEvent(Mutex<Option<ServiceRequest>>)：plugin私有Event
     ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>
     TaskOutput = Return(Value) | Append(Value) | Replace(Value)
-    DataQuery = Get(GetData{key,agent?}) | List(ListData{agent?}) | Set(SetData{entries: BTreeMap<String,Value>,visibility}) | Delete(String)
-        target(&self) -> Option<&str>--仅Get和List可指向其他Agent
-        execute(self, storage: &AgentStorage, public_only: bool) -> Result<Value,LuaRuntimeError>--Get返回{}或{value}，List返回键数组；仅自身可执行Set或Delete，Set至少包含一项，调用storage_core对应agent_data函数。
     ServiceRequest：私有枚举，每项另持reply: ServiceReply<T>，箭头右侧为T
         WorkspaceAgents{identity} -> Value--同Workspace的Agent地址与小写状态
         Creator{identity,target} -> Value--creator_reference
         OwnTask{checked} -> TaskSource--validate_execution后按creator_task获取实际身份
-        AgentData{identity,query} -> Value--start_data
         RegistrationTask{checked} -> ToolTaskHandle--核对DriverLuaVm实例
         PublishOutput{identity, output: TaskOutput} -> Value--Return成功另调用acknowledge_execution
-        ListTasks{identity} -> Value--序列化list_returned()
+        ListTasks{identity,address} -> Value--序列化list_returned()，非当前来源仅保留task_id、tool_name
         TaskInput{identity} -> Arc<tokio::sync::Mutex<ToolTaskInput>>--独立VM的task_receive在系统外等待单条recv_from，返回{value,source}，与执行取消竞争
-        ResolveTask{identity, target: TaskReference, finishing} -> ToolTaskHandle--指定Agent时用Address::validate校验后调用world.entity_by_address，省略时使用source；核对同Workspace，结束自身则取消任务与执行并返回错误
+        ResolveTask{identity, target: TaskReference, access, expected} -> ToolTaskHandle--共用task_target核对目标、作用域及代际，结束自身则取消任务与执行并返回错误
         LogTargets{identity} -> Vec<(AgentStorage, Value)>
         AgentInfo{identity, target} | AgentDataDir{identity, target} -> Value
         StopAgent{identity, target} -> ()

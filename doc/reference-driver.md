@@ -20,7 +20,7 @@ Agent                           - address / run
 margatroid.execution            - exc
   message                       - eval / materialize
   driver                        - ready / set_sync_payload / notify
-  config                        - get / set / delete
+  config                        - get / set / delete / reset
   inference                     - set_model / call
   tools                         - import / import_wrapper / set_wrapper / call
   block                         - create / append / set / insert / remove / clear / move / take / transaction
@@ -55,7 +55,7 @@ agent:run(archive)
 
 A transaction covers only the current Block index. It rolls back in full on failure and returns no intermediate results. Snapshots are committed separately and survive a rollback. Other commands can run between a snapshot and a transaction. The transaction also does not protect the input while you generate a summary beforehand. Do not automatically replay a transaction after `CommitUnknown`.
 
-Other supported commands are `exc.block:take`, `exc.snapshot:create/list/restore`, `exc.driver:ready/set_sync_payload/notify`, `exc.config:get/set/delete`, `exc.turn:start/finish`, `exc.inference:set_model`, and `exc.tools:import/import_wrapper/set_wrapper`. You cannot include these operations in a Block transaction.
+Other supported commands are `exc.block:take`, `exc.snapshot:create/list/restore`, `exc.driver:ready/set_sync_payload/notify`, `exc.config:get/set/delete/reset`, `exc.turn:start/finish`, `exc.inference:set_model`, and `exc.tools:import/import_wrapper/set_wrapper`. You cannot include these operations in a Block transaction.
 
 Throughout this reference, `exc` stands for `margatroid.execution`. The result listed for each command is what `agent:run` returns. For evaluation and materialization, see [Message references](reference-messages.md#message-references).
 
@@ -93,7 +93,7 @@ The resource ID `driver:scope/name:tag` maps to `$MARGATROID_HOME/agent-drivers/
   Defines the startup arguments that `configure` and `execute` accept.
 
 - `setting.toml` : TOML <br>
-  The initial configuration that the example Driver points to with `config_path`. Subsequent starts use the configuration saved by the node.
+  The Driver defaults. Each time the Agent opens, the host loads `config_path` and applies the node’s saved overrides.
 
 - `ui/index.html` : HTML <br>
   The entry page for the example Driver. The workbench reloads the UI when the contents of the `ui_path` directory change.
@@ -189,6 +189,9 @@ host -> Lua
   `Possible values` : tool, driver <br>
   The type of host running the code.
 
+- `task_address` : string · required <br>
+  The current entity address for `margatroid.task:list(ctx.task_address)`.
+
 - `task_id` : string · required <br>
   The current task ID.
 
@@ -226,7 +229,7 @@ Lua -> host
     The absolute path to a directory within the creator’s working area. The Driver resolves the relative `argument.path` to this path.
 
   - `config_path` : string · required <br>
-    The absolute path to the initial TOML file.
+    The absolute path to the Driver’s default TOML file.
 
   - `ui_path` : string · required <br>
     The absolute path to the Driver UI directory.
@@ -250,12 +253,12 @@ local agent = margatroid:create_agent({
 
 ## exc.driver:set_sync_payload
 
-The task that created the Agent uses this command to publish its current Sync payload. Clients read `sync_payload` from [agent.res](reference-websocket.md#agentres) and [agent.sync](reference-websocket.md#agentsync).
+The task that created the Agent uses this command to publish its current sync payload. Clients read `sync_payload` from [agent.res](reference-websocket.md#agentres) and [agent.sync](reference-websocket.md#agentsync).
 
 Lua -> host
 
-- `state` : table · required · nullable <br>
-  Replaces the entire state. Pass `nil` to clear it.
+- `payload` : table · required · nullable <br>
+  Replaces the entire payload. Pass `nil` to clear it.
 
 Result: `true`. Raises [HostError](#hosterror) on failure.
 
@@ -328,7 +331,7 @@ Returns: `value, source`. Raises a Lua error if the input stream closes or the t
 - `value` : JSON · required · nullable <br>
   `agent.message.send` delivers one user message at a time. `agent.driver.send` and `task:send` each deliver one value at a time. JSON `null` maps to `margatroid.data.null`.
 
-- `source` : TaskReference · nullable <br>
+- `source` : Peer · nullable <br>
   For input delivered over the network, this is `nil`. Input from another task may include a read-only source reference supplied by the host. Use it to reply to the sending task.
 
 Example:
@@ -343,8 +346,8 @@ Sends a value to a task in the same workspace.
 
 Lua -> host
 
-- `target` : string | TaskReference · required <br>
-  A task ID under the current source or a [TaskReference](../crates/margatroid/lua_runtime/README.md#taskreference).
+- `target` : Peer | TaskReference · required <br>
+  A trusted peer or an explicit `{agent=address, task_id=id}` [TaskReference](../crates/margatroid/lua_runtime/README.md#taskreference).
 
 - `value` : JSON · required · nullable <br>
   The input value for the target task to interpret.
@@ -365,7 +368,7 @@ end
 
 ## exc.config:get
 
-Reads the current Agent’s entire saved configuration.
+Reads the current Agent’s effective configuration.
 
 Lua -> host
 
@@ -374,7 +377,7 @@ Arguments: None.
 Result: `config`. Raises [HostError](#hosterror) on failure.
 
 - `config` : object · required on success <br>
-  The configuration object parsed from `setting.toml`.
+  Driver defaults merged with private Agent overrides. Tables merge recursively; arrays and scalar values replace their defaults.
 
 Example:
 
@@ -384,7 +387,7 @@ local config = agent:run(exc.config:get())
 
 ## exc.config:set
 
-Writes one key to the persistent configuration. Use `inference:set_model` to activate the model at runtime.
+Saves an explicit override at a dotted path, even if it equals the current default. Use `inference:set_model` to activate the model at runtime.
 
 Lua -> host
 
@@ -404,7 +407,7 @@ agent:run(exc.config:set("inference.model", "deepseek"))
 
 ## exc.config:delete
 
-Deletes the specified configuration entry.
+Masks the path, even if the Driver supplies a default. Use `reset` to inherit it again.
 
 Lua -> host
 
@@ -417,6 +420,23 @@ Example:
 
 ```lua
 agent:run(exc.config:delete("inference.model"))
+```
+
+## exc.config:reset
+
+Removes the override or mask at this path. The Agent inherits the Driver default again. If there is no default, the key is absent.
+
+Lua -> host
+
+- `path` : string · required <br>
+  A dot-separated configuration key path, such as `inference.model`.
+
+Result: `true`. Raises [HostError](#hosterror) on failure.
+
+Example:
+
+```lua
+agent:run(exc.config:reset("inference.model"))
 ```
 
 ## exc.inference:set_model

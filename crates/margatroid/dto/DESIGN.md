@@ -11,8 +11,8 @@ System列出处理事件、提交任务、产出事件及回复；实施状态�
 ```text
 # lib         plugin/src/lib.rs；plugin/src/probes.rs；plugin/src/workspaces.rs  插件、同步入口及工作区绑定
 # system      plugin/src/system.rs  请求和结果路由
-# handler     plugin/src/handler.rs；plugin/src/projection.rs；plugin/src/ui.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs；plugin/src/package.rs；plugin/src/transfer.rs  请求处理、状态投影、同步投递与监控
-# types       plugin/src/types.rs；plugin/src/lib.rs；plugin/src/handler.rs；plugin/src/monitor.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/settings.rs  请求与回复、同步绑定、监控完成凭证、观察槽位及视图
+# handler     plugin/src/handler.rs；plugin/src/projection.rs；plugin/src/ui.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs；plugin/src/package.rs；plugin/src/transfer.rs  请求处理、状态投影、同步投递与监控
+# types       plugin/src/types.rs；plugin/src/lib.rs；plugin/src/handler.rs；plugin/src/monitor.rs；plugin/src/records.rs；plugin/src/probes.rs；plugin/src/workspaces.rs  请求与回复、同步绑定、监控完成凭证、观察槽位及视图
 ```
 
 # lib
@@ -44,7 +44,7 @@ replace_changed<T: PartialEq>(slot: &mut T, value: T) -> bool
     行为：只比较目标字段，值变化时才写入并返回true。
 agent_sync_context(clients: Clients) -> AgentUpdateContext
     行为：创建AgentViews；AgentUpdateContext::new的World发布回调与public纯值回调共享同一AgentViews Arc。
-        World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录/设置监控，SourcesClosing/Removed停止监控并返回完成等待。
+        World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录监控，SourcesClosing/Removed停止监控并返回完成等待。
         public回调由owner定位地址和当前行。SyncPayload、Tools、Wrappers、Wrapper与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，独立于状态快照，编码失败记录诊断。
 resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactory
     工具公开投影字段为alias、description、input_schema、script_path、owner_task_id及binding；入口字段script_path取ToolEntry的实际脚本路径。
@@ -88,7 +88,7 @@ transfer::handle(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<S
     行为：校验ingress和X-Margatroid-Package；以AddressIndex及WorkspaceSyncBinding在上传前绑定运行中的WorkspaceDatabase。upload限量接收临时文件，带AxumWorkGuard的blocking工作执行transfer。
     export：按登记ID取得普通Agent，持有try_operation并排除活动地址。query_resources反查Driver，validate_package_storage只读验证；package::encode生成临时包，HTTP流式下载。
     inspect：inspection_dir 先解析系统临时目录的真实路径，再创建私有隔离目录并调用unpack，package::decode检查zstd帧、tar文件清单与SHA-256，校验存储并解析目标机Driver入口；返回format、version、driver。
-    import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing，首次margatroid:create_agent依据目标Driver的config_path生成配置，使用已导入的管理库和快照。
+    import：验证目标子目录并持有新节点操作凭证，重复unpack校验，按目标节点、别名、相对路径和本机Driver调用prepare_agent。同文件系统移动目录后commit_agent，提交失败且确认无登记时清理。响应返回新登记ID和节点名；启动沿用agent.start existing，每次启动以目标Driver的config_path为默认值合并导入库中的配置补丁，使用已导入的管理库和快照。
 workspace_file_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: OriginalUri, method: Method, path: Result<Path<(String, String)>, PathRejection>) -> Future<Output = Response>
     行为：GET/HEAD只读访问，独立于Agent、turn、Execution和WebSocket注册。按现有ingress策略检查peer、Host和可选Origin；省略Origin时仍须通过peer和Host检查。
         workspace为encodeURIComponent(完整Workspace节点路径)对应的单个URL段，解码一次并通过World核对Workspace组件；仅完整节点路径有效，展示名称、定义文件路径、主机绝对路径或其他kind均触发校验错误。
@@ -143,7 +143,7 @@ install_resource_bindings(world: &mut World, context: AgentUpdateContext)
 refresh_ui_watch(world: &mut World, entity: Entity, ui_path: Option<PathBuf>) -> Vec<AgentObservationWait>
 refresh_record_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
     行为：只在SourcesInstalled回调绑定实际AgentStorage及显式ui_path；路径和数据库共享身份相同时复用现有绑定。先订阅真实来源再取初始快照，旧来源失效、取消并返回真实完成等待，新来源持AxumWorkGuard。
-        UI/记录监控直接取得AsyncRuntimeHandle，spawn提交owned Future<Output=()>；调用方await tokio::spawn的监控结果，join失败映射DtoAsyncError(error.to_string())，失败用tracing诊断。UI、记录、设置和Workspace监控提交被拒时移除本次登记并记录诊断，任务释放工作凭证。
+        UI/记录监控直接取得AsyncRuntimeHandle，spawn提交owned Future<Output=()>；调用方await tokio::spawn的监控结果，join失败映射DtoAsyncError(error.to_string())，失败用tracing诊断。UI、记录和Workspace监控提交被拒时移除本次登记并记录诊断，任务释放工作凭证。
         ui_path来自Driver创建注入方法的可信宿主材料，独立于tool_path、Workspace目录和配置内容；持久化来源从实际AgentStorage取得。
         read、req/res与重复ready沿用现有监控，SourcesClosing须等待已返回的完成句柄。
         refresh_record_watch同时订阅storage_core::subscribe_usage，注册按地址区分的agent.usage.sync来源，snapshot从watch读取同版本完整值，encode经usage_dto、encoded投影。外层监督任务持MonitorCompletionGuard与AxumWorkGuard，tokio::join!等待记录监控与独立用量监听。用量监听只在changed后publish实际revision，独立于记录批次进度；共享取消和服务退出信号。
@@ -153,8 +153,6 @@ encoded(message: ServerMessage) -> Result<Arc<ClientFrame>, ClientPrepareError>
     行为：用协议编码完整状态帧，失败映射TooLarge。
 stop_ui_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
 stop_record_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
-refresh_settings_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
-stop_settings_watch(world: &mut World, entity: Entity) -> Vec<AgentObservationWait>
     行为：移除并失效对应source、请求取消，返回Completion等待；Agent生命周期真实await之后才能宣告资源释放。
 run_ui_watch(context: UiMonitorContext) -> Future<Output = Result<(), DtoAsyncError>>
     行为：先挂notify观察再初读实际ui_path，覆盖文件及目录新增、删除和原子替换；过滤Access和目标以外的路径，连续构建变更在安静窗口合并。
@@ -197,11 +195,6 @@ Workspace Installed回调中的spawn异步任务
     行为：subscribe_changes后先borrow_and_update当前确认快照，再等待changes.changed/cancel/lifetime；在同一视图锁下更新owner的metadata.alias及agents并publish，保留运行state。
         组件Changed投影也读取同一数据库确认快照，保留已提交的alias和登记列表。整个Workspace快照按同来源revision过滤迟到值。
         WorkspaceWatch保存实际database、active及cancel；Closing/Removed移除watch时先失效active再cancel。工作Future持AxumWorkGuard，退出后释放。
-run_settings_watch(context: SettingsContext) -> Future<Output = ()>
-    行为：绑定实际AgentStorage的settings_path，目录缺失时观察可用的父来源并报告读取状态；观察父目录以覆盖原子替换、删除及恢复；先订阅再读取，过滤Access与目标以外的路径，读取在blocking worker执行。
-        配置内容是Driver自定义值，仅通过storage_core既有CONFIG读取入口做通用语法验证和发布；alias、模型、归档和启动规则的解释及热更新执行归Driver。
-        配置正文只通过CONFIG查询直接读取当前来源。监控只记录来源读取状态和去重的tracing诊断，配置正文仅按需读取，省略正文sync和持久缓存。
-        Agent关闭或来源替换先取消，再等待当前worker和监控实际完成。
 
 ```
 
@@ -227,7 +220,7 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         Agent操作使用AgentOperation持有目标地址和GatewayAction。标准消息Vec<AgentMessageDto>经serde转换为MessageSequence，请求与结果的消息均省略sequence；evaluate先Expression::parse再构造MessageAction::Evaluate，tool.call仅构造MessageAction::Execute(Arc<Invocation::ToolCall { turn }>, messages)，转换失败返回InvalidRequest。
         其余请求按字段构造HostAction::Send(至少一条消息的User批次)/DriverSend(value)/Create { blocks: vec![block] }/Set/Append/Snapshot { name }/Snapshots/Restore { id }/ConfigGet/ConfigSet/ConfigDelete/SetModel/StartTurn/FinishTurn/ImportTool；ImportTool.address取locator，保留目标Agent地址。
         AgentBlockRead、AgentBlockEdit经operation!将address与GatewayAction::Host配对，分别构造HostAction::BlockRead { block }、BlockEdit { block, index, revision, messages: messages(m.messages)? }。沿用消息转换，保留空数组或单条替换；DTO将版本比较交给网关。网关返回的BlockConflict经operation_error保留同名code。
-        AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。配置原样传递，运行时选择仅作用于当前运行实例；operation_result将HostOutput::Value原样放入data。
+        AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。配置按需读取合并后的TOML文本及版本，按版本提交全文时只将相对当前有效配置的字段变化写入补丁，不监听本地setting.toml；运行时选择仅作用于当前运行实例；operation_result将HostOutput::Value原样放入data。
         一次性回复沿原oneshot交付。
         workspace.create/delete按原reply转交CreateWorkspace/DeleteWorkspace；agent.start按Existing/New构造StartWorkspaceAgent<ToolExecuteResponse, ToolError>并原样转交reply，agent.stop/archive对应StopAgent/ArchiveAgent。
         workspace.rename只修改展示别名，地址保持原样。agent.start在网络层只发起Driver工具调用，Agent持久化组件准备与实体创建由领域层负责。
@@ -373,20 +366,6 @@ SyncObservations：Resource
     records: BTreeMap<Entity, RecordWatchSlot>
     ui: BTreeMap<Entity, UiWatchSlot>
     行为：只持监控归属和查询能力，独立于每连接全量投影及每帧发送位置。
-SettingsObservations(BTreeMap<Entity, SettingsSlot>)：settings模块私有Resource
-SettingsSlot
-    storage: AgentStorage
-    path: PathBuf
-    cancel: CancellationToken
-    completion: Arc<MonitorCompletion>
-    impl Drop：cancel；完成由monitor实际退出通知。
-SettingsContext
-    storage: AgentStorage
-    path: PathBuf
-    cancel: CancellationToken
-    lifetime: AxumLifetime
-    guard: AxumWorkGuard
-    completion: MonitorCompletionGuard
 UiWatchSlot
     completion: Arc<MonitorCompletion>
     ui_path: PathBuf

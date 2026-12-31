@@ -66,7 +66,7 @@ DriverUiWatch::publish(&self, state: DriverUiState)
 ```text
 
 Agent初始化资源材料
-    行为：Lua入口、初始化配置文件与UI目录独立。配置按明确地址初始化至Agent持久位置；UI只读取创建时传入的目录。
+    行为：Lua入口、默认配置文件与UI目录独立。每次创建Agent时读取指定路径的默认配置，由存储层合并Agent私有覆盖；UI只读取创建时传入的目录。
 
 AgentDriverInput：本次启动材料
     program: String
@@ -131,7 +131,7 @@ DriverUiError
 ```text
 创建Agent的注入方法
 ├── Driver显式传入的config_path与ui_path
-├── 配置缺失时调用read_initial_settings取得原文
+├── 每次打开存储时传入config_path所指的Driver默认TOML
 └── 文件准备并连接后发送StartAgent<AgentStorage>
 
 SourcesInstalled通知携带实际ui_path，由DTO绑定通用UI观察回调

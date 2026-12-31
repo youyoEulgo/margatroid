@@ -17,7 +17,9 @@
 
 选定第一个可见的普通文件后只启动一次。可通过 `$PSVersionTable.PSVersion` 确认实际版本。
 
-平台工具由本机 Driver 模板提供，`.mga` 只迁移存储和 Driver 定位符，所有配置由目标端重新生成。已有节点使用自己的 `setting.toml`，升级时把 `[tools]` 里的 Bash 条目移到 `[platform_tools.unix]`，再从新模板复制 `[platform_tools.windows]`。
+平台工具的默认值来自本机 Driver。启动时，Agent 将 `state.sqlite` 中的 `agent_config.patch` 合并到这些默认值上。首次打开 v11 库时，旧节点的 `setting.toml` 若存在，只用于计算差异，迁移后原文件保留但不再使用。跨平台迁移后，在 **Advanced → Configuration** 核对 `[tools]` 和 `[platform_tools.<family>]`，避免将 Bash 或 PowerShell 放在跨平台共用的 `[tools]` 中。
+
+**仅导入可信的 `.mga` 包。** 包内的配置覆盖可能含凭据，也可能改变平台工具。内置 Assistant 启动时会自动执行 `initialization.custom`，其中的工具可能启动外部程序。
 
 ## 构建与协议入口
 
