@@ -39,6 +39,12 @@ const agentMenuKey = ref('');
 const agentMode = ref<'menu' | 'rename'>('menu');
 const agentAlias = ref('');
 
+// Opening or expanding a menu near the last row must keep its actions reachable.
+function vRevealMenu(el: HTMLElement, binding: { value: string; oldValue: string | null }) {
+  if (binding.value === binding.oldValue) return;
+  el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
 function closeMenus() {
   menuAddress.value = '';
   agentMenuKey.value = '';
@@ -153,7 +159,7 @@ onBeforeUnmount(() => {
             >
               <Ellipsis :size="15" />
             </button>
-            <div v-if="menuAddress === workspace.address" class="workspace-action-menu" @click.stop>
+            <div v-if="menuAddress === workspace.address" v-reveal-menu="workspaceMode" class="workspace-action-menu" @click.stop>
               <template v-if="workspaceMode === 'menu'">
                 <button type="button" @click="openRename(workspace)">
                   <Pencil :size="13" /> {{ t('Rename alias') }}
@@ -201,7 +207,7 @@ onBeforeUnmount(() => {
             role="treeitem"
             :aria-level="agent.depth + 1"
             :aria-selected="agent.active"
-            :style="{ paddingLeft: `min(${8 + agent.depth * 18}px, 30%)` }"
+            :style="{ paddingLeft: `min(${8 + agent.depth * 18}px, max(12px, 100% - 184px))` }"
           >
             <button
               class="tree-main tree-main--agent"
@@ -209,6 +215,7 @@ onBeforeUnmount(() => {
               :disabled="!agent.id"
               :title="
                 [
+                  agent.id && agent.name !== agent.id ? agent.name : '',
                   agent.id || t('{name}: not running', { name: agent.name }),
                   agent.category === 'temporary' ? t('Temporary') : agent.category ? t(agent.category) : '',
                   agent.creator?.task_id ? t('task {id}', { id: agent.creator.task_id }) : '',
@@ -251,6 +258,7 @@ onBeforeUnmount(() => {
               </button>
               <div
                 v-if="agentMenuKey === agent.key"
+                v-reveal-menu="agentMode"
                 class="workspace-action-menu agent-action-menu"
                 @click.stop
               >

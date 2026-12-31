@@ -10,6 +10,7 @@ export default {
   'No agent selected': '未选择 Agent',
   'Loading Driver UI…': '正在加载 Driver 界面…',
   'No Driver UI.': '没有可用的 Driver 界面。',
+  'Resize sidebar': '调整侧栏宽度',
   'Toggle navigation': '展开或收起导航栏',
   'Center view': '主视图',
   'Info': '信息',

@@ -2929,7 +2929,16 @@ textarea:focus-visible {
   padding-top: 6px;
 }
 
+.sidebar-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  margin-inline: -10px;
+}
+
 .shell-sidebar-heading {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3688,6 +3697,12 @@ textarea:focus-visible {
   transition: background-color 120ms var(--mg-ease);
 }
 
+.tree-main--agent .tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tree-row--agent.tree-row--child .tree-name {
   color: var(--mg-text-tertiary);
 }
@@ -3878,7 +3893,7 @@ textarea:focus-visible {
   top: calc(100% + 5px);
   right: 0;
   display: flex;
-  min-width: 178px;
+  width: 198px;
   flex-direction: column;
   gap: 2px;
   padding: 5px;

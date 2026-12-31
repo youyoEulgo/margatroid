@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import LanguagePicker from '@/components/LanguagePicker.vue';
+import SidebarDivider from '@/components/SidebarDivider.vue';
 import SidebarTree from '@/components/SidebarTree.vue';
 import FormSelect from '@/components/FormSelect.vue';
 import ModelConfigPanel from '@/components/ModelConfigPanel.vue';
@@ -59,6 +60,7 @@ const {
 
 const sidebarOpen = ref(false);
 const sidebarCollapsed = ref(false);
+const sidebarWidth = ref(280);
 const viewMode = ref<'driver' | 'info'>(
   typeof window !== 'undefined' && window.location.hash === '#info' ? 'info' : 'driver',
 );
@@ -568,7 +570,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="shell-body">
+    <div class="shell-body" :style="{ '--mg-sidebar-width': `${sidebarWidth}px` }">
       <div v-if="sidebarOpen" class="mobile-scrim" @click="sidebarOpen = false"></div>
       <aside
         v-if="!sidebarCollapsed"
@@ -599,6 +601,8 @@ onBeforeUnmount(() => {
           />
         </nav>
       </aside>
+
+      <SidebarDivider v-if="!sidebarCollapsed" v-model="sidebarWidth" />
 
       <main class="shell-center">
         <div v-if="workspaceNotice" class="inline-error shell-error" role="alert">
