@@ -1,0 +1,37 @@
+[package]
+name = "cargo-warudoo"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "warudoo_core"
+
+[package.metadata.sekaio]
+role = "app"
+
+[target.'cfg(unix)'.dependencies]
+async-channel = { version = "2.5", optional = true }
+rustix = { version = "1", features = ["process"] }
+signal-hook = "0.3"
+
+[dependencies]
+serde_json = "1"
+sekaio-syntax = { path = "../syntax" }
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+toml_edit = "0.22.27"
+tempfile = "3"
+cargo_metadata = "0.23"
+gpui = { version = "=0.3.0", optional = true }
+gpui_platform = { optional = true, version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+sekaio-architecture = { path = "../architecture" }
+sekaio-debug-protocol = { path = "../debug-protocol" }
+sekaio-discovery = { path = "../discovery" }
+
+[features]
+default = ["gui"]
+gui = ["dep:gpui", "dep:gpui_platform", "dep:async-channel"]
+preview = ["gui", "gpui_platform/test-support"]

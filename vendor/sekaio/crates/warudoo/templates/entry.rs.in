@@ -1,0 +1,4 @@
+fn main() {
+    let mut app = {{name}}_compose::build_app();
+    app.tick();
+}

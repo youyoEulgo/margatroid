@@ -1,0 +1,11 @@
+[package]
+name = "{{name}}_compose"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.sekaio]
+role = "compose"
+
+[dependencies]
+sekaio = {{dependency}}

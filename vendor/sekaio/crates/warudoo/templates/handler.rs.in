@@ -1,0 +1,9 @@
+use {{name}}_core::{{{Domain}}Completed, {{Domain}}Requested};
+use sekaio::{World, system};
+
+#[system(on({{Domain}}Requested), emits({{Domain}}Completed))]
+pub fn handle_{{name}}(world: &mut World) {
+    for _ in 0..world.event_reader::<{{Domain}}Requested>().len() {
+        world.emit_event({{Domain}}Completed);
+    }
+}

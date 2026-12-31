@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core", "crates/runtime", "crates/async-runtime", "crates/macros",
+    "crates/syntax", "crates/discovery", "crates/debug-protocol", "crates/architecture", "crates/workspace-check",
+    "crates/warudoo",
+]
+default-members = [".", "crates/workspace-check"]
+
+[workspace.metadata.sekaio]
+architecture = "strict"
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+
+[package]
+name = "sekaio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An event-driven entity-component-system framework for Rust"
+
+[package.metadata.sekaio]
+role = "compose"
+
+[features]
+default = ["async"]
+debug-ipc = ["inspector", "dep:sekaio-debug-protocol"]
+async = ["dep:sekaio-async-runtime"]
+inspector = ["sekaio-core/inspector", "sekaio-runtime/inspector"]
+
+[dependencies]
+sekaio-core = { path = "crates/core", version = "0.1.0-dev" }
+sekaio-runtime = { path = "crates/runtime", version = "0.1.0-dev" }
+sekaio-async-runtime = { path = "crates/async-runtime", version = "0.1.0-dev", optional = true }
+sekaio-macros = { path = "crates/macros", version = "0.1.0-dev" }
+
+[target.'cfg(unix)'.dependencies]
+sekaio-debug-protocol = { path = "crates/debug-protocol", version = "0.1.0-dev", optional = true }
+
+[[example]]
+name = "inspector"
+required-features = ["inspector"]
+
+[[example]]
+name = "debug_ipc"
+required-features = ["debug-ipc"]
+
+[[bench]]
+name = "runtime"
+harness = false

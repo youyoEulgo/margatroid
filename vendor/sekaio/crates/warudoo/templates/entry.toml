@@ -1,0 +1,11 @@
+[package]
+name = "{{name}}_app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.sekaio]
+role = "app"
+
+[dependencies]
+{{name}}_compose = { path = "../compose" }

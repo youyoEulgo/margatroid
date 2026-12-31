@@ -1,0 +1,366 @@
+use super::*;
+pub(super) fn documentation(title: impl Into<SharedString>, docs: &str) -> Div {
+    col()
+        .flex_none()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .child(label(title))
+        .child(div().child(docs.trim().to_owned()))
+}
+
+fn relation_title(key: &str) -> &'static str {
+    match key {
+        "on" => "Input events",
+        "emits" => "Output events",
+        "resources" => "Resource reads",
+        "resources_mut" => "Resource writes",
+        "reads" => "Component reads",
+        "writes" => "Component writes",
+        "spawns" => "Async tasks",
+        _ => "References",
+    }
+}
+// Discovery records syntax, not resolved Rust symbols. Only link unique local candidates.
+fn reference(w: &Workspace, i: usize, key: &str, ty: &str) -> Option<usize> {
+    let expected = match key {
+        "on" | "emits" => "Event",
+        "resources" | "resources_mut" => "Resource",
+        "reads" | "writes" => "Component",
+        "spawns" => "AsyncTask",
+        _ => return None,
+    };
+    crate::flow::resolve(w, i, expected, ty)
+}
+impl Workbench {
+    pub(super) fn edit_target(&self) -> Option<Selection> {
+        if let Some(f) = &self.manifest_edit {
+            return Some(Selection::Scope(Scope::Member(f.member)));
+        }
+        if let Some(f) = &self.object_edit {
+            return Some(Selection::Definition(f.id));
+        }
+        self.entry_edit.as_ref().and_then(entry::Edit::pending)
+    }
+    pub(super) fn inspector(&self, w: &Workspace, cx: &Context<Self>) -> impl IntoElement {
+        let edit = self.edit_target();
+        let locked = edit.is_some() || self.creation.is_some();
+        let selection = edit
+            .as_ref()
+            .or(self.pinned.as_ref())
+            .unwrap_or(&self.selection);
+        let id = match selection {
+            Selection::Definition(i) => ("definition", *i),
+            Selection::Scope(Scope::Member(i)) => ("package", *i),
+            _ => ("details", 0),
+        };
+        let mut body = col().id(id).flex_1().overflow_y_scroll().py_2().gap_1();
+        if let Some(edit) = &self.manifest_edit {
+            body = body.child(self.manifest_form(w, edit, cx));
+        } else if let Some(edit) = &self.object_edit {
+            let d = &w.definitions[edit.id];
+            body = body
+                .child(label(format!("{}  /  {}", d.package, d.name)).px_3())
+                .child(self.object_controls(w, edit.id, cx));
+        } else if let Selection::Trace(ref item) = *selection {
+            body = body.child(self.trace_inspector(item, cx));
+        } else if let Selection::Definition(i) = *selection {
+            let d = &w.definitions[i];
+            let path = w.root.join(&d.file);
+            let location = format!("{}:{}:{}", path.display(), d.line, d.column);
+            let target = location.clone();
+            body = body
+                .child(
+                    row()
+                        .px_3()
+                        .gap_2()
+                        .child(project::symbol(&d.kind, 17.))
+                        .child(label(d.kind.clone()).text_color(rgb(project::kind_color(&d.kind)))),
+                )
+                .child(div().px_3().text_size(px(15.)).child(d.name.clone()))
+                .child(property("Package", d.package.clone()))
+                .child(property("Module", d.module.clone()))
+                .child(property(
+                    "Target",
+                    format!("{} / {}", d.target_kind, d.target),
+                ))
+                .child(property(
+                    "Source",
+                    format!("{}:{}:{}", d.file.display(), d.line, d.column),
+                ))
+                .child(
+                    row()
+                        .px_3()
+                        .gap_2()
+                        .child(
+                            button("open-file", "Open file", false).on_click(move |_, _, cx| {
+                                let mut cmd = match std::env::var("WARUDOO_EDITOR").as_deref() {
+                                    Ok("code") => {
+                                        let mut cmd = std::process::Command::new("code");
+                                        cmd.arg("--goto");
+                                        cmd
+                                    }
+                                    Ok("zed") => std::process::Command::new("zed"),
+                                    _ => return cx.open_with_system(&path),
+                                };
+                                match cmd.arg(&target).spawn() {
+                                    Ok(mut child) => {
+                                        cx.background_spawn(async move {
+                                            let _ = child.wait();
+                                        })
+                                        .detach();
+                                    }
+                                    Err(_) => cx.open_with_system(&path),
+                                }
+                            }),
+                        )
+                        .child(
+                            button("copy", "Copy location", false).on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(location.clone()))
+                            }),
+                        ),
+                );
+            body = body.child(self.object_controls(w, i, cx));
+            if crate::flow::supported(&d.kind) {
+                body = body.child(div().px_3().child(
+                    tool("inspect-flow", Icon::Graph, "Show event flow", false).on_click(
+                        cx.listener(move |v, _, _, cx| {
+                            v.open_events(Some(i));
+                            cx.notify();
+                        }),
+                    ),
+                ));
+            }
+            if d.kind == "Schedule" && d.once.is_some() {
+                let once = d.once.unwrap_or_default();
+                body = body
+                    .child(property(
+                        "Execution",
+                        if once { "Once" } else { "Recurring" },
+                    ))
+                    .child(self.lifetime_controls(i, once, cx));
+            }
+            if matches!(d.kind.as_str(), "Schedule" | "System") {
+                body = body.child(self.usages(w, i, cx));
+            }
+            if matches!(
+                d.kind.as_str(),
+                "Resource" | "Component" | "Event" | "AsyncTask"
+            ) {
+                let mut links = vec![];
+                for (source, other) in w.definitions.iter().enumerate() {
+                    for (key, types) in &other.relations {
+                        if types
+                            .iter()
+                            .any(|ty| reference(w, source, key, ty) == Some(i))
+                        {
+                            links.push((
+                                source,
+                                format!("{}  ·  {}::{}", key, other.package, other.name),
+                            ));
+                        }
+                    }
+                }
+                body = body.child(
+                    strip()
+                        .px_3()
+                        .child(format!("Declared references  ·  {}", links.len())),
+                );
+                for (n, (source, text)) in links.into_iter().enumerate() {
+                    body = body.child(
+                        div()
+                            .id(("reverse", n))
+                            .px_3()
+                            .py_1()
+                            .truncate()
+                            .cursor_pointer()
+                            .text_color(rgb(BLUE))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .child(text)
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.inspect_object(Selection::Definition(source), cx)
+                            })),
+                    );
+                }
+            }
+            if d.kind == "Resource" {
+                let uses = &w.usages.initializers[i];
+                body = body.child(
+                    strip()
+                        .px_3()
+                        .child(format!("Saved initializers  ·  {}", uses.len())),
+                );
+                for &index in uses {
+                    let a = &w.assemblies[index];
+                    body = body.child(
+                        div()
+                            .id(("initializer", index))
+                            .px_3()
+                            .py_1()
+                            .truncate()
+                            .cursor_pointer()
+                            .text_color(rgb(BLUE))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .child(format!("{}::{}", a.package, a.name))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.inspect_object(Selection::Composition(index), cx)
+                            })),
+                    );
+                }
+            }
+            if !d.docs.trim().is_empty() {
+                body = body.child(documentation("Documentation", &d.docs));
+            }
+            for condition in &d.conditions {
+                body = body.child(label(condition.clone()).px_3());
+            }
+            for (key, value) in [
+                ("Always", d.always),
+                ("Requires listener", d.requires_listener),
+            ] {
+                if let Some(flag) = value {
+                    body = body.child(property(key, flag.to_string()));
+                }
+            }
+            let mut link = 0usize;
+            for (relation, types) in &d.relations {
+                body = body.child(strip().px_3().child(relation_title(relation)));
+                for ty in types {
+                    link += 1;
+                    let item = row().id(("ref", link)).px_3().py_1().gap_2().flex_none();
+                    if let Some(j) = reference(w, i, relation, ty) {
+                        body = body.child(
+                            item.cursor_pointer()
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .child(project::symbol(&w.definitions[j].kind, 15.))
+                                .child(div().flex_1().text_color(rgb(BLUE)).child(ty.clone()))
+                                .child(icon(Icon::Right, MUTED))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.inspect_object(Selection::Definition(j), cx);
+                                })),
+                        );
+                    } else {
+                        body = body.child(item.child(ty.clone()));
+                    }
+                }
+            }
+        } else if let Selection::Scope(Scope::Member(i)) = *selection
+            && self.creation.is_none()
+        {
+            body = body.child(self.package_panel(w, i, cx));
+        } else if let Selection::Entry(i, target) = *selection {
+            body = body.child(self.entry_inspector(w, i, target, cx));
+        } else if let Selection::Scope(scope) = selection {
+            let name = catalog::breadcrumb(w, scope, self.browser.by_role)
+                .pop()
+                .map(|p| p.1)
+                .unwrap_or_default();
+            body = body
+                .child(div().px_3().child(name))
+                .child(property("Items", catalog::count(w, scope).to_string()));
+        } else if matches!(selection, Selection::None) {
+            body = body.child(div().px_3().child("Select an item to inspect it."));
+        }
+        let parent = match *selection {
+            Selection::Entry(i, _) => Some(i),
+            Selection::Definition(i) => w
+                .members
+                .iter()
+                .position(|m| m.name == w.definitions[i].package),
+            Selection::Composition(i) => w
+                .members
+                .iter()
+                .position(|m| m.name == w.assemblies[i].package),
+            _ => None,
+        };
+        let panel = if let Some(form) = &self.creation {
+            self.creation_panel(w, form, cx).into_any_element()
+        } else {
+            match selection {
+                Selection::Runtime(item) => self.runtime_details(item, cx),
+                Selection::Composition(i) => {
+                    self.composition_inspector(w, *i, cx).into_any_element()
+                }
+                _ => body.into_any_element(),
+            }
+        };
+        col()
+            .size_full()
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .child(
+                strip()
+                    .px_2()
+                    .gap_1()
+                    .when_some(parent.filter(|_| !locked), |s, i| {
+                        s.child(
+                            button("back-package", "‹", false)
+                                .debug_selector(|| "back-package".into())
+                                .text_size(px(19.))
+                                .px_2()
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.inspect_object(Selection::Scope(Scope::Member(i)), cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        row()
+                            .flex_1()
+                            .h_full()
+                            .gap_2()
+                            .child(icon(Icon::Sliders, MUTED))
+                            .child("Inspector")
+                            .when(!self.expanded && !self.inspector_full, |s| {
+                                s.cursor_move().on_mouse_down(
+                                    MouseButton::Left,
+                                    self.grip(Handle::Move(Pane::Inspector), cx),
+                                )
+                            }),
+                    )
+                    .when(
+                        self.editor.pending() && !self.inspecting_composition(),
+                        |s| {
+                            s.child(
+                                button("resume-draft", "Draft", true)
+                                    .debug_selector(|| "resume-draft".into())
+                                    .on_click(cx.listener(|v, _, _, cx| v.resume_draft(cx))),
+                            )
+                        },
+                    )
+                    .child(
+                        tool(
+                            "maximize-inspector",
+                            if self.inspector_full {
+                                Icon::Restore
+                            } else {
+                                Icon::Expand
+                            },
+                            "",
+                            self.inspector_full,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.inspector_full = !v.inspector_full;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        tool(
+                            "pin",
+                            if self.pinned.is_some() || locked {
+                                Icon::Locked
+                            } else {
+                                Icon::Unlocked
+                            },
+                            "",
+                            self.pinned.is_some() || locked,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.toggle_pin(cx);
+                        })),
+                    ),
+            )
+            .child(panel)
+    }
+}

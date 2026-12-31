@@ -2,6 +2,7 @@
 /resources/tools/margatroid/*/dev/bin/*
 .margatroid
 compose.toml
+!vendor/sekaio/crates/warudoo/templates/compose.toml
 .DS_Store
 CLAUDE.md
 .claude

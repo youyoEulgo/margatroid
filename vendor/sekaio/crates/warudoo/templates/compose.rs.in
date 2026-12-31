@@ -1,0 +1,16 @@
+sekaio::compose! {
+    pub {{Domain}} {
+        runtime { Runtime::default(), }
+        schedules {
+            Startup {}
+            PreUpdate {}
+            Update {}
+            PostUpdate {}
+        }
+    }
+}
+
+/// Assemble the application without taking ownership of the run loop.
+pub fn build_app() -> sekaio::App {
+    {{Domain}}::build()
+}

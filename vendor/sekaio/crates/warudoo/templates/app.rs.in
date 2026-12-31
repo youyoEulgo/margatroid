@@ -1,0 +1,8 @@
+use sekaio::{App, Runtime};
+
+fn main() {
+    let mut app = App::new();
+    Runtime::default().install(&mut app);
+    // Register application systems here, or use a composition crate's build_app().
+    app.tick();
+}

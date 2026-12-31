@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "index-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ecs = { package = "sekaio", path = "../../../.." }

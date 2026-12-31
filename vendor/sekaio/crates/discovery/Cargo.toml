@@ -1,0 +1,15 @@
+[package]
+name = "sekaio-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sekaio-syntax = { path = "../syntax" }
+cargo_metadata = "0.23"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
