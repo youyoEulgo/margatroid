@@ -9,6 +9,7 @@ import '../lib/conversationDisplay.test';
 import '../i18n/locale.test';
 import '../lib/confirm.test';
 import '../components/confirmDialog.test';
+import '../lib/agentDatabase.test';
 import { buildConversationDisplay, collapsedGroupSummary, thinkingPreview } from '../lib/conversationDisplay';
 import SidebarTree from '../components/SidebarTree.vue';
 import InfoPanel from '../shell/InfoPanel.vue';
@@ -88,6 +89,7 @@ const ws: WorkspaceSnapshot = {
       tool_arguments: { node_name: 'assistant' },
       previous_node_name: null,
       previous_alias: null,
+      database: { version: 12, current_version: 12, status: 'compatible' },
     },
   ],
 };
@@ -2763,8 +2765,78 @@ test('imported Agent start uses the ordinary existing mode', async () => {
   }
 });
 
-test('wrapper requires alias and config document requires a bare lowercase hex revision', async () => {
+test('an Agent database upgrade names the versions, refreshes workspace and keeps failures', async () => {
   const e = await setup();
+  try {
+    const upgrading = e.store.upgradeAgentDatabase(workspace, 'stopped-1', 11, 12);
+    const wire = e.sent.at(-1)!;
+    assert.equal(wire.type, 'agent.database.upgrade');
+    assert.deepEqual(wire.message, {
+      workspace,
+      agent_id: 'stopped-1',
+      from_version: 11,
+      to_version: 12,
+    });
+    // A second operation waits for the running one instead of racing it.
+    await assert.rejects(
+      e.store.upgradeAgentDatabase(workspace, 'stopped-1', 11, 12),
+      /Wait for the current workspace operation/,
+    );
+    const mark = e.sent.length;
+    e.receive({ type: 'agent.database.upgrade.result', id: wire.id, success: true });
+    await upgrading;
+    assert.deepEqual(
+      e.sent.slice(mark).map((request) => request.type),
+      ['workspace.req'],
+    );
+
+    const failing = e.store.upgradeAgentDatabase(workspace, 'stopped-1', 11, 12);
+    const failed = e.sent.at(-1)!;
+    const before = e.sent.length;
+    e.receive({
+      type: 'agent.database.upgrade.result',
+      id: failed.id,
+      success: false,
+      error: { code: 'DatabaseUpgrade', message: 'disk full' },
+    });
+    await assert.rejects(failing, { code: 'DatabaseUpgrade' });
+    assert.deepEqual(e.sent.slice(before), []);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('workspace registrations require a readable database report', () => {
+  const parse = (database: unknown) =>
+    parseServerMessage(
+      JSON.stringify({
+        type: 'workspace.sync',
+        workspaces: [{ ...ws, agents: [{ ...ws.agents[0], database }] }],
+      }),
+    );
+  for (const database of [
+    { version: 12, current_version: 12, status: 'compatible' },
+    { version: 11, current_version: 12, status: 'upgrade_required' },
+    { version: 14, current_version: 12, status: 'newer' },
+    { version: 9, current_version: 12, status: 'unsupported' },
+    { version: null, current_version: 12, status: 'unavailable' },
+  ])
+    assert.ok(parse(database), JSON.stringify(database));
+  for (const database of [
+    null,
+    undefined,
+    {},
+    { version: 12, current_version: 12 },
+    { version: 12, current_version: 12, status: 'ready' },
+    { version: '12', current_version: 12, status: 'compatible' },
+    { version: 12.5, current_version: 12, status: 'compatible' },
+    { version: -1, current_version: 12, status: 'compatible' },
+    { version: 12, current_version: 12, status: 'compatible', extra: true },
+  ])
+    assert.equal(parse(database), null, JSON.stringify(database));
+});
+
+test('wrapper requires alias and config document requires a bare lowercase hex revision', async () => {  const e = await setup();
   try {
     const mark = e.sent.length;
     await assert.rejects(e.store.setAgentWrapper(undefined as never), /alias/);
@@ -4011,6 +4083,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     tool_arguments: {},
     previous_node_name: null,
     previous_alias: null,
+    database: { version: 11, current_version: 12, status: 'upgrade_required' },
   };
   const temporaryWorkspace: WorkspaceSnapshot = {
     ...ws,
@@ -4027,6 +4100,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
         tool_arguments: {},
         previous_node_name: null,
         previous_alias: null,
+        database: { version: 12, current_version: 12, status: 'compatible' },
       },
       {
         id: 'archived-1',
@@ -4038,6 +4112,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
         tool_arguments: {},
         previous_node_name: null,
         previous_alias: null,
+        database: { version: 12, current_version: 12, status: 'compatible' },
       },
     ],
   };
@@ -4144,6 +4219,167 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
       ),
       false,
     );
+  } finally {
+    app.unmount();
+  }
+});
+
+test('the sidebar warns about incompatible databases and upgrades only what the host can migrate', async () => {
+  class Host {
+    parent: Host | null = null;
+    children: Host[] = [];
+    props: Record<string, unknown> = {};
+    text = '';
+    constructor(public type: string) {
+      markRaw(this);
+    }
+  }
+  const descendants = (node: Host): Host[] =>
+    node.children.flatMap((child) => [child, ...descendants(child)]);
+  const text = (node: Host): string => node.text + node.children.map(text).join('');
+  const renderer = createRenderer<Host, Host>({
+    createElement: (type) => new Host(type),
+    createText: (value) => Object.assign(new Host('text'), { text: value }),
+    createComment: (value) => Object.assign(new Host('comment'), { text: value }),
+    setText: (node, value) => {
+      node.text = value;
+    },
+    setElementText: (node, value) => {
+      node.text = value;
+      node.children = [];
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
+    patchProp: (node, key, _old, value) => {
+      node.props[key] = value;
+    },
+    insert: (node, parent, anchor) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = parent;
+      const index = anchor ? parent.children.indexOf(anchor) : -1;
+      if (index < 0) parent.children.push(node);
+      else parent.children.splice(index, 0, node);
+    },
+    remove: (node) => {
+      if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1);
+      node.parent = null;
+    },
+  });
+  const row = (name: string, database: unknown, running: boolean) => ({
+    key: `${workspace}/${name}`,
+    id: `${workspace}/${name}`,
+    name,
+    driver: '/tools/assistant/main.lua',
+    status: running ? 'running' : 'stopped',
+    reason: '',
+    active: false,
+    depth: 0,
+    creator: null,
+    children: [],
+    category: 'normal' as const,
+    nodeName: name,
+    registrationId: `reg-${name}`,
+    running,
+    database,
+  });
+  const model = {
+    selectedKey: workspace,
+    workspaces: [
+      {
+        key: workspace,
+        name: 'Demo',
+        path: workspace,
+        address: workspace,
+        projectRoot: '/project',
+        status: 'stopped',
+        lifecycle: 'running',
+        reason: '',
+        active: true,
+        expanded: true,
+        agents: [
+          row('assistant', { version: 12, current_version: 12, status: 'compatible' }, true),
+          row('idle', { version: 11, current_version: 12, status: 'upgrade_required' }, false),
+          row('future', { version: 14, current_version: 12, status: 'newer' }, false),
+          row('unknown', { version: null, current_version: 12, status: 'upgrade_required' }, false),
+          row('running-old', { version: 11, current_version: 12, status: 'upgrade_required' }, true),
+        ],
+      },
+    ],
+  };
+  const events: unknown[][] = [];
+  const root = new Host('root');
+  const app = renderer.createApp({
+    render: () =>
+      h(SidebarTree, {
+        model,
+        pending: false,
+        offline: false,
+        onStartAgent: (...args: unknown[]) => events.push(['start', ...args]),
+        onUpgradeDatabase: (...args: unknown[]) => events.push(['upgrade', ...args]),
+      }),
+  });
+  try {
+    app.mount(root);
+    await nextTick();
+    const nodes = descendants(root);
+    const warnings = nodes.filter((node) =>
+      String(node.props.class ?? '').includes('tree-database-warning'),
+    );
+    // Only incompatible databases are flagged, and the tooltip carries the versions.
+    assert.deepEqual(
+      warnings.map((node) => node.props.title),
+      [
+        'Database v11 needs an upgrade to v12',
+        'Database v14 is newer than this host (v12)',
+        'The database version could not be read',
+        'Database v11 needs an upgrade to v12',
+      ],
+    );
+    const rowOf = (name: string) =>
+      nodes.find(
+        (node) =>
+          node.type === 'button' &&
+          String(node.props.class).includes('tree-main--agent') &&
+          text(node).includes(name),
+      )!;
+    const menuOf = async (name: string) => {
+      const button = rowOf(name);
+      const menu = descendants(button.parent!).find(
+        (node) => node.type === 'button' && node.props.title === 'Agent actions',
+      )!;
+      (menu.props.onClick as () => void)();
+      await nextTick();
+      return descendants(button.parent!).filter((node) => node.type === 'button');
+    };
+    // A compatible row carries no warning.
+    assert.equal(
+      descendants(rowOf('assistant').parent!).some((node) =>
+        String(node.props.class ?? '').includes('tree-database-warning'),
+      ),
+      false,
+    );
+    // Start is still reported: the shell decides what an incompatible start means.
+    const idleStart = descendants(rowOf('idle').parent!).find(
+      (node) => node.type === 'button' && node.props.title === 'Start agent',
+    )!;
+    (idleStart.props.onClick as () => void)();
+    assert.deepEqual(events[0], ['start', workspace, 'idle']);
+
+    const idleMenu = await menuOf('idle');
+    const upgrade = idleMenu.find((node) => text(node).includes('Upgrade database'))!;
+    assert.ok(upgrade);
+    (upgrade.props.onClick as () => void)();
+    assert.deepEqual(events.at(-1), ['upgrade', workspace, 'reg-idle']);
+
+    // A newer database, an unreadable version and a running Agent offer no upgrade.
+    for (const name of ['assistant', 'future', 'unknown', 'running-old']) {
+      const items = await menuOf(name);
+      assert.equal(
+        items.some((node) => text(node).includes('Upgrade database')),
+        false,
+        name,
+      );
+    }
   } finally {
     app.unmount();
   }

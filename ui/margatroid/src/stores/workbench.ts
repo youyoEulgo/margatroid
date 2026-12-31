@@ -21,6 +21,7 @@ import {
   type WorkspaceReference,
   type UserImage,
   type WorkspaceSnapshot,
+  type AgentDatabase,
   type AgentInfo,
   type AgentUiBundle,
   type TaskSnapshot,
@@ -57,6 +58,7 @@ const COMMAND_RESULT: Partial<Record<ClientMessage['type'], ServerMessage['type'
   'agent.start': 'agent.start.result',
   'agent.stop': 'agent.stop.result',
   'agent.archive': 'agent.archive.result',
+  'agent.database.upgrade': 'agent.database.upgrade.result',
   'agent.turn.abort': 'agent.turn.abort.result',
   'model.config.update': 'model.config.update.result',
   'agent.message.send': 'agent.message.send.result',
@@ -199,6 +201,8 @@ export interface SidebarAgent {
   nodeName?: string | null;
   registrationId?: string;
   running?: boolean;
+  /** Database state from the registration; null until the host reports one. */
+  database?: AgentDatabase | null;
 }
 export interface SidebarWorkspace {
   key: string;
@@ -486,6 +490,7 @@ export function buildWorkspaceSidebar(
         nodeName: registration?.node_name ?? null,
         registrationId: registration?.id,
         running: !!state,
+        database: registration?.database ?? null,
       }));
       const byNode = new Map<string, SidebarAgent>();
       registrations.forEach(({ nodeAddress }, index) => {
@@ -2543,6 +2548,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       case 'agent.start.result':
       case 'agent.stop.result':
       case 'agent.archive.result':
+      case 'agent.database.upgrade.result':
         settle(event.id, null, event.success ? undefined : protocolFailure(event.error));
         break;
       case 'agent.turn.abort.result': {
@@ -2883,6 +2889,25 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     });
     sendQuery('workspace.req');
   }
+  async function upgradeAgentDatabase(
+    workspace: string,
+    agentId: string,
+    fromVersion: number,
+    toVersion: number,
+  ) {
+    await workspaceRequest({
+      type: 'agent.database.upgrade',
+      id: randomId(),
+      message: {
+        workspace,
+        agent_id: agentId,
+        from_version: fromVersion,
+        to_version: toVersion,
+      },
+    });
+    // The host also pushes workspace.sync; requery so the row is current even if it waits.
+    sendQuery('workspace.req');
+  }
   async function queryResources(
     message: {
       type?: ResourceType;
@@ -2951,6 +2976,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     startAgentNew,
     stopAgent,
     archiveAgent,
+    upgradeAgentDatabase,
     queryResources,
     refreshWorkspaceState,
     sidebarTree,

@@ -6,6 +6,7 @@ import {
   Bot,
   ChevronRight,
   CornerDownRight,
+  DatabaseZap,
   Download,
   Ellipsis,
   FolderKanban,
@@ -13,8 +14,10 @@ import {
   Pencil,
   Play,
   Trash2,
+  TriangleAlert,
   Plus,
 } from 'lucide-vue-next';
+import { databaseUpgradeTarget, databaseWarning } from '@/lib/agentDatabase';
 import type { SidebarAgent, SidebarModel, SidebarWorkspace } from '@/stores/workbench';
 
 defineProps<{ model: SidebarModel; pending: boolean; offline: boolean }>();
@@ -30,6 +33,7 @@ const emit = defineEmits<{
   renameAgent: [workspace: string, agentId: string, alias: string | null];
   archiveAgent: [workspace: string, nodeName: string];
   exportAgent: [workspace: string, agentId: string, name: string];
+  upgradeDatabase: [workspace: string, agentId: string];
 }>();
 
 const menuAddress = ref('');
@@ -102,6 +106,21 @@ function archiveAgent(workspace: SidebarWorkspace, agent: SidebarAgent) {
 function exportAgent(workspace: SidebarWorkspace, agent: SidebarAgent) {
   if (!agent.registrationId) return;
   emit('exportAgent', workspace.address, agent.registrationId, agent.name);
+  closeMenus();
+}
+// Only a stopped normal Agent whose database this host can migrate offers the upgrade.
+function canUpgradeDatabase(agent: SidebarAgent) {
+  return (
+    !!agent.registrationId &&
+    !!agent.nodeName &&
+    agent.category === 'normal' &&
+    !agent.running &&
+    !!databaseUpgradeTarget(agent.database)
+  );
+}
+function upgradeDatabase(workspace: SidebarWorkspace, agent: SidebarAgent) {
+  if (!agent.registrationId || !canUpgradeDatabase(agent)) return;
+  emit('upgradeDatabase', workspace.address, agent.registrationId);
   closeMenus();
 }
 onMounted(() => {
@@ -234,6 +253,15 @@ onBeforeUnmount(() => {
               <span class="tree-name">{{ agent.name }}</span>
               <span v-if="agent.category === 'archived'" class="tree-flag">{{ t('archived') }}</span>
               <span v-else-if="agent.category === 'temporary'" class="tree-flag">{{ t('tmp') }}</span>
+              <span
+                v-if="databaseWarning(agent.database)"
+                class="tree-database-warning"
+                role="img"
+                :title="databaseWarning(agent.database)"
+                :aria-label="databaseWarning(agent.database)"
+              >
+                <TriangleAlert :size="12" />
+              </span>
             </button>
             <div class="tree-actions agent-actions" @click.stop>
               <button
@@ -265,6 +293,13 @@ onBeforeUnmount(() => {
                 <template v-if="agentMode === 'menu'">
                   <button type="button" @click="agentMode = 'rename'">
                     <Pencil :size="13" /> {{ t('Rename alias') }}
+                  </button>
+                  <button
+                    v-if="canUpgradeDatabase(agent)"
+                    type="button"
+                    @click="upgradeDatabase(workspace, agent)"
+                  >
+                    <DatabaseZap :size="13" /> {{ t('Upgrade database') }}
                   </button>
                   <button
                     v-if="

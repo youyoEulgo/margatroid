@@ -9,16 +9,19 @@ const emit = defineEmits<{ accept: []; dismiss: [] }>();
 const id = useId();
 const dialog = ref<HTMLDialogElement | null>(null);
 const cancelButton = ref<HTMLButtonElement | null>(null);
+const acceptButton = ref<HTMLButtonElement | null>(null);
 
 function show() {
   const element = dialog.value;
   if (!element || element.open) return;
   // WKWebView can drop window.confirm silently, so the question lives in the page.
   element.showModal();
-  // Cancel keeps the initial focus so a stray Enter cannot confirm a deletion.
+  // Cancel keeps the initial focus so a stray Enter cannot confirm a deletion;
+  // a report-only dialog has only its acknowledging button.
   void nextTick(() => {
-    if (typeof cancelButton.value?.focus === 'function')
-      cancelButton.value.focus({ preventScroll: true });
+    const button = cancelButton.value ?? acceptButton.value;
+    if (button && typeof button.focus === 'function')
+      button.focus({ preventScroll: true });
   });
 }
 
@@ -78,10 +81,17 @@ onBeforeUnmount(hide);
       {{ request.message }}
     </p>
     <footer class="dialog-actions">
-      <button ref="cancelButton" type="button" class="secondary-button" @click="emit('dismiss')">
+      <button
+        v-if="request?.cancelable !== false"
+        ref="cancelButton"
+        type="button"
+        class="secondary-button"
+        @click="emit('dismiss')"
+      >
         {{ t('Cancel') }}
       </button>
       <button
+        ref="acceptButton"
         type="button"
         class="primary-button confirm-accept"
         :class="{ danger: request?.danger }"

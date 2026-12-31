@@ -10,6 +10,11 @@ export interface ConfirmRequest {
   confirmLabel: string;
   /** Style the confirming button as a destructive action. */
   danger?: boolean;
+  /**
+   * Report a problem instead of offering a choice: the dialog then shows only
+   * the confirming button, which acknowledges the message.
+   */
+  cancelable?: boolean;
   /** Read while the dialog is open, e.g. to disable confirming after a disconnect. */
   confirmDisabled?: () => boolean;
 }

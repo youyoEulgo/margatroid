@@ -97,6 +97,7 @@ function mountDialog(initial: ConfirmRequest | null) {
     },
     dialog: () => find((node) => String(node.props.class ?? '').includes('confirm-dialog')),
     button: (name: string) => find((node) => String(node.props.class ?? '').includes(name)),
+    nodes: () => descendants(root),
     text: () => descendants(root).map((node) => node.text).join(' '),
     unmount() {
       app.unmount();
@@ -248,8 +249,30 @@ test('confirm dialog follows a confirmDisabled guard while it is open', async ()
   }
 });
 
-test('unmounting the panel closes its open confirmation', async () => {
-  const view = mountDialog({ title: 'Discard this context draft?', confirmLabel: 'Discard', danger: true });
+test('an acknowledging dialog has no cancel choice and focuses its only button', async () => {
+  const view = mountDialog({
+    title: 'Idle Agent needs a newer Margatroid',
+    message: 'Update the host to open this Agent.',
+    confirmLabel: 'Close',
+    cancelable: false,
+  });
+  try {
+    await view.settle();
+    assert.equal(
+      view.nodes().some((node) => String(node.props.class ?? '').includes('secondary-button')),
+      false,
+    );
+    const accept = view.button('confirm-accept');
+    assert.equal(accept.focused, 1);
+    assert.equal(view.text().includes('Update the host to open this Agent.'), true);
+    (accept.props.onClick as (event: unknown) => void)(click());
+    assert.deepEqual(view.accepted, [1]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('unmounting the panel closes its open confirmation', async () => {  const view = mountDialog({ title: 'Discard this context draft?', confirmLabel: 'Discard', danger: true });
   await view.settle();
   const dialog = view.dialog();
   assert.equal(dialog.open, true);

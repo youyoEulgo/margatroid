@@ -129,7 +129,22 @@ export interface AgentRegistration {
   tool_arguments: Record<string, unknown>;
   previous_node_name: string | null;
   previous_alias: string | null;
+  database: AgentDatabase;
 }
+/** What the host made of one Agent database when it read the registration. */
+export interface AgentDatabase {
+  /** Version found on disk, or null when the host could not read it. */
+  version: number | null;
+  /** Version this host runs and migrates to. */
+  current_version: number;
+  status: AgentDatabaseStatus;
+}
+export type AgentDatabaseStatus =
+  | 'compatible'
+  | 'upgrade_required'
+  | 'newer'
+  | 'unsupported'
+  | 'unavailable';
 export interface WorkspaceSnapshot {
   address: string;
   alias: string;
@@ -325,6 +340,16 @@ export type ClientMessage =
   | { type: 'agent.stop'; id: string; message: { address: string } }
   | { type: 'agent.archive'; id: string; message: { workspace: string; node_name: string } }
   | {
+      type: 'agent.database.upgrade';
+      id: string;
+      message: {
+        workspace: string;
+        agent_id: string;
+        from_version: number;
+        to_version: number;
+      };
+    }
+  | {
       type: 'agent.turn.req' | 'agent.task.req';
       id: string;
       message: AgentTarget;
@@ -396,6 +421,7 @@ export type ServerMessage =
         | 'agent.start.result'
         | 'agent.stop.result'
         | 'agent.archive.result'
+        | 'agent.database.upgrade.result'
         | 'agent.turn.abort.result';
     } & Receipt)
   | ({ type: 'agent.turn.res'; id: string } & ({ success: true; state: TurnState } | Failure))
@@ -511,6 +537,17 @@ const resourceAddress = (value: unknown): value is string =>
 const protocolError = (v: unknown): boolean => isRecord(v) && string(v.code) && string(v.message);
 const target = (v: Record<string, unknown>): boolean => nodePath(v.address);
 const errorOrNull = (v: unknown): boolean => v === null || protocolError(v);
+const agentDatabase = (v: unknown): boolean =>
+  isRecord(v) &&
+  Object.keys(v).length === 3 &&
+  'version' in v &&
+  'current_version' in v &&
+  'status' in v &&
+  (v.version === null || integer(v.version)) &&
+  integer(v.current_version) &&
+  ['compatible', 'upgrade_required', 'newer', 'unsupported', 'unavailable'].includes(
+    String(v.status),
+  );
 const agentRegistration = (v: unknown): boolean => {
   if (!isRecord(v)) return false;
   const normal = v.category === 'normal';
@@ -535,7 +572,8 @@ const agentRegistration = (v: unknown): boolean => {
     absolutePath(v.tool_path) &&
     isRecord(v.tool_arguments) &&
     previousNode &&
-    (v.previous_alias === null || identifier(v.previous_alias))
+    (v.previous_alias === null || identifier(v.previous_alias)) &&
+    agentDatabase(v.database)
   );
 };
 const workspaceSnapshot = (v: unknown): boolean =>
@@ -947,6 +985,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       case 'agent.start.result':
       case 'agent.stop.result':
       case 'agent.archive.result':
+      case 'agent.database.upgrade.result':
       case 'agent.turn.abort.result':
         valid = receipt();
         break;

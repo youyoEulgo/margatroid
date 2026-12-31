@@ -2718,6 +2718,12 @@ textarea:focus-visible {
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
+.tree-database-warning {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  color: var(--mg-error);
+}
 .tree-row--add {
   width: 100%;
   gap: 8px;

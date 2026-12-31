@@ -19,12 +19,23 @@ import {
 import LanguagePicker from '@/components/LanguagePicker.vue';
 import SidebarDivider from '@/components/SidebarDivider.vue';
 import SidebarTree from '@/components/SidebarTree.vue';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import FormSelect from '@/components/FormSelect.vue';
 import ModelConfigPanel from '@/components/ModelConfigPanel.vue';
 import { useWorkbenchStore } from '@/stores/workbench';
+import { useConfirm } from '@/lib/confirm';
+import {
+  confirmAndUpgradeDatabase,
+  databaseStartPrompt,
+  databaseUpgradeTarget,
+  importedDatabaseNotice,
+  waitForNormalAgent,
+  type DatabaseHost,
+  type DatabaseTarget,
+} from '@/lib/agentDatabase';
 import { buildDriverDocument } from '@/lib/driverUi';
 import InfoPanel from './InfoPanel.vue';
-import type { ResourceItem } from '@/types/protocol';
+import type { AgentRegistration, ResourceItem } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
 import {
   agentPackageFileName,
@@ -68,6 +79,14 @@ const activityOpen = ref(false);
 const logFilter = ref<'all' | 'errors'>('all');
 const settingsOpen = ref(false);
 const settingsTab = ref<'connection' | 'models'>('connection');
+const {
+  request: confirmRequest,
+  ask: askConfirm,
+  accept: confirmAccept,
+  dismiss: confirmDismiss,
+} = useConfirm();
+// Set while one sidebar database operation (dialog plus requests) is running.
+const databaseOperation = ref('');
 const endpointDraft = ref(endpoint.value);
 const formError = ref(false);
 const driverDocument = ref('');
@@ -122,7 +141,8 @@ const packageSize = computed(() => {
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 });
 const addAgentImportInfo = ref<AgentPackageInfo | null>(null);
-const addAgentImported = ref<{ workspace: string; nodeName: string } | null>(null);
+type ImportedTarget = { workspace: string; nodeName: string; agentId: string };
+const addAgentImported = ref<ImportedTarget | null>(null);
 const exportingAgent = ref('');
 const driverOptions = computed(() =>
   resources.value
@@ -276,9 +296,71 @@ async function loadResources() {
   }
 }
 function startSidebarAgent(workspace: string, nodeName: string) {
+  const registration = workspaceAgents(workspace).find(
+    (item) => item.node_name === nodeName && item.category === 'normal',
+  );
+  const target = registration ? databaseTarget(workspace, registration) : null;
+  // An incompatible database explains itself instead of starting a broken Agent.
+  if (target && databaseStartPrompt(target.name, target.database)) {
+    void runDatabaseOperation(target, true);
+    return;
+  }
   void store.startAgentExisting(workspace, nodeName).catch(() => {
     workspaceNotice.value = t('Agent start failed');
   });
+}
+function workspaceAgents(workspace: string): AgentRegistration[] {
+  return workspaceSnapshots.value.find((item) => item.address === workspace)?.agents ?? [];
+}
+function databaseTarget(workspace: string, registration: AgentRegistration): DatabaseTarget {
+  return {
+    workspace,
+    agentId: registration.id,
+    nodeName: registration.node_name,
+    name: registrationName(registration),
+    normal: registration.category === 'normal',
+    database: registration.database,
+  };
+}
+function registrationName(registration: AgentRegistration): string {
+  return registration.alias?.trim() || registration.node_name || registration.id;
+}
+const databaseHost: DatabaseHost = {
+  // Re-read the row from the latest snapshot so a sync can invalidate the question.
+  read: (workspace, agentId) => {
+    const registration = workspaceAgents(workspace).find((item) => item.id === agentId);
+    return registration ? databaseTarget(workspace, registration) : null;
+  },
+  ask: askConfirm,
+  upgrade: (workspace, agentId, from, to) =>
+    store.upgradeAgentDatabase(workspace, agentId, from, to),
+  start: (workspace, nodeName) => store.startAgentExisting(workspace, nodeName),
+  fail: (message) => {
+    workspaceNotice.value = message;
+  },
+};
+async function runDatabaseOperation(target: DatabaseTarget, andStart: boolean) {
+  if (databaseOperation.value || workspaceOperationPending.value) return;
+  databaseOperation.value = target.agentId;
+  try {
+    const outcome = await confirmAndUpgradeDatabase(databaseHost, target, andStart);
+    if (outcome === 'stale')
+      workspaceNotice.value = t('The Agent changed before the database upgrade was confirmed');
+    else if (outcome === 'unstarted')
+      workspaceNotice.value = t('Database upgraded, but the Agent changed before it could start');
+    else if (outcome === 'unavailable')
+      workspaceNotice.value = t('This host cannot upgrade that database');
+  } finally {
+    databaseOperation.value = '';
+  }
+}
+function upgradeSidebarDatabase(workspace: string, agentId: string) {
+  const registration = workspaceAgents(workspace).find((item) => item.id === agentId);
+  if (!registration) return;
+  const target = databaseTarget(workspace, registration);
+  // The menu item only exists for a migratable normal Agent; ignore stale clicks.
+  if (!target.nodeName || !databaseUpgradeTarget(target.database)) return;
+  void runDatabaseOperation(target, false);
 }
 function stopSidebarAgent(address: string) {
   void store.stopAgent(address).catch(() => {
@@ -416,7 +498,26 @@ async function selectImportPackage(file?: File) {
     }
   }
 }
-async function startImportedAgent(imported: { workspace: string; nodeName: string }) {
+async function startImportedAgent(imported: ImportedTarget) {
+  // The workspace list refreshes after the import: wait for the registration so an
+  // imported older database is never started on stale metadata.
+  const registration = await waitForNormalAgent(imported.workspace, imported.nodeName, {
+    agentId: imported.agentId,
+    read: workspaceAgents,
+    subscribe: (listener) => watch(workspaceSnapshots, listener),
+  });
+  if (!registration) {
+    store.refreshWorkspaceState();
+    addAgentError.value = t('Agent imported. Waiting for the matching registration; retry starting it.');
+    return false;
+  }
+  const blocked = importedDatabaseNotice(registrationName(registration), registration.database);
+  if (blocked) {
+    // The import succeeded; starting waits for an explicit upgrade in the sidebar.
+    addAgentError.value = '';
+    workspaceNotice.value = blocked;
+    return true;
+  }
   try {
     await store.startAgentExisting(imported.workspace, imported.nodeName);
     addAgentError.value = '';
@@ -459,6 +560,7 @@ async function startNewAgentFromDialog() {
       const importedTarget = {
         workspace: addAgentWorkspace.value,
         nodeName: imported.node_name,
+        agentId: imported.agent_id,
       };
       addAgentImported.value = importedTarget;
       store.refreshWorkspaceState();
@@ -585,7 +687,7 @@ onBeforeUnmount(() => {
         <nav class="sidebar-scroll" :aria-label="t('Workspaces')">
           <SidebarTree
             :model="sidebarTree"
-            :pending="workspaceOperationPending"
+            :pending="workspaceOperationPending || !!databaseOperation"
             :offline="connectionStatus !== 'online'"
             @select-workspace="selectWorkspace"
             @toggle-workspace="store.toggleWorkspace"
@@ -598,6 +700,7 @@ onBeforeUnmount(() => {
             @rename-agent="renameSidebarAgent"
             @archive-agent="archiveSidebarAgent"
             @export-agent="exportSidebarAgent"
+            @upgrade-database="upgradeSidebarDatabase"
           />
         </nav>
       </aside>
@@ -984,5 +1087,6 @@ onBeforeUnmount(() => {
         <ModelConfigPanel v-show="settingsTab === 'models'" />
       </section>
     </div>
+    <ConfirmDialog :request="confirmRequest" @accept="confirmAccept" @dismiss="confirmDismiss" />
   </div>
 </template>
