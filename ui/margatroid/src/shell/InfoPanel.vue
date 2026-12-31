@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { t } from '@/i18n';
+import TaskOutput from './TaskOutput.vue';
 import { storeToRefs } from 'pinia';
 import { Activity, Boxes, ChevronRight, Cpu, History, ShieldCheck, Wrench } from 'lucide-vue-next';
 import { useWorkbenchStore } from '@/stores/workbench';
@@ -103,12 +104,6 @@ function historyPreview(message: InfoHistoryRow): string {
 
 function historyDetail(message: InfoHistoryRow): string {
   return JSON.stringify(message.payload, null, 2) ?? String(message.content);
-}
-
-function outputText(output: unknown[]): string {
-  return output
-    .map((value) => (typeof value === 'string' ? value : JSON.stringify(value, null, 2)))
-    .join('\n');
 }
 
 function scrollHistoryBottom() {
@@ -328,7 +323,7 @@ onMounted(async () => {
             </summary>
             <p class="info-path">{{ t('call: {id}', { id: task.call_id }) }}</p>
             <p v-if="task.error" class="info-error">{{ t('Task error') }} · {{ task.error.code }}</p>
-            <pre v-if="task.output.length">{{ outputText(task.output) }}</pre>
+            <TaskOutput v-if="task.output.length" :output="task.output" />
           </details>
         </div>
         <p v-else class="info-empty">{{ t('No active tasks.') }}</p>

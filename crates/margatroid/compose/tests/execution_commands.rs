@@ -2735,6 +2735,10 @@ async fn real_driver_introduction_replays_once_and_answers_workspace_queries() {
     assert_eq!(args, updated);
 
     let service = services().pop().unwrap();
+    let snapshot = tasks.snapshot().into_iter()
+        .find(|t| t.task_id == service.task_id)
+        .unwrap();
+    assert_eq!(snapshot.output, [json!({"type":"agent_introduce","description":"Reviewer","guide":"# Review"})]);
     drive(&mut f.app, tasks.finish(&service.task_id))
         .await
         .unwrap();
@@ -2788,6 +2792,16 @@ async fn real_driver_alarm_wakes_its_creator_once_after_the_turn_and_can_be_canc
     )
     .await;
     let pending = tasks.get(cancel["task_id"].as_str().unwrap()).unwrap();
+    let alarm = pending.snapshot(cancel["task_id"].as_str().unwrap()).unwrap();
+    assert_eq!(alarm.output.len(), 1);
+    assert_eq!(alarm.output[0]["type"], "alarm");
+    assert_eq!(alarm.output[0]["message"], "cancel me");
+    assert_eq!(alarm.output[0]["seconds"], 600);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!((now + 590..=now + 600).contains(&alarm.output[0]["wake_at"].as_u64().unwrap()));
     assert_eq!(
         real_call(&mut f, "task_finish", json!({"task_id":cancel["task_id"]})).await,
         json!({"closed":true})

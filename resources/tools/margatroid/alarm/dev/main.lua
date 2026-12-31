@@ -12,6 +12,10 @@ function execute(argument)
     -- Pin the creator before sleeping: never deliver to a replacement at the same address.
     local me = margatroid.agent:creator(context.agent_info.address)
     local id = context.task_id
+    -- Publish the deadline once; observers can count down without polling this task.
+    margatroid.task:replace_output({
+        type = "alarm", seconds = seconds, wake_at = os.time() + seconds, message = argument.message,
+    })
     margatroid.task:return_result({ task_id = id, seconds = seconds })
     margatroid.time:sleep(seconds * 1000)
     -- No source means no delegation receipt, even when the next turn fails.

@@ -3177,6 +3177,40 @@ test('workbench InfoPanel shows final Driver and context errors in the existing 
   }
 });
 
+test('Info tasks count down to the published deadline and show complete introduction text', async (ctx) => {
+  const e = await setup();
+  ctx.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const ui = mountInfoPanel();
+  const task = (alias, output) => ({ alias, task_id: alias, call_id: alias, returned: true, output, error: null });
+  const guide = '# Delegation\n' + 'full text '.repeat(120) + 'end of guide';
+  const wake_at = Math.floor(Date.now() / 1000) + 3;
+  const send = () => e.receive({ type: 'agent.task.sync', address, tasks: [
+    task('alarm', [{ type: 'alarm', seconds: 3661, wake_at, message: 'Check run 42' }]),
+    task('agent_introduce', [{ type: 'agent_introduce', description: 'Review code', guide }]),
+    task('bash', ['terminal output']),
+  ] });
+  try {
+    send();
+    await ui.settle();
+    const rendered = ui.text(ui.root);
+    for (const expected of ['01:01:01', '00:00:03', 'Check run 42', 'Review code', guide, 'terminal output']) {
+      assert.ok(rendered.includes(expected), expected);
+    }
+    ctx.mock.timers.tick(1000);
+    await ui.settle();
+    assert.ok(ui.text(ui.root).includes('00:00:02'));
+    ctx.mock.timers.tick(3000);
+    await ui.settle();
+    assert.ok(ui.text(ui.root).includes('00:00:00'));
+    e.receive({ type: 'agent.task.sync', address, tasks: [] });
+    await ui.settle();
+    assert.ok(!ui.text(ui.root).includes('Review code'));
+  } finally {
+    ui.unmount();
+    e.cleanup();
+  }
+});
+
 test('workbench uses wrapper naming and InfoPanel labels Wrappers', async () => {
   const e = await setup();
   try {

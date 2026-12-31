@@ -54,13 +54,23 @@ function execute(argument)
     for _, id in ipairs(previous) do
         if id ~= context.task_id then pcall(function() margatroid.task:finish(target(id)) end) end
     end
+    local function show_introduction()
+        margatroid.task:replace_output({
+            type = "agent_introduce", description = argument.description, guide = argument.guide,
+        })
+    end
+    show_introduction()
     margatroid.task:return_result(true)
 
     -- Only returned tasks are discoverable. Concurrent publishers can both miss
     -- each other before returning. Elect one reader of the last committed value.
     local function refresh()
         for _, item in ipairs(registrations()) do
-            if item.tool == alias then argument = margatroid.data:decode("json", item.arguments) end
+            if item.tool == alias then
+                argument = margatroid.data:decode("json", item.arguments)
+                show_introduction()
+                return
+            end
         end
     end
     local active = services(address, alias)
