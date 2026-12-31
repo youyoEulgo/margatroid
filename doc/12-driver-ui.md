@@ -26,6 +26,8 @@ It tells Margatroid where to find the Agent’s interface. With the directory la
 ~/.margatroid/agent-drivers/local/counter/dev/ui/index.html
 ```
 
+> Do not use `window.alert()`, `window.confirm()` or `window.prompt()` in the workbench or a Driver UI. A desktop WebView can suppress them without an error. Use an in-page dialog such as `<dialog>` with `showModal()`. For destructive actions, focus Cancel first and recheck the target Agent and data revision after confirmation.
+
 This time, leave `main.lua` running and edit only this `index.html` under `counter`. The example keeps the Chinese labels from the screenshots: “消息计数器” means “Message counter”, “写一句话” means “Type a message”, and “发送” means “Send”. Start by replacing the file contents with the following:
 
 ```html

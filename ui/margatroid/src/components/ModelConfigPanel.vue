@@ -3,7 +3,9 @@ import { t } from '@/i18n';
 import { computed, ref, toRaw, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Plus, Trash2 } from 'lucide-vue-next';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import FormSelect from '@/components/FormSelect.vue';
+import { confirmCurrent, useConfirm } from '@/lib/confirm';
 import { useWorkbenchStore } from '@/stores/workbench';
 import {
   MODEL_PROVIDERS,
@@ -19,6 +21,12 @@ import {
 
 const store = useWorkbenchStore();
 const { modelConfigContent, modelConfigError, modelConfigLoading } = storeToRefs(store);
+const {
+  request: confirmRequest,
+  ask: askConfirm,
+  accept: confirmAccept,
+  dismiss: confirmDismiss,
+} = useConfirm();
 const routes = ref<ModelRoute[]>([]);
 const mode = ref<'form' | 'raw'>('form');
 const rawDraft = ref('');
@@ -351,8 +359,16 @@ function useServerVersion() {
   draftRevision += 1;
 }
 
-function reload() {
-  if (dirty.value && !window.confirm(t('Discard unsaved model changes and reload?'))) return;
+async function reload() {
+  if (
+    dirty.value &&
+    !(await confirmCurrent(
+      askConfirm,
+      { title: t('Discard unsaved model changes and reload?'), confirmLabel: t('Discard'), danger: true },
+      () => [draftRevision, dirty.value, mode.value],
+    ))
+  )
+    return;
   dirty.value = false;
   externalChange.value = false;
   rowError.value = null;
@@ -1000,5 +1016,6 @@ async function save() {
         {{ saving ? t('Saving') : t('Save models') }}
       </button>
     </div>
+    <ConfirmDialog :request="confirmRequest" @accept="confirmAccept" @dismiss="confirmDismiss" />
   </section>
 </template>

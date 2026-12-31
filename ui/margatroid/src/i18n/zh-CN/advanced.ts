@@ -46,6 +46,8 @@ export default {
   'Block replacement failed': '替换 Block 失败',
   'Clear all of {block}? The live context will be empty.': '要清空 {block} 的全部内容吗？当前上下文将被清空。',
   'Block cleared.': '已清空 Block。',
+  'Replace': '替换',
+  'Clear': '清空',
   'Block clear failed': '清空 Block 失败',
   'Edit message #{index}': '编辑消息 #{index}',
   'Replace entire {block}': '替换整个 {block}',

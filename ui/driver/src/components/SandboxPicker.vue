@@ -2,6 +2,8 @@
 import { t } from '@/i18n';
 import { computed, ref } from "vue";
 import { Check, ShieldCheck, ShieldOff } from "lucide-vue-next";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import { useConfirm } from "@/lib/confirm";
 import { useWorkbenchStore } from "@/stores/workbench";
 
 const store = useWorkbenchStore();
@@ -13,26 +15,32 @@ const options = computed(() => [
 const busy = ref(false);
 const notice = ref("");
 const failed = ref(false);
-const warning = ref<HTMLDialogElement>();
-let pendingTarget: (() => void) | undefined;
+const {
+  request: confirmRequest,
+  ask: askConfirm,
+  accept: confirmAccept,
+  dismiss: confirmDismiss,
+} = useConfirm();
 
-function confirmDirect() {
-  const check = pendingTarget;
-  pendingTarget = undefined;
-  warning.value?.close();
-  if (check) void select(null, check);
+// Switching and confirming both need the same ready, connected Agent.
+function cannotSwitch() {
+  return busy.value || !store.selectedAgentReady || store.connectionStatus !== 'online';
 }
 
-async function select(alias: string | null, confirmedTarget?: () => void) {
+async function select(alias: string | null) {
   if (busy.value || !store.selectedAgentReady) return;
   let switched = false;
   try {
-    const checkTarget = confirmedTarget ?? store.captureAgentTarget();
-    if (alias === null && !confirmedTarget) {
-      // WKWebView may silently reject window.confirm in the Driver frame.
-      pendingTarget = checkTarget;
-      warning.value!.showModal();
-      return;
+    const checkTarget = store.captureAgentTarget();
+    if (alias === null) {
+      const confirmed = await askConfirm({
+        title: t('Disable sandbox for this Agent?'),
+        message: t("New tools will run with the host user's permissions. This setting persists after restart. Running tools are unaffected."),
+        confirmLabel: t('Disable sandbox'),
+        danger: true,
+        confirmDisabled: cannotSwitch,
+      });
+      if (!confirmed || cannotSwitch()) return;
     }
     checkTarget();
     busy.value = true;
@@ -70,7 +78,7 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
         :class="{ direct: option.alias === null }"
         :title="option.path"
         :aria-pressed="active === option.alias"
-        :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'"
+        :disabled="cannotSwitch()"
         @click="select(option.alias)"
       >
         <ShieldOff v-if="option.alias === null" :size="14" />
@@ -79,34 +87,7 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
         <Check v-if="active === option.alias" :size="14" :aria-label="t('Active')" />
       </button>
     </div>
-    <dialog
-      ref="warning"
-      class="dialog sandbox-warning"
-      aria-labelledby="sandbox-warning"
-      aria-describedby="sandbox-risk"
-      @keydown.esc.stop
-      @close="pendingTarget = undefined"
-    >
-      <header class="dialog-header">
-        <h2 id="sandbox-warning" tabindex="-1" autofocus>{{ t('Disable sandbox for this Agent?') }}</h2>
-      </header>
-      <p id="sandbox-risk">
-        {{ t("New tools will run with the host user's permissions. This setting persists after restart. Running tools are unaffected.") }}
-      </p>
-      <footer class="dialog-actions">
-        <button type="button" class="secondary-button" @click="warning?.close()">
-          {{ t('Cancel') }}
-        </button>
-        <button
-          type="button"
-          class="primary-button disable-sandbox"
-          :disabled="busy || !store.selectedAgentReady || store.connectionStatus !== 'online'"
-          @click="confirmDirect"
-        >
-          {{ t('Disable sandbox') }}
-        </button>
-      </footer>
-    </dialog>
+    <ConfirmDialog :request="confirmRequest" @accept="confirmAccept" @dismiss="confirmDismiss" />
     <p v-if="notice" role="status" :class="failed ? 'advanced-error' : 'advanced-notice'">{{ notice }}</p>
   </section>
 </template>
@@ -126,30 +107,4 @@ async function select(alias: string | null, confirmedTarget?: () => void) {
 .sandbox-choice.direct :is(code, svg) { color: var(--mg-error); }
 .sandbox-choice:disabled { opacity: .6; cursor: default; }
 p[role="status"] { margin-top: 10px; overflow-wrap: anywhere; }
-.sandbox-warning {
-  width: min(400px, 100vw - 32px);
-  margin: auto;
-  color: var(--mg-text-primary);
-  white-space: normal;
-}
-.sandbox-warning::backdrop {
-  background: rgba(15, 17, 21, 0.42);
-  backdrop-filter: blur(3px);
-}
-.dialog-header { margin-bottom: 10px; }
-.dialog-header h2 { margin: 0; outline: none; }
-#sandbox-risk {
-  margin: 0;
-  color: var(--mg-text-secondary);
-  font-size: 14px;
-  line-height: 1.55;
-  text-wrap: pretty;
-}
-.dialog-actions { flex-wrap: wrap; }
-.dialog-actions button { appearance: none; border: 0; }
-.secondary-button { background: var(--mg-bg-hover); }
-.secondary-button:hover { background: var(--mg-bg-active); }
-.primary-button.disable-sandbox { background: color-mix(in srgb, var(--mg-error) 80%, black); }
-.disable-sandbox:hover:not(:disabled) { background: color-mix(in srgb, var(--mg-error) 70%, black); }
-.disable-sandbox:disabled { opacity: .55; cursor: default; }
 </style>

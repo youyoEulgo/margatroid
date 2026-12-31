@@ -26,6 +26,8 @@ ui_path = ctx.resource_dir .. "/ui",
 ~/.margatroid/agent-drivers/local/counter/dev/ui/index.html
 ```
 
+> 工作台和 Driver UI 都不要使用 `window.alert()`、`window.confirm()` 或 `window.prompt()`。桌面端 WebView 可能不显示弹窗，也不报错。请使用页面内的对话框，例如用 `showModal()` 打开 `<dialog>`。删除、覆盖等操作应默认聚焦“取消”，并在用户确认后重新核对目标 Agent 和数据版本。
+
 这次只改 `counter` 目录下的这份 `index.html`，让 `main.lua` 继续运行。先把文件内容换成下面这段：
 
 ```html

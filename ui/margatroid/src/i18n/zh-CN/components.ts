@@ -33,6 +33,7 @@ export default {
   'Agent alias': 'Agent 别名',
   'Default': '默认',
   'Discard unsaved model changes and reload?': '确定要放弃未保存的模型更改并重新加载吗？',
+  'Discard': '放弃',
   '{count} route': '{count} 条路由',
   '{count} routes': '{count} 条路由',
   'Edit TOML': '编辑 TOML',

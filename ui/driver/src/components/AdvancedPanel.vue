@@ -14,8 +14,10 @@ import {
 import { useWorkbenchStore } from "@/stores/workbench";
 import { imageSource } from "@/lib/images";
 import { X } from "lucide-vue-next";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import SnapshotToolbar from "@/components/SnapshotToolbar.vue";
 import ToolSchemaField from "@/components/ToolSchemaField.vue";
+import { confirmCurrent, useConfirm } from "@/lib/confirm";
 
 interface SchemaField {
   key: string;
@@ -31,6 +33,23 @@ const { selectedAgent, selectedAgentReady, toolDefinitions } =
 type PanelTab = "tools" | "session" | "snapshots" | "configuration";
 const tab = ref<PanelTab>("tools");
 const busy = ref(false);
+
+const {
+  request: confirmRequest,
+  ask: askConfirm,
+  accept: confirmAccept,
+  dismiss: confirmDismiss,
+} = useConfirm();
+
+// Every operation stays bound to the Agent that was selected when it was asked.
+function captureTarget(notice: typeof sessionNotice): (() => void) | null {
+  try {
+    return store.captureAgentTarget();
+  } catch (error) {
+    notice.value = error instanceof Error ? error.message : t('Request failed');
+    return null;
+  }
+}
 
 const tools = computed(() =>
   selectedAgent.value
@@ -369,8 +388,17 @@ function endEdit() {
   sessionNotice.value = "";
 }
 
-function cancelEdit() {
-  if (!sessionChanged.value || window.confirm(t('Discard this context draft?'))) endEdit();
+async function cancelEdit() {
+  if (
+    sessionChanged.value &&
+    !(await confirmCurrent(
+      askConfirm,
+      { title: t('Discard this context draft?'), confirmLabel: t('Discard'), danger: true },
+      () => [editMode.value, sessionDraft.value],
+    ))
+  )
+    return;
+  endEdit();
 }
 
 async function loadSession(preferredIndex?: number) {
@@ -427,14 +455,28 @@ async function refreshContext(notice: string, preferredIndex?: number) {
 async function changeSelected(remove: boolean) {
   const index = sessionIndex.value;
   const row = sessionPreview.value;
-  if (index === null || !row || !canEditRow.value || !checkBlockTarget || busy.value || sessionLoading.value) return;
+  const check = checkBlockTarget;
+  if (index === null || !row || !canEditRow.value || !check || busy.value || sessionLoading.value) return;
   const replacement = remove ? null : draftMessage();
   if (!remove && !replacement) return;
-  if (remove && !window.confirm(t('Delete message #{index} ({type}) from the {block} Block?', { index, type: row.type, block: BLOCK }))) return;
+  if (
+    remove &&
+    !(await confirmCurrent(
+      askConfirm,
+      {
+        title: t('Delete message #{index} ({type}) from the {block} Block?', { index, type: row.type, block: BLOCK }),
+        confirmLabel: t('Delete'),
+        danger: true,
+      },
+      () => [checkBlockTarget, blockRevision.value, sessionIndex.value, sessionMessages.value, selectedAgent.value],
+    ))
+  )
+    return;
+  if (busy.value || sessionLoading.value) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
-    checkBlockTarget();
+    check();
     await store.editAgentBlockMessage(BLOCK, index, blockRevision.value, replacement);
     await refreshContext(remove ? t('Message #{index} deleted.', { index }) : t('Message #{index} updated.', { index }), index);
     void store.refreshAgentView();
@@ -500,10 +542,25 @@ async function appendSession() {
 async function replaceSessionBlock() {
   const messages = blockMessages();
   if (!messages || busy.value || sessionLoading.value) return;
-  if (!window.confirm(t('Replace all of {block} with {count} messages? This overwrites any newer context.', { block: BLOCK, count: messages.length }))) return;
+  const target = captureTarget(sessionNotice);
+  if (!target) return;
+  if (
+    !(await confirmCurrent(
+      askConfirm,
+      {
+        title: t('Replace all of {block} with {count} messages? This overwrites any newer context.', { block: BLOCK, count: messages.length }),
+        confirmLabel: t('Replace'),
+        danger: true,
+      },
+      () => [editMode.value, sessionDraft.value, blockRevision.value, selectedAgent.value],
+    ))
+  )
+    return;
+  if (busy.value || sessionLoading.value) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
+    target();
     await store.setAgentBlock(BLOCK, messages);
     await refreshContext(t('Block replaced.'));
     void store.refreshAgentView();
@@ -517,10 +574,25 @@ async function replaceSessionBlock() {
 
 async function clearSessionBlock() {
   if (busy.value || sessionLoading.value) return;
-  if (!window.confirm(t('Clear all of {block}? The live context will be empty.', { block: BLOCK }))) return;
+  const target = captureTarget(sessionNotice);
+  if (!target) return;
+  if (
+    !(await confirmCurrent(
+      askConfirm,
+      {
+        title: t('Clear all of {block}? The live context will be empty.', { block: BLOCK }),
+        confirmLabel: t('Clear'),
+        danger: true,
+      },
+      () => [editMode.value, sessionDraft.value, blockRevision.value, selectedAgent.value],
+    ))
+  )
+    return;
+  if (busy.value || sessionLoading.value) return;
   busy.value = true;
   sessionNotice.value = "";
   try {
+    target();
     await store.setAgentBlock(BLOCK, []);
     await refreshContext(t('Block cleared.'));
     void store.refreshAgentView();
@@ -584,15 +656,25 @@ async function snapshotSession() {
 async function restoreSnapshot(item: Record<string, unknown>) {
   const id = snapshotIdOf(item);
   if (id === null || busy.value || snapshotLoading.value) return;
+  const target = captureTarget(snapshotNotice);
+  if (!target) return;
   if (
-    !window.confirm(
-      t('Restore snapshot {id} over every Block for this Agent? Settings, model usage and running tasks are not rolled back.', { id: String(id) }),
-    )
+    !(await confirmCurrent(
+      askConfirm,
+      {
+        title: t('Restore snapshot {id} over every Block for this Agent? Settings, model usage and running tasks are not rolled back.', { id: String(id) }),
+        confirmLabel: t('Restore'),
+        danger: true,
+      },
+      () => [id, selectedAgent.value, snapshots.value],
+    ))
   )
     return;
+  if (busy.value || snapshotLoading.value) return;
   busy.value = true;
   snapshotNotice.value = "";
   try {
+    target();
     await store.restoreAgentBlock(id);
     snapshotNotice.value =
       t('All Blocks restored. Settings, model usage and running tasks are unchanged.');
@@ -628,13 +710,33 @@ const lineCount = computed(() => draft.value.split("\n").length);
 const lineNumbers = computed(() => Array.from({ length: lineCount.value }, (_, i) => i + 1).join("\n"));
 const checkConfigTarget = ref<() => void>();
 
-function requestClose() {
+async function requestClose() {
   if (configBusy.value) return;
-  if (sessionChanged.value && !window.confirm(t('Discard this context draft?'))) return;
-  if (!dirty.value || window.confirm(t('Discard unsaved changes to configuration?'))) emit("close");
+  if (
+    sessionChanged.value &&
+    !(await confirmCurrent(
+      askConfirm,
+      { title: t('Discard this context draft?'), confirmLabel: t('Discard'), danger: true },
+      () => [editMode.value, sessionDraft.value],
+    ))
+  )
+    return;
+  if (
+    dirty.value &&
+    !(await confirmCurrent(
+      askConfirm,
+      { title: t('Discard unsaved changes to configuration?'), confirmLabel: t('Discard'), danger: true },
+      () => [config.value, draft.value],
+    ))
+  )
+    return;
+  if (configBusy.value) return;
+  emit("close");
 }
 function onEscape(event: KeyboardEvent) {
-  if (event.key === "Escape" && !event.isComposing) requestClose();
+  // A pending confirmation answers Escape itself; the panel stays open behind it.
+  if (event.key !== "Escape" || event.isComposing || confirmRequest.value) return;
+  void requestClose();
 }
 function setDocument(file: AgentConfigDocument) {
   config.value = file;
@@ -644,7 +746,15 @@ function setDocument(file: AgentConfigDocument) {
 }
 async function readConfig() {
   if (configBusy.value) return;
-  if (dirty.value && !window.confirm(t('Discard your draft and reload configuration from the Agent?'))) return;
+  if (
+    dirty.value &&
+    !(await confirmCurrent(
+      askConfirm,
+      { title: t('Discard your draft and reload configuration from the Agent?'), confirmLabel: t('Discard'), danger: true },
+      () => [config.value, draft.value, selectedAgent.value],
+    ))
+  )
+    return;
   configBusy.value = true;
   configStatus.value = t('Reading configuration…');
   configError.value = "";
@@ -1122,6 +1232,7 @@ onMounted(() => {
         </details>
       </div>
     </section>
+    <ConfirmDialog :request="confirmRequest" @accept="confirmAccept" @dismiss="confirmDismiss" />
   </div>
 </template>
 
