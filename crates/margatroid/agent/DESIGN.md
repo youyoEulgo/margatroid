@@ -40,14 +40,14 @@ AgentUpdateContext：组件变化和实际来源生命周期探针，公开Resou
     scoped(&self, owner: Entity) -> Self
         行为：共享publish/public，为当前Entity取得独立存活scope；SourcesClosing和Removed时退休该scope。
     update_public(&self, owner: Entity, value: AgentPublicUpdate)
-        行为：scope仍存活才执行public回调，工具、包装器、模型、Driver状态和通知通过此入口仅提交独立于World的纯公共值。
+        行为：scope仍存活才执行public回调，工具、包装器、模型、同步载荷和通知通过此入口仅提交独立于World的纯公共值。
     notify(&self, world: &mut World, owner: Entity, kind: AgentUpdateKind) -> Vec<AgentObservationWait>
         行为：调用装配方注入的回调，客户端及其他core由装配方接入；普通Changed及Removed返回空等待集合。
     impl Resource + Clone
 
 WorldAgentExt：Agent状态和回合的统一更新入口
-    agent_set_driver_state(&mut self, entity: Entity, state: Option<Value>) -> Result<(), AgentError>
-        行为：调用方须先验证真实创建任务执行身份。取public_context，Some值经validate_public_json；仅Option变化时克隆到Agent.driver_state，再调用context.update_public(entity, DriverState(state))。该入口仅发布DriverState，Changed用于生命周期等更新。None清除。
+    agent_set_sync_payload(&mut self, entity: Entity, payload: Option<Value>) -> Result<(), AgentError>
+        行为：调用方须先验证真实创建任务执行身份。取public_context，Some值经validate_public_json；仅Option变化时克隆到Agent.sync_payload，再调用context.update_public(entity, SyncPayload(payload))。该入口仅发布SyncPayload，Changed用于生命周期等更新。None清除。
     agent_notify(&mut self, entity: Entity, value: Value) -> Result<(), AgentError>
         行为：取public_context并validate_public_json，每次成功均调用context.update_public(entity, Notification(value))。通知只实时投递，独立于Changed。
     agent_ready(&mut self, entity: Entity) -> Result<(), AgentError>
@@ -104,7 +104,7 @@ Agent：Agent自身运行组件
     parent: Entity--实际创建者，Workspace或Agent实体；完整Entity包含generation
     task_id: String--创建者parent的ToolTasks中实际启动任务id，与模型call_id分属两种标识
     creator_execution_id: Option<String>--new时None，仅创建时从绑定任务取得
-    driver_state: Option<Value>--new时None，仅当前运行实例持有
+    sync_payload: Option<Value>--new时None，仅当前运行实例持有
     instance: String--本次Agent运行的唯一身份，用于迟到结果校验
     project_root: PathBuf--Driver传入并经校验的完整实际工作目录
     state: AgentState--启动、运行、关闭
@@ -126,7 +126,7 @@ Agent：Agent自身运行组件
         行为：返回parent及task_id，仅凭这两个字段定位真实创建任务。
     with_creator_execution_id(mut self, execution_id: String) -> Self--写入Some(execution_id)并返回自身
     creator_execution_id(&self) -> Option<&str>--借用已记录执行身份
-    driver_state(&self) -> Option<Value>--克隆当前状态
+    sync_payload(&self) -> Option<Value>--克隆当前同步载荷
     mark_ready(&mut self) -> Result<bool, AgentError>--crate私有
         行为：Starting转为Running并将ready槽位置为Ready；Running重复调用成功；Closing返回StateRejected。公开修改经WorldAgentExt调用，在释放组件借用后通知探针。
     begin_close(&mut self) -> bool--crate私有
@@ -315,7 +315,7 @@ AgentReadyState：Clone + Copy
     Pending | Ready | Closed
 
 AgentPublicUpdate
-    DriverState(Option<Value>) | Notification(Value) | MemoryChanged(u64) | Tools(Vec<PublicToolInfo>) | Wrappers(Vec<(String, PathBuf)>) | Wrapper(Option<String>) | Model(Option<PublicModelInfo>)
+    SyncPayload(Option<Value>) | Notification(Value) | MemoryChanged(u64) | Tools(Vec<PublicToolInfo>) | Wrappers(Vec<(String, PathBuf)>) | Wrapper(Option<String>) | Model(Option<PublicModelInfo>)
 PublicToolInfo
     alias: String
     script_path: PathBuf
@@ -397,7 +397,7 @@ World
     │   ├── task_id、instance、session_identity: String
     │   ├── creator_execution_id: Option<String>
     │   ├── memory_revision: Arc<AtomicU64>
-    │   ├── driver_state: Option<Value>
+    │   ├── sync_payload: Option<Value>
     │   ├── session_extension: Option<String>
     │   ├── session_persistence: Option<AgentSessionPersistence> → AgentStorage克隆（plugin注入）
     │   ├── project_root: PathBuf

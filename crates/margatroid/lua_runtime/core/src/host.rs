@@ -463,7 +463,7 @@ pub enum HostOperation {
     StartTurn,
     FinishTurn(String),
     Ready,
-    SetDriverState(Option<Value>),
+    SetSyncPayload(Option<Value>),
     Notify(Value),
 }
 
@@ -531,9 +531,9 @@ fn operation(
         ("turn_start", []) => StartTurn,
         ("turn_finish", [Text(t)]) => FinishTurn(text(t)?),
         ("agent_ready", []) => Ready,
-        ("agent_set_driver_state", [Nil]) => SetDriverState(None),
-        ("agent_set_driver_state", [v @ Table(_)]) => {
-            SetDriverState(Some(data::from_lua(lua, v.clone())?))
+        ("agent_set_sync_payload", [Nil]) => SetSyncPayload(None),
+        ("agent_set_sync_payload", [v @ Table(_)]) => {
+            SetSyncPayload(Some(data::from_lua(lua, v.clone())?))
         }
         ("agent_notify", [v @ Table(_)]) => Notify(data::from_lua_object(lua, v.clone())?),
         _ => return Err(invalid()),
@@ -590,10 +590,10 @@ macro_rules! decode_host_action {
             StartTurn => Some($action::StartTurn),
             FinishTurn(turn) => Some($action::FinishTurn(turn)),
             Ready => Some($action::Ready),
-            SetDriverState(state)
+            SetSyncPayload(state)
                 if state.as_ref().is_none_or(|v| v.is_object() || v.is_array()) =>
             {
-                Some($action::SetDriverState(state))
+                Some($action::SetSyncPayload(state))
             }
             Notify(value) if value.is_object() => Some($action::Notify(value)),
             _ => None,

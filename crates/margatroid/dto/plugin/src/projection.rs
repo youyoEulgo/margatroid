@@ -55,7 +55,7 @@ pub(crate) fn agents(world: &World) -> Vec<AgentStateDto> {
         .filter_map(|entity| {
             let agent = world.get_component::<Agent>(entity)?;
             Some(AgentStateDto {
-                driver_state: agent.driver_state(),
+                sync_payload: agent.sync_payload(),
                 address: address(world, entity)?,
                 workspace: address(world, agent.workspace())?,
                 creator: AgentCreatorDto {

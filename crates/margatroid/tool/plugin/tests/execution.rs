@@ -458,8 +458,8 @@ fn worker_message_references_and_explicit_calls() {
             }
             HostAction::Materialize(msg)=> msg.export_json().map(HostOutput::Value).map_err(|e|MessageFailure::new("ReadFailed",e)),
             HostAction::Notify(v) => {assert_eq!(v,json!({"done":true}));Ok(HostOutput::Value(Value::Null))},
-            HostAction::SetDriverState(Some(v)) => {assert_eq!(v,json!([1,2]));Ok(HostOutput::Value(Value::Null))},
-            HostAction::SetDriverState(None) => Ok(HostOutput::Value(Value::Null)),
+            HostAction::SetSyncPayload(Some(v)) => {assert_eq!(v,json!([1,2]));Ok(HostOutput::Value(Value::Null))},
+            HostAction::SetSyncPayload(None) => Ok(HostOutput::Value(Value::Null)),
             other => panic!("unexpected action {other:?}"),
         };
         call.reply.send(result).unwrap();
@@ -473,8 +473,8 @@ fn worker_message_references_and_explicit_calls() {
             local msg = agent:run(exc.message:materialize(refs[-1]))
             assert(msg:kind()=='user' and msg:content()=='input')
             assert(not msg:has_data() and not msg:has_reasoning())
-            agent:run(exc.driver:set_state({1,2}))
-            agent:run(exc.driver:set_state(nil))
+            agent:run(exc.driver:set_sync_payload({1,2}))
+            agent:run(exc.driver:set_sync_payload(nil))
             agent:run(exc.driver:notify({done=true}))
             local fields=msg:to_table()
             fields.content='changed'

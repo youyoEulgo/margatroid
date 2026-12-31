@@ -38,7 +38,7 @@ DTO层把网络请求接到Margatroid的领域接口，并将领域状态转换�
 | 回合 | Agent地址和turn |
 | 任务 | Agent地址、task_id及保留输出窗口 |
 | 推理分片与成功生成结果 | generation和tag |
-| Driver 状态 | `agent.res`、`agent.sync` 每项必有 `driver_state`，可为 `null` |
+| 同步载荷 | `agent.res`、`agent.sync` 每项必有 `sync_payload`，可为 `null` |
 | Driver 通知 | `agent.driver.notify` 按地址一次性交付 `value` |
 | 记忆变更 | `agent.block.sync` 只按地址通知 `revision` |
 | 日志 | 实际提交序号 |

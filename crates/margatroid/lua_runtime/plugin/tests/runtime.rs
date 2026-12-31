@@ -205,7 +205,7 @@ impl Fixture {
                         | HostAction::Snapshot { .. }
                         | HostAction::Snapshots
                         | HostAction::Restore { .. }
-                        | HostAction::SetDriverState(_)
+                        | HostAction::SetSyncPayload(_)
                         | HostAction::Notify(_) => Ok(HostOutput::Value(json!(null))),
                         HostAction::ConfigSet { .. } => Ok(HostOutput::Value(json!(true))),
                         HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
@@ -672,7 +672,7 @@ async fn host_bridge_preserves_empty_arrays_nulls_and_rejects_mixed_sparse_cycli
 }
 
 #[tokio::test]
-async fn driver_state_notifications_and_snapshot_arguments() {
+async fn sync_payload_notifications_and_snapshot_arguments() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
     let instance = fixture
         .start(
@@ -680,8 +680,8 @@ async fn driver_state_notifications_and_snapshot_arguments() {
         local agent,exc=margatroid:current_agent(),margatroid.execution
         local a,b,s=exc.driver,exc.block,exc.snapshot
         for _, invalid in ipairs({
-            function() a:set_state() end,
-            function() a:set_state(42) end,
+            function() a:set_sync_payload() end,
+            function() a:set_sync_payload(42) end,
             function() a:notify({1,2}) end,
             function() b:create('ctx', {}) end,
             function() b:create({'a', 1}) end,
@@ -692,8 +692,8 @@ async fn driver_state_notifications_and_snapshot_arguments() {
             function() s:restore(-1) end,
         }) do assert(not pcall(invalid)) end
         local function run(command) assert(agent:run(command)==true) end
-        run(a:set_state({step=1}))
-        run(a:set_state(nil))
+        run(a:set_sync_payload({step=1}))
+        run(a:set_sync_payload(nil))
         run(a:notify({}))
         run(b:create('ctx'))
         run(s:create())
@@ -713,9 +713,9 @@ async fn driver_state_notifications_and_snapshot_arguments() {
         matches!(&calls[8].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [execution_core::BlockOperation::Create { blocks }] if blocks == &["a", "b", "a"]))
     );
     assert!(
-        matches!(&calls[0].action, HostAction::SetDriverState(Some(v)) if *v == json!({"step":1}))
+        matches!(&calls[0].action, HostAction::SetSyncPayload(Some(v)) if *v == json!({"step":1}))
     );
-    assert!(matches!(calls[1].action, HostAction::SetDriverState(None)));
+    assert!(matches!(calls[1].action, HostAction::SetSyncPayload(None)));
     assert!(matches!(&calls[2].action, HostAction::Notify(v) if *v == json!({})));
     assert!(
         matches!(&calls[3].action, HostAction::BlockTransaction(ops) if matches!(ops.as_slice(), [execution_core::BlockOperation::Create { blocks }] if blocks == &["ctx"]))

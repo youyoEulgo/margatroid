@@ -59,7 +59,7 @@ import { useTranscript } from "@/lib/transcript";
 import { buildConversationMessages, buildTranscriptNodes } from "@/lib/conversationDisplay";
 import { formatRecordTime } from "@/lib/time";
 import { compactTokenNumber, usageMetrics } from "@/lib/usage";
-import { conversationStatus, driverStateLabel } from "@/lib/driverState";
+import { conversationStatus, syncPayloadLabel } from "@/lib/syncPayload";
 import {
   IMAGE_ACCEPT,
   importImage,
@@ -92,7 +92,7 @@ const {
   selectedAgentIdle,
   abortPending,
   selectedAgentWorking,
-  selectedDriverState,
+  selectedSyncPayload,
   selectedDriverErrors,
   selectedCanContinue,
   sidebarTree,
@@ -108,7 +108,7 @@ const {
 const canAbortTurn = computed(() => store.canAbortTurn);
 const processPlaceholder = computed(() =>
   conversationStatus(
-    selectedDriverState.value,
+    selectedSyncPayload.value,
     selectedAgentWorking.value,
     visibleMessages.value.at(-1),
   ),
@@ -872,7 +872,7 @@ async function copyMessage(message: ConversationEntry) {
             v-message-in
             class="message-row message-row--tag"
             role="status"
-            :title="driverStateLabel(selectedDriverState)"
+            :title="syncPayloadLabel(selectedSyncPayload)"
           >
             <div class="message-body message-disclosure message-tag-group">
               <span class="process-placeholder">{{ processPlaceholder }}</span>

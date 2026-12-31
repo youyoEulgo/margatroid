@@ -109,7 +109,7 @@ export interface AgentState {
   wrappers: string[];
   model?: AgentModel | null;
   error?: ProtocolError | null;
-  driver_state?: unknown;
+  sync_payload?: unknown;
 }
 export interface LogRecord {
   timestamp_millis: number;
@@ -178,7 +178,7 @@ export interface AgentInfo {
   wrapper: string | null;
   model: AgentModel | null;
   error: ProtocolError | null;
-  driver_state: unknown;
+  sync_payload: unknown;
 }
 export interface AgentTarget {
   address: string;
@@ -592,7 +592,7 @@ const agentInfo = (v: unknown): boolean =>
   isRecord(v) &&
   exactKeys(v, [
     'address', 'workspace', 'creator', 'status', 'tools', 'wrappers', 'wrapper', 'model', 'error',
-    'driver_state',
+    'sync_payload',
   ]) &&
   target(v) &&
   nodePath(v.workspace) &&
@@ -602,7 +602,7 @@ const agentInfo = (v: unknown): boolean =>
   identifier(v.creator.task_id) &&
   ['starting', 'running', 'closing'].includes(String(v.status)) &&
   errorOrNull(v.error) &&
-  'driver_state' in v &&
+  'sync_payload' in v &&
   Array.isArray(v.tools) &&
   v.tools.every(
     (t) =>

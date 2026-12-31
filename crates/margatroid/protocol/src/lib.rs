@@ -866,7 +866,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                         item,
                         &[
                             "creator",
-                            "driver_state",
+                            "sync_payload",
                             "wrappers",
                             "wrapper",
                             "model",
@@ -1162,7 +1162,7 @@ fn validate_internal_message_fields(value: &Value) -> Result<(), ProtocolError> 
             for (key, item) in fields {
                 if !matches!(
                     key.as_str(),
-                    "driver_state"
+                    "sync_payload"
                         | "tool_arguments"
                         | "input_schema"
                         | "binding"

@@ -39,8 +39,8 @@ import {
   conversationStatus,
   driverErrorNotifications,
   driverErrorNotice,
-  driverStateLabel,
-} from '../lib/driverState';
+  syncPayloadLabel,
+} from '../lib/syncPayload';
 import { formatToolPayload } from '../lib/format';
 import { groupProcessEntries } from '../lib/processGroups';
 import { cacheHitRate, compactTokenNumber, usageMetrics } from '../lib/usage';
@@ -119,7 +119,7 @@ const agent: AgentInfo = {
     reasoning_effort: null,
   },
   error: null,
-  driver_state: null,
+  sync_payload: null,
 };
 interface Wire {
   type: string;
@@ -1393,7 +1393,7 @@ test('server parser enforces operation results, block sync, driver notify and st
   );
 });
 
-test('agent collection parser requires driver_state and rejects stale shapes', async () => {
+test('agent collection parser requires sync_payload and rejects stale shapes', async () => {
   const raw = JSON.parse(JSON.stringify(agent));
   const validRes = parseServerMessage(
     JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [raw] }),
@@ -1414,10 +1414,10 @@ test('agent collection parser requires driver_state and rejects stale shapes', a
     parseServerMessage(JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, sandboxes: raw.wrappers }] })),
     null,
   );
-  const noDriver = { ...raw };
-  delete noDriver.driver_state;
+  const noPayload = { ...raw };
+  delete noPayload.sync_payload;
   assert.equal(
-    parseServerMessage(JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [noDriver] })),
+    parseServerMessage(JSON.stringify({ type: 'agent.res', id: 'list-1', success: true, agents: [noPayload] })),
     null,
   );
   assert.equal(
@@ -1432,7 +1432,7 @@ test('agent collection parser requires driver_state and rejects stale shapes', a
   );
   assert.equal(
     parseServerMessage(
-      JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, driver_state: { phase: 'idle' } }] }),
+      JSON.stringify({ type: 'agent.sync', agents: [{ ...raw, sync_payload: { phase: 'idle' } }] }),
     )?.type,
     'agent.sync',
   );
@@ -1531,11 +1531,11 @@ test('agent.sync replaces the full active collection and status stays independen
   try {
     e.receive({ type: 'agent.turn.sync', address, turn: 'turn-9' });
     assert.equal(e.store.selectedAgentState?.turn, 'turn-9');
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, status: 'closing', driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, status: 'closing', sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.activeAgentInfos.length, 1);
     assert.equal(e.store.selectedAgentState?.status, 'closing');
     assert.equal(e.store.selectedAgentState?.turn, 'turn-9');
-    assert.equal(driverStateLabel(e.store.selectedAgentState?.driver_state), 'Driver failed');
+    assert.equal(syncPayloadLabel(e.store.selectedAgentState?.sync_payload), 'Driver failed');
   } finally {
     e.cleanup();
   }
@@ -1859,7 +1859,7 @@ test('compaction hides live summaries and publishes only the final folded entrie
     e.receive(blockSync(1));
     e.answerEvaluate([old, user('question')]);
     await e.tick();
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'compact' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'compact' } }] });
     const before = e.sent.length;
     e.receive(chunk(1, 'partial', '', 'gen-compact', tag));
     assert.equal(e.store.visibleMessages.length, 2);
@@ -1868,7 +1868,7 @@ test('compaction hides live summaries and publishes only the final folded entrie
     for (const revision of [2, 3, 4, 5]) e.receive(blockSync(revision));
     assert.equal(e.sent.length, before);
     assert.equal(e.store.visibleMessages.length, 2);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'idle' } }] });
     e.answerEvaluate([old, user('question'), summary]);
     await e.tick();
     const groups = groupProcessEntries(e.store.visibleMessages);
@@ -1883,9 +1883,9 @@ test('compaction hides live summaries and publishes only the final folded entrie
 test('leaving the compact phase re-checks the Block view', async () => {
   const e = await setup();
   try {
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'compact' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'compact' } }] });
     const before = e.sent.filter((x) => x.type === 'agent.evaluate').length;
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'idle' } }] });
     assert.equal(e.sent.filter((x) => x.type === 'agent.evaluate').length, before + 1);
   } finally {
     e.cleanup();
@@ -2265,7 +2265,7 @@ test('continue availability follows only the latest persisted window message', a
       address,
       value: { type: 'error', message: 'not a continuation signal' },
     });
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedCanContinue, false);
   } finally {
     e.cleanup();
@@ -2305,10 +2305,10 @@ test('continue is blocked while loading, failed to refresh, busy, compacting, or
     assert.equal(e.store.selectedCanContinue, true);
 
     for (const phase of ['inference', 'toolcall', 'retry', 'compact'] as const) {
-      e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase } }] });
+      e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase } }] });
       assert.equal(e.store.selectedCanContinue, false, `phase=${phase}`);
     }
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'idle' } }] });
     // Leaving compact triggers a fresh window read; continue stays blocked until it lands.
     assert.equal(e.store.selectedCanContinue, false);
     const reload = e.sent.at(-1)!;
@@ -2431,7 +2431,7 @@ test('empty or thinking-only temporary full is discarded without affecting conti
     // when the Driver leaves the active phase, without changing continue.
     e.receive(chunk(1, '', 'aborted thinking', 'gen-aborted'));
     assert.equal(e.store.visibleMessages.some((message) => message.id === 'gen-aborted'), true);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'idle' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'idle' } }] });
     assert.equal(e.store.visibleMessages.some((message) => message.id === 'gen-aborted'), false);
     assert.equal(e.store.selectedCanContinue, true);
   } finally {
@@ -3075,7 +3075,7 @@ test('workbench InfoPanel shows final Driver and context errors in the existing 
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     const value = {
       type: 'error',
@@ -3116,7 +3116,7 @@ test('workbench InfoPanel shows final Driver and context errors in the existing 
 
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'failed' } }],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     const error = e.store.selectedDriverErrors[0]!;
@@ -3206,7 +3206,7 @@ test('workbench uses wrapper naming and InfoPanel labels Wrappers', async () => 
 test('independent final notifications are not merged and render once per delivery', async () => {
   const e = await setup();
   try {
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     const sameError = { type: 'error', code: 'CompactFailed', message: 'manual compact failed' };
     e.receive({ type: 'agent.driver.notify', address, value: sameError });
     e.receive({ type: 'agent.driver.notify', address, value: sameError });
@@ -3257,7 +3257,7 @@ test('independent final notifications are not merged and render once per deliver
       assert.equal(alertRows().length, 4);
       e.receive({
         type: 'agent.sync',
-        agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+        agents: [{ ...agent, sync_payload: { phase: 'failed' } }],
       });
       await nextTick();
       await nextTick();
@@ -3275,7 +3275,7 @@ test('retry attempts only show the gray Retrying state and clear pending errors 
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive(chunk(1, 'partial', '', 'gen-attempt-1'));
     assert.equal(e.store.visibleMessages.length, 1);
@@ -3296,14 +3296,14 @@ test('retry attempts only show the gray Retrying state and clear pending errors 
       agents: [
         {
           ...agent,
-          driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
+          sync_payload: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
         },
       ],
     });
     assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(
       conversationStatus(
-        e.store.selectedDriverState,
+        e.store.selectedSyncPayload,
         e.store.selectedAgentWorking,
         e.store.visibleMessages.at(-1),
       ),
@@ -3312,7 +3312,7 @@ test('retry attempts only show the gray Retrying state and clear pending errors 
 
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive({
       type: 'agent.driver.notify',
@@ -3329,7 +3329,7 @@ test('retry attempts only show the gray Retrying state and clear pending errors 
       agents: [
         {
           ...agent,
-          driver_state: { phase: 'retry', attempt: 3, total: 5, delay_ms: 5000 },
+          sync_payload: { phase: 'retry', attempt: 3, total: 5, delay_ms: 5000 },
         },
       ],
     });
@@ -3338,19 +3338,19 @@ test('retry attempts only show the gray Retrying state and clear pending errors 
     // Recovery: neither pending retry error may survive as a false warning.
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive(chunk(1, 'answer', '', 'gen-attempt-3'));
     e.receive(full('gen-attempt-3', 'answer'));
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'idle' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'idle' } }],
     });
     assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(e.store.selectedDriverNotifications.length, 2);
     assert.ok(e.store.logs.filter((entry) => entry.level === 'ERROR').length >= 2);
     // A later failure without a new notify must not resurrect the old attempt.
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedDriverErrors.length, 0);
   } finally {
     e.cleanup();
@@ -3362,7 +3362,7 @@ test('retry exhaustion shows only the final failure reason', async () => {
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive({
       type: 'agent.driver.notify',
@@ -3379,14 +3379,14 @@ test('retry exhaustion shows only the final failure reason', async () => {
       agents: [
         {
           ...agent,
-          driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
+          sync_payload: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 },
         },
       ],
     });
     assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive({
       type: 'agent.driver.notify',
@@ -3401,7 +3401,7 @@ test('retry exhaustion shows only the final failure reason', async () => {
     });
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'failed' } }],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     assert.equal(
@@ -3420,7 +3420,7 @@ test('error notifications only retire the matching host generation stream', asyn
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive(chunk(1, '', 'old reasoning', 'gen-old'));
     e.receive(chunk(1, '', 'new reasoning', 'gen-new'));
@@ -3469,7 +3469,7 @@ test('error notifications only retire the matching host generation stream', asyn
     assert.equal(e.store.visibleMessages[0]?.content, 'new text');
 
     // Once the Driver settles on failed, only the latest pending reason is shown.
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     assert.equal(e.store.selectedDriverErrors[0]!.message, 'manual compact failed');
   } finally {
@@ -3491,7 +3491,7 @@ test('one-time final error stays visible across failed/idle, stream end and refr
     await e.tick();
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }, second],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }, second],
     });
     const error = {
       type: 'error',
@@ -3511,7 +3511,7 @@ test('one-time final error stays visible across failed/idle, stream end and refr
     assert.equal(e.sent.length, before);
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'failed' } }, second],
+      agents: [{ ...agent, sync_payload: { phase: 'failed' } }, second],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     assert.equal(e.store.selectedDriverErrors[0]?.message, error.message);
@@ -3519,10 +3519,10 @@ test('one-time final error stays visible across failed/idle, stream end and refr
 
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'idle' } }, second],
+      agents: [{ ...agent, sync_payload: { phase: 'idle' } }, second],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }, second] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: null }, second] });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     const beforeRefresh = e.sent.filter((wire) => wire.type === 'agent.evaluate').length;
     const refresh = e.store.refreshAgentView();
@@ -3546,8 +3546,8 @@ test('one-time final error stays visible across failed/idle, stream end and refr
     e.receive({
       type: 'agent.sync',
       agents: [
-        { ...agent, driver_state: { phase: 'failed' } },
-        { ...second, driver_state: { phase: 'failed' } },
+        { ...agent, sync_payload: { phase: 'failed' } },
+        { ...second, sync_payload: { phase: 'failed' } },
       ],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
@@ -3573,7 +3573,7 @@ test('failed generations drop temporary streams and never leave a Processing pla
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive(chunk(1, '', 'partial reasoning', 'gen-failed'));
     assert.equal(e.store.visibleMessages.length, 1);
@@ -3592,12 +3592,12 @@ test('failed generations drop temporary streams and never leave a Processing pla
     assert.equal(e.store.selectedDriverErrors.length, 0);
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'failed' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'failed' } }],
     });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     assert.equal(
       conversationStatus(
-        e.store.selectedDriverState,
+        e.store.selectedSyncPayload,
         e.store.selectedAgentWorking,
         e.store.visibleMessages.at(-1),
       ),
@@ -3615,17 +3615,17 @@ test('one-time error notifications are cleared and not replayed after reconnect'
   try {
     e.receive({
       type: 'agent.sync',
-      agents: [{ ...agent, driver_state: { phase: 'inference' } }],
+      agents: [{ ...agent, sync_payload: { phase: 'inference' } }],
     });
     e.receive({
       type: 'agent.driver.notify',
       address,
       value: { type: 'error', code: 'ResponseStatus', message: 'Insufficient Balance' },
     });
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedDriverErrors.length, 1);
     // Leave a pending retry error as well; reconnect must drop both.
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'inference' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'inference' } }] });
     e.receive({
       type: 'agent.driver.notify',
       address,
@@ -3658,7 +3658,7 @@ test('one-time error notifications are cleared and not replayed after reconnect'
     assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.equal(e.store.selectedDriverNotifications.length, 0);
     // Old pending errors are gone and cannot surface on a later failed phase.
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedDriverErrors.length, 0);
     assert.ok(
       !e.sent.slice(mark).some((wire) => wire.type === 'agent.message.send' || wire.type.startsWith('agent.block.')),
@@ -3668,11 +3668,11 @@ test('one-time error notifications are cleared and not replayed after reconnect'
   }
 });
 
-test('driver state and one-off notifications stay separate and clear on reconnect', async () => {
+test('sync payload and one-off notifications stay separate and clear on reconnect', async () => {
   const e = await setup();
   try {
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 } }] });
-    assert.equal(driverStateLabel(e.store.selectedDriverState), 'Retrying 2/5 · 5s');
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'retry', attempt: 2, total: 5, delay_ms: 5000 } }] });
+    assert.equal(syncPayloadLabel(e.store.selectedSyncPayload), 'Retrying 2/5 · 5s');
     e.receive({
       type: 'agent.driver.notify',
       address,
@@ -3686,10 +3686,10 @@ test('driver state and one-off notifications stay separate and clear on reconnec
     e.receive({ type: 'agent.driver.notify', address, value: { type: 'error', message: 'boom' } });
     assert.equal(e.store.selectedDriverNotifications.length, 1);
     assert.equal(e.store.selectedDriverErrors.length, 0);
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: null }] });
-    assert.equal(e.store.selectedDriverState, null);
-    assert.equal(driverStateLabel(e.store.selectedDriverState), '');
-    e.receive({ type: 'agent.sync', agents: [{ ...agent, driver_state: { phase: 'failed' } }] });
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: null }] });
+    assert.equal(e.store.selectedSyncPayload, null);
+    assert.equal(syncPayloadLabel(e.store.selectedSyncPayload), '');
+    e.receive({ type: 'agent.sync', agents: [{ ...agent, sync_payload: { phase: 'failed' } }] });
     assert.equal(e.store.selectedDriverErrors.length, 0);
     e.store.disconnect();
     assert.equal(e.store.selectedDriverNotifications.length, 0);
@@ -3962,7 +3962,7 @@ test('sidebar tree renders registrations and emits runtime targets without mutat
     wrappers: ['workspace_write', 'read_only'],
     model: agent.model,
     error: null,
-    driver_state: null,
+    sync_payload: null,
   };
   const temporaryAddress = '/demo/temp-1';
   const stoppedRegistration: WorkspaceSnapshot['agents'][number] = {

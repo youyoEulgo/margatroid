@@ -19,7 +19,7 @@ margatroid                      - margatroid
 Agent                           - address / run
 margatroid.execution            - exc
   message                       - eval / materialize
-  driver                        - ready / set_state / notify
+  driver                        - ready / set_sync_payload / notify
   config                        - get / set / delete
   inference                     - set_model / call
   tools                         - import / import_wrapper / set_wrapper / call
@@ -55,7 +55,7 @@ agent:run(archive)
 
 A transaction covers only the current Block index. It rolls back in full on failure and returns no intermediate results. Snapshots are committed separately and survive a rollback. Other commands can run between a snapshot and a transaction. The transaction also does not protect the input while you generate a summary beforehand. Do not automatically replay a transaction after `CommitUnknown`.
 
-Other supported commands are `exc.block:take`, `exc.snapshot:create/list/restore`, `exc.driver:ready/set_state/notify`, `exc.config:get/set/delete`, `exc.turn:start/finish`, `exc.inference:set_model`, and `exc.tools:import/import_wrapper/set_wrapper`. You cannot include these operations in a Block transaction.
+Other supported commands are `exc.block:take`, `exc.snapshot:create/list/restore`, `exc.driver:ready/set_sync_payload/notify`, `exc.config:get/set/delete`, `exc.turn:start/finish`, `exc.inference:set_model`, and `exc.tools:import/import_wrapper/set_wrapper`. You cannot include these operations in a Block transaction.
 
 Throughout this reference, `exc` stands for `margatroid.execution`. The result listed for each command is what `agent:run` returns. For evaluation and materialization, see [Message references](reference-messages.md#message-references).
 
@@ -248,9 +248,9 @@ local agent = margatroid:create_agent({
 })
 ```
 
-## exc.driver:set_state
+## exc.driver:set_sync_payload
 
-The task that created the Agent uses this command to publish its current Driver state. Clients read `driver_state` from [agent.res](reference-websocket.md#agentres) and [agent.sync](reference-websocket.md#agentsync).
+The task that created the Agent uses this command to publish its current Sync payload. Clients read `sync_payload` from [agent.res](reference-websocket.md#agentres) and [agent.sync](reference-websocket.md#agentsync).
 
 Lua -> host
 
@@ -262,7 +262,7 @@ Result: `true`. Raises [HostError](#hosterror) on failure.
 Example:
 
 ```lua
-agent:run(exc.driver:set_state({phase = "idle"}))
+agent:run(exc.driver:set_sync_payload({phase = "idle"}))
 ```
 
 ## exc.driver:ready

@@ -2131,7 +2131,7 @@ async fn only_the_creator_can_publish_state_and_notifications() {
     let owner = f.owner;
     let publish = |action| gateway.host(source.clone(), owner, Default::default(), action);
     for action in [
-        Host::SetDriverState(Some(state.clone())),
+        Host::SetSyncPayload(Some(state.clone())),
         Host::Notify(event.clone()),
     ] {
         assert_eq!(
@@ -2140,15 +2140,15 @@ async fn only_the_creator_can_publish_state_and_notifications() {
         );
         drive(&mut f.app, publish(action)).await.unwrap();
     }
-    assert_eq!(f.agent().driver_state(), Some(state.clone()));
-    drive(&mut f.app, publish(Host::SetDriverState(None)))
+    assert_eq!(f.agent().sync_payload(), Some(state.clone()));
+    drive(&mut f.app, publish(Host::SetSyncPayload(None)))
         .await
         .unwrap();
-    assert!(f.agent().driver_state().is_none());
-    use agent_core::AgentPublicUpdate::{DriverState, Notification};
+    assert!(f.agent().sync_payload().is_none());
+    use agent_core::AgentPublicUpdate::{SyncPayload, Notification};
     assert!(matches!(
         updates.lock().unwrap().as_slice(),
-        [DriverState(Some(value)), Notification(notice), DriverState(None)]
+        [SyncPayload(Some(value)), Notification(notice), SyncPayload(None)]
             if value == &state && notice == &event
     ));
 }
@@ -2637,7 +2637,7 @@ async fn launch_driver(fixture: &mut Fixture, name: &str) -> ToolTaskHandle {
         Some(task.execution_id())
     );
     assert_eq!(
-        fixture.agent().driver_state(),
+        fixture.agent().sync_payload(),
         Some(json!({"phase":"idle"}))
     );
     for name in ["recent", "compact", "history", "compact_saved"] {
@@ -3006,7 +3006,7 @@ async fn real_driver_continues_after_interruptions_without_persisting_thinking_o
             }))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while f.agent().driver_state() != Some(json!({"phase":if index==1 {"failed"}else{"idle"}}))
+        while f.agent().sync_payload() != Some(json!({"phase":if index==1 {"failed"}else{"idle"}}))
             || f.agent().turn().is_some()
         {
             f.app.tick();
@@ -3156,7 +3156,7 @@ async fn real_driver_recovers_missing_and_cleaned_targets_in_a_mixed_batch() {
         .send(Ok(response()))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while f.agent().turn().is_some() || f.agent().driver_state() != Some(json!({"phase":"idle"})) {
+    while f.agent().turn().is_some() || f.agent().sync_payload() != Some(json!({"phase":"idle"})) {
         f.app.tick();
         tokio::task::yield_now().await;
         assert!(Instant::now() < deadline);
@@ -3273,7 +3273,7 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
         let request = recorded.lock().unwrap()[0].clone();
         assert!(request.tag.is_none());
         assert_eq!(
-            fixture.agent().driver_state(),
+            fixture.agent().sync_payload(),
             Some(json!({"phase":"inference"}))
         );
         assert_driver_input(&fixture.read("recent").await, "hello");
@@ -3329,7 +3329,7 @@ async fn bundled_driver_notifies_recoverable_errors_but_stops_on_unconfirmed_cle
         let phase = if retry { "idle" } else { "failed" };
         let deadline = Instant::now() + Duration::from_secs(10);
         while fixture.agent().turn().is_some()
-            || fixture.agent().driver_state() != Some(json!({"phase":phase}))
+            || fixture.agent().sync_payload() != Some(json!({"phase":phase}))
         {
             fixture.app.tick();
             assert!(Instant::now() < deadline);

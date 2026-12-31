@@ -19,7 +19,7 @@ margatroid                      - margatroid
 Agent                           - address / run
 margatroid.execution            - exc
   message                       - eval / materialize
-  driver                        - ready / set_state / notify
+  driver                        - ready / set_sync_payload / notify
   config                        - get / set / delete
   inference                     - set_model / call
   tools                         - import / import_wrapper / set_wrapper / call
@@ -55,7 +55,7 @@ agent:run(archive)
 
 事务只覆盖当前 Block 索引，失败整体回滚，不返回中间结果。快照独立提交，不随事务撤销。快照与事务之间可以有其他命令；事务也不保护此前生成摘要期间的输入。遇到 `CommitUnknown` 不要自动重放。
 
-其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_state/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
+其他已支持的命令：`exc.block:take`、`exc.snapshot:create/list/restore`、`exc.driver:ready/set_sync_payload/notify`、`exc.config:get/set/delete`、`exc.turn:start/finish`、`exc.inference:set_model`、`exc.tools:import/import_wrapper/set_wrapper`。这些操作不能加入 Block 事务。
 
 下文 `exc` 指 `margatroid.execution`，命令条目中的返回值是 `agent:run` 的执行结果。求值与物化见[消息引用](reference-messages.md#消息引用)。
 
@@ -248,9 +248,9 @@ local agent = margatroid:create_agent({
 })
 ```
 
-## exc.driver:set_state
+## exc.driver:set_sync_payload
 
-创建任务发布当前 Agent 的 Driver 状态。客户端从 [agent.res](reference-websocket.md#agentres) 和 [agent.sync](reference-websocket.md#agentsync) 读取 `driver_state`。
+创建任务发布当前 Agent 的 同步载荷。客户端从 [agent.res](reference-websocket.md#agentres) 和 [agent.sync](reference-websocket.md#agentsync) 读取 `sync_payload`。
 
 Lua -> host
 
@@ -262,7 +262,7 @@ Lua -> host
 example:
 
 ```lua
-agent:run(exc.driver:set_state({phase = "idle"}))
+agent:run(exc.driver:set_sync_payload({phase = "idle"}))
 ```
 
 ## exc.driver:ready

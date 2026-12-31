@@ -282,7 +282,7 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
         HostAction::Clear {
             block: "notes".into(),
         },
-        HostAction::SetDriverState(Some(json!({"stage":"before-restart"}))),
+        HostAction::SetSyncPayload(Some(json!({"stage":"before-restart"}))),
     ] {
         drive_gateway(&mut app, host(action)).await.unwrap();
     }
@@ -290,7 +290,7 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
         app.world()
             .get_component::<Agent>(entity)
             .unwrap()
-            .driver_state(),
+            .sync_payload(),
         Some(json!({"stage":"before-restart"}))
     );
     let old_storage = app
@@ -320,7 +320,7 @@ async fn reopen_keeps_registered_identity_blocks_and_named_whole_agent_snapshot(
             .instance()
     );
     let restored_agent = app.world().get_component::<Agent>(second.entity()).unwrap();
-    assert_eq!(restored_agent.driver_state(), None);
+    assert_eq!(restored_agent.sync_payload(), None);
     assert_eq!(restored_agent.session_identity(), session_identity);
     assert_eq!(restored_agent.session_extension(), Some(extension.as_str()));
     let storage_session = storage_core::read_session_state(

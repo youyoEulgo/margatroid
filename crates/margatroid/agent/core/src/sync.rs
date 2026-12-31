@@ -91,7 +91,7 @@ pub(crate) fn publish_changed(world: &mut World, owner: Entity) {
 
 #[derive(Clone, Debug)]
 pub enum AgentPublicUpdate {
-    DriverState(Option<serde_json::Value>),
+    SyncPayload(Option<serde_json::Value>),
     Notification(serde_json::Value),
     MemoryChanged(u64),
     Tools(Vec<PublicToolInfo>),

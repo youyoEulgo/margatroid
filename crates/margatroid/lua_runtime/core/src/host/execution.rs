@@ -179,7 +179,7 @@ macro_rules! domains {
 domains! {
     Snapshot "snapshot" { "create" => "block_snapshot", "list" => "block_snapshots", "restore" => "block_restore" },
     Config "config" { "get" => "config_get", "set" => "config_set", "delete" => "config_delete" },
-    Driver "driver" { "ready" => "agent_ready", "set_state" => "agent_set_driver_state", "notify" => "agent_notify" },
+    Driver "driver" { "ready" => "agent_ready", "set_sync_payload" => "agent_set_sync_payload", "notify" => "agent_notify" },
     Inference "inference" { "call" => "inference", "set_model" => "inference_set_model" },
     Tools "tools" { "call" => "toolcall", "import" => "tools_import", "import_wrapper" => "tools_import_wrapper", "set_wrapper" => "tools_set_wrapper" },
     Turn "turn" { "start" => "turn_start", "finish" => "turn_finish" }

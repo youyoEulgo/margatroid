@@ -1435,7 +1435,7 @@ pub struct WorkspaceAgentInfoDto {
 #[serde(deny_unknown_fields)]
 pub struct AgentStateDto {
     #[serde(deserialize_with = "Option::deserialize")]
-    pub driver_state: Option<Value>,
+    pub sync_payload: Option<Value>,
     pub address: AddressDto,
     pub workspace: AddressDto,
 

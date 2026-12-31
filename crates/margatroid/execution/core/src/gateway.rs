@@ -19,7 +19,7 @@ pub enum HostAction {
     BlockTransaction(Vec<crate::BlockOperation>),
     Send(MessageSequence),
     DriverSend(Value),
-    SetDriverState(Option<Value>),
+    SetSyncPayload(Option<Value>),
     Notify(Value),
     Create {
         blocks: Vec<String>,

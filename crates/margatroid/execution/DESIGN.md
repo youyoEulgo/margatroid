@@ -108,7 +108,7 @@ gateway::settle(reply: Reply, permit: OperationPermit, outcome: Outcome)
 control::prepare(world: &mut World, target: Entity, storage: AgentStorage, source: &ExecutionSource, cancel: CancellationToken, action: HostAction) -> Result<Work, MessageFailure>
     行为：取目标Agent。Ready、StartTurn调用Agent入口。FinishTurn若有对应推理则等待wait_finished，提交Finish并等回复，否则直接agent_finish_turn。
         creator闭包按task_owner取ToolTasks句柄，核对creator_execution_id，要求任务取消标志和清理完成标志均为假。
-        SetDriverState、Notify要求creator有效且来源实体为agent.parent()、执行实例与句柄一致，校验失败时返回错误；分别调用agent_set_driver_state、agent_notify。
+        SetSyncPayload、Notify要求creator有效且来源实体为agent.parent()、执行实例与句柄一致，校验失败时返回错误；分别调用agent_set_sync_payload、agent_notify。
         Send、DriverSend要求目标为Running，取得creator句柄后在阻塞线程构造批次。Send要求序列已物化、至少一条且全为User，逐条转JSON；DriverSend将单个Value装入批次。
         检查取消后调用句柄send_batch，保留投递错误类别；线程失败返回CommitUnknown。
         SetModel解析校验InferenceParameters和ModelRoutes，通过AgentInferenceConfig.set或ModelObserverFactory创建并发布当前配置。
@@ -223,7 +223,7 @@ Invocation = Inference { turn: Option<String>, tag: Option<Map<String, Value>> }
 MessageInput = Messages(MessageSequence) | Expression(Expression)
 MessageAction = Evaluate(Expression) | Execute(Arc<Invocation>, MessageSequence)
 HostAction = Invoke{step:Invocation,input:MessageInput} | Materialize(MessageSequence) | BlockTransaction(Vec<BlockOperation>)
-    | Send(MessageSequence) | DriverSend(Value) | SetDriverState(Option<Value>) | Notify(Value)
+    | Send(MessageSequence) | DriverSend(Value) | SetSyncPayload(Option<Value>) | Notify(Value)
     | Create{blocks:Vec<String>} | Set{block,messages} | Append{block,messages} | Insert{block,index:i64,messages} | Remove{block,start:i64,end:i64}
     | BlockRead{block:String} | BlockEdit{block:String,index:u64,revision:String,messages:MessageSequence}
     | Clear{block} | Move{from,to} | Take{block} | Snapshot{name:Option<String>} | Snapshots | Restore{id:u64}

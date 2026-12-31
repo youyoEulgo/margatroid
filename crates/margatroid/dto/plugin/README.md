@@ -65,7 +65,7 @@ Agent 操作和 Driver UI 查询成功时直接交付强类型响应。Block 读
 
 工具状态投影保留alias、description、input_schema与script_path，并附带owner_task_id和binding。资源查询的driver与tool入口统一指向main.lua。
 
-状态按来源版本和当前快照投递，同一来源的连续更新可以合并。`DriverState` 更新 Agent 的 `driver_state`。`Notification` 与 `MemoryChanged` 独立于状态快照，经 `send_ordered` 分别发送一次性 `agent.driver.notify` 和 `agent.block.sync`。
+状态按来源版本和当前快照投递，同一来源的连续更新可以合并。`SyncPayload` 更新 Agent 的 `sync_payload`。`Notification` 与 `MemoryChanged` 独立于状态快照，经 `send_ordered` 分别发送一次性 `agent.driver.notify` 和 `agent.block.sync`。
 
 仅日志读取 Agent 存储的提交水位，按实际序号交付新增记录。Driver UI 和模型配置各自监控文件。
 

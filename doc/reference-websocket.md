@@ -1186,7 +1186,7 @@ server -> client
     - `workspace` : string · required <br>
       Absolute address of the Workspace that owns the Agent.
 
-    - `driver_state` : JSON · required · nullable <br>
+    - `sync_payload` : JSON · required · nullable <br>
       Status published by the Driver. Set to `null` initially and whenever the status is cleared.
 
     - `creator` : object · required <br>
@@ -1296,7 +1296,7 @@ success:
     {
       "address": "/demo/coder",
       "workspace": "/demo",
-      "driver_state": null,
+      "sync_payload": null,
       "creator": {
         "address": "/demo",
         "task_id": "task-001"
@@ -1369,7 +1369,7 @@ server -> client
     - `workspace` : string · required <br>
       Absolute address of the Workspace that owns the Agent.
 
-    - `driver_state` : JSON · required · nullable <br>
+    - `sync_payload` : JSON · required · nullable <br>
       Status published by the Driver. Set to `null` initially and whenever the status is cleared.
 
     - `creator` : object · required <br>
@@ -1467,7 +1467,7 @@ example:
     {
       "address": "/demo/coder",
       "workspace": "/demo",
-      "driver_state": null,
+      "sync_payload": null,
       "creator": {
         "address": "/demo",
         "task_id": "task-001"

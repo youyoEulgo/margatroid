@@ -393,7 +393,7 @@ mod mailbox_compaction {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["address"] == address && a["driver_state"]["phase"] == "failed")));
+                .any(|a| a["address"] == address && a["sync_payload"]["phase"] == "failed")));
         assert!(!frames
             .iter()
             .any(|f| f["type"] == "agent.message.full.sync" && f["address"] == address));
@@ -418,7 +418,7 @@ mod mailbox_compaction {
             }
         })
         .await
-        .expect("missing stream or Driver state")
+        .expect("missing stream or Sync payload")
     }
 
     async fn assert_abort_and_continue(socket: &mut Socket, seen: &mut Vec<Value>, address: &str) {
@@ -457,7 +457,7 @@ mod mailbox_compaction {
                 |f: &Value| {
                     f["type"] == "agent.sync"
                         && f["agents"].as_array().unwrap().iter().any(|a| {
-                            a["address"] == address && a["driver_state"]["phase"] == "idle"
+                            a["address"] == address && a["sync_payload"]["phase"] == "idle"
                         })
                 };
             wait_for_frame(socket, seen, start, idle).await;
@@ -776,7 +776,7 @@ mod mailbox_compaction {
                 .find(|agent| agent["address"] == address)
                 .unwrap();
             assert_eq!(unbound_agent["status"], "running");
-            assert_eq!(unbound_agent["driver_state"]["phase"], "idle");
+            assert_eq!(unbound_agent["sync_payload"]["phase"], "idle");
             assert_eq!(unbound_agent["wrapper"], Value::Null);
             let raw = request(
                 &mut socket,
@@ -1305,7 +1305,7 @@ mod mailbox_compaction {
                         &mut seen,
                     )
                     .await;
-                    if agents["agents"][0]["driver_state"]["phase"] == "idle" {
+                    if agents["agents"][0]["sync_payload"]["phase"] == "idle" {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1551,12 +1551,12 @@ mod mailbox_compaction {
                         < 0.000001
                 );
             }
-            assert_eq!(child_state["driver_state"]["phase"], "inference");
+            assert_eq!(child_state["sync_payload"]["phase"], "inference");
             assert!(seen.iter().any(|frame| frame["type"] == "agent.sync"
                 && frame["agents"].as_array().unwrap().iter().any(|agent| {
                     agent["address"] == address
-                        && agent["driver_state"]["phase"] == "retry"
-                        && agent["driver_state"]["attempt"] == 1
+                        && agent["sync_payload"]["phase"] == "retry"
+                        && agent["sync_payload"]["attempt"] == 1
                 })));
             let parent_recent = evaluate(&mut socket, &mut seen, &address, "recent").await;
             assert_eq!(parent_recent[0]["content"], "spawn subagent");
@@ -2157,7 +2157,7 @@ local function domain(service)
 end
 margatroid.execution={config=domain(margatroid.config),block=domain(margatroid.block),
  tools=domain(margatroid.tools),inference=domain(margatroid.inference),
- driver=domain({set_state=margatroid.agent.set_driver_state,ready=margatroid.agent.ready})}
+ driver=domain({set_sync_payload=margatroid.agent.set_sync_payload,ready=margatroid.agent.ready})}
 function agent:run(command)
  local value,err=command()
  if err then error(setmetatable(err,{__tostring=function(e) return e.message end})) end
@@ -2181,7 +2181,7 @@ local config = {{tools={{read_file='common'}},platform_tools=tools,wrappers={{}}
 local function ok() return true end
 local imports
 margatroid={{config={{get=function()return config end}},block={{create=ok}},
- agent={{ready=ok,set_driver_state=ok}},tools={{register=ok,set_wrapper=ok,
+ agent={{ready=ok,set_sync_payload=ok}},tools={{register=ok,set_wrapper=ok,
  import=function(_,locator,alias) table.insert(imports,alias..':'..locator);return true end}}}}
 {initialize}
 for family, expected in pairs({{unix='read_file:common,bash:unix', windows='read_file:common,pwsh:windows', other='read_file:common'}}) do
@@ -2210,7 +2210,7 @@ margatroid={{data={{null={{}}}},files={{read=function()error('resource fallback 
  return {{inference={{model='parent-route',temperature=0.35}},model={{context_window_tokens=4096}}}}
 end}}}}
 margatroid.config={{get=function() return config end,set=function(_,path) assert(path=='inference') return true end}}
-margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
+margatroid.agent.set_sync_payload=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=ok}}
 margatroid.block={{create=function(_,names) assert(type(names)=='table' and next(names)==nil) return true end}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias==nil) return true end}}
@@ -2259,7 +2259,7 @@ margatroid={{data={{null={{}}}},files={{read=function()error('unexpected resourc
  return parent
 end}}}}
 margatroid.config={{get=function() return child end,set=set}}
-margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle') return true end
+margatroid.agent.set_sync_payload=function(_,state) assert(state.phase=='idle') return true end
 margatroid.inference={{set_model=set_model}}
 margatroid.block={{create=function(_,names) assert(type(names)=='table' and next(names)==nil) return true end}}
 margatroid.tools={{set_wrapper=function(_,alias) assert(alias=='child-policy') return true end}}
@@ -2334,7 +2334,7 @@ margatroid.block={{create=function(_,names,...)
  assert(names==config.blocks and #names==4 and select('#',...)==0)
  return true
 end}}
-margatroid.agent.set_driver_state=function(_,state) assert(state.phase=='idle' and not ready) return true end
+margatroid.agent.set_sync_payload=function(_,state) assert(state.phase=='idle' and not ready) return true end
 margatroid.inference={{set_model=set_model}}
 margatroid.tools.set_wrapper=function(_,alias) assert(alias==nil) return true end
 margatroid.agent.ready=function() ready=true return true end

@@ -65,7 +65,7 @@ export default {
   'WebSocket endpoint': 'WebSocket 地址',
   'Connect': '连接',
   'Agent error': 'Agent 错误',
-  'Driver state': 'Driver 状态',
+  'Sync payload': '同步载荷',
   'Context': '上下文',
   'Model': '模型',
   'Thinking / effort': '思考模式 / 推理强度',

@@ -45,7 +45,7 @@ function retryLabel(retry: DriverRetryState): string {
     : t('Retrying');
 }
 
-export function driverStateLabel(value: unknown): string {
+export function syncPayloadLabel(value: unknown): string {
   const phase = driverPhase(value);
   if (!phase || phase === 'idle') return '';
   if (phase === 'inference') return t('Generating…');
@@ -89,7 +89,7 @@ export function conversationStatus(
   return t('Processing');
 }
 
-export function driverStateFailed(value: unknown): boolean {
+export function syncPayloadFailed(value: unknown): boolean {
   return driverPhase(value) === 'failed';
 }
 

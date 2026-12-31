@@ -1246,7 +1246,7 @@ fn agent_info(
         "task_id": agent.task_id(),
         "project_root": agent.project_root(),
         "state": state,
-        "driver_state": agent.driver_state(),
+        "sync_payload": agent.sync_payload(),
         "turn": agent.turn(),
         "inference": parameters,
         "model": model,

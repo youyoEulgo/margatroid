@@ -13,7 +13,7 @@ fn agent(world: &mut World) -> core_plugin::Entity {
 }
 
 #[test]
-fn driver_state_is_deduplicated_but_notifications_are_transient_and_repeatable() {
+fn sync_payload_is_deduplicated_but_notifications_are_transient_and_repeatable() {
     use agent_core::{AgentPublicUpdate::*, AgentUpdateContext};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
@@ -33,35 +33,35 @@ fn driver_state_is_deduplicated_but_notifications_are_transient_and_repeatable()
             captured.lock().unwrap().push(update);
         },
     ));
-    let state = json!({"progress": [1, 2]});
+    let payload = json!({"progress": [1, 2]});
     for _ in 0..2 {
         world
-            .agent_set_driver_state(entity, Some(state.clone()))
+            .agent_set_sync_payload(entity, Some(payload.clone()))
             .unwrap();
         world.agent_notify(entity, json!("ping")).unwrap();
     }
     assert_eq!(
-        world.get_component::<Agent>(entity).unwrap().driver_state(),
-        Some(state.clone())
+        world.get_component::<Agent>(entity).unwrap().sync_payload(),
+        Some(payload.clone())
     );
     world
-        .agent_set_driver_state(entity, Some(Value::Null))
+        .agent_set_sync_payload(entity, Some(Value::Null))
         .unwrap();
-    world.agent_set_driver_state(entity, None).unwrap();
-    world.agent_set_driver_state(entity, None).unwrap();
+    world.agent_set_sync_payload(entity, None).unwrap();
+    world.agent_set_sync_payload(entity, None).unwrap();
     assert_eq!(
-        world.get_component::<Agent>(entity).unwrap().driver_state(),
+        world.get_component::<Agent>(entity).unwrap().sync_payload(),
         None
     );
     world.agent_begin_close(entity).unwrap();
     assert!(world.agent_notify(entity, Value::Null).is_err());
     assert!(world
-        .agent_set_driver_state(entity, Some(Value::Null))
+        .agent_set_sync_payload(entity, Some(Value::Null))
         .is_err());
     assert!(matches!(updates.lock().unwrap().as_slice(), [
-        DriverState(Some(s)), Notification(a), Notification(b),
-        DriverState(Some(Value::Null)), DriverState(None)
-    ] if *s == state && a == "ping" && b == "ping"));
+        SyncPayload(Some(s)), Notification(a), Notification(b),
+        SyncPayload(Some(Value::Null)), SyncPayload(None)
+    ] if *s == payload && a == "ping" && b == "ping"));
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn public_json_limits_apply_before_mutation_or_publication() {
     ));
     let nested = (0..32).fold(Value::Null, |v, _| Value::Array(vec![v]));
     world
-        .agent_set_driver_state(entity, Some(nested.clone()))
+        .agent_set_sync_payload(entity, Some(nested.clone()))
         .unwrap();
     world
         .agent_notify(entity, Value::String("\n".repeat(32767)))
@@ -89,7 +89,7 @@ fn public_json_limits_apply_before_mutation_or_publication() {
         Value::String("\n".repeat(32768)),
     ] {
         let err = world
-            .agent_set_driver_state(entity, Some(value.clone()))
+            .agent_set_sync_payload(entity, Some(value.clone()))
             .unwrap_err();
         assert_eq!(err.kind, AgentErrorKind::InvalidRequest);
         assert_eq!(
@@ -98,7 +98,7 @@ fn public_json_limits_apply_before_mutation_or_publication() {
         );
     }
     assert_eq!(
-        world.get_component::<Agent>(entity).unwrap().driver_state(),
+        world.get_component::<Agent>(entity).unwrap().sync_payload(),
         Some(nested)
     );
     assert_eq!(*count.lock().unwrap(), 2);

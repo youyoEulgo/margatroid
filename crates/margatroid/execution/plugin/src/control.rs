@@ -77,14 +77,14 @@ pub(crate) fn prepare(
     };
     if matches!(
         action,
-        HostAction::SetDriverState(_) | HostAction::Notify(_)
+        HostAction::SetSyncPayload(_) | HostAction::Notify(_)
     ) {
         let handle = creator()?;
         if !matches!(source, execution_core::ExecutionSource::Entity{entity,instance:Some(id),..} if *entity==agent.parent() && id==handle.execution_id())
         {
             return Err(Failure::new(
                 "SourceInvalid",
-                "only the creating Driver may publish state",
+                "only the creating Driver may publish a sync payload or send notifications",
             ));
         }
     }
@@ -95,8 +95,8 @@ pub(crate) fn prepare(
                 world.agent_start_turn(target).map_err(failed)?.into(),
             )));
         }
-        HostAction::SetDriverState(state) => world
-            .agent_set_driver_state(target, state)
+        HostAction::SetSyncPayload(payload) => world
+            .agent_set_sync_payload(target, payload)
             .map_err(failed)?,
         HostAction::Notify(value) => world.agent_notify(target, value).map_err(failed)?,
         action @ (HostAction::Send(_) | HostAction::DriverSend(_)) => {

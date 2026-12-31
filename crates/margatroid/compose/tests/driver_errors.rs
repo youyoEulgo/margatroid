@@ -244,8 +244,8 @@ impl Commands {
                     .or_default()
                     .extend(rows(json!(messages)));
             }
-            SetDriverState(state) => {
-                self.visit("agent.set_driver_state")?;
+            SetSyncPayload(state) => {
+                self.visit("agent.set_sync_payload")?;
                 let state = state.unwrap();
                 assert!(state["phase"].is_string() && state.get("tag").is_none());
                 self.states.push(state);
@@ -618,7 +618,7 @@ async fn shipped_drivers_stop_at_each_execution_failure_and_host_logs_once() {
         for stage in [
             "block.append",
             "turn.start",
-            "agent.set_driver_state",
+            "agent.set_sync_payload",
             "agent.notify",
             "config.get",
             "eval soul",

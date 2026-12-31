@@ -99,7 +99,7 @@ function execute(argument)
                 script_path = resource_prefix .. "main.lua",
             }}})
         end
-        agent:run(exc.driver:set_state({phase = "idle"}))
+        agent:run(exc.driver:set_sync_payload({phase = "idle"}))
         agent:run(exc.driver:ready())
     end
 
@@ -115,7 +115,7 @@ function execute(argument)
     end
 
     local function phase(name)
-        agent:run(exc.driver:set_state({phase = name}))
+        agent:run(exc.driver:set_sync_payload({phase = name}))
     end
 
     local function report_failure(err)
@@ -216,7 +216,7 @@ function execute(argument)
                 code = err.kind, message = err.message, request_id = err.request_id, details = err.details,
                 attempt = attempt + 1, total = 5, delay_ms = delay_ms,
             })
-            agent:run(exc.driver:set_state({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
+            agent:run(exc.driver:set_sync_payload({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
             margatroid.time:sleep(delay_ms)
         end
         phase("failed")

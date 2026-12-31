@@ -267,7 +267,7 @@ WorkspaceAgentInfoDto
     previous_node_name: Option<String>
     previous_alias: Option<String>
 AgentStateDto
-    driver_state: Option<Value>--必填可空，按原始JSON值处理
+    sync_payload: Option<Value>--必填可空，按原始JSON值处理
     行为：status只接受starting/running/closing，turn通过独立消息提供。旧ready/working/restarting/failed枚举值触发校验错误。
     address: AddressDto
     workspace: AddressDto

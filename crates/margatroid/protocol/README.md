@@ -46,9 +46,9 @@
 | `agent.tool.import` | `alias`、`locator`（`tool:scope/name:tag`） | `true` |
 | `agent.tool.call` | `messages`、`turn?` | 工具结果消息数组 |
 
-`agent.config.read` 支持任意长度的 TOML，返回原文及其 SHA-256（`revision` 为 64 位小写十六进制）。`agent.config.update` 提交读取时的 `revision` 和替换全文；版本冲突时重新读取。更新允许空 TOML，上限为 1 MiB（按 UTF-8 字节计）。协议按原文传递配置。
+`agent.config.read` 返回有效配置生成的 TOML（读取不限长度）及其 SHA-256（`revision` 为 64 位小写十六进制）。`agent.config.update` 提交读取时的 `revision` 和编辑后的全文；版本冲突时重新读取。更新允许空 TOML，上限为 1 MiB（按 UTF-8 字节计）。只保存字段值变化，不保留注释和格式。删去字段与 `agent.config.delete` 一样会屏蔽默认值；Lua `exc.config:reset(path)` 移除覆盖或屏蔽，恢复继承。
 
-`agent.wrapper.set` 只切换运行时已导入的 wrapper，`null` 清除选择。配置文件保持原样。
+`agent.wrapper.set` 只切换运行时已导入的 wrapper，`null` 清除选择。Agent 配置覆盖保持原样。
 
 快照、列表及回档都以该 Agent 的全部 Block 为单位。`agent.block.read` 返回完整数组及同一版本的 `revision`（64 位小写十六进制字符串）。
 
@@ -115,7 +115,7 @@ assistant 的 stop_reason 仅表达 completed、tool_calls、length 和 content_
 
 `turn` 表示显式回合关联。四种消息都可带 Driver 自定义的 `tag` 对象。生成分片和完整帧的顶层 `tag` 必填可空；有标签时，完整帧中的 `message.tag` 与其一致。
 
-`agent.res` 和 `agent.sync` 的每个 Agent 都有 `driver_state`，缺省值为 `null`。`agent.driver.notify {address,value}` 原样交付 JSON。`agent.block.sync {address,revision}` 仅通知记忆变更，`revision` 是 u64 变更号，单个 Block 编辑使用独立的字符串版本。两者均省略请求 ID，只交付一次。读取内容使用 `agent.block.read` 或 `agent.evaluate`。
+`agent.res` 和 `agent.sync` 的每个 Agent 都有 `sync_payload`，缺省值为 `null`。`agent.driver.notify {address,value}` 原样交付 JSON。`agent.block.sync {address,revision}` 仅通知记忆变更，`revision` 是 u64 变更号，单个 Block 编辑使用独立的字符串版本。两者均省略请求 ID，只交付一次。读取内容使用 `agent.block.read` 或 `agent.evaluate`。
 
 `agent.log.req` 和 `agent.log.res` 按排他序号边界分页，结果升序返回。`agent.log.sync` 只发送新增日志。日志详情按服务端完整记录处理。`cargo test -p margatroid_protocol` 运行协议回归。
 

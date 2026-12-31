@@ -633,7 +633,7 @@ fn complete_workspace_agent_tool_and_execution_business_data_are_preserved() {
     let workspace = workspace_snapshot();
     let message: ServerMessage = serde_json::from_value(workspace.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), workspace);
-    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","wrappers":[],"wrapper":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":absolute("tools/read/main.lua"),"owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
+    let agent = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","sync_payload":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","wrappers":[],"wrapper":null,"model":null,"tools":[{"alias":"read","description":"Read","input_schema":{"type":"object"},"script_path":absolute("tools/read/main.lua"),"owner_task_id":null,"binding":{"opaque":true}}],"error":null}]});
     let message: ServerMessage = serde_json::from_value(agent.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), agent);
     for path in [
@@ -768,13 +768,13 @@ fn public_targets_reject_internal_vm_identity_fields() {
 
 #[test]
 fn agent_resources_and_public_model_fields_are_strict_and_nullable() {
-    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"wrappers":[{"alias":"read_only","path":absolute(&format!("wrappers/example/read-only/dev/{WRAPPER_ENTRY}"))}],"wrapper":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
+    let mut value = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","sync_payload":null,"creator":{"address":"/demo","task_id":"driver-fixture"},"status":"running","tools":[],"wrappers":[{"alias":"read_only","path":absolute(&format!("wrappers/example/read-only/dev/{WRAPPER_ENTRY}"))}],"wrapper":"read_only","model":{"id":"model-route","model":"model-name","provider":"openai","api_type":"responses","context_window_tokens":131072,"thinking":null,"reasoning_effort":"high"},"error":null}]});
     let message: ServerMessage = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), value);
     let mut state = value["agents"][0].clone();
-    state.as_object_mut().unwrap().remove("driver_state");
+    state.as_object_mut().unwrap().remove("sync_payload");
     assert!(serde_json::from_value::<margatroid_protocol::AgentStateDto>(state).is_err());
-    value["agents"][0]["driver_state"] = json!({"type":"compact","images":true});
+    value["agents"][0]["sync_payload"] = json!({"type":"compact","images":true});
     assert_eq!(
         json!(serde_json::from_value::<ServerMessage>(value.clone()).unwrap()),
         value
@@ -786,7 +786,7 @@ fn agent_resources_and_public_model_fields_are_strict_and_nullable() {
         agent.insert(old.into(), field);
         assert!(serde_json::from_value::<ServerMessage>(legacy).is_err());
     }
-    for field in ["creator", "driver_state", "wrappers", "wrapper", "model"] {
+    for field in ["creator", "sync_payload", "wrappers", "wrapper", "model"] {
         let mut missing = value.clone();
         missing["agents"][0].as_object_mut().unwrap().remove(field);
         assert!(serde_json::from_value::<ServerMessage>(missing).is_err());
@@ -1143,7 +1143,7 @@ fn model_file_requests_and_replies_keep_content_and_do_not_accept_a_client_path(
 
 #[test]
 fn agent_creator_is_a_workspace_or_agent_address_and_a_real_task_reference() {
-    let mut raw = json!({"type":"agent.sync","agents":[{"address":"/demo/parent/child","workspace":"/demo","driver_state":null,"creator":{"address":"/demo/parent","task_id":"tool:1:2:0"},"status":"running","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
+    let mut raw = json!({"type":"agent.sync","agents":[{"address":"/demo/parent/child","workspace":"/demo","sync_payload":null,"creator":{"address":"/demo/parent","task_id":"tool:1:2:0"},"status":"running","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
     let message: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(message).unwrap(), raw);
     raw["agents"][0]["creator"] = json!({"address":"/demo","task_id":"driver-task"});
@@ -1161,7 +1161,7 @@ fn agent_creator_is_a_workspace_or_agent_address_and_a_real_task_reference() {
 
 #[test]
 fn creator_cannot_be_null_or_missing() {
-    let valid = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
+    let valid = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","sync_payload":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
     assert!(serde_json::from_value::<ServerMessage>(valid.clone()).is_ok());
     let mut null = valid.clone();
     null["agents"][0]["creator"] = Value::Null;
@@ -1352,7 +1352,7 @@ fn workspace_registrations_are_strict_nullable_and_category_aware() {
 
 #[test]
 fn runtime_and_registration_states_cannot_be_confused() {
-    let base = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","driver_state":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
+    let base = json!({"type":"agent.sync","agents":[{"address":"/demo/coder","workspace":"/demo","sync_payload":null,"creator":{"address":"/demo","task_id":"driver-task"},"status":"starting","tools":[],"wrappers":[],"wrapper":null,"model":null,"error":null}]});
     for state in ["starting", "running", "closing"] {
         let mut v = base.clone();
         v["agents"][0]["status"] = json!(state);

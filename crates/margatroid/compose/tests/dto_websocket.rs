@@ -449,7 +449,7 @@ fn websocket_registration_operation_reply_uses_original_network_identity() {
 }
 
 #[test]
-fn classified_state_has_explicit_driver_state_without_embedded_history() {
+fn classified_state_has_explicit_sync_payload_without_embedded_history() {
     let mut harness = Harness::new();
     let mut socket = harness.connect();
     harness.register(&mut socket, "webui", "browser");
@@ -470,7 +470,7 @@ fn classified_state_has_explicit_driver_state_without_embedded_history() {
         value["type"] == "agent.sync" && value["agents"][0]["status"] == "closing"
     });
     assert!(state.get("histories").is_none());
-    assert_eq!(state["agents"][0].get("driver_state"), Some(&Value::Null));
+    assert_eq!(state["agents"][0].get("sync_payload"), Some(&Value::Null));
 }
 
 #[test]
@@ -2672,17 +2672,17 @@ fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
 }
 
 #[test]
-fn driver_state_is_replayable_but_notifications_and_memory_revisions_are_transient() {
+fn sync_payload_is_replayable_but_notifications_and_memory_revisions_are_transient() {
     let mut h = Harness::new();
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "driver-state");
     let state = json!({"type":"compact","data":true});
     h.app
         .world_mut()
-        .agent_set_driver_state(h.agent, Some(state.clone()))
+        .agent_set_sync_payload(h.agent, Some(state.clone()))
         .unwrap();
     h.next(&mut socket, |frame| {
-        frame["type"] == "agent.sync" && frame["agents"][0]["driver_state"] == state
+        frame["type"] == "agent.sync" && frame["agents"][0]["sync_payload"] == state
     });
     let notification = json!({"type":"error","message":"provider refused"});
     for _ in 0..2 {
@@ -2736,15 +2736,15 @@ fn driver_state_is_replayable_but_notifications_and_memory_revisions_are_transie
     );
     h.request(&mut late, "agent.req", "state", json!({}));
     assert_eq!(
-        h.next(&mut late, |v| v["id"] == "state")["agents"][0]["driver_state"],
+        h.next(&mut late, |v| v["id"] == "state")["agents"][0]["sync_payload"],
         state
     );
     h.app
         .world_mut()
-        .agent_set_driver_state(h.agent, None)
+        .agent_set_sync_payload(h.agent, None)
         .unwrap();
     let cleared = h.next(&mut socket, |v| v["type"] == "agent.sync");
-    assert_eq!(cleared["agents"][0].get("driver_state"), Some(&Value::Null));
+    assert_eq!(cleared["agents"][0].get("sync_payload"), Some(&Value::Null));
 }
 
 fn workspace_database(h: &Harness) -> WorkspaceDatabase {

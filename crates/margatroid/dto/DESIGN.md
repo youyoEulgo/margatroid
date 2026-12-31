@@ -45,7 +45,7 @@ replace_changed<T: PartialEq>(slot: &mut T, value: T) -> bool
 agent_sync_context(clients: Clients) -> AgentUpdateContext
     行为：创建AgentViews；AgentUpdateContext::new的World发布回调与public纯值回调共享同一AgentViews Arc。
         World回调更新Agent及turn快照；Installed安装任务和Tools观察，SourcesInstalled创建UI/记录/设置监控，SourcesClosing/Removed停止监控并返回完成等待。
-        public回调由owner定位地址和当前行。DriverState、Tools、Wrappers、Wrapper与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，独立于状态快照，编码失败记录诊断。
+        public回调由owner定位地址和当前行。SyncPayload、Tools、Wrappers、Wrapper与Model用replace_changed更新对应字段，变化时更新版本并publish；Notification(value)与MemoryChanged(revision)释放视图锁后分别encoded为AgentDriverNotify与AgentBlockSync，通过Clients.send_ordered按当前注册身份直投，独立于状态快照，编码失败记录诊断。
 resource_sync_bindings(context: AgentUpdateContext) -> ToolObserverFactory
     工具公开投影字段为alias、description、input_schema、script_path、owner_task_id及binding；入口字段script_path取ToolEntry的实际脚本路径。
     行为：for_owner取得context.scoped(owner)，将ToolEntry映射为AgentPublicUpdate::Tools交给同一public回调。
@@ -126,7 +126,7 @@ projection::address(world: &World, entity: Entity) -> Option<String>
 projection::workspace(world: &World, entity: Entity) -> Option<(WorkspaceInfoDto, u64)>
     行为：一次borrow数据库提交快照，投影metadata.alias与agents并返回同一revision；地址、project_root和运行state直接取自同一实体组件。投影仅读取内存快照和组件，独立于SQL查询。
 projection::agents(world: &World) -> Vec<AgentStateDto>
-    行为：读取当前Agent组件的workspace/state/driver_state()及已挂载的Tools、ToolTasks、推理公共信息；状态只取Starting/Running/Closing，独立于目录类别和任务returned。turn独立发布，creator取Agent.parent地址和task_id，运行会话取Agent.instance。error只投影parent任务的公开错误，Agent自身省略fault字段。
+    行为：读取当前Agent组件的workspace/state/sync_payload()及已挂载的Tools、ToolTasks、推理公共信息；状态只取Starting/Running/Closing，独立于目录类别和任务returned。turn独立发布，creator取Agent.parent地址和task_id，运行会话取Agent.instance。error只投影parent任务的公开错误，Agent自身省略fault字段。
 projection::turn(world: &World, entity: Entity) -> Option<AgentTurnStateDto>
 projection::tasks(address: String, tasks: Vec<ToolTaskSnapshot>) -> AgentTaskStateDto
     行为：仅服务req只读查询，从所属领域共享状态取得完整快照。观察、脚本cursor保持原状，sync和IO调查独立执行。

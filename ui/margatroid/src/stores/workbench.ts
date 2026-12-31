@@ -42,7 +42,7 @@ import {
   driverErrorNotice,
   driverPhase,
   type DriverErrorNotification,
-} from '@/lib/driverState';
+} from '@/lib/syncPayload';
 
 function normalizeTag(value: unknown): AgentTag | null {
   return isRecord(value) ? (value as AgentTag) : null;
@@ -807,7 +807,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const selectedAgentWorking = computed(
     () => selectedAgentReady.value && !!selectedAgentState.value?.turn,
   );
-  const selectedDriverState = computed(() => selectedAgentState.value?.driver_state ?? null);
+  const selectedSyncPayload = computed(() => selectedAgentState.value?.sync_payload ?? null);
   const selectedDriverNotifications = computed<DriverNotification[]>(() => {
     const address = selectedAgent.value;
     return address ? (driverNotifications.value.get(address) ?? []) : [];
@@ -849,7 +849,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     )
       return false;
     if (!selectedAgentIdle.value) return false;
-    const phase = driverPhase(selectedDriverState.value);
+    const phase = driverPhase(selectedSyncPayload.value);
     if (
       phase === 'inference' ||
       phase === 'toolcall' ||
@@ -2298,7 +2298,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       wrappers: a.wrappers.map((wrapper) => wrapper.alias),
       model: a.model,
       error: a.error,
-      driver_state: a.driver_state,
+      sync_payload: a.sync_payload,
     }));
     toolDefinitions.value = new Map(activeAgentInfos.value.map((a) => [`${a.address}`, a.tools]));
     for (const state of agentStates.value) {
@@ -2317,7 +2317,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     // Re-check the view once a compaction phase ends; the writes arrive as
     // several block.sync notifications and the final state is authoritative.
     for (const info of activeAgentInfos.value) {
-      const phase = driverPhase(info.driver_state);
+      const phase = driverPhase(info.sync_payload);
       const hadPrevious = previousDriverPhases.has(info.address);
       const previous = previousDriverPhases.get(info.address) ?? null;
       if (!hadPrevious || previous !== phase) {
@@ -2745,7 +2745,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       // Retire only the generation named by the host inference request id.
       if (notice.request_id) dropStreamGeneration(event.address, notice.request_id);
       const state = agentStates.value.find((candidate) => candidate.agent === event.address);
-      if (driverPhase(state?.driver_state) === 'failed') {
+      if (driverPhase(state?.sync_payload) === 'failed') {
         pendingDriverErrors.delete(event.address);
         const visible = visibleDriverErrors.value.get(event.address) ?? [];
         if (!visible.some((item) => item.id === notification.id))
@@ -2963,7 +2963,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     selectedAgentReady,
     selectedAgentIdle,
     selectedAgentWorking,
-    selectedDriverState,
+    selectedSyncPayload,
     selectedDriverNotifications,
     selectedDriverErrors,
     dismissDriverNotification,

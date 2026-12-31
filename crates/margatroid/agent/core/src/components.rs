@@ -17,7 +17,7 @@ pub struct Agent {
     pub(crate) parent: Entity,
     pub(crate) task_id: String,
     creator_execution_id: Option<String>,
-    pub(crate) driver_state: Option<serde_json::Value>,
+    pub(crate) sync_payload: Option<serde_json::Value>,
     pub(crate) instance: String,
     pub(crate) project_root: PathBuf,
     pub(crate) state: AgentState,
@@ -37,7 +37,7 @@ impl Agent {
             parent,
             task_id,
             creator_execution_id: None,
-            driver_state: None,
+            sync_payload: None,
             instance: crate::unique_id("agent"),
             project_root,
             state: AgentState::Starting,
@@ -84,8 +84,8 @@ impl Agent {
     pub fn creator_execution_id(&self) -> Option<&str> {
         self.creator_execution_id.as_deref()
     }
-    pub fn driver_state(&self) -> Option<serde_json::Value> {
-        self.driver_state.clone()
+    pub fn sync_payload(&self) -> Option<serde_json::Value> {
+        self.sync_payload.clone()
     }
     pub fn instance(&self) -> &str {
         &self.instance

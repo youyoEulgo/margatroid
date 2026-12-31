@@ -31,7 +31,7 @@ function hasTagField(tag: AgentTag | null | undefined, field: string): boolean {
 /**
  * Collapse tagged standard messages into Driver process groups keyed by
  * `tag.token`. Driver errors and retry phases now arrive through
- * `driver_state`/`agent.driver.notify`; tags are optional metadata and never
+ * `sync_payload`/`agent.driver.notify`; tags are optional metadata and never
  * required. Every entry stays ordered by the evaluated Block order.
  */
 export function groupProcessEntries(messages: ConversationEntry[]): TagGroupMessage[] {

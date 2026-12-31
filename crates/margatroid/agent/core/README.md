@@ -15,9 +15,9 @@
 - `AgentHandle` 将实体引用、ready 通知和异步关闭函数交给创建任务。
 - `AgentUpdateContext` 管理来源安装/关闭通知与公共信息更新，`scoped` 产生实例作用域。
 
-`WorldAgentExt::agent_set_driver_state(entity, state)` 是调用方验证创建任务身份后的写入口。`Agent::new` 将创建任务执行 ID 置为 None，身份缺失时验证失败。
+`WorldAgentExt::agent_set_sync_payload(entity, payload)` 是调用方验证创建任务身份后的写入口。`Agent::new` 将创建任务执行 ID 置为 None，身份缺失时验证失败。
 
-`Some(Value::Null)` 保存 JSON 空值，`None` 清除状态。`driver_state()` 返回副本，仅实际变化发布 `DriverState`。`agent_notify(entity, value)` 仅实时发布 `Notification`，相同内容也逐次投递。
+`Some(Value::Null)` 保存 JSON 空值，`None` 清除同步载荷。`sync_payload()` 返回副本，仅实际变化发布 `SyncPayload`。`agent_notify(entity, value)` 仅实时发布 `Notification`，相同内容也逐次投递。
 
 两个入口都要求 Starting 或 Running 且已安装 `AgentUpdateContext`。JSON 最多嵌套 32 层对象或数组，紧凑序列化后最多 64 KiB（含引号、转义和 UTF-8 字节）。超限时在状态更新和投递前返回 `InvalidRequest`。边界、去重和关闭时的错误见 `tests/turns.rs`。
 

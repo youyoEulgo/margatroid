@@ -282,8 +282,8 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                 Err(_) => tracing::warn!("failed to encode Agent notification"),
             };
             let changed = match value {
-                agent_core::AgentPublicUpdate::DriverState(value) => {
-                    replace_changed(&mut row.driver_state, value)
+                agent_core::AgentPublicUpdate::SyncPayload(value) => {
+                    replace_changed(&mut row.sync_payload, value)
                 }
                 agent_core::AgentPublicUpdate::Notification(value) => {
                     drop(view);

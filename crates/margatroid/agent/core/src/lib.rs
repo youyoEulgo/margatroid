@@ -36,10 +36,10 @@ pub(crate) fn unique_id(prefix: &str) -> String {
 }
 pub trait WorldAgentExt {
     /// The caller must first authenticate the creator task execution in this World borrow.
-    fn agent_set_driver_state(
+    fn agent_set_sync_payload(
         &mut self,
         entity: Entity,
-        state: Option<Value>,
+        payload: Option<Value>,
     ) -> Result<(), AgentError>;
     fn agent_notify(&mut self, entity: Entity, value: Value) -> Result<(), AgentError>;
     fn agent_state(&self, entity: Entity) -> Result<&AgentState, AgentError>;
@@ -105,21 +105,21 @@ fn public_context(world: &World, entity: Entity) -> Result<AgentUpdateContext, A
 }
 
 impl WorldAgentExt for World {
-    fn agent_set_driver_state(
+    fn agent_set_sync_payload(
         &mut self,
         entity: Entity,
-        state: Option<Value>,
+        payload: Option<Value>,
     ) -> Result<(), AgentError> {
         let context = public_context(self, entity)?;
-        if let Some(value) = &state {
+        if let Some(value) = &payload {
             validate_public_json(value)?;
         }
         let agent = self
             .get_component_mut::<Agent>(entity)
             .ok_or_else(missing)?;
-        if agent.driver_state != state {
-            agent.driver_state = state.clone();
-            context.update_public(entity, AgentPublicUpdate::DriverState(state));
+        if agent.sync_payload != payload {
+            agent.sync_payload = payload.clone();
+            context.update_public(entity, AgentPublicUpdate::SyncPayload(payload));
         }
         Ok(())
     }

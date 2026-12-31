@@ -137,7 +137,7 @@ function execute(argument)
     end
 
     agent:run(exc.block:create({"history", "compact", "recent"}))
-    agent:run(exc.driver:set_state({phase = "idle"}))
+    agent:run(exc.driver:set_sync_payload({phase = "idle"}))
     agent:run(exc.driver:ready())
     margatroid.task:return_result({address = agent.address, task_id = ctx.task_id})
 

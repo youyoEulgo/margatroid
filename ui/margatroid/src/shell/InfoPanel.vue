@@ -7,7 +7,7 @@ import { useWorkbenchStore } from '@/stores/workbench';
 import { isRecord } from '@/types/protocol';
 import { formatRecordTime } from '@/lib/time';
 import { cacheHitRate, formatTokenCount } from '@/lib/usage';
-import { driverStateLabel } from '@/lib/driverState';
+import { syncPayloadLabel } from '@/lib/syncPayload';
 
 const store = useWorkbenchStore();
 const {
@@ -68,7 +68,7 @@ const history = computed<InfoHistoryRow[]>(() =>
 );
 const hasOlder = computed(() => memoryHasOlder.value);
 const wrapperActive = computed(() => agent.value?.wrapper ?? null);
-const driverStateText = computed(() => driverStateLabel(agent.value?.driver_state));
+const syncPayloadText = computed(() => syncPayloadLabel(agent.value?.sync_payload));
 
 function payloadOf(message: InfoHistoryRow): Record<string, unknown> {
   return isRecord(message.payload) ? message.payload : {};
@@ -218,7 +218,7 @@ onMounted(async () => {
           <span>Wrapper</span><code>{{ wrapperActive ?? t('none') }}</code>
         </div>
         <div>
-          <span>{{ t('Driver state') }}</span><code>{{ driverStateText || t('idle') }}</code>
+          <span>{{ t('Sync payload') }}</span><code>{{ syncPayloadText || t('idle') }}</code>
         </div>
         <div>
           <span>{{ t('Context') }}</span

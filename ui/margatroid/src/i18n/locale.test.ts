@@ -10,11 +10,11 @@ import advanced from './zh-CN/advanced';
 import core from './zh-CN/core';
 import transcript from './zh-CN/transcript';
 import { collapsedGroupSummary } from '@/lib/conversationDisplay';
-import { driverStateLabel } from '@/lib/driverState';
+import { syncPayloadLabel } from '@/lib/syncPayload';
 
 test('locale changes update existing views without translating interpolated data', () => {
   const message = computed(() => t('Message {name}...', { name: 'Settings {name} $&' }));
-  const status = computed(() => driverStateLabel({ phase: 'retry', attempt: 1, total: 3 }));
+  const status = computed(() => syncPayloadLabel({ phase: 'retry', attempt: 1, total: 3 }));
   assert.equal(locale.value, 'en');
   assert.equal(message.value, 'Message Settings {name} $&...');
   assert.equal(status.value, 'Retrying 1/3');

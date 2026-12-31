@@ -11,7 +11,7 @@ Lua 任务通过创建请求得到 `AgentHandle`，等待 ready 后开展交互�
 - turn 是 Running 状态中的回合标识，开始返回当前或新建标识，结束和中止清除关联。
 - `AgentHandle` 提供实体标识、ready 等待与异步关闭能力。
 - `AgentUpdateContext` 将实体变化、公共工具/模型/包装器信息和来源生命周期交给装配层观察。
-- `agent.driver_state()` 读取当前实例的自定义 JSON，`agent:info` 返回 `driver_state`，默认值为 `null`。该状态仅驻内存，重启后清空。通知仅实时投递给当前公共探针。
+- `agent.sync_payload()` 读取当前实例的自定义 JSON，`agent:info` 返回 `sync_payload`，默认值为 `null`。该同步载荷仅驻内存，重启后清空。通知仅实时投递给当前公共探针。
 
 定位创建任务时，用 `agent.task_owner()` 取得 `(parent, task_id)`，从 `parent` 的 `ToolTasks` 调用 `get(task_id)`。发送输入前须确认 `agent.creator_execution_id() == Some(handle.execution_id())`，以区分同名任务的各次执行。
 
