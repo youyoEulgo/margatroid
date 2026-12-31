@@ -80,6 +80,7 @@ ClientMessage：请求入站枚举，每个variant均为type、id和message信�
     AgentStart { id: String, message: AgentStartInputDto }
     AgentStop { id: String, message: AgentTargetDto }
     AgentArchive { id: String, message: AgentArchiveInputDto }
+    AgentDatabaseUpgrade { id: String, message: AgentDatabaseUpgradeInputDto }
     AgentRename { id: String, message: AgentRenameDto }
     AgentReq { id: String, message: EmptyDto }
     AgentUiReq { id: String, message: AgentTargetDto }
@@ -126,6 +127,7 @@ ServerMessage：响应及同步出站枚举，type与其余字段均直接位于
     AgentStartResult { id: String, success: bool, error: Option<ProtocolErrorDto> }
     AgentStopResult { id: String, success: bool, error: Option<ProtocolErrorDto> }
     AgentArchiveResult { id: String, success: bool, error: Option<ProtocolErrorDto> }
+    AgentDatabaseUpgradeResult { id: String, success: bool, error: Option<ProtocolErrorDto> }
     AgentRes { id: String, success: bool, agents: Option<Vec<AgentStateDto>>, error: Option<ProtocolErrorDto> }
     AgentSync { agents: Vec<AgentStateDto> }
     AgentUiRes { id: String, success: bool, address: AddressDto, ui: Option<AgentUiBundleDto>, error: Option<ProtocolErrorDto> }
@@ -210,6 +212,12 @@ AgentStartInputDto：以mode为判别字段
 AgentArchiveInputDto
     workspace: AddressDto
     node_name: String--Workspace内唯一普通节点名
+AgentDatabaseUpgradeInputDto
+    workspace: AddressDto
+    agent_id: String--Workspace内持久登记记录id，不是节点名
+    from_version: i64--登记的database.version
+    to_version: i64--登记的database.current_version
+    行为：agent.database.upgrade由Workspace校验版本并执行。agent.database.upgrade.result成功仅含type/id/success，失败另含error。
 AgentTargetDto
     address: AddressDto
 AgentTurnAbortDto
@@ -266,6 +274,11 @@ WorkspaceAgentInfoDto
     tool_arguments: serde_json::Value
     previous_node_name: Option<String>
     previous_alias: Option<String>
+    database: AgentDatabaseInfoDto--workspace.res和workspace.sync中每条登记均必填
+AgentDatabaseInfoDto
+    version: Option<i64>--必填可空，无法取得版本时为null
+    current_version: i64
+    status: AgentDatabaseStatusDto--compatible/upgrade_required/newer/unsupported/unavailable
 AgentStateDto
     sync_payload: Option<Value>--必填可空，按原始JSON值处理
     行为：status只接受starting/running/closing，turn通过独立消息提供。旧ready/working/restarting/failed枚举值触发校验错误。

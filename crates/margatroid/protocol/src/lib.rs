@@ -131,6 +131,12 @@ pub fn parse_routed_message(text: &str) -> Result<(ClientMessage, Value), Protoc
             validate_address(&message.workspace, "workspace")?;
             validate_node_name(&message.node_name)?;
         }
+        ClientMessage::AgentDatabaseUpgrade { message, .. } => {
+            validate_address(&message.workspace, "workspace")?;
+            if !valid_request_id(&message.agent_id) {
+                return Err(invalid("invalid Agent record id"));
+            }
+        }
         ClientMessage::AgentTurnStart { message, .. }
         | ClientMessage::AgentConfigGet { message, .. }
         | ClientMessage::AgentConfigRead { message, .. }
@@ -585,6 +591,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                 | "agent.start.result"
                 | "agent.stop.result"
                 | "agent.archive.result"
+                | "agent.database.upgrade.result"
                 | "agent.rename.result"
                 | "workspace.create.result"
                 | "workspace.update.result"
@@ -810,6 +817,7 @@ pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> 
                                 "tool_arguments",
                                 "previous_node_name",
                                 "previous_alias",
+                                "database",
                             ],
                         )?;
                         let id = record["id"]

@@ -46,6 +46,12 @@ Agent 目录内的存储由 [Storage](../storage/README.md) 负责。
 创建、启动、删除与归档的完整运行案例见 [生命周期测试](plugin/tests/lifecycle.rs)。
 打开数据库时先校验 v1 schema，再恢复已登记的归档意图，最后返回句柄。
 
+## Agent 数据库版本
+
+工作区登记库仍为 v1。`WorkspaceRecordsSnapshot` 中各 Agent 的 `database` 来自其 `state.sqlite` 的 `PRAGMA user_version`，不写回登记表。`Existing` 在派发 Driver 前重新检查；版本不符或无法读取时拒绝启动。新建 Agent 才能初始化数据库。
+
+`UpgradeAgentDatabase` 针对停止的普通 Agent，按工作区实体、登记 ID 和用户确认的起止版本定位。升级期间持有节点操作凭证，拒绝并发归档或重复升级。管理目录的 `backups/<登记ID>-v<旧版本>-<随机后缀>/` 保存升级前的数据库、快照和原有节点配置。v11 升级采用已登记 Driver 入口同目录的 `setting.toml` 作为默认值。成功后发布新快照，启动仍须另行请求。
+
 ## 提交、归档与关闭
 
 `WorkspaceRecordsSnapshot` 同时携带 metadata 和全部 Agent 登记，revision 随实际提交变化递增。

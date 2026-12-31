@@ -23,6 +23,12 @@ pub(crate) fn workspace_agent(record: workspace_core::WorkspaceAgent) -> Workspa
         tool_arguments: record.tool_arguments,
         previous_node_name: record.previous_node_name,
         previous_alias: record.previous_alias,
+        database: AgentDatabaseInfoDto {
+            version: record.database.version,
+            current_version: record.database.current_version,
+            status: AgentDatabaseStatusDto::try_from(record.database.status)
+                .unwrap_or(AgentDatabaseStatusDto::Unavailable),
+        },
     }
 }
 pub(crate) fn workspace(world: &World, entity: Entity) -> Option<(WorkspaceInfoDto, u64)> {
@@ -146,5 +152,37 @@ pub(crate) fn tasks(address: String, tasks: Vec<tool_core::ToolTaskSnapshot>) ->
                 }),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn archived_registration_projects_database_without_a_running_agent() {
+        let mut record = workspace_core::WorkspaceAgent {
+            id: "record-1".into(),
+            parent_node: "/demo".into(),
+            node_name: None,
+            alias: None,
+            category: workspace_core::AgentCategory::Archived,
+            tool_path: "driver.lua".into(),
+            tool_arguments: json!({}),
+            directory_name: "record-1".into(),
+            runtime_name: "record-1".into(),
+            previous_node_name: Some("coder".into()),
+            previous_alias: None,
+            database: Default::default(),
+        };
+        record.database.version = Some(7);
+        record.database.current_version = 9;
+        record.database.status = "upgrade_required".into();
+        let projected = workspace_agent(record);
+        assert_eq!(
+            serde_json::to_value(projected.database).unwrap(),
+            json!({"version":7,"current_version":9,"status":"upgrade_required"})
+        );
     }
 }

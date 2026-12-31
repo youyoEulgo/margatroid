@@ -54,6 +54,10 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             "agent.archive",
             json!({"workspace":"/demo","node_name":"coder"}),
         ),
+        (
+            "agent.database.upgrade",
+            json!({"workspace":"/demo","agent_id":"record-1","from_version":1,"to_version":2}),
+        ),
         ("agent.req", json!({})),
         ("agent.ui.req", target()),
         ("agent.turn.req", target()),
@@ -142,7 +146,7 @@ fn all_client_types_round_trip_and_keep_request_ids() {
             json!({"address":"/demo/coder","id":1}),
         ),
     ];
-    assert_eq!(cases.len(), 41);
+    assert_eq!(cases.len(), 42);
     for (kind, payload) in cases {
         let request = parse(kind, payload).unwrap();
         assert_eq!(request.id(), "request-1");
@@ -524,6 +528,7 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
         "agent.start.result",
         "agent.stop.result",
         "agent.archive.result",
+        "agent.database.upgrade.result",
         "workspace.create.result",
         "workspace.delete.result",
         "workspace.rename.result",
@@ -561,7 +566,7 @@ fn all_server_types_round_trip_and_distinguish_sync_ids() {
     }
     cases.push(json!({"type":"agent.log.sync","address":"/demo/coder","records":[{"sequence":1,"created_at_ms":0,"level":"info","source":"driver","stage":"execute","message":"ready","details_json":null,"context_json":null,"origin":null,"raw_error":null,"traceback":null}]}));
     cases.push(json!({"type":"resource.res","id":"query","success":true,"resources":[]}));
-    assert_eq!(cases.len(), 32);
+    assert_eq!(cases.len(), 33);
     for raw in cases {
         let message: ServerMessage =
             serde_json::from_value(raw.clone()).unwrap_or_else(|e| panic!("{}: {e}", raw["type"]));
@@ -1099,7 +1104,13 @@ fn model_file_requests_and_replies_keep_content_and_do_not_accept_a_client_path(
         parse("model.config.update", json!({"content":"[[models]]"})).unwrap(),
         ClientMessage::ModelConfigUpdate { .. }
     ));
-    assert!(parse("model.config.req", json!({"path":absolute("tmp/other.toml")})).is_err());
+    assert!(
+        parse(
+            "model.config.req",
+            json!({"path":absolute("tmp/other.toml")})
+        )
+        .is_err()
+    );
     assert!(
         parse(
             "model.config.update",
@@ -1179,7 +1190,8 @@ fn workspace_snapshot() -> Value {
         "address":"/demo","alias":"Demo","project_root":absolute("project"),"status":"running",
         "agents":[{"id":"agent-1","parent_node":"/demo","node_name":"coder","alias":"Coder",
         "category":"normal","tool_path":absolute("tools/coder/main.lua"),"tool_arguments":{"node_name":"coder","path":"."},
-        "previous_node_name":null,"previous_alias":null}]
+        "previous_node_name":null,"previous_alias":null,
+        "database":{"version":1,"current_version":2,"status":"upgrade_required"}}]
     }]})
 }
 
@@ -1298,6 +1310,77 @@ fn workspace_creation_is_a_single_root_node_and_rejects_old_definition_shape() {
 }
 
 #[test]
+fn database_upgrade_targets_a_registration_and_returns_a_minimal_result() {
+    let kind = "agent.database.upgrade";
+    let valid = json!({"workspace":"/demo","agent_id":"record-1","from_version":1,"to_version":2});
+    for key in ["workspace", "agent_id", "from_version", "to_version"] {
+        let mut bad = valid.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(parse(kind, bad).is_err());
+    }
+    for (key, value) in [
+        ("workspace", json!("demo")),
+        ("agent_id", json!(" ")),
+        ("node_name", json!("coder")),
+        ("from_version", Value::Null),
+        ("from_version", json!(1.5)),
+        ("to_version", json!(i64::MAX as u64 + 1)),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        assert!(parse(kind, bad).is_err());
+    }
+    let failure =
+        json!({"type":"agent.database.upgrade.result","id":"r","success":false,"error":error()});
+    let response: ServerMessage = serde_json::from_value(failure.clone()).unwrap();
+    assert_eq!(serde_json::to_value(response).unwrap(), failure);
+    let mut bad = failure;
+    bad["success"] = json!(true);
+    assert!(serde_json::from_value::<ServerMessage>(bad.clone()).is_err());
+    bad.as_object_mut().unwrap().remove("error");
+    bad["data"] = json!({});
+    assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+}
+
+#[test]
+fn workspace_database_version_is_required_but_nullable() {
+    let mut snapshot = workspace_snapshot();
+    for (status, version) in [
+        ("compatible", Some(2)),
+        ("upgrade_required", Some(1)),
+        ("newer", Some(3)),
+        ("unsupported", Some(0)),
+        ("unavailable", None),
+    ] {
+        snapshot["workspaces"][0]["agents"][0]["database"] =
+            json!({"version":version,"current_version":2,"status":status});
+        let response = json!({"type":"workspace.res","id":"r","success":true,"workspaces":snapshot["workspaces"]});
+        for raw in [snapshot.clone(), response] {
+            let msg: ServerMessage = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(serde_json::to_value(msg).unwrap(), raw);
+        }
+    }
+    for key in ["version", "current_version", "status"] {
+        let mut bad = snapshot.clone();
+        bad["workspaces"][0]["agents"][0]["database"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+    }
+    for (key, value) in [
+        ("version", json!("1")),
+        ("current_version", Value::Null),
+        ("status", json!("unknown")),
+        ("extra", Value::Null),
+    ] {
+        let mut bad = snapshot.clone();
+        bad["workspaces"][0]["agents"][0]["database"][key] = value;
+        assert!(serde_json::from_value::<ServerMessage>(bad).is_err());
+    }
+}
+
+#[test]
 fn workspace_registrations_are_strict_nullable_and_category_aware() {
     let valid = workspace_snapshot();
     assert_eq!(
@@ -1305,7 +1388,13 @@ fn workspace_registrations_are_strict_nullable_and_category_aware() {
             .unwrap(),
         valid
     );
-    for key in ["node_name", "alias", "previous_node_name", "previous_alias"] {
+    for key in [
+        "node_name",
+        "alias",
+        "previous_node_name",
+        "previous_alias",
+        "database",
+    ] {
         let mut v = valid.clone();
         v["workspaces"][0]["agents"][0]
             .as_object_mut()

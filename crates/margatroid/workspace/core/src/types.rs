@@ -40,6 +40,9 @@ impl AgentCategory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceAgent {
+    /// Runtime projection, never a second persisted source of truth.
+    #[serde(skip)]
+    pub database: AgentDatabaseInfo,
     pub parent_node: String,
     pub id: String,
     pub tool_path: PathBuf,
@@ -72,4 +75,20 @@ pub struct WorkspaceMetadata {
     pub address: String,
     pub alias: String,
     pub project_root: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentDatabaseInfo {
+    pub version: Option<i64>,
+    pub current_version: i64,
+    pub status: String,
+}
+impl Default for AgentDatabaseInfo {
+    fn default() -> Self {
+        Self {
+            version: None,
+            current_version: 0,
+            status: "unavailable".into(),
+        }
+    }
 }

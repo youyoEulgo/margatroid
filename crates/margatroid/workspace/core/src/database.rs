@@ -11,6 +11,10 @@ use std::{
 };
 use tokio::sync::{watch, Notify};
 
+mod version;
+
+type DatabaseInspector = fn(&Path) -> crate::AgentDatabaseInfo;
+
 const TEMP_PREFIX: &str = "~temporary-";
 const SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -91,6 +95,7 @@ pub struct WorkspaceDatabase {
     connection: Arc<Mutex<Option<Connection>>>,
     admission: Arc<Mutex<Admission>>,
     idle: Arc<Notify>,
+    inspector: Arc<std::sync::OnceLock<DatabaseInspector>>,
     changes: Arc<watch::Sender<Option<WorkspaceRecordsSnapshot>>>,
 }
 impl std::fmt::Debug for WorkspaceDatabase {
@@ -189,6 +194,7 @@ impl WorkspaceDatabase {
                 nodes: BTreeSet::new(),
             })),
             idle: Arc::new(Notify::new()),
+            inspector: Default::default(),
             changes: Arc::new(changes),
         })
     }
@@ -466,6 +472,7 @@ impl WorkspaceDatabase {
                 .clone()
                 .unwrap_or_else(|| format!("{TEMP_PREFIX}{id}"));
             let candidate = WorkspaceAgent {
+                database: Default::default(),
                 id,
                 parent_node,
                 tool_path,
@@ -755,7 +762,11 @@ impl WorkspaceDatabase {
         }
         Ok(c)
     }
-    fn publish_committed(&self, metadata: WorkspaceMetadata, agents: Vec<WorkspaceAgent>) {
+    fn publish_committed(&self, metadata: WorkspaceMetadata, mut agents: Vec<WorkspaceAgent>) {
+        // Only registration changes rebuild the watch snapshot. DTO reads never do disk I/O.
+        for agent in &mut agents {
+            agent.database = self.database_info(agent);
+        }
         self.changes.send_if_modified(|slot| {
             let Some(snapshot) = slot else {
                 return false;
@@ -825,6 +836,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceAgent> {
         rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(e))
     })?;
     Ok(WorkspaceAgent {
+        database: Default::default(),
         id: r.get(0)?,
         parent_node: r.get(1)?,
         node_name: r.get(2)?,

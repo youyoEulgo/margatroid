@@ -184,6 +184,7 @@ pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
             Err(address::AddressError::EntityMissing) => {}
             Err(e) => return Err(error(WorkspaceErrorKind::DuplicateNode, e)),
         }
+        crate::install_database_inspector(&r.database)?;
         let entity = w.spawn();
         let address = w.register_address(entity, &r.address).map_err(|e| {
             w.despawn(entity);
@@ -228,6 +229,8 @@ pub(crate) fn start_agent(w: &mut World, r: StartWorkspaceAgent<ToolExecuteRespo
         }
         let (initiator, path, args) = match r {
             StartWorkspaceAgent::Existing { node_name, .. } => {
+                // Do not dispatch a Driver while an upgrade or archive owns this node.
+                let _admission = workspace.database.try_operation(&node_name)?;
                 let rec = workspace.database.agent_by_node(&node_name)?;
                 workspace.database.ensure_startable(&rec.id)?;
                 if rec.category != AgentCategory::Normal {
@@ -236,6 +239,7 @@ pub(crate) fn start_agent(w: &mut World, r: StartWorkspaceAgent<ToolExecuteRespo
                         "Existing requires a normal Agent",
                     ));
                 }
+                workspace.database.check_database_version(&rec)?;
                 let parent = w
                     .entity_by_address(&rec.parent_node)
                     .map_err(|e| error(WorkspaceErrorKind::Missing, e))?;
@@ -548,5 +552,58 @@ pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
         );
     }) {
         reply(&rejected, Err(error(WorkspaceErrorKind::CloseFailed, e)));
+    }
+}
+
+pub(crate) fn upgrade_database(w: &mut World, request: UpgradeAgentDatabase) {
+    let Some(sender) = claim_reply(&request.reply) else {
+        return;
+    };
+    let prepare = (|| {
+        let workspace = w
+            .get_component::<Workspace>(request.workspace)
+            .ok_or_else(|| error(WorkspaceErrorKind::Missing, "Workspace missing"))?;
+        if workspace.state != WorkspaceState::Running {
+            return Err(error(WorkspaceErrorKind::Closed, "Workspace not running"));
+        }
+        let database = workspace.database.clone();
+        let record = database.agent_by_id(&request.agent_id)?;
+        let node = record
+            .node_name
+            .as_deref()
+            .ok_or_else(|| error(WorkspaceErrorKind::InvalidRequest, "normal Agent required"))?;
+        let operation = database.try_operation(node)?;
+        match w.entity_by_address(&record.address()) {
+            Err(address::AddressError::EntityMissing) => Ok((database, operation)),
+            Ok(_) => Err(error(
+                WorkspaceErrorKind::Busy,
+                "stop the Agent before upgrading its database",
+            )),
+            Err(e) => Err(error(WorkspaceErrorKind::InvalidRequest, e)),
+        }
+    })();
+    let (database, operation) = match prepare {
+        Ok(value) => value,
+        Err(e) => return reply(&sender, Err(e)),
+    };
+    let rejected = sender.clone();
+    if let Err(e) = runtime(w).spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            database.upgrade_database(
+                &operation,
+                &request.agent_id,
+                request.from_version,
+                request.to_version,
+                |path, legacy, defaults, backup| {
+                    storage_core::upgrade_storage(path, legacy, defaults, backup)
+                        .map_err(|e| error(WorkspaceErrorKind::DatabaseFailed, e))
+                },
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(error(WorkspaceErrorKind::DatabaseFailed, e)));
+        reply(&sender, result);
+    }) {
+        reply(&rejected, Err(error(WorkspaceErrorKind::Closed, e)));
     }
 }

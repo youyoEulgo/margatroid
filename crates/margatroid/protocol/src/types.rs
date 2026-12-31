@@ -38,6 +38,11 @@ pub enum ClientMessage {
         id: String,
         message: AgentArchiveInputDto,
     },
+    #[serde(rename = "agent.database.upgrade")]
+    AgentDatabaseUpgrade {
+        id: String,
+        message: AgentDatabaseUpgradeInputDto,
+    },
     #[serde(rename = "workspace.create")]
     WorkspaceCreate {
         id: String,
@@ -181,6 +186,7 @@ impl ClientMessage {
             Self::AgentStart { id, .. } => id,
             Self::AgentStop { id, .. } => id,
             Self::AgentArchive { id, .. } => id,
+            Self::AgentDatabaseUpgrade { id, .. } => id,
             Self::WorkspaceCreate { id, .. } | Self::WorkspaceDelete { id, .. } => id,
             Self::WorkspaceRename { id, .. } | Self::AgentRename { id, .. } => id,
             Self::AgentReq { id, .. } => id,
@@ -266,6 +272,11 @@ pub enum ServerMessage {
         error: Option<ProtocolErrorDto>,
     },
     AgentArchiveResult {
+        id: String,
+        success: bool,
+        error: Option<ProtocolErrorDto>,
+    },
+    AgentDatabaseUpgradeResult {
         id: String,
         success: bool,
         error: Option<ProtocolErrorDto>,
@@ -466,6 +477,13 @@ pub(crate) enum ServerWire {
     },
     #[serde(rename = "agent.archive.result")]
     AgentArchiveResult {
+        id: String,
+        success: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ProtocolErrorDto>,
+    },
+    #[serde(rename = "agent.database.upgrade.result")]
+    AgentDatabaseUpgradeResult {
         id: String,
         success: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -693,6 +711,9 @@ impl From<ServerMessage> for ServerWire {
             ServerMessage::AgentArchiveResult { id, success, error } => {
                 Self::AgentArchiveResult { id, success, error }
             }
+            ServerMessage::AgentDatabaseUpgradeResult { id, success, error } => {
+                Self::AgentDatabaseUpgradeResult { id, success, error }
+            }
             ServerMessage::WorkspaceCreateResult { id, success, error } => {
                 Self::WorkspaceCreateResult { id, success, error }
             }
@@ -916,6 +937,9 @@ impl From<ServerWire> for ServerMessage {
             }
             ServerWire::AgentArchiveResult { id, success, error } => {
                 Self::AgentArchiveResult { id, success, error }
+            }
+            ServerWire::AgentDatabaseUpgradeResult { id, success, error } => {
+                Self::AgentDatabaseUpgradeResult { id, success, error }
             }
             ServerWire::WorkspaceCreateResult { id, success, error } => {
                 Self::WorkspaceCreateResult { id, success, error }
@@ -1224,6 +1248,7 @@ impl ServerMessage {
             Self::AgentStartResult { id, .. } => Some(id),
             Self::AgentStopResult { id, .. } => Some(id),
             Self::AgentArchiveResult { id, .. } => Some(id),
+            Self::AgentDatabaseUpgradeResult { id, .. } => Some(id),
             Self::WorkspaceRenameResult { id, .. } | Self::AgentRenameResult { id, .. } => Some(id),
             Self::WorkspaceCreateResult { id, .. } | Self::WorkspaceDeleteResult { id, .. } => {
                 Some(id)
@@ -1430,6 +1455,38 @@ pub struct WorkspaceAgentInfoDto {
     pub tool_arguments: Value,
     pub previous_node_name: Option<String>,
     pub previous_alias: Option<String>,
+    pub database: AgentDatabaseInfoDto,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDatabaseInfoDto {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub version: Option<i64>,
+    pub current_version: i64,
+    pub status: AgentDatabaseStatusDto,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub enum AgentDatabaseStatusDto {
+    Compatible,
+    UpgradeRequired,
+    Newer,
+    Unsupported,
+    Unavailable,
+}
+impl TryFrom<String> for AgentDatabaseStatusDto {
+    type Error = &'static str;
+
+    fn try_from(status: String) -> Result<Self, Self::Error> {
+        match status.as_str() {
+            "compatible" => Ok(Self::Compatible),
+            "upgrade_required" => Ok(Self::UpgradeRequired),
+            "newer" => Ok(Self::Newer),
+            "unsupported" => Ok(Self::Unsupported),
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err("invalid Agent database status"),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1796,6 +1853,15 @@ pub enum AgentStartInputDto {
 pub struct AgentArchiveInputDto {
     pub workspace: AddressDto,
     pub node_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDatabaseUpgradeInputDto {
+    pub workspace: AddressDto,
+    pub agent_id: String,
+    pub from_version: i64,
+    pub to_version: i64,
 }
 
 fn present_string<'de, D: serde::Deserializer<'de>>(

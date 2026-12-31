@@ -106,6 +106,7 @@ impl Harness {
             },
         )
         .unwrap();
+        workspace_plugin::install_database_inspector(&database).unwrap();
         app.world_mut()
             .insert_resource(workspace_core::WorkspaceConfig {
                 root: definitions_root,
@@ -2780,7 +2781,10 @@ fn register_record(h: &Harness, node: &str) -> workspace_core::WorkspaceAgent {
             json!({"node_name":node,"path":"."}),
         )
         .unwrap();
-    std::fs::create_dir_all(db.agent_directory(&candidate).unwrap()).unwrap();
+    let dir = db.agent_directory(&candidate).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "").unwrap();
+    storage_core::close_storage(&storage).unwrap();
     db.commit_agent(&operation, candidate).unwrap()
 }
 fn tool_reply(
@@ -3916,4 +3920,37 @@ fn workspace_file_windows_rejects_junctions_devices_and_alternate_streams() {
         assert!(response.body.is_empty());
     }
     std::fs::remove_dir(junction).unwrap();
+}
+
+#[test]
+fn database_upgrade_requires_matching_versions_and_refreshes_workspace() {
+    let mut h = Harness::with_real_workspace();
+    let db = workspace_database(&h);
+    let record = register_record(&h, "legacy");
+    let dir = db.agent_directory(&record).unwrap();
+    std::fs::create_dir_all(record.tool_path.parent().unwrap()).unwrap();
+    std::fs::write(record.tool_path.with_file_name("setting.toml"), "").unwrap();
+    rusqlite::Connection::open(dir.join("state.sqlite")).unwrap().execute_batch("DROP TABLE agent_config;
+        CREATE TABLE agent_data(
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL CHECK(json_valid(value)),
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','workspace'))
+        ); PRAGMA user_version=11;").unwrap();
+    db.recover_archives().unwrap();
+    let mut socket = h.connect();
+    h.register(&mut socket, "webui", "versions");
+    let status = |h: &mut Harness, socket: &mut _, id: &str| {
+        h.request(socket, "workspace.req", id, json!({}));
+        let response = h.next(socket, |v| v["id"] == id);
+        let rows = response["workspaces"].as_array().unwrap();
+        rows.iter().find(|r| r["address"] == "/demo").unwrap()["agents"][0]["database"].clone()
+    };
+    assert_eq!(status(&mut h, &mut socket, "before"), json!({"version":11,"current_version":12,"status":"upgrade_required"}));
+    for (id, version, ok) in [("stale", 10, false), ("upgrade", 11, true), ("repeat", 11, false)] {
+        h.request(&mut socket, "agent.database.upgrade", id, json!({"workspace":"/demo","agent_id":record.id,"from_version":version,"to_version":12}));
+        let response = h.next(&mut socket, |v| v["id"] == id);
+        assert_eq!(response["type"], "agent.database.upgrade.result");
+        assert_eq!(response["success"], ok, "{response}");
+    }
+    assert_eq!(status(&mut h, &mut socket, "after"), json!({"version":12,"current_version":12,"status":"compatible"}));
 }

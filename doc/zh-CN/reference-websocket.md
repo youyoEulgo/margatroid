@@ -40,6 +40,7 @@ agent                           - agent
   start.(result)                * agent.start.(result)
   stop.(result)                 * agent.stop.(result)
   archive.(result)              * agent.archive.(result)
+  database.upgrade.(result)     * agent.database.upgrade.(result)
   rename.(result)               * agent.rename.(result)
   ui                            - agent.ui
     req|res                     * agent.ui.req|res
@@ -610,6 +611,9 @@ server -> client
         - `tool_arguments` : object · required <br>
           上次启动时登记的 Driver 参数。再次启动时，`node_name` 和 `alias` 取当前登记值。
 
+        - `database` : object · required <br>
+          `version` 为实际版本（不可读时为 `null`），`current_version` 为宿主要求的整数版本。`status`: `compatible`, `upgrade_required`, `newer`, `unsupported`, `unavailable`.
+
         - `previous_node_name` : string · required · nullable <br>
           归档前的节点名，默认值为 `null`。
 
@@ -655,7 +659,8 @@ success:
             "path": "."
           },
           "previous_node_name": null,
-          "previous_alias": null
+          "previous_alias": null,
+          "database": {"version": 12, "current_version": 12, "status": "compatible"}
         }
       ]
     }
@@ -732,6 +737,9 @@ server -> client
         - `tool_arguments` : object · required <br>
           上次启动时登记的 Driver 参数。再次启动时，`node_name` 和 `alias` 取当前登记值。
 
+        - `database` : object · required <br>
+          `version` 为实际版本（不可读时为 `null`），`current_version` 为宿主要求的整数版本。`status`: `compatible`, `upgrade_required`, `newer`, `unsupported`, `unavailable`.
+
         - `previous_node_name` : string · required · nullable <br>
           归档前的节点名，默认值为 `null`。
 
@@ -763,7 +771,8 @@ example:
             "path": "."
           },
           "previous_node_name": null,
-          "previous_alias": null
+          "previous_alias": null,
+          "database": {"version": 12, "current_version": 12, "status": "compatible"}
         }
       ]
     }
@@ -1701,6 +1710,26 @@ failure:
     "message": "目标任务正在清理中"
   }
 }
+```
+
+## agent.database.upgrade
+
+client -> server
+
+仅允许对已停止且状态为 `upgrade_required` 的普通 Agent 显式升级。使用登记 ID 和用户确认的版本区间，不是运行时地址。版本不符、节点忙或无完整迁移路径时拒绝。升级不会启动 Agent。
+
+```json
+{"type":"agent.database.upgrade","id":"upgrade-1","message":{"workspace":"/demo","agent_id":"0123456789abcdef0123456789abcdef","from_version":11,"to_version":12}}
+```
+
+## agent.database.upgrade.result
+
+server -> client
+
+失败时返回 `success:false` 和 `error`。成功后通过 `workspace.sync` 或 `workspace.req` 确认新状态。
+
+```json
+{"type":"agent.database.upgrade.result","id":"upgrade-1","success":true}
 ```
 
 ## agent.archive

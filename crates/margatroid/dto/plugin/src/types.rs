@@ -62,6 +62,9 @@ pub(crate) enum DtoPayload {
     AgentStart(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_core::ToolError>),
     AgentStop(Prepared<AgentTargetDto, (), agent_core::AgentError>),
     AgentArchive(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>),
+    AgentDatabaseUpgrade(
+        Prepared<AgentDatabaseUpgradeInputDto, (), workspace_core::WorkspaceError>,
+    ),
     AgentOperation(AgentOperation),
     AgentUiReq(Prepared<AgentTargetDto, Option<Arc<agent_driver_core::DriverUiBundle>>>),
     WorkspaceReq(Prepared<(), Vec<WorkspaceInfoDto>>),

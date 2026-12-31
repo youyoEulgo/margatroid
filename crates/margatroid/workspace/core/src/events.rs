@@ -80,3 +80,13 @@ pub struct ArchiveAgent {
     pub reply: WorkspaceReply<()>,
 }
 impl Event for ArchiveAgent {}
+
+#[derive(Clone, Debug)]
+pub struct UpgradeAgentDatabase {
+    pub workspace: Entity,
+    pub agent_id: String,
+    pub from_version: i64,
+    pub to_version: i64,
+    pub reply: WorkspaceReply<()>,
+}
+impl Event for UpgradeAgentDatabase {}

@@ -62,7 +62,7 @@ Stop a regular assistant, click **… → Export agent** on the right, and save 
 
 In the destination workspace, click **+ → Add Agent → Advanced options** and select the file under **Import agent package (.mga)**. The workbench looks for a matching Driver installed on the destination computer. Keep the new node name and alias it assigns or enter your own, then choose an existing subdirectory in the destination project. When you submit the form, the workbench registers and starts the assistant under its new identity. If the import succeeds but startup fails, check the resources and start the already registered node.
 
-The package carries conversations, snapshots, logs, usage and Agent configuration overrides. The destination Driver supplies defaults for fields without overrides. You can also import packages with a v11 database. [On first open](13-data.md), Margatroid migrates the database to v12.
+The package carries conversations, snapshots, logs, usage and Agent configuration overrides. The destination Driver supplies defaults for fields without overrides. You can also import packages with a v11 database. [Upgrade the imported database](13-data.md) to v12 before starting it.
 
 Check the new address and chat history in **Info**. If you see **Select model**, choose a local model route. Reconfigure extensions, credentials, and execution permissions locally as needed. Transfer project files separately. Paths and image links in past messages remain unchanged.
 

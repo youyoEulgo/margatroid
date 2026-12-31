@@ -18,6 +18,8 @@
 
 先发送 `connection.register`，以webui标签和可选名称建立连接身份；成功client返回name和client_type。连接记录由Clients Resource管理。查询Workspace和Agent后，使用绝对节点地址提交操作。[DTO层](../dto/README.md)负责查找目标并调用领域入口。
 
+`workspace.res` 和 `workspace.sync` 中的每条 Agent 登记都含 `database: {version, current_version, status}`。仅 `compatible` 可启动。对已停止且状态为 `upgrade_required` 的普通 Agent，经用户确认后可发送 `agent.database.upgrade`，`message` 为 `{workspace, agent_id, from_version, to_version}`。`agent.database.upgrade.result` 返回 `id`、`success` 和失败时的 `error`，不携带 `data`。升级不会自动启动。
+
 以下操作各有具名入口，`message` 中的 `address` 为必填字段。表中只列其余字段，`?` 表示可省略。
 
 响应 `type` 在请求名后追加 `.result`，`id` 沿用原值。成功时返回 `success: true`，`data` 直接承载裸结果，省略 `kind/value` 包装。失败时返回 `success: false` 和 `error`，省略 `data`。

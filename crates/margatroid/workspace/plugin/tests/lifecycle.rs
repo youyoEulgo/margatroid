@@ -123,6 +123,13 @@ fn loaded(app: &mut App, node: &str) -> Entity {
     until(app, |app| app.world().entity_by_address(node).is_ok());
     app.world().entity_by_address(node).unwrap()
 }
+fn init_storage(dir: &Path) {
+    fs::create_dir(dir).unwrap();
+    let storage =
+        storage_core::open_storage(&dir.join("state.sqlite"), &dir.join("setting.toml"), "")
+            .unwrap();
+    storage_core::close_storage(&storage).unwrap();
+}
 fn registered(database: &WorkspaceDatabase, node: &str, parent: &str) -> WorkspaceAgent {
     let operation = database.try_operation(node).unwrap();
     let record = database
@@ -135,7 +142,7 @@ fn registered(database: &WorkspaceDatabase, node: &str, parent: &str) -> Workspa
             json!({"node_name":node,"path":"src"}),
         )
         .unwrap();
-    fs::create_dir(database.agent_directory(&record).unwrap()).unwrap();
+    init_storage(&database.agent_directory(&record).unwrap());
     fs::write(
         database.agent_directory(&record).unwrap().join("state"),
         "preserve",
@@ -1066,7 +1073,7 @@ fn existing_start_rebuilds_identity_from_record_and_retains_driver_parameters() 
             original_arguments.clone(),
         )
         .unwrap();
-    fs::create_dir(db.agent_directory(&record).unwrap()).unwrap();
+    init_storage(&db.agent_directory(&record).unwrap());
     db.commit_agent(&op, record.clone()).unwrap();
     drop(op);
     db.close().unwrap();
@@ -1123,4 +1130,104 @@ fn existing_start_rebuilds_identity_from_record_and_retains_driver_parameters() 
             "dispatch is not itself a successful Driver startup"
         );
     }
+}
+
+#[test]
+fn old_agent_requires_explicit_offline_upgrade_before_driver_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let db = disk_workspace(root.path(), "demo", project.path());
+    let op = db.try_operation("old").unwrap();
+    fs::write(project.path().join("setting.toml"), "").unwrap();
+    let record = db
+        .prepare_agent(
+            &op,
+            "/demo".into(),
+            Some("old".into()),
+            None,
+            project.path().join("main.lua"),
+            json!({}),
+        )
+        .unwrap();
+    let dir = db.agent_directory(&record).unwrap();
+    init_storage(&dir);
+    let path = dir.join("state.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE agent_config;
+        CREATE TABLE agent_data(
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL CHECK(json_valid(value)),
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','workspace'))
+        ); PRAGMA user_version=11;",
+        )
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    db.commit_agent(&op, record.clone()).unwrap();
+    drop(op);
+    db.close().unwrap();
+    let mut app = app(root.path());
+    let workspace = loaded(&mut app, "/demo");
+    let db = app
+        .world()
+        .get_component::<Workspace>(workspace)
+        .unwrap()
+        .database
+        .clone();
+    let changes = db.subscribe_changes();
+    let info = || {
+        changes.borrow().as_ref().unwrap().agents[0]
+            .database
+            .clone()
+    };
+    assert_eq!(info().status, "upgrade_required");
+    let start = |app: &mut App| {
+        let (reply, rx) = tool_reply();
+        app.world().emit_event(StartWorkspaceAgent::Existing {
+            workspace,
+            node_name: "old".into(),
+            reply,
+        });
+        rx
+    };
+    let mut rx = start(&mut app);
+    assert!(receive(&mut app, &mut rx).is_err());
+    assert!(app.world().get_resource::<Captured>().unwrap().0.is_empty());
+    let upgrade = |app: &mut App, from_version, to_version| {
+        let (reply, mut rx) = reply();
+        app.world().emit_event(UpgradeAgentDatabase {
+            workspace,
+            agent_id: record.id.clone(),
+            from_version,
+            to_version,
+            reply,
+        });
+        receive(app, &mut rx)
+    };
+    assert!(upgrade(&mut app, 10, 12).is_err());
+    assert!(upgrade(&mut app, 11, 13).is_err());
+    let lock = db.try_operation("old").unwrap();
+    assert_eq!(
+        upgrade(&mut app, 11, 12).unwrap_err().kind,
+        WorkspaceErrorKind::Busy
+    );
+    drop(lock);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    upgrade(&mut app, 11, 12).unwrap();
+    assert_eq!(info().status, "compatible");
+    assert_eq!(info().version, Some(12));
+    assert!(upgrade(&mut app, 11, 12).is_err());
+    let backup = fs::read_dir(db.managed_directory().join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(backup.join("state.sqlite")).unwrap(), original);
+    storage_core::validate_package_storage(&backup).unwrap();
+    let _rx = start(&mut app);
+    until(&mut app, |app| {
+        !app.world().get_resource::<Captured>().unwrap().0.is_empty()
+    });
 }

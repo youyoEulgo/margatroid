@@ -74,3 +74,13 @@ pub(crate) fn archive_agent_system(w: &mut World) {
         handler::archive_agent(w, r);
     }
 }
+pub(crate) fn upgrade_database_system(w: &mut World) {
+    let requests: Vec<_> = w
+        .event_reader::<UpgradeAgentDatabase>()
+        .into_iter()
+        .cloned()
+        .collect();
+    for request in requests {
+        handler::upgrade_database(w, request);
+    }
+}

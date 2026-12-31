@@ -40,6 +40,7 @@ agent                           - agent
   start.(result)                * agent.start.(result)
   stop.(result)                 * agent.stop.(result)
   archive.(result)              * agent.archive.(result)
+  database.upgrade.(result)     * agent.database.upgrade.(result)
   rename.(result)               * agent.rename.(result)
   ui                            - agent.ui
     req|res                     * agent.ui.req|res
@@ -610,6 +611,9 @@ server -> client
         - `tool_arguments` : object · required <br>
           Driver arguments recorded at the last start. On restart, `node_name` and `alias` come from the current registration.
 
+        - `database` : object · required <br>
+          `version` is the stored integer version (`null` if unreadable); `current_version` is the host’s required integer version. `status`: `compatible`, `upgrade_required`, `newer`, `unsupported`, `unavailable`.
+
         - `previous_node_name` : string · required · nullable <br>
           Node name before archiving. Defaults to `null`.
 
@@ -655,7 +659,8 @@ success:
             "path": "."
           },
           "previous_node_name": null,
-          "previous_alias": null
+          "previous_alias": null,
+          "database": {"version": 12, "current_version": 12, "status": "compatible"}
         }
       ]
     }
@@ -732,6 +737,9 @@ server -> client
         - `tool_arguments` : object · required <br>
           Driver arguments recorded at the last start. On restart, `node_name` and `alias` come from the current registration.
 
+        - `database` : object · required <br>
+          `version` is the stored integer version (`null` if unreadable); `current_version` is the host’s required integer version. `status`: `compatible`, `upgrade_required`, `newer`, `unsupported`, `unavailable`.
+
         - `previous_node_name` : string · required · nullable <br>
           Node name before archiving. Defaults to `null`.
 
@@ -763,7 +771,8 @@ example:
             "path": "."
           },
           "previous_node_name": null,
-          "previous_alias": null
+          "previous_alias": null,
+          "database": {"version": 12, "current_version": 12, "status": "compatible"}
         }
       ]
     }
@@ -1701,6 +1710,26 @@ failure:
     "message": "目标任务正在清理中"
   }
 }
+```
+
+## agent.database.upgrade
+
+client -> server
+
+Explicitly upgrade a stopped normal Agent marked `upgrade_required`. Use its registration ID and the versions the user confirmed. Stale versions, a busy node or an incomplete migration path cause rejection. This does not start the Agent.
+
+```json
+{"type":"agent.database.upgrade","id":"upgrade-1","message":{"workspace":"/demo","agent_id":"0123456789abcdef0123456789abcdef","from_version":11,"to_version":12}}
+```
+
+## agent.database.upgrade.result
+
+server -> client
+
+Failures include `success:false` and `error`. Check `workspace.sync` or request `workspace.req` for the new status.
+
+```json
+{"type":"agent.database.upgrade.result","id":"upgrade-1","success":true}
 ```
 
 ## agent.archive

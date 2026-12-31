@@ -183,7 +183,9 @@ snapshot_2.sqlite     [2, 3, 4]       [1, 2]    恢复前自动归档的对话
 
 从 v12 起，`state.sqlite` 的 `agent_config.patch` 保存 Agent 的 JSON 合并补丁。每次打开 Agent 时，Margatroid 将补丁应用到 Driver 当前的默认配置上。对象按字段递归合并，数组和标量整体替换，`null` 屏蔽对应字段。恢复 Block 快照不会改变配置覆盖。
 
-首次打开 v11 数据库时，如果节点目录里有旧的 `setting.toml`，Margatroid 会将它与 Driver 默认配置比较，只保存字段差异。原文件保留在磁盘上，迁移后不再使用。符合条件的旧工作区介绍会转成 `initialization.custom` 中的 `agent_introduce` 初始化项。其他旧键保存在配置的 `[legacy_agent_data]` 表中，每个值都是原 JSON 文本字符串，数字和 `null` 也不例外。
+`state.sqlite` 的 `PRAGMA user_version` 是 Agent 数据库版本，当前为 v12。不要手动修改版本号。版本不匹配时，宿主拒绝启动，侧栏显示警告。对于可升级的普通 Agent，点启动后选择“升级并启动”，或在停止状态下从“…”选择“升级数据库”，只升级不启动。宿主在工作区的 `backups/` 下保留升级前的管理库、快照和旧配置（如有），在副本上迁移并校验后才替换管理库。备份可能包含凭据，请妥善保护；删除工作区时其中的备份也会删除。数据库比宿主新时请更新宿主，不支持降级。
+
+显式升级 v11 数据库时，如果节点目录里有旧的 `setting.toml`，Margatroid 会将它与 Driver 默认配置比较，只保存字段差异。原文件保留在磁盘上，迁移后不再使用。符合条件的旧工作区介绍会转成 `initialization.custom` 中的 `agent_introduce` 初始化项。其他旧键保存在配置的 `[legacy_agent_data]` 表中，每个值都是原 JSON 文本字符串，数字和 `null` 也不例外。
 
 想亲自查看时，等服务退出后复制整个节点目录，在副本里执行下面的只读查询。以下表名对应当前存储版本，页号和表号以自己的查询结果为准。
 

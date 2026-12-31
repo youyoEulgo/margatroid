@@ -16,6 +16,9 @@ async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 futures-util = "0.3"
 
+storage_core = { path = "../../storage/core" }
+
 [dev-dependencies]
+rusqlite = "0.31"
 serde_json = { workspace = true }
 tempfile = "3"

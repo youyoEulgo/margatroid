@@ -287,6 +287,7 @@ fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
         AgentStart(r) => dispatch(state, AgentStartDto(r)),
         AgentStop(r) => dispatch(state, AgentStopDto(r)),
         AgentArchive(r) => dispatch(state, AgentArchiveDto(r)),
+        AgentDatabaseUpgrade(r) => dispatch(state, AgentDatabaseUpgradeDto(r)),
         AgentOperation(r) => agent_operation(state, r),
         AgentUiReq(r) => query(state, r, |s, v| {
             let entity =
@@ -445,6 +446,24 @@ converter!(
         Ok(workspace_core::ArchiveAgent {
             workspace: workspace_target(state, &r.input.workspace)?,
             node_name: r.input.node_name.clone(),
+            reply: r.reply.clone(),
+        })
+    }
+);
+converter!(
+    AgentDatabaseUpgradeDto,
+    AgentDatabaseUpgradeInputDto,
+    (),
+    workspace_core::WorkspaceError,
+    workspace_core::UpgradeAgentDatabase,
+    |state: &DtoState,
+     r: &Prepared<AgentDatabaseUpgradeInputDto, (), workspace_core::WorkspaceError>| {
+        client(state, r.ticket.connection)?;
+        Ok(workspace_core::UpgradeAgentDatabase {
+            workspace: workspace_target(state, &r.input.workspace)?,
+            agent_id: r.input.agent_id.clone(),
+            from_version: r.input.from_version,
+            to_version: r.input.to_version,
             reply: r.reply.clone(),
         })
     }
@@ -914,6 +933,15 @@ fn prepare_request(
         ClientMessage::AgentArchive { message, .. } => {
             build!(
                 AgentArchive,
+                message,
+                (),
+                workspace_core::WorkspaceError,
+                minimal
+            )
+        }
+        ClientMessage::AgentDatabaseUpgrade { message, .. } => {
+            build!(
+                AgentDatabaseUpgrade,
                 message,
                 (),
                 workspace_core::WorkspaceError,
@@ -1552,6 +1580,7 @@ fn invalid_reply(text: &str) -> Option<Value> {
             | "workspace.delete"
             | "agent.req"
             | "agent.rename"
+            | "agent.database.upgrade"
             | "agent.ui.req"
             | "agent.turn.req"
             | "agent.usage.req"
@@ -1659,6 +1688,17 @@ async fn serve_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_database_upgrade_keeps_the_request_id_and_result_route() {
+        let raw = r#"{"type":"agent.database.upgrade","id":"upgrade-1","message":{}}"#;
+        let reply = invalid_reply(raw).unwrap();
+        assert_eq!(reply["type"], "agent.database.upgrade.result");
+        assert_eq!(reply["id"], "upgrade-1");
+        assert_eq!(reply["success"], false);
+        assert_eq!(reply["error"]["code"], "InvalidRequest");
+        assert!(encode_response(reply.into()).is_some());
+    }
+
     #[test]
     fn operation_projection_moves_block_data_and_rejects_invalid_results() {
         let data = json!({"revision":"a".repeat(64),"messages":[{

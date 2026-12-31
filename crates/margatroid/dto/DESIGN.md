@@ -28,6 +28,7 @@ DtoPlugin：零字段，Default
             行为：检查Runtime/AsyncRuntime/Axum及MargatroidConfig，复用World唯一Clients；存在的typed绑定须与该槽位一致。
                 取得装配层提供的WorkspaceUpdateContext与AgentUpdateContext，复用World唯一Clients，初始化公共视图和SyncObservations；存在ModelConfigFile时安装其原有来源监控。
                 对安装前已有实体初始化一次探针来源；后续只由实际Installed、SourcesInstalled、Changed、Closing及Removed回调驱动。
+                workspace.res和workspace.sync均从登记的database投影version、current_version和status；未知状态按unavailable输出。
                 Workspace登记仅来自workspace_core数据库确认提交通知；Workspace初始化System负责目录加载，workspace.yaml属于定义文件。
                 注册GET /ws、POST /agent-package/{action}及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，业务System及公共事件保持原样。
                 DtoState.events直接使用world.event_sender()；插件依次注册：
@@ -117,7 +118,7 @@ ws_handler(State(state): State<DtoState>, ConnectInfo(peer): ConnectInfo<SocketA
         WebSocket消息与帧大小均设置usize::MAX，覆盖Axum/Tungstenite默认字节上限；JSON字段语义仍由protocol校验。
 
 dispatch_payload(state: &DtoState, payload: DtoPayload)
-    行为：Server在当前连接内按枚举分派，DTO包装仅留在Server，World接收领域事件。resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余转换为领域请求或查询；原reply继续沿领域执行链回复；agent.start/stop/archive按各自事件分派，重启依次调用agent.stop和agent.start。
+    行为：Server在当前连接内按枚举分派，DTO包装仅留在Server，World接收领域事件。resource.req交给resources进行异步只读查询，workspace.rename/agent.rename交给rename_alias进行数据库别名事务，其余转换为领域请求或查询；原reply继续沿领域执行链回复；agent.start/stop/archive/database.upgrade按各自事件分派，重启依次调用agent.stop和agent.start。
 
 handle_abort_control(world: &mut World, event: AbortTurnControl)
     行为：认领原请求，校验真实Client、Agent及turn，调用WorldAgentExt的统一turn入口及相关领域取消能力；原oneshot回复。
@@ -223,6 +224,7 @@ prepare_request(state: &DtoState, connection: ConnectionId, message: ClientMessa
         AgentConfigRead、AgentConfigUpdate和AgentWrapperSet同样用operation!构造GatewayAction::Host，分别传HostAction::ConfigRead、ConfigUpdate { content, revision }和SetWrapper(alias)。配置按需读取合并后的TOML文本及版本，按版本提交全文时只将相对当前有效配置的字段变化写入补丁，不监听本地setting.toml；运行时选择仅作用于当前运行实例；operation_result将HostOutput::Value原样放入data。
         一次性回复沿原oneshot交付。
         workspace.create/delete按原reply转交CreateWorkspace/DeleteWorkspace；agent.start按Existing/New构造StartWorkspaceAgent<ToolExecuteResponse, ToolError>并原样转交reply，agent.stop/archive对应StopAgent/ArchiveAgent。
+        agent.database.upgrade校验连接，将workspace地址解析为Entity，原样转交agent_id、from_version、to_version及reply到workspace_core::UpgradeAgentDatabase，不查找运行中的Agent。
         workspace.rename只修改展示别名，地址保持原样。agent.start在网络层只发起Driver工具调用，Agent持久化组件准备与实体创建由领域层负责。
         客户端断开取消本连接token及网络等待，已经受理的业务由所属监督等待实际收口。
         UI查询沿原oneshot返回观察状态；base64和wire编码保持在网络边界。
@@ -358,6 +360,7 @@ AgentStartDto(Prepared<AgentStartInputDto, tool_core::ToolExecuteResponse, tool_
     行为：Existing和New都经workspace领域；New的node_name/alias仅放在arguments内。
 AgentStopDto(Prepared<AgentTargetDto, (), agent_core::AgentError>)
 AgentArchiveDto(Prepared<AgentArchiveInputDto, (), workspace_core::WorkspaceError>)
+AgentDatabaseUpgradeDto(Prepared<AgentDatabaseUpgradeInputDto, (), workspace_core::WorkspaceError>)
     impl IntoEvent
 BoundaryError
     boundary(value: ProtocolErrorDto) -> Self
