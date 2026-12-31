@@ -38,13 +38,13 @@ Storage 管理单个 Agent 的 消息页、累计推理用量、运行日志、�
 
 打开存储时解析 Driver 提供的默认 TOML。`agent_config.patch` 的唯一一行（`id=1`）保存 JSON 合并补丁，新库初值为 `{}`。读取时对象逐字段递归合并，数组和标量整体替换，`null` 屏蔽字段。未覆盖的字段随下次打开时的默认值更新。
 
-首次打开结构匹配的 v11 库时，在同一事务中迁移到 v12：
+普通打开不会迁移旧库。`inspect_storage` 只读检查版本及已知结构；停用 Agent 后显式调用 `upgrade_storage`，先校验并保留管理库备份，再在副本上将结构匹配的 v11 库迁移到 v12。只替换 `state.sqlite`，不改动 `snapshots/`。见[升级与导出示例](core/README.md#显式升级与临时导出)。迁移规则如下：
 
 1. 若节点目录存在旧 `setting.toml`，将其与当前 Driver 默认值比较，只保存字段差异，包括旧配置中缺失的默认字段对应的屏蔽。原文件保留，迁移后不再读取或写入。没有旧文件时从空补丁开始。
 2. 若 `agent_data` 中的 `delegation.description` 和 `delegation.guide` 均为工作区可见的字符串，且有效配置提供 `tools.agent_introduce` 和尚无该项的 `initialization.custom` 数组，则追加 `agent_introduce` 自定义初始化项。
 3. 其余数据写入配置的 `[legacy_agent_data]` 表，键名按原文保留，每个值是原 JSON 字符串（包括 `null` 的文本），不按点分路径展开。若需写入而该字段已存在，返回 `ConfigConflict`。迁移成功后移除旧 `agent_data` 表。v10 等不支持的版本或结构不匹配时拒绝打开。
 
-**仅导入可信的 `.mga` 包。** 旧 v11 库随包导入后在首次打开时迁移。v12 包携带配置覆盖，可能包含凭据；内置 Assistant 启动时会自动执行 `initialization.custom`，其中的工具可能启动外部程序。
+**仅导入可信的 `.mga` 包。** 导入的 v11 库也须显式升级才能打开。v12 包携带配置覆盖，可能包含凭据；内置 Assistant 启动时会自动执行 `initialization.custom`，其中的工具可能启动外部程序。
 
 ## 一次存储调用的路径
 

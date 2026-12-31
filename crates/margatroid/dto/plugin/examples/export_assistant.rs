@@ -154,11 +154,19 @@ fn main() -> Result<()> {
     let original = capture(&source, node, &driver, stage.path())?;
     storage_core::validate_package_storage(stage.path())?;
     let defaults = fs::read_to_string(driver.with_file_name("setting.toml"))?;
-    let storage = storage_core::open_storage(
-        &stage.path().join("state.sqlite"),
-        &stage.path().join("setting.toml"),
-        &defaults,
-    )?;
+    let state = stage.path().join("state.sqlite");
+    let settings = stage.path().join("setting.toml");
+    if storage_core::inspect_storage(&state)?.can_upgrade {
+        // Keep the temporary backup outside the tree encoded into the MGA.
+        let backup = tempdir_in(&parent)?;
+        storage_core::upgrade_storage(
+            &state,
+            &settings,
+            &defaults,
+            &backup.path().join("state.sqlite"),
+        )?;
+    }
+    let storage = storage_core::open_storage(&state, &settings, &defaults)?;
     storage_core::close_storage(&storage)?;
     storage_core::validate_package_storage(stage.path())?;
     let mut file = NamedTempFile::new_in(&parent)?;

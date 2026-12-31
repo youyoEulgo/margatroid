@@ -32,7 +32,7 @@ pub(super) fn exists(path: &Path) -> Result<bool, StorageError> {
     }
 }
 
-fn sidecars(path: &Path, allow_journal: bool) -> Result<(), StorageError> {
+pub(crate) fn sidecars(path: &Path, allow_journal: bool) -> Result<(), StorageError> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
@@ -79,7 +79,7 @@ pub(super) fn connection(path: &Path, writable: bool) -> Result<Connection, Stor
 
 /// Never consult or create sidecars, even for a foreign SQLite file. The
 /// package is a closed, standalone database, not a live SQLite connection.
-pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection, StorageError> {
+pub(crate) fn immutable(path: &Path) -> Result<Connection, StorageError> {
     use std::fmt::Write;
     use std::io::Read;
 
@@ -111,12 +111,18 @@ pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection
     .map_err(schema_err)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")
         .map_err(schema_err)?;
+    Ok(db)
+}
+
+pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection, StorageError> {
+    let db = immutable(path)?;
     let found = schema_version(&db)?;
-    if found != version && !(version == SCHEMA_VERSION && found == 11) {
+    if found != version && !(version == SCHEMA_VERSION && version::can_upgrade(found)) {
         return Err(schema_err(format!(
             "expected package database version {version}"
         )));
     }
+
     let size: u64 = db
         .query_row(
             "SELECT page_size * page_count FROM pragma_page_size, pragma_page_count",
@@ -124,7 +130,7 @@ pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection
             |r| r.get(0),
         )
         .map_err(schema_err)?;
-    if file.metadata().map_err(read_err)?.len() != size {
+    if fs::metadata(path).map_err(read_err)?.len() != size {
         return Err(schema_err("invalid package database length"));
     }
     let check: String = db

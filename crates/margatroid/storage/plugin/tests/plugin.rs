@@ -152,25 +152,27 @@ fn actual_write_errors_return_through_original_oneshot_without_another_tick() {
         StorageErrorKind::ConfigTypeMismatch
     );
 }
-#[cfg(unix)]
 #[test]
 fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, os::unix::fs::OpenOptionsExt};
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
     let cfg = dir.path().join("cfg");
     let storage = open_storage(&db, &cfg, "").unwrap();
-    std::fs::remove_file(&cfg).unwrap();
-    let name = CString::new(cfg.as_os_str().as_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    // Open both ends before dispatch so neither side blocks in open().
-    let reader = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&cfg)
+    // v12 writes configuration through the management connection, not cfg.
+    // Hold that gate until shutdown is underway.
+    let blocker = storage.clone();
+    let (ready, locked) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        with_pages(&blocker, |_| {
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(())
+        })
         .unwrap();
-    let mut writer = std::fs::OpenOptions::new().write(true).open(&cfg).unwrap();
-    drop(reader);
+    });
+    locked.recv_timeout(Duration::from_secs(3)).unwrap();
     let mut app = app();
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, storage);
@@ -184,28 +186,35 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
         CancellationToken::new(),
     );
     app.tick();
-    // Only the worker can receive this TOML whitespace; keep EOF pending.
+    let runtime = app
+        .world()
+        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while let Err(error) = writer.write_all(b"\n") {
-        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        assert!(Instant::now() < deadline, "worker did not open FIFO");
-        std::thread::sleep(Duration::from_millis(1));
+    while runtime.snapshot().active_tasks == 0 {
+        assert!(Instant::now() < deadline, "request was not dispatched");
+        std::thread::yield_now();
     }
+    // Allow the dispatched future to submit its blocking worker.
+    std::thread::sleep(Duration::from_millis(20));
     assert!(matches!(
         rx.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
-        writer.write_all(b"before=1\n").unwrap();
-    });
     let start = Instant::now();
+    release.send(()).unwrap();
     drop(app);
     assert!(start.elapsed() >= Duration::from_millis(30));
-    release.join().unwrap();
+    holder.join().unwrap();
     assert_eq!(rx.try_recv().unwrap().unwrap(), StorageValue::Unit);
-    let settings = std::fs::read_to_string(cfg).unwrap();
-    assert_eq!(settings, "\nbefore=1\nsaved = true\n");
+    let storage = open_storage(&db, &cfg, "").unwrap();
+    let StorageValue::Config(settings) =
+        execute_storage(&storage, StorageOperation::ReadConfig).unwrap()
+    else {
+        panic!("expected config");
+    };
+    assert_eq!(settings["saved"].as_bool(), Some(true));
+    assert!(!cfg.exists());
 }
 #[test]
 #[should_panic(expected = "already installed")]

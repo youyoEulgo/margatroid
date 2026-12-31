@@ -81,20 +81,25 @@ PageStore::write<T>(&self, db: &Connection, op: FnOnce() -> Result<T,StorageErro
 PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>
 path_slot<T: Default>(registry: &PathRegistry<T>, path: &Path) -> Result<Arc<T>, StorageError>
     行为：短持注册表锁，升级规范路径的弱引用；升级失败或路径缺失时清除强引用数为零的条目，插入新槽的弱引用并交付强引用。等待路径锁和执行IO均在释放全局锁后进行。
+inspect_storage(database_path: &Path) -> Result<StorageVersion, StorageError>
+    行为：持路径槽锁，复用已有管理连接或只读immutable打开独立文件。读user_version，已知版本核对规范化DDL；未知版本照实返回，can_upgrade=false。不创建目录，不扫描消息页或快照，不恢复意图。
+upgrade_storage(database_path: &Path, settings_path: &Path, default_settings: &str, backup_path: &Path) -> Result<(), StorageError>
+    行为：调用方保证停机和路径稳定。持路径槽锁，拒绝活动连接及管理库旁路日志。按MIGRATIONS从来源版本逐步查找唯一、严格递增的后继，须完整到达SCHEMA_VERSION；断链、歧义、倒退或越界均拒绝。当前仅注册11→12。先复制管理库，按包规则连同原快照校验，再同步并无覆盖发布备份。
+        在管理库同目录的私有副本中用单一事务执行整条链。每步校验来源版本和DDL，再执行迁移并将user_version设为该步目标；最后校验当前版本和DDL，任一步失败整链回滚。关闭、同步并重新校验副本、快照引用及有效配置，最后原子替换管理库。发布前失败不修改原库；非Windows同步父目录，发布后同步失败返回CommitUnknown。快照不参与写入或恢复。
 validate_package_storage(dir: &Path) -> Result<(), String>
-    行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。按v11旧结构或v12当前结构校验管理库，v12还调用config::read_patch检查JSON对象；预检不写入、不迁移，首次打开v11库才迁移。检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
+    行为：对已停止或隔离的Agent调用check_package。package_connection用只读immutable连接检查普通文件、SQLite头、版本、文件长度、完整性和外键。按v11旧结构或v12当前结构校验管理库，v12还调用config::read_patch检查JSON对象；预检不写入、不迁移，v11仅可显式升级。检查会话、用量及各消息页。validate_package_snapshots按目录表逐一检查快照、祖先关系、意图、页池身份和Block引用。
 open_storage(database_path: &Path, settings_path: &Path, default_settings: &str) -> Result<AgentStorage, StorageError>
     行为：同步打开Agent管理库、Block工作文件和快照管理器，验证管理库和已登记Block文件的目标schema与映射；管理库与settings_path绝对路径不得相同。每次打开用config::parse解析Driver传入的default_settings，校验TOML与JSON往返一致。settings_path仅用于v11迁移，不创建或更新节点配置文件。快照文件发布前刷新文件；发布后在Windows刷新目标文件的可写句柄，其他平台同步父目录。
         用已有持久记录的真实最大sequence初始化record_changes通知值。消息正文按需读取。仅在初始化全部成功后返回已连接的AgentStorage，异常时关闭本次已开的连接并返回错误。
         新管理库在同一创建事务建立agent_session并以lower(hex(randomblob(32)))生成固定identity，extension初始NULL；新开库校验精确DDL和版本，所有打开路径校验恰有一条id=1、长度大于零的文本identity及可空文本extension，缺行或结构错误时直接报错并保留原库。
 
-        absolute规范路径后从DATABASES取得OpenSlot，只持该槽的锁查询和初始化共享状态。现有状态在管理锁内确认物理关闭后才可替换；关闭失败、退役但仍有连接时返回错误。新库初始化成功后槽保存其Weak，DatabaseState持有槽。释放槽锁后构造含本次defaults的AgentStorage，执行ReadConfig验证有效配置。
+        absolute规范路径后从DATABASES取得OpenSlot，只持该槽的锁查询和初始化共享状态。已有非共享库在准备设置目录或打开可写连接前以immutable只读预检版本和DDL，拒绝已有空文件及空结构库。仅路径缺失时独占创建。现有状态在管理锁内确认物理关闭后才可替换；关闭失败、退役但仍有连接时返回错误。新库初始化成功后槽保存其Weak，DatabaseState持有槽。释放槽锁后构造含本次defaults的AgentStorage，执行ReadConfig验证有效配置。
         新建DatabaseState时调用initialize校验或创建管理库，再调用blocks::initialize(&connection, &block_root, &db_path, new_db)得到PageStore，使用initialize返回的汇总初始化usage监控值；复用共享连接时先用schema_version检查版本，版本12继续校验会话及用量并沿用当前watch值，其他版本返回SchemaMismatch。
 
 config::migrate(db: &Connection, legacy: &Path, defaults: &Value) -> Result<(), StorageError>
-    行为：仅在initialize的v11迁移事务内执行。legacy存在时解析旧setting.toml，调用diff(defaults,旧配置,&mut patch)，缺失时从空补丁开始；原文件保留，升级后不再读取。
+    行为：仅在upgrade_storage的v11迁移事务内执行。legacy存在时解析旧setting.toml，调用diff(defaults,旧配置,&mut patch)，缺失时从空补丁开始；原文件保留，升级后不再读取。
         从agent_data读取原键、JSON文本与可见性。若delegation.description和delegation.guide均为workspace可见的字符串，有效配置含tools.agent_introduce且initialization.custom是尚无此工具的数组，则追加agent_introduce初始化项，arguments为介绍和指南组成的JSON字符串。
-        其余旧键按原名保存在配置表legacy_agent_data，各值为未解码的原JSON文本字符串。需要写入而同名字段已存在时返回ConfigConflict。创建agent_config，保存补丁，删除旧agent_data表并将user_version置12。
+        其余旧键按原名保存在配置表legacy_agent_data，各值为未解码的原JSON文本字符串。需要写入而同名字段已存在时返回ConfigConflict。创建agent_config，保存补丁，删除旧agent_data表，调用方将user_version置12。
 
 config::merge(base: Value, patch: &Value) -> Value
     行为：对象逐键递归合并，遇到非对象底值时以空对象为底；字段值为null时移除对应键，数组和标量整体替换。缺失的父表若仅因屏蔽子键而合并为空，则不生成该表；显式空对象仍可创建空表。以Driver默认值为底合并私有补丁得到有效配置。
@@ -203,8 +208,8 @@ schema_version(db: &Connection) -> Result<i64, StorageError>
 session_state(db: &Connection) -> Result<AgentSessionState, StorageError>
     行为：读取agent_session全部行，要求恰有一行、id=1、identity为长度大于零的文本、extension为NULL或文本，错误返回SchemaMismatch；保留原数据。
 
-initialize(db: &Connection, legacy: &Path, defaults: &serde_json::Value) -> Result<(bool, AgentTokenUsage), StorageError>
-    行为：IMMEDIATE事务内读取用户表结构和user_version。业务结构为空且版本0时执行management_ddl（含AGENT_CONFIG），版本置12，插入页池身份、零用量和初始会话。版本11且规范化DDL与旧结构完全匹配时调用config::migrate；其他已有库须匹配v12版本及DDL，否则返回SchemaMismatch。校验会话与用量，finish_transaction确认后返回是否新库和累计值。
+initialize(db: &Connection, new_db: bool) -> Result<AgentTokenUsage, StorageError>
+    行为：IMMEDIATE事务内读取用户表结构和user_version。仅本次独占新建且业务结构为空、版本0时执行management_ddl（含AGENT_CONFIG），版本置12，插入页池身份、零用量和初始会话。已有库须匹配v12版本及DDL，否则返回SchemaMismatch。校验会话与用量，finish_transaction确认后返回累计值。
 load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError>
     行为：要求agent_usage仅一行并读取id=1的totals，反序列化完整汇总，要求revision等于inference_count、已报告缓存的输入量小于等于总输入量，错误返回SchemaMismatch。
 
@@ -291,7 +296,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
         main.snapshot_intent：singleton=1、snapshot_id、name、target_id可空外键；新库插入(1,0,'@',NULL)，回档意图有目标ID
     指针库：管理库同级snapshots/@.sqlite及snapshots/<快照名>.sqlite
         page_pool与管理库同身份，blocks(inode,name)登记全部Block，block_N(position,page_id)按位置存有序页指针，正文仅存于页池
-    行为：管理库仅接受user_version=11及对应结构，旧库直接报错并原样保留，备份由调用方负责；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
+    行为：管理库普通打开仅接受user_version=12及对应结构，旧库直接报错并原样保留；缺失映射或索引明确失败，仅依据已提交意图恢复发布。
 ```
 
 ## 类型

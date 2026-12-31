@@ -395,3 +395,51 @@ fn shared_open_rejects_v8_and_agent_config_constraints_hold() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn preflight_rejects_existing_empty_and_mismatched_files_before_any_writes() {
+    for version in [None, Some(0), Some(11), Some(12), Some(13)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("state.sqlite");
+        if let Some(version) = version {
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+        } else {
+            std::fs::File::create(&path).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let settings = root.join("missing/setting.toml");
+        assert_eq!(
+            open_storage(&path, &settings, "").err().unwrap().kind,
+            StorageErrorKind::SchemaMismatch
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn mismatched_version_does_not_recover_or_delete_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("state.sqlite");
+    let journal = root.join("state.sqlite-journal");
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 13)
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let contents = [1u8; 1024];
+    std::fs::write(&journal, contents).unwrap();
+    assert_eq!(
+        open_storage(&path, &root.join("missing/setting.toml"), "[")
+            .err()
+            .unwrap()
+            .kind,
+        StorageErrorKind::SchemaMismatch
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(&journal).unwrap(), contents);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
+}

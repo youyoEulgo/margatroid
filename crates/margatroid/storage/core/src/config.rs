@@ -280,10 +280,8 @@ pub(super) fn migrate(
     }
     db.execute_batch(AGENT_CONFIG).map_err(write_err)?;
     store(db, &patch, defaults)?;
-    db.execute_batch(&format!(
-        "DROP TABLE agent_data;PRAGMA user_version={SCHEMA_VERSION};"
-    ))
-    .map_err(write_err)
+    db.execute_batch("DROP TABLE agent_data;")
+        .map_err(write_err)
 }
 
 #[cfg(test)]
@@ -294,18 +292,79 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state.sqlite");
         let cfg = root.path().join("setting.toml");
-        drop(open_storage(&path, &cfg, "").unwrap());
+        let storage = open_storage(&path, &cfg, "").unwrap();
+        with_pages(&storage, |pages| {
+            pages.create_block("session")?;
+            let messages = serde_json::from_str(r#"[{"type":"user","content":"hello"}]"#).unwrap();
+            let refs = pages.save(&messages)?;
+            pages.append("session", &refs)
+        })
+        .unwrap();
+        snapshot_block(&storage, Some("history")).unwrap();
+        drop(storage);
+        let snapshots = || {
+            fs::read_dir(root.path().join("snapshots"))
+                .unwrap()
+                .map(|entry| {
+                    let file = entry.unwrap();
+                    (file.file_name(), fs::read(file.path()).unwrap())
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let original = snapshots();
         let db = Connection::open(&path).unwrap();
         db.execute_batch(&format!(r#"DROP TABLE agent_config;{AGENT_DATA}PRAGMA user_version=11;
    INSERT INTO agent_data VALUES('delegation.description','"desc"','workspace'),('delegation.guide','"guide"','workspace'),('secret','null','private');"#)).unwrap();
+        drop(db);
+        let before = fs::read(&path).unwrap();
         validate_package_storage(root.path()).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 11);
+        assert_eq!(
+            inspect_storage(&path).unwrap(),
+            StorageVersion {
+                version: 11,
+                current: 12,
+                can_upgrade: true
+            }
+        );
+        assert_eq!(
+            open_storage(&path, &cfg, "").err().unwrap().kind,
+            K::SchemaMismatch
+        );
+        let failed = root.path().join("failed.bak");
         fs::write(&cfg, "[").unwrap();
-        assert!(open_storage(&path, &cfg, "").is_err());
-        assert_eq!(schema_version(&db).unwrap(), 11);
+        assert_eq!(
+            upgrade_storage(&path, &cfg, "", &failed).unwrap_err().kind,
+            K::ConfigInvalid
+        );
+        assert_eq!(fs::read(&failed).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(snapshots(), original);
         let old = "tools.agent_introduce='tool'\ninitialization.custom=[]\nmodel='mine'";
         fs::write(&cfg, old).unwrap();
-        let s = open_storage(&path, &cfg, &format!("{old}\nnew=true")).unwrap();
+        let defaults = format!("{old}\nnew=true");
+        let backup = root.path().join("state.bak");
+        assert!(upgrade_storage(&path, &cfg, &defaults, &failed).is_err());
+        upgrade_storage(&path, &cfg, &defaults, &backup).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), before);
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), old);
+        assert_eq!(snapshots(), original);
+        validate_package_storage(root.path()).unwrap();
+        assert_eq!(
+            inspect_storage(&path).unwrap(),
+            StorageVersion {
+                version: 12,
+                current: 12,
+                can_upgrade: false
+            }
+        );
+        assert_eq!(
+            upgrade_storage(&path, &cfg, &defaults, &backup)
+                .unwrap_err()
+                .kind,
+            K::SchemaMismatch
+        );
+        let s = open_storage(&path, &cfg, &defaults).unwrap();
+        let db = Connection::open(&path).unwrap();
         let p = read_patch(&db).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(

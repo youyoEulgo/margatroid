@@ -3,7 +3,7 @@ mod snapshots;
 
 use super::*;
 use margatroid_message::MessageSequence;
-pub(crate) use publication::package_connection;
+pub(crate) use publication::{immutable, package_connection, sidecars};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 pub(crate) use snapshots::{initialize, validate_package_snapshots, SCHEMA};

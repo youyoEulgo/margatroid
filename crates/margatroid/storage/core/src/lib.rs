@@ -2,6 +2,8 @@ mod pages;
 pub use pages::{read_agent_log_page, read_record_watermarks};
 mod blocks;
 mod config;
+mod version;
+pub use version::{inspect_storage, upgrade_storage, StorageVersion};
 mod logs;
 mod messages;
 mod page_store;
@@ -98,10 +100,10 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 fn absolute(path: &Path) -> Result<PathBuf, StorageError> {
-    fs::create_dir_all(parent(path)).map_err(write_err)?;
-    if path.exists() {
+    if path.try_exists().map_err(read_err)? {
         fs::canonicalize(path).map_err(read_err)
     } else {
+        fs::create_dir_all(parent(path)).map_err(write_err)?;
         Ok(fs::canonicalize(parent(path)).map_err(read_err)?.join(
             path.file_name()
                 .ok_or_else(|| err(K::InvalidRequest, "path has no filename"))?,
@@ -134,14 +136,6 @@ pub fn open_storage(
     default_settings: &str,
 ) -> Result<AgentStorage, StorageError> {
     let db_path = absolute(database_path)?;
-    let settings_path = absolute(settings_path)?;
-    if db_path == settings_path {
-        return Err(err(
-            K::InvalidRequest,
-            "database and settings paths must differ",
-        ));
-    }
-    let defaults = Arc::new(config::parse(default_settings)?);
     let slot = path_slot(&DATABASES, &db_path)?;
     let mut current = slot
         .lock()
@@ -169,17 +163,41 @@ pub fn open_storage(
         }
         None => None,
     };
+    // Check closed files without opening SQLite read/write: even journal
+    // recovery or creating the settings parent must wait until admission.
+    let new_db = existing.is_none() && !db_path.try_exists().map_err(read_err)?;
+    if existing.is_none() && !new_db {
+        version::check_current(&blocks::immutable(&db_path)?)?;
+    }
+    let settings_path = absolute(settings_path)?;
+    if db_path == settings_path {
+        return Err(err(
+            K::InvalidRequest,
+            "database and settings paths must differ",
+        ));
+    }
+    let defaults = Arc::new(config::parse(default_settings)?);
     let shared = if let Some(shared) = existing {
         shared
     } else {
-        let connection = Connection::open(&db_path).map_err(write_err)?;
+        if new_db {
+            // Claim the absent name exclusively. Never initialize a file that
+            // appeared after preflight, even if it is still zero bytes long.
+            blocks::sidecars(&db_path, false)?;
+            fs::File::create_new(&db_path).map_err(write_err)?;
+        }
+        let connection = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(write_err)?;
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(write_err)?;
         connection
             .execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(write_err)?;
-        let (new_db, usage) = initialize(&connection, &settings_path, &defaults)?;
+        let usage = initialize(&connection, new_db)?;
         let block_root = parent(&db_path).join("snapshots");
         let pages = blocks::initialize(&connection, &block_root, &db_path, new_db)?;
         let (record_changes, _) =
@@ -274,16 +292,15 @@ pub fn validate_package_storage(dir: &Path) -> Result<(), String> {
 
 fn check_package(dir: &Path) -> Result<(), StorageError> {
     let db = blocks::package_connection(&dir.join("state.sqlite"), SCHEMA_VERSION)?;
-    let legacy = schema_version(&db)? == 11;
-    let ddl = management_ddl(if legacy { AGENT_DATA } else { AGENT_CONFIG });
-    if schema(&db)? != expected(&ddl)? {
-        return Err(schema_err("invalid AgentStorage schema"));
+    check_contents(&db, &dir.join("snapshots"))
+}
+
+fn check_contents(db: &Connection, snapshots: &Path) -> Result<(), StorageError> {
+    if version::describe(db)?.version == SCHEMA_VERSION {
+        config::read_patch(db)?;
     }
-    if !legacy {
-        config::read_patch(&db)?;
-    }
-    session_state(&db)?;
-    load_usage(&db)?;
+    session_state(db)?;
+    load_usage(db)?;
     // The pool also retains pages no longer referenced by any Block.
     let mut pages = db
         .prepare("SELECT role,content,data,tool_call,payload,created_at_ms FROM pages")
@@ -294,21 +311,19 @@ fn check_package(dir: &Path) -> Result<(), StorageError> {
     {
         messages::join(row.map_err(schema_err)?)?;
     }
-    blocks::validate_package_snapshots(&db, &dir.join("snapshots"))
+    blocks::validate_package_snapshots(db, snapshots)
 }
 
-fn initialize(
-    db: &Connection,
-    legacy: &Path,
-    defaults: &serde_json::Value,
-) -> Result<(bool, AgentTokenUsage), StorageError> {
-    let ddl = management_ddl(AGENT_CONFIG);
+fn initialize(db: &Connection, new_db: bool) -> Result<AgentTokenUsage, StorageError> {
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
     let outcome = (|| {
-        let actual = schema(db)?;
-        let version = schema_version(db)?;
-        let new_db = actual.is_empty() && version == 0;
         if new_db {
+            if schema_version(db)? != 0 || !schema(db)?.is_empty() {
+                return Err(schema_err(
+                    "new database was modified before initialization",
+                ));
+            }
+            let ddl = management_ddl(AGENT_CONFIG);
             db.execute_batch(&format!("{ddl}PRAGMA user_version={SCHEMA_VERSION};"))
                 .map_err(write_err)?;
             db.execute("INSERT INTO page_pool VALUES(1,randomblob(16))", [])
@@ -323,15 +338,11 @@ fn initialize(
                 [],
             )
             .map_err(write_err)?;
-        } else if version == 11 && actual == expected(&management_ddl(AGENT_DATA))? {
-            config::migrate(db, legacy, defaults)?;
-        } else if version != SCHEMA_VERSION || actual != expected(&ddl)? {
-            return Err(schema_err(format!(
-                "database does not match AgentStorage schema version {SCHEMA_VERSION}"
-            )));
+        } else {
+            version::check_current(db)?;
         }
         session_state(db)?;
-        Ok((new_db, load_usage(db)?))
+        load_usage(db)
     })();
     finish_transaction(db, &AtomicBool::new(false), outcome)
 }

@@ -85,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `CommitUnknown` 表达提交事实待确认，`CleanupFailed` 表达连接清理故障并退休共享状态。
 按点分路径编辑 JSON 合并补丁的逻辑见 [config](src/config.rs)。
 
-管理库 schema 为 v12，首次打开 v11 时迁移。新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
+管理库 schema 为 v12，普通打开 v11 返回 `SchemaMismatch`。只有管理库路径不存在时才创建新库；已有零字节文件或空结构 SQLite 库不会自动初始化。新建时在唯一 `agent_session` 行生成 256-bit 随机缓存身份，
 默认 extension 为 `None`。重开校验该行，缺行或损坏明确失败；v10 等旧版本直接报错，保留原库。
 `extension` 是序列化的 source/value 信封，仅推理插件解释；存储逐字保存可空文本，
 JSON 解析由推理插件负责，扩展独立于消息页和 Block。Agent 维护内存当前状态，持久写入确认后更新其内存值。
@@ -93,3 +93,31 @@ JSON 解析由推理插件负责，扩展独立于消息页和 Block。Agent 维
 Block 快照及恢复只影响 Block，Agent 会话状态保持原值。
 
 写页时，`PageStore::save` 在事务前校验整批已物化消息；`save_values` 在同一事务中对每条 JSON 先反序列化并调用同一 `AgentMessage::validate_for_page`，再分列插入，任一条校验失败则整批回滚。Assistant 须含有效正文或工具调用，只有思考的中止片段校验失败。读取旧页、复用页引用和恢复索引时保留原页数据。`cargo test -p storage_core --test message_layout` 覆盖两条入口。
+
+
+## 显式升级与临时导出
+
+`inspect_storage(&state)` 返回 `StorageVersion { version, current, can_upgrade }`。它不新建库，也不检查消息页或快照；已知版本结构不符会报错，未知版本返回原版本号且不可升级。`can_upgrade` 表示从该版本有唯一、严格递增的完整迁移链到当前版本，不保证完整性校验会通过。各步在同一事务内执行，任一步失败则整链回滚。
+
+升级前停止 Agent、关闭所有连接，确保操作期间没有其他进程改动目录。`backup_path` 指向已存在目录中的**新文件**，不能放入 `snapshots/`。备份是未经脱敏的旧 `state.sqlite`，不包含快照或设置，不能代替完整 Agent 备份。迁移失败后已发布的备份仍保留；重试须指定新路径。原子替换前中断只可能留下临时文件，不会发布半迁移的库。遇到 `CommitUnknown` 时先重新检查版本，不要直接覆盖或重试。
+
+导出时仅处理已隔离的完整临时副本（包含旧 `setting.toml`，若有）。下面的 `stage` 是导出临时目录，备份放在包目录之外：
+
+```rust
+use storage_core::{close_storage, inspect_storage, open_storage, upgrade_storage, validate_package_storage};
+
+fn prepare_export(stage: &tempfile::TempDir, defaults: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = stage.path();
+    let state = dir.join("state.sqlite");
+    let settings = dir.join("setting.toml");
+    validate_package_storage(dir)?;
+    let backup_dir = tempfile::tempdir()?;
+    if inspect_storage(&state)?.can_upgrade {
+        upgrade_storage(&state, &settings, defaults, &backup_dir.path().join("state.bak"))?;
+    }
+    let storage = open_storage(&state, &settings, defaults)?;
+    close_storage(&storage)?;
+    validate_package_storage(dir)?;
+    Ok(())
+}
+```
