@@ -17,7 +17,7 @@ local function failure(message)
 end
 
 local function send_reply(task_id, response)
-    local ok, err = pcall(function() return margatroid.task:send(task_id, response, nil) end)
+    local ok, err = pcall(function() return margatroid.task:send({agent = margatroid.context.task_address, task_id = task_id}, response, nil) end)
     -- Only an already removed B may be forgotten; all other errors are fatal.
     if not ok and not tostring(err):find("TaskMissing:", 1, true) then error(err) end
 end
@@ -311,7 +311,7 @@ local function register_server(arguments, context, state)
             definitions[#definitions + 1] = {
                 alias = alias, description = description,
                 script_path = context.resource_dir .. context.platform.separator .. "main.lua",
-                input_schema = tool.inputSchema, lifetime = {task_id=context.task_id},
+                input_schema = tool.inputSchema, lifetime = {agent = context.task_address, task_id = context.task_id},
                 binding = { kind = "mcp_tool", remote_tool = tool.name,
                     agent = context.agent_info.address, task_id = context.task_id },
             }
@@ -321,7 +321,7 @@ local function register_server(arguments, context, state)
             alias = update_alias,
             script_path = context.resource_dir .. context.platform.separator .. "main.lua",
             description = "Replace this MCP server connection with complete new server and alias_prefix parameters, and replace its saved startup registration. Closes the old server task before connecting the new one.",
-            input_schema = state.update_schema, lifetime = {task_id = context.task_id},
+            input_schema = state.update_schema, lifetime = {agent = context.task_address, task_id = context.task_id},
             binding = {kind = "mcp_update", agent = context.agent_info.address,
                 task_id = context.task_id, register_alias = state.register_alias,
                 replay = state.replay,
@@ -411,5 +411,5 @@ function execute(argument, binding)
     -- Self finish never returns. Keep it outside pcall; host worker cleanup owns
     -- process termination and releases this task's dynamic aliases; already accepted
     -- calls are independent tasks and are not cancelled with those definitions.
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

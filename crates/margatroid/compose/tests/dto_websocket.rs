@@ -739,13 +739,19 @@ fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
             .get_component::<SelectedWrapper>(h.agent)
             .unwrap();
         assert_eq!(selected.alias.as_deref(), alias);
-        assert_eq!(
-            std::fs::read_to_string(h.root.path().join("setting.toml")).unwrap(),
-            "enabled = true\n"
-        );
+        assert!(!h.root.path().join("setting.toml").exists());
+        let config = call(&mut h, &mut socket, "agent.config.get", json!({}));
+        assert_eq!(config["data"], json!({"enabled":true}));
     }
     let initial = call(&mut h, &mut socket, "agent.config.read", json!({}));
-    assert_eq!(initial["data"]["content"], "enabled = true\n");
+    let table = |reply: &Value| {
+        toml::from_str::<toml::Table>(reply["data"]["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(json!(table(&initial)), json!({"enabled":true}));
+    let legacy = h.root.path().join("setting.toml");
+    std::fs::write(&legacy, "invalid = [").unwrap();
+    let unchanged = call(&mut h, &mut socket, "agent.config.read", json!({}));
+    assert_eq!(unchanged["data"], initial["data"]);
     let update = json!({"content":"","revision":initial["data"]["revision"]});
     let saved = call(&mut h, &mut socket, "agent.config.update", update.clone());
     assert_eq!(saved["data"], true, "{saved}");
@@ -753,10 +759,16 @@ fn wrapper_selection_is_runtime_only_and_config_text_uses_revisions() {
     assert_eq!(stale["success"], false);
     assert!(stale.get("data").is_none());
     let current = call(&mut h, &mut socket, "agent.config.read", json!({}));
+    assert!(table(&current).is_empty());
     assert_eq!(
-        current["data"],
-        json!({"content":"","revision":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"})
+        current["data"]["revision"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
+    assert_ne!(current["data"]["revision"], initial["data"]["revision"]);
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "invalid = [");
+    std::fs::remove_file(legacy).unwrap();
+    let reread = call(&mut h, &mut socket, "agent.config.read", json!({}));
+    assert_eq!(reread["data"], current["data"]);
 }
 
 #[test]
@@ -2675,14 +2687,14 @@ fn workspace_files_use_complete_addresses_when_display_names_are_equal() {
 fn sync_payload_is_replayable_but_notifications_and_memory_revisions_are_transient() {
     let mut h = Harness::new();
     let mut socket = h.connect();
-    h.register(&mut socket, "webui", "driver-state");
-    let state = json!({"type":"compact","data":true});
+    h.register(&mut socket, "webui", "sync-payload");
+    let payload = json!({"type":"compact","data":true});
     h.app
         .world_mut()
-        .agent_set_sync_payload(h.agent, Some(state.clone()))
+        .agent_set_sync_payload(h.agent, Some(payload.clone()))
         .unwrap();
     h.next(&mut socket, |frame| {
-        frame["type"] == "agent.sync" && frame["agents"][0]["sync_payload"] == state
+        frame["type"] == "agent.sync" && frame["agents"][0]["sync_payload"] == payload
     });
     let notification = json!({"type":"error","message":"provider refused"});
     for _ in 0..2 {
@@ -2737,7 +2749,7 @@ fn sync_payload_is_replayable_but_notifications_and_memory_revisions_are_transie
     h.request(&mut late, "agent.req", "state", json!({}));
     assert_eq!(
         h.next(&mut late, |v| v["id"] == "state")["agents"][0]["sync_payload"],
-        state
+        payload
     );
     h.app
         .world_mut()
@@ -3758,7 +3770,7 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
         ("description.md", "Test driver"),
         ("input.schema.json", r#"{"type":"object"}"#),
         ("main.lua", "function execute() end"),
-        ("setting.toml", "[inference]\ntemperature=0.8\n"),
+        ("setting.toml", "removed=true\n[inference]\ntemperature=0.8\nlimit=256\n"),
     ] {
         std::fs::write(driver.join(name), text).unwrap();
     }
@@ -3776,11 +3788,27 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
     let src = db.agent_directory(&record).unwrap();
     std::fs::create_dir(&src).unwrap();
     let storage = open_storage(&src.join("state.sqlite"), &src.join("setting.toml"),
-        "[web.deepseek]\napi_key='excluded'\n[initialization]\ncustom=[{tool='local',arguments='excluded'}]\n[inference]\ntemperature=0.4").unwrap();
-    storage_core::set_agent_data(&storage, vec![("example".into(), json!(42), false)]).unwrap();
+        "removed=true\n[web.deepseek]\napi_key='excluded'\n[initialization]\ncustom=[{tool='local',arguments='excluded'}]\n[inference]\ntemperature=0.4").unwrap();
+    use storage_core::{StorageOperation, StorageValue, execute_storage};
+    execute_storage(
+        &storage,
+        StorageOperation::SetConfig {
+            path: "inference.temperature".into(),
+            value: toml::Value::Float(0.6),
+        },
+    )
+    .unwrap();
+    execute_storage(
+        &storage,
+        StorageOperation::DeleteConfig {
+            path: "removed".into(),
+        },
+    )
+    .unwrap();
     storage_core::snapshot_block(&storage, Some("初版")).unwrap();
     storage_core::close_storage(&storage).unwrap();
-    // Even an unreadable source configuration is irrelevant to export.
+    assert!(!src.join("setting.toml").exists());
+    // Legacy files are not a configuration source or part of the archive.
     std::fs::write(src.join("setting.toml"), "invalid toml [").unwrap();
     let record = db.commit_agent(&operation, record).unwrap();
     drop(operation);
@@ -3836,6 +3864,24 @@ fn portable_agent_http_uses_only_destination_identity_and_keeps_snapshots() {
         );
     }
     storage_core::validate_package_storage(&dest).unwrap();
+    let defaults = std::fs::read_to_string(driver.join("setting.toml")).unwrap();
+    let imported = open_storage(
+        &dest.join("state.sqlite"),
+        &dest.join("setting.toml"),
+        &defaults,
+    )
+    .unwrap();
+    let StorageValue::Config(config) =
+        execute_storage(&imported, StorageOperation::ReadConfig).unwrap()
+    else {
+        panic!("expected merged configuration");
+    };
+    assert_eq!(
+        json!(config),
+        json!({"inference":{"temperature":0.6,"limit":256}})
+    );
+    storage_core::close_storage(&imported).unwrap();
+    assert!(!dest.join("setting.toml").exists());
 }
 
 #[cfg(windows)]

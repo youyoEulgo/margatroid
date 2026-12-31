@@ -19,7 +19,10 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
     let reopened_clone = open_storage(&database, &settings, "ignored = true\n").unwrap();
     assert!(storage.same_database(&reopened_clone));
     assert!(storage.is_open());
-    assert_eq!(storage.settings_path(), settings.canonicalize().unwrap());
+    assert_eq!(
+        storage.settings_path(),
+        dir.path().canonicalize().unwrap().join("setting.toml")
+    );
     execute_storage(
         &storage,
         StorageOperation::CreateBlock {
@@ -98,7 +101,7 @@ fn explicit_close_retires_all_clones_without_publishing_a_commit() {
     }
     assert_eq!(*changes.borrow(), watermark);
     assert!(!changes.has_changed().unwrap());
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "answer = 42\n");
+    assert!(!settings.exists());
     close_storage(&clone).unwrap();
 
     let new = open_storage(&database, &settings, "").unwrap();

@@ -87,6 +87,12 @@ impl ToolContext {
             context.remove("source_origin");
             context.remove("temp_dir");
             context.remove("agent_name");
+            if !self.agent_address.is_empty() {
+                context.insert(
+                    "task_address".into(),
+                    Value::String(self.agent_address.clone()),
+                );
+            }
             if !self.agent_address.is_empty()
                 && !self.workspace.is_null()
                 && self.workspace.get("address").and_then(Value::as_str)
@@ -145,6 +151,7 @@ pub(crate) enum RunnerFrame {
     Read {
         request_id: String,
         target: TaskReference,
+        expected: Option<String>,
     },
     Send {
         request_id: String,
@@ -156,6 +163,7 @@ pub(crate) enum RunnerFrame {
     Finish {
         request_id: String,
         target: TaskReference,
+        expected: Option<String>,
     },
     Inject {
         request_id: String,

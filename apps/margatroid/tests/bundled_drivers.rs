@@ -418,7 +418,7 @@ mod mailbox_compaction {
             }
         })
         .await
-        .expect("missing stream or Sync payload")
+        .expect("missing stream or sync payload")
     }
 
     async fn assert_abort_and_continue(socket: &mut Socket, seen: &mut Vec<Value>, address: &str) {
@@ -787,7 +787,7 @@ mod mailbox_compaction {
             )
             .await;
             let original_settings = raw["data"]["content"].as_str().unwrap();
-            let annotated = format!("# keep this comment\n{original_settings}");
+            let annotated = format!("# formatting is not persisted\n{original_settings}");
             request(
                 &mut socket,
                 "agent.config.update",
@@ -857,7 +857,7 @@ mod mailbox_compaction {
                 )
                 .await;
                 let text = saved["data"]["content"].as_str().unwrap();
-                assert!(text.starts_with("# keep this comment\n"));
+                assert!(!text.starts_with("# formatting is not persisted\n"));
                 let parsed: Value = toml::from_str(text).unwrap();
                 assert_eq!(parsed["execution"]["wrapper"], json!(alias));
             }
@@ -1531,8 +1531,8 @@ mod mailbox_compaction {
                 "workspaces/probe/agents/temporary/{}/setting.toml",
                 child_name.strip_prefix("~temporary-").unwrap()
             ));
-            let child_config: Value =
-                toml::from_str(&std::fs::read_to_string(child_settings).unwrap()).unwrap();
+            assert!(!child_settings.exists());
+            let child_config = request(&mut socket, "agent.config.get", "child-config", json!({"address":child_agent}), &mut seen).await["data"].clone();
             assert!(child_config.get("inheritance_marker").is_none());
             assert_eq!(
                 child_config["inference"]["model"],
@@ -1793,7 +1793,7 @@ mod mailbox_compaction {
             let settings = data.join(format!(
                 "workspaces/probe/agents/normal/{name}/setting.toml"
             ));
-            let before_restart = std::fs::read_to_string(&settings).unwrap();
+            assert!(!settings.exists());
             request(
                 &mut socket,
                 "agent.stop",
@@ -1831,9 +1831,9 @@ mod mailbox_compaction {
                     .iter()
                     .any(|tool| tool["alias"] == "persisted-skill")
             );
-            let after_config: Value =
-                toml::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
-            let before_config: Value = toml::from_str(&before_restart).unwrap();
+            assert!(!settings.exists());
+            let after_config = request(&mut socket, "agent.config.get", "replayed-config", json!({"address":address}), &mut seen).await["data"].clone();
+            let before_config = &registered_config["data"];
             assert_eq!(
                 after_config["initialization"]["custom"],
                 before_config["initialization"]["custom"]

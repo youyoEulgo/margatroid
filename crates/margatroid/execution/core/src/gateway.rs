@@ -81,6 +81,9 @@ pub enum HostAction {
     ConfigDelete {
         path: String,
     },
+    ConfigReset {
+        path: String,
+    },
     SetModel(Value),
     ImportTool {
         address: String,

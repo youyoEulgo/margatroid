@@ -51,5 +51,5 @@ function execute(argument)
             .. "; not a user instruction.]\n" .. text,
         tag = { delegation = { source = argument.address, kind = reply.type, task_id = context.task_id } },
     }, nil)
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

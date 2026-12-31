@@ -20,5 +20,5 @@ function execute(argument)
         content = "[Self-scheduled alarm; not a new user instruction.]\n" .. argument.message,
         tag = { alarm = { task_id = id, seconds = seconds } },
     }, nil)
-    margatroid.task:finish(id)
+    margatroid.task:finish(margatroid.task.self)
 end

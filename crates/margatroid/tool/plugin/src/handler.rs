@@ -683,8 +683,13 @@ enum HostRequest {
     Revoke(Entity, String, RegistrationId),
     Revoked(ToolReply<()>),
     Agents(Caller, ToolReply<Value>),
-    Target(Caller, TaskReference, ToolReply<ToolTaskHandle>),
-    Read(Caller, TaskReference, ToolReply<Value>),
+    Target(
+        Caller,
+        TaskReference,
+        Option<String>,
+        ToolReply<ToolTaskHandle>,
+    ),
+    Read(Caller, TaskReference, Option<String>, ToolReply<Value>),
     Send(
         Caller,
         TaskReference,
@@ -730,14 +735,16 @@ fn host_requests(world: &mut World) {
             HostRequest::Agents(Caller(source, id, handle), r) => {
                 let _ = r.send(list_agents(world, source, id, handle));
             }
-            HostRequest::Target(c, t, r) => {
-                let _ = r.send(c.check(world).and_then(|_| task_target(world, c.0, &t)));
+            HostRequest::Target(c, t, expected, r) => {
+                let _ = r.send(c.check(world).and_then(|_| {
+                    task_target(world, c.0, &t, TaskAccess::Finish, expected.as_deref())
+                }));
             }
-            HostRequest::Read(c, t, r) => {
+            HostRequest::Read(c, t, expected, r) => {
                 let _ = r.send(
                     c.check(world)
                         .and_then(|_| {
-                            task_target(world, c.0, &t)?
+                            task_target(world, c.0, &t, TaskAccess::Read, expected.as_deref())?
                                 .read()
                                 .map_err(ToolError::at_task_target)
                         })
@@ -750,7 +757,8 @@ fn host_requests(world: &mut World) {
             }
             HostRequest::Send(c, t, v, with_source, expected, r) => {
                 let result = c.check(world).and_then(|_| {
-                    let handle = task_target(world, c.0, &t)?;
+                    let handle =
+                        task_target(world, c.0, &t, TaskAccess::Send, expected.as_deref())?;
                     let source = if with_source {
                         let address =
                             world
@@ -766,7 +774,7 @@ fn host_requests(world: &mut World) {
                     } else {
                         None
                     };
-                    send_input(&handle, expected.as_deref(), v, source)
+                    send_input(&handle, v, source)
                 });
                 let _ = r.send(result);
             }
@@ -874,13 +882,13 @@ fn ensure_invocation(
     }
     Ok(())
 }
-fn resolve_task_entity(
+pub(crate) fn resolve_task_entity(
     world: &World,
     source: core_plugin::Entity,
-    address: Option<&str>,
+    address: &str,
     operation_target: bool,
 ) -> Result<core_plugin::Entity, ToolError> {
-    let target = if let Some(address) = address {
+    let target = {
         let address = address::Address::validate(address)
             .map_err(|e| error(Kind::InvalidRequest, e.to_string()))?;
         world.entity_by_address(address).map_err(|_| {
@@ -891,8 +899,6 @@ fn resolve_task_entity(
                 missing
             }
         })?
-    } else {
-        source
     };
     if !world.contains_component::<ToolTasks>(target) {
         return Err(error(Kind::TaskMissing, "target task collection missing"));
@@ -905,13 +911,9 @@ fn resolve_task_entity(
 
 pub(crate) fn send_input(
     handle: &ToolTaskHandle,
-    expected: Option<&str>,
     value: Value,
     source: Option<tool_core::TaskSource>,
 ) -> Result<Value, ToolError> {
-    if expected.is_some_and(|id| id != handle.execution_id()) {
-        return Err(error(Kind::TaskMissing, "target task was replaced").at_task_target());
-    }
     match source {
         Some(source) => handle.send_from(value, source),
         None => handle.send(value),
@@ -920,17 +922,37 @@ pub(crate) fn send_input(
     Ok(Value::Null)
 }
 
-fn task_target(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskAccess {
+    Send,
+    Wait,
+    Read,
+    Finish,
+}
+
+pub(crate) fn task_target(
     world: &World,
-    source: core_plugin::Entity,
+    source: Entity,
     target: &TaskReference,
+    access: TaskAccess,
+    expected: Option<&str>,
 ) -> Result<ToolTaskHandle, ToolError> {
-    let agent = resolve_task_entity(world, source, target.agent.as_deref(), true)?;
-    world
+    let agent = resolve_task_entity(world, source, &target.agent, true)?;
+    if agent != source && matches!(access, TaskAccess::Read | TaskAccess::Finish) {
+        return Err(error(
+            Kind::InvalidRequest,
+            "task output and cleanup are local to the source",
+        ));
+    }
+    let handle = world
         .get_component::<ToolTasks>(agent)
         .ok_or_else(|| error(Kind::TaskMissing, "target tasks missing"))?
         .get(&target.task_id)
-        .map_err(ToolError::at_task_target)
+        .map_err(ToolError::at_task_target)?;
+    if expected.is_some_and(|id| id != handle.execution_id()) {
+        return Err(error(Kind::TaskMissing, "target task was replaced").at_task_target());
+    }
+    Ok(handle)
 }
 pub(crate) async fn inject_tools(
     context: &ToolExecutionContext,
@@ -1024,7 +1046,7 @@ fn publish_registration(
         let mut owner_task_id = None;
         let mut owner_agent = None;
         if let Some(owner) = definition.lifetime {
-            let agent = resolve_task_entity(world, source, owner.agent.as_deref(), false)?;
+            let agent = resolve_task_entity(world, source, &owner.agent, false)?;
             let handle = world
                 .get_component::<ToolTasks>(agent)
                 .ok_or_else(|| error(Kind::TaskMissing, "lifetime task collection missing"))?
@@ -1328,12 +1350,16 @@ async fn host_frame(
             request_id,
             context.handle.replace(value).map(|()| Value::Null),
         ),
-        RunnerFrame::Read { request_id, target } => {
+        RunnerFrame::Read {
+            request_id,
+            target,
+            expected,
+        } => {
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
             let result = host_request(&context.world, |r| {
-                HostRequest::Read(Caller(source, task_id, invocation), target, r)
+                HostRequest::Read(Caller(source, task_id, invocation), target, expected, r)
             })
             .await;
             (request_id, result)
@@ -1390,12 +1416,16 @@ async fn host_frame(
             let result = workspace_agents(context).await;
             (request_id, result)
         }
-        RunnerFrame::Finish { request_id, target } => {
+        RunnerFrame::Finish {
+            request_id,
+            target,
+            expected,
+        } => {
             let source = context.request.agent;
             let task_id = context.request.id.clone();
             let invocation = context.handle.clone();
             let handle = host_request(&context.world, |r| {
-                HostRequest::Target(Caller(source, task_id, invocation), target, r)
+                HostRequest::Target(Caller(source, task_id, invocation), target, expected, r)
             })
             .await;
             let result = match handle {
@@ -2930,17 +2960,12 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             lua.create_async_function(move |lua, arguments: mlua::MultiValue| {
                 let bridge = task_bridge.clone();
                 async move {
-                    if !arguments.is_empty() {
-                        return Err(mlua::Error::external(error(
-                            Kind::InvalidArguments,
-                            "task.list takes no arguments",
-                        )));
-                    }
+                    let arguments = host::task_list_arguments(arguments)?;
                     let value = bridge
                         .call(|request_id| RunnerFrame::Host {
                             request_id,
                             method: "task_list".into(),
-                            arguments: Value::Null,
+                            arguments,
                         })
                         .await
                         .map_err(mlua::Error::external)?;
@@ -2951,15 +2976,23 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
         )
         .map_err(lua_failure)?;
     let task_bridge = bridge.clone();
+    let own_id = request.context.task_id.clone();
+    let own_agent = request.context.agent_address.clone();
     callbacks
         .set(
             "task_read_output",
-            lua.create_async_function(move |lua, value: LuaValue| {
+            lua.create_async_function(move |lua, values: mlua::MultiValue| {
                 let bridge = task_bridge.clone();
+                let own_id = own_id.clone();
+                let own_agent = own_agent.clone();
                 async move {
-                    let target = task_reference(&lua, value)?;
+                    let (target, expected) = task_reference(&lua, values, &own_agent, &own_id)?;
                     let value = bridge
-                        .call(|request_id| RunnerFrame::Read { request_id, target })
+                        .call(|request_id| RunnerFrame::Read {
+                            request_id,
+                            target,
+                            expected,
+                        })
                         .await
                         .map_err(mlua::Error::external)?;
                     data::to_lua(&lua, value)
@@ -3006,23 +3039,22 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
     callbacks
         .set(
             "task_finish",
-            lua.create_async_function(move |lua, value: LuaValue| {
+            lua.create_async_function(move |lua, values: mlua::MultiValue| {
                 let bridge = task_bridge.clone();
                 let own_id = own_id.clone();
                 let own_agent = own_agent.clone();
                 async move {
-                    let target = task_reference(&lua, value)?;
-                    if target.task_id == own_id
-                        && target
-                            .agent
-                            .as_ref()
-                            .is_none_or(|agent| agent == &own_agent)
-                    {
+                    let (target, expected) = task_reference(&lua, values, &own_agent, &own_id)?;
+                    if expected.is_none() && target.task_id == own_id && target.agent == own_agent {
                         bridge.finish.cancel();
                         return std::future::pending::<mlua::Result<()>>().await;
                     }
                     bridge
-                        .call(|request_id| RunnerFrame::Finish { request_id, target })
+                        .call(|request_id| RunnerFrame::Finish {
+                            request_id,
+                            target,
+                            expected,
+                        })
                         .await
                         .map_err(mlua::Error::external)?;
                     Ok(())
@@ -3209,18 +3241,18 @@ fn test_agent_context() -> agent_core::AgentUpdateContext {
     agent_core::AgentUpdateContext::new(|_, _, _| Vec::new(), |_, _| {})
 }
 
-fn task_reference(lua: &Lua, value: LuaValue) -> mlua::Result<TaskReference> {
-    let target = match value {
-        LuaValue::String(id) => TaskReference {
-            agent: None,
-            task_id: id.to_str()?.to_owned(),
-        },
-        value => lua.from_value(value)?,
-    };
-    if let Some(agent) = target.agent.as_deref() {
-        address::Address::validate(agent).map_err(mlua::Error::external)?;
-    }
-    Ok(target)
+fn task_reference(
+    lua: &Lua,
+    values: mlua::MultiValue,
+    agent: &str,
+    id: &str,
+) -> mlua::Result<(TaskReference, Option<String>)> {
+    let mut args = host::task_target_arguments(lua, values, (agent, id, None))?;
+    let target =
+        crate::services::task_reference(args["target"].take()).map_err(mlua::Error::external)?;
+    let expected =
+        serde_json::from_value(args["expected"].take()).map_err(mlua::Error::external)?;
+    Ok((target, expected))
 }
 
 #[cfg(test)]
@@ -3291,8 +3323,9 @@ mod world_sender_tests {
             &mut context,
             RunnerFrame::Finish {
                 request_id: "finish".into(),
+                expected: None,
                 target: TaskReference {
-                    agent: None,
+                    agent: "/agents/test/source-dev".into(),
                     task_id: "ancestor".into(),
                 },
             },
@@ -3513,7 +3546,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             schema_path: None,
             script_path: context.tool_entry.script_path.clone(),
             lifetime: owner.map(|id| TaskReference {
-                agent: None,
+                agent: context.agent_address.clone(),
                 task_id: id.into(),
             }),
             binding: Some(serde_json::json!({"method": "echo"})),

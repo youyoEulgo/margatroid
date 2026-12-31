@@ -91,5 +91,5 @@ function execute(argument)
     local context = margatroid.context
     local result = perform(argument, context)
     margatroid.task:return_result(result)
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

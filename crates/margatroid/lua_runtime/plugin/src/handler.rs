@@ -1041,7 +1041,17 @@ async fn execute_lua(
                     let identity = identity.clone();
                     async move {
                         let arguments = match method {
-                            "task_list" | "task_receive" if !args.is_empty() => {
+                            "task_list" => host::task_list_arguments(args)?,
+                            "task_read_output" | "task_finish" => host::task_target_arguments(
+                                &lua,
+                                args,
+                                (
+                                    &identity.address,
+                                    &identity.instance,
+                                    Some(&identity.instance),
+                                ),
+                            )?,
+                            "task_receive" if !args.is_empty() => {
                                 return Err(mlua::Error::external(failure(
                                     LuaRuntimeErrorKind::InvalidRequest,
                                     format!("{method} takes no arguments"),

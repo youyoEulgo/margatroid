@@ -33,5 +33,5 @@ function execute()
             end
         end
     end
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

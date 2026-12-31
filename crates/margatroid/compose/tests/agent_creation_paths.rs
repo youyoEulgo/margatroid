@@ -37,7 +37,7 @@ async fn next(
     }
 }
 #[tokio::test]
-async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configuration() {
+async fn explicit_ui_sources_are_independent_and_existing_start_merges_new_defaults() {
     let mut h = Harness::open();
     // Exercise a custom Driver appending portable paths to canonical host roots.
     let program = DRIVER.replace("project_root=context.project_root,", "project_root=context.project_root..'/子目录',");
@@ -114,10 +114,13 @@ async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configura
             .path()
             .join(format!("workspaces/demo/agents/normal/{name}"));
         assert!(!data.join("ui").exists());
-        assert_eq!(
-            std::fs::read_to_string(data.join("setting.toml")).unwrap(),
-            format!("marker='{name}'\n")
-        );
+        assert!(!data.join("setting.toml").exists());
+        let agent = h
+            .app
+            .world()
+            .entity_by_address(&format!("/demo/{name}"))
+            .unwrap();
+        assert_eq!(json!(h.config(agent)), json!({"marker":name}));
     }
     write(h.root.path(), "interfaces/alpha/index.html", "changed");
     next(&mut h, &mut socket, &mut seen, |v| {
@@ -137,20 +140,36 @@ async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configura
         .get_component::<storage_core::AgentStorage>(alpha)
         .unwrap()
         .clone();
-    storage_core::execute_storage(
-        &storage,
-        storage_core::StorageOperation::SetConfig {
-            path: "persisted".into(),
-            value: toml::Value::Boolean(true),
-        },
+    // Saving the whole document must not pin the unchanged marker to its old default.
+    send(
+        &mut socket,
+        "agent.config.read",
+        "read-alpha",
+        json!({"address":"/demo/alpha"}),
     )
-    .unwrap();
+    .await;
+    let read = next(&mut h, &mut socket, &mut seen, |v| v["id"] == "read-alpha").await;
+    assert_eq!(read["success"], true, "{read}");
+    send(
+        &mut socket,
+        "agent.config.update",
+        "save-alpha",
+        json!({
+            "address":"/demo/alpha",
+            "revision":read["data"]["revision"],
+            "content":"marker='alpha'\npersisted=true\n",
+        }),
+    )
+    .await;
+    let saved = next(&mut h, &mut socket, &mut seen, |v| v["id"] == "save-alpha").await;
+    assert_eq!(saved["data"], true, "{saved}");
+    assert_eq!(json!(h.config(alpha)), json!({"marker":"alpha","persisted":true}));
     h.stop(alpha);
     assert!(!storage.is_open());
     write(
         h.root.path(),
         "initial/alpha.toml",
-        "[invalid after first initialization",
+        "marker='updated'\npersisted=false\n",
     );
     send(
         &mut socket,
@@ -163,7 +182,8 @@ async fn explicit_ui_sources_are_independent_and_existing_start_reuses_configura
     assert_eq!(restarted["success"], true, "{restarted}");
     let alpha = h.app.world().entity_by_address("/demo/alpha").unwrap();
     assert_eq!(h.config(alpha)["persisted"].as_bool(), Some(true));
-    assert_eq!(h.config(alpha)["marker"].as_str(), Some("alpha"));
+    assert_eq!(h.config(alpha)["marker"].as_str(), Some("updated"));
+    assert!(!storage.settings_path().exists());
     socket.close(None).await.unwrap();
     compose::shutdown_app(&mut h.app).await.unwrap();
 }
@@ -191,7 +211,9 @@ fn driver_mismatch_rejects_before_touching_persistent_files() {
         .root
         .path()
         .join("workspaces/demo/agents/normal/shared/setting.toml");
-    let contents = std::fs::read(&settings).unwrap();
+    assert!(!settings.exists());
+    let state = settings.with_file_name("state.sqlite");
+    let contents = std::fs::read(&state).unwrap();
     let rejected = h.execute(
         h.workspace,
         &b,
@@ -202,6 +224,7 @@ fn driver_mismatch_rejects_before_touching_persistent_files() {
         "foreign Driver unexpectedly succeeded: {rejected:?}"
     );
     assert_eq!(database.agent_by_node("shared").unwrap(), before);
-    assert_eq!(std::fs::read(settings).unwrap(), contents);
+    assert!(!settings.exists());
+    assert_eq!(std::fs::read(state).unwrap(), contents);
     h.close();
 }

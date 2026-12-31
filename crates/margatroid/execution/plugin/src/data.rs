@@ -320,6 +320,9 @@ pub(crate) fn execute(
         ConfigDelete { path } => {
             execute_storage(storage, StorageOperation::DeleteConfig { path }).map_err(failed)?;
         }
+        ConfigReset { path } => {
+            execute_storage(storage, StorageOperation::ResetConfig { path }).map_err(failed)?;
+        }
         _ => {
             return Err(MessageFailure::new(
                 "UnsupportedAction",
@@ -551,10 +554,38 @@ mod tests {
         assert_eq!(
             saved,
             json!({
-                "content": "# 私密\r\nx=1",
-                "revision": "c41badcf83c2fc1a0e9e5aece4ccc02bfa6bbbd8b1279506cdf6674bfa7daa79"
+                "content": "x = 1\n",
+                "revision": "9e26bf369911c45c243c684147b23fc9e1dcfcf257d299a1c632016a6fcd33f4"
             })
         );
+    }
+
+    #[test]
+    fn config_reset_restores_resource_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_core::open_storage(
+            &dir.path().join("state.sqlite"),
+            &dir.path().join("setting.toml"),
+            "[a]\nb = 1\n",
+        )
+        .unwrap();
+        let call = |action| execute(&storage, action);
+        let path = || "a.b".to_owned();
+        call(ConfigSet {
+            path: path(),
+            value: json!(2),
+        })
+        .unwrap();
+        assert!(matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"]["b"] == 2));
+        call(ConfigDelete { path: path() }).unwrap();
+        assert!(
+            matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"].get("b").is_none())
+        );
+        assert!(matches!(
+            call(ConfigReset { path: path() }).unwrap(),
+            HostOutput::Value(Value::Bool(true))
+        ));
+        assert!(matches!(call(ConfigGet).unwrap(), HostOutput::Value(v) if v["a"]["b"] == 1));
     }
 
     #[test]

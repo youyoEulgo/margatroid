@@ -68,7 +68,8 @@ fn run(name: &str, args: Json, key: &str, replies: Vec<(u16, String)>) -> (Json,
         end
         margatroid.http.request=callbacks.http
         function margatroid.task:return_result(value)result=value end
-        function margatroid.task:finish(id)assert(id=='test-task');finished=true end
+        margatroid.task.self={}
+        function margatroid.task:finish(id)assert(id==self.self);finished=true end
     "#,
     )
     .exec()

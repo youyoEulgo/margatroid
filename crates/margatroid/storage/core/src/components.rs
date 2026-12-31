@@ -1,15 +1,12 @@
 use crate::StorageDatabase;
 use core_plugin::Component;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
 pub struct AgentStorage {
     pub(crate) database: StorageDatabase,
     pub(crate) settings_path: PathBuf,
-    pub(crate) settings_lock: Arc<Mutex<()>>,
+    pub(crate) defaults: Arc<serde_json::Value>,
 }
 impl Component for AgentStorage {}
 

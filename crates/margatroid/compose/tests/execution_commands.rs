@@ -1886,17 +1886,27 @@ async fn wrapper_selection_initializes_missing_components_and_still_requires_rea
 }
 
 #[tokio::test]
-async fn raw_settings_edits_detect_key_writes_and_do_not_activate_model() {
+async fn merged_config_edits_detect_key_writes_and_do_not_activate_model() {
     let mut f = Fixture::new();
     let before = f.value(Host::ConfigRead).await;
-    let content = "# preserve this\n[execution]\nwrapper = 'not-imported'\n[web]\nkey = 'private-test-value'\n";
+    let invalid = Host::ConfigUpdate {
+        content: "invalid = [".into(),
+        revision: before["revision"].as_str().unwrap().into(),
+    };
+    assert_eq!(f.host(invalid).await.unwrap_err().kind, "ConfigInvalid");
+    assert_eq!(f.value(Host::ConfigRead).await, before);
+    let content = "# optional comment\n[execution]\nwrapper = 'not-imported'\n[web]\nkey = 'private-test-value'\n";
     let update = |file: &Value| Host::ConfigUpdate {
         content: content.into(),
         revision: file["revision"].as_str().unwrap().into(),
     };
     assert_eq!(f.value(update(&before)).await, true);
     let after = f.value(Host::ConfigRead).await;
-    assert_eq!(after["content"], content);
+    assert_eq!(
+        toml::from_str::<toml::Table>(after["content"].as_str().unwrap()).unwrap(),
+        toml::from_str::<toml::Table>(content).unwrap()
+    );
+    assert!(f.value(Host::ConfigGet).await.get("compaction").is_none());
     assert_ne!(before["revision"], after["revision"]);
     assert!(!f.app.world().contains_component::<SelectedWrapper>(f.owner));
     f.value(Host::ConfigDelete {
@@ -1915,7 +1925,7 @@ async fn raw_settings_edits_detect_key_writes_and_do_not_activate_model() {
 }
 
 #[tokio::test]
-async fn config_preserves_typed_values_and_failed_writes_leave_previous_file() {
+async fn config_preserves_typed_values_and_failed_writes_leave_previous_revision() {
     let mut f = Fixture::new();
     let date = toml::Value::Datetime("1979-05-27T07:32:00Z".parse().unwrap());
     for (path, v) in [
@@ -1937,13 +1947,15 @@ async fn config_preserves_typed_values_and_failed_writes_leave_previous_file() {
     assert_eq!(before["typed_datetime"], json!(date));
     assert_eq!(before["literal_date"], "1979-05-27");
     let path = f.root.path().join("settings.toml");
-    let bytes = fs::read(&path).unwrap();
+    assert!(!path.exists());
+    let document = f.value(Host::ConfigRead).await;
     for action in [
         config("limits.tokens.child", json!(1)),
         config("invalid", Value::Null),
     ] {
         assert_eq!(f.host(action).await.unwrap_err().kind, "ConfigTypeMismatch");
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!path.exists());
+        assert_eq!(f.value(Host::ConfigRead).await, document);
         assert_eq!(f.value(Host::ConfigGet).await, before);
     }
     for path in ["limits.tokens", "missing.key"] {
@@ -1952,6 +1964,17 @@ async fn config_preserves_typed_values_and_failed_writes_leave_previous_file() {
     let after = f.value(Host::ConfigGet).await;
     assert!(after["limits"].get("tokens").is_none());
     assert_eq!(after["limits"]["enabled"], true);
+    let key = "compaction.threshold";
+    f.value(config(key, json!(0.6))).await;
+    assert_eq!(f.value(Host::ConfigGet).await["compaction"]["threshold"], 0.6);
+    f.value(Host::ConfigDelete { path: key.into() }).await;
+    assert!(
+        f.value(Host::ConfigGet).await["compaction"]
+            .get("threshold")
+            .is_none()
+    );
+    assert_eq!(f.value(Host::ConfigReset { path: key.into() }).await, true);
+    assert_eq!(f.value(Host::ConfigGet).await, after);
 }
 
 #[tokio::test]
@@ -2108,7 +2131,7 @@ async fn ready_and_send_use_the_bound_creator_mailbox_without_a_vm() {
 }
 
 #[tokio::test]
-async fn only_the_creator_can_publish_state_and_notifications() {
+async fn only_the_creator_can_publish_sync_payload_and_notifications() {
     let mut f = Fixture::new();
     let _input = f.bind_creator();
     let updates = Arc::new(Mutex::new(Vec::new()));
@@ -2120,7 +2143,7 @@ async fn only_the_creator_can_publish_state_and_notifications() {
             move |_, value| observed.lock().unwrap().push(value),
         ));
     f.value(Host::Ready).await;
-    let state = json!({"phase":"private state"});
+    let payload = json!({"phase":"private state"});
     let event = json!({"type":"error","message":"private failure"});
     let gateway = f.gateway();
     let source = ExecutionSource::Entity {
@@ -2131,7 +2154,7 @@ async fn only_the_creator_can_publish_state_and_notifications() {
     let owner = f.owner;
     let publish = |action| gateway.host(source.clone(), owner, Default::default(), action);
     for action in [
-        Host::SetSyncPayload(Some(state.clone())),
+        Host::SetSyncPayload(Some(payload.clone())),
         Host::Notify(event.clone()),
     ] {
         assert_eq!(
@@ -2140,16 +2163,16 @@ async fn only_the_creator_can_publish_state_and_notifications() {
         );
         drive(&mut f.app, publish(action)).await.unwrap();
     }
-    assert_eq!(f.agent().sync_payload(), Some(state.clone()));
+    assert_eq!(f.agent().sync_payload(), Some(payload.clone()));
     drive(&mut f.app, publish(Host::SetSyncPayload(None)))
         .await
         .unwrap();
     assert!(f.agent().sync_payload().is_none());
-    use agent_core::AgentPublicUpdate::{SyncPayload, Notification};
+    use agent_core::AgentPublicUpdate::{Notification, SyncPayload};
     assert!(matches!(
         updates.lock().unwrap().as_slice(),
         [SyncPayload(Some(value)), Notification(notice), SyncPayload(None)]
-            if value == &state && notice == &event
+            if value == &payload && notice == &event
     ));
 }
 
@@ -2666,79 +2689,84 @@ async fn real_call(f: &mut Fixture, alias: &str, arguments: Value) -> Value {
 }
 
 #[tokio::test]
-async fn real_driver_agent_data_is_private_by_default_and_scoped_to_workspace() {
+async fn real_driver_introduction_replays_once_and_answers_workspace_queries() {
     let (mut f, driver, _) = real_driver().await;
     let owner = f.owner;
     let peer = launch_driver(&mut f, "peer").await;
-    let config = fs::read(f.storage().settings_path()).unwrap();
-    let script = r#"function configure() return {timeout_ms=30000} end
-    function execute(args)
-        local a=margatroid.agent
-        if args.write then
-            assert(a:set_data('secret','internal'))
-            assert(a:set_data({shared=margatroid.data.null,temp=true},{visibility='workspace'}))
-            assert(a:get_data('secret')=='internal')
-            assert(a:delete_data('temp'))
-            assert(not pcall(a.set_data,a,{secret='changed',oversize=string.rep('a',65537)}))
-            assert(a:get_data('secret')=='internal')
-        else
-            local scope={agent='/unit/peer'}
-            assert(a:get_data('secret',scope)==nil)
-            assert(a:get_data('shared',scope)==margatroid.data.null)
-            local keys=a:list_data(scope)
-            assert(#keys==1 and keys[1]=='shared')
-            assert(not pcall(a.set_data,a,'secret','overwrite',scope))
-            assert(not pcall(a.delete_data,a,'secret',scope))
-            assert(not pcall(a.get_data,a,'shared',{agent='/foreign/other'}))
-            assert(not pcall(a.list_data,a,{agent='/foreign/other'}))
-        end
-        margatroid.task:return_result(true)
-    end"#;
-    let foreign = f.app.world_mut().spawn();
-    let other = f.app.world_mut().spawn();
-    let address = f
+    let publisher = f.owner;
+    let tasks = f
         .app
-        .world_mut()
-        .register_address(other, "/foreign/other")
-        .unwrap();
-    f.app.world_mut().insert_component(other, address);
-    f.app.world_mut().insert_component(
-        other,
-        Agent::new(
-            foreign,
-            foreign,
-            "foreign-task".into(),
-            f.root.path().to_owned(),
-        ),
+        .world()
+        .get_component::<ToolTasks>(publisher)
+        .unwrap()
+        .clone();
+    let services = || {
+        tasks
+            .list_returned()
+            .into_iter()
+            .filter(|task| task.tool_name == "agent_introduce")
+            .collect::<Vec<_>>()
+    };
+    let address = json!({"address":"/unit/peer"});
+    let empty = real_call(&mut f, "agent_list", address.clone()).await;
+    assert_eq!(empty["self"], true);
+    assert_eq!(empty.get("description"), Some(&Value::Null));
+    assert_eq!(empty.get("guide"), Some(&Value::Null));
+    assert_eq!(
+        real_call(&mut f, "agent_list", json!({"address":"/unit/missing"})).await,
+        Value::Null
     );
-    f.app.world_mut().agent_ready(other).unwrap();
-    let other_dir = f.root.path().join("foreign");
-    fs::create_dir_all(&other_dir).unwrap();
-    let storage = open_storage(
-        &other_dir.join("state.sqlite"),
-        &other_dir.join("setting.toml"),
-        "",
-    )
-    .unwrap();
-    storage_core::set_agent_data(&storage, vec![("shared".into(), json!(true), true)]).unwrap();
-    f.app.world_mut().insert_component(other, storage);
-    for (alias, write) in [("publish", true), ("inspect", false)] {
-        f.add_tool(alias);
-        fs::write(
-            f.root
-                .path()
-                .join("fixture-tool")
-                .join(alias)
-                .join("main.lua"),
-            script,
-        )
-        .unwrap();
-        assert_eq!(real_call(&mut f, alias, json!({"write":write})).await, true);
-        if write {
-            assert_eq!(fs::read(f.storage().settings_path()).unwrap(), config);
-        }
-        f.owner = owner;
+
+    let unrelated = json!({"tool":"list_dir","arguments":"{}"});
+    f.value(config("initialization.custom", json!([unrelated])))
+        .await;
+    let updated = json!({"description":"Reviewer","guide":"# Review"});
+    for args in [json!({"description":"Old","guide":"Old"}), updated.clone()] {
+        assert_eq!(real_call(&mut f, "agent_introduce", args).await, true);
+        assert_eq!(services().len(), 1);
     }
+    let settings = f.value(Host::ConfigGet).await;
+    let custom = settings["initialization"]["custom"].as_array().unwrap();
+    assert_eq!(custom.len(), 2);
+    assert_eq!(custom[0], unrelated);
+    let saved = &custom[1];
+    assert_eq!(saved["tool"], "agent_introduce");
+    let args: Value = serde_json::from_str(saved["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args, updated);
+
+    let service = services().pop().unwrap();
+    drive(&mut f.app, tasks.finish(&service.task_id))
+        .await
+        .unwrap();
+    f.owner = owner;
+    let list = real_call(&mut f, "agent_list", json!({})).await;
+    let entries = list["agents"].as_array().unwrap();
+    let peer_entry = entries
+        .iter()
+        .find(|e| e["address"] == "/unit/peer")
+        .unwrap();
+    assert_eq!(peer_entry.get("description"), Some(&Value::Null));
+    assert!(peer_entry.get("guide").is_none());
+
+    // Replay the saved invocation without relying on a live service or its cache.
+    f.owner = publisher;
+    assert_eq!(
+        real_call(&mut f, saved["tool"].as_str().unwrap(), args).await,
+        true
+    );
+    assert_eq!(f.value(Host::ConfigGet).await, settings);
+    assert_eq!(services().len(), 1);
+    f.owner = owner;
+    // Replacing the local introduction must leave the peer's service untouched.
+    assert_eq!(
+        real_call(&mut f, "agent_introduce", json!({"description":"Local","guide":"Mine"})).await,
+        true
+    );
+    assert_eq!(services().len(), 1);
+    let detail = real_call(&mut f, "agent_list", address).await;
+    assert_eq!(detail["self"], false);
+    assert_eq!(detail["description"], updated["description"]);
+    assert_eq!(detail["guide"], updated["guide"]);
     drive(&mut f.app, peer.finish()).await.unwrap();
     drive(&mut f.app, driver.finish()).await.unwrap();
 }

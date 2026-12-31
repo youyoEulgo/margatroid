@@ -47,7 +47,7 @@ fn fixture() -> (Lua, Table) {
             assert(target.agent=='/agent' and target.task_id=='old')
             closed[#closed+1]=target.task_id
         end
-        ctx={agent_info={address='/agent'},alias='mcp_register',task_id='new',resource_dir='/resource',platform={family='unix',separator='/'}}
+        ctx={agent_info={address='/agent'},task_address='/agent',alias='mcp_register',task_id='new',resource_dir='/resource',platform={family='unix',separator='/'}}
         old_args={server={transport='stdio',command='old-command'},alias_prefix='old_'}
         new_args={server={transport='stdio',command='new-command'},alias_prefix='new_'}
     "#).exec().unwrap();
@@ -169,7 +169,7 @@ fn check_resource_paths(family: &str, separator: &str, root: &str, client: &str)
                 assert(tool.script_path==ctx.resource_dir..ctx.platform.separator..'main.lua')
                 assert(type(tool.description)=='string' and type(tool.input_schema)=='table')
                 assert(tool.description_path==nil and tool.schema_path==nil)
-                assert(tool.lifetime.task_id=='new')
+                assert(tool.lifetime.agent=='/agent' and tool.lifetime.task_id=='new')
             end
             assert(registered[1].alias=='new_remote_tool')
             assert(registered[1].description=='remote description')

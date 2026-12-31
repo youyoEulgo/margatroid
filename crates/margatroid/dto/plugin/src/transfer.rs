@@ -228,8 +228,7 @@ fn unpack(file: &mut File, dir: &Path, roots: &ResourceRoots) -> Result<(String,
         .map_err(|_| format!("missing local Driver: {driver}"))?;
     tool_resource_core::read_tool(&path).map_err(text)?;
     storage_core::validate_package_storage(dir)?;
-    // Leave setting.toml absent. On first start the local Driver supplies its
-    // config_path to agent:create, exactly as for a newly created Agent.
+    // state.sqlite carries the Config patch. Each start merges it with local Driver defaults.
     Ok((driver, path))
 }
 

@@ -60,23 +60,44 @@ fn task_send_requires_explicit_source_and_pins_only_trusted_peers() {
     let send = |source: &str| host::send_arguments(&lua, lua.load(source).eval().unwrap());
     assert_eq!(send("return first, {margatroid.data.null,margatroid.context.object,margatroid.context.array}, margatroid.task.self").unwrap(),
         json!({"target":{"agent":"/a","task_id":"t"},"value":[null,{},[]],"with_source":true,"expected":"1"}));
+    assert!(send("return 't', nil, nil").is_err());
+    assert!(send("return {task_id='t'}, 1, nil").is_err());
+    let target = |source: &str| {
+        host::task_target_arguments(
+            &lua,
+            lua.load(source).eval().unwrap(),
+            ("/here", "mine", None),
+        )
+    };
     assert_eq!(
-        send("return 't', nil, nil").unwrap(),
-        json!({"target":"t","value":null,"with_source":false,"expected":null})
+        target("return first").unwrap(),
+        json!({"target":{"agent":"/a","task_id":"t"},"expected":"1"})
     );
+    assert_eq!(
+        target("return margatroid.task.self").unwrap(),
+        json!({"target":{"agent":"/here","task_id":"mine"},"expected":null})
+    );
+    for invalid in [
+        "return 't'",
+        "return {task_id='t'}",
+        "return first,nil",
+        "return {agent='/a',task_id='t',expected='1'}",
+    ] {
+        assert!(target(invalid).is_err());
+    }
     assert_eq!(
         send("return {agent='/a',task_id='t'}, false, nil").unwrap(),
         json!({"target":{"agent":"/a","task_id":"t"},"value":false,"with_source":false,"expected":null})
     );
     for invalid in [
-        "'t',1",
-        "'t',1,nil,nil",
-        "'t',1,false",
-        "'t',1,first",
-        "'t',first,nil",
+        "first,1",
+        "first,1,nil,nil",
+        "first,1,false",
+        "first,1,first",
+        "first,first,nil",
         "margatroid.task.self,1,nil",
         "{agent='/a',task_id='t',execution_id='1'},1,nil",
-        "{task_id=1},1,nil",
+        "{agent='/a',task_id=1},1,nil",
         "{agent=false,task_id='t'},1,nil",
         "1,1,nil",
     ] {
@@ -100,13 +121,6 @@ async fn peer_methods_reject_bad_inputs_before_dispatch() {
         assert(not pcall(a.creator,a,'/a',nil))
         assert(not pcall(t.wait_closed,t,{agent='/a',task_id='t',execution_id='1'}))
         assert(not pcall(t.wait_closed,t,t.self))
-        assert(not pcall(a.get_data,a,'x',{agent=42}))
-        assert(not pcall(a.list_data,a,{unknown='bad'}))
-        assert(not pcall(a.set_data,a,'x'))
-        assert(not pcall(a.set_data,a,{'x'}))
-        assert(not pcall(a.set_data,a,{x=true},{visibility='bad'}))
-        assert(not pcall(a.set_data,a,'x',true,{agent='/b'}))
-        assert(not pcall(a.delete_data,a,'x',{}))
     "#,
     )
     .exec_async()

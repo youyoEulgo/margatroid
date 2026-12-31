@@ -264,5 +264,5 @@ function execute(argument, binding)
     else
         error(result, 0)
     end
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

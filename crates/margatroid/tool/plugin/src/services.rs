@@ -1,5 +1,6 @@
 //! Host services shared by automatic Lua tasks and tool worker requests.
 
+use super::handler::TaskAccess;
 use address::WorldAddressExt;
 use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
 use core_plugin::{App, World};
@@ -59,11 +60,6 @@ enum TaskOutput {
     Replace(Value),
 }
 enum ServiceRequest {
-    AgentData {
-        identity: LuaExecutionIdentity,
-        query: DataQuery,
-        reply: ServiceReply<Value>,
-    },
     Creator {
         identity: LuaExecutionIdentity,
         target: String,
@@ -84,6 +80,7 @@ enum ServiceRequest {
     },
     ListTasks {
         identity: LuaExecutionIdentity,
+        address: String,
         reply: ServiceReply<Value>,
     },
     TaskInput {
@@ -93,7 +90,8 @@ enum ServiceRequest {
     ResolveTask {
         identity: LuaExecutionIdentity,
         target: tool_resource_core::TaskReference,
-        finishing: bool,
+        access: TaskAccess,
+        expected: Option<String>,
         reply: ServiceReply<ToolTaskHandle>,
     },
     LogTargets {
@@ -191,13 +189,6 @@ fn service_system(world: &mut World) {
             continue;
         };
         match request {
-            ServiceRequest::AgentData {
-                identity,
-                query,
-                reply,
-            } => {
-                start_data(world, identity, query, reply);
-            }
             ServiceRequest::Creator {
                 identity,
                 target,
@@ -218,8 +209,12 @@ fn service_system(world: &mut World) {
             } => {
                 let _ = reply.send(handle_publish_output(world, identity, output));
             }
-            ServiceRequest::ListTasks { identity, reply } => {
-                let _ = reply.send(handle_list_tasks(world, identity));
+            ServiceRequest::ListTasks {
+                identity,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(handle_list_tasks(world, identity, address));
             }
             ServiceRequest::TaskInput { identity, reply } => {
                 let _ = reply.send(handle_task_input(world, identity));
@@ -227,10 +222,13 @@ fn service_system(world: &mut World) {
             ServiceRequest::ResolveTask {
                 identity,
                 target,
-                finishing,
+                access,
+                expected,
                 reply,
             } => {
-                let _ = reply.send(handle_resolve_task(world, identity, target, finishing));
+                let _ = reply.send(handle_resolve_task(
+                    world, identity, target, access, expected,
+                ));
             }
             ServiceRequest::LogTargets { identity, reply } => {
                 let _ = reply.send(handle_log_targets(world, identity));
@@ -397,15 +395,39 @@ fn handle_publish_output(
     Ok(Value::Null)
 }
 
+fn validate_task_source(
+    world: &World,
+    identity: &LuaExecutionIdentity,
+) -> Result<(), LuaRuntimeError> {
+    validate_execution(world, identity)?;
+    if super::handler::workspace_of(world, identity.source).map_err(failure)? != identity.workspace
+    {
+        return Err(failure("task outside Workspace"));
+    }
+    Ok(())
+}
+
 fn handle_list_tasks(
     world: &World,
     identity: LuaExecutionIdentity,
+    address: String,
 ) -> Result<Value, LuaRuntimeError> {
-    validate_execution(world, &identity)?;
+    validate_task_source(world, &identity)?;
+    let entity = super::handler::resolve_task_entity(world, identity.source, &address, true)
+        .map_err(failure)?;
     let tasks = world
-        .get_component::<tool_core::ToolTasks>(identity.source)
+        .get_component::<tool_core::ToolTasks>(entity)
         .ok_or_else(|| failure("tasks missing"))?;
-    serde_json::to_value(tasks.list_returned()).map_err(failure)
+    let entries = tasks.list_returned();
+    if entity == identity.source {
+        return serde_json::to_value(entries).map_err(failure);
+    }
+    Ok(Value::Array(
+        entries
+            .into_iter()
+            .map(|entry| json!({"task_id":entry.task_id,"tool_name":entry.tool_name}))
+            .collect(),
+    ))
 }
 
 fn handle_task_input(
@@ -423,13 +445,10 @@ fn handle_task_input(
 pub(crate) fn task_reference(
     value: Value,
 ) -> Result<tool_resource_core::TaskReference, LuaRuntimeError> {
-    match value {
-        Value::String(task_id) => Ok(tool_resource_core::TaskReference {
-            agent: None,
-            task_id,
-        }),
-        value => serde_json::from_value(value).map_err(failure),
+    if !value.is_object() {
+        return Err(failure("expected task reference"));
     }
+    serde_json::from_value(value).map_err(failure)
 }
 
 fn creator_reference(
@@ -471,161 +490,18 @@ fn creator_reference(
     .map_err(failure)
 }
 
-// Parse only the operation's own fields. No write operation accepts an address.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GetData {
-    key: String,
-    agent: Option<String>,
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ListData {
-    agent: Option<String>,
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetData {
-    entries: BTreeMap<String, Value>,
-    visibility: String,
-}
-enum DataQuery {
-    Get(GetData),
-    List(ListData),
-    Set(SetData),
-    Delete(String),
-}
-impl DataQuery {
-    fn target(&self) -> Option<&str> {
-        match self {
-            Self::Get(q) => q.agent.as_deref(),
-            Self::List(q) => q.agent.as_deref(),
-            _ => None,
-        }
-    }
-    fn execute(
-        self,
-        storage: &storage_core::AgentStorage,
-        public_only: bool,
-    ) -> Result<Value, LuaRuntimeError> {
-        match self {
-            Self::Get(q) => {
-                let mut fields = serde_json::Map::new();
-                if let Some(value) =
-                    storage_core::get_agent_data(storage, &q.key, public_only).map_err(failure)?
-                {
-                    fields.insert("value".into(), value);
-                }
-                Ok(Value::Object(fields))
-            }
-            Self::List(_) => serde_json::to_value(
-                storage_core::list_agent_data(storage, public_only).map_err(failure)?,
-            )
-            .map_err(failure),
-            Self::Set(q) if !public_only => {
-                let visible = match q.visibility.as_str() {
-                    "private" => false,
-                    "workspace" => true,
-                    _ => return Err(failure("invalid Agent data visibility")),
-                };
-                if q.entries.is_empty() {
-                    return Err(failure("empty Agent data batch"));
-                }
-                storage_core::set_agent_data(
-                    storage,
-                    q.entries
-                        .into_iter()
-                        .map(|(k, v)| (k, v, visible))
-                        .collect(),
-                )
-                .map_err(failure)?;
-                Ok(Value::Bool(true))
-            }
-            Self::Delete(key) if !public_only => {
-                storage_core::delete_agent_data(storage, &key).map_err(failure)?;
-                Ok(Value::Bool(true))
-            }
-            _ => Err(failure("cannot write another Agent's data")),
-        }
-    }
-}
-fn data_target(
-    world: &World,
-    identity: &LuaExecutionIdentity,
-    address: Option<&str>,
-) -> Result<(storage_core::AgentStorage, bool), LuaRuntimeError> {
-    let own = bound_target(world, identity)?;
-    let target = match address {
-        None => own,
-        Some(a) => world.entity_by_address(a).map_err(failure)?,
-    };
-    let agent = world
-        .get_component::<agent_core::Agent>(target)
-        .ok_or_else(|| failure("Agent data unavailable"))?;
-    if agent.workspace() != identity.workspace || agent.state() == agent_core::AgentState::Closing {
-        return Err(failure("Agent unavailable in this Workspace"));
-    }
-    let storage = world
-        .get_component::<storage_core::AgentStorage>(target)
-        .ok_or_else(|| failure("Agent storage missing"))?;
-    Ok((storage.clone(), target != own))
-}
-fn start_data(
-    world: &World,
-    identity: LuaExecutionIdentity,
-    query: DataQuery,
-    reply: ServiceReply<Value>,
-) {
-    let (storage, public_only) = match data_target(world, &identity, query.target()) {
-        Ok(target) => target,
-        Err(e) => {
-            let _ = reply.send(Err(e));
-            return;
-        }
-    };
-    // A cancelled Lua waiter must not orphan an already submitted SQLite write.
-    let runtime = world
-        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
-        .expect("AsyncRuntime missing");
-    if let Err(err) = runtime.spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            if identity.cancel.is_cancelled() {
-                return Err(failure("execution cancelled"));
-            }
-            query.execute(&storage, public_only)
-        })
-        .await
-        .unwrap_or_else(|e| Err(failure(format!("Agent data operation unconfirmed: {e}"))));
-        let _ = reply.send(result);
-    }) {
-        tracing::warn!(error=%err,"Agent data worker unavailable");
-    }
-}
-
 fn handle_resolve_task(
     world: &World,
     identity: LuaExecutionIdentity,
     target: tool_resource_core::TaskReference,
-    finishing: bool,
+    access: TaskAccess,
+    expected: Option<String>,
 ) -> Result<ToolTaskHandle, LuaRuntimeError> {
-    validate_execution(world, &identity)?;
-    let entity = if let Some(address) = target.agent {
-        let address = address::Address::validate(&address).map_err(failure)?;
-        world
-            .entity_by_address(address)
-            .map_err(|_| failure("task Agent missing"))?
-    } else {
-        identity.source
-    };
-    if super::handler::workspace_of(world, entity).map_err(failure)? != identity.workspace {
-        return Err(failure("task outside Workspace"));
-    }
-    let handle = world
-        .get_component::<tool_core::ToolTasks>(entity)
-        .ok_or_else(|| failure("tasks missing"))?
-        .get(&target.task_id)
-        .map_err(failure)?;
-    if finishing && entity == identity.source && handle.execution_id() == identity.instance {
+    validate_task_source(world, &identity)?;
+    let handle =
+        super::handler::task_target(world, identity.source, &target, access, expected.as_deref())
+            .map_err(failure)?;
+    if access == TaskAccess::Finish && handle.execution_id() == identity.instance {
         handle.cancel();
         identity.cancel.cancel();
         return Err(failure("execution finished"));
@@ -979,21 +855,6 @@ async fn invoke(
             let target = serde_json::from_value(arguments).map_err(failure)?;
             request!(sender, Creator { identity, target })
         }
-        "agent_get_data" | "agent_list_data" | "agent_set_data" | "agent_delete_data" => {
-            let query = match method.as_str() {
-                "agent_get_data" => {
-                    DataQuery::Get(serde_json::from_value(arguments).map_err(failure)?)
-                }
-                "agent_list_data" => {
-                    DataQuery::List(serde_json::from_value(arguments).map_err(failure)?)
-                }
-                "agent_set_data" => {
-                    DataQuery::Set(serde_json::from_value(arguments).map_err(failure)?)
-                }
-                _ => DataQuery::Delete(serde_json::from_value(arguments).map_err(failure)?),
-            };
-            request!(sender, AgentData { identity, query })
-        }
         "task_wait_closed" => {
             let peer: tool_core::TaskSource = serde_json::from_value(arguments).map_err(failure)?;
             if peer.execution_id == identity.instance {
@@ -1001,21 +862,20 @@ async fn invoke(
             }
             let cancel = identity.cancel.clone();
             let target = tool_resource_core::TaskReference {
-                agent: Some(peer.agent),
+                agent: peer.agent,
                 task_id: peer.task_id,
             };
-            let finishing = false;
+            let access = TaskAccess::Wait;
+            let expected = Some(peer.execution_id);
             let handle = request!(
                 sender,
                 ResolveTask {
                     identity,
                     target,
-                    finishing
+                    access,
+                    expected
                 }
             )?;
-            if handle.execution_id() != peer.execution_id {
-                return Err(failure("target task was replaced"));
-            }
             tokio::select! {biased;_=cancel.cancelled()=>Err(failure("execution cancelled")),_=handle.wait_closed()=>Ok(Value::Bool(true))}
         }
         "tools_register" => {
@@ -1045,10 +905,8 @@ async fn invoke(
             request!(sender, PublishOutput { identity, output })
         }
         "task_list" => {
-            if !arguments.is_null() {
-                return Err(failure("task.list takes no arguments"));
-            }
-            request!(sender, ListTasks { identity })
+            let address = serde_json::from_value(arguments).map_err(failure)?;
+            request!(sender, ListTasks { identity, address })
         }
         "task_receive" => {
             let cancel = identity.cancel.clone();
@@ -1059,7 +917,7 @@ async fn invoke(
             let caller_cancel = identity.cancel.clone();
             let mut arguments = arguments;
             let mut source = None;
-            let target = if method == "task_send" {
+            if method == "task_send" {
                 let include = arguments
                     .get("with_source")
                     .and_then(Value::as_bool)
@@ -1068,17 +926,21 @@ async fn invoke(
                     let checked = identity.clone();
                     source = Some(request!(sender, OwnTask { checked })?);
                 }
-                task_reference(arguments["target"].take())?
-            } else {
-                task_reference(arguments.take())?
+            }
+            let target = task_reference(arguments["target"].take())?;
+            let expected = serde_json::from_value(arguments["expected"].take()).map_err(failure)?;
+            let access = match method.as_str() {
+                "task_send" => TaskAccess::Send,
+                "task_finish" => TaskAccess::Finish,
+                _ => TaskAccess::Read,
             };
-            let finishing = method == "task_finish";
             let target_handle = request!(
                 sender,
                 ResolveTask {
                     identity,
                     target,
-                    finishing
+                    access,
+                    expected
                 }
             )?;
             match method.as_str() {
@@ -1086,15 +948,8 @@ async fn invoke(
                     serde_json::to_value(target_handle.read().map_err(failure)?).map_err(failure)
                 }
                 "task_send" => {
-                    let expected: Option<String> =
-                        serde_json::from_value(arguments["expected"].take()).map_err(failure)?;
-                    super::handler::send_input(
-                        &target_handle,
-                        expected.as_deref(),
-                        arguments["value"].take(),
-                        source,
-                    )
-                    .map_err(failure)
+                    super::handler::send_input(&target_handle, arguments["value"].take(), source)
+                        .map_err(failure)
                 }
                 _ => {
                     let finished = target_handle.finish();
@@ -1693,11 +1548,7 @@ async fn create_supervised(
             return Err(failure("Agent persistence directory is a symlink"));
         }
         let settings = directory.join("setting.toml");
-        let defaults = if settings.exists() {
-            String::new()
-        } else {
-            std::fs::read_to_string(config).map_err(failure)?
-        };
+        let defaults = std::fs::read_to_string(config).map_err(failure)?;
         let storage =
             storage_core::open_storage(&directory.join("state.sqlite"), &settings, &defaults)
                 .map_err(failure)?;

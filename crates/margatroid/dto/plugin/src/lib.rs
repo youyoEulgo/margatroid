@@ -11,7 +11,6 @@ pub use workspaces::{WorkspaceSyncBinding, workspace_sync_binding};
 mod monitor;
 mod projection;
 mod records;
-mod settings;
 mod system;
 mod types;
 mod ui;

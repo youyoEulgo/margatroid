@@ -244,11 +244,11 @@ impl Commands {
                     .or_default()
                     .extend(rows(json!(messages)));
             }
-            SetSyncPayload(state) => {
+            SetSyncPayload(payload) => {
                 self.visit("agent.set_sync_payload")?;
-                let state = state.unwrap();
-                assert!(state["phase"].is_string() && state.get("tag").is_none());
-                self.states.push(state);
+                let payload = payload.unwrap();
+                assert!(payload["phase"].is_string() && payload.get("tag").is_none());
+                self.states.push(payload);
             }
             Notify(event) => {
                 self.visit("agent.notify")?;

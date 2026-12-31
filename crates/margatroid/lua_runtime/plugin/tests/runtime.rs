@@ -207,7 +207,9 @@ impl Fixture {
                         | HostAction::Restore { .. }
                         | HostAction::SetSyncPayload(_)
                         | HostAction::Notify(_) => Ok(HostOutput::Value(json!(null))),
-                        HostAction::ConfigSet { .. } => Ok(HostOutput::Value(json!(true))),
+                        HostAction::ConfigSet { .. } | HostAction::ConfigReset { .. } => {
+                            Ok(HostOutput::Value(json!(true)))
+                        }
                         HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
                         HostAction::Clear { .. } => {
                             Err(MessageFailure::new("MissingBlock", "not found"))
@@ -741,6 +743,9 @@ async fn host_passes_json_parameters_and_rejects_foreign_entity_targets() {
         agent:run(exc.config:set('probe', {{value=42}, {}}))
         assert(agent:run(exc.config:get()).value == 42)
         assert(not pcall(function() exc.config:get('agent:missing/target:dev') end))
+        assert(not pcall(function() exc.config:reset(42) end))
+        assert(not pcall(function() exc.config:reset('probe', nil) end))
+        assert(agent:run(exc.config:reset('probe')) == true)
         agent:run(exc.driver:ready())
         margatroid:wait('/test/runtime')
     "#,
@@ -748,14 +753,15 @@ async fn host_passes_json_parameters_and_rejects_foreign_entity_targets() {
         .await
         .unwrap();
     let records = fixture.host_calls.lock().unwrap().clone();
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4);
     let HostAction::ConfigSet { path, value } = &records[0].action else {
         panic!("expected config write");
     };
     assert_eq!(path, "probe");
     assert_eq!(value, &json!([{"value":42}, []]));
     assert!(matches!(records[1].action, HostAction::ConfigGet));
-    assert!(matches!(records[2].action, HostAction::Ready));
+    assert!(matches!(&records[2].action, HostAction::ConfigReset { path } if path == "probe"));
+    assert!(matches!(records[3].action, HostAction::Ready));
     assert_eq!(
         records[0].instance.as_deref(),
         Some(instance.start_id.as_str())
@@ -1579,6 +1585,62 @@ async fn agent_info_standalone_bridge_preserves_target_identity_and_null_model()
         *calls.lock().unwrap(),
         vec![json!("/test/runtime"), json!("/foreign")]
     );
+    fixture.stop(instance).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn standalone_task_api_requires_explicit_targets_and_preserves_peer_generation() {
+    let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+    let original = fixture
+        .app
+        .world()
+        .get_resource::<LuaServices>()
+        .unwrap()
+        .clone();
+    fixture.app.world_mut().insert_resource(LuaServices::new(move |identity, method, args| {
+        let original = original.clone();
+        Box::pin(async move {
+            match method.as_str() {
+                "task_list" => {
+                    assert_eq!(args, identity.address);
+                    Ok(json!([]))
+                }
+                "task_receive" => Ok(json!({"value":1,"source":{"agent":"/test/runtime","task_id":"service","execution_id":"generation"}})),
+                "task_read_output" | "task_finish" => {
+                    assert_eq!(args["target"], json!({"agent":"/test/runtime","task_id":"service"}));
+                    assert_eq!(args["expected"], "generation");
+                    Ok(json!(true))
+                }
+                "task_send" => {
+                    assert_eq!(args["target"], json!({"agent":"/test/runtime","task_id":"service"}));
+                    assert!(args["expected"].is_null());
+                    Ok(json!(true))
+                }
+                _ => original.call(identity, method, args).await,
+            }
+        })
+    }));
+    let instance = fixture
+        .start(
+            r#"
+        local t, address = margatroid.task, margatroid.context.task_address
+        assert(not pcall(function() t:list() end))
+        assert(not pcall(function() t:list(address, address) end))
+        assert(not pcall(function() t:read_output('service') end))
+        assert(not pcall(function() t:finish({task_id='service'}) end))
+        assert(not pcall(function() t:send('service', 1, nil) end))
+        assert(#t:list(address) == 0)
+        local _, peer = t:receive()
+        assert(t:read_output(peer))
+        assert(t:send({agent=address, task_id='service'}, 1, nil))
+        assert(t:finish(peer))
+        margatroid:current_agent():run(margatroid.execution.driver:ready())
+        margatroid:wait('/test/runtime')
+    "#,
+        )
+        .await
+        .unwrap();
     fixture.stop(instance).await.unwrap();
     fixture.close().await;
 }

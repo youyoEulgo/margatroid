@@ -232,15 +232,6 @@ const NAMESPACE_METHODS: &[Method] = &[
 ];
 const PEER_METHODS: &[Method] = &[
     (NamespaceKind::Agent, "creator", "agent_creator", true),
-    (NamespaceKind::Agent, "get_data", "agent_get_data", true),
-    (NamespaceKind::Agent, "list_data", "agent_list_data", true),
-    (NamespaceKind::Agent, "set_data", "agent_set_data", true),
-    (
-        NamespaceKind::Agent,
-        "delete_data",
-        "agent_delete_data",
-        true,
-    ),
     (NamespaceKind::Task, "wait_closed", "task_wait_closed", true),
 ];
 fn namespace_methods() -> impl Iterator<Item = &'static Method> {
@@ -294,29 +285,27 @@ pub fn peer_value(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
     Ok(mlua::Value::UserData(lua.create_userdata(peer)?))
 }
 
-/// Encode the source opt-in and the target execution pin outside the message.
-pub fn send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
+pub fn task_list_arguments(values: MultiValue) -> mlua::Result<Value> {
+    let [mlua::Value::String(address)] = args(values)? else {
+        return Err(invalid_args("task_list"));
+    };
+    let address = address.to_str()?;
+    if !nonempty(&address) {
+        return Err(invalid_args("task_list"));
+    }
+    Ok(Value::String(address.to_string()))
+}
+
+fn task_target(lua: &Lua, target: &mlua::Value) -> mlua::Result<(Value, Option<String>)> {
     use mlua::Value as V;
-    let invalid = || invalid_args("task_send");
-    let args = args.into_vec();
-    let [target, message, source] = args.as_slice() else {
-        return Err(invalid());
-    };
-    let with_source = match source {
-        V::Nil => false,
-        V::UserData(u) if u.is::<TaskSelf>() => true,
-        _ => return Err(invalid()),
-    };
+    let invalid = || invalid_args("task target");
     let (target, expected) = match target {
-        V::String(id) if nonempty(&id.to_str()?) => (Value::String(id.to_str()?.to_string()), None),
         V::Table(_) => {
             let target = data::from_lua_object(lua, target.clone())?;
             let fields = target.as_object().unwrap();
             if !target["task_id"].as_str().is_some_and(nonempty)
                 || fields.keys().any(|key| key != "agent" && key != "task_id")
-                || fields
-                    .get("agent")
-                    .is_some_and(|v| !v.as_str().is_some_and(nonempty))
+                || !target["agent"].as_str().is_some_and(nonempty)
             {
                 return Err(invalid());
             }
@@ -331,65 +320,50 @@ pub fn send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
         }
         _ => return Err(invalid()),
     };
+    Ok((target, expected))
+}
+
+pub fn task_target_arguments(
+    lua: &Lua,
+    values: MultiValue,
+    (agent, task_id, execution): (&str, &str, Option<&str>),
+) -> mlua::Result<Value> {
+    let [target] = args(values)?;
+    if matches!(&target, mlua::Value::UserData(u) if u.is::<TaskSelf>()) {
+        return Ok(json!({"target":{"agent":agent,"task_id":task_id},"expected":execution}));
+    }
+    let (target, expected) = task_target(lua, &target)?;
+    Ok(json!({"target":target,"expected":expected}))
+}
+
+/// Encode the source opt-in and the target execution pin outside the message.
+pub fn send_arguments(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
+    use mlua::Value as V;
+    let invalid = || invalid_args("task_send");
+    let args = args.into_vec();
+    let [target, message, source] = args.as_slice() else {
+        return Err(invalid());
+    };
+    let with_source = match source {
+        V::Nil => false,
+        V::UserData(u) if u.is::<TaskSelf>() => true,
+        _ => return Err(invalid()),
+    };
+    let (target, expected) = task_target(lua, target)?;
     let value = data::from_lua(lua, message.clone())?;
     Ok(json!({"target":target,"value":value,"with_source":with_source,"expected":expected}))
 }
 
-fn peer_arguments(lua: &Lua, method: &str, args: MultiValue) -> mlua::Result<Value> {
+fn peer_arguments(method: &str, args: MultiValue) -> mlua::Result<Value> {
     use mlua::Value as V;
     let invalid = || invalid_args(method);
     let text = |s: &mlua::String| {
         let s = s.to_str()?.to_string();
         nonempty(&s).then_some(s).ok_or_else(invalid)
     };
-    let option = |args: &[V], name: &str| -> mlua::Result<Option<String>> {
-        if args.is_empty() {
-            return Ok(None);
-        }
-        let [v @ V::Table(_)] = args else {
-            return Err(invalid());
-        };
-        let options = data::from_lua_object(lua, v.clone())?;
-        let fields = options.as_object().unwrap();
-        if fields.keys().any(|key| key != name) {
-            return Err(invalid());
-        }
-        fields
-            .get(name)
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| nonempty(s))
-                    .map(String::from)
-                    .ok_or_else(invalid)
-            })
-            .transpose()
-    };
-    let set = |entries: Value, options: &[V]| {
-        let visibility = option(options, "visibility")?.unwrap_or_else(|| "private".into());
-        if !matches!(visibility.as_str(), "workspace" | "private") {
-            return Err(invalid());
-        }
-        Ok(json!({"entries":entries,"visibility":visibility}))
-    };
     match (method, args.into_vec().as_slice()) {
-        ("agent_creator" | "agent_delete_data", [V::String(key)]) => Ok(Value::String(text(key)?)),
+        ("agent_creator", [V::String(key)]) => Ok(Value::String(text(key)?)),
         ("task_wait_closed", [V::UserData(u)]) => Ok(json!(&*u.borrow::<Peer>()?)),
-        ("agent_get_data", [V::String(key), options @ ..]) => {
-            Ok(json!({"key":text(key)?,"agent":option(options,"agent")?}))
-        }
-        ("agent_list_data", options) => Ok(json!({"agent":option(options,"agent")?})),
-        ("agent_set_data", [V::String(key), value, options @ ..]) => set(
-            json!({(text(key)?):data::from_lua(lua,value.clone())?}),
-            options,
-        ),
-        ("agent_set_data", [v @ V::Table(_), options @ ..]) => {
-            let entries = data::from_lua_object(lua, v.clone())?;
-            let fields = entries.as_object().unwrap();
-            if fields.is_empty() || fields.keys().any(|key| !nonempty(key)) {
-                return Err(invalid());
-            }
-            set(entries, options)
-        }
         _ => Err(invalid()),
     }
 }
@@ -406,28 +380,11 @@ where
             lua.create_async_function(move |lua, args: MultiValue| {
                 let call = call.clone();
                 async move {
-                    let args = peer_arguments(&lua, method, args)?;
-                    let mut reply = call(method, args).await?;
+                    let args = peer_arguments(method, args)?;
+                    let reply = call(method, args).await?;
                     match method {
                         "agent_creator" => peer_value(&lua, reply),
-                        "agent_get_data" if reply.as_object().is_some_and(|o| o.is_empty()) => {
-                            Ok(mlua::Value::Nil)
-                        }
-                        "agent_get_data" if reply.get("value").is_some() => {
-                            data::to_lua(&lua, reply["value"].take())
-                        }
-                        "agent_list_data"
-                            if reply
-                                .as_array()
-                                .is_some_and(|keys| keys.iter().all(Value::is_string)) =>
-                        {
-                            data::to_lua(&lua, reply)
-                        }
-                        "agent_set_data" | "agent_delete_data" | "task_wait_closed"
-                            if reply == true =>
-                        {
-                            Ok(mlua::Value::Boolean(true))
-                        }
+                        "task_wait_closed" if reply == true => Ok(mlua::Value::Boolean(true)),
                         _ => Err(mlua::Error::runtime(format!("invalid reply for {method}"))),
                     }
                 }
@@ -456,6 +413,7 @@ pub enum HostOperation {
     ConfigGet,
     ConfigSet(String, Value),
     ConfigDelete(String),
+    ConfigReset(String),
     SetModel(Value),
     ImportTool(String, String),
     ImportWrapper(String, String),
@@ -523,6 +481,7 @@ fn operation(
         ("config_get", []) => ConfigGet,
         ("config_set", [Text(p), v]) => ConfigSet(text(p)?, data::from_lua(lua, v.clone())?),
         ("config_delete", [Text(p)]) => ConfigDelete(text(p)?),
+        ("config_reset", [Text(p)]) => ConfigReset(text(p)?),
         ("inference_set_model", [v @ Table(_)]) => SetModel(data::from_lua_object(lua, v.clone())?),
         ("tools_import", [Text(a), Text(b)]) => ImportTool(text(a)?, text(b)?),
         ("tools_import_wrapper", [Text(a), Text(b)]) => ImportWrapper(text(a)?, text(b)?),
@@ -583,6 +542,7 @@ macro_rules! decode_host_action {
             ConfigGet => Some($action::ConfigGet),
             ConfigSet(path, value) => Some($action::ConfigSet { path, value }),
             ConfigDelete(path) => Some($action::ConfigDelete { path }),
+            ConfigReset(path) => Some($action::ConfigReset { path }),
             SetModel(v) if v.is_object() => Some($action::SetModel(v)),
             ImportTool(address, alias) => Some($action::ImportTool { address, alias }),
             ImportWrapper(address, alias) => Some($action::ImportWrapper { address, alias }),
@@ -590,10 +550,10 @@ macro_rules! decode_host_action {
             StartTurn => Some($action::StartTurn),
             FinishTurn(turn) => Some($action::FinishTurn(turn)),
             Ready => Some($action::Ready),
-            SetSyncPayload(state)
-                if state.as_ref().is_none_or(|v| v.is_object() || v.is_array()) =>
+            SetSyncPayload(payload)
+                if payload.as_ref().is_none_or(|v| v.is_object() || v.is_array()) =>
             {
-                Some($action::SetSyncPayload(state))
+                Some($action::SetSyncPayload(payload))
             }
             Notify(value) if value.is_object() => Some($action::Notify(value)),
             _ => None,

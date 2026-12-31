@@ -255,13 +255,11 @@ pub fn agent_sync_context(clients: Clients) -> AgentUpdateContext {
                     let mut waits = crate::ui::refresh_ui_watch(world, owner, ui_path);
                     state.install_sources(world, owner);
                     waits.extend(crate::records::refresh_record_watch(world, owner));
-                    waits.extend(crate::settings::refresh_settings_watch(world, owner));
                     waits
                 }
                 AgentUpdateKind::SourcesClosing | AgentUpdateKind::Removed => {
                     let mut waits = crate::ui::stop_ui_watch(world, owner);
                     waits.extend(crate::records::stop_record_watch(world, owner));
-                    waits.extend(crate::settings::stop_settings_watch(world, owner));
                     waits
                 }
             }

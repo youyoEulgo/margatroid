@@ -13,7 +13,7 @@ pub struct ToolEntry {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskReference {
-    pub agent: Option<String>,
+    pub agent: String,
     pub task_id: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -19,5 +19,5 @@ function execute(argument)
     if result.truncated then content = content .. "\n[output truncated at the size limit]" end
     content = content .. "\n[exit code: " .. tostring(result.exit_code) .. "]"
     margatroid.task:return_result({ ok = result.exit_code == 0, content = content })
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end

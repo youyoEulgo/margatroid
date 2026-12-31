@@ -98,28 +98,15 @@ fn persistent_reopen_retains_messages_and_create_only_opens() {
     let storage = open_storage(&db, &settings, "model='different'\n").unwrap();
     create(&storage, "conversation");
     assert_eq!(read(&storage, "conversation"), vec![message]);
-    assert_eq!(fs::read_to_string(settings).unwrap(), "model='initial'\n");
+    assert!(!settings.exists());
+    assert_eq!(config(&storage)["model"], "different");
 }
-#[test]
-fn database_and_settings_initialization_are_independent_and_existing_config_is_not_merged() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("db.sqlite");
-    let cfg = dir.path().join("settings.toml");
-    fs::write(&cfg, "existing=7\n").unwrap();
-    let storage = open_storage(&db, &cfg, "invalid = [").unwrap();
-    create(&storage, "b");
-    replace(&storage, "b", vec![message(json!(7))]);
-    drop(storage);
-    fs::remove_file(&cfg).unwrap();
-    let storage = open_storage(&db, &cfg, "fresh=true\n").unwrap();
-    assert_eq!(read(&storage, "b"), vec![message(json!(7))]);
-    assert_eq!(fs::read_to_string(&cfg).unwrap(), "fresh=true\n");
-    fs::write(&cfg, "broken=[").unwrap();
-    assert_eq!(
-        open_storage(&db, &cfg, "").err().unwrap().kind,
-        StorageErrorKind::ConfigInvalid
-    );
-    assert_eq!(fs::read_to_string(cfg).unwrap(), "broken=[");
+fn config(s: &AgentStorage) -> Value {
+    let StorageValue::Config(table) = execute_storage(s, StorageOperation::ReadConfig).unwrap()
+    else {
+        panic!()
+    };
+    json!(table)
 }
 #[test]
 fn failed_settings_initialization_does_not_reset_database_on_retry() {
@@ -127,7 +114,7 @@ fn failed_settings_initialization_does_not_reset_database_on_retry() {
     let db = dir.path().join("db");
     let cfg = dir.path().join("cfg");
     assert!(open_storage(&db, &cfg, "broken=[").is_err());
-    assert!(db.exists());
+    assert!(!db.exists());
     assert!(!cfg.exists());
     let storage = open_storage(&db, &cfg, "").unwrap();
     create(&storage, "saved");
@@ -143,11 +130,8 @@ fn config_text_validates_bytes_and_revision_without_disclosing_content() {
     else {
         panic!()
     };
-    assert_eq!(content, original);
-    assert_eq!(
-        revision,
-        "c41badcf83c2fc1a0e9e5aece4ccc02bfa6bbbd8b1279506cdf6674bfa7daa79"
-    );
+    assert_eq!(content, "x = 1\n");
+    assert_eq!(revision.len(), 64);
     let update = |content| {
         execute_storage(
             &storage,
@@ -164,21 +148,17 @@ fn config_text_validates_bytes_and_revision_without_disclosing_content() {
         let error = update(bad).unwrap_err();
         assert_eq!(error.kind, StorageErrorKind::ConfigInvalid);
         assert!(!error.message.contains("private"));
-        assert_eq!(fs::read_to_string(&cfg).unwrap(), original);
+        assert_eq!(config(&storage), json!({"x":1}));
     }
-    let external = "# 私密\nx=1";
-    fs::write(&cfg, external).unwrap();
+    assert_eq!(update(limit).unwrap(), StorageValue::Unit);
+    assert_eq!(config(&storage), json!({}));
     let error = update("x=2".into()).unwrap_err();
     assert_eq!(error.kind, StorageErrorKind::ConfigConflict);
-    assert!(!error.message.contains("私密"));
-    assert_eq!(fs::read_to_string(&cfg).unwrap(), external);
-    fs::write(&cfg, original).unwrap();
-    assert_eq!(update(limit.clone()).unwrap(), StorageValue::Unit);
-    assert_eq!(fs::read_to_string(&cfg).unwrap(), limit);
+    assert!(!cfg.exists());
 }
 
 #[test]
-fn config_key_edits_preserve_layout_and_repeated_delete_succeeds() {
+fn config_key_edits_preserve_siblings_and_repeated_delete_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("setting.toml");
     let original =
@@ -194,7 +174,7 @@ fn config_key_edits_preserve_layout_and_repeated_delete_succeeds() {
         )
         .unwrap();
     }
-    let expected = original.replace("old=1\r\n", "").replace(['2', '3'], "9");
+    let expected = json!({"z":"first","a":{"k":9,"i":{"x":9,"y":4}}});
     for path in ["a.old", "a.old", "missing.key"] {
         assert_eq!(
             execute_storage(
@@ -204,17 +184,17 @@ fn config_key_edits_preserve_layout_and_repeated_delete_succeeds() {
             .unwrap(),
             StorageValue::Unit
         );
-        assert_eq!(fs::read_to_string(&cfg).unwrap(), expected);
+        assert_eq!(config(&storage), expected);
     }
 }
 
 #[test]
-fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
+fn config_operations_ignore_files_preserve_failures_and_share_database_lock() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("db");
     let cfg = dir.path().join("settings.toml");
     let a = open_storage(&db, &cfg, "scalar=1\n").unwrap();
-    let b = open_storage(&db, &cfg, "").unwrap();
+    let b = open_storage(&db, &cfg, "scalar=1").unwrap();
     execute_storage(
         &a,
         StorageOperation::SetConfig {
@@ -223,7 +203,7 @@ fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
         },
     )
     .unwrap();
-    let before = fs::read(&cfg).unwrap();
+    let before = config(&a);
     assert_eq!(
         execute_storage(
             &a,
@@ -236,7 +216,7 @@ fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
         .kind,
         StorageErrorKind::ConfigTypeMismatch
     );
-    assert_eq!(fs::read(&cfg).unwrap(), before);
+    assert_eq!(config(&a), before);
     for path in ["", "a..b", "a[0]", " trailing"] {
         assert_eq!(
             execute_storage(&a, StorageOperation::DeleteConfig { path: path.into() })
@@ -246,10 +226,7 @@ fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
         );
     }
     fs::write(&cfg, "external='current'\n").unwrap();
-    assert_eq!(
-        execute_storage(&b, StorageOperation::ReadConfig).unwrap(),
-        StorageValue::Config(toml::from_str("external='current'").unwrap())
-    );
+    assert_eq!(config(&b), before);
     execute_storage(
         &a,
         StorageOperation::DeleteConfig {
@@ -287,7 +264,7 @@ fn config_operations_reload_file_preserve_failures_and_share_file_lock() {
         },
     )
     .unwrap();
-    assert!(!fs::read_to_string(cfg).unwrap().contains("k0 ="));
+    assert!(config(&b)["values"].get("k0").is_none());
 }
 #[test]
 fn self_reference_sources_snapshot_range_and_sql_failure_preserve_messages() {
@@ -417,4 +394,106 @@ fn negative_indices_and_insertion_boundaries_have_explicit_semantics() {
 }
 fn message(value: Value) -> Value {
     json!({"type":"user","content":value.to_string()})
+}
+
+#[test]
+fn config_patch_pins_masks_merges_resets_and_survives_restore() {
+    use StorageOperation::*;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.sqlite");
+    let path = dir.path().join("setting.toml");
+    let defaults = "tools.grep='b'\ntools.bash='a'\narray=[1,2]\nwrapper='d'";
+    let s = open_storage(&db, &path, defaults).unwrap();
+    snapshot_block(&s, None).unwrap();
+    for (k, v) in [
+        ("tools.bash", toml::Value::from("a")),
+        ("array", toml::Value::Array(vec![9.into()])),
+        ("xxapi", "c".into()),
+    ] {
+        execute_storage(
+            &s,
+            SetConfig {
+                path: k.into(),
+                value: v,
+            },
+        )
+        .unwrap();
+    }
+    execute_storage(
+        &s,
+        DeleteConfig {
+            path: "tools.grep".into(),
+        },
+    )
+    .unwrap();
+    restore_block(&s, 1).unwrap();
+    assert_eq!(
+        config(&s),
+        json!({"tools":{"bash":"a"},"array":[9],"wrapper":"d","xxapi":"c"})
+    );
+    let StorageValue::ConfigText { revision, content } =
+        execute_storage(&s, ReadConfigText).unwrap()
+    else {
+        panic!()
+    };
+    execute_storage(
+        &s,
+        UpdateConfig {
+            content: content.replace("\"c\"", "\"x\""),
+            revision,
+        },
+    )
+    .unwrap();
+    drop(s);
+    let s = open_storage(
+        &db,
+        &path,
+        "tools.grep='new'\ntools.bash='changed'\nwrapper='w'\ntools.new=true",
+    )
+    .unwrap();
+    assert_eq!(
+        config(&s),
+        json!({"tools":{"bash":"a","new":true},"array":[9],"wrapper":"w","xxapi":"x"})
+    );
+    execute_storage(
+        &s,
+        ResetConfig {
+            path: "tools.grep".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(config(&s)["tools"]["grep"], "new");
+    assert!(!path.exists());
+}
+
+#[test]
+fn full_edit_can_replace_a_masked_table_without_restoring_hidden_defaults() {
+    use StorageOperation::*;
+    let dir = tempfile::tempdir().unwrap();
+    let s = open_storage(
+        &dir.path().join("db"),
+        &dir.path().join("setting.toml"),
+        "tools.shell='local'",
+    )
+    .unwrap();
+    execute_storage(
+        &s,
+        DeleteConfig {
+            path: "tools".into(),
+        },
+    )
+    .unwrap();
+    let StorageValue::ConfigText { revision, .. } = execute_storage(&s, ReadConfigText).unwrap()
+    else {
+        panic!()
+    };
+    execute_storage(
+        &s,
+        UpdateConfig {
+            content: "tools.read='file'".into(),
+            revision,
+        },
+    )
+    .unwrap();
+    assert_eq!(config(&s), json!({"tools":{"read":"file"}}));
 }

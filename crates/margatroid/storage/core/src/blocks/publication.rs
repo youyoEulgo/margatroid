@@ -111,7 +111,8 @@ pub(crate) fn package_connection(path: &Path, version: i64) -> Result<Connection
     .map_err(schema_err)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")
         .map_err(schema_err)?;
-    if schema_version(&db)? != version {
+    let found = schema_version(&db)?;
+    if found != version && !(version == SCHEMA_VERSION && found == 11) {
         return Err(schema_err(format!(
             "expected package database version {version}"
         )));

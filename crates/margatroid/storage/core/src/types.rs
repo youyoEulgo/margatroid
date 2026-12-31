@@ -103,6 +103,9 @@ pub enum StorageOperation {
         path: String,
         value: toml::Value,
     },
+    ResetConfig {
+        path: String,
+    },
     DeleteConfig {
         path: String,
     },

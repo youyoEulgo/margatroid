@@ -1,6 +1,7 @@
 mod pages;
 pub use pages::{read_agent_log_page, read_record_watermarks};
 mod blocks;
+mod config;
 mod logs;
 mod messages;
 mod page_store;
@@ -21,21 +22,22 @@ pub use error::{StorageError, StorageErrorKind};
 pub use events::{StorageReply, StorageRequest};
 pub use types::*;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use StorageErrorKind as K;
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
+const AGENT_CONFIG: &str = "CREATE TABLE agent_config(id INTEGER PRIMARY KEY CHECK(id=1),patch TEXT NOT NULL CHECK(json_valid(patch) AND json_type(patch)='object'));INSERT INTO agent_config VALUES(1,'{}');";
+// Recognize only the exact predecessor schema during migration.
 const AGENT_DATA: &str = "CREATE TABLE agent_data(
     key TEXT PRIMARY KEY NOT NULL,
     value TEXT NOT NULL CHECK(json_valid(value)),
@@ -109,7 +111,6 @@ fn absolute(path: &Path) -> Result<PathBuf, StorageError> {
 
 type PathRegistry<T> = OnceLock<Mutex<HashMap<PathBuf, Weak<T>>>>;
 static DATABASES: PathRegistry<types::OpenSlot> = OnceLock::new();
-static SETTINGS: PathRegistry<Mutex<()>> = OnceLock::new();
 
 // Only lookup and allocation happen under the registry lock. In particular,
 // neither waiting for a path nor any filesystem/SQLite work holds this lock.
@@ -140,6 +141,7 @@ pub fn open_storage(
             "database and settings paths must differ",
         ));
     }
+    let defaults = Arc::new(config::parse(default_settings)?);
     let slot = path_slot(&DATABASES, &db_path)?;
     let mut current = slot
         .lock()
@@ -177,7 +179,7 @@ pub fn open_storage(
         connection
             .execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(write_err)?;
-        let (new_db, usage) = initialize(&connection)?;
+        let (new_db, usage) = initialize(&connection, &settings_path, &defaults)?;
         let block_root = parent(&db_path).join("snapshots");
         let pages = blocks::initialize(&connection, &block_root, &db_path, new_db)?;
         let (record_changes, _) =
@@ -197,28 +199,13 @@ pub fn open_storage(
     };
     let database = StorageDatabase { shared };
     drop(current);
-    let settings_lock = path_slot(&SETTINGS, &settings_path)?;
-    {
-        let connection = database
-            .shared
-            .connection
-            .lock()
-            .map_err(|_| err(K::Closed, "database lock poisoned"))?;
-        open_connection(&database.shared, &connection)?;
-        let _guard = settings_lock
-            .lock()
-            .map_err(|_| err(K::Closed, "settings lock poisoned"))?;
-        if !settings_path.exists() {
-            parse_config(default_settings)?;
-            atomic_write(&settings_path, default_settings.as_bytes(), false)?;
-        }
-        read_config(&settings_path)?;
-    }
-    Ok(AgentStorage {
+    let storage = AgentStorage {
         database,
         settings_path,
-        settings_lock,
-    })
+        defaults,
+    };
+    execute_storage(&storage, StorageOperation::ReadConfig)?;
+    Ok(storage)
 }
 
 fn open_connection<'a>(
@@ -271,9 +258,9 @@ fn schema_version(db: &Connection) -> Result<i64, StorageError> {
         .map_err(schema_err)
 }
 
-fn management_ddl() -> String {
+fn management_ddl(config_schema: &str) -> String {
     format!(
-        "{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{AGENT_DATA}{}{}",
+        "{AGENT_LOGS}{AGENT_SESSION}{AGENT_USAGE}{config_schema}{}{}",
         page_store::POOL,
         blocks::SCHEMA
     )
@@ -287,8 +274,13 @@ pub fn validate_package_storage(dir: &Path) -> Result<(), String> {
 
 fn check_package(dir: &Path) -> Result<(), StorageError> {
     let db = blocks::package_connection(&dir.join("state.sqlite"), SCHEMA_VERSION)?;
-    if schema(&db)? != expected(&management_ddl())? {
+    let legacy = schema_version(&db)? == 11;
+    let ddl = management_ddl(if legacy { AGENT_DATA } else { AGENT_CONFIG });
+    if schema(&db)? != expected(&ddl)? {
         return Err(schema_err("invalid AgentStorage schema"));
+    }
+    if !legacy {
+        config::read_patch(&db)?;
     }
     session_state(&db)?;
     load_usage(&db)?;
@@ -305,8 +297,12 @@ fn check_package(dir: &Path) -> Result<(), StorageError> {
     blocks::validate_package_snapshots(&db, &dir.join("snapshots"))
 }
 
-fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> {
-    let ddl = management_ddl();
+fn initialize(
+    db: &Connection,
+    legacy: &Path,
+    defaults: &serde_json::Value,
+) -> Result<(bool, AgentTokenUsage), StorageError> {
+    let ddl = management_ddl(AGENT_CONFIG);
     db.execute_batch("BEGIN IMMEDIATE").map_err(write_err)?;
     let outcome = (|| {
         let actual = schema(db)?;
@@ -327,6 +323,8 @@ fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> 
                 [],
             )
             .map_err(write_err)?;
+        } else if version == 11 && actual == expected(&management_ddl(AGENT_DATA))? {
+            config::migrate(db, legacy, defaults)?;
         } else if version != SCHEMA_VERSION || actual != expected(&ddl)? {
             return Err(schema_err(format!(
                 "database does not match AgentStorage schema version {SCHEMA_VERSION}"
@@ -338,14 +336,7 @@ fn initialize(db: &Connection) -> Result<(bool, AgentTokenUsage), StorageError> 
     finish_transaction(db, &AtomicBool::new(false), outcome)
 }
 
-fn validate_agent_data_key(key: &str) -> Result<(), StorageError> {
-    if key.len() > 128 || key.trim().is_empty() || key.chars().any(char::is_control) {
-        return Err(err(K::InvalidRequest, "invalid Agent data key"));
-    }
-    Ok(())
-}
-
-fn agent_data_transaction<T>(
+fn config_transaction<T>(
     storage: &AgentStorage,
     write: bool,
     operation: impl FnOnce(&Connection) -> Result<T, StorageError>,
@@ -362,87 +353,6 @@ fn agent_data_transaction<T>(
         db.execute_batch("BEGIN DEFERRED").map_err(read_err)?;
     }
     finish_transaction(db, &state.retired, operation(db))
-}
-
-/// With public_only, private keys are indistinguishable from missing keys.
-pub fn get_agent_data(
-    storage: &AgentStorage,
-    key: &str,
-    public_only: bool,
-) -> Result<Option<serde_json::Value>, StorageError> {
-    validate_agent_data_key(key)?;
-    agent_data_transaction(storage, false, |db| {
-        let value: Option<String> = db
-            .query_row(
-                "SELECT value FROM agent_data WHERE key=?1 AND (NOT ?2 OR visibility='workspace')",
-                params![key, public_only],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(read_err)?;
-        value.map(|text| serde_json::from_str(&text).map_err(read_err)).transpose()
-    })
-}
-
-/// Return visible keys in ascending key order, without loading values.
-pub fn list_agent_data(
-    storage: &AgentStorage,
-    public_only: bool,
-) -> Result<Vec<String>, StorageError> {
-    agent_data_transaction(storage, false, |db| {
-        let mut statement = db
-            .prepare("SELECT key FROM agent_data WHERE NOT ?1 OR visibility='workspace' ORDER BY key")
-            .map_err(read_err)?;
-        let keys = statement.query_map([public_only], |row| row.get(0)).map_err(read_err)?;
-        keys.collect::<rusqlite::Result<_>>().map_err(read_err)
-    })
-}
-
-/// Atomically upsert distinct keys. The flag is true for workspace, false for private.
-pub fn set_agent_data(
-    storage: &AgentStorage,
-    entries: Vec<(String, serde_json::Value, bool)>,
-) -> Result<(), StorageError> {
-    if entries.len() > 64 {
-        return Err(err(K::InvalidRequest, "Agent data batch exceeds 64 entries"));
-    }
-    let mut seen = HashSet::new();
-    let mut rows = Vec::with_capacity(entries.len());
-    for (key, value, workspace) in &entries {
-        validate_agent_data_key(key)?;
-        if !seen.insert(key) {
-            return Err(err(K::InvalidRequest, "duplicate Agent data key"));
-        }
-        let text = serde_json::to_string(value).map_err(write_err)?;
-        if text.len() > 64 * 1024 {
-            return Err(err(K::InvalidRequest, "Agent data value exceeds 64 KiB"));
-        }
-        let visibility = if *workspace { "workspace" } else { "private" };
-        rows.push((key, text, visibility));
-    }
-    agent_data_transaction(storage, true, |db| {
-        let mut statement = db
-            .prepare(
-                "INSERT INTO agent_data(key,value,visibility) VALUES(?1,?2,?3)
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,visibility=excluded.visibility",
-            )
-            .map_err(write_err)?;
-        for row in rows {
-            if statement.execute(row).map_err(write_err)? != 1 {
-                return Err(write_err("Agent data entry was not written"));
-            }
-        }
-        Ok(())
-    })
-}
-
-/// Deleting a missing key succeeds.
-pub fn delete_agent_data(storage: &AgentStorage, key: &str) -> Result<(), StorageError> {
-    validate_agent_data_key(key)?;
-    agent_data_transaction(storage, true, |db| {
-        db.execute("DELETE FROM agent_data WHERE key=?1", [key]).map_err(write_err)?;
-        Ok(())
-    })
 }
 
 fn load_usage(db: &Connection) -> Result<AgentTokenUsage, StorageError> {
@@ -617,18 +527,13 @@ pub fn execute_storage(
     if blocks::is_operation(&operation) {
         return with_pages(storage, |pages| blocks::execute(pages, operation));
     }
-    let guard = storage
-        .database
-        .shared
-        .connection
-        .lock()
-        .map_err(|_| err(K::Closed, "database lock poisoned"))?;
-    open_connection(&storage.database.shared, &guard)?;
-    let _settings = storage
-        .settings_lock
-        .lock()
-        .map_err(|_| err(K::Closed, "settings lock poisoned"))?;
-    config_operation(&storage.settings_path, operation)
+    let write = !matches!(
+        operation,
+        StorageOperation::ReadConfig | StorageOperation::ReadConfigText
+    );
+    config_transaction(storage, write, |db| {
+        config::execute(db, &storage.defaults, operation)
+    })
 }
 fn range(
     selection: MessageSelection,
@@ -699,179 +604,6 @@ fn parse_config(text: &str) -> Result<toml::Table, StorageError> {
         )
     })
 }
-fn read_config(path: &Path) -> Result<toml::Table, StorageError> {
-    parse_config(&fs::read_to_string(path).map_err(read_err)?)
-}
-fn config_operation(
-    path: &Path,
-    operation: StorageOperation,
-) -> Result<StorageValue, StorageError> {
-    let text = fs::read_to_string(path).map_err(read_err)?;
-    let (key, value) = match operation {
-        StorageOperation::ReadConfig => return parse_config(&text).map(StorageValue::Config),
-        StorageOperation::ReadConfigText => {
-            return Ok(StorageValue::ConfigText {
-                revision: config_revision(&text),
-                content: text,
-            });
-        }
-        StorageOperation::UpdateConfig { content, revision } => {
-            if content.len() > 1024 * 1024 {
-                return Err(err(K::ConfigInvalid, "configuration exceeds 1 MiB"));
-            }
-            if revision != config_revision(&text) {
-                return Err(err(K::ConfigConflict, "configuration revision mismatch"));
-            }
-            parse_config(&content)?;
-            atomic_write(path, content.as_bytes(), true)?;
-            return Ok(StorageValue::Unit);
-        }
-        StorageOperation::SetConfig { path, value } => (path, Some(value)),
-        StorageOperation::DeleteConfig { path } => (path, None),
-        _ => return Err(err(K::InvalidRequest, "not a settings operation")),
-    };
-    let Some(serialized) = edit_config(&text, &key, value)? else {
-        return Ok(StorageValue::Unit);
-    };
-    parse_config(&serialized)?;
-    atomic_write(path, serialized.as_bytes(), true)?;
-    Ok(StorageValue::Unit)
-}
-
-fn edit_config(
-    text: &str,
-    key: &str,
-    value: Option<toml::Value>,
-) -> Result<Option<String>, StorageError> {
-    use serde::Serialize;
-    use toml_edit::{Item, TableLike};
-
-    let doc = toml_edit::ImDocument::parse(text).map_err(|_| invalid_config())?;
-    let parts: Vec<_> = key.split('.').collect();
-    if parts
-        .iter()
-        .any(|s| s.is_empty() || s.trim() != *s || s.contains(['[', ']']))
-    {
-        return Err(err(K::ConfigPathInvalid, key));
-    }
-    let value = value
-        .map(|v| v.serialize(toml_edit::ser::ValueSerializer::new()))
-        .transpose()
-        .map_err(|_| invalid_config())?;
-    // Replace just the value span, retaining even mixed line endings and dotted key order.
-    let (&last, parents) = parts.split_last().expect("split always yields a key");
-    let parent = parents
-        .iter()
-        .try_fold(doc.as_item(), |item, key| item.get(*key));
-    if let Some(parent) = parent {
-        if let Some(span) = parent
-            .get(last)
-            .and_then(Item::as_value)
-            .and_then(|v| v.span())
-        {
-            let mut result = text.to_owned();
-            if let Some(value) = &value {
-                result.replace_range(span, &value.to_string());
-                return Ok(Some(result));
-            }
-            // Delete a standalone assignment, not the preceding comment block.
-            if parent.is_table() {
-                let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
-                let start = start.max(if text.starts_with('\u{feff}') { 3 } else { 0 });
-                let end = text[span.end..]
-                    .find('\n')
-                    .map_or(text.len(), |i| span.end + i + 1);
-                result.replace_range(start..end, "");
-                return Ok(Some(result));
-            }
-        }
-    }
-    let mut doc = doc.into_mut();
-    let mut current: &mut dyn TableLike = doc.as_table_mut();
-    for part in parents {
-        if !current.contains_key(*part) {
-            if value.is_none() {
-                return Ok(None);
-            }
-            current.insert(part, toml_edit::table());
-        }
-        current = current
-            .get_mut(*part)
-            .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| err(K::ConfigTypeMismatch, *part))?;
-    }
-    if let Some(value) = value {
-        current.insert(last, Item::Value(value));
-    } else if current.remove(last).is_none() {
-        return Ok(None);
-    }
-    let mut result = doc.to_string();
-    if text.starts_with('\u{feff}') {
-        result.insert(0, '\u{feff}');
-    }
-    if !text.ends_with('\n') && result.ends_with('\n') {
-        result.pop();
-    }
-    if text.contains("\r\n") {
-        result = result.replace('\n', "\r\n");
-    }
-    Ok(Some(result))
-}
-fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> Result<(), StorageError> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut attempts = 0;
-    let (temp, mut file) = loop {
-        let temp = parent(path).join(format!(
-            ".storage-{}-{}-{}.tmp",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(write_err)?
-                .as_nanos(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => break (temp, file),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 10 => {
-                attempts += 1;
-            }
-            Err(e) => return Err(write_err(e)),
-        }
-    };
-    let outcome = (|| {
-        file.write_all(bytes).map_err(write_err)?;
-        file.sync_all().map_err(write_err)?;
-        drop(file);
-        if replace {
-            fs::rename(&temp, path).map_err(write_err)?;
-        } else {
-            match fs::hard_link(&temp, path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(write_err(e)),
-            }
-            fs::remove_file(&temp).map_err(|e| err(K::CleanupFailed, e))?;
-        }
-        // FlushFileBuffers requires a writable file handle on Windows.
-        #[cfg(windows)]
-        OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| err(K::CommitUnknown, e))?;
-        #[cfg(not(windows))]
-        fs::File::open(parent(path))
-            .and_then(|f| f.sync_all())
-            .map_err(|e| err(K::CommitUnknown, e))?;
-        Ok(())
-    })();
-    if temp.exists() {
-        fs::remove_file(&temp)
-            .map_err(|e| err(K::CleanupFailed, format!("temporary cleanup failed: {e}")))?;
-    }
-    outcome
-}
-
 pub fn subscribe_usage(storage: &AgentStorage) -> tokio::sync::watch::Receiver<AgentTokenUsage> {
     storage.database.shared.usage.subscribe()
 }
@@ -909,7 +641,11 @@ mod package_tests {
 
     fn package() -> tempfile::TempDir {
         let dir = tempfile::Builder::new()
-            .prefix(if cfg!(windows) { "agent %3f #" } else { "agent %3f? #" })
+            .prefix(if cfg!(windows) {
+                "agent %3f #"
+            } else {
+                "agent %3f? #"
+            })
             .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .unwrap();
         let root = dir.path();
@@ -924,7 +660,7 @@ mod package_tests {
         snapshot_block(&s, Some("初版")).unwrap();
         restore_block(&s, 1).unwrap();
         close_storage(&s).unwrap();
-        fs::remove_file(root.join("setting.toml")).unwrap();
+        assert!(!root.join("setting.toml").exists());
         dir
     }
 

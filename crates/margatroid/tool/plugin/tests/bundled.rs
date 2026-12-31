@@ -585,7 +585,7 @@ fn task_control_tools_pass_structured_messages_null_and_shared_cache_cursors() {
             if type(value) == 'table' and value.replace then margatroid.task:replace_output(value.value)
             else margatroid.task:append_output(value) end
         end
-        margatroid.task:finish(margatroid.context.task_id)
+        margatroid.task:finish(margatroid.task.self)
     end"#,
     );
     let reply = f.execute("worker", "worker", json!({}));
@@ -955,7 +955,7 @@ fn explicit_tool_content_is_preserved_and_unexpected_lua_errors_are_brief() {
     let text = "TaskMissing: example\nstack traceback:\n\t[C]: in function 'task_read'";
     for (alias, ok) in [("reported-failure", false), ("reported-success", true)] {
         let literal = serde_json::to_string(text).unwrap();
-        f.tool(alias, &format!("function execute() margatroid.task:return_result({{ok={ok},content={literal}}}); margatroid.task:finish(margatroid.context.task_id) end"));
+        f.tool(alias, &format!("function execute() margatroid.task:return_result({{ok={ok},content={literal}}}); margatroid.task:finish(margatroid.task.self) end"));
         let reply = f.execute(alias, alias, json!({}));
         let response = f.response(reply).unwrap();
         assert_eq!(response.call_id, format!("call-{alias}"));

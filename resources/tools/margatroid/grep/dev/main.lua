@@ -95,5 +95,5 @@ function execute(argument)
     elseif type(result) == "table" and result.file_failure then
         margatroid.task:return_result({ ok = false, content = result.message })
     else error(result, 0) end
-    margatroid.task:finish(context.task_id)
+    margatroid.task:finish(margatroid.task.self)
 end
