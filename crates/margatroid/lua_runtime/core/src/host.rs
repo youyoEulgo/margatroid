@@ -14,6 +14,59 @@ pub mod path;
 pub mod process;
 pub use diagnostic::{LuaFailureClass, LuaFailureDiagnostic};
 
+pub const API_VERSION: i64 = 1;
+
+/// Both entry points accept the same raw Lua fields. Do not coerce strings,
+/// floats or the data null sentinel to integers (or to an absent version).
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaConfiguration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<i64>,
+    pub timeout_ms: u64,
+}
+
+pub fn parse_configuration(value: mlua::Value) -> Result<LuaConfiguration, &'static str> {
+    use mlua::Value::{Integer, String, Table};
+    let Table(table) = value else {
+        return Err("configure must return a table");
+    };
+    let mut api_version = None;
+    let mut timeout_ms = None;
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair.map_err(|_| "invalid configure table")?;
+        match key {
+            String(key) if key.as_bytes() == b"api_version" => {
+                let Integer(version) = value else {
+                    return Err("configure api_version must be an integer");
+                };
+                api_version = Some(version);
+            }
+            String(key) if key.as_bytes() == b"timeout_ms" => {
+                if let Integer(ms) = value {
+                    timeout_ms = u64::try_from(ms).ok();
+                }
+            }
+            _ => return Err("unknown tool configuration field"),
+        }
+    }
+    Ok(LuaConfiguration {
+        api_version,
+        timeout_ms: timeout_ms.ok_or("configure timeout_ms must be a nonnegative integer")?,
+    })
+}
+
+pub fn api_version_warning(version: Option<i64>) -> Option<String> {
+    let reason = match version {
+        Some(API_VERSION) => return None,
+        Some(other) => format!("declared api_version = {other}"),
+        None => "missing api_version".to_owned(),
+    };
+    Some(format!(
+        "Lua configure(): {reason}; continuing with runtime Lua API version {API_VERSION}. Check compatibility and return api_version = {API_VERSION}."
+    ))
+}
+
 /// The calling Lua future owns the timer. Dropping it cancels the wait.
 pub fn install_sleep(lua: &Lua) -> mlua::Result<Function> {
     lua.create_async_function(|_, args: MultiValue| async move {
@@ -662,6 +715,7 @@ impl Margatroid {
                 "entry arguments and registration binding are not host metadata",
             )));
         }
+        context.insert("api_version".into(), API_VERSION.into());
         context.insert("kind".into(), definition.kind.as_str().into());
         context.insert(
             "platform".into(),

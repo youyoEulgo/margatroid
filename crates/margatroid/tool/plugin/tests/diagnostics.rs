@@ -193,7 +193,7 @@ fn syntax_loading_configuration_and_execution_errors_keep_raw_diagnostics_out_of
         ),
         (
             "execution",
-            "function configure() return {timeout_ms=30000} end function execute() error('private-execute-marker') end",
+            "function configure() return {api_version=1,timeout_ms=30000} end function execute() error('private-execute-marker') end",
             "execute",
             "private-execute-marker",
         ),
@@ -217,10 +217,41 @@ fn syntax_loading_configuration_and_execution_errors_keep_raw_diagnostics_out_of
 }
 
 #[test]
+fn tool_api_version_warns_without_preventing_execution() {
+    for (version, expected) in [("1", None), ("nil", Some("missing")), ("42", Some("42"))] {
+        let mut f = Fixture::new();
+        let reply = f.execute(
+            "version",
+            &format!(
+                r#"
+            function configure()
+                assert(margatroid.context.api_version == 1)
+                return {{timeout_ms=30000, api_version={version}}}
+            end
+            function execute() margatroid.task:return_result('ran') end
+        "#
+            ),
+        );
+        assert_eq!(f.response(reply).unwrap().content, "ran");
+        f.drained();
+        let logs = f.logs();
+        assert_eq!(logs.len(), usize::from(expected.is_some()));
+        if let Some(marker) = expected {
+            let record = &logs[0].record;
+            assert_eq!(record.level, AgentLogLevel::Warn);
+            assert_eq!(record.source, AgentLogSource::Tool);
+            assert_eq!(record.stage, "configure");
+            assert!(record.message.contains(marker));
+            assert_association(record, "version");
+        }
+    }
+}
+
+#[test]
 fn explicit_logging_preserves_details_and_validates_permissions_and_levels() {
     let mut f = Fixture::new();
     let reply = f.execute("active-log", r#"
-function configure() return {timeout_ms=30000} end
+function configure() return {api_version=1,timeout_ms=30000} end
 function execute()
     for _, level in ipairs({'debug','info','warn','error'}) do
         margatroid:log(level, 'visible diagnostic', {unicode='日志', nested={answer=42}, agent='forged'})
@@ -250,7 +281,7 @@ end
         assert_association(&entry.record, "active-log");
     }
 
-    let reply = f.execute("configure-log", "function configure() margatroid:log('info','forbidden') return {timeout_ms=30000} end function execute() end");
+    let reply = f.execute("configure-log", "function configure() margatroid:log('info','forbidden') return {api_version=1,timeout_ms=30000} end function execute() end");
     assert_brief(&f.response(reply).unwrap_err().message);
     f.drained();
     let logs = f.logs();
@@ -262,7 +293,7 @@ end
 #[test]
 fn error_after_return_keeps_original_reply_and_records_once() {
     let mut f = Fixture::new();
-    let reply = f.execute("returned", "function configure() return {timeout_ms=30000} end function execute() margatroid.task:return_result('original reply'); error('private-after-return-marker') end");
+    let reply = f.execute("returned", "function configure() return {api_version=1,timeout_ms=30000} end function execute() margatroid.task:return_result('original reply'); error('private-after-return-marker') end");
     let response = f.response(reply).unwrap();
     assert!(!response.failed);
     assert_eq!(response.content, "original reply");
@@ -286,7 +317,7 @@ fn tool_rejects_driver_namespace_and_removed_task_aliases_with_tool_source_logs(
         ("removed-alias", "margatroid:task_return('old alias')"),
     ] {
         let mut f = Fixture::new();
-        let reply = f.execute(alias, &format!("function configure() return {{timeout_ms=30000}} end function execute() {operation} end"));
+        let reply = f.execute(alias, &format!("function configure() return {{api_version=1,timeout_ms=30000}} end function execute() {operation} end"));
         assert_brief(&f.response(reply).unwrap_err().message);
         f.drained();
         let logs = f.logs();
@@ -300,7 +331,7 @@ fn tool_rejects_driver_namespace_and_removed_task_aliases_with_tool_source_logs(
 fn tool_without_agent_storage_executes_and_drains() {
     let mut f = Fixture::new();
     f.app.world_mut().remove_component::<AgentStorage>(f.agent);
-    let reply = f.execute("missing-storage", "function configure() return {timeout_ms=30000} end function execute() margatroid.task:return_result('ready') end");
+    let reply = f.execute("missing-storage", "function configure() return {api_version=1,timeout_ms=30000} end function execute() margatroid.task:return_result('ready') end");
     assert_eq!(f.response(reply).unwrap().content, "ready");
     f.drained();
     assert!(f

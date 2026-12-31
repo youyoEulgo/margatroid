@@ -7,9 +7,9 @@ local QUEUE_BYTES = 2 * FRAME_BYTES
 
 function configure(_, binding)
     if type(binding) == "table" and binding.kind == "mcp_tool" then
-        return { timeout_ms = 30000 }
+        return { api_version = 1, timeout_ms = 30000 }
     end
-    return { timeout_ms = 0 }
+    return { api_version = 1, timeout_ms = 0 }
 end
 
 local function failure(message)

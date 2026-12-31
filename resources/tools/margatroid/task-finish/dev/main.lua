@@ -1,5 +1,5 @@
 function configure()
-    return { timeout_ms = 30000 }
+    return { api_version = 1, timeout_ms = 30000 }
 end
 
 function execute(argument)

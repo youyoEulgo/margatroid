@@ -76,7 +76,7 @@ Process                            - Process
 
 ```lua
 function configure(argument, binding)
-    return {timeout_ms = 30000}
+    return {api_version = 1, timeout_ms = 30000}
 end
 
 function execute(argument, binding)
@@ -88,7 +88,9 @@ end
 
 加载与configure阶段使用Lua纯计算、`margatroid.context`和`margatroid.data.null`；execute阶段使用本次宿主实际安装的全部方法。
 
-`configure` 返回 `{timeout_ms: integer}`：正整数为执行阶段存活毫秒数，0为持续存活至显式结束或自然退出。工具worker和独立VM都在配置确认后开放执行回调，沿用同一Lua状态。
+Driver 和工具通过 `configure` 返回 `api_version = 1` 声明适配的 Lua API。宿主版本可在配置阶段从 `margatroid.context.api_version` 读取。未声明或整数版本不同只警告，不阻断执行；非整数是配置错误。宿主不模拟旧版 API。
+
+`configure` 返回表中的 `timeout_ms` 为必填整数：正整数为执行阶段存活毫秒数，0为持续存活至显式结束或自然退出。工具worker和独立VM都在配置确认后开放执行回调，沿用同一Lua状态。
 
 ## margatroid.context
 

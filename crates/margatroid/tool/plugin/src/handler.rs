@@ -281,6 +281,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         return;
     }
     observe_tasks(world, request.agent);
+    let version_warning = Arc::default();
     let (trusted_path, driver_bound) = crate::services::register_invocation(
         world,
         &handle,
@@ -288,8 +289,10 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
         request.agent,
         &tool_entry.script_path,
         &request.arguments,
+        Arc::clone(&version_warning),
     );
     let context = ToolExecutionContext {
+        version_warning,
         driver_bound,
         storage,
         agent_name: agent_address.rsplit('/').next().unwrap_or("").to_owned(),
@@ -1599,8 +1602,11 @@ async fn run_runner(
                         if frame.protocol_version != 1 { return Err(error(Kind::RunnerProtocolFailed, "runner protocol version mismatch")); }
                         if let RunnerFrame::Configured { configuration } = frame.frame {
                             if context.configuration.is_some() { return Err(error(Kind::RunnerProtocolFailed, "duplicate tool configuration")); }
+                            if let Some(message) = host::api_version_warning(configuration.api_version) {
+                                warn_version(context, message).await;
+                            }
                             context.handle.configure_lifetime(configuration.timeout_ms)?;
-                            context.configuration = Some(configuration);
+                            context.configuration = Some(ToolConfiguration { timeout_ms: configuration.timeout_ms });
                             host.send(HostFrame::Configured).map_err(|_| error(Kind::RunnerProtocolFailed, "configuration acknowledgement failed"))?;
                             continue;
                         }
@@ -2364,6 +2370,7 @@ async fn supervisor_main(args: Vec<std::ffi::OsString>) -> i32 {
                             match frame.frame {
                                 RunnerFrame::Configured { configuration: value } => {
                                     if configuration.is_some() { return Err(error(Kind::RunnerProtocolFailed, "duplicate worker configuration")); }
+                                    let value = ToolConfiguration { timeout_ms: value.timeout_ms };
                                     value.validate()?;
                                     configuration = Some(value);
                                     write_json(&mut output, &frame).await?;
@@ -2684,7 +2691,7 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             .await);
         }
     };
-    let configuration = match parse_configuration(&lua, configured) {
+    let (configuration, lifetime) = match parse_configuration(configured) {
         Ok(value) => value,
         Err(failure) => {
             return Err(report_startup_failure(
@@ -2718,9 +2725,7 @@ async fn run_tool_worker<R: AsyncBufRead + Unpin + Send + 'static>(
             "expected tool configuration acknowledgement",
         ));
     }
-    let execution_deadline = configuration
-        .timeout()
-        .map(|timeout| Instant::now() + timeout);
+    let execution_deadline = lifetime.timeout().map(|timeout| Instant::now() + timeout);
     *deadline
         .lock()
         .unwrap_or_else(|failure| failure.into_inner()) = execution_deadline;
@@ -3188,44 +3193,16 @@ async fn wait_deadline(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-fn parse_configuration(lua: &Lua, value: LuaValue) -> Result<ToolConfiguration, ToolError> {
-    let LuaValue::Table(table) = value else {
-        return Err(error(
-            Kind::InvalidDefinition,
-            "configure must return a table",
-        ));
+fn parse_configuration(
+    value: LuaValue,
+) -> Result<(host::LuaConfiguration, ToolConfiguration), ToolError> {
+    let parsed = host::parse_configuration(value)
+        .map_err(|message| error(Kind::InvalidDefinition, message))?;
+    let configuration = ToolConfiguration {
+        timeout_ms: parsed.timeout_ms,
     };
-    for pair in table.clone().pairs::<LuaValue, LuaValue>() {
-        let (key, value) = pair.map_err(lua_failure)?;
-        let LuaValue::String(key) = key else {
-            return Err(error(
-                Kind::InvalidDefinition,
-                "unknown tool configuration field",
-            ));
-        };
-        let key = key.to_str().map_err(lua_failure)?;
-        if !matches!(key.as_ref(), "timeout_ms") {
-            return Err(error(
-                Kind::InvalidDefinition,
-                "unknown tool configuration field",
-            ));
-        }
-        if !matches!(value, LuaValue::Integer(value) if value >= 0) {
-            return Err(error(
-                Kind::InvalidDefinition,
-                "configure timeout_ms must be a nonnegative integer",
-            ));
-        }
-    }
-    let configuration: ToolConfiguration =
-        lua.from_value(LuaValue::Table(table)).map_err(|failure| {
-            error(
-                Kind::InvalidDefinition,
-                format!("invalid tool configuration: {failure}"),
-            )
-        })?;
     configuration.validate()?;
-    Ok(configuration)
+    Ok((parsed, configuration))
 }
 
 #[cfg(test)]
@@ -3283,6 +3260,44 @@ mod world_sender_tests {
         _directory: tempfile::TempDir,
     }
     impl core_plugin::Resource for TestStorageDirectory {}
+
+    #[test]
+    fn tool_api_version_rejects_non_integer_types_before_execution() {
+        let lua = Lua::new();
+        for invalid in ["'1'", "true", "1.0", "1.5", "{}", "function() end"] {
+            let value = lua
+                .load(format!("return {{timeout_ms=0, api_version={invalid}}}"))
+                .eval()
+                .unwrap();
+            let Err(error) = parse_configuration(value) else {
+                panic!("accepted {invalid}");
+            };
+            assert_eq!(error.kind, Kind::InvalidDefinition);
+            assert!(error.message.contains("api_version"));
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_api_version_warning_survives_unbound_startup_and_agent_creation() {
+        let (_app, _sender, mut context) = injection_fixture();
+        let storage = context.storage.take().unwrap();
+        let message = host::api_version_warning(Some(12)).unwrap();
+        warn_version(&context, message.clone()).await;
+        let record = context.version_warning.get().unwrap().clone();
+        crate::services::persist_driver_warning(storage.clone(), record, &json!("/demo/child"))
+            .await;
+        let logs = storage_core::read_agent_logs(&storage, None, 10).unwrap();
+        assert_eq!(logs.len(), 1);
+        let record = &logs[0].record;
+        assert_eq!(record.source, AgentLogSource::Driver);
+        assert_eq!(record.level, AgentLogLevel::Warn);
+        assert_eq!(record.stage, "configure");
+        assert_eq!(record.message, message);
+        assert_eq!(
+            record.context_json.as_ref().unwrap()["agent"],
+            "/demo/child"
+        );
+    }
 
     #[tokio::test]
     async fn ancestor_finish_releases_cancelled_caller_while_target_cleanup_continues() {
@@ -3484,6 +3499,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
             _directory: storage_root,
         });
         let context = ToolExecutionContext {
+            version_warning: Default::default(),
             driver_bound: Default::default(),
             storage: Some(storage.clone()),
             agent_name: "test".into(),

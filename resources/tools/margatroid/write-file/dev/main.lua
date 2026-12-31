@@ -1,5 +1,5 @@
 function configure()
-    return { timeout_ms = 30000 }
+    return { api_version = 1, timeout_ms = 30000 }
 end
 
 local MAX_FILE_BYTES = 16 * 1024 * 1024

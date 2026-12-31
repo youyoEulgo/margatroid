@@ -9,7 +9,7 @@ Choose a Driver for message flow, a tool for a reusable operation and a Driver U
 Use `<home>/agent-drivers/local/echo/dev/` for `driver:local/echo:dev`. `<home>` is the service's absolute `MARGATROID_HOME`, default `~/.margatroid`. In a checkout, author under `resources/agent-drivers/` and deploy explicitly. Reuse `input.schema.json` and the built `ui/` from the installed `agent-drivers/margatroid/assistant/dev/`. Write `Echo a text message.` to `description.md`, `[inference]` to `setting.toml`, and this `main.lua`:
 
 ```lua
-function configure() return {timeout_ms = 0} end
+function configure() return {api_version = 1, timeout_ms = 0} end
 function execute(arg)
     local m, ctx, exc = margatroid, margatroid.context, margatroid.execution
     assert(arg.node_name and (arg.path or ".") == ".", "Use a named node at the project root")
@@ -40,7 +40,7 @@ Use `driver:local/echo:dev` for `<home>/agent-drivers/local/echo/dev/` (`MARGATR
 
 ### Call order and return conventions
 
-1. `configure(argument,binding)` returns `{timeout_ms=0}` for a long-lived task or a positive duration in ms. Use pure Lua, `margatroid.context` and `margatroid.data.null` here. `execute(argument,binding)` receives fresh arguments in the same Lua state. A static path invocation has nil binding. Script edits take effect on the next launch.
+1. `configure(argument,binding)` returns `{api_version=1,timeout_ms=0}` for a long-lived task or a positive duration in ms. Declare the supported Lua API in every Driver and tool. `margatroid.context.api_version` reports the host version. Missing or mismatched integer declarations warn without preventing execution. Use pure Lua, `margatroid.context` and `margatroid.data.null` here. `execute(argument,binding)` receives fresh arguments in the same Lua state. A static path invocation has nil binding. Script edits take effect on the next launch.
 2. In `execute`, `local m, ctx = margatroid, margatroid.context`. `ctx.resource_dir` is the script directory, `ctx.project_root` the caller's working root, `ctx.task_id` the current task. `ctx.kind` identifies tool or driver host. The installed Assistant schema accepts `node_name?`, `alias?` and relative `path?` defaulting to `.`. Validate custom subdirectories within the creator root.
 3. `m:create_agent({node_name=arg.node_name,alias=arg.alias,project_root=ctx.project_root,config_path=ctx.resource_dir.."/setting.toml",ui_path=ctx.resource_dir.."/ui"})` returns an Agent handle with `address` and `run` or raises. This form uses the root; accept only `.` for this version. An omitted node name creates a temporary node. Reopen ordinary registrations with matching parent, Driver and node. A new runtime has a fresh creator identity.
 4. Load saved settings, activate a configured route, create the required Blocks and import tools/wrappers. The UI reads `history + compact + recent`; the default Assistant also uses `compact_saved`. A missing source fails a composed query. The reused composer requires an active model. Runtime initialization of the built-in Assistant replays its `initialization.custom` entries after selecting a wrapper; implement any desired replay explicitly in a custom Driver.

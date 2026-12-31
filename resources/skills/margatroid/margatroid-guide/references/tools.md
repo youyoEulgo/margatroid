@@ -42,7 +42,7 @@ Count Unicode code points and UTF-8 bytes in text, including punctuation and spa
 `main.lua`:
 
 ```lua
-function configure() return {timeout_ms=5000} end
+function configure() return {api_version = 1, timeout_ms=5000} end
 function execute(argument, binding)
     local m, text = margatroid, argument.text
     local n, pos = utf8.len(text)

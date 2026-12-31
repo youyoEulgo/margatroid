@@ -34,7 +34,15 @@ fn message_route_requires_unique_live_binding_for_workspace_task() {
     .unwrap();
     tasks.register("creator".into(), task.clone()).unwrap();
     world.insert_component(owner, tasks);
-    let (_, bound) = register_invocation(world, &task, "creator", owner, root.path(), &json!({}));
+    let (_, bound) = register_invocation(
+        world,
+        &task,
+        "creator",
+        owner,
+        root.path(),
+        &json!({}),
+        Default::default(),
+    );
     let identity = LuaExecutionIdentity {
         source: owner,
         workspace: owner,
@@ -254,4 +262,27 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
     );
     assert!(cleanup.lock().unwrap().pending_handoff.is_some());
     assert!(app.world().is_alive(child));
+}
+
+#[test]
+fn existing_agent_requires_current_storage_without_reinitializing() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("registered");
+    let path = directory.join("state.sqlite");
+    assert!(check_existing_storage(&directory).is_err());
+    assert!(!directory.exists());
+    std::fs::create_dir(&directory).unwrap();
+    assert!(check_existing_storage(&directory).is_err());
+    assert!(!path.exists());
+
+    let storage = storage_core::open_storage(&path, &directory.join("setting.toml"), "").unwrap();
+    check_existing_storage(&directory).unwrap();
+    drop(storage);
+    // SQLite's user_version field is a big-endian integer at header offset 60.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[60..64].copy_from_slice(&i32::MAX.to_be_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let error = check_existing_storage(&directory).unwrap_err();
+    assert!(error.description.contains("unsupported version"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

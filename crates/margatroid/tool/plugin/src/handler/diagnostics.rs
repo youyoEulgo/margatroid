@@ -97,6 +97,33 @@ pub(super) fn diagnostic_record(
     }
 }
 
+pub(super) async fn warn_version(context: &ToolExecutionContext, message: String) {
+    let origin = context
+        .tool_entry
+        .script_path
+        .to_string_lossy()
+        .into_owned();
+    let record = AgentLogRecord {
+        created_at_ms: None,
+        level: AgentLogLevel::Warn,
+        source: AgentLogSource::Tool,
+        stage: "configure".into(),
+        message,
+        details_json: None,
+        context_json: Some(
+            json!({"task_id":context.request.id,"alias":context.request.alias,"call_id":context.request.call_id}),
+        ),
+        origin: Some(origin.clone()),
+        raw_error: None,
+        traceback: None,
+    };
+    // Agent creation is only enabled after the configuration acknowledgement.
+    let _ = context.version_warning.set(record.clone());
+    if let Err(error) = persist_log(context, record.clone()).await {
+        tracing::warn!(%origin, %error, "{} (agent log unavailable)", record.message);
+    }
+}
+
 pub(super) async fn persist_log(
     context: &ToolExecutionContext,
     mut record: AgentLogRecord,
@@ -134,7 +161,7 @@ pub(super) async fn persist_log(
             ($level:expr) => {
                 tracing::event!($level, source=?record.source, address=%context.agent_address,
                     turn=?context.request.turn, task_id=%context.request.id, call_id=%context.request.call_id,
-                    alias=%context.request.alias, stage=%record.stage, attempt=number("attempt"),
+                    alias=%context.request.alias, origin=?record.origin, stage=%record.stage, attempt=number("attempt"),
                     total=number("total"), delay_ms=number("delay_ms"),
                     request_id=details.and_then(|d|d.get("request_id")).and_then(serde_json::Value::as_str),
                     "unbound tool diagnostic: {}", record.message)

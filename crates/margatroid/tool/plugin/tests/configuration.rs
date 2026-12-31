@@ -71,6 +71,11 @@ async fn invalid_or_missing_configuration_never_executes() {
         "function configure() return nil end",
         "function configure() return string.rep('x', 1024) end",
         "function configure() return {} end",
+        "function configure() return {timeout_ms=0,api_version='1'} end",
+        "function configure() return {timeout_ms=0,api_version=1.0} end",
+        "function configure() return {timeout_ms=0,api_version=true} end",
+        "function configure() return {timeout_ms=0,api_version={}} end",
+        "function configure() return {timeout_ms=0,api_version=margatroid.data.null} end",
         "function configure() return {timeout_ms=1.5} end",
         "function configure() return {timeout_ms=-1} end",
         "function configure() return {timeout_ms=20,other=1} end",
@@ -172,7 +177,8 @@ async fn configuration_uses_arguments_and_execution_waits_for_host_acknowledgeme
             assert(binding == nil and argument.budget == 500)
             local budget = argument.budget
             argument.budget = 1
-            return {timeout_ms=budget}
+            assert(margatroid.context.api_version == 1)
+            return {timeout_ms=budget, api_version=1}
         end
         function execute(argument, binding)
             assert(binding == nil and argument.budget == 500)
@@ -185,6 +191,7 @@ async fn configuration_uses_arguments_and_execution_waits_for_host_acknowledgeme
     let configured = receive(Some(&mut input), &mut output).await;
     assert_eq!(configured["frame"]["type"], "configured", "{configured}");
     assert_eq!(configured["frame"]["configuration"]["timeout_ms"], 500);
+    assert_eq!(configured["frame"]["configuration"]["api_version"], 1);
     let mut line = String::new();
     assert!(
         tokio::time::timeout(Duration::from_millis(550), output.read_line(&mut line))

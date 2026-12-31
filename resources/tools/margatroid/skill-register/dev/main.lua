@@ -8,7 +8,7 @@ local function fail(message)
 end
 
 function configure()
-    return { timeout_ms = 30000 }
+    return { api_version = 1, timeout_ms = 30000 }
 end
 
 local function normalized(path)

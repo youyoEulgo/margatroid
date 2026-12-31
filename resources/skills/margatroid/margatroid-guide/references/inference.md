@@ -20,7 +20,7 @@ The example imports `tool:local/text-length:dev` as `text_length`. For a standal
 Tool `main.lua`:
 
 ```lua
-function configure() return {timeout_ms=5000} end
+function configure() return {api_version = 1, timeout_ms=5000} end
 function execute(arg)
     local text = arg.text
     margatroid.task:return_result(string.format("%d code points, %d bytes",utf8.len(text),#text))
@@ -31,7 +31,7 @@ end
 Driver `main.lua`:
 
 ```lua
-function configure() return {timeout_ms=0} end
+function configure() return {api_version = 1, timeout_ms=0} end
 
 local function answer(agent, turn, messages)
     local exc = margatroid.execution

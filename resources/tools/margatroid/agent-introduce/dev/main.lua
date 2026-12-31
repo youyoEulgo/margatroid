@@ -1,5 +1,5 @@
 function configure()
-    return { timeout_ms = 0 }
+    return { api_version = 1, timeout_ms = 0 }
 end
 
 local function registrations()

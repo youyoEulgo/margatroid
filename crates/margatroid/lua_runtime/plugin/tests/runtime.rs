@@ -259,7 +259,7 @@ impl Fixture {
             owner: self.owner,
             workspace: self.workspace,
             program: LuaProgram {
-                source: format!("function configure() return {{timeout_ms=0}} end\nfunction execute()\n{source}\nend"),
+                source: format!("function configure() return {{api_version=1,timeout_ms=0}} end\nfunction execute()\n{source}\nend"),
                 origin: "test-driver.lua".into(),
             },
             environment,
@@ -1105,6 +1105,65 @@ async fn uncaught_compile_and_runtime_faults_persist_before_start_reply_with_bri
         assert!(!error.description.contains("stack traceback:"));
         if trace {
             assert_eq!(error.description, "specific failure");
+        }
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn driver_api_version_warns_only_for_absent_or_different_integers() {
+    for (version, warning) in [
+        ("1", None),
+        ("nil", Some("missing")),
+        ("23", Some("23")),
+        ("'1'", None),
+    ] {
+        let mut fixture = Fixture::new(LuaRuntimeConfig::default());
+        let (sender, mut reply) = oneshot::channel();
+        fixture.app.world().send_event(StartDriverLuaVm {
+            owner: fixture.owner,
+            workspace: fixture.workspace,
+            program: LuaProgram {
+                origin: "version.lua".into(),
+                source: format!(
+                    r#"
+                    function configure()
+                        assert(margatroid.context.api_version == 1)
+                        return {{timeout_ms=0, api_version={version}}}
+                    end
+                    function execute() assert(margatroid.context.api_version == 1) end
+                "#
+                ),
+            },
+            environment: fixture.environment(),
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        let result = drive(&mut fixture.app, &mut reply).await;
+        if version == "'1'" {
+            assert!(
+                result
+                    .unwrap_err()
+                    .description
+                    .contains("api_version must be an integer")
+            );
+        } else {
+            result.unwrap();
+            let storage = fixture
+                .app
+                .world()
+                .get_component::<storage_core::AgentStorage>(fixture.owner)
+                .unwrap();
+            let logs = storage_core::read_agent_logs(storage, None, 100).unwrap();
+            assert_eq!(logs.len(), usize::from(warning.is_some()));
+            if let Some(expected) = warning {
+                let record = &logs[0].record;
+                assert_eq!(record.level, storage_core::AgentLogLevel::Warn);
+                assert_eq!(record.source, storage_core::AgentLogSource::Driver);
+                assert_eq!(record.stage, "configure");
+                assert_eq!(record.origin.as_deref(), Some("version.lua"));
+                assert!(record.message.contains(expected));
+                assert!(record.message.contains("api_version = 1"));
+            }
         }
         fixture.close().await;
     }

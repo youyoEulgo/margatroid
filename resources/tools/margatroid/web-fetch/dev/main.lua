@@ -1,5 +1,5 @@
 function configure()
-    return { timeout_ms = 60000 }
+    return { api_version = 1, timeout_ms = 60000 }
 end
 
 local function nonblank(text)

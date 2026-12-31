@@ -533,7 +533,7 @@ impl Fixture {
             source.to_owned()
         } else {
             format!(
-                "function configure()return {{timeout_ms=0}}end\nfunction execute()\n{source}\nend"
+                "function configure()return {{api_version=1,timeout_ms=0}}end\nfunction execute()\n{source}\nend"
             )
         };
         self.app.world().send_event(StartDriverLuaVm {

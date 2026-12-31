@@ -308,7 +308,7 @@ fn nested_creators_own_actual_task_identity_and_close_descendants(runner: PathBu
 fn same_task_closes_all_created_agents(runner: PathBuf) {
     let mut h = Harness::with_runner(runner);
     let path=h.driver("siblings",r#"
-function configure()return{timeout_ms=0}end
+function configure()return{api_version=42,timeout_ms=0}end
 function execute(args)
  local context=margatroid.context
  local addresses={}
@@ -368,6 +368,16 @@ end
         );
         let storage = h.app.world().get_component::<AgentStorage>(entity).unwrap();
         let logs = storage_core::read_agent_logs(storage, None, 100).unwrap();
+        assert_eq!(
+            logs.iter().filter(|entry| {
+                let warning = &entry.record;
+                warning.level == storage_core::AgentLogLevel::Warn
+                    && warning.source == storage_core::AgentLogSource::Driver
+                    && warning.stage == "configure"
+                    && warning.message.contains("api_version = 42")
+            }).count(),
+            1
+        );
         assert_eq!(
             logs.iter()
                 .filter(|r| r.record.message == "shared diagnostic"

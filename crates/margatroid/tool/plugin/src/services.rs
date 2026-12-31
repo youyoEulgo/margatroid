@@ -1169,6 +1169,7 @@ struct MonitoredAgent {
 }
 #[derive(Clone)]
 struct Invocation {
+    version_warning: Arc<std::sync::OnceLock<storage_core::AgentLogRecord>>,
     source: core_plugin::Entity,
     workspace: Option<core_plugin::Entity>,
     address: Option<String>,
@@ -1280,6 +1281,7 @@ pub(crate) fn register_invocation(
     source: core_plugin::Entity,
     path: &std::path::Path,
     arguments: &Value,
+    version_warning: Arc<std::sync::OnceLock<storage_core::AgentLogRecord>>,
 ) -> (Arc<Mutex<PathBuf>>, Arc<std::sync::atomic::AtomicBool>) {
     let driver_bound = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let path = Arc::new(Mutex::new(path.to_path_buf()));
@@ -1292,6 +1294,7 @@ pub(crate) fn register_invocation(
         .insert(
             handle.execution_id().into(),
             Invocation {
+                version_warning,
                 source,
                 workspace: crate::handler::workspace_of(world, source).ok(),
                 address: world
@@ -1471,6 +1474,44 @@ async fn create_agent(
     });
     rx.await.map_err(failure)?
 }
+
+pub(crate) async fn persist_driver_warning(
+    storage: storage_core::AgentStorage,
+    mut record: storage_core::AgentLogRecord,
+    address: &Value,
+) {
+    record.source = storage_core::AgentLogSource::Driver;
+    record.context_json.get_or_insert_with(|| json!({}))["agent"] = address.clone();
+    let result =
+        tokio::task::spawn_blocking(move || storage_core::append_agent_log(&storage, record)).await;
+    if !matches!(result, Ok(Ok(_))) {
+        tracing::warn!(%address, ?result, "could not persist Driver Lua API warning");
+    }
+}
+
+// open_storage initializes absent files. Only new registrations may do that.
+fn check_existing_storage(directory: &std::path::Path) -> Result<(), LuaRuntimeError> {
+    let path = directory.join("state.sqlite");
+    let info = storage_core::inspect_storage(&path).map_err(|error| {
+        failure(format!(
+            "Cannot inspect registered Agent {}: {error}",
+            path.display()
+        ))
+    })?;
+    if info.version != info.current {
+        let reason = if info.can_upgrade {
+            "upgrade required"
+        } else {
+            "unsupported version"
+        };
+        return Err(failure(format!(
+            "Agent state.sqlite {reason} (version {}, host {})",
+            info.version, info.current
+        )));
+    }
+    Ok(())
+}
+
 async fn create_supervised(
     sender: Arc<RuntimeEventSender>,
     identity: LuaExecutionIdentity,
@@ -1536,16 +1577,23 @@ async fn create_supervised(
                 "Agent project_root outside actual parent work scope",
             ));
         }
-        let existing = database.agent_by_id(&record.id).is_ok();
+        let existing = match database.agent_by_id(&record.id) {
+            Ok(_) => true,
+            Err(error) if error.kind == workspace_core::WorkspaceErrorKind::Missing => false,
+            Err(error) => return Err(failure(error)),
+        };
         if !existing {
             std::fs::create_dir(&directory).map_err(failure)?;
             worker_cleanup.lock().unwrap().remove_directory = true;
-        } else if !directory.is_dir() {
-            std::fs::create_dir(&directory).map_err(failure)?;
         }
-        let real = std::fs::canonicalize(&directory).map_err(failure)?;
+        let real = std::fs::canonicalize(&directory).map_err(|error| {
+            failure(format!("Agent persistence directory unavailable: {error}"))
+        })?;
         if real != directory {
             return Err(failure("Agent persistence directory is a symlink"));
+        }
+        if existing {
+            check_existing_storage(&directory)?;
         }
         let settings = directory.join("setting.toml");
         let defaults = std::fs::read_to_string(config).map_err(failure)?;
@@ -1577,6 +1625,7 @@ async fn create_supervised(
     .and_then(|r| r);
     let result = async {
         let (storage, project_root, address) = preparation?;
+        let log_storage = storage.clone();
         cleanup
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1633,8 +1682,13 @@ async fn create_supervised(
                 driver_bound
             }
         );
-        if info.is_err() {
-            handle.close().await.map_err(failure)?;
+        match &info {
+            Err(_) => handle.close().await.map_err(failure)?,
+            Ok(agent) => {
+                if let Some(record) = invocation.version_warning.get() {
+                    persist_driver_warning(log_storage, record.clone(), &agent["address"]).await;
+                }
+            }
         }
         info
     }

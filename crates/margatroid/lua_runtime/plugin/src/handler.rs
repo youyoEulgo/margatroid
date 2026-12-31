@@ -948,12 +948,28 @@ async fn execute_lua(
         .map_err(lua_error)?
         .call(host::entry_arguments(&lua, &argument, None).map_err(lua_error)?)
         .map_err(lua_error)?;
-    let configuration: tool_core::ToolConfiguration =
-        serde_json::from_value(host::data::from_lua(&lua, configured).map_err(lua_error)?)
-            .map_err(|e| failure(LuaRuntimeErrorKind::EnvironmentFailed, e.to_string()))?;
+    let configured = host::parse_configuration(configured)
+        .map_err(|message| failure(LuaRuntimeErrorKind::EnvironmentFailed, message))?;
+    let configuration = tool_core::ToolConfiguration {
+        timeout_ms: configured.timeout_ms,
+    };
     configuration
         .validate()
         .map_err(|e| failure(LuaRuntimeErrorKind::EnvironmentFailed, e.to_string()))?;
+    if let Some(message) = host::api_version_warning(configured.api_version)
+        && let Err(error) = logger
+            .append(
+                AgentLogLevel::Warn,
+                "configure",
+                message.clone(),
+                None,
+                None,
+                None,
+            )
+            .await
+    {
+        tracing::warn!(origin=%logger.origin, %error, "{message} (agent log unavailable)");
+    }
     let deadline = configuration
         .timeout()
         .map(|duration| std::time::Instant::now() + duration);

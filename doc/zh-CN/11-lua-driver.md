@@ -115,7 +115,7 @@ end
 
 ```lua
 function configure()
-    return {timeout_ms = 0}
+    return {api_version = 1, timeout_ms = 0}
 end
 
 function execute(argument)
@@ -266,7 +266,7 @@ end
 
 ```lua
 function configure()
-    return {timeout_ms = 5000}
+    return {api_version = 1, timeout_ms = 5000}
 end
 
 function execute(argument)

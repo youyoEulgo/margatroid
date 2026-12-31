@@ -22,6 +22,7 @@ pub(crate) struct ToolInvocation {
 }
 
 pub(crate) struct ToolExecutionContext {
+    pub version_warning: Arc<std::sync::OnceLock<storage_core::AgentLogRecord>>,
     pub driver_bound: Arc<std::sync::atomic::AtomicBool>,
     pub request: ToolInvocation,
     pub storage: Option<storage_core::AgentStorage>,
@@ -134,7 +135,7 @@ pub(crate) enum RunnerFrame {
         record: storage_core::AgentLogRecord,
     },
     Configured {
-        configuration: ToolConfiguration,
+        configuration: lua_runtime_core::host::LuaConfiguration,
     },
     Return {
         request_id: String,

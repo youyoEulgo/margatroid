@@ -119,6 +119,9 @@ host -> Lua
 
 Returns: object
 
+- `api_version` : integer <br>
+  Drivers and tools should declare the Lua API they target, currently `1`. Missing or mismatched integer versions produce a warning but execution continues. Non-integers fail configuration. This version is independent of the Agent database schema.
+
 - `timeout_ms` : integer · required <br>
   The time limit in milliseconds. With `0`, the task runs until it exits on its own or the host shuts down.
 
@@ -126,7 +129,7 @@ Example:
 
 ```lua
 function configure(argument, binding)
-    return {timeout_ms = 0}
+    return {api_version = 1, timeout_ms = 0}
 end
 ```
 
@@ -184,6 +187,9 @@ This example uses the workspace root. Send `{"type":"ping"}` via [agent.driver.s
 Provides a snapshot of the current execution context.
 
 host -> Lua
+
+- `api_version` : integer · required <br>
+  The host Lua API version, available during `configure`.
 
 - `kind` : string · required <br>
   `Possible values` : tool, driver <br>

@@ -1,6 +1,6 @@
 -- DeepSeek policy stays in this resource; the host only supplies CONFIG and HTTP.
 function configure()
-    return { timeout_ms = 120000 }
+    return { api_version = 1, timeout_ms = 120000 }
 end
 
 local function nonblank(text)

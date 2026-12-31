@@ -119,6 +119,9 @@ host -> Lua
 
 返回：object
 
+- `api_version` : integer <br>
+  Driver 和工具都应声明使用的 Lua API 版本，目前为 `1`。未声明或整数版本不匹配时，宿主记录警告并尝试继续运行。非整数会导致配置失败。此版本独立于 Agent 数据库版本。
+
 - `timeout_ms` : integer · required <br>
   执行时限，单位为毫秒。`0` 表示任务运行至主动结束或宿主关闭。
 
@@ -126,7 +129,7 @@ example:
 
 ```lua
 function configure(argument, binding)
-    return {timeout_ms = 0}
+    return {api_version = 1, timeout_ms = 0}
 end
 ```
 
@@ -184,6 +187,9 @@ end
 读取当前执行的上下文快照。
 
 host -> Lua
+
+- `api_version` : integer · required <br>
+  宿主的 Lua API 版本，`configure` 阶段即可读取。
 
 - `kind` : string · required <br>
   `Possible values` : tool、driver <br>
