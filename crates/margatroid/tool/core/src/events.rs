@@ -1,5 +1,5 @@
 use crate::{ToolError, ToolExecuteResponse};
-use core_plugin::{Entity, Event};
+use sekaio::{Entity, Event};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 pub type ToolExecuteReply =
     Arc<Mutex<Option<oneshot::Sender<Result<ToolExecuteResponse, ToolError>>>>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub enum ToolExecuteRequest {
     Registered {
         id: String,
@@ -25,5 +25,3 @@ pub enum ToolExecuteRequest {
         reply: ToolExecuteReply,
     },
 }
-
-impl Event for ToolExecuteRequest {}

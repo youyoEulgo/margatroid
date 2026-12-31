@@ -3,6 +3,9 @@ name = "config_core"
 version.workspace = true
 edition = "2024"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
-core_plugin = { path = "../../../mecs/core_plugin" }
+sekaio = { workspace = true }
 serde = { workspace = true }

@@ -1,11 +1,10 @@
 use crate::{InferenceHandle, InferenceParameters};
-use core_plugin::Component;
-#[derive(Default)]
+use sekaio::Component;
+#[derive(Default, Component)]
 pub struct ActiveInference {
     pub current: Option<InferenceHandle>,
 }
-impl Component for ActiveInference {}
-#[derive(Clone)]
+#[derive(Clone, Component)]
 pub struct AgentInferenceConfig {
     data: AgentInferenceData,
     updates: crate::ModelChanged,
@@ -47,7 +46,6 @@ impl AgentInferenceConfig {
         );
     }
 }
-impl Component for AgentInferenceConfig {}
 #[derive(Clone, Debug)]
 pub struct PublicModelInfo {
     pub id: String,

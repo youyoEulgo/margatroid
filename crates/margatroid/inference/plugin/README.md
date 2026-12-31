@@ -1,6 +1,6 @@
 # inference_plugin
 
-`inference_plugin` 将 [inference_core](../core/README.md) 的一次推理请求接到模型 HTTP、SSE 或 AWS EventStream，并向 Client 投递累计文本与最终消息。接入者提供模型文件、mecs 运行设施和具备相应组件的 Agent。
+`inference_plugin` 将 [inference_core](../core/README.md) 的一次推理请求接到模型 HTTP、SSE 或 AWS EventStream，并向 Client 投递累计文本与最终消息。接入者提供模型文件、Sekaio 运行设施和具备相应组件的 Agent。
 
 ## 核心对象
 
@@ -22,17 +22,17 @@ Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` �
 安装顺序及公开调用如下，执行环境使用 Tokio，模型文件路径由应用提供。
 
 ```rust
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::App;
+use sekaio::Runtime;
+use sekaio::AsyncRuntime;
+use sekaio::App;
 use inference_plugin::InferencePlugin;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(InferencePlugin::open(Path::new("models.toml"))?);
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    InferencePlugin::open(Path::new("models.toml"))?.install(&mut app);
     Ok(())
 }
 ```

@@ -5,9 +5,7 @@ mod types;
 
 pub use lua_runtime_core::{LuaRuntimeConfig, LuaRuntimeError, LuaRuntimeErrorKind};
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Plugin};
+use sekaio::{App, AsyncRuntimeHandle, Runtime, RuntimeHandle};
 use types::{InstalledRuntime, VmThreads};
 
 #[derive(Clone, Debug)]
@@ -19,7 +17,7 @@ pub struct LuaRuntimePlugin {
 impl Default for LuaRuntimePlugin {
     fn default() -> Self {
         Self {
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
             config: LuaRuntimeConfig::default(),
         }
     }
@@ -42,19 +40,20 @@ impl LuaRuntimePlugin {
     }
 }
 
-impl Plugin for LuaRuntimePlugin {
-    fn build(self, app: &mut App) {
+impl LuaRuntimePlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             app.world().contains_resource::<RuntimeHandle>()
                 && app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "LuaRuntimePlugin requires RuntimePlugin and AsyncRuntimePlugin"
+            "LuaRuntimePlugin requires Runtime and AsyncRuntime"
         );
         assert!(
             !app.world().contains_resource::<InstalledRuntime>(),
             "LuaRuntimePlugin is already installed"
         );
         assert!(
-            app.contains_schedule(&self.schedule),
+            app.contains_schedule(self.schedule.as_str()),
             "LuaRuntimePlugin schedule does not exist"
         );
         self.config.validate().expect("invalid Lua runtime budgets");
@@ -63,26 +62,9 @@ impl Plugin for LuaRuntimePlugin {
         app.world_mut().insert_resource(InstalledRuntime {
             config: self.config,
         });
-        app.add_system(
-            &schedule,
-            core_plugin::system(system::stop_driver_lua_vm_system)
-                .on::<lua_runtime_core::StopDriverLuaVm>()
-                .on::<types::StopResult>(),
-        )
-        .add_system(
-            &schedule,
-            core_plugin::system(system::start_driver_lua_vm_system)
-                .on::<lua_runtime_core::StartDriverLuaVm>()
-                .on::<types::StartResult>(),
-        )
-        .add_system(
-            &schedule,
-            core_plugin::system(system::driver_lua_vm_exit_system)
-                .on::<lua_runtime_core::DriverLuaVmExited>(),
-        )
-        .add_system(
-            &schedule,
-            core_plugin::system(system::lookup_driver_turn_system).on::<types::LookupDriverTurn>(),
-        );
+        app.add_system(schedule.as_str(), system::stop_driver_lua_vm_system)
+            .add_system(schedule.as_str(), system::start_driver_lua_vm_system)
+            .add_system(schedule.as_str(), system::driver_lua_vm_exit_system)
+            .add_system(schedule.as_str(), system::lookup_driver_turn_system);
     }
 }

@@ -71,13 +71,13 @@ InferencePlugin：单次推理执行插件
         行为：
             有界读取models.toml，完整校验provider、api_type及路由选项；
             校验成功后才构造插件。
-    impl Plugin for InferencePlugin
-        build(self, app: &mut App)
+    impl InferencePlugin
+        install(self, app: &mut App)
             行为：
                 检查运行设施，重复安装时报错；
                 schedule仅允许UPDATE或POST_UPDATE，PRE_UPDATE及执行顺序待定的自定义schedule触发安装错误；
                 安装ModelRoutes、InputPreparation(types::compact_input)、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。任务直接交给运行时，Tokio Handle由执行器管理；
-                system(inference_system).on::<InferenceSessionCommit>().on::<InferenceCleanupFinished>().on::<InferenceRequest>()
+                #[sekaio::system(on(InferenceSessionCommit, InferenceCleanupFinished, InferenceRequest))] inference_system
                 推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，路由查询和HTTP构造仅读取配置。
 ```
 

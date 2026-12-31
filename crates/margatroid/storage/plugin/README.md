@@ -17,25 +17,25 @@
 | `StorageOperation` / `StorageValue` | 来自 core 的操作与返回值 |
 
 插件公开入口见 [lib](src/lib.rs)，请求结构见 [core events](../core/src/events.rs)。
-插件依赖 storage core 和 mecs 的事件与异步运行时。
+插件依赖 storage core 和 Sekaio 的事件与异步运行时。
 
 ## 安装到 App
 
 依次安装应用运行时、异步运行时与存储插件：
 
 ```rust
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::App;
+use sekaio::Runtime;
+use sekaio::AsyncRuntime;
+use sekaio::App;
 use storage_plugin::StoragePlugin;
 
 let mut app = App::new();
-app.add_plugin(RuntimePlugin::default())
-    .add_plugin(AsyncRuntimePlugin)
-    .add_plugin(StoragePlugin::new());
+Runtime::default().install(&mut app);
+AsyncRuntime::install(&mut app);
+StoragePlugin::new().install(&mut app);
 ```
 
-`StoragePlugin::new()` 使用 `RuntimePlugin::UPDATE`。
+`StoragePlugin::new()` 使用 `Runtime::UPDATE`。
 `with_schedule(name)` 只指定受理请求的 System 所在的 schedule。
 每个 App 安装一次插件，安装时要求 `AsyncRuntimeHandle` 已存在。
 

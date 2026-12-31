@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::AgentState;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use inference_core::{
     ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
     InferenceParameters, InferenceRequest, InferenceResponse, InferenceStopReason,
@@ -188,14 +186,12 @@ impl Fixture {
         };
         std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='{api_key}'\ncontext_window='128k'\n{provider_config}\n")).unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(InferencePlugin::open(&config).unwrap());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        InferencePlugin::open(&config).unwrap().install(&mut app);
         if dto {
-            app.add_plugin(axum_plugin::AxumPlugin::bind(
-                "127.0.0.1:0".parse().unwrap(),
-            ));
-            app.add_plugin(client_plugin::ClientPlugin::new());
+            axum_plugin::AxumPlugin::bind("127.0.0.1:0".parse().unwrap()).install(&mut app);
+            client_plugin::ClientPlugin::new().install(&mut app);
             app.world_mut().insert_resource(
                 config_core::MargatroidConfig::new(
                     "127.0.0.1:0".parse().unwrap(),
@@ -204,8 +200,8 @@ impl Fixture {
                 )
                 .unwrap(),
             );
-            app.add_plugin(execution_plugin::ExecutionPlugin::new())
-                .add_plugin(dto_plugin::DtoPlugin::new());
+            execution_plugin::ExecutionPlugin::new().install(&mut app);
+            dto_plugin::DtoPlugin::new().install(&mut app);
         }
         let (frames_sender, frames) = client_core::ClientSender::channel(256);
         if !dto {
@@ -357,7 +353,7 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     let mut fixture = Fixture::new(&server.url, "openai", "chat_completions");
     let target = fixture.agent;
     let config = fixture.request("params").0.config;
-    fixture.app.add_plugin(execution_plugin::ExecutionPlugin::new());
+    execution_plugin::ExecutionPlugin::new().install(&mut fixture.app);
     let storage = storage_core::open_storage(
         &fixture.root.path().join("typed.sqlite"),
         &fixture.root.path().join("setting.toml"),
@@ -387,7 +383,7 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     fixture
         .app
         .world()
-        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let source = ExecutionSource::Entity {
@@ -1202,7 +1198,7 @@ fn route_configuration_rejects_unknown_combinations_options_and_secret_urls() {
     assert!(!error.message.contains("SECRET-PASSWORD"));
 }
 
-fn install_vm(world: &mut core_plugin::World, owner: Entity, start_id: &str) {
+fn install_vm(world: &mut sekaio::World, owner: Entity, start_id: &str) {
     world.insert_component(
         owner,
         lua_runtime_core::DriverLuaVm {
@@ -1651,7 +1647,7 @@ trait FixtureAgentState {
         turn: Option<String>,
     ) -> Result<(), agent_core::AgentError>;
 }
-impl FixtureAgentState for core_plugin::World {
+impl FixtureAgentState for sekaio::World {
     fn fixture_state(
         &mut self,
         entity: Entity,

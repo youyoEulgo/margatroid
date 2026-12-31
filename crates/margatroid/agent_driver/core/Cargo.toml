@@ -3,6 +3,9 @@ name = "agent_driver_core"
 version.workspace = true
 edition = "2024"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

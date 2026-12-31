@@ -1,7 +1,7 @@
 # config_core
 
 `config_core` 定义经过校验的启动配置值，供文件读取和应用装配共同使用。
-它依赖 mecs core 与 serde，`MargatroidConfig` 可作为 World Resource 安装。
+它依赖 Sekaio core 与 serde，`MargatroidConfig` 可作为 World Resource 安装。
 
 ## 核心对象
 

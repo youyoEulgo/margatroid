@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Component as PathComponent;
 
-use core_plugin::Component;
+use sekaio::Component;
 
 use crate::{
     validate_alias, validate_schema, ToolEntry, ToolResourceError, ToolResourceErrorKind as Kind,
@@ -9,6 +9,7 @@ use crate::{
 
 type ToolsObserver = std::sync::Arc<dyn Fn(Vec<(String, ToolEntry)>) + Send + Sync>;
 
+#[derive(Component)]
 pub struct Tools {
     entries: BTreeMap<String, ToolEntry>,
     registrations: BTreeMap<String, BoundRegistration>,
@@ -164,7 +165,6 @@ impl std::fmt::Debug for Tools {
             .finish_non_exhaustive()
     }
 }
-impl Component for Tools {}
 
 impl PartialEq for Tools {
     fn eq(&self, other: &Self) -> bool {

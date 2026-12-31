@@ -1,7 +1,5 @@
 #![cfg(target_os = "linux")]
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::App;
+use sekaio::{App, AsyncRuntime, Runtime};
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -64,9 +62,11 @@ fn real_tool_worker_http_posts_binary_and_preserves_redirect_response() {
         end
     "#).unwrap();
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    ToolPlugin::new()
+        .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
+        .install(&mut app);
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, ToolTasks::new());
     let (sender, mut reply) = oneshot::channel();

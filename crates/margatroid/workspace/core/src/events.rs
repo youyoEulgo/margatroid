@@ -1,5 +1,5 @@
 use crate::{WorkspaceDatabase, WorkspaceError};
-use core_plugin::{Entity, Event};
+use sekaio::{Entity, Event};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -9,15 +9,14 @@ use tokio::sync::oneshot;
 pub type WorkspaceReply<T> = Arc<Mutex<Option<oneshot::Sender<Result<T, WorkspaceError>>>>>;
 pub type WorkspaceAgentReply<R, E> = Arc<Mutex<Option<oneshot::Sender<Result<R, E>>>>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct CreateWorkspace {
     pub address: String,
     pub alias: String,
     pub project_root: PathBuf,
     pub reply: WorkspaceReply<Entity>,
 }
-impl Event for CreateWorkspace {}
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct StartWorkspace {
     pub address: String,
     pub alias: String,
@@ -25,14 +24,12 @@ pub struct StartWorkspace {
     pub database: WorkspaceDatabase,
     pub reply: Option<WorkspaceReply<Entity>>,
 }
-impl Event for StartWorkspace {}
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct DeleteWorkspace {
     pub workspace: Entity,
     pub reply: WorkspaceReply<()>,
 }
-impl Event for DeleteWorkspace {}
-#[derive(Debug)]
+#[derive(Debug, Event)]
 pub enum StartWorkspaceAgent<R, E> {
     Existing {
         workspace: Entity,
@@ -72,16 +69,14 @@ impl<R, E> Clone for StartWorkspaceAgent<R, E> {
         }
     }
 }
-impl<R: Send + 'static, E: Send + 'static> Event for StartWorkspaceAgent<R, E> {}
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct ArchiveAgent {
     pub workspace: Entity,
     pub node_name: String,
     pub reply: WorkspaceReply<()>,
 }
-impl Event for ArchiveAgent {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct UpgradeAgentDatabase {
     pub workspace: Entity,
     pub agent_id: String,
@@ -89,4 +84,3 @@ pub struct UpgradeAgentDatabase {
     pub to_version: i64,
     pub reply: WorkspaceReply<()>,
 }
-impl Event for UpgradeAgentDatabase {}

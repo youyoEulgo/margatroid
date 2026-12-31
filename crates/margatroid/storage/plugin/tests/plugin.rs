@@ -1,6 +1,4 @@
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -12,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(StoragePlugin::new());
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    StoragePlugin::new().install(&mut app);
     app
 }
 fn request(
@@ -188,7 +186,7 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     app.tick();
     let runtime = app
         .world()
-        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::AsyncRuntimeHandle>()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while runtime.snapshot().active_tasks == 0 {
@@ -219,19 +217,21 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
 #[test]
 #[should_panic(expected = "already installed")]
 fn duplicate_installation_is_rejected() {
-    app().add_plugin(StoragePlugin::new());
+    StoragePlugin::new().install(&mut app());
 }
 #[test]
-#[should_panic(expected = "requires AsyncRuntimePlugin")]
+#[should_panic(expected = "requires AsyncRuntime")]
 fn missing_async_facilities_are_rejected() {
-    App::new().add_plugin(StoragePlugin::new().with_schedule("update"));
+    StoragePlugin::new()
+        .with_schedule("update")
+        .install(&mut App::new());
 }
 
 #[test]
 fn missing_executor_reports_submission_failure_not_cancellation() {
     let mut app = app();
     app.world_mut()
-        .remove_resource::<async_runtime_plugin::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio::AsyncRuntimeHandle>();
     assert_submission_failure(app);
 }
 
@@ -239,7 +239,7 @@ fn missing_executor_reports_submission_failure_not_cancellation() {
 fn draining_executor_reports_submission_failure_not_cancellation() {
     let mut app = app();
     app.world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     assert_submission_failure(app);

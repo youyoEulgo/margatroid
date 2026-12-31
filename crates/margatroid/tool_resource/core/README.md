@@ -1,6 +1,6 @@
 # tool_resource_core
 
-本 crate 提供工具文件读取、实体工具集合和导入协议，依赖 `core_plugin` 与通用库。
+本 crate 提供工具文件读取、实体工具集合和导入协议，依赖 `sekaio` 与通用库。
 文件 I/O 的入口是同步函数 `read_tool`；异步调用方将它安排在 blocking worker。
 
 ## 主要对象

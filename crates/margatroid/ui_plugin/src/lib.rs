@@ -1,4 +1,4 @@
-use app_runtime_plugin::RuntimePlugin;
+use sekaio::Runtime;
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::http::{header, StatusCode};
@@ -6,7 +6,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use axum_plugin::AppAxumExt;
-use core_plugin::{App, Plugin, Resource};
+use sekaio::{App, Resource};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
@@ -20,7 +20,7 @@ pub struct UiPlugin {
 impl UiPlugin {
     pub fn new() -> Self {
         Self {
-            schedule: RuntimePlugin::UPDATE.to_owned(),
+            schedule: Runtime::UPDATE.to_owned(),
         }
     }
 
@@ -43,12 +43,12 @@ impl Default for UiPlugin {
     }
 }
 
+#[derive(Resource)]
 pub struct UiPluginInstalled;
 
-impl Resource for UiPluginInstalled {}
-
-impl Plugin for UiPlugin {
-    fn build(self, app: &mut App) {
+impl UiPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         if app.world().contains_resource::<UiPluginInstalled>() {
             panic!("UiPlugin is already installed");
         }

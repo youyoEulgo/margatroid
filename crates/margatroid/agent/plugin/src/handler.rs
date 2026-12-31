@@ -7,9 +7,7 @@ use agent_core::{
     Agent, AgentCloseFuture, AgentError, AgentErrorKind, AgentHandle, AgentReply, AgentState,
     AgentUpdateContext, AgentUpdateKind, StartAgent, StopAgent, WorldAgentExt,
 };
-use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
-use core_plugin::{Entity, World};
+use sekaio::{AsyncRuntimeHandle, Entity, Reply, RuntimeEventSender, World, WorldEventExt};
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
 use std::{panic::AssertUnwindSafe, sync::Arc};

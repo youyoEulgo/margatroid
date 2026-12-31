@@ -16,14 +16,14 @@
 
 ```rust
 use config_plugin::{ConfigError, ConfigPlugin, MargatroidConfig};
-use core_plugin::App;
+use sekaio::App;
 use std::path::Path;
 
 fn load(path: &Path) -> Result<App, ConfigError> {
     let plugin = ConfigPlugin::open(path)?;
     let bind = plugin.config().server_bind();
     let mut app = App::new();
-    app.add_plugin(plugin);
+    plugin.install(&mut app);
     let installed = app.world().get_resource::<MargatroidConfig>().unwrap();
     assert_eq!(installed.server_bind(), bind);
     Ok(app)

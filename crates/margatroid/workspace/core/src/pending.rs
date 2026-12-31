@@ -1,4 +1,4 @@
-use core_plugin::Resource;
+use sekaio::Resource;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -10,11 +10,10 @@ struct PendingState {
 
 /// Tracks initialization and accepted creates until World has consumed their
 /// StartWorkspace events. It never owns an ECS entity or a database.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Resource)]
 pub struct WorkspacePendingWork {
     shared: Arc<Mutex<PendingState>>,
 }
-impl Resource for WorkspacePendingWork {}
 impl std::fmt::Debug for WorkspacePendingWork {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkspacePendingWork")

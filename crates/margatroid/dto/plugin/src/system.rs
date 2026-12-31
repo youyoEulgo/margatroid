@@ -1,6 +1,7 @@
 use crate::{handler, types::*};
-use core_plugin::World;
+use sekaio::World;
 
+#[sekaio::system(on(WorkspaceRootRequest))]
 pub(crate) fn workspace_root_system(world: &mut World) {
     use address::WorldAddressExt;
     use axum::http::StatusCode as Status;
@@ -22,6 +23,7 @@ pub(crate) fn workspace_root_system(world: &mut World) {
     }
 }
 
+#[sekaio::system(on(ModelRoutesLoaded))]
 pub(crate) fn model_routes_system(world: &mut World) {
     use inference_core::{AgentInferenceConfig, ModelRoutes};
     let updates = world
@@ -43,6 +45,8 @@ pub(crate) fn model_routes_system(world: &mut World) {
     }
 }
 
+/// Cancel the active turn before execution and inference process this batch.
+#[sekaio::system(on(AbortTurnControl))]
 pub(crate) fn abort_control_system(world: &mut World) {
     let requests = world
         .event_reader::<AbortTurnControl>()
@@ -57,18 +61,17 @@ pub(crate) fn abort_control_system(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-    use async_runtime_plugin::{AsyncRuntimePlugin, Reply};
+    use sekaio::{AsyncRuntime, Reply, Runtime, WorldEventExt};
     use axum_plugin::{AxumHandle, AxumPlugin};
     use inference_core::{ModelConfigFile, ModelRoutes};
     use std::time::Duration;
 
-    fn app() -> core_plugin::App {
-        let mut app = core_plugin::App::new();
+    fn app() -> sekaio::App {
+        let mut app = sekaio::App::new();
         let bind = "127.0.0.1:0".parse().unwrap();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(AxumPlugin::new(bind));
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        AxumPlugin::new(bind).install(&mut app);
         app.world_mut().insert_resource(Clients::default());
         app.world_mut()
             .insert_resource(execution_core::ExecutionGateway::new(|_| unreachable!()));
@@ -82,7 +85,7 @@ mod tests {
     async fn dto_registers_root_lookup_and_route_projection() {
         let mut app = app();
         app.world_mut().insert_resource(ModelRoutes::default());
-        app.add_plugin(crate::DtoPlugin);
+        crate::DtoPlugin.install(&mut app);
         let (reply, mut root) = Reply::channel();
         app.world().send_event(WorkspaceRootRequest {
             workspace: "/missing".into(),
@@ -117,10 +120,10 @@ mod tests {
             || Box::pin(async { Ok(ModelRoutes::default()) }),
             |_| Box::pin(async { Ok(()) }),
         ));
-        app.add_plugin(crate::DtoPlugin);
+        crate::DtoPlugin.install(&mut app);
         // Before startup the only queued event is the monitor's first projection.
         tokio::time::timeout(Duration::from_secs(3), async {
-            while app.world().event_snapshot().normal_event_count == 0 {
+            while app.world().event_snapshot().pending_event_count == 0 {
                 tokio::task::yield_now().await;
             }
         })
@@ -130,7 +133,7 @@ mod tests {
         server.request_shutdown();
         let runtime = app
             .world_mut()
-            .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
             .unwrap();
         runtime.begin_drain();
         tokio::time::timeout(Duration::from_secs(3), async {

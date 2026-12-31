@@ -2,8 +2,7 @@
 
 use super::handler::TaskAccess;
 use address::WorldAddressExt;
-use app_runtime_plugin::{RuntimeEventSender, WorldEventExt};
-use core_plugin::{App, World};
+use sekaio::{App, RuntimeEventSender, World, WorldEventExt};
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
 use serde_json::{json, Value};
@@ -25,10 +24,7 @@ pub fn install(app: &mut App) {
     if app.world().contains_resource::<LuaServices>() {
         return;
     }
-    app.add_system(
-        app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
-        core_plugin::system(service_system).on::<ServiceEvent>(),
-    );
+    app.add_system(sekaio::Runtime::PRE_UPDATE, service_system);
     let sender = Arc::new(app.world().event_sender());
     let weak = Arc::downgrade(&sender);
     app.world_mut()
@@ -44,14 +40,14 @@ pub fn install(app: &mut App) {
             })
         }));
 }
+#[derive(sekaio::Resource)]
 struct ServiceOwner {
     _sender: Arc<RuntimeEventSender>,
 }
-impl core_plugin::Resource for ServiceOwner {}
 
 // A single queue preserves ordering between execution, creation and cleanup requests.
+#[derive(sekaio::Event)]
 struct ServiceEvent(Mutex<Option<ServiceRequest>>);
-impl core_plugin::Event for ServiceEvent {}
 type ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>;
 
 enum TaskOutput {
@@ -147,10 +143,10 @@ enum ServiceRequest {
         reply: ServiceReply<()>,
     },
     BindAgent {
-        entity: core_plugin::Entity,
+        entity: sekaio::Entity,
         execution: String,
         expected_task: ToolTaskHandle,
-        parent: core_plugin::Entity,
+        parent: sekaio::Entity,
         task_id: String,
         driver_bound: Arc<std::sync::atomic::AtomicBool>,
         reply: ServiceReply<Value>,
@@ -183,6 +179,7 @@ macro_rules! request {
     }};
 }
 
+#[sekaio::system(on(ServiceEvent))]
 fn service_system(world: &mut World) {
     for event in world.event_reader::<ServiceEvent>() {
         let Some(request) = event.0.lock().unwrap().take() else {
@@ -567,7 +564,7 @@ fn handle_stop_agent(
     let (tx, rx) = oneshot::channel::<Result<(), agent_core::AgentError>>();
     // Stop may cancel the caller's own tool task: supervise the original reply externally.
     world
-        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::AsyncRuntimeHandle>()
         .expect("AsyncRuntime missing")
         .spawn(async move {
             match rx.await {
@@ -762,10 +759,10 @@ fn handle_start_agent(
 
 fn handle_bind_agent(
     world: &World,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
     execution: String,
     expected_task: ToolTaskHandle,
-    parent: core_plugin::Entity,
+    parent: sekaio::Entity,
     task_id: String,
     driver_bound: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Value, LuaRuntimeError> {
@@ -1163,15 +1160,15 @@ fn validate_execution(
 
 #[derive(Clone)]
 struct MonitoredAgent {
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
     session: String,
     storage: storage_core::AgentStorage,
 }
 #[derive(Clone)]
 struct Invocation {
     version_warning: Arc<std::sync::OnceLock<storage_core::AgentLogRecord>>,
-    source: core_plugin::Entity,
-    workspace: Option<core_plugin::Entity>,
+    source: sekaio::Entity,
+    workspace: Option<sekaio::Entity>,
     address: Option<String>,
     owner_session: Option<String>,
     driver_bound: Arc<std::sync::atomic::AtomicBool>,
@@ -1179,18 +1176,17 @@ struct Invocation {
     path: Arc<Mutex<PathBuf>>,
     arguments: Value,
 }
-#[derive(Default)]
+#[derive(Default, sekaio::Resource)]
 struct ExecutionBindings {
     invocations: Mutex<HashMap<String, Invocation>>,
     diagnostics: Arc<Mutex<HashMap<String, BTreeMap<u64, MonitoredAgent>>>>,
     creating: Mutex<HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>>,
 }
-impl core_plugin::Resource for ExecutionBindings {}
 
 pub(crate) type MessageRoute = (
     execution_core::ExecutionGateway,
     execution_core::ExecutionSource,
-    core_plugin::Entity,
+    sekaio::Entity,
     String,
 );
 
@@ -1216,7 +1212,7 @@ pub(crate) fn message_route(
 fn bound_target(
     world: &World,
     identity: &LuaExecutionIdentity,
-) -> Result<core_plugin::Entity, LuaRuntimeError> {
+) -> Result<sekaio::Entity, LuaRuntimeError> {
     use agent_core::{Agent, AgentState};
     validate_execution(world, identity)?;
     let owner = identity.source;
@@ -1278,7 +1274,7 @@ pub(crate) fn register_invocation(
     world: &World,
     handle: &tool_core::ToolTaskHandle,
     task_id: &str,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     path: &std::path::Path,
     arguments: &Value,
     version_warning: Arc<std::sync::OnceLock<storage_core::AgentLogRecord>>,
@@ -1316,7 +1312,7 @@ fn tool_failure(message: impl ToString) -> tool_core::ToolError {
 }
 fn creator_task(
     world: &World,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     instance: &str,
 ) -> Result<(String, tool_core::ToolTaskHandle), LuaRuntimeError> {
     world
@@ -1378,14 +1374,14 @@ struct PreparedCreation {
     record: workspace_core::WorkspaceAgent,
     creator: tool_core::ToolTaskHandle,
     task_id: String,
-    parent: core_plugin::Entity,
+    parent: sekaio::Entity,
     root: PathBuf,
 }
 #[derive(Clone)]
 struct PendingAgentHandoff {
     world: std::sync::Weak<RuntimeEventSender>,
     address: String,
-    parent: core_plugin::Entity,
+    parent: sekaio::Entity,
     task_id: String,
     storage: storage_core::AgentStorage,
 }

@@ -1,11 +1,7 @@
 use crate::{control, evaluate_storage, handler};
 use agent_core::{Agent, AgentError, AgentErrorKind, OperationMode, OperationPermit};
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Entity, World};
-use execution_core::{
-    ExecutionGateway, ExecutionSource, MessageAction, MessageCall, MessageFailure,
-};
+use sekaio::{App, AsyncRuntimeHandle, Entity, World, WorldEventExt};
+use execution_core::{ExecutionGateway, ExecutionSource, MessageAction, MessageCall, MessageFailure};
 use execution_core::{HostAction, HostCall, HostOutput};
 use futures_util::{FutureExt, future::BoxFuture};
 use margatroid_message::MessageSequence;
@@ -20,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) type Outcome = Result<HostOutput, MessageFailure>;
 pub(crate) type Work = BoxFuture<'static, Outcome>;
+#[derive(sekaio::Event)]
 pub(crate) struct QueueUnlocked(pub Entity);
-impl core_plugin::Event for QueueUnlocked {}
 enum Action {
     Message(MessageAction),
     Host(HostAction),
@@ -59,8 +55,8 @@ struct Call {
     action: Action,
     reply: Reply,
 }
+#[derive(sekaio::Event)]
 pub(crate) struct Incoming(Mutex<Option<Call>>);
-impl core_plugin::Event for Incoming {}
 pub(crate) fn install(app: &mut App) {
     let events = app.world().event_sender();
     let host = events.clone();
@@ -110,9 +106,8 @@ struct Pending {
     permit: OperationPermit,
     _identity: Arc<()>,
 }
-#[derive(Default)]
+#[derive(Default, sekaio::Component)]
 struct Waiting(VecDeque<Pending>);
-impl core_plugin::Component for Waiting {}
 
 fn validate(world: &World, call: &Call) -> Result<CancellationToken, MessageFailure> {
     if call.cancel.is_cancelled() || call.reply.is_closed() {

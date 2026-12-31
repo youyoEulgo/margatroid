@@ -1,6 +1,6 @@
 use address::Address;
 use agent_core::Agent;
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 use margatroid_protocol::*;
 use tool_core::ToolTasks;
 use tool_resource_core::Tools;

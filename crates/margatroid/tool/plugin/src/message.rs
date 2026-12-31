@@ -1,8 +1,7 @@
 //! Private to one runner exchange. Neither task references nor routing identities are wire inputs.
 use super::{error, host_request, Caller, HostRequest};
 use crate::types::{HostFrame, RunnerFrame, SharedBridge, ToolExecutionContext};
-use app_runtime_plugin::RuntimeEventSender;
-use core_plugin::Entity;
+use sekaio::{Entity, RuntimeEventSender};
 use lua_runtime_core::host::{
     args, bounds, host_value, install_operations, integer, message_failure, HostOperation,
 };

@@ -18,14 +18,14 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 给出完整可执行流程：
 
-1. 创建 `App`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin` 和 `ToolResourcePlugin`。
+1. 创建 `App`，依次安装 `Runtime`、`AsyncRuntime` 和 `ToolResourcePlugin`。
 2. 创建 owner，准备工具目录main.lua的绝对入口路径。
 3. 创建 oneshot channel，把 sender 包装为 `Arc<Mutex<Option<_>>>`，构造 `ImportTool`。
 4. 调用 `world.emit_event(request)`，持续驱动 App，接收 oneshot 的最终结果。
 5. 成功后借用 owner 的 `Tools`，通过 alias 取得路径、描述和 schema。
 
 `with_schedule(schedule)` 可选择已存在的循环 schedule。插件安装检查运行时资源、
-唯一安装和 schedule；配置错误触发断言。默认 schedule 为 `RuntimePlugin::UPDATE`。
+唯一安装和 schedule；配置错误触发断言。默认 schedule 为 `Runtime::UPDATE`。
 
 ## 输入与完成语义
 

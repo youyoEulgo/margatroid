@@ -1,9 +1,7 @@
 use address::{Address, WorldAddressExt};
 use agent_core::*;
 use agent_plugin::AgentPlugin;
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime, WorldEventExt};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -47,9 +45,9 @@ impl Fixture {
         )
         .unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(AgentPlugin::new(sync));
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        AgentPlugin::new(sync).install(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app.world_mut().register_address(workspace, "/demo").unwrap();
         app.world_mut().insert_component(workspace, address);
@@ -136,7 +134,7 @@ impl Fixture {
         let rt = self
             .app
             .world()
-            .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::AsyncRuntimeHandle>()
             .unwrap();
         rt.spawn(async move {
             let _ = tx.send(wait.await);
@@ -155,8 +153,9 @@ fn draining_reports_close_rejection_to_shared_waiters() {
     let (request, mut rx) = f.request();
     f.app.world().send_event(request);
     let handle = f.until(&mut rx).unwrap();
-    f.app.world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+    f.app
+        .world_mut()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     let first = handle.close();
@@ -420,7 +419,7 @@ fn close_waits_for_execution_and_actual_inference_exit() {
     let ended = stopped.clone();
     f.app
         .world()
-        .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let cancel = worker.cancel.clone();

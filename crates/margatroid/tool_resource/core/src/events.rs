@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use core_plugin::{Entity, Event};
+use sekaio::{Entity, Event};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -9,7 +9,7 @@ use crate::ToolResourceError;
 
 pub type ImportToolReply = Arc<Mutex<Option<oneshot::Sender<Result<(), ToolResourceError>>>>>;
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub struct ImportTool {
     pub owner: Entity,
     pub alias: String,
@@ -17,5 +17,3 @@ pub struct ImportTool {
     pub cancel: CancellationToken,
     pub reply: ImportToolReply,
 }
-
-impl Event for ImportTool {}

@@ -27,7 +27,7 @@ Rust 适配器参考 `@earendil-works/pi-ai 1.8.0` 和 DSH `0.2.3-alpha.4` 的�
 | `ModelRoutes` / `ModelConfigFile` | 模型路由与配置文件操作 | [core 入口](core/src/lib.rs) |
 | `InferencePlugin` | 路由重读、HTTP、SSE/AWS EventStream 和客户端投递 | [plugin README](plugin/README.md) |
 
-core 依赖 mecs 与通用库；plugin 组合 Agent、Client、Tools、Storage 和 address 的公开契约。Execution 负责领域消息转换，Driver 负责显式记录历史，工具模块执行模型发出的调用。
+core 依赖 Sekaio 与通用库；plugin 组合 Agent、Client、Tools、Storage 和 address 的公开契约。Execution 负责领域消息转换，Driver 负责显式记录历史，工具模块执行模型发出的调用。
 
 ## provider 与 API 矩阵
 

@@ -2,9 +2,7 @@ mod handler;
 mod system;
 mod types;
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Plugin};
+use sekaio::{App, AsyncRuntimeHandle, Runtime, RuntimeHandle};
 
 use types::ImportConfig;
 
@@ -16,7 +14,7 @@ pub struct ToolResourcePlugin {
 impl ToolResourcePlugin {
     pub fn new() -> Self {
         Self {
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
         }
     }
 
@@ -32,34 +30,30 @@ impl Default for ToolResourcePlugin {
     }
 }
 
-impl Plugin for ToolResourcePlugin {
-    fn build(self, app: &mut App) {
+impl ToolResourcePlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             app.world().contains_resource::<RuntimeHandle>(),
-            "RuntimePlugin is required by ToolResourcePlugin"
+            "Runtime is required by ToolResourcePlugin"
         );
         assert!(
             app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntimePlugin is required by ToolResourcePlugin"
+            "AsyncRuntime is required by ToolResourcePlugin"
         );
         assert!(
             !app.world().contains_resource::<ImportConfig>(),
             "ToolResourcePlugin is already installed"
         );
         assert!(
-            app.contains_schedule(&self.schedule),
+            app.contains_schedule(self.schedule.as_str()),
             "ToolResourcePlugin schedule does not exist"
         );
         assert!(
-            self.schedule != RuntimePlugin::STARTUP,
+            self.schedule != Runtime::STARTUP,
             "ToolResourcePlugin requires a recurring schedule"
         );
         app.world_mut().insert_resource(ImportConfig {});
-        app.add_system(
-            &self.schedule,
-            core_plugin::system(system::tool_resource_system)
-                .on::<tool_resource_core::ImportTool>()
-                .on::<types::ImportResult>(),
-        );
+        app.add_system(self.schedule.as_str(), system::tool_resource_system);
     }
 }

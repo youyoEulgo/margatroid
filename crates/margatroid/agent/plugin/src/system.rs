@@ -1,16 +1,18 @@
-use crate::handler;
+use crate::{handler, types::AgentCloseEvent};
 use agent_core::{StartAgent, StopAgent};
-use core_plugin::World;
+use sekaio::World;
 use storage_core::AgentStorage;
 
+#[sekaio::system(on(AgentCloseEvent))]
 pub(crate) fn agent_close_system(world: &mut World) {
-    let events: Vec<_> = world.event_reader::<crate::types::AgentCloseEvent>()
+    let events: Vec<_> = world.event_reader::<AgentCloseEvent>()
         .into_iter().cloned().collect();
     for event in events {
         handler::handle_agent_close(world, event);
     }
 }
 
+#[sekaio::system(on(StartAgent<AgentStorage>))]
 pub(crate) fn start_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StartAgent<AgentStorage>>()
@@ -22,6 +24,7 @@ pub(crate) fn start_agent_system(world: &mut World) {
     }
 }
 
+#[sekaio::system(on(StopAgent))]
 pub(crate) fn stop_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StopAgent>()

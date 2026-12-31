@@ -1,8 +1,8 @@
 use crate::{WorkspaceDatabase, WorkspaceState};
-use core_plugin::Component;
+use sekaio::Component;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Component)]
 pub struct Workspace {
     pub project_root: PathBuf,
     pub state: WorkspaceState,
@@ -26,4 +26,3 @@ impl Workspace {
         true
     }
 }
-impl Component for Workspace {}

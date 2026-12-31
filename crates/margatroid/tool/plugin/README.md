@@ -22,16 +22,16 @@ Agent 和 Workspace 在创建实体时同步挂载 `ToolTasks::new()`。`tool_ex
 
 ## 跑通一次路径调用
 
-[路径执行测试](tests/path.rs) 展示如何安装 `RuntimePlugin`、`AsyncRuntimePlugin` 和 `ToolPlugin`，并给执行实体挂载 `ToolTasks::new()`。`ToolPlugin` 调用 `install_lua_services`，应用已有 `LuaServices` 时直接复用。
+[路径执行测试](tests/path.rs) 展示如何安装 `Runtime`、`AsyncRuntime` 和 `ToolPlugin`，并给执行实体挂载 `ToolTasks::new()`。`ToolPlugin` 调用 `install_lua_services`，应用已有 `LuaServices` 时直接复用。
 应用把实际 runner 路径传入安装函数：
 
 ```rust
-use core_plugin::App;
+use sekaio::App;
 use std::path::PathBuf;
 use tool_plugin::ToolPlugin;
 
 fn install_tool_plugin(app: &mut App, runner: PathBuf) {
-    app.add_plugin(ToolPlugin::new().with_runner_path(runner));
+    ToolPlugin::new().with_runner_path(runner).install(app);
 }
 ```
 

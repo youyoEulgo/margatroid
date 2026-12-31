@@ -1,6 +1,6 @@
 use config_core::{ConfigError, IngressPolicy, LogLevel, MargatroidConfig};
 use config_plugin::ConfigPlugin;
-use core_plugin::App;
+use sekaio::App;
 use std::fs;
 use std::path::PathBuf;
 
@@ -52,7 +52,7 @@ fn installs_validated_configuration_without_a_file() {
     let plugin = ConfigPlugin::new(config.clone());
     assert_eq!(plugin.config(), &config);
     let mut app = App::new();
-    app.add_plugin(plugin);
+    plugin.install(&mut app);
     assert_eq!(
         app.world().get_resource::<MargatroidConfig>(),
         Some(&config)
@@ -67,7 +67,7 @@ fn build_installs_loaded_snapshot_without_reading_again() {
     assert_eq!(file.path.parent(), Some(file.directory.path()));
     fs::remove_file(&file.path).unwrap();
     let mut app = App::new();
-    app.add_plugin(plugin);
+    plugin.install(&mut app);
     assert_eq!(
         app.world().get_resource::<MargatroidConfig>(),
         Some(&expected)
@@ -80,8 +80,8 @@ fn build_installs_loaded_snapshot_without_reading_again() {
 fn refuses_duplicate_installation() {
     let file = File::new(BASE);
     let mut app = App::new();
-    app.add_plugin(file.open().unwrap());
-    app.add_plugin(file.open().unwrap());
+    file.open().unwrap().install(&mut app);
+    file.open().unwrap().install(&mut app);
 }
 
 #[test]

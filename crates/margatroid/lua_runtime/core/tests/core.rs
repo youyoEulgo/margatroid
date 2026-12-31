@@ -1,4 +1,4 @@
-use core_plugin::World;
+use sekaio::World;
 use lua_runtime_core::*;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -79,7 +79,7 @@ async fn wake_after_delivery_is_latched_for_next_wait() {
 
 fn install(
     world: &mut World,
-    owner: core_plugin::Entity,
+    owner: sekaio::Entity,
     start: &str,
 ) -> (
     DriverLuaVmInstance,
@@ -251,7 +251,7 @@ async fn environment_hosts_use_owned_send_futures_and_generic_values() {
 
 #[tokio::test]
 async fn events_share_single_oneshot_reply_and_ended_has_one_receiver() {
-    fn event<T: core_plugin::Event>() {}
+    fn event<T: sekaio::Event>() {}
     event::<StartDriverLuaVm>();
     event::<StopDriverLuaVm>();
     event::<DriverLuaVmExited>();

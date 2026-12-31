@@ -1,6 +1,6 @@
 use crate::probes::{state_source, update};
 use client_core::{ClientFrame, ClientPrepareError, Clients, SyncContext, SyncKey};
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 use margatroid_protocol::*;
 use std::{
     collections::BTreeMap,
@@ -81,12 +81,11 @@ impl WorkspaceViews {
         update(&self.view, &self.sync, values);
     }
 }
-#[derive(Clone)]
+#[derive(Clone, sekaio::Resource)]
 pub struct WorkspaceSyncBinding {
     pub updates: WorkspaceUpdateContext,
     views: Arc<WorkspaceViews>,
 }
-impl core_plugin::Resource for WorkspaceSyncBinding {}
 impl WorkspaceSyncBinding {
     pub(crate) fn workspaces(&self) -> Vec<WorkspaceInfoDto> {
         // A commit can precede its monitor task. Read the watch outside the rows lock.
@@ -262,7 +261,7 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
         let weak = Arc::downgrade(&source);
         let guard = state.lifetime.track();
         let lifetime = state.lifetime;
-        if let Err(error) = world.get_resource::<async_runtime_plugin::AsyncRuntimeHandle>().unwrap().spawn(async move {
+        if let Err(error) = world.get_resource::<sekaio::AsyncRuntimeHandle>().unwrap().spawn(async move {
    let _guard=guard;
    loop {
     let value=changes.borrow_and_update().clone();

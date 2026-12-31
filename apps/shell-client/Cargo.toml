@@ -3,6 +3,9 @@ name = "shell-client"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "app"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

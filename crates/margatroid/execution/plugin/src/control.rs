@@ -1,8 +1,7 @@
 use crate::gateway::{Outcome, Work};
 use address::{ParsedAddress, ResourceRoots, resolve_file};
 use agent_core::{Agent, WorldAgentExt};
-use app_runtime_plugin::WorldEventExt;
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World, WorldEventExt};
 use futures_util::FutureExt;
 use inference_core::{ActiveInference, AgentInferenceConfig, ModelRoutes};
 use execution_core::{HostAction, HostOutput, MessageFailure as Failure};
@@ -23,13 +22,14 @@ fn ready(value: HostOutput) -> Work {
     std::future::ready(Ok(value)).boxed()
 }
 
+#[derive(sekaio::Event)]
 pub(crate) struct Finish {
     target: Entity,
     turn: String,
     cancel: CancellationToken,
-    reply: async_runtime_plugin::Reply<Outcome>,
+    reply: sekaio::Reply<Outcome>,
 }
-impl core_plugin::Event for Finish {}
+#[sekaio::system(on(Finish))]
 pub(crate) fn finish_system(world: &mut World) {
     let requests = world
         .event_reader::<Finish>()
@@ -154,7 +154,7 @@ pub(crate) fn prepare(
                         .wait_finished()
                         .await
                         .map_err(|e| Failure::new("CleanupFailed", e.to_string()))?;
-                    let (reply, rx) = async_runtime_plugin::Reply::channel();
+                    let (reply, rx) = sekaio::Reply::channel();
                     events.send_event(Finish {
                         target,
                         turn: expected,

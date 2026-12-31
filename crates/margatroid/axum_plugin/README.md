@@ -4,21 +4,21 @@
 
 ## 装配一个 HTTP 入口
 
-`start_axum_system` 在 `STARTUP` 用 `.always()` 执行一次，事件输入为空。`UPDATE` 中的 `axum_result_system` 通过 `.on::<AxumStarted>().on::<AxumFinished>()` 声明输入，任一事件即可触发。`.always()` 只控制调度，读取声明范围外的事件会 panic。
+`start_axum_system` 在 `STARTUP` 用 `#[sekaio::system(always)]` 执行一次，事件输入为空。`UPDATE` 中的 `axum_result_system` 通过 `#[sekaio::system(on(AxumStarted, AxumFinished))]` 声明输入，任一事件即可触发。`#[sekaio::system(always)]` 只控制调度，读取声明范围外的事件会 panic。
 
 ```rust
-use app_runtime_plugin::{AppRunExt, RuntimePlugin};
-use async_runtime_plugin::AsyncRuntimePlugin;
+use sekaio::{AppRunExt, Runtime};
+use sekaio::AsyncRuntime;
 use axum::{routing::get, Router};
 use axum_plugin::{AppAxumExt, AxumPlugin};
-use core_plugin::App;
+use sekaio::App;
 
 fn main() {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(AxumPlugin::bind("127.0.0.1:3000".parse().unwrap()))
-        .add_axum_routes(Router::new().route("/health", get(|| async { "ok" })));
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    AxumPlugin::bind("127.0.0.1:3000".parse().unwrap()).install(&mut app);
+    app.add_axum_routes(Router::new().route("/health", get(|| async { "ok" })));
     app.run();
 }
 ```

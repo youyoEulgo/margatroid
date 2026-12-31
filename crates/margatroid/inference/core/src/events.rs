@@ -1,10 +1,10 @@
 use crate::{InferenceError, InferenceMessage, InferenceParameters, InferenceResponse};
-use core_plugin::{Entity, Event};
+use sekaio::{Entity, Event};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 pub type InferenceReply<T> = Arc<Mutex<Option<oneshot::Sender<Result<T, InferenceError>>>>>;
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub struct InferenceRequest {
     pub id: String,
     pub agent: Entity,
@@ -15,4 +15,3 @@ pub struct InferenceRequest {
     pub cancel: CancellationToken,
     pub reply: InferenceReply<InferenceResponse>,
 }
-impl Event for InferenceRequest {}

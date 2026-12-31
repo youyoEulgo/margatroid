@@ -1,7 +1,7 @@
 use agent_core::{Agent, AgentErrorKind, AgentState, WorldAgentExt};
-use core_plugin::World;
+use sekaio::World;
 
-fn agent(world: &mut World) -> core_plugin::Entity {
+fn agent(world: &mut World) -> sekaio::Entity {
     let workspace = world.spawn();
     let entity = world.spawn();
     world.insert_component(
@@ -277,7 +277,7 @@ fn session_extensions_are_instance_bound_and_publish_only_actual_changes() {
 
 mod session_persistence {
     use agent_core::{Agent, AgentError, AgentErrorKind, AgentUpdateContext, WorldAgentExt};
-    use core_plugin::World;
+    use sekaio::World;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,

@@ -1,4 +1,4 @@
-use app_runtime_plugin::AppRunExt;
+use sekaio::AppRunExt;
 use axum_plugin::AxumHandle;
 use compose::{ApplicationOptions, build_app};
 use futures_util::{SinkExt, StreamExt};

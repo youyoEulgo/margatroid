@@ -1,7 +1,7 @@
 # agent_core
 
 `agent_core` 提供 Agent 组件、生命周期请求、句柄与状态操作。
-包依赖 mecs 的 `core_plugin` 和通用库，供生命周期编排、Execution 和观察适配使用。
+包依赖 `sekaio` 和通用库，供生命周期编排、Execution 和观察适配使用。
 
 每个 Agent 持有独立的 `AgentQueue`。先 `admit` 取得独占凭证，队首通过 `try_start` 申请串行或并发执行。返回 false 时保留凭证，等待一次唤醒后重试。并发操作让出后续分派权，仍参与排空。
 
@@ -24,11 +24,11 @@
 ## 操作一个 Agent 的回合
 
 下面的内存示例展示状态与 turn 的最小调用；完整运行实体由 agent_plugin 安装。
-示例可放入同时依赖 `agent_core`、`core_plugin` 的 Rust 包。
+示例可放入同时依赖 `agent_core`、`sekaio` 的 Rust 包。
 
 ```rust
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use core_plugin::World;
+use sekaio::World;
 
 fn main() -> Result<(), agent_core::AgentError> {
     let mut world = World::new();

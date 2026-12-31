@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 
 pub use components::{Wrappers, SelectedWrapper};
 pub use error::{WrapperResourceError, WrapperResourceErrorKind};
@@ -160,7 +160,7 @@ pub fn read_wrapper(
 
 pub type WrapperChanged = std::sync::Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>;
 pub type WrapperSelectionChanged = std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>;
-#[derive(Clone)]
+#[derive(Clone, sekaio::Resource)]
 pub struct WrapperObserverFactory {
     bind: std::sync::Arc<dyn Fn(Entity) -> (WrapperChanged, WrapperSelectionChanged) + Send + Sync>,
 }
@@ -176,4 +176,3 @@ impl WrapperObserverFactory {
         (self.bind)(owner)
     }
 }
-impl core_plugin::Resource for WrapperObserverFactory {}

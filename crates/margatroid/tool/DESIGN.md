@@ -48,13 +48,13 @@ ToolPlugin：工具执行插件
     observe_tasks: Option<Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>>--装配方注入回调并负责对接dto_plugin
     with_task_observer(self, observe: Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>) -> Self
         行为：plugin只保存装配方提供的通用集合绑定回调。
-    impl Plugin for ToolPlugin
-        build(self, app: &mut App)
+    impl ToolPlugin
+        install(self, app: &mut App)
             行为：
                 require 执行设施可用、预算有效、首次安装
-                require schedule in [RuntimePlugin::UPDATE, RuntimePlugin::POST_UPDATE]
+                require schedule in [Runtime::UPDATE, Runtime::POST_UPDATE]
                 services::install(app)
-                install system(tool_execute_system).on::<ToolExecuteRequest>()
+                install #[sekaio::system(on(ToolExecuteRequest))] tool_execute_system
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
 ToolRuntime(Arc<RuntimeEventSender>)：plugin私有Resource
@@ -715,7 +715,7 @@ LuaExecutionTask（tool_core公开组件）
 LuaServices安装（plugin/src/services.rs）
     install(app: &mut App)
         行为：应用内唯一服务表，ServiceOwner持有Arc<RuntimeEventSender>，LuaServices只捕获Weak；自动执行和tool bin转发使用同一invoke。
-        已有LuaServices则直接返回；首次安装时在RuntimePlugin::PRE_UPDATE注册system(service_system).on::<ServiceEvent>()，插入ExecutionBindings、ServiceOwner及LuaServices。
+        已有LuaServices则直接返回；首次安装时在Runtime::PRE_UPDATE注册#[sekaio::system(on(ServiceEvent))] service_system，插入ExecutionBindings、ServiceOwner及LuaServices。
     ServiceEvent(Mutex<Option<ServiceRequest>>)：plugin私有Event
     ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>
     TaskOutput = Return(Value) | Append(Value) | Replace(Value)
@@ -1077,7 +1077,7 @@ Agent Entity
 │       └── TaskScope → 精确注册撤销动作（Weak World）
 └── Wrappers与SelectedWrapper（wrapper_resource_core）
 
-mecs全局异步设施
+Sekaio全局异步设施
 └── supervise_tool
     ├── ToolExecutionContext
     │   └── 与ToolTasks同一原子return及清理能力

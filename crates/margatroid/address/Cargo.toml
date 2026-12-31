@@ -3,5 +3,8 @@ name = "address"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
-core_plugin = { path = "../../mecs/core_plugin" }
+sekaio = { workspace = true }

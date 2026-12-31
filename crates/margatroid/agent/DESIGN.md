@@ -80,12 +80,12 @@ AgentPlugin：Agent启动插件
     new(sync: AgentUpdateContext) -> Self
         行为：默认UPDATE，保存必需探针。
     with_schedule(self, schedule: impl Into<String>) -> Self
-    impl Plugin for AgentPlugin
-        build(self, app: &mut App)
+    impl AgentPlugin
+        install(self, app: &mut App)
             行为：核对运行设施及schedule，插入私有AgentInstalled，在同一schedule依次注册：
-                core_plugin::system(agent_close_system).on::<AgentCloseEvent>()
-                core_plugin::system(stop_agent_system).on::<StopAgent>()
-                core_plugin::system(start_agent_system).on::<StartAgent<AgentStorage>>()
+                #[sekaio::system(on(AgentCloseEvent))] agent_close_system
+                #[sekaio::system(on(StopAgent))] stop_agent_system
+                #[sekaio::system(on(StartAgent<AgentStorage>))] start_agent_system
 ```
 
 # components

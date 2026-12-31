@@ -42,9 +42,9 @@ validate_identifier(value: &str) -> Result<(), ExecutionError>
 
 ```text
 ExecutionPlugin { schedule: String }
-    new() -> Self -- default取RuntimePlugin::UPDATE
+    new() -> Self -- default取Runtime::UPDATE
     with_schedule(self, schedule: impl Into<String>) -> Self -- 替换调度名
-    build(self, app: &mut App)
+    install(self, app: &mut App)
         行为：要求RuntimeHandle、AsyncRuntimeHandle，只允许安装一次，调度须已存在且为UPDATE或POST_UPDATE。
         插入InstalledExecution标记并调用gateway::install；同调度安装execution_system监听Incoming和QueueUnlocked，finish_system只监听Finish。
 InstalledExecution -- Resource
@@ -66,7 +66,7 @@ Pending { call: Call, permit: OperationPermit, _identity: Arc<()> }
 ```text
 Incoming(Mutex<Option<Call>>) -- ExecutionGateway投递，accept取一次
 QueueUnlocked(Entity) -- 队首许可的解锁回调投递，仅重试指定目标
-Finish { target: Entity, turn: String, cancel: CancellationToken, reply: async_runtime_plugin::Reply<Outcome> }
+Finish { target: Entity, turn: String, cancel: CancellationToken, reply: sekaio::Reply<Outcome> }
     -- 在等待所关联ActiveInference结束后投递
 ```
 

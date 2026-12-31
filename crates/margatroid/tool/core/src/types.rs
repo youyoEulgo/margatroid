@@ -139,13 +139,12 @@ pub type TaskChildClose = Arc<dyn Fn() -> TaskChildCloseFuture + Send + Sync>;
 
 /// Attach to the child until its asynchronous cleanup has been confirmed.
 #[must_use]
-#[derive(Debug)]
+#[derive(Debug, sekaio::Component)]
 pub struct TaskChildBinding {
     parent: std::sync::Weak<ToolTaskShared>,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
     closed: bool,
 }
-impl core_plugin::Component for TaskChildBinding {}
 
 impl TaskChildBinding {
     /// Call only after child cleanup and removal have both succeeded.
@@ -171,7 +170,7 @@ pub type TaskFinish = Arc<dyn Fn(ToolTaskHandle) -> TaskChildCloseFuture + Send 
 pub(crate) struct TaskChildren {
     accepting: bool,
     completed: bool,
-    children: BTreeMap<core_plugin::Entity, TaskChildClose>,
+    children: BTreeMap<sekaio::Entity, TaskChildClose>,
     retries: BTreeMap<u64, TaskChildClose>,
     next_retry: u64,
 }
@@ -655,7 +654,7 @@ impl ToolTaskHandle {
     }
     pub fn bind_child(
         &self,
-        entity: core_plugin::Entity,
+        entity: sekaio::Entity,
         close: TaskChildClose,
     ) -> Result<TaskChildBinding, ToolError> {
         let mut state = lock(&self.inner.children);
@@ -680,13 +679,13 @@ impl ToolTaskHandle {
     }
     /// Clone an already registered child's opaque close capability for failed
     /// creation handoff compensation. This does not reopen child admission.
-    pub fn child_close(&self, entity: core_plugin::Entity) -> Option<TaskChildClose> {
+    pub fn child_close(&self, entity: sekaio::Entity) -> Option<TaskChildClose> {
         lock(&self.inner.children).children.get(&entity).cloned()
     }
 
     pub fn retain_child_for_cleanup(
         &self,
-        entity: core_plugin::Entity,
+        entity: sekaio::Entity,
         close: TaskChildClose,
     ) -> Result<(), ToolError> {
         let mut state = lock(&self.inner.children);

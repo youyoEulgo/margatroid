@@ -1,5 +1,5 @@
 use address::{Address, AddressError, WorldAddressExt};
-use core_plugin::{Component, World};
+use sekaio::{Component, World};
 
 struct Domain;
 impl Component for Domain {}

@@ -1,7 +1,6 @@
 use crate::{handler, projection, types::*};
 use agent_core::Agent;
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::World;
+use sekaio::{AsyncRuntimeHandle, World};
 use margatroid_protocol::{ServerMessage, encode_server_message};
 use serde_json::json;
 use std::time::Duration;
@@ -22,7 +21,7 @@ pub(crate) fn usage_dto(
 
 pub(crate) fn refresh_record_watch(
     world: &mut World,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
 ) -> Vec<agent_core::AgentObservationWait> {
     let state = world.get_resource::<DtoState>().unwrap().clone();
     let desired = if state.lifetime.is_cancelled() || world.get_component::<Agent>(entity).is_none()
@@ -158,7 +157,7 @@ pub(crate) fn refresh_record_watch(
 }
 pub(crate) fn stop_record_watch(
     world: &mut World,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
 ) -> Vec<agent_core::AgentObservationWait> {
     if let Some(slot) = world
         .get_resource_mut::<SyncObservations>()

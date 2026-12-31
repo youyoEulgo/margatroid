@@ -40,13 +40,13 @@ WorldLuaRuntimeExt：VM通知扩展，公开trait
 LuaRuntimePlugin：VM执行插件
     schedule: String
     config: LuaRuntimeConfig
-    impl Plugin for LuaRuntimePlugin
-        build(self, app: &mut App)
+    impl LuaRuntimePlugin
+        install(self, app: &mut App)
             行为：检查运行设施及预算，重复安装时报错，初始化plugin私有VmThreads资源；依次注册：
-                core_plugin::system(stop_driver_lua_vm_system).on::<StopDriverLuaVm>().on::<StopResult>()
-                core_plugin::system(start_driver_lua_vm_system).on::<StartDriverLuaVm>().on::<StartResult>()
-                core_plugin::system(driver_lua_vm_exit_system).on::<DriverLuaVmExited>()
-                core_plugin::system(lookup_driver_turn_system).on::<LookupDriverTurn>()
+                #[sekaio::system(on(StopDriverLuaVm, StopResult))] stop_driver_lua_vm_system
+                #[sekaio::system(on(StartDriverLuaVm, StartResult))] start_driver_lua_vm_system
+                #[sekaio::system(on(DriverLuaVmExited))] driver_lua_vm_exit_system
+                #[sekaio::system(on(LookupDriverTurn))] lookup_driver_turn_system
 ```
 
 # components
@@ -236,7 +236,7 @@ StopContext：停止等待上下文--instance、ended接收端、thread: VmThrea
 InstalledRuntime：plugin私有Resource--config: LuaRuntimeConfig
 LookupDriverTurn：plugin私有事件，impl Event + Clone
     instance: DriverLuaVmInstance
-    reply: async_runtime_plugin::Reply<Option<String>>
+    reply: sekaio::Reply<Option<String>>
 DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、events: RuntimeEventSender、instance、source_address、origin及待捕获诊断
     append：用Reply::channel()创建回复对，events.send_event(LookupDriverTurn { instance, reply })后等待当前turn，通道断开返回Closed。已有存储沿blocking提交，存储缺省时普通日志可经execution_log转交，转交失败时沿既有tracing输出；故障通过execution_finished完成对应任务诊断。
 VmThreads：lua_runtime_plugin私有Resource
@@ -606,7 +606,7 @@ LuaRuntimeErrorKind：错误类别，公开枚举，Clone
     ├── 实例、通知及取消能力
     └── VmThread → run_driver及当前线程Runtime/LocalSet
 
-mecs全局异步设施（spawn提交Output=() Future并返回Result，Reply提供一次性类型化回复）
+Sekaio全局异步设施（spawn提交Output=() Future并返回Result，Reply提供一次性类型化回复）
 ├── submit_start监督Future → Tokio JoinHandle → start_vm(StartContext) → StartResult
 ├── VmThread::spawn监督Future → 真实join → 发布joined；停止提交失败时继续stop_vm → StopResult
 └── submit_stop监督Future → Tokio JoinHandle → stop_vm(StopContext) → StopResult

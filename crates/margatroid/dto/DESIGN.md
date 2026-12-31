@@ -23,8 +23,7 @@ System列出处理事件、提交任务、产出事件及回复；实施状态�
 ```text
 DtoPlugin：零字段，Default
     new() -> Self
-    impl Plugin
-        build(self, app: &mut App)
+    install(self, app: &mut App)
             行为：检查Runtime/AsyncRuntime/Axum及MargatroidConfig，复用World唯一Clients；存在的typed绑定须与该槽位一致。
                 取得装配层提供的WorkspaceUpdateContext与AgentUpdateContext，复用World唯一Clients，初始化公共视图和SyncObservations；存在ModelConfigFile时安装其原有来源监控。
                 对安装前已有实体初始化一次探针来源；后续只由实际Installed、SourcesInstalled、Changed、Closing及Removed回调驱动。
@@ -32,9 +31,9 @@ DtoPlugin：零字段，Default
                 Workspace登记仅来自workspace_core数据库确认提交通知；Workspace初始化System负责目录加载，workspace.yaml属于定义文件。
                 注册GET /ws、POST /agent-package/{action}及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，业务System及公共事件保持原样。
                 DtoState.events直接使用world.event_sender()；插件依次注册：
-                PRE_UPDATE: system(workspace_root_system).on::<WorkspaceRootRequest>()
-                PRE_UPDATE: system(model_routes_system).on::<ModelRoutesLoaded>()
-                PRE_UPDATE: system(abort_control_system).on::<AbortTurnControl>()
+                PRE_UPDATE: #[sekaio::system(on(WorkspaceRootRequest))] workspace_root_system
+                PRE_UPDATE: #[sekaio::system(on(ModelRoutesLoaded))] model_routes_system
+                PRE_UPDATE: #[sekaio::system(on(AbortTurnControl))] abort_control_system
                 DtoState从WorldAddressExt::address_index取得共享索引，克隆已安装的execution_core::ExecutionGateway（缺失时安装失败）、ResourceRoots及WorkspaceSyncBinding；安装模型监控后将ModelConfigView交给Router使用的state。
 sync_bindings(clients: Clients) -> DtoSyncBindings
     行为：一次构造AgentUpdateContext及WorkspaceSyncBinding，资源工厂均从同一个AgentUpdateContext派生；任务绑定复用同一Clients但持独立集合来源表，聚合状态只保留一份。
@@ -351,7 +350,7 @@ AbortTurnControl
     request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>
     impl Event + Clone
 IntoEvent
-    type Event: core_plugin::Event
+    type Event: sekaio::Event
     into_event(self, state: &DtoState) -> Result<Self::Event, ()>
 RegisterClientDto(Prepared<RegisterConnectionDto, RegisteredClient, ClientError>)
 CreateWorkspaceDto(Prepared<WorkspaceCreateDto, Entity, WorkspaceError>)

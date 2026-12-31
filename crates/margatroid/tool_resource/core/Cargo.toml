@@ -3,8 +3,11 @@ name = "tool_resource_core"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
-core_plugin = { path = "../../../mecs/core_plugin" }
+sekaio = { workspace = true }
 tokio = { version = "1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde = { version = "1", features = ["derive"] }

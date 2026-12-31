@@ -1,9 +1,9 @@
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+use sekaio::{Runtime, WorldEventExt};
 use client_plugin::{
     ClientDisconnected, ClientError, ClientFrame, ClientPlugin, ClientSelector, ClientSender,
     Clients, ConnectionId, RegisterClient, RegisteredClient,
 };
-use core_plugin::App;
+use sekaio::App;
 use std::collections::BTreeMap;
 struct Harness {
     app: App,
@@ -13,8 +13,8 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(ClientPlugin::default());
+        Runtime::default().install(&mut app);
+        ClientPlugin::default().install(&mut app);
         Self {
             app,
             next: 0,

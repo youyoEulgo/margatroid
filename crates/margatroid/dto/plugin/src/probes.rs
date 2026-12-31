@@ -2,7 +2,7 @@ use crate::projection;
 use agent_core::{AgentUpdateContext, AgentUpdateKind};
 use agent_driver_core::{DriverUiBundle, DriverUiState, DriverUiWatch};
 use client_core::{ClientFrame, ClientPrepareError, ClientSelector, Clients, SyncContext, SyncKey};
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 use margatroid_protocol::*;
 use std::{
     collections::BTreeMap,
@@ -455,7 +455,7 @@ struct ModelConfigSource {
     view: View<ModelFileSnapshot>,
     sync: SyncContext<ModelFileSnapshot>,
     operations: tokio::sync::Mutex<()>,
-    world: app_runtime_plugin::RuntimeEventSender,
+    world: sekaio::RuntimeEventSender,
     lifetime: axum_plugin::AxumLifetime,
 }
 impl Drop for ModelConfigSource {
@@ -463,9 +463,8 @@ impl Drop for ModelConfigSource {
         self.sync.close();
     }
 }
-#[derive(Clone)]
+#[derive(Clone, sekaio::Resource)]
 pub(crate) struct ModelConfigView(Arc<ModelConfigSource>);
-impl core_plugin::Resource for ModelConfigView {}
 impl ModelConfigView {
     async fn refresh_locked(&self) -> Result<String, ProtocolErrorDto> {
         let read = self
@@ -486,7 +485,7 @@ impl ModelConfigView {
         };
         {
             let routes = self.0.file.load().await.unwrap_or_default();
-            let (reply, rx) = async_runtime_plugin::Reply::channel();
+            let (reply, rx) = sekaio::Reply::channel();
             self.0
                 .world
                 .send_event(crate::types::ModelRoutesLoaded { routes, reply });
@@ -510,8 +509,7 @@ impl ModelConfigView {
     }
 }
 pub(crate) fn install_model_config_monitor(world: &mut World) {
-    use app_runtime_plugin::WorldEventExt;
-    use async_runtime_plugin::AsyncRuntimeHandle;
+    use sekaio::{AsyncRuntimeHandle, WorldEventExt};
     let Some(file) = world
         .get_resource::<inference_core::ModelConfigFile>()
         .cloned()

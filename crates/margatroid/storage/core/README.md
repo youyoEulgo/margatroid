@@ -1,7 +1,7 @@
 # storage_core
 
 `storage_core` 提供 Agent 存储的同步 API，以及 ECS 使用的组件和请求类型。
-项目内依赖为 mecs 的 `core_plugin` 和 `margatroid_message`；SQLite、JSON、TOML 与 watch 由通用库提供。
+项目内依赖为 `sekaio` 和 `margatroid_message`；SQLite、JSON、TOML 与 watch 由通用库提供。
 领域概念与目录布局见 [Storage](../README.md)，精确行为见 [DESIGN](../DESIGN.md)。
 
 ## 核心对象

@@ -7,11 +7,10 @@ use std::{
     time::Duration,
 };
 
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
+use sekaio::{AsyncRuntime, Runtime};
 use axum::{extract::ws::WebSocketUpgrade, routing::get, Extension, Router};
 use axum_plugin::{AppAxumExt, AxumErrorKind, AxumHandle, AxumLifetime, AxumPlugin};
-use core_plugin::{App, World};
+use sekaio::{App, World};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -20,9 +19,9 @@ use tokio::{
 
 fn app(bind: SocketAddr) -> (App, AxumHandle) {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(AxumPlugin::bind(bind));
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    AxumPlugin::bind(bind).install(&mut app);
     let handle = app.world().get_resource::<AxumHandle>().unwrap().clone();
     (app, handle)
 }
@@ -59,8 +58,8 @@ async fn native_http_and_ecs_keep_running_without_request_events() {
     let ticks = Arc::new(AtomicUsize::new(0));
     let observed = ticks.clone();
     app.add_system(
-        RuntimePlugin::UPDATE,
-        core_plugin::system(move |_: &mut World| {
+        Runtime::UPDATE,
+        sekaio::system(move |_: &mut World| {
             observed.fetch_add(1, Ordering::Relaxed);
         })
         .always(),
@@ -136,7 +135,7 @@ async fn upgraded_work_is_registered_before_upgrade_and_delays_completion() {
 async fn rejected_startup_cancels_lifetime_and_completes_without_another_tick() {
     let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
     app.world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     app.tick();

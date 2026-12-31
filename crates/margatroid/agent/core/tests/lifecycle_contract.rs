@@ -1,5 +1,5 @@
 use agent_core::*;
-use core_plugin::World;
+use sekaio::World;
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]

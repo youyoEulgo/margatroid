@@ -1,10 +1,9 @@
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::World;
+use sekaio::{AsyncRuntimeHandle, World, WorldEventExt};
 
 use crate::types::{AxumBind, AxumContext, AxumFinished, AxumStarted};
 use crate::{AxumHandle, AxumRoutes};
 
+#[sekaio::system(always)]
 pub(crate) fn start_axum_system(world: &mut World) {
     let router = world
         .get_resource_mut::<AxumRoutes>()
@@ -34,6 +33,7 @@ pub(crate) fn start_axum_system(world: &mut World) {
     }
 }
 
+#[sekaio::system(on(AxumStarted, AxumFinished))]
 pub(crate) fn axum_result_system(world: &mut World) {
     let handle = world.get_resource::<AxumHandle>().unwrap();
     for started in world.event_reader::<AxumStarted>() {

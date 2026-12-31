@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use app_runtime_plugin::RuntimeEventSender;
+use sekaio::RuntimeEventSender;
 use client_core::Clients;
-use core_plugin::{Entity, Event, Resource};
+use sekaio::{Entity, Event, Resource};
 use inference_core::{
     DomainRequest, InferenceError, InferenceErrorKind, InferenceImage, InferenceMessage,
     InferenceRequest, InferenceResponse, InferenceStopReason, InferenceToolCall, InferenceUsage,
@@ -79,22 +79,21 @@ pub(crate) fn report_provider_diagnostic(
         .report(key, message);
 }
 
+#[derive(Resource)]
 pub(crate) struct HttpRuntime {
     pub client: reqwest::Client,
     pub world: Arc<RuntimeEventSender>,
 }
-impl Resource for HttpRuntime {}
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct InferenceCleanupFinished {
     pub agent: Entity,
     pub request_id: String,
     pub source: Arc<std::sync::atomic::AtomicBool>,
     pub instance: String,
 }
-impl Event for InferenceCleanupFinished {}
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct InferenceSessionCommit {
     pub agent: Entity,
     pub instance: String,
@@ -102,9 +101,8 @@ pub(crate) struct InferenceSessionCommit {
     pub source: Arc<std::sync::atomic::AtomicBool>,
     pub cancel: tokio_util::sync::CancellationToken,
     pub value: String,
-    pub reply: async_runtime_plugin::Reply<Result<()>>,
+    pub reply: sekaio::Reply<Result<()>>,
 }
-impl Event for InferenceSessionCommit {}
 
 // Persisted session state is interpreted only at this plugin boundary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 use crate::UpdateProbe;
-use core_plugin::{Entity, Resource};
+use sekaio::{Entity, Resource};
 use std::sync::Arc;
 pub struct ProbeFactory<T> {
     callback: Arc<dyn Fn(Entity) -> UpdateProbe<T> + Send + Sync>,

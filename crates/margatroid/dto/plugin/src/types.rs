@@ -1,4 +1,4 @@
-use core_plugin::{Entity, Event, Resource};
+use sekaio::{Entity, Event, Resource};
 use margatroid_protocol::*;
 use std::{
     collections::BTreeMap,
@@ -6,7 +6,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub(crate) struct DtoState {
     pub gateway: execution_core::ExecutionGateway,
     pub addresses: Arc<address::AddressIndex>,
@@ -14,25 +14,23 @@ pub(crate) struct DtoState {
     pub workspaces: crate::WorkspaceSyncBinding,
     pub roots: Option<address::ResourceRoots>,
     pub models: Option<crate::probes::ModelConfigView>,
-    pub events: app_runtime_plugin::RuntimeEventSender,
+    pub events: sekaio::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
     pub clients: Clients,
     pub lifetime: axum_plugin::AxumLifetime,
 }
-impl Resource for DtoState {}
 
+#[derive(Event)]
 pub(crate) struct WorkspaceRootRequest {
     pub workspace: String,
-    pub reply: async_runtime_plugin::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
+    pub reply: sekaio::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
 }
-impl Event for WorkspaceRootRequest {}
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct ModelRoutesLoaded {
     pub routes: inference_core::ModelRoutes,
-    pub reply: async_runtime_plugin::Reply<()>,
+    pub reply: sekaio::Reply<()>,
 }
-impl Event for ModelRoutesLoaded {}
 
 pub(crate) type Ticket = client_core::RequestTicket;
 pub(crate) type PreparedReply<R, E> = Arc<Mutex<Option<oneshot::Sender<Result<R, E>>>>>;
@@ -78,19 +76,17 @@ pub(crate) enum DtoPayload {
 }
 pub(crate) type RecordRequest<T> =
     Prepared<AgentRecordsQueryDto, storage_core::RecordPage<T>, storage_core::StorageError>;
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct AbortTurnControl {
     pub request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>,
 }
-impl Event for AbortTurnControl {}
 #[derive(Clone, Debug)]
 pub(crate) struct DtoAsyncError(pub String);
-#[derive(Default)]
+#[derive(Default, Resource)]
 pub(crate) struct SyncObservations {
     pub records: BTreeMap<Entity, RecordWatchSlot>,
     pub ui: BTreeMap<Entity, UiWatchSlot>,
 }
-impl Resource for SyncObservations {}
 pub(crate) struct RecordWatchSlot {
     pub usage: client_core::SyncContext<storage_core::AgentTokenUsage>,
     pub completion: Arc<crate::monitor::MonitorCompletion>,

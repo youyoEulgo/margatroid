@@ -6,7 +6,7 @@ version = 4
 name = "address"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
 ]
 
 [[package]]
@@ -19,7 +19,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agent_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -45,11 +45,9 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
  "futures-util",
  "inference_core",
+ "sekaio",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -84,27 +82,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "app_runtime_plugin"
-version = "0.0.0-nightly"
-dependencies = [
- "core_plugin",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
-
-[[package]]
-name = "async_runtime_plugin"
-version = "0.0.0-nightly"
-dependencies = [
- "app_runtime_plugin",
- "core_plugin",
- "tokio",
- "tracing",
-]
 
 [[package]]
 name = "atomic-waker"
@@ -177,11 +158,9 @@ dependencies = [
 name = "axum_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
- "async_runtime_plugin",
  "axum",
- "core_plugin",
  "futures-util",
+ "sekaio",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -307,7 +286,7 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 name = "client_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
  "tokio",
  "tokio-util",
 ]
@@ -316,9 +295,8 @@ dependencies = [
 name = "client_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
  "client_core",
- "core_plugin",
+ "sekaio",
  "tokio",
  "tracing",
 ]
@@ -337,14 +315,11 @@ dependencies = [
  "agent_core",
  "agent_driver_core",
  "agent_plugin",
- "app_runtime_plugin",
- "async_runtime_plugin",
  "axum_plugin",
  "client_core",
  "client_plugin",
  "config_core",
  "config_plugin",
- "core_plugin",
  "dto_plugin",
  "execution_core",
  "execution_plugin",
@@ -356,6 +331,7 @@ dependencies = [
  "margatroid_protocol",
  "prompt_resource_core",
  "rusqlite",
+ "sekaio",
  "serde_json",
  "storage_core",
  "storage_plugin",
@@ -381,7 +357,7 @@ dependencies = [
 name = "config_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
  "serde",
 ]
 
@@ -390,7 +366,7 @@ name = "config_plugin"
 version = "0.0.0-nightly"
 dependencies = [
  "config_core",
- "core_plugin",
+ "sekaio",
  "serde",
  "tempfile",
  "toml",
@@ -417,13 +393,6 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
-
-[[package]]
-name = "core_plugin"
-version = "0.0.0-nightly"
-dependencies = [
- "tracing",
-]
 
 [[package]]
 name = "cpufeatures"
@@ -516,14 +485,11 @@ dependencies = [
  "address",
  "agent_core",
  "agent_driver_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
  "axum",
  "axum_plugin",
  "base64",
  "client_core",
  "config_core",
- "core_plugin",
  "execution_core",
  "futures-util",
  "inference_core",
@@ -532,6 +498,7 @@ dependencies = [
  "notify",
  "percent-encoding",
  "rusqlite",
+ "sekaio",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -597,8 +564,8 @@ dependencies = [
 name = "execution_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
  "margatroid_message",
+ "sekaio",
  "serde",
  "serde_json",
  "tokio",
@@ -611,15 +578,13 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
  "execution_core",
  "futures-util",
  "inference_core",
  "lua_runtime_core",
  "margatroid_message",
  "prompt_resource_core",
+ "sekaio",
  "serde",
  "serde_json",
  "storage_core",
@@ -1141,7 +1106,7 @@ dependencies = [
 name = "inference_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
  "serde",
  "serde_json",
  "tokio",
@@ -1154,18 +1119,16 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
  "base64",
  "client_core",
  "config_core",
- "core_plugin",
  "futures-util",
  "inference_core",
  "jsonschema",
  "lua_runtime_core",
  "margatroid_protocol",
  "reqwest",
+ "sekaio",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1349,7 +1312,6 @@ name = "lua_runtime_core"
 version = "0.0.0-nightly"
 dependencies = [
  "base64",
- "core_plugin",
  "futures-util",
  "globset",
  "image",
@@ -1357,6 +1319,7 @@ dependencies = [
  "mlua",
  "regex",
  "reqwest",
+ "sekaio",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1372,14 +1335,12 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
  "execution_core",
  "futures-util",
  "lua_runtime_core",
  "margatroid_message",
  "mlua",
+ "sekaio",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -1406,13 +1367,13 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_driver_core",
- "app_runtime_plugin",
  "axum_plugin",
  "compose",
  "futures-util",
  "libc",
  "mlua",
  "prompt_resource_core",
+ "sekaio",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1463,15 +1424,13 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
  "axum",
  "client_core",
- "core_plugin",
  "execution_core",
  "futures-util",
  "libc",
  "reqwest",
+ "sekaio",
  "serde",
  "serde_json",
  "storage_core",
@@ -1825,6 +1784,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "proc-macro-crate"
+version = "3.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
+dependencies = [
+ "toml_edit 0.25.22+spec-1.1.0",
 ]
 
 [[package]]
@@ -2268,6 +2236,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "sekaio"
+version = "0.1.0-dev"
+dependencies = [
+ "sekaio-async-runtime",
+ "sekaio-core",
+ "sekaio-macros",
+ "sekaio-runtime",
+]
+
+[[package]]
+name = "sekaio-async-runtime"
+version = "0.1.0-dev"
+dependencies = [
+ "sekaio-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sekaio-core"
+version = "0.1.0-dev"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
+name = "sekaio-macros"
+version = "0.1.0-dev"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "sekaio-syntax",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "sekaio-runtime"
+version = "0.1.0-dev"
+dependencies = [
+ "sekaio-core",
+]
+
+[[package]]
+name = "sekaio-syntax"
+version = "0.1.0-dev"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2473,9 +2494,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "storage_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
  "margatroid_message",
  "rusqlite",
+ "sekaio",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2489,10 +2510,8 @@ dependencies = [
 name = "storage_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
  "libc",
+ "sekaio",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -2698,8 +2717,8 @@ checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
 dependencies = [
  "serde",
  "serde_spanned",
- "toml_datetime",
- "toml_edit",
+ "toml_datetime 0.6.11",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]
@@ -2712,6 +2731,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_datetime"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "toml_edit"
 version = "0.22.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2720,9 +2748,30 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_spanned",
- "toml_datetime",
+ "toml_datetime 0.6.11",
  "toml_write",
- "winnow",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_edit"
+version = "0.25.22+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
+dependencies = [
+ "indexmap",
+ "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_parser",
+ "winnow 1.0.5",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+dependencies = [
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -2736,7 +2785,7 @@ name = "tool_core"
 version = "0.0.0-nightly"
 dependencies = [
  "base64",
- "core_plugin",
+ "sekaio",
  "serde",
  "serde_json",
  "tokio",
@@ -2749,10 +2798,7 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
  "base64",
- "core_plugin",
  "execution_core",
  "futures-util",
  "getrandom 0.3.4",
@@ -2763,6 +2809,7 @@ dependencies = [
  "margatroid_message",
  "mlua",
  "nix",
+ "sekaio",
  "serde",
  "serde_json",
  "storage_core",
@@ -2781,8 +2828,8 @@ dependencies = [
 name = "tool_resource_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
  "jsonschema",
+ "sekaio",
  "serde",
  "serde_json",
  "tokio",
@@ -2793,9 +2840,7 @@ dependencies = [
 name = "tool_resource_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
+ "sekaio",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -2948,11 +2993,10 @@ checksum = "40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de"
 name = "ui_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
  "axum",
  "axum_plugin",
- "core_plugin",
  "rust-embed",
+ "sekaio",
 ]
 
 [[package]]
@@ -3385,6 +3429,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3394,8 +3447,8 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspace_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
  "rusqlite",
+ "sekaio",
  "serde",
  "serde_json",
  "tempfile",
@@ -3408,11 +3461,9 @@ version = "0.0.0-nightly"
 dependencies = [
  "address",
  "agent_core",
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
  "futures-util",
  "rusqlite",
+ "sekaio",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -3426,7 +3477,7 @@ dependencies = [
 name = "wrapper_resource_core"
 version = "0.0.0-nightly"
 dependencies = [
- "core_plugin",
+ "sekaio",
  "tokio",
  "tokio-util",
 ]
@@ -3435,9 +3486,7 @@ dependencies = [
 name = "wrapper_resource_plugin"
 version = "0.0.0-nightly"
 dependencies = [
- "app_runtime_plugin",
- "async_runtime_plugin",
- "core_plugin",
+ "sekaio",
  "tokio",
  "tokio-util",
  "wrapper_resource_core",

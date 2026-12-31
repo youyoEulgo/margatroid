@@ -8,9 +8,7 @@ mod storage_fixture;
 
 use address::WorldAddressExt;
 use agent_core::AgentState;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
@@ -33,9 +31,11 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        ToolPlugin::new()
+            .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
+            .install(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()

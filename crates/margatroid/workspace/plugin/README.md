@@ -1,10 +1,10 @@
 # workspace_plugin
 
 `workspace_plugin` 把 Workspace 的加载、创建、装配、Agent 启动、归档和删除接入 ECS。
-它协调 workspace、agent、tool 的 core 能力与 mecs 运行设施。
+它协调 workspace、agent、tool 的 core 能力与 Sekaio 运行设施。
 领域概念见 [Workspace](../README.md)，登记库接入见 [workspace_core](../core/README.md)。
 
-`load_workspace_system` 由 `.always()` 在 `STARTUP` 直接触发一次。`UPDATE` 按创建、启动、删除、启动 Agent、归档的顺序处理各自声明的请求。`WorkspaceWorkCompleted` 和 `WorkspaceCleanupResult` 可分别独立触发启动和删除系统。
+`load_workspace_system` 由 `#[sekaio::system(always)]` 在 `STARTUP` 直接触发一次。`UPDATE` 按创建、启动、删除、启动 Agent、归档的顺序处理各自声明的请求。`WorkspaceWorkCompleted` 和 `WorkspaceCleanupResult` 可分别独立触发启动和删除系统。
 
 ## 接入对象
 
@@ -27,18 +27,18 @@
 下例中的项目路径由调用方准备为实际目录，管理根与项目目录各自独立：
 
 ```rust
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::App;
+use sekaio::Runtime;
+use sekaio::AsyncRuntime;
+use sekaio::App;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use workspace_core::CreateWorkspace;
 use workspace_plugin::WorkspacePlugin;
 
 let mut app = App::new();
-app.add_plugin(RuntimePlugin::default())
-    .add_plugin(AsyncRuntimePlugin)
-    .add_plugin(WorkspacePlugin { root: "/srv/margatroid/workspaces".into() });
+Runtime::default().install(&mut app);
+AsyncRuntime::install(&mut app);
+WorkspacePlugin { root: "/srv/margatroid/workspaces".into() }.install(&mut app);
 let (sender, receiver) = oneshot::channel();
 app.world().emit_event(CreateWorkspace {
     address: "/demo".into(),

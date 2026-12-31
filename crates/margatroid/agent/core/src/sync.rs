@@ -1,11 +1,11 @@
 use crate::{AgentError, AgentUpdateKind};
-use core_plugin::{Entity, Resource, World};
+use sekaio::{Entity, Resource, World};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub type AgentObservationWait = Pin<Box<dyn Future<Output = Result<(), AgentError>> + Send>>;
 type AgentPublisher =
     Arc<dyn Fn(&mut World, Entity, AgentUpdateKind) -> Vec<AgentObservationWait> + Send + Sync>;
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct AgentUpdateContext {
     publish: AgentPublisher,
     public: Arc<dyn Fn(Entity, AgentPublicUpdate) + Send + Sync>,
@@ -14,7 +14,6 @@ pub struct AgentUpdateContext {
         std::sync::Mutex<std::collections::BTreeMap<Entity, Arc<std::sync::atomic::AtomicBool>>>,
     >,
 }
-impl Resource for AgentUpdateContext {}
 impl std::fmt::Debug for AgentUpdateContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgentUpdateContext").finish_non_exhaustive()

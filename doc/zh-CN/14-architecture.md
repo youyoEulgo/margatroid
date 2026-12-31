@@ -144,22 +144,21 @@ assistant   这是你发来的第 5 条消息。
 
 ## Rust 怎么知道哪个队列有事要做？
 
-打开 [Execution 插件入口](../../crates/margatroid/execution/plugin/src/lib.rs)，能看到这三行：
+打开 [Execution 系统](../../crates/margatroid/execution/plugin/src/system.rs)，能看到这样的声明：
 
 ```rust
-core_plugin::system(system::execution_system)
-    .on::<gateway::Incoming>()
-    .on::<gateway::QueueUnlocked>()
+#[sekaio::system(on(Incoming, QueueUnlocked))]
+pub(crate) fn execution_system(world: &mut World) { /* ... */ }
 ```
 
-读这段代码时，可以把 `.on` 理解成「发生这件事时，运行上面那个函数」。
+读这段代码时，可以把 `on` 理解成「发生这件事时，运行这个系统」。
 
 - `Incoming`：网关收到了新操作。例如 A 投递消息，或 B 查询 `recent`。
 - `QueueUnlocked`：前面的操作释放了执行位置，队列里还有后续操作等着处理。
 
 `execution_system` 先收集这批事件涉及的目标，再对每个目标调用 `dispatch`。如果 A 和 B 同时查询同一个 `counter`，这次调度只需找到一个目标，队列里仍然保留两个请求和各自的回复地址。
 
-这套调度来自 Margatroid 使用的 **MECS**，一个由事件驱动的 Rust 实体组件系统。刚才跟过的几样东西，正好可以用来理解它的几个名字：
+这套调度来自 Margatroid 使用的 **Sekaio**，一个由事件驱动的 Rust 实体组件系统。刚才跟过的几样东西，正好可以用来理解它的几个名字：
 
 | 名字 | 在这次发送里指什么 |
 | --- | --- |
@@ -172,7 +171,7 @@ core_plugin::system(system::execution_system)
 
 一批事件到达后，运行时推进一帧，让订阅了这些事件的 System 有机会处理它们。空闲时运行循环可以休眠。前面的 Lua 也在等 `task:receive()`，浏览器则在等 WebSocket 消息。你按下发送，就把这些等待中的程序依次唤醒了。
 
-源码入口：[事件接收](../../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [MECS 调度](../../crates/mecs/ARCHITECTURE.md)。
+源码入口：[事件接收](../../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [Sekaio 调度](../../vendor/sekaio/docs/architecture.md#event-delivery)。
 
 ## 两个页面怎样读到第 3 条回复？
 

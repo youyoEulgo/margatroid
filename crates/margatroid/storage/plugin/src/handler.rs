@@ -1,6 +1,5 @@
 use crate::types::{Reply, StorageContext};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::World;
+use sekaio::{AsyncRuntimeHandle, World};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{mpsc, Arc, Mutex},

@@ -1,6 +1,6 @@
 use crate::{ClientError, RegisteredClient};
 use client_core::{ClientDisconnected, ClientIdentity, Clients, RegisterClient};
-use core_plugin::World;
+use sekaio::World;
 use std::sync::Arc;
 
 pub(crate) fn handle_client_registration(world: &mut World, request: &RegisterClient) {

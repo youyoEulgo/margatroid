@@ -1,14 +1,14 @@
 # agent_plugin
 
-`agent_plugin` 把 Agent 生命周期接入 mecs 调度和异步运行时。
+`agent_plugin` 把 Agent 生命周期接入 Sekaio 调度和异步运行时。
 它使用 Agent、Workspace、工具、推理、Execution、存储等领域 core 完成创建和关闭编排。
 
-同一调度按注册顺序处理私有 `AgentCloseEvent`、`StopAgent` 和 `StartAgent<AgentStorage>`。各系统通过 `core_plugin::system(f).on::<E>()` 声明触发事件。
+同一调度按注册顺序处理私有 `AgentCloseEvent`、`StopAgent` 和 `StartAgent<AgentStorage>`。各系统通过 `#[sekaio::system(on(E))] f` 声明触发事件。
 
 ## 核心入口
 
 - `AgentPlugin::new(sync)` 接收装配层提供的 `AgentUpdateContext`。
-- `with_schedule` 选择调度，默认使用 `RuntimePlugin::UPDATE`。
+- `with_schedule` 选择调度，默认使用 `Runtime::UPDATE`。
 - `StartAgent<AgentStorage>` 在当前调度帧创建完整 Agent 实体，回复 `AgentHandle`。
 - `StopAgent` 找到目标的实际创建任务，异步等待该任务及其绑定 Agent 清理完成。
 
@@ -19,16 +19,16 @@
 ```rust
 use agent_core::AgentUpdateContext;
 use agent_plugin::AgentPlugin;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::App;
+use sekaio::Runtime;
+use sekaio::AsyncRuntime;
+use sekaio::App;
 
 fn main() {
     let mut app = App::new();
     let updates = AgentUpdateContext::new(|_, _, _| vec![], |_, _| {});
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(AgentPlugin::new(updates));
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    AgentPlugin::new(updates).install(&mut app);
 }
 ```
 

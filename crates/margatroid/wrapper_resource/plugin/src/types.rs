@@ -1,15 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use core_plugin::{Entity, Event, Resource};
+use sekaio::{Entity, Event, Resource};
 use wrapper_resource_core::{ImportWrapperReply, WrapperReadLimits, WrapperResourceError};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Resource)]
 pub(crate) struct ImportConfig {
     pub limits: WrapperReadLimits,
 }
-
-impl Resource for ImportConfig {}
 
 pub(crate) struct ImportContext {
     pub owner: Entity,
@@ -44,7 +43,5 @@ impl From<tokio::task::JoinError> for ImportTaskError {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);
-
-impl Event for ImportResult {}

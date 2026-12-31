@@ -17,7 +17,7 @@
 
 ```rust
 use address::{Address, WorldAddressExt};
-use core_plugin::World;
+use sekaio::World;
 
 fn main() -> Result<(), address::AddressError> {
     let mut world = World::new();

@@ -2,7 +2,7 @@ mod handler;
 
 pub use config_core::{ConfigError, MargatroidConfig};
 
-use core_plugin::{App, Plugin};
+use sekaio::App;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -26,8 +26,9 @@ impl ConfigPlugin {
     }
 }
 
-impl Plugin for ConfigPlugin {
-    fn build(self, app: &mut App) {
+impl ConfigPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             !app.world().contains_resource::<MargatroidConfig>(),
             "ConfigPlugin is already installed"

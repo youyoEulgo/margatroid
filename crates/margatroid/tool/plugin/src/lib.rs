@@ -9,15 +9,15 @@ mod types;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_runtime_plugin::{RuntimeEventSender, RuntimeHandle, RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Plugin, Resource};
+use sekaio::{
+    App, AsyncRuntimeHandle, Resource, Runtime, RuntimeEventSender, RuntimeHandle, WorldEventExt,
+};
 use tool_core::{ToolExecutionLimits, ToolTasks};
-pub type TaskObserverBinder = Arc<dyn Fn(core_plugin::Entity, String, &ToolTasks) + Send + Sync>;
+pub type TaskObserverBinder = Arc<dyn Fn(sekaio::Entity, String, &ToolTasks) + Send + Sync>;
 
 pub use handler::runner_main;
 
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct ToolPlugin {
     pub(crate) schedule: String,
     pub(crate) runner_path: PathBuf,
@@ -33,7 +33,7 @@ impl ToolPlugin {
             .unwrap_or_else(|| PathBuf::from("tool_runner"));
         Self {
             observe_tasks: None,
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
             runner_path,
             limits: ToolExecutionLimits::default(),
         }
@@ -59,33 +59,32 @@ impl ToolPlugin {
     }
 }
 
-impl Resource for ToolPlugin {}
-
+#[derive(Resource)]
 struct ToolRuntime(Arc<RuntimeEventSender>);
-impl Resource for ToolRuntime {}
 
-impl Plugin for ToolPlugin {
-    fn build(self, app: &mut App) {
+impl ToolPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             app.world().contains_resource::<RuntimeHandle>(),
-            "RuntimePlugin required by ToolPlugin"
+            "Runtime required by ToolPlugin"
         );
         assert!(
             app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntimePlugin required by ToolPlugin"
+            "AsyncRuntime required by ToolPlugin"
         );
         assert!(
             !app.world().contains_resource::<Self>(),
             "ToolPlugin already installed"
         );
         assert!(
-            app.contains_schedule(&self.schedule),
+            app.contains_schedule(self.schedule.as_str()),
             "ToolPlugin schedule missing"
         );
         assert!(
             matches!(
                 self.schedule.as_str(),
-                RuntimePlugin::UPDATE | RuntimePlugin::POST_UPDATE
+                Runtime::UPDATE | Runtime::POST_UPDATE
             ),
             "ToolPlugin requires UPDATE or POST_UPDATE after turn abort handling"
         );
@@ -96,10 +95,7 @@ impl Plugin for ToolPlugin {
         self.limits.validate().expect("ToolPlugin limits invalid");
         let schedule = self.schedule.clone();
         app.world_mut().insert_resource(self);
-        app.add_system(
-            &schedule,
-            core_plugin::system(system::tool_execute_system).on::<tool_core::ToolExecuteRequest>(),
-        );
+        app.add_system(schedule.as_str(), system::tool_execute_system);
     }
 }
 

@@ -3,11 +3,12 @@ name = "tool_resource_plugin"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "plugin"
+
 [dependencies]
 tool_resource_core = { path = "../core" }
-core_plugin = { path = "../../../mecs/core_plugin" }
-app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
-async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
+sekaio = { workspace = true, features = ["async"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde_json = "1"

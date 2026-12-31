@@ -3,10 +3,11 @@ name = "axum_plugin"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "plugin"
+
 [dependencies]
-app_runtime_plugin = { path = "../../mecs/app_runtime_plugin" }
-async_runtime_plugin = { path = "../../mecs/async_runtime_plugin" }
-core_plugin = { path = "../../mecs/core_plugin" }
+sekaio = { workspace = true, features = ["async"] }
 axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

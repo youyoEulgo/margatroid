@@ -65,7 +65,7 @@ async fn child_and_compensation_failures_remain_retryable_and_block_completion()
     let tasks = ToolTasks::new();
     let handle = task(&tasks);
     tasks.register("one".into(), handle.clone()).unwrap();
-    let mut world = core_plugin::World::new();
+    let mut world = sekaio::World::new();
     let entity = world.spawn();
     let attempts = Arc::new(AtomicUsize::new(0));
     let count = attempts.clone();
@@ -154,7 +154,7 @@ async fn finish_callback_is_requested_before_its_waiter_is_polled_or_dropped() {
 #[test]
 fn path_request_clones_share_the_unique_original_reply() {
     use tool_core::ToolExecuteRequest;
-    let mut world = core_plugin::World::new();
+    let mut world = sekaio::World::new();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let event = ToolExecuteRequest::Path {
         initiator: world.spawn(),

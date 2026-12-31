@@ -1,6 +1,6 @@
 #[path = "../../layout.rs"]
 mod layout;
-use app_runtime_plugin::{AppRunExt, RuntimeHandle};
+use sekaio::{AppRunExt, RuntimeHandle};
 use compose::{build_app, ApplicationOptions};
 use std::sync::{
     atomic::{AtomicBool, Ordering},

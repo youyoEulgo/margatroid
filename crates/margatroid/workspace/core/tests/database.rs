@@ -579,7 +579,7 @@ fn managed_symlink_paths_never_escape_the_workspace() {
 }
 #[test]
 fn public_events_retain_original_reply_without_business_core_dependencies() {
-    use core_plugin::World;
+    use sekaio::World;
     use std::sync::Mutex;
     let f = Fixture::new();
     let mut world = World::new();

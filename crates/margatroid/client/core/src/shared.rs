@@ -1,5 +1,5 @@
 use crate::{ClientError, ClientFrame, ClientReceiver, ClientSender, ConnectionId};
-use core_plugin::Resource;
+use sekaio::Resource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -21,7 +21,7 @@ pub enum ClientSelector {
     Type(String),
     Name(String),
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Resource)]
 pub struct Clients {
     inner: Arc<ClientSlots>,
 }
@@ -40,7 +40,6 @@ struct ClientSlot {
     identity: Option<Arc<ClientIdentity>>,
     active: Arc<Mutex<BTreeSet<String>>>,
 }
-impl Resource for Clients {}
 impl std::fmt::Debug for Clients {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Clients")

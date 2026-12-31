@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use core_plugin::Component;
+use sekaio::Component;
 
-#[derive(Clone)]
+#[derive(Clone, Component)]
 pub struct Wrappers {
     entries: BTreeMap<String, PathBuf>,
     updates: crate::WrapperChanged,
@@ -51,15 +51,11 @@ impl Wrappers {
     }
 }
 
-impl Component for Wrappers {}
-
-#[derive(Clone)]
+#[derive(Clone, Component)]
 pub struct SelectedWrapper {
     data: SelectedWrapperData,
     updates: crate::WrapperSelectionChanged,
 }
-
-impl Component for SelectedWrapper {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedWrapperData {

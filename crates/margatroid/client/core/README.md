@@ -1,7 +1,7 @@
 # client_core
 
 `client_core` 提供可共享的连接槽位、身份、出站队列与当前状态来源。
-它依赖 mecs core 和 Tokio 通用能力，适合网络适配与领域更新共同持有。
+它依赖 Sekaio core 和 Tokio 通用能力，适合网络适配与领域更新共同持有。
 
 ## 核心对象
 

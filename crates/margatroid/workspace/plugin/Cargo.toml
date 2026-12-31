@@ -3,6 +3,9 @@ name = "workspace_plugin"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "plugin"
+
 [dependencies]
 tool_core = { path = "../../tool/core" }
 tracing = { workspace = true }
@@ -10,9 +13,7 @@ serde_json = "1"
 workspace_core = { path = "../core" }
 agent_core = { path = "../../agent/core" }
 address = { path = "../../address" }
-core_plugin = { path = "../../../mecs/core_plugin" }
-app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
-async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
+sekaio = { workspace = true, features = ["async"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 futures-util = "0.3"
 

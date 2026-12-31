@@ -2,7 +2,7 @@
 mod runtime_support;
 use address::WorldAddressExt;
 use agent_core::Agent;
-use app_runtime_plugin::WorldEventExt;
+use sekaio::WorldEventExt;
 use runtime_support::{DRIVER, Harness, drive, until};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use tool_core::{ToolExecuteRequest, ToolTasks};
 
 fn messages(
     h: &Harness,
-    agent: core_plugin::Entity,
+    agent: sekaio::Entity,
     block: &str,
 ) -> Result<StorageValue, storage_core::StorageError> {
     storage_core::execute_storage(

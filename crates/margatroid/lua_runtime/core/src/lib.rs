@@ -15,7 +15,7 @@ pub use types::{
     LuaProgram, LuaRuntimeConfig, LuaValue,
 };
 
-use core_plugin::World;
+use sekaio::World;
 use types::lock;
 
 pub trait WorldLuaRuntimeExt {

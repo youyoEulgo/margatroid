@@ -2,9 +2,7 @@ mod handler;
 mod system;
 mod types;
 
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Plugin, Resource};
+use sekaio::{App, AsyncRuntimeHandle, Resource, Runtime};
 
 pub struct StoragePlugin {
     pub schedule: String,
@@ -12,7 +10,7 @@ pub struct StoragePlugin {
 impl Default for StoragePlugin {
     fn default() -> Self {
         Self {
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
         }
     }
 }
@@ -25,22 +23,20 @@ impl StoragePlugin {
         self
     }
 }
+#[derive(Resource)]
 pub(crate) struct StorageInstalled;
-impl Resource for StorageInstalled {}
-impl Plugin for StoragePlugin {
-    fn build(self, app: &mut App) {
+impl StoragePlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             !app.world().contains_resource::<StorageInstalled>(),
             "StoragePlugin is already installed"
         );
         assert!(
             app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "StoragePlugin requires AsyncRuntimePlugin"
+            "StoragePlugin requires AsyncRuntime"
         );
         app.world_mut().insert_resource(StorageInstalled);
-        app.add_system(
-            &self.schedule,
-            core_plugin::system(system::storage_system).on::<storage_core::StorageRequest>(),
-        );
+        app.add_system(self.schedule.as_str(), system::storage_system);
     }
 }

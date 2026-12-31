@@ -4,9 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use wrapper_resource_core::{
     ImportWrapper, WrapperResourceError, WrapperResourceErrorKind as Kind, Wrappers,
 };
@@ -62,9 +60,9 @@ fn app() -> App {
         .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(WrapperResourcePlugin::default());
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    WrapperResourcePlugin::default().install(&mut app);
     app
 }
 
@@ -108,7 +106,7 @@ fn finish(
 
 fn await_validation(app: &App) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while app.world().event_snapshot().normal_event_count == 0 {
+    while app.world().event_snapshot().pending_event_count == 0 {
         assert!(Instant::now() < deadline, "validation timed out");
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -292,22 +290,22 @@ fn invalid_paths_do_not_create_collections() {
 }
 
 #[test]
-#[should_panic(expected = "AsyncRuntimePlugin is required")]
+#[should_panic(expected = "AsyncRuntime is required")]
 fn installation_requires_async_runtime() {
     let mut app = App::new();
     app.world_mut()
         .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(WrapperResourcePlugin::default());
+    Runtime::default().install(&mut app);
+    WrapperResourcePlugin::default().install(&mut app);
 }
 
 #[test]
 #[should_panic(expected = "already installed")]
 fn duplicate_installation_is_rejected() {
     let mut app = app();
-    app.add_plugin(WrapperResourcePlugin::default());
+    WrapperResourcePlugin::default().install(&mut app);
 }
 
 #[test]
@@ -320,13 +318,12 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
     let limits = wrapper_resource_core::WrapperReadLimits { script_bytes: 1 };
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin);
-    app.add_plugin(
-        WrapperResourcePlugin::new()
-            .with_schedule(RuntimePlugin::POST_UPDATE)
-            .with_limits(limits),
-    );
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    WrapperResourcePlugin::new()
+        .with_schedule(Runtime::POST_UPDATE)
+        .with_limits(limits)
+        .install(&mut app);
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", path);
     app.world().emit_event(request);
@@ -387,7 +384,7 @@ fn shutdown_before_publication_completes_the_original_reply() {
 fn missing_executor_completes_the_original_reply() {
     let mut app = app();
     app.world_mut()
-        .remove_resource::<async_runtime_plugin::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio::AsyncRuntimeHandle>();
     assert_submission_failure(app);
 }
 
@@ -395,7 +392,7 @@ fn missing_executor_completes_the_original_reply() {
 fn draining_executor_completes_the_original_reply() {
     let mut app = app();
     app.world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     assert_submission_failure(app);

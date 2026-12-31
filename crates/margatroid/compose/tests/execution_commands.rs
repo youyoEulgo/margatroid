@@ -4,9 +4,7 @@ mod runner_path;
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity, World};
+use sekaio::{App, AsyncRuntime, Entity, Runtime, World, WorldEventExt};
 use inference_core::*;
 use lua_runtime_core::*;
 use execution_core::{
@@ -75,10 +73,10 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(StoragePlugin::new())
-            .add_plugin(ExecutionPlugin::new());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        StoragePlugin::new().install(&mut app);
+        ExecutionPlugin::new().install(&mut app);
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));
         let workspace = app.world_mut().spawn();
@@ -133,8 +131,8 @@ impl Fixture {
         let auto_inference = Arc::new(AtomicBool::new(true));
         let automatic = auto_inference.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 let requests = world
                     .event_reader::<InferenceRequest>()
                     .into_iter()
@@ -179,8 +177,8 @@ impl Fixture {
         let tool_submissions = Arc::new(Mutex::new(Vec::new()));
         let submitted = tool_submissions.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 // A real ToolPlugin must own the original reply, including Registered
                 // calls made by the bundled Driver, not just its Path launch.
                 if world.contains_resource::<tool_plugin::ToolPlugin>() {
@@ -319,8 +317,8 @@ impl Fixture {
         let imports = Arc::new(Mutex::new(Vec::new()));
         let recorded = imports.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 for request in world
                     .event_reader::<ImportTool>()
                     .into_iter()
@@ -666,8 +664,9 @@ async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() 
     let mut f = Fixture::new();
     let config = f.root.path().join("projection.toml");
     fs::write(&config, "models=[]\n").unwrap();
-    f.app
-        .add_plugin(inference_plugin::InferencePlugin::open(&config).unwrap());
+    inference_plugin::InferencePlugin::open(&config)
+        .unwrap()
+        .install(&mut f.app);
     let ranges = (0..512).map(|i| [i, 1]).collect::<Vec<_>>();
     // SHA-256 of the answer content and 512 reasoning bytes, respectively.
     let guard = json!({"calls":[],"content":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9","reasoning":"64164443bb63e338ef1cfdb12a57117cd1212270cc935a798f6e8a665cdf4659"});
@@ -797,7 +796,7 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     assert_eq!((queue.pending(), queue.active()), (0, 0));
     f.app
         .world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     assert_eq!(f.call(eval("typed")).await.unwrap_err().kind, "Closed");
@@ -1205,9 +1204,9 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
     fixture.auto_inference.store(false, Ordering::Release);
     let config = fixture.root.path().join("http-models.toml");
     fs::write(&config, format!("[[models]]\nid='test/model'\nmodel='upstream'\nprovider='openai'\napi_type='chat_completions'\nbase_url='{url}'\napi_key='fixture'\ncontext_window='128k'\n")).unwrap();
-    fixture
-        .app
-        .add_plugin(inference_plugin::InferencePlugin::open(&config).unwrap());
+    inference_plugin::InferencePlugin::open(&config)
+        .unwrap()
+        .install(&mut fixture.app);
     let _ready = fixture.vm("http-driver");
     let turn = fixture.start().await;
     let gateway = fixture.gateway();
@@ -2578,10 +2577,10 @@ async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
             }
         },
     );
-    fixture
-        .app
-        .add_plugin(tool_plugin::ToolPlugin::new().with_runner_path(&runner))
-        .add_plugin(agent_plugin::AgentPlugin::new(sync));
+    tool_plugin::ToolPlugin::new()
+        .with_runner_path(&runner)
+        .install(&mut fixture.app);
+    agent_plugin::AgentPlugin::new(sync).install(&mut fixture.app);
     fixture
         .app
         .world_mut()

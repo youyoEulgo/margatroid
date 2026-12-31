@@ -1,5 +1,5 @@
 use crate::{AgentError, AgentHandle};
-use core_plugin::{Entity, Event};
+use sekaio::{Entity, Event};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -7,7 +7,7 @@ use std::{
 use tokio::sync::oneshot;
 
 pub type AgentOperationReply = Arc<Mutex<Option<oneshot::Sender<Result<AgentHandle, AgentError>>>>>;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct StartAgent<P: Send + Sync + 'static> {
     pub workspace: Entity,
     pub parent: Entity,
@@ -18,11 +18,9 @@ pub struct StartAgent<P: Send + Sync + 'static> {
     pub persistence: P,
     pub reply: AgentOperationReply,
 }
-impl<P: Send + Sync + 'static> Event for StartAgent<P> {}
 pub type AgentStopReply = Arc<Mutex<Option<oneshot::Sender<Result<(), AgentError>>>>>;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct StopAgent {
     pub entity: Entity,
     pub reply: AgentStopReply,
 }
-impl Event for StopAgent {}

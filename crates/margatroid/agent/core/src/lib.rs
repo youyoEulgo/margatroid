@@ -6,7 +6,7 @@ pub use queue::{AgentQueue, OperationPermit, OperationMode};
 mod sync;
 mod types;
 pub use components::{Agent, AgentSessionPersistence};
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 pub use error::{AgentError, AgentErrorKind};
 pub use events::{AgentOperationReply, StartAgent, StopAgent};
 use serde_json::Value;

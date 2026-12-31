@@ -3,6 +3,9 @@ name = "inference_plugin"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "plugin"
+
 [dependencies]
 tempfile = "3"
 inference_core = { path = "../core" }
@@ -11,9 +14,7 @@ storage_core = { path = "../../storage/core" }
 client_core = { path = "../../client/core" }
 address = { path = "../../address" }
 tool_resource_core = { path = "../../tool_resource/core" }
-core_plugin = { path = "../../../mecs/core_plugin" }
-app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
-async_runtime_plugin = { path = "../../../mecs/async_runtime_plugin" }
+sekaio = { workspace = true, features = ["async"] }
 base64 = "0.22"
 futures-util = "0.3"
 jsonschema = { version = "0.33", default-features = false }

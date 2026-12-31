@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState};
-use app_runtime_plugin::RuntimeEventSender;
-use async_runtime_plugin::{AsyncRuntimeHandle, Reply};
-use core_plugin::{Entity, Event, World};
+use sekaio::{AsyncRuntimeHandle, Entity, Event, Reply, RuntimeEventSender, World};
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
 use serde::de::DeserializeOwned;
@@ -45,7 +43,7 @@ fn error(kind: Kind, message: impl Into<String>) -> ToolError {
     ToolError::new(kind, message)
 }
 
-fn observe_tasks(world: &World, owner: core_plugin::Entity) {
+fn observe_tasks(world: &World, owner: sekaio::Entity) {
     if let (Some(observer), Some(address), Some(tasks)) = (
         world
             .get_resource::<ToolPlugin>()
@@ -324,7 +322,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 struct CleanupToolTask {
     gate: Arc<tokio::sync::Mutex<()>>,
     tasks: ToolTasks,
@@ -334,7 +332,6 @@ struct CleanupToolTask {
     handle: ToolTaskHandle,
     reply: ToolReply<()>,
 }
-impl Event for CleanupToolTask {}
 
 impl CleanupToolTask {
     async fn cleanup(&self) -> Result<(), ToolError> {
@@ -673,8 +670,8 @@ impl Caller {
         ensure_invocation(world, self.0, &self.1, &self.2)
     }
 }
+#[derive(Event)]
 struct HostEvent(Mutex<Option<HostRequest>>);
-impl Event for HostEvent {}
 enum HostRequest {
     Check(Caller, ToolReply<()>),
     Register(
@@ -705,14 +702,10 @@ enum HostRequest {
     Message(Caller, String, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
-pub(crate) fn install_host_requests(app: &mut core_plugin::App) {
-    app.add_system(
-        app_runtime_plugin::RuntimePlugin::PRE_UPDATE,
-        core_plugin::system(host_requests)
-            .on::<HostEvent>()
-            .on::<CleanupToolTask>(),
-    );
+pub(crate) fn install_host_requests(app: &mut sekaio::App) {
+    app.add_system(sekaio::Runtime::PRE_UPDATE, host_requests);
 }
+#[sekaio::system(on(HostEvent, CleanupToolTask))]
 fn host_requests(world: &mut World) {
     let requests = world
         .event_reader::<HostEvent>()
@@ -827,8 +820,8 @@ async fn host_request<T: Send + 'static>(
 
 pub(crate) fn workspace_of(
     world: &World,
-    source: core_plugin::Entity,
-) -> Result<core_plugin::Entity, ToolError> {
+    source: sekaio::Entity,
+) -> Result<sekaio::Entity, ToolError> {
     if let Some(agent) = world.get_component::<Agent>(source) {
         return Ok(agent.workspace());
     }
@@ -843,9 +836,9 @@ pub(crate) fn workspace_of(
 
 fn resolve_agent(
     world: &World,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     address: Option<&str>,
-) -> Result<core_plugin::Entity, ToolError> {
+) -> Result<sekaio::Entity, ToolError> {
     let source_workspace = workspace_of(world, source)?;
     let target = if let Some(address) = address {
         let address = address::Address::validate(address)
@@ -869,7 +862,7 @@ fn resolve_agent(
 }
 fn ensure_invocation(
     world: &World,
-    agent: core_plugin::Entity,
+    agent: sekaio::Entity,
     task_id: &str,
     expected: &ToolTaskHandle,
 ) -> Result<(), ToolError> {
@@ -887,10 +880,10 @@ fn ensure_invocation(
 }
 pub(crate) fn resolve_task_entity(
     world: &World,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     address: &str,
     operation_target: bool,
-) -> Result<core_plugin::Entity, ToolError> {
+) -> Result<sekaio::Entity, ToolError> {
     let target = {
         let address = address::Address::validate(address)
             .map_err(|e| error(Kind::InvalidRequest, e.to_string()))?;
@@ -978,7 +971,7 @@ pub(crate) async fn inject_tools(
 }
 pub(crate) async fn register_from_execution(
     weak: std::sync::Weak<RuntimeEventSender>,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     task_id: String,
     invocation: ToolTaskHandle,
     registration: RegisterToolsRequest,
@@ -1461,7 +1454,7 @@ async fn host_frame(
 
 async fn call_host(
     weak: std::sync::Weak<RuntimeEventSender>,
-    source: core_plugin::Entity,
+    source: sekaio::Entity,
     id: String,
     expected: ToolTaskHandle,
     request_id: String,
@@ -3208,7 +3201,7 @@ fn parse_configuration(
 #[cfg(test)]
 #[cfg(test)]
 fn test_tasks() -> tool_core::ToolTasks {
-    let mut app = core_plugin::App::new();
+    let mut app = sekaio::App::new();
     let _owner = app.world_mut().spawn();
     tool_core::ToolTasks::new()
 }
@@ -3242,7 +3235,7 @@ mod world_sender_tests {
     ) -> Result<(), ToolError> {
         inject_tools(context, RegisterToolsRequest { agent: None, tools }).await
     }
-    fn snapshot(world: &World, agent: core_plugin::Entity) -> Vec<(String, ToolEntry)> {
+    fn snapshot(world: &World, agent: sekaio::Entity) -> Vec<(String, ToolEntry)> {
         world
             .get_component::<Tools>(agent)
             .unwrap()
@@ -3250,16 +3243,14 @@ mod world_sender_tests {
             .map(|(alias, entry)| (alias.clone(), entry.clone()))
             .collect()
     }
-    use app_runtime_plugin::RuntimePlugin;
-    use async_runtime_plugin::AsyncRuntimePlugin;
-    use core_plugin::App;
+    use sekaio::{App, AsyncRuntime, Runtime};
     use tool_core::ToolExecutionLimits;
     use workspace_core::WorkspaceState;
 
     struct TestStorageDirectory {
         _directory: tempfile::TempDir,
     }
-    impl core_plugin::Resource for TestStorageDirectory {}
+    impl sekaio::Resource for TestStorageDirectory {}
 
     #[test]
     fn tool_api_version_rejects_non_integer_types_before_execution() {
@@ -3438,10 +3429,10 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     }
 
     fn injection_fixture() -> (App, Arc<RuntimeEventSender>, ToolExecutionContext) {
-        use app_runtime_plugin::WorldEventExt;
+        use sekaio::WorldEventExt;
 
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default());
+        Runtime::default().install(&mut app);
         super::install_host_requests(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app
@@ -3808,9 +3799,9 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     #[test]
     fn draining_rejects_tool_launch_and_releases_its_reply() {
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ToolPlugin::new());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        ToolPlugin::new().install(&mut app);
         let root = tempfile::tempdir().unwrap();
         let workspace = app.world_mut().spawn();
         let agent = app.world_mut().spawn();
@@ -3870,7 +3861,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         let sender = Arc::downgrade(&app.world().get_resource::<crate::ToolRuntime>().unwrap().0);
         let (reply, mut receiver) = oneshot::channel();
         app.world_mut()
-            .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
             .unwrap()
             .begin_drain();
         handle_tool_execute(

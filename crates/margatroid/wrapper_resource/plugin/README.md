@@ -20,13 +20,13 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 展示真实异步流程：
 
-1. 创建 `App`，插入 `WrapperObserverFactory`，依次安装 `RuntimePlugin`、`AsyncRuntimePlugin`。
+1. 创建 `App`，插入 `WrapperObserverFactory`，依次安装 `Runtime`、`AsyncRuntime`。
 2. 安装 `WrapperResourcePlugin`，创建 owner，准备绝对脚本路径和 alias。
 3. 创建 oneshot channel，包装 sender 为 `Arc<Mutex<Option<_>>>`，构造 `ImportWrapper`。
 4. 调用 `world.emit_event(request)`，持续驱动 App 并接收最终结果。
 5. 成功后通过 owner 的 `Wrappers` 或 `wrapper_path` 取得登记路径。
 
-`new` / `default` 使用 `RuntimePlugin::UPDATE`，`with_schedule` 选择已存在的循环 schedule，
+`new` / `default` 使用 `Runtime::UPDATE`，`with_schedule` 选择已存在的循环 schedule，
 `with_limits` 设置脚本预算。插件安装检查运行时、唯一安装和 schedule，配置错误触发断言。
 发布时创建 `Wrappers` 需要 `WrapperObserverFactory` Resource；装配方在处理请求前提供它。
 

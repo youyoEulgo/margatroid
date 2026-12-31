@@ -1,5 +1,5 @@
 use crate::{LuaRuntimeError, LuaRuntimeErrorKind};
-use core_plugin::Entity;
+use sekaio::Entity;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;

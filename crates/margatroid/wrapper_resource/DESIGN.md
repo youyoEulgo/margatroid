@@ -9,7 +9,7 @@ System区分请求事件、结果事件、任务提交与oneshot回复，使用R
 
 # 设计范围
 
-core提供包装器读取、路径集合与选择；plugin通过mecs异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
+core提供包装器读取、路径集合与选择；plugin通过Sekaio异步运行时提交导入校验，使用私有结果事件返回ECS登记路径。
 
 # 板块格式
 
@@ -43,9 +43,8 @@ WorldWrapperResourceExt：包装器路径扩展，公开trait
 WrapperResourcePlugin
     schedule: String
     limits: WrapperReadLimits
-    impl Plugin
-        build(self, app: &mut App)
-            行为：检查运行设施和安装次数，重复安装触发断言，注册system(wrapper_resource_system).on::<ImportWrapper>().on::<ImportResult>()；导入创建集合时只通过core的WrapperObserverFactory绑定通用回调。
+    install(self, app: &mut App)
+            行为：检查运行设施和安装次数，重复安装触发断言，注册#[sekaio::system(on(ImportWrapper, ImportResult))] wrapper_resource_system；导入创建集合时只通过core的WrapperObserverFactory绑定通用回调。
 ```
 
 ## 函数

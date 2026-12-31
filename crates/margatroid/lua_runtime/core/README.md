@@ -1,7 +1,7 @@
 # lua_runtime_core：Lua 环境与宿主协议
 
 `lua_runtime_core` 提供 Lua 程序、值桥接、共享宿主对象与独立 VM 的启停协议。
-它通过 mecs 组件与事件表达生命周期，通过通用回调表达业务能力。
+它通过 Sekaio 组件与事件表达生命周期，通过通用回调表达业务能力。
 [依赖声明](Cargo.toml) 与 [公开导出](src/lib.rs) 给出 crate 的 Rust 接入面。
 
 ## 核心对象

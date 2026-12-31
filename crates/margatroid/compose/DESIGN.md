@@ -11,7 +11,7 @@ Resource写在lib板块；持有关系在文末使用树形图。
 
 # 设计范围
 
-Margatroid使用原生Axum和具名领域事件。网络服务与长期任务由应用管理，mecs仅提供通用运行与异步任务监督。
+Margatroid使用原生Axum和具名领域事件。网络服务与长期任务由应用管理，Sekaio仅提供通用运行与异步任务监督。
 
 # 板块格式
 
@@ -61,15 +61,15 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         ClientPlugin和DtoPlugin复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
         Tools::new()与ToolTasks::new()分别以空参数构造。绑定包的生命周期回调在Installed时绑定工具和任务。ToolPlugin同时接收tasks通用回调，供Agent以外的对象使用，按集合身份幂等去重。
         领域plugin只调用自身或其他领域core入口。compose组装DTO函数返回的绑定，通过owned回调注入wire编码函数。
-        依次安装RuntimePlugin、AsyncRuntimePlugin、AxumPlugin、配置、Client、ToolResource、WrapperResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。消息资源由求值器按地址直接读取。
+        依次安装Runtime、AsyncRuntime、AxumPlugin、配置、Client、ToolResource、WrapperResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。消息资源由求值器按地址直接读取。
         将已校验Lua预算通过ToolPlugin::with_limits注入工具插件，runner路径通过with_runner_path传入，绑定包tasks回调通过with_task_observer传入。
         HTTP/WebSocket使用原生路由；bind参数交AxumPlugin，ingress由config_core持有并由DTO handler直接校验。
         Client共享槽位统一持有连接身份和sender，World与Axum共享同一Arc，取代ConnState副本。发送源每次按当前Client筛选sender。
         DtoPlugin在build中注册/ws原生Router及自有State；UiPlugin在build中自行注册静态Router，取代Compose手动调用UiPlugin::router和add_http_routes的流程。
-        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件build完成后STARTUP直接通过AsyncRuntimeHandle::spawn运行Axum服务，ECS继续推进。
+        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件安装完成后STARTUP直接通过AsyncRuntimeHandle::spawn运行Axum服务，ECS继续推进。
         handler自行选择直接返回Response、使用专用channel/oneshot或发送领域事件。
-        DTO/UI仅将AxumPlugin作为基础设施依赖。业务plugin的领域依赖仅指向core和mecs。
-        沿用mecs调度实现及现有metadata。安装时将abort_control_system固定在RuntimePlugin::PRE_UPDATE；execution_system、inference_system和tool_execute_system仅接受UPDATE或POST_UPDATE，PRE_UPDATE及顺序待定的自定义schedule触发安装错误。
+        DTO/UI仅将AxumPlugin作为基础设施依赖。业务plugin的领域依赖仅指向core和Sekaio。
+        使用Sekaio的下一帧事件批次和显式系统注册。安装时将abort_control_system固定在Runtime::PRE_UPDATE；execution_system、inference_system和tool_execute_system仅接受UPDATE或POST_UPDATE，PRE_UPDATE及顺序待定的自定义schedule触发安装错误。
         同帧中止先清turn，再取消已受理的推理和仍待return的工具。业务System在执行前校验turn并拦截旧turn事件。
         Workspace仅在初始化schedule扫描目录；Installed探针以实际数据库提交watch取代Workspace YAML监控。创建和删除提交及Workspace状态变化沿各自统一入口更新公共视图。
         Agent Installed绑定组件和工具/任务集合探针；实际UI及存储SourcesInstalled后建立UI、设置和已提交记录的异步监控，SourcesClosing取消并等待真实monitor/worker退出，再退休视图。
@@ -84,8 +84,8 @@ shutdown_application(app: &mut App) -> Future<Output = Result<(), ComposeError>>
         ApplicationDraining私有组件区分应用关停与已受理的DeleteWorkspace；后者继续由原监督和reply完成。
         每个Workspace通过AsyncRuntimeHandle::spawn启动独立清理，顺序等待已取消的任务finish；所有任务成功后才等待database.wait_idle，经原oneshot返回database或错误。
         每轮对pending调用try_recv，持有已受理的清理Future直至完成。失败时保留ApplicationDraining实体及任务能力，返回ComposeError供后续显式重试。
-        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle、server.is_stopped且事件队列为空时调用begin_drain；否则异步等待1ms，调用app.fast_forward_tick推进到最近事件帧后继续循环，空队列仍推进普通帧。提交失败通过ComposeError返回。
-        停止受理后反复try_join，队列有事件时调用fast_forward_tick，空闲时异步等待1ms。执行器线程回收且队列为空后返回服务结果；join错误映射到runtime错误。
+        仅pending为空、Workspace实体集合为空、WorkspacePendingWork.is_idle、server.is_stopped且事件队列为空时调用begin_drain；否则异步等待1ms，调用app.tick处理下一批事件后继续循环。提交失败通过ComposeError返回。
+        停止受理后反复try_join，队列有事件时调用app.tick，空闲时异步等待1ms。执行器线程回收且队列为空后返回服务结果；join错误映射到runtime错误。
         调用Workspace探针Closing使来源失效，再关闭数据库连接。monitor独立于World和数据库连接运行，watch收到None后结束，AxumWorkGuard跟踪monitor的实际退出。
         World阶段移除已清理的Workspace并notify(Removed)，Axum停止时等待这些monitor guard释放。普通退出仅清理运行状态，保留目录和文件。
         等所有UI、配置、记录、模型监控和客户端prepare worker退出，再等待socket writer及AxumHandle真实停止，最后释放World运行设施。
@@ -133,7 +133,7 @@ Daemon
 ├── 进程全局tracing subscriber--Compose初始化，输出至stderr
 └── build_app
     ├── ApplicationOptions
-    ├── mecs Runtime / AsyncRuntime
+    ├── Sekaio Runtime / AsyncRuntime
     ├── Margatroid AxumPlugin
     │   └── Router集合、AxumHandle及共享退出跟踪
     └── 各领域Plugin
@@ -145,5 +145,5 @@ Daemon
 ├── 关闭新受理，通知Axum和Workspace停止
 ├── 保持World继续处理在途事件和异步任务结果
 ├── 等待领域真实收口及Axum/升级工作退出
-└── 最后释放mecs设施
+└── 最后释放Sekaio设施
 ```

@@ -1,5 +1,5 @@
 use crate::{AgentError, AgentErrorKind, AgentReadyState, AgentState, AgentWakeSlot};
-use core_plugin::{Component, Entity};
+use sekaio::{Component, Entity};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -10,6 +10,7 @@ use tokio::sync::watch;
 pub type AgentSessionPersistence =
     Arc<dyn Fn(Option<&str>) -> Result<(), AgentError> + Send + Sync>;
 
+#[derive(Component)]
 pub struct Agent {
     operations: crate::AgentQueue,
     memory_revision: Arc<std::sync::atomic::AtomicU64>,
@@ -183,4 +184,3 @@ impl std::fmt::Debug for Agent {
             .finish_non_exhaustive()
     }
 }
-impl Component for Agent {}

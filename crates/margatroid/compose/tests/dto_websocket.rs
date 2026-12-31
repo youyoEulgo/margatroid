@@ -1,12 +1,11 @@
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, WorldAgentExt};
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
+use sekaio::{AsyncRuntime, Runtime};
 use axum_plugin::{AxumHandle, AxumPlugin};
 use client_core::{ClientSelector, Clients, ConnectionId};
 use client_plugin::ClientPlugin;
 use config_core::{LogLevel, MargatroidConfig};
-use core_plugin::{App, Entity, World};
+use sekaio::{App, Entity, World};
 use dto_plugin::DtoPlugin;
 use futures_util::{SinkExt, StreamExt};
 use inference_core::{ActiveInference, InferenceHandle, InferenceRequest};
@@ -80,12 +79,12 @@ impl Harness {
         }
 
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(AxumPlugin::bind("127.0.0.1:0".parse().unwrap()))
-            .add_plugin(ClientPlugin::new())
-            .add_plugin(StoragePlugin::new())
-            .add_plugin(ExecutionPlugin::new());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        AxumPlugin::bind("127.0.0.1:0".parse().unwrap()).install(&mut app);
+        ClientPlugin::new().install(&mut app);
+        StoragePlugin::new().install(&mut app);
+        ExecutionPlugin::new().install(&mut app);
         app.world_mut().insert_resource(
             MargatroidConfig::new("127.0.0.1:0".parse().unwrap(), LogLevel::Info, None)
                 .unwrap()
@@ -167,8 +166,8 @@ impl Harness {
         let workspace_creates = Arc::new(Mutex::new(Vec::new()));
         let recorded = workspace_creates.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 recorded
                     .lock()
                     .unwrap()
@@ -179,8 +178,8 @@ impl Harness {
         let agent_starts = Arc::new(Mutex::new(Vec::new()));
         let recorded = agent_starts.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 recorded.lock().unwrap().extend(
                     world
                         .event_reader::<StartWorkspaceAgent<
@@ -196,8 +195,8 @@ impl Harness {
         let inference = Arc::new(Mutex::new(Vec::new()));
         let recorded = inference.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 recorded.lock().unwrap().extend(
                     world
                         .event_reader::<InferenceRequest>()
@@ -208,28 +207,29 @@ impl Harness {
             .on::<InferenceRequest>(),
         );
         if real_workspace {
-            app.add_plugin(agent_plugin::AgentPlugin::new(
+            agent_plugin::AgentPlugin::new(
                 app.world()
                     .get_resource::<agent_core::AgentUpdateContext>()
                     .unwrap()
                     .clone(),
-            ));
+            )
+            .install(&mut app);
             let root = app
                 .world_mut()
                 .remove_resource::<workspace_core::WorkspaceConfig>()
                 .unwrap()
                 .root;
-            app.add_plugin(workspace_plugin::WorkspacePlugin { root });
+            workspace_plugin::WorkspacePlugin { root }.install(&mut app);
         }
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));
-        app.add_plugin(DtoPlugin::new());
+        DtoPlugin::new().install(&mut app);
         notify_sources(app.world_mut(), agent, None);
-        app.add_plugin(ui_plugin::UiPlugin::new());
+        ui_plugin::UiPlugin::new().install(&mut app);
         if let Some((frames, events)) = counters {
             app.add_system(
-                RuntimePlugin::UPDATE,
-                core_plugin::system(move |_world: &mut World| {
+                Runtime::UPDATE,
+                sekaio::system(move |_world: &mut World| {
                     frames.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                     let _ = &events;
                 })
@@ -1815,7 +1815,7 @@ fn driver_ui_query_and_sync_follow_actual_source_and_recover_from_resource_error
 
 #[test]
 fn driver_ui_change_advances_an_idle_event_driven_world_without_polling_queries() {
-    use app_runtime_plugin::{AppRunExt, RuntimeHandle};
+    use sekaio::{AppRunExt, RuntimeHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut harness = Harness::new();
     harness
@@ -1900,7 +1900,7 @@ fn driver_ui_change_advances_an_idle_event_driven_world_without_polling_queries(
 
 #[test]
 fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_loop() {
-    use app_runtime_plugin::{AppRunExt, RuntimeHandle};
+    use sekaio::{AppRunExt, RuntimeHandle};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let frames = Arc::new(AtomicUsize::new(0));
     let outbound = Arc::new(AtomicUsize::new(0));
@@ -1981,7 +1981,7 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
 
 #[test]
 fn task_output_return_and_cleanup_reach_websocket_without_any_world_update_frames() {
-    use app_runtime_plugin::{AppRunExt, RuntimeHandle};
+    use sekaio::{AppRunExt, RuntimeHandle};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let frames = Arc::new(AtomicUsize::new(0));
     let events = Arc::new(AtomicUsize::new(0));
@@ -2120,7 +2120,7 @@ fn notify_sources(world: &mut World, owner: Entity, ui_path: Option<std::path::P
     );
     if !waits.is_empty() {
         world
-            .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
                 for wait in waits {
@@ -3247,7 +3247,7 @@ fn registered_and_new_starts_dispatch_actual_path_requests_and_duplicate_new_is_
 
 #[test]
 fn stop_resolves_created_agents_parent_task_id_and_waits_for_real_cleanup() {
-    use app_runtime_plugin::WorldEventExt;
+    use sekaio::WorldEventExt;
     let mut h = Harness::with_real_workspace();
     let tasks = h
         .app

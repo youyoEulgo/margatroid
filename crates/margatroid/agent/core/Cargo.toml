@@ -3,8 +3,11 @@ name = "agent_core"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
-core_plugin = { path = "../../../mecs/core_plugin" }
+sekaio = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 serde_json = { workspace = true }

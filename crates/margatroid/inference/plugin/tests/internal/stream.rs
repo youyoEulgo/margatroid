@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
 
-fn detached_world_sender() -> std::sync::Weak<app_runtime_plugin::RuntimeEventSender> {
+fn detached_world_sender() -> std::sync::Weak<sekaio::RuntimeEventSender> {
     std::sync::Weak::new()
 }
 
@@ -457,18 +457,11 @@ async fn cancellation_cleanup_budget_replies_error_and_keeps_real_join_active() 
 #[tokio::test]
 async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
     use agent_core::AgentWakeSlot;
-    use app_runtime_plugin::RuntimePlugin;
-    use core_plugin::App;
+    use sekaio::{App, Runtime};
 
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default());
-    app.add_system(
-        RuntimePlugin::UPDATE,
-        core_plugin::system(crate::system::inference_system)
-            .on::<InferenceSessionCommit>()
-            .on::<InferenceCleanupFinished>()
-            .on::<InferenceRequest>(),
-    );
+    Runtime::default().install(&mut app);
+    app.add_system(Runtime::UPDATE, crate::system::inference_system);
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());
@@ -543,7 +536,7 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
             .kind,
         Kind::ResponseInvalid
     );
-    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
     let mut waiting = Box::pin(AgentWakeSlot::wait(wake.clone()));
     assert!(waiting.as_mut().now_or_never().is_none());
 
@@ -614,24 +607,17 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
 #[tokio::test]
 async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events() {
     use agent_core::AgentWakeSlot;
-    use app_runtime_plugin::RuntimePlugin;
-    use core_plugin::App;
+    use sekaio::{App, Runtime};
 
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(async_runtime_plugin::AsyncRuntimePlugin);
+    Runtime::default().install(&mut app);
+    sekaio::AsyncRuntime::install(&mut app);
     let world = Arc::new(app.world().event_sender());
     app.world_mut().insert_resource(HttpRuntime {
         world,
         client: reqwest::Client::new(),
     });
-    app.add_system(
-        RuntimePlugin::UPDATE,
-        core_plugin::system(crate::system::inference_system)
-            .on::<InferenceSessionCommit>()
-            .on::<InferenceCleanupFinished>()
-            .on::<InferenceRequest>(),
-    );
+    app.add_system(Runtime::UPDATE, crate::system::inference_system);
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());
@@ -695,7 +681,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
         tokio::task::yield_now().await;
         app.tick();
         assert!(waiting.as_mut().now_or_never().is_none());
-        assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+        assert_eq!(app.world().event_snapshot().pending_event_count, 0);
     }
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -727,7 +713,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
     .await
     .unwrap();
     app.tick();
-    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
 }
 
 #[test]
@@ -3582,15 +3568,9 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
         "replaced-request",
         "closing",
     ] {
-        let mut app = core_plugin::App::new();
-        app.add_plugin(app_runtime_plugin::RuntimePlugin::default())
-            .add_system(
-                app_runtime_plugin::RuntimePlugin::UPDATE,
-                core_plugin::system(crate::system::inference_system)
-                    .on::<InferenceSessionCommit>()
-                    .on::<InferenceCleanupFinished>()
-                    .on::<InferenceRequest>(),
-            );
+        let mut app = sekaio::App::new();
+        sekaio::Runtime::default().install(&mut app);
+        app.add_system(sekaio::Runtime::UPDATE, crate::system::inference_system);
         let entity = app.world_mut().spawn();
         let component = Agent::new(entity, entity, "task".into(), std::env::temp_dir());
         let instance = component.instance().to_owned();

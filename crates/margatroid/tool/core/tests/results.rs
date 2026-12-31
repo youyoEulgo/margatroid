@@ -175,9 +175,9 @@ fn execution_limits_have_lua_memory_and_buffer_budgets_and_round_trip() {
 
 #[tokio::test]
 async fn execution_request_shares_single_claimable_oneshot_with_turn_identity() {
-    fn event<T: core_plugin::Event>() {}
+    fn event<T: sekaio::Event>() {}
     event::<ToolExecuteRequest>();
-    let agent = core_plugin::World::new().spawn();
+    let agent = sekaio::World::new().spawn();
     let (sender, receiver) = oneshot::channel();
     let request = ToolExecuteRequest::Registered {
         id: "task".into(),

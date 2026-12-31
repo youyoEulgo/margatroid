@@ -4,10 +4,10 @@ pub mod types;
 pub use error::ConfigError;
 pub use types::{CidrBlock, FileToolConfig, IngressPolicy, IngressRequest, LogLevel};
 
-use core_plugin::Resource;
+use sekaio::Resource;
 use std::net::SocketAddr;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Resource)]
 pub struct MargatroidConfig {
     server_bind: SocketAddr,
     ingress: IngressPolicy,
@@ -78,5 +78,3 @@ impl MargatroidConfig {
         self.log_filter.as_deref()
     }
 }
-
-impl Resource for MargatroidConfig {}

@@ -1,13 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use core_plugin::{Entity, Event, Resource};
+use sekaio::{Entity, Event, Resource};
 use tokio_util::sync::CancellationToken;
 use tool_resource_core::{ImportToolReply, ToolResourceError};
 
+#[derive(Resource)]
 pub(crate) struct ImportConfig {}
-
-impl Resource for ImportConfig {}
 
 pub(crate) struct ImportContext {
     pub owner: Entity,
@@ -43,7 +42,5 @@ impl From<tokio::task::JoinError> for ImportTaskError {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Event)]
 pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);
-
-impl Event for ImportResult {}

@@ -16,11 +16,10 @@ mod types;
 mod ui;
 
 use address::WorldAddressExt;
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimeHandle;
+use sekaio::{AsyncRuntimeHandle, Runtime, RuntimeHandle, WorldEventExt};
 use axum_plugin::{AppAxumExt, AxumHandle};
 use config_core::MargatroidConfig;
-use core_plugin::{App, Plugin};
+use sekaio::App;
 use types::*;
 
 #[derive(Default)]
@@ -30,8 +29,9 @@ impl DtoPlugin {
         Self
     }
 }
-impl Plugin for DtoPlugin {
-    fn build(self, app: &mut App) {
+impl DtoPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             app.world().contains_resource::<RuntimeHandle>()
                 && app.world().contains_resource::<AsyncRuntimeHandle>()
@@ -113,26 +113,16 @@ impl Plugin for DtoPlugin {
                 )
                 .with_state(state),
         )
-        .add_system(
-            RuntimePlugin::PRE_UPDATE,
-            core_plugin::system(system::workspace_root_system).on::<WorkspaceRootRequest>(),
-        )
-        .add_system(
-            RuntimePlugin::PRE_UPDATE,
-            core_plugin::system(system::model_routes_system).on::<ModelRoutesLoaded>(),
-        )
-        .add_system(
-            RuntimePlugin::PRE_UPDATE,
-            core_plugin::system(system::abort_control_system).on::<AbortTurnControl>(),
-        );
+        .add_system(Runtime::PRE_UPDATE, system::workspace_root_system)
+        .add_system(Runtime::PRE_UPDATE, system::model_routes_system)
+        .add_system(Runtime::PRE_UPDATE, system::abort_control_system);
     }
 }
 
 pub type TaskObserverBinder =
-    std::sync::Arc<dyn Fn(core_plugin::Entity, String, &tool_core::ToolTasks) + Send + Sync>;
-#[derive(Clone)]
+    std::sync::Arc<dyn Fn(sekaio::Entity, String, &tool_core::ToolTasks) + Send + Sync>;
+#[derive(Clone, sekaio::Resource)]
 pub struct TaskSyncInstaller(pub TaskObserverBinder);
-impl core_plugin::Resource for TaskSyncInstaller {}
 pub struct DtoSyncBindings {
     pub agent: agent_core::AgentUpdateContext,
     pub workspace: workspace_core::WorkspaceUpdateContext,
@@ -158,7 +148,7 @@ pub fn sync_bindings(clients: client_core::Clients) -> DtoSyncBindings {
 pub fn task_sync_binding(clients: client_core::Clients) -> TaskObserverBinder {
     use std::sync::{Arc, Mutex};
     let sources = Arc::new(Mutex::new(std::collections::BTreeMap::<
-        core_plugin::Entity,
+        sekaio::Entity,
         (
             tool_core::TaskUpdateContext,
             client_core::SyncContext<tool_core::AgentTaskSnapshot>,

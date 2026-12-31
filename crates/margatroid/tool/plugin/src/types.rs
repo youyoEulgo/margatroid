@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use app_runtime_plugin::RuntimeEventSender;
+use sekaio::RuntimeEventSender;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -14,7 +14,7 @@ use tool_resource_core::{RegisterToolsRequest, TaskReference, ToolEntry};
 #[derive(Clone)]
 pub(crate) struct ToolInvocation {
     pub id: String,
-    pub agent: core_plugin::Entity,
+    pub agent: sekaio::Entity,
     pub turn: Option<String>,
     pub alias: String,
     pub call_id: String,

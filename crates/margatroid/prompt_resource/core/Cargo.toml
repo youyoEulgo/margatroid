@@ -3,6 +3,9 @@ name = "prompt_resource_core"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "core"
+
 [dependencies]
 base64 = "0.22"
 serde_json = "1"

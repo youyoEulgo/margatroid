@@ -1,13 +1,13 @@
 # client_plugin
 
-`client_plugin` 在 mecs 中安装客户端登记与断连系统。
+`client_plugin` 在 Sekaio 中安装客户端登记与断连系统。
 登记成功后，`client_core` 的共享 `Clients` 槽位保存该连接的 `ClientIdentity`，身份在连接期间固定。
 
 `RegisterClient` 触发登记，`ClientDisconnected` 触发断连。同帧收到两类事件时先登记再断连。
 
 ## 核心入口
 
-- `ClientPlugin::new()` 使用 RuntimePlugin 的 UPDATE 调度。
+- `ClientPlugin::new()` 使用 Runtime 的 UPDATE 调度。
 - `with_schedule` 选择应用已建立的调度。
 - `RegisterClient` 携带请求标识、连接标识、客户端类型、可选名称和 oneshot 回复。
 - `ClientDisconnected` 驱动对应连接注册记录的幂等清理。
@@ -15,18 +15,18 @@
 ## 安装并登记一个连接
 
 下面延续网络入口已接受连接的流程。示例可放入依赖 `client_plugin`、
-`core_plugin`、`app_runtime_plugin` 和 Tokio 的包中。
+`sekaio` 和 Tokio 的包中。
 
 ```rust
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+use sekaio::{Runtime, WorldEventExt};
 use client_plugin::{ClientPlugin, Clients, RegisterClient};
-use core_plugin::App;
+use sekaio::App;
 use std::sync::{Arc, Mutex};
 
 fn main() {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(ClientPlugin::new());
+    Runtime::default().install(&mut app);
+    ClientPlugin::new().install(&mut app);
     let clients = app.world().get_resource::<Clients>().unwrap().clone();
     let (connection, _receiver, _cancel) = clients.allocate().unwrap();
     let (reply, mut result) = tokio::sync::oneshot::channel();

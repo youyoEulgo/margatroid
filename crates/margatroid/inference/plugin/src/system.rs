@@ -1,8 +1,13 @@
-use core_plugin::World;
+use sekaio::World;
 use inference_core::{ActiveInference, InferenceRequest};
 
 use crate::types::{InferenceCleanupFinished, InferenceSessionCommit};
 
+#[sekaio::system(on(
+    InferenceSessionCommit,
+    InferenceCleanupFinished,
+    InferenceRequest
+))]
 pub(crate) fn inference_system(world: &mut World) {
     let commits = world
         .event_reader::<InferenceSessionCommit>()

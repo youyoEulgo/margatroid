@@ -42,11 +42,11 @@ WorldToolResourceExt：工具入口扩展，公开trait
 ```text
 ToolResourcePlugin：工具路径登记插件
     schedule: String
-    impl Plugin for ToolResourcePlugin
-        build(self, app: &mut App)
+    impl ToolResourcePlugin
+        install(self, app: &mut App)
             行为：
                 检查异步设施，重复安装触发断言；
-                注册system(tool_resource_system).on::<ImportTool>().on::<ImportResult>()。
+                注册#[sekaio::system(on(ImportTool, ImportResult))] tool_resource_system。
 ```
 
 ## 函数

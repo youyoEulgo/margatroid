@@ -1,7 +1,7 @@
 # tool_core：共享任务模型
 
 `tool_core` 提供工具请求、回复、任务集合和资源清理控制。
-它依赖 mecs 的组件与事件基础设施，以及通用序列化、异步库；领域组合由 [tool_plugin](../plugin/README.md) 承担。
+它依赖 Sekaio 的组件与事件基础设施，以及通用序列化、异步库；领域组合由 [tool_plugin](../plugin/README.md) 承担。
 [依赖声明](Cargo.toml) 与 [公开导出](src/lib.rs) 是 Rust 接入的起点。
 
 ## 核心对象

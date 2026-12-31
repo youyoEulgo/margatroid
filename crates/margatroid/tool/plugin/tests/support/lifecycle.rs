@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use agent_core::{Agent, AgentState, AgentUpdateContext, WorldAgentExt};
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 use std::{path::PathBuf, sync::Arc};
 pub fn agent(
     _name: String,

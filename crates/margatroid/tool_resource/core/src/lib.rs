@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 
 pub use components::{RegistrationBinding, RegistrationId, Tools};
 pub use error::{ToolResourceError, ToolResourceErrorKind};

@@ -1,6 +1,6 @@
 use config_core::IngressRequest;
 use config_core::{CidrBlock, ConfigError, IngressPolicy, LogLevel, MargatroidConfig};
-use core_plugin::Resource;
+use sekaio::Resource;
 use std::net::{IpAddr, SocketAddr};
 
 fn config(bind: &str) -> MargatroidConfig {

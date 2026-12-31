@@ -2,7 +2,7 @@
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
-use core_plugin::{App, Entity};
+use sekaio::{App, Entity};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -209,15 +209,14 @@ async fn shutdown(app: &mut App) {
         .unwrap();
 }
 
-struct Delayed;
-impl core_plugin::Event for Delayed {}
+struct Started;
+impl sekaio::Event for Started {}
 struct FollowUp;
-impl core_plugin::Event for FollowUp {}
+impl sekaio::Event for FollowUp {}
 
 #[tokio::test]
-async fn shutdown_fast_forwards_delayed_events_after_startup_and_drains_follow_up() {
-    use app_runtime_plugin::RuntimePlugin;
-    use core_plugin::{World, system};
+async fn shutdown_drains_startup_events_and_next_tick_follow_up() {
+    use sekaio::{Runtime, World, system};
 
     let root = tempfile::tempdir().unwrap();
     prepare_root(root.path());
@@ -230,38 +229,38 @@ async fn shutdown_fast_forwards_delayed_events_after_startup_and_drains_follow_u
     let seen = Arc::new(Mutex::new(Vec::new()));
     let trace = seen.clone();
     app.add_system(
-        RuntimePlugin::STARTUP,
-        system(move |_: &mut World| {
+        Runtime::STARTUP,
+        system(move |world: &mut World| {
             trace.lock().unwrap().push("startup");
+            world.emit_event(Started);
         })
         .always(),
     );
     app.add_system(
-        RuntimePlugin::STARTUP,
-        system(|_: &mut World| panic!("delayed event reached startup")).on::<Delayed>(),
+        Runtime::STARTUP,
+        system(|_: &mut World| panic!("started event reached startup")).on::<Started>(),
     );
     let trace = seen.clone();
     app.add_system(
-        RuntimePlugin::UPDATE,
+        Runtime::UPDATE,
         system(move |world: &mut World| {
-            trace.lock().unwrap().push("delayed");
-            world.emit_event_after(FollowUp, u64::MAX);
+            trace.lock().unwrap().push("started");
+            world.emit_event(FollowUp);
         })
-        .on::<Delayed>(),
+        .on::<Started>(),
     );
     let trace = seen.clone();
     app.add_system(
-        RuntimePlugin::UPDATE,
+        Runtime::UPDATE,
         system(move |_: &mut World| trace.lock().unwrap().push("follow-up")).on::<FollowUp>(),
     );
-    app.world().emit_event_after(Delayed, u64::MAX);
     shutdown(&mut app).await;
-    assert_eq!(*seen.lock().unwrap(), ["startup", "delayed", "follow-up"]);
-    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    assert_eq!(*seen.lock().unwrap(), ["startup", "started", "follow-up"]);
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
 }
 
 #[tokio::test]
-async fn shutdown_fast_forwards_delayed_create_submitted_during_business_drain() {
+async fn shutdown_processes_create_submitted_during_business_drain() {
     let (root, mut app, workspace) = fixture().await;
     let database = app
         .world()
@@ -277,22 +276,19 @@ async fn shutdown_fast_forwards_delayed_create_submitted_during_business_drain()
         while database.is_accepting() {
             tokio::task::yield_now().await;
         }
-        emitter.emit_event_after(
-            CreateWorkspace {
-                address: "/late".into(),
-                alias: "Late".into(),
-                project_root,
-                reply: Arc::new(Mutex::new(Some(tx))),
-            },
-            u64::MAX,
-        );
+        emitter.emit_event(CreateWorkspace {
+            address: "/late".into(),
+            alias: "Late".into(),
+            project_root,
+            reply: Arc::new(Mutex::new(Some(tx))),
+        });
         drop(operation);
     });
     shutdown(&mut app).await;
     submit.await.unwrap();
     let created = rx.try_recv().unwrap().unwrap();
     assert!(!app.world().is_alive(created));
-    assert_eq!(app.world().event_snapshot().normal_event_count, 0);
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
 }
 
 #[tokio::test]

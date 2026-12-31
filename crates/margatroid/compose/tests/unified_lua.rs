@@ -1,9 +1,9 @@
 #![allow(dead_code)]
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, StopAgent};
-use app_runtime_plugin::WorldEventExt;
+use sekaio::WorldEventExt;
 use compose::{ApplicationOptions, build_app};
-use core_plugin::{App, Entity, World};
+use sekaio::{App, Entity, World};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -200,7 +200,7 @@ impl Harness {
         let (tx, mut rx) = oneshot::channel();
         self.app
             .world()
-            .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
                 let _ = tx.send(request.await);

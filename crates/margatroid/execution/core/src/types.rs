@@ -1,7 +1,7 @@
 #[derive(Clone, Debug)]
 pub enum ExecutionSource {
     Entity {
-        entity: core_plugin::Entity,
+        entity: sekaio::Entity,
         address: String,
         instance: Option<String>,
     },

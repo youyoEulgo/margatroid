@@ -1,5 +1,5 @@
 use crate::{ExecutionSource, Expression, Invocation};
-use core_plugin::{Entity, Resource};
+use sekaio::{Entity, Resource};
 use margatroid_message::MessageSequence;
 use serde_json::Value;
 use std::sync::{
@@ -153,12 +153,11 @@ pub struct MessageCall {
     pub reply: oneshot::Sender<Result<MessageSequence, MessageFailure>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct ExecutionGateway(
     Arc<dyn Fn(MessageCall) + Send + Sync>,
     Option<Arc<dyn Fn(HostCall) + Send + Sync>>,
 );
-impl Resource for ExecutionGateway {}
 impl ExecutionGateway {
     pub fn new(send: impl Fn(MessageCall) + Send + Sync + 'static) -> Self {
         Self(Arc::new(send), None)

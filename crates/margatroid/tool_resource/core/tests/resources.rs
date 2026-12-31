@@ -6,7 +6,7 @@ use tool_resource_core::{
     read_tool, ImportTool, ToolEntry, ToolResourceErrorKind as Kind, Tools, WorldToolResourceExt,
 };
 
-use core_plugin::World;
+use sekaio::World;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 

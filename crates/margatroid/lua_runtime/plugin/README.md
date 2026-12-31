@@ -5,7 +5,7 @@
 工具 runner 的执行监督入口见 [tool_plugin](../../tool/plugin/README.md)。
 [Cargo 清单](Cargo.toml) 展示依赖，[lib](src/lib.rs) 展示公开插件配置。
 
-停止系统由 `StopDriverLuaVm` 或 `StopResult` 触发，启动系统由 `StartDriverLuaVm` 或 `StartResult` 触发，退出系统由 `DriverLuaVmExited` 触发，日志回合查询系统由 `LookupDriverTurn` 触发。四个系统通过 `core_plugin::system(f).on::<E>()` 在同一调度中依次注册。
+停止系统由 `StopDriverLuaVm` 或 `StopResult` 触发，启动系统由 `StartDriverLuaVm` 或 `StartResult` 触发，退出系统由 `DriverLuaVmExited` 触发，日志回合查询系统由 `LookupDriverTurn` 触发。四个系统通过 `#[sekaio::system(on(E))] f` 在同一调度中依次注册。
 
 ## 围绕这些对象接入
 
@@ -26,19 +26,18 @@
 ## 从应用安装到启动回复
 
 完整应用安装见 [运行测试](tests/runtime.rs) 的 `Fixture::new`：
-先安装 `RuntimePlugin` 和 `AsyncRuntimePlugin`，
+先安装 `Runtime` 和 `AsyncRuntime`，
 随后使用下面的公开入口安装独立 VM 处理：
 
 ```rust
-use core_plugin::App;
+use sekaio::App;
 use lua_runtime_plugin::{LuaRuntimeConfig, LuaRuntimePlugin};
 
 fn install_lua_runtime(app: &mut App) {
-    app.add_plugin(
-        LuaRuntimePlugin::new()
-            .with_config(LuaRuntimeConfig::default())
-            .unwrap()
-    );
+    LuaRuntimePlugin::new()
+        .with_config(LuaRuntimeConfig::default())
+        .unwrap()
+        .install(app);
 }
 ```
 

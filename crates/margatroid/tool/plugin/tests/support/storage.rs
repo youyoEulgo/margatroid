@@ -1,7 +1,7 @@
 //! Real per-agent storage for tool host integration fixtures.
 use address::WorldAddressExt;
 
-pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &std::path::Path) {
+pub fn mount(world: &mut sekaio::World, agent: sekaio::Entity, root: &std::path::Path) {
     let directory = root.join(format!(
         "agent-storage-{}-{}",
         agent.index(),
@@ -24,7 +24,7 @@ pub fn mount(world: &mut core_plugin::World, agent: core_plugin::Entity, root: &
 
 /// Route this fixture's config actions to the mounted Agent's real storage.
 #[allow(dead_code)]
-pub fn config_gateway(world: &mut core_plugin::World, agent: core_plugin::Entity) {
+pub fn config_gateway(world: &mut sekaio::World, agent: sekaio::Entity) {
     use execution_core::{HostAction, HostOutput, MessageFailure, ExecutionGateway};
     use storage_core::{execute_storage, AgentStorage, StorageOperation, StorageValue};
 

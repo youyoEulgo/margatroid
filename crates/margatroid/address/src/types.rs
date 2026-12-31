@@ -62,7 +62,7 @@ impl fmt::Display for ParsedAddress {
 }
 
 /// File-resource roots only; constructing these paths performs no IO.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sekaio::Resource)]
 pub struct ResourceRoots {
     pub driver: PathBuf,
     pub tool: PathBuf,
@@ -89,7 +89,6 @@ impl ResourceRoots {
         }
     }
 }
-impl core_plugin::Resource for ResourceRoots {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceQuery {

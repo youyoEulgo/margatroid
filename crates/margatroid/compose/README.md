@@ -18,7 +18,7 @@ fn create_backend(
     resource_root: PathBuf,
     data_root: PathBuf,
     runner_path: PathBuf,
-) -> Result<core_plugin::App, compose::ComposeError> {
+) -> Result<sekaio::App, compose::ComposeError> {
     build_app(ApplicationOptions { resource_root, data_root, runner_path })
 }
 ```
@@ -33,12 +33,12 @@ fn create_backend(
 
 ## 运行与退出
 
-`build_app` 返回 `core_plugin::App`。宿主通过 `AppRunExt` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，Execution、工具和推理在后续调度受理。
+`build_app` 返回 `sekaio::App`。宿主通过 `AppRunExt` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，Execution、工具和推理在后续调度受理。
 
 同步运行循环返回后，在启用time driver的Tokio运行时中等待关闭完成。同步宿主可使用以下函数：
 
 ```rust,no_run
-fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::Error>> {
+fn close_backend(app: &mut sekaio::App) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -49,7 +49,7 @@ fn close_backend(app: &mut core_plugin::App) -> Result<(), Box<dyn std::error::E
 
 `shutdown_app` 关闭HTTP受理门，持续推进World，依次等待初始化加载、Workspace与Agent创建交接、工具和推理监督、来源监控及数据库关闭。返回的 `ComposeError` 包含领域、路径和错误说明，宿主可据此呈现退出状态并继续监督清理。
 
-退出时先执行一次普通 `tick`。宿主首次推进也遵循启动帧时序，延迟事件留到目标帧处理。之后按 `EventDriven` 方式直接快进到最近的事件帧，处理退出前排队、退出期间异步提交的事件及其后续事件。快进仅跨过空闲帧，业务清理、任务和数据库操作均等待实际完成。
+退出时先执行一次普通 `tick`，确保尚未启动的应用完成启动帧。之后逐帧处理待投递的事件，包括关机期间已受理的异步操作产生的事件和后续事件。`pending_event_count` 只描述待投递批次，不能代替业务清理和异步执行器退出检查。
 
 ## 装配中的对象关系
 

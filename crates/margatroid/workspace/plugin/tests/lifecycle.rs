@@ -1,9 +1,6 @@
 use address::WorldAddressExt;
 use agent_core::Agent;
-use app_runtime_plugin::RuntimePlugin;
-use app_runtime_plugin::WorldEventExt;
-use async_runtime_plugin::{AsyncRuntimePlugin, Reply};
-use core_plugin::{App, Entity, Resource, World};
+use sekaio::{App, AsyncRuntime, Entity, Reply, Resource, Runtime, World, WorldEventExt};
 use serde_json::json;
 use std::{
     fs,
@@ -42,7 +39,7 @@ struct DespawnFakeAgent {
     entity: Entity,
     reply: Reply<()>,
 }
-impl core_plugin::Event for DespawnFakeAgent {}
+impl sekaio::Event for DespawnFakeAgent {}
 fn despawn_fake_agents(world: &mut World) {
     let requests = world
         .event_reader::<DespawnFakeAgent>()
@@ -56,18 +53,18 @@ fn despawn_fake_agents(world: &mut World) {
 }
 fn app(root: &Path) -> App {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(despawn_fake_agents).on::<DespawnFakeAgent>(),
-        )
-        .add_plugin(AsyncRuntimePlugin);
+    Runtime::default().install(&mut app);
+    app.add_system(
+        Runtime::UPDATE,
+        sekaio::system(despawn_fake_agents).on::<DespawnFakeAgent>(),
+    );
+    AsyncRuntime::install(&mut app);
     app.world_mut().insert_resource(Captured::default());
-    app.add_plugin(WorkspacePlugin { root: root.into() })
-        .add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(capture_tools).on::<ToolExecuteRequest>(),
-        );
+    WorkspacePlugin { root: root.into() }.install(&mut app);
+    app.add_system(
+        Runtime::UPDATE,
+        sekaio::system(capture_tools).on::<ToolExecuteRequest>(),
+    );
     app
 }
 fn until(app: &mut App, mut condition: impl FnMut(&App) -> bool) {
@@ -984,7 +981,7 @@ fn draining_runtime_releases_work_and_rejects_mutations_without_deleting() {
     let mut app = app(root.path());
     let workspace = loaded(&mut app, "/demo");
     app.world_mut()
-        .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
         .unwrap()
         .begin_drain();
     let (sender, mut rx) = reply();

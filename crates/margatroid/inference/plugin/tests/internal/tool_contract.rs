@@ -1,8 +1,6 @@
 use super::*;
 use address::WorldAddressExt;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use lua_runtime_core::{DriverLuaVmInstance, DriverWakeSlot};
 use tool_resource_core::ToolEntry;
 
@@ -13,13 +11,14 @@ fn fixture(url: String, format: &str) -> (App, Entity) {
         selected.provider = "anthropic".into();
     }
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(crate::InferencePlugin {
-            schedule: RuntimePlugin::UPDATE.into(),
-            path: None,
-            routes: inference_core::ModelRoutes::new(BTreeMap::from([("route".into(), selected)])),
-        });
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    crate::InferencePlugin {
+        schedule: Runtime::UPDATE.into(),
+        path: None,
+        routes: inference_core::ModelRoutes::new(BTreeMap::from([("route".into(), selected)])),
+    }
+    .install(&mut app);
     let agent = app.world_mut().spawn();
     app.world_mut().insert_component(
         agent,

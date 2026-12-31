@@ -1,9 +1,7 @@
 #[path = "../../tests/fixture.rs"]
 mod process_fixture;
 use address::WorldAddressExt;
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::{AsyncRuntimeHandle, AsyncRuntimePlugin, Reply};
-use core_plugin::{App, Entity, World};
+use sekaio::{App, AsyncRuntime, AsyncRuntimeHandle, Entity, Reply, Runtime, World, WorldEventExt};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
 use execution_core::{
@@ -27,13 +25,13 @@ struct HostRecord {
 }
 
 struct FixtureHostCall(Mutex<Option<HostCall>>);
-impl core_plugin::Event for FixtureHostCall {}
+impl sekaio::Event for FixtureHostCall {}
 
 struct LookupWake {
     instance: DriverLuaVmInstance,
     reply: Reply<Option<Arc<Mutex<DriverWakeSlot>>>>,
 }
-impl core_plugin::Event for LookupWake {}
+impl sekaio::Event for LookupWake {}
 
 fn lookup_wake(world: &mut World) {
     for request in world.event_reader::<LookupWake>() {
@@ -57,13 +55,16 @@ struct Fixture {
 impl Fixture {
     fn new(config: LuaRuntimeConfig) -> Self {
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_system(
-                RuntimePlugin::PRE_UPDATE,
-                core_plugin::system(lookup_wake).on::<LookupWake>(),
-            )
-            .add_plugin(LuaRuntimePlugin::new().with_config(config).unwrap());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        app.add_system(
+            Runtime::PRE_UPDATE,
+            sekaio::system(lookup_wake).on::<LookupWake>(),
+        );
+        LuaRuntimePlugin::new()
+            .with_config(config)
+            .unwrap()
+            .install(&mut app);
         let owner = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -161,8 +162,8 @@ impl Fixture {
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = host_calls.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 for event in world.event_reader::<FixtureHostCall>() {
                     let call = event.0.lock().unwrap().take().unwrap();
                     let ExecutionSource::Entity {
@@ -224,8 +225,8 @@ impl Fixture {
         let exits = Arc::new(Mutex::new(Vec::new()));
         let recorded = exits.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 recorded.lock().unwrap().extend(
                     world
                         .event_reader::<DriverLuaVmExited>()

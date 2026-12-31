@@ -10,9 +10,7 @@ mod types;
 use std::path::Path;
 use std::time::Duration;
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimeHandle;
-use core_plugin::{App, Plugin};
+use sekaio::{App, AsyncRuntimeHandle, Runtime, RuntimeHandle, WorldEventExt};
 use inference_core::{InferenceError, ModelRoutes};
 
 use types::HttpRuntime;
@@ -26,7 +24,7 @@ pub struct InferencePlugin {
 impl InferencePlugin {
     pub fn open(path: &Path) -> Result<Self, InferenceError> {
         Ok(Self {
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
             routes: handler::load_model_routes(path)?,
             path: Some(std::path::absolute(path).map_err(|_| {
                 InferenceError::new(
@@ -43,8 +41,9 @@ impl InferencePlugin {
     }
 }
 
-impl Plugin for InferencePlugin {
-    fn build(self, app: &mut App) {
+impl InferencePlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         if !app.world().contains_resource::<client_core::Clients>() {
             app.world_mut()
                 .insert_resource(client_core::Clients::default());
@@ -52,24 +51,24 @@ impl Plugin for InferencePlugin {
 
         assert!(
             app.world().contains_resource::<RuntimeHandle>(),
-            "RuntimePlugin required by InferencePlugin"
+            "Runtime required by InferencePlugin"
         );
         assert!(
             app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntimePlugin required by InferencePlugin"
+            "AsyncRuntime required by InferencePlugin"
         );
         assert!(
             !app.world().contains_resource::<HttpRuntime>(),
             "InferencePlugin already installed"
         );
         assert!(
-            app.contains_schedule(&self.schedule),
+            app.contains_schedule(self.schedule.as_str()),
             "InferencePlugin schedule missing"
         );
         assert!(
             matches!(
                 self.schedule.as_str(),
-                RuntimePlugin::UPDATE | RuntimePlugin::POST_UPDATE
+                Runtime::UPDATE | Runtime::POST_UPDATE
             ),
             "InferencePlugin must run in UPDATE or POST_UPDATE after abort control"
         );
@@ -87,12 +86,6 @@ impl Plugin for InferencePlugin {
         let world = std::sync::Arc::new(app.world().event_sender());
         app.world_mut()
             .insert_resource(HttpRuntime { world, client });
-        app.add_system(
-            &self.schedule,
-            core_plugin::system(system::inference_system)
-                .on::<types::InferenceSessionCommit>()
-                .on::<types::InferenceCleanupFinished>()
-                .on::<inference_core::InferenceRequest>(),
-        );
+        app.add_system(self.schedule.as_str(), system::inference_system);
     }
 }

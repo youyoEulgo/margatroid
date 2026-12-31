@@ -15,9 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::AgentState;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tool_core::{
@@ -80,13 +78,12 @@ impl Fixture {
             wrapper
         };
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(
-                ToolPlugin::new()
-                    .with_runner_path(runner)
-                    .with_limits(limits),
-            );
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        ToolPlugin::new()
+            .with_runner_path(runner)
+            .with_limits(limits)
+            .install(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -2059,11 +2056,7 @@ fn test_probe<T>() -> std::sync::Arc<dyn Fn(T) + Send + Sync> {
     std::sync::Arc::new(|_| {})
 }
 
-fn sibling_agent(
-    f: &mut Fixture,
-    name: &str,
-    workspace: core_plugin::Entity,
-) -> core_plugin::Entity {
+fn sibling_agent(f: &mut Fixture, name: &str, workspace: sekaio::Entity) -> sekaio::Entity {
     let agent = f.app.world_mut().spawn();
     let address = f
         .app

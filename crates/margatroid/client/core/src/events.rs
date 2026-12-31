@@ -1,12 +1,12 @@
 use crate::ConnectionId;
 use crate::{ClientError, RegisteredClient};
-use core_plugin::Event;
+use sekaio::Event;
 
 pub type ClientRegistrationReply = std::sync::Arc<
     std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<RegisteredClient, ClientError>>>>,
 >;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct RegisterClient {
     pub id: String,
     pub connection_id: ConnectionId,
@@ -14,9 +14,7 @@ pub struct RegisterClient {
     pub name: Option<String>,
     pub reply: ClientRegistrationReply,
 }
-impl Event for RegisterClient {}
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Event)]
 pub struct ClientDisconnected {
     pub connection_id: ConnectionId,
 }
-impl Event for ClientDisconnected {}

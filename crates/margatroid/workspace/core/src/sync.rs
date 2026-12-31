@@ -1,9 +1,9 @@
 use crate::WorkspaceUpdateKind;
-use core_plugin::{Entity, Resource, World};
+use sekaio::{Entity, Resource, World};
 use std::sync::Arc;
 
 type WorkspacePublisher = Arc<dyn Fn(&mut World, Entity, WorkspaceUpdateKind) + Send + Sync>;
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct WorkspaceUpdateContext {
     publish: WorkspacePublisher,
 }
@@ -19,7 +19,6 @@ impl WorkspaceUpdateContext {
         (self.publish)(world, owner, kind)
     }
 }
-impl Resource for WorkspaceUpdateContext {}
 impl std::fmt::Debug for WorkspaceUpdateContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkspaceUpdateContext")

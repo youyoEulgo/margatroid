@@ -4,6 +4,9 @@ version.workspace = true
 edition = "2021"
 default-run = "margatroid"
 
+[package.metadata.sekaio]
+role = "app"
+
 [[bin]]
 name = "margatroid"
 path = "src/main.rs"
@@ -11,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 tracing = "0.1"
 compose = { path = "../../crates/margatroid/compose" }
-app_runtime_plugin = { path = "../../crates/mecs/app_runtime_plugin" }
+sekaio = { workspace = true }
 axum_plugin = { path = "../../crates/margatroid/axum_plugin" }
 tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
 tokio = { workspace = true }

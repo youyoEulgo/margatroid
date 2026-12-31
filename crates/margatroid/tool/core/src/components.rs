@@ -1,10 +1,8 @@
 use crate::sync::update_task;
 use crate::types::lock;
 use crate::{TaskChangeObserver, TaskRetireObserver, TaskSnapshotSource, TaskUpdateContext};
-use crate::{
-    TaskListEntry, TaskReadResult, ToolError, ToolErrorKind, ToolTaskHandle, ToolTaskSnapshot,
-};
-use core_plugin::Component;
+use crate::{TaskListEntry, TaskReadResult, ToolError, ToolErrorKind, ToolTaskHandle, ToolTaskSnapshot};
+use sekaio::Component;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{
@@ -12,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Component)]
 pub struct ToolTasks {
     shared: Arc<TaskSetShared>,
     updates: TaskUpdateContext,
@@ -200,7 +198,6 @@ impl Default for ToolTasks {
         Self::new()
     }
 }
-impl Component for ToolTasks {}
 
 pub(crate) struct TaskSetShared {
     pub(crate) entries: Mutex<BTreeMap<String, ToolTaskHandle>>,

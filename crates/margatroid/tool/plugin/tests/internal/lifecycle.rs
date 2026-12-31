@@ -5,9 +5,7 @@ use crate::test_support;
 use std::sync::{Arc, Mutex};
 
 use agent_core::AgentState;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, World};
+use sekaio::{App, AsyncRuntime, Runtime, World};
 use serde_json::json;
 use tokio::sync::oneshot;
 use tool_core::{ToolExecuteRequest, ToolTasks};
@@ -89,24 +87,24 @@ fn missing_agent_returns_an_aborted_correlated_result() {
 #[test]
 fn installation_accepts_only_schedules_after_abort_processing() {
     for schedule in [
-        RuntimePlugin::UPDATE,
-        RuntimePlugin::POST_UPDATE,
-        RuntimePlugin::PRE_UPDATE,
-        RuntimePlugin::STARTUP,
+        Runtime::UPDATE,
+        Runtime::POST_UPDATE,
+        Runtime::PRE_UPDATE,
+        Runtime::STARTUP,
         "custom",
     ] {
         let installed = std::panic::catch_unwind(|| {
             let mut app = App::new();
-            app.add_plugin(RuntimePlugin::default())
-                .add_plugin(AsyncRuntimePlugin);
+            Runtime::default().install(&mut app);
+            AsyncRuntime::install(&mut app);
             if schedule == "custom" {
-                app.add_schedule(schedule.to_owned());
+                app.add_schedule(schedule);
             }
-            app.add_plugin(ToolPlugin::new().with_schedule(schedule));
+            ToolPlugin::new().with_schedule(schedule).install(&mut app);
         });
         assert_eq!(
             installed.is_ok(),
-            matches!(schedule, RuntimePlugin::UPDATE | RuntimePlugin::POST_UPDATE),
+            matches!(schedule, Runtime::UPDATE | Runtime::POST_UPDATE),
             "schedule: {schedule}"
         );
     }
@@ -125,9 +123,9 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(ToolPlugin::new());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        ToolPlugin::new().install(&mut app);
         let agent = app.world_mut().spawn();
         storage_fixture::mount(app.world_mut(), agent, root.path());
         app.world_mut().insert_component(
@@ -215,7 +213,7 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
 }
 
 fn test_tasks() -> tool_core::ToolTasks {
-    let mut app = core_plugin::App::new();
+    let mut app = sekaio::App::new();
     let _owner = app.world_mut().spawn();
     tool_core::ToolTasks::new()
 }

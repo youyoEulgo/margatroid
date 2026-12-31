@@ -23,14 +23,14 @@
 UiPlugin：静态资源插件
     schedule: String--仅保存阶段名，System注册表保持原状
     new() -> Self
-        行为：使用RuntimePlugin::UPDATE作为阶段名。
+        行为：使用Runtime::UPDATE作为阶段名。
     with_schedule(mut self, schedule: impl Into<String>) -> Self
         行为：保存传入的阶段名并返回自身。
     router() -> axum::Router
         行为：提供根路径、显式/assets/{*path}静态资源路由及原静态资源fallback，handler直接返回原生Response，完成自有State装配后返回Router<()>。
             /assets是平台JS/CSS的保留前缀，优先于DTO文件路由/{workspace}/{*path}匹配；/ws由DTO精确路由处理，静态fallback只查内嵌资源。
-    impl Plugin for UiPlugin
-        build(self, app: &mut App)
+    impl UiPlugin
+        install(self, app: &mut App)
             行为：World已有UiPluginInstalled时panic，否则插入安装标记，调用app.add_axum_routes(Self::router())。
     impl Default for UiPlugin
         default() -> Self
@@ -92,7 +92,7 @@ StreamEntry：继承ConversationEntry--tag?: AgentTag | null、lastSequence: num
 
 ```text
 AxumPlugin（Margatroid基础设施）
-└── UiPlugin::build注册的原生Router
+└── UiPlugin::install注册的原生Router
     └── 嵌入资源handler -> Response
 
 浏览器Workbench

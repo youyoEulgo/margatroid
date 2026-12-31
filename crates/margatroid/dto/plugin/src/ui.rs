@@ -3,10 +3,10 @@ use agent_core::Agent;
 use agent_driver_core::{
     DriverUiBundle, DriverUiError, DriverUiState, open_driver_ui_watch, run_driver_ui_monitor,
 };
-use async_runtime_plugin::AsyncRuntimeHandle;
+use sekaio::AsyncRuntimeHandle;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use client_core::ClientFrame;
-use core_plugin::World;
+use sekaio::World;
 use futures_util::FutureExt;
 use margatroid_protocol::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,7 +109,7 @@ pub(crate) fn agent_ui(
 }
 pub(crate) fn refresh_ui_watch(
     world: &mut World,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
     ui_path: Option<std::path::PathBuf>,
 ) -> Vec<agent_core::AgentObservationWait> {
     let state = world.get_resource::<DtoState>().unwrap().clone();
@@ -233,7 +233,7 @@ pub(crate) fn refresh_ui_watch(
 
 pub(crate) fn stop_ui_watch(
     world: &mut World,
-    entity: core_plugin::Entity,
+    entity: sekaio::Entity,
 ) -> Vec<agent_core::AgentObservationWait> {
     if let Some(slot) = world
         .get_resource_mut::<SyncObservations>()

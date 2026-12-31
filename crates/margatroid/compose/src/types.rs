@@ -16,5 +16,5 @@ pub(crate) struct ApplicationParts {
     pub workspace: WorkspacePlugin,
 }
 
+#[derive(sekaio::Component)]
 pub(crate) struct ApplicationDraining;
-impl core_plugin::Component for ApplicationDraining {}

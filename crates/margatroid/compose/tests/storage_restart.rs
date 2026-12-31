@@ -2,7 +2,7 @@
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
 use compose::{ApplicationOptions, build_app};
-use core_plugin::{App, Entity};
+use sekaio::{App, Entity};
 use execution_core::{Expression, HostAction, ExecutionSource, MessageAction, ExecutionGateway};
 use serde_json::{Value, json};
 use std::{

@@ -1,9 +1,7 @@
 use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
 use axum_plugin::AxumPlugin;
 use config_core::LogLevel;
-use core_plugin::App;
+use sekaio::{App, AsyncRuntime, Runtime};
 use std::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -105,27 +103,26 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
         .insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
     app.world_mut().insert_resource(clients);
     let bind = config.config().server_bind();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin);
-    app.add_plugin(AxumPlugin::bind(bind))
-        .add_plugin(config)
-        .add_plugin(client_plugin::ClientPlugin::new())
-        .add_plugin(tool_resource_plugin::ToolResourcePlugin::new())
-        .add_plugin(wrapper_resource_plugin::WrapperResourcePlugin::new())
-        .add_plugin(inference)
-        .add_plugin(
-            tool_plugin::ToolPlugin::new()
-                .with_task_observer(task_sync)
-                .with_runner_path(options.runner_path)
-                .with_limits(tool_limits),
-        )
-        .add_plugin(storage_plugin::StoragePlugin::new())
-        .add_plugin(lua_runtime_plugin::LuaRuntimePlugin::new())
-        .add_plugin(execution_plugin::ExecutionPlugin::new())
-        .add_plugin(agent_plugin::AgentPlugin::new(agent_sync))
-        .add_plugin(workspace)
-        .add_plugin(dto_plugin::DtoPlugin::new())
-        .add_plugin(ui_plugin::UiPlugin::default());
+    Runtime::default().install(app);
+    AsyncRuntime::install(app);
+    AxumPlugin::bind(bind).install(app);
+    config.install(app);
+    client_plugin::ClientPlugin::new().install(app);
+    tool_resource_plugin::ToolResourcePlugin::new().install(app);
+    wrapper_resource_plugin::WrapperResourcePlugin::new().install(app);
+    inference.install(app);
+    tool_plugin::ToolPlugin::new()
+        .with_task_observer(task_sync)
+        .with_runner_path(options.runner_path)
+        .with_limits(tool_limits)
+        .install(app);
+    storage_plugin::StoragePlugin::new().install(app);
+    lua_runtime_plugin::LuaRuntimePlugin::new().install(app);
+    execution_plugin::ExecutionPlugin::new().install(app);
+    agent_plugin::AgentPlugin::new(agent_sync).install(app);
+    workspace.install(app);
+    dto_plugin::DtoPlugin::new().install(app);
+    ui_plugin::UiPlugin::default().install(app);
     Ok(())
 }
 
@@ -139,8 +136,8 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
     server.request_shutdown();
     type DrainReply =
         tokio::sync::oneshot::Receiver<Result<workspace_core::WorkspaceDatabase, String>>;
-    let mut pending: Vec<(core_plugin::Entity, std::path::PathBuf, DrainReply)> = Vec::new();
-    // Shutdown may drive the startup frame. Keep delayed events out of it.
+    let mut pending: Vec<(sekaio::Entity, std::path::PathBuf, DrainReply)> = Vec::new();
+    // Run startup if necessary before checking producers and pending event batches.
     app.tick();
     loop {
         for entity in app.world().query_with::<Workspace>().result() {
@@ -176,7 +173,7 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
             let (tx, rx) = tokio::sync::oneshot::channel();
             let path = database.path().to_path_buf();
             app.world()
-                .get_resource::<async_runtime_plugin::AsyncRuntimeHandle>()
+                .get_resource::<sekaio::AsyncRuntimeHandle>()
                 .unwrap()
                 .spawn(async move {
                     let mut failure = None;
@@ -232,26 +229,27 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
             .world()
             .get_resource::<workspace_core::WorkspacePendingWork>()
             .is_none_or(|work| work.is_idle());
+        // An empty event batch is not enough: an admitted producer may still publish work.
         if pending.is_empty()
             && app.world().query_with::<Workspace>().result().is_empty()
             && producers_idle
             && server.is_stopped()
-            && app.world().event_snapshot().normal_event_count == 0
+            && app.world().event_snapshot().pending_event_count == 0
         {
             let runtime = app
                 .world_mut()
-                .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+                .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
                 .unwrap();
             runtime.begin_drain();
             loop {
                 let joined = app
                     .world_mut()
-                    .get_resource_mut::<async_runtime_plugin::AsyncRuntimeHandle>()
+                    .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
                     .unwrap()
                     .try_join()
                     .map_err(|e| ComposeError::new("runtime", "", e.to_string()))?;
-                if app.world().event_snapshot().normal_event_count != 0 {
-                    app.fast_forward_tick();
+                if app.world().event_snapshot().pending_event_count != 0 {
+                    app.tick();
                 } else if joined {
                     break;
                 } else {
@@ -264,7 +262,7 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
                 .map_err(|e| ComposeError::new("axum", "", e.to_string()));
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        app.fast_forward_tick();
+        app.tick();
     }
 }
 

@@ -3,12 +3,13 @@ name = "compose"
 version.workspace = true
 edition = "2024"
 
+[package.metadata.sekaio]
+role = "compose"
+
 [dependencies]
 address = { path = "../address" }
 client_core = { path = "../client/core" }
-core_plugin = { path = "../../mecs/core_plugin" }
-app_runtime_plugin = { path = "../../mecs/app_runtime_plugin" }
-async_runtime_plugin = { path = "../../mecs/async_runtime_plugin" }
+sekaio = { workspace = true, features = ["async"] }
 tracing-subscriber = { workspace = true }
 axum_plugin = { path = "../axum_plugin" }
 config_core = { path = "../config/core" }

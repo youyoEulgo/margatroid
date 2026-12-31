@@ -1,6 +1,6 @@
 # inference_core
 
-`inference_core` 提供厂商通用的推理消息、请求、结果与生命周期控制类型，适合 Rust 调用方、领域桥接和模型配置观察者接入。包依赖为 mecs `core_plugin`、Serde 与 Tokio；HTTP 执行由 [inference_plugin](../plugin/README.md) 装配。
+`inference_core` 提供厂商通用的推理消息、请求、结果与生命周期控制类型，适合 Rust 调用方、领域桥接和模型配置观察者接入。包依赖为 `sekaio`、Serde 与 Tokio；HTTP 执行由 [inference_plugin](../plugin/README.md) 装配。
 
 ## 核心对象
 

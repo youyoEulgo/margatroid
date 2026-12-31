@@ -1,7 +1,7 @@
 use crate::types::*;
 use agent_core::WorldAgentExt;
 use client_core::{ClientDisconnected, ClientFrame, ClientIdentity, ConnectionId};
-use core_plugin::{Entity, World};
+use sekaio::{Entity, World};
 use futures_util::{
     FutureExt,
     stream::{FuturesUnordered, StreamExt},
@@ -323,7 +323,7 @@ fn dispatch_payload(state: &DtoState, payload: DtoPayload) {
     }
 }
 trait IntoEvent: Sized {
-    type Event: core_plugin::Event;
+    type Event: sekaio::Event;
     fn into_event(self, state: &DtoState) -> Result<Self::Event, ()>;
 }
 fn dispatch<T: IntoEvent>(state: &DtoState, request: T) {
@@ -1169,7 +1169,7 @@ pub(crate) async fn workspace_file_handler(
         let axum::extract::Path((workspace, path)) = path.map_err(|_| Status::BAD_REQUEST)?;
         address::Address::validate(&workspace).map_err(|_| Status::BAD_REQUEST)?;
         validate_workspace_file_path(&path)?;
-        let (reply, rx) = async_runtime_plugin::Reply::channel();
+        let (reply, rx) = sekaio::Reply::channel();
         state
             .events
             .send_event(WorkspaceRootRequest { workspace, reply });

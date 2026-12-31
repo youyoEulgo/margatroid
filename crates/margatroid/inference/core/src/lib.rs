@@ -3,12 +3,12 @@ mod error;
 mod events;
 mod types;
 pub use components::{ActiveInference, AgentInferenceConfig};
-use core_plugin::Resource;
+use sekaio::Resource;
 pub use error::{InferenceError, InferenceErrorKind};
 pub use events::{InferenceReply, InferenceRequest};
 use std::collections::BTreeMap;
 pub use types::*;
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Resource)]
 pub struct ModelRoutes {
     entries: BTreeMap<String, ModelRoute>,
 }
@@ -34,34 +34,31 @@ impl ModelRoutes {
         self.entries.get(id)
     }
 }
-impl Resource for ModelRoutes {}
 
 /// Optional adapter-side preparation of an owned inference input. Does not
 /// mutate the stored message or change the public request representation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Resource)]
 pub struct InputPreparation(pub fn(&mut InferenceMessage));
-impl Resource for InputPreparation {}
 
 pub use components::PublicModelInfo;
 pub type ModelChanged = std::sync::Arc<dyn Fn(Option<PublicModelInfo>) + Send + Sync>;
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct ModelObserverFactory {
-    bind: std::sync::Arc<dyn Fn(core_plugin::Entity) -> ModelChanged + Send + Sync>,
+    bind: std::sync::Arc<dyn Fn(sekaio::Entity) -> ModelChanged + Send + Sync>,
 }
 impl ModelObserverFactory {
-    pub fn new(bind: impl Fn(core_plugin::Entity) -> ModelChanged + Send + Sync + 'static) -> Self {
+    pub fn new(bind: impl Fn(sekaio::Entity) -> ModelChanged + Send + Sync + 'static) -> Self {
         Self {
             bind: std::sync::Arc::new(bind),
         }
     }
-    pub fn for_owner(&self, owner: core_plugin::Entity) -> ModelChanged {
+    pub fn for_owner(&self, owner: sekaio::Entity) -> ModelChanged {
         (self.bind)(owner)
     }
 }
-impl Resource for ModelObserverFactory {}
 
 /// File operations supplied by the inference plugin; this resource never caches file contents.
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct ModelConfigFile {
     path: std::path::PathBuf,
     read: std::sync::Arc<dyn Fn() -> ModelConfigFuture<String> + Send + Sync>,
@@ -97,4 +94,3 @@ impl ModelConfigFile {
         (self.replace)(content).await
     }
 }
-impl Resource for ModelConfigFile {}

@@ -41,7 +41,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_record_and_ui_monitors_finish_without_another_tick() {
         use crate::{records, types::SyncObservations, ui};
-        use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
+        use sekaio::{Runtime, WorldEventExt};
 
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
@@ -50,10 +50,10 @@ mod tests {
             "value=1\n",
         )
         .unwrap();
-        let mut app = core_plugin::App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(async_runtime_plugin::AsyncRuntimePlugin)
-            .add_plugin(axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()));
+        let mut app = sekaio::App::new();
+        Runtime::default().install(&mut app);
+        sekaio::AsyncRuntime::install(&mut app);
+        axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()).install(&mut app);
         let lifetime = app
             .world()
             .get_resource::<axum_plugin::AxumHandle>()
@@ -87,7 +87,7 @@ mod tests {
         app.world_mut().insert_component(entity, address);
         app.world_mut().insert_component(entity, storage.clone());
         assert!(records::refresh_record_watch(app.world_mut(), entity).is_empty());
-        let completion = |world: &core_plugin::World| {
+        let completion = |world: &sekaio::World| {
             world.get_resource::<SyncObservations>().unwrap().records[&entity]
                 .completion.clone()
         };

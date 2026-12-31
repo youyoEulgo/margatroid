@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock, Weak};
 
-use core_plugin::{Component, Entity};
+use sekaio::{Component, Entity};
 
 use crate::AddressError;
 
@@ -11,7 +11,7 @@ use crate::AddressError;
 /// fn require_clone<T: Clone>() {}
 /// require_clone::<address::Address>();
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Component)]
 pub struct Address {
     value: Arc<str>,
     entity: Entity,
@@ -41,8 +41,6 @@ impl Address {
         self.entity
     }
 }
-
-impl Component for Address {}
 
 impl Drop for Address {
     fn drop(&mut self) {

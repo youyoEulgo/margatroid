@@ -26,10 +26,10 @@ TypeName：中文名称，可见性类型--用途
 
 ```text
 crate address：core
-    下层依赖：mecs::core_plugin中的Component、Entity、Resource、World
+    下层依赖：`sekaio` 中的Component、Entity、Resource、World
     通用依赖：标准库
     依赖范围：仅上述下层与通用依赖
-    调用方向：plugin → address → mecs
+    调用方向：plugin → address → Sekaio
     职责：提供节点地址组件、World查询、文件资源地址解析及文件定位。
         文件定位属于core，IO只使用标准库。
         业务plugin、System、事件、跨领域装配及生命周期编排均在本crate职责之外。
@@ -183,7 +183,7 @@ AddressError：地址错误，公开枚举
 ```text
 业务plugin
 └── address（core）
-    └── mecs::core_plugin
+    └── Sekaio::sekaio
 
 World
 ├── AddressRegistry

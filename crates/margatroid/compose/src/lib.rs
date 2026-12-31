@@ -1,7 +1,8 @@
+//! Assemble the server from validated paths and configuration, then drain it on shutdown.
 mod error;
 mod handler;
 mod types;
-use core_plugin::App;
+use sekaio::App;
 pub use error::ComposeError;
 pub use types::ApplicationOptions;
 pub fn build_app(options: ApplicationOptions) -> Result<App, ComposeError> {

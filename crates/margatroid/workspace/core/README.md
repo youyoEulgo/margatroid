@@ -1,7 +1,7 @@
 # workspace_core
 
 `workspace_core` 提供 Workspace 组件、生命周期事件和 SQLite Agent 登记库。
-项目内依赖为 mecs 的 `core_plugin`；数据库操作使用同步 API，调用方通过异步通知等待操作完成。
+项目内依赖为 `sekaio`；数据库操作使用同步 API，调用方通过异步通知等待操作完成。
 领域身份和目录布局见 [Workspace](../README.md)，运行调度见 [workspace_plugin](../plugin/README.md)。
 
 ## 核心对象

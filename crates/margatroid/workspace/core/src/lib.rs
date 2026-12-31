@@ -14,11 +14,10 @@ pub use pending::{WorkspacePendingWork, WorkspaceWorkToken};
 pub use sync::WorkspaceUpdateContext;
 pub use types::*;
 
-use core_plugin::Resource;
+use sekaio::Resource;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Resource)]
 pub struct WorkspaceConfig {
     pub root: PathBuf,
 }
-impl Resource for WorkspaceConfig {}

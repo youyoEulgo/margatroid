@@ -5,15 +5,15 @@ pub mod types;
 
 use std::sync::Arc;
 
-use core_plugin::{Entity, Resource, World};
+use sekaio::{Entity, Resource, World};
 
 pub use components::{Address, AddressIndex};
 pub use error::AddressError;
 pub use handler::{query_resources, resolve_file};
 pub use types::{ParsedAddress, ResourceFile, ResourceQuery, ResourceRoots};
 
+#[derive(Resource)]
 struct AddressRegistry(Arc<AddressIndex>);
-impl Resource for AddressRegistry {}
 
 pub trait WorldAddressExt {
     fn register_address(&mut self, entity: Entity, address: &str) -> Result<Address, AddressError>;

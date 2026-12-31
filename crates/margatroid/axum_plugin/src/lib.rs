@@ -8,10 +8,9 @@ pub use error::{AxumError, AxumErrorKind};
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 
-use app_runtime_plugin::{RuntimeHandle, RuntimePlugin};
-use async_runtime_plugin::AsyncRuntimeHandle;
+use sekaio::{AsyncRuntimeHandle, Runtime, RuntimeHandle};
 use axum::Router;
-use core_plugin::{App, Plugin, Resource};
+use sekaio::{App, Resource};
 use tokio::sync::watch;
 use tokio_util::{
     sync::CancellationToken,
@@ -32,13 +31,20 @@ impl AxumPlugin {
     }
 }
 
-impl Plugin for AxumPlugin {
-    fn build(self, app: &mut App) {
+impl AxumPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         if !app.world().contains_resource::<RuntimeHandle>()
             || !app.world().contains_resource::<AsyncRuntimeHandle>()
             || app.world().contains_resource::<AxumHandle>()
         {
-            panic!("{}", AxumError::new(AxumErrorKind::Installation, "AxumPlugin requires RuntimePlugin, AsyncRuntimePlugin and a single installation"));
+            panic!(
+                "{}",
+                AxumError::new(
+                    AxumErrorKind::Installation,
+                    "AxumPlugin requires Runtime, AsyncRuntime and a single installation"
+                )
+            );
         }
         let handle = AxumHandle::new();
         app.world_mut()
@@ -48,16 +54,8 @@ impl Plugin for AxumPlugin {
             router: Some(Router::new()),
         });
         app.world_mut().insert_resource(types::AxumBind(self.bind));
-        app.add_system(
-            RuntimePlugin::STARTUP,
-            core_plugin::system(system::start_axum_system).always(),
-        )
-        .add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(system::axum_result_system)
-                .on::<types::AxumStarted>()
-                .on::<types::AxumFinished>(),
-        );
+        app.add_system(Runtime::STARTUP, system::start_axum_system)
+            .add_system(Runtime::UPDATE, system::axum_result_system);
     }
 }
 
@@ -90,10 +88,10 @@ impl AppAxumExt for App {
     }
 }
 
+#[derive(Resource)]
 pub struct AxumRoutes {
     pub(crate) router: Option<Router>,
 }
-impl Resource for AxumRoutes {}
 
 #[derive(Clone)]
 pub struct AxumLifetime {
@@ -119,7 +117,7 @@ pub struct AxumWorkGuard {
     _token: TaskTrackerToken,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Resource)]
 pub struct AxumHandle {
     pub(crate) lifetime: AxumLifetime,
     pub(crate) address: Arc<RwLock<Option<SocketAddr>>>,
@@ -178,10 +176,9 @@ impl AxumHandle {
         });
     }
 }
-impl Resource for AxumHandle {}
 
+#[derive(Resource)]
 struct AxumOwner(CancellationToken);
-impl Resource for AxumOwner {}
 impl Drop for AxumOwner {
     fn drop(&mut self) {
         self.0.cancel();

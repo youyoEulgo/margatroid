@@ -4,7 +4,7 @@ use super::*;
 fn message_route_requires_unique_live_binding_for_workspace_task() {
     let root = tempfile::tempdir().unwrap();
     let mut app = App::new();
-    app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
+    sekaio::Runtime::default().install(&mut app);
     install(&mut app);
     let world = app.world_mut();
     world.insert_resource(execution_core::ExecutionGateway::new(|_| panic!("routing is pure")));
@@ -103,7 +103,7 @@ async fn failed_agent_close_keeps_storage_and_cleanup_owned_until_retry() {
         "[custom]\nvalue=1\n",
     )
     .unwrap();
-    let mut world = core_plugin::World::new();
+    let mut world = sekaio::World::new();
     let entity = world.spawn();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let attempts = calls.clone();
@@ -198,8 +198,8 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
         "[custom]\nvalue=1\n",
     )
     .unwrap();
-    let mut app = core_plugin::App::new();
-    app.add_plugin(app_runtime_plugin::RuntimePlugin::default());
+    let mut app = sekaio::App::new();
+    sekaio::Runtime::default().install(&mut app);
     super::install(&mut app);
     let parent = app.world_mut().spawn();
     let child = app.world_mut().spawn();

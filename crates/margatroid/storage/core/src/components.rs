@@ -1,14 +1,13 @@
 use crate::StorageDatabase;
-use core_plugin::Component;
+use sekaio::Component;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone)]
+#[derive(Clone, Component)]
 pub struct AgentStorage {
     pub(crate) database: StorageDatabase,
     pub(crate) settings_path: PathBuf,
     pub(crate) defaults: Arc<serde_json::Value>,
 }
-impl Component for AgentStorage {}
 
 impl AgentStorage {
     pub fn is_open(&self) -> bool {

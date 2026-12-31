@@ -1,13 +1,13 @@
 use std::net::SocketAddr;
 
-use app_runtime_plugin::RuntimeEventSender;
+use sekaio::RuntimeEventSender;
 use axum::Router;
-use core_plugin::{Event, Resource};
+use sekaio::{Event, Resource};
 
 use crate::{AxumError, AxumHandle};
 
+#[derive(Resource)]
 pub(crate) struct AxumBind(pub SocketAddr);
-impl Resource for AxumBind {}
 
 pub(crate) struct AxumContext {
     pub router: Router,
@@ -17,11 +17,11 @@ pub(crate) struct AxumContext {
     pub owner: Option<crate::handler::CompletionOwner>,
 }
 
+#[derive(Event)]
 pub(crate) struct AxumStarted(pub SocketAddr);
-impl Event for AxumStarted {}
 
 pub(crate) struct AxumStopped;
 
 pub(crate) struct AxumTaskError(pub AxumError);
+#[derive(Event)]
 pub(crate) struct AxumFinished(pub Result<AxumStopped, AxumTaskError>);
-impl Event for AxumFinished {}

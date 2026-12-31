@@ -1,19 +1,18 @@
-use app_runtime_plugin::RuntimeEventSender;
-use core_plugin::Resource;
+use sekaio::{Resource, RuntimeEventSender};
 use lua_runtime_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Resource)]
 pub(crate) struct InstalledRuntime {
     pub config: LuaRuntimeConfig,
 }
-impl Resource for InstalledRuntime {}
 
 pub(crate) struct RunContext {
     pub storage: Option<storage_core::AgentStorage>,
     pub execution_task: Option<tool_core::ToolTaskHandle>,
-    pub workspace: core_plugin::Entity,
+    pub workspace: sekaio::Entity,
     pub services: Option<LuaServices>,
     pub execution_gateway: Option<execution_core::ExecutionGateway>,
     pub root: std::path::PathBuf,
@@ -78,11 +77,10 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[derive(Default)]
+#[derive(Default, Resource)]
 pub(crate) struct VmThreads {
     pub entries: std::collections::BTreeMap<String, VmThread>,
 }
-impl Resource for VmThreads {}
 
 #[derive(Clone)]
 pub(crate) struct VmThread {
@@ -94,7 +92,7 @@ pub(crate) struct VmThread {
 impl VmThread {
     pub fn spawn(
         context: RunContext,
-        runtime: &async_runtime_plugin::AsyncRuntimeHandle,
+        runtime: &sekaio::AsyncRuntimeHandle,
     ) -> Result<Self, LuaRuntimeError> {
         let (finished, mut done) = tokio::sync::watch::channel(false);
         let (complete, joined) = tokio::sync::watch::channel(None);
@@ -208,17 +206,14 @@ impl Drop for ThreadDone {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sekaio::Event)]
 pub(crate) struct StartResult(pub Result<StartOutput, StartError>);
-impl core_plugin::Event for StartResult {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sekaio::Event)]
 pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
-impl core_plugin::Event for StopResult {}
 
-#[derive(Clone)]
+#[derive(Clone, sekaio::Event)]
 pub(crate) struct LookupDriverTurn {
     pub instance: DriverLuaVmInstance,
-    pub reply: async_runtime_plugin::Reply<Option<String>>,
+    pub reply: sekaio::Reply<Option<String>>,
 }
-impl core_plugin::Event for LookupDriverTurn {}

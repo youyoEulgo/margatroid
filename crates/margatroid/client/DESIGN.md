@@ -7,7 +7,7 @@ Margatroid领域实现契约；共享Client槽位与直接同步投递已实现�
 类型、函数：二级标题，区分公开、crate公开与私有。
 类型列字段、签名及直接行为；System列处理事件、闭包结果、提交闭包及产出事件。
 属性省略Rust Attribute；持有关系使用树形图。
-业务plugin仅向下依赖core和mecs；core仅暴露领域数据与能力。
+业务plugin仅向下依赖core和Sekaio；core仅暴露领域数据与能力。
 ```
 
 # 板块格式
@@ -94,11 +94,10 @@ ClientPlugin
     new() -> Self
     impl Default
     with_schedule(self, schedule: impl Into<String>) -> Self
-    impl Plugin
-        build(self, app: &mut App)
+    install(self, app: &mut App)
             行为：检查运行计划和安装标记；复用已有Clients，槽位缺失时安装唯一默认槽位；仅安装注册及断连System。
-                system(client_registration_system).on::<RegisterClient>()
-                system(client_disconnect_system).on::<ClientDisconnected>()
+                #[sekaio::system(on(RegisterClient))] client_registration_system
+                #[sekaio::system(on(ClientDisconnected))] client_disconnect_system
 ```
 
 私有，定义于client_plugin：

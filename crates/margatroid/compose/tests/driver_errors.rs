@@ -1,7 +1,5 @@
 use address::WorldAddressExt;
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, World};
+use sekaio::{App, AsyncRuntime, Runtime, World, WorldEventExt};
 use lua_runtime_core::*;
 use lua_runtime_plugin::LuaRuntimePlugin;
 use execution_core::{
@@ -342,8 +340,8 @@ impl Commands {
 struct Fixture {
     app: App,
     _root: tempfile::TempDir,
-    owner: core_plugin::Entity,
-    workspace: core_plugin::Entity,
+    owner: sekaio::Entity,
+    workspace: sekaio::Entity,
     commands: Arc<Mutex<Commands>>,
     inbox: tokio::sync::mpsc::UnboundedSender<Value>,
     exits: Arc<Mutex<Vec<DriverLuaVmExited>>>,
@@ -353,9 +351,9 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::new();
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(LuaRuntimePlugin::new());
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        LuaRuntimePlugin::new().install(&mut app);
         let owner = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -462,10 +460,10 @@ impl Fixture {
             let _ = call.reply.send(result);
         });
         struct Ready(DriverLuaVmInstance);
-        impl core_plugin::Event for Ready {}
+        impl sekaio::Event for Ready {}
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 let instances: Vec<_> = world
                     .event_reader::<Ready>()
                     .into_iter()
@@ -494,8 +492,8 @@ impl Fixture {
         let exits = Arc::new(Mutex::new(Vec::new()));
         let records = exits.clone();
         app.add_system(
-            RuntimePlugin::UPDATE,
-            core_plugin::system(move |world: &mut World| {
+            Runtime::UPDATE,
+            sekaio::system(move |world: &mut World| {
                 records.lock().unwrap().extend(
                     world
                         .event_reader::<DriverLuaVmExited>()

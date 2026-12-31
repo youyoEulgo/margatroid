@@ -11,9 +11,7 @@ mod storage_fixture;
 #[cfg(target_os = "linux")]
 mod linux {
     use agent_core::WorldAgentExt;
-    use app_runtime_plugin::RuntimePlugin;
-    use async_runtime_plugin::AsyncRuntimePlugin;
-    use core_plugin::{App, Entity};
+    use sekaio::{App, AsyncRuntime, Entity, Runtime};
     use serde_json::{Value, json};
     use std::{
         path::PathBuf,
@@ -76,9 +74,11 @@ mod linux {
                 )
                 .unwrap();
             let mut app = App::new();
-            app.add_plugin(RuntimePlugin::default())
-                .add_plugin(AsyncRuntimePlugin)
-                .add_plugin(ToolPlugin::new().with_runner_path(std::env::current_exe().unwrap()));
+            Runtime::default().install(&mut app);
+            AsyncRuntime::install(&mut app);
+            ToolPlugin::new()
+                .with_runner_path(std::env::current_exe().unwrap())
+                .install(&mut app);
             let workspace = app.world_mut().spawn();
             use address::WorldAddressExt as _;
             let address = app.world_mut().register_address(workspace, "/mcp").unwrap();

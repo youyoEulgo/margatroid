@@ -8,7 +8,7 @@ Resource在lib板块；System区分事件、任务结果、提交任务及回复
 
 # 设计范围
 
-Margatroid通过原生Router和异步任务装配Axum服务，沿用现有外部业务协议。mecs仅提供通用运行设施。服务器及长期任务由应用管理，Driver WebUI由Driver提供。
+Margatroid通过原生Router和异步任务装配Axum服务，沿用现有外部业务协议。Sekaio仅提供通用运行设施。服务器及长期任务由应用管理，Driver WebUI由Driver提供。
 
 # 板块格式
 
@@ -28,11 +28,10 @@ Margatroid通过原生Router和异步任务装配Axum服务，沿用现有外部
 ```text
 AxumPlugin：Margatroid应用层的Axum服务装配基础设施
     bind: SocketAddr
-    impl Plugin
-        build(self, app: &mut App)
+    install(self, app: &mut App)
             行为：检查Runtime、AsyncRuntime及单次安装条件；注册空AxumRoutes和AxumHandle。业务路由、协议分类和请求处理归各领域。
-                STARTUP: system(start_axum_system).always()
-                UPDATE: system(axum_result_system).on::<AxumStarted>().on::<AxumFinished>()
+                STARTUP: #[sekaio::system(always)] start_axum_system
+                UPDATE: #[sekaio::system(on(AxumStarted, AxumFinished))] axum_result_system
 
 AppAxumExt：原生路由装配入口
     add_axum_routes(&mut self, router: axum::Router) -> &mut Self
@@ -73,7 +72,7 @@ AxumHandle：监听状态和停止能力，公开Resource
 原生路由与领域自有状态取代以下通用桥接能力：HttpRequestReceived、WebSocketMessageReceived、WebSocketStreamOpened、mecs_stream分类、统一响应Session、Client名称索引及业务请求排队。
 各插件的handler自行选择直接返回Response、自建channel/oneshot、发送所属领域事件或插件专用事件。
 AxumLifetime仅协调退出，任务执行与消息传递归调用方。
-DTO和UI仅为原生路由与生命周期装配依赖本基础设施。业务plugin的领域依赖仅指向core和mecs。
+DTO和UI仅为原生路由与生命周期装配依赖本基础设施。业务plugin的领域依赖仅指向core和Sekaio。
 ```
 
 # system
@@ -145,7 +144,7 @@ AxumError：安装、路由冻结、bind、serve及清理错误
 
 ```text
 Margatroid App
-├── mecs Runtime + AsyncRuntime
+├── Sekaio Runtime + AsyncRuntime
 ├── AxumPlugin
 │   ├── AxumRoutes--只在启动前持有Router
 │   └── AxumHandle--停止与真实完成

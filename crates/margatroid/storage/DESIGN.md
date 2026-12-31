@@ -305,9 +305,9 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 ```text
 StoragePlugin：存储执行插件
     schedule: String
-    impl Plugin for StoragePlugin
-        build(self, app: &mut App)
-            行为：检查异步设施，重复安装时报错；注册system(storage_system).on::<StorageRequest>()。
+    impl StoragePlugin
+        install(self, app: &mut App)
+            行为：检查异步设施，重复安装时报错；注册#[sekaio::system(on(StorageRequest))] storage_system。
 ```
 
 # components

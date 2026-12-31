@@ -1,9 +1,10 @@
-use core_plugin::World;
+use sekaio::World;
 use tool_resource_core::ImportTool;
 
 use crate::handler::{handle_import, handle_import_result};
 use crate::types::{ImportResult, ImportTaskError};
 
+#[sekaio::system(on(ImportTool, ImportResult))]
 pub(crate) fn tool_resource_system(world: &mut World) {
     let requests = world
         .event_reader::<ImportTool>()

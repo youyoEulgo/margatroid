@@ -144,22 +144,21 @@ In the source: see `parse_routed_message` in [protocol parsing](../crates/margat
 
 ## How does Rust know which queue has work to do?
 
-Open the [Execution plugin entry point](../crates/margatroid/execution/plugin/src/lib.rs) and you’ll find these three lines:
+Open the [Execution system](../crates/margatroid/execution/plugin/src/system.rs) and you’ll find the following declaration:
 
 ```rust
-core_plugin::system(system::execution_system)
-    .on::<gateway::Incoming>()
-    .on::<gateway::QueueUnlocked>()
+#[sekaio::system(on(Incoming, QueueUnlocked))]
+pub(crate) fn execution_system(world: &mut World) { /* ... */ }
 ```
 
-You can read `.on` as “when this happens, run the function above.”
+You can read `on` as “when this happens, run this system.”
 
 - `Incoming`: the gateway received a new operation. For example, A sent a message or B queried `recent`.
 - `QueueUnlocked`: the preceding operation freed up the execution slot and more operations are waiting in the queue.
 
 `execution_system` first collects the targets involved in this batch of events, then calls `dispatch` for each target. If A and B query the same `counter` at the same time, the scheduler only needs to identify one target for this batch. The queue still holds both requests, each with its own return address.
 
-Margatroid uses **MECS**, an event-driven entity-component system written in Rust, for this scheduling. We’ve already seen examples of several MECS concepts on the path of our message:
+Margatroid uses **Sekaio**, an event-driven entity-component system written in Rust, for this scheduling. We’ve already seen examples of several Sekaio concepts on the path of our message:
 
 | Term | What it means in this example |
 | --- | --- |
@@ -172,7 +171,24 @@ Margatroid uses **MECS**, an event-driven entity-component system written in Rus
 
 When a batch of events arrives, the runtime advances one frame so the systems subscribed to those events can process them. The run loop can sleep when idle. Meanwhile, Lua is waiting at `task:receive()` and the browser is waiting for WebSocket messages. Clicking send wakes each of these programs in turn.
 
-In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [MECS scheduling](../crates/mecs/ARCHITECTURE.md).
+In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [Sekaio scheduling](../vendor/sekaio/docs/architecture.md#event-delivery).
+
+### Checking the local Sekaio integration
+
+The root workspace uses the source snapshot in `vendor/sekaio` via `[workspace.dependencies]`. The snapshot has its own Cargo workspace and lockfile. Its source revision is recorded in `NOTICE`. Updating a separate Sekaio checkout does not change the server. Review and replace the snapshot explicitly when adopting framework fixes. The historical `crates/mecs` sources are not workspace members or runtime dependencies.
+
+From the repository root, with dependencies cached and the Web UI built:
+
+```sh
+cargo tree --locked --offline -p margatroid -i sekaio
+cargo run --locked --offline --manifest-path vendor/sekaio/Cargo.toml -p cargo-warudoo --no-default-features -- list systems --manifest-path Cargo.toml
+cargo build --locked --offline -p margatroid
+MARGATROID_TEST_RUNNER="$PWD/target/debug/margatroid" cargo test --locked --offline -p compose --test application_shutdown
+```
+
+On macOS, use a short, real temporary directory such as `TMPDIR=$(mktemp -d /private/tmp/mg.XXXXXX)` (export it before running tests). Managed paths reject symlink ancestors and Unix sockets have path length limits. The bundled shell tests also require `landstrip` on `PATH`.
+
+The server still uses explicit assembly in `compose::build_app`: paths, configuration and service handles are runtime inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
 
 ## How do both pages read reply number 3?
 

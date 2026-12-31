@@ -14,9 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::AgentState;
-use app_runtime_plugin::RuntimePlugin;
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity};
+use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tool_core::{
@@ -82,13 +80,12 @@ impl Fixture {
             std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
             runner
         };
-        app.add_plugin(RuntimePlugin::default())
-            .add_plugin(AsyncRuntimePlugin)
-            .add_plugin(
-                ToolPlugin::new()
-                    .with_runner_path(runner)
-                    .with_limits(limits),
-            );
+        Runtime::default().install(&mut app);
+        AsyncRuntime::install(&mut app);
+        ToolPlugin::new()
+            .with_runner_path(runner)
+            .with_limits(limits)
+            .install(&mut app);
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -547,12 +544,13 @@ fn image_source_larger_than_five_mib_is_compressed_before_delivery() {
 fn standard_guidance_skills_and_actual_resource_schemas_are_available() {
     let mut f = Fixture::new();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resources");
-    for name in ["code-review", "project-context"] {
+    for name in ["margatroid-guide", "project-context"] {
         let content =
             std::fs::read_to_string(root.join("skills/margatroid").join(name).join("SKILL.md"))
                 .unwrap();
         assert!(content.starts_with("---\n"));
-        assert!(content.contains("Guidance"));
+        assert!(content.contains(&format!("name: {name}\n")));
+        assert!(content.contains("description:"));
         assert!(!root.join("tools/margatroid").join(name).exists());
     }
     for alias in [

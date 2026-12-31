@@ -3,10 +3,12 @@ name = "client_plugin"
 version.workspace = true
 edition = "2021"
 
+[package.metadata.sekaio]
+role = "plugin"
+
 [dependencies]
 client_core = { path = "../core" }
-app_runtime_plugin = { path = "../../../mecs/app_runtime_plugin" }
-core_plugin = { path = "../../../mecs/core_plugin" }
+sekaio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

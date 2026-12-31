@@ -2,9 +2,7 @@
 #[path = "internal/mailbox.rs"]
 mod mailbox_tests;
 use address::WorldAddressExt;
-use app_runtime_plugin::{RuntimePlugin, WorldEventExt};
-use async_runtime_plugin::AsyncRuntimePlugin;
-use core_plugin::{App, Entity, World};
+use sekaio::{App, AsyncRuntime, Entity, Runtime, World, WorldEventExt};
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -17,12 +15,14 @@ use tool_plugin::ToolPlugin;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugin(RuntimePlugin::default())
-        .add_plugin(AsyncRuntimePlugin)
-        .add_plugin(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
+    Runtime::default().install(&mut app);
+    AsyncRuntime::install(&mut app);
+    ToolPlugin::new()
+        .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
+        .install(&mut app);
     app.add_system(
-        RuntimePlugin::PRE_UPDATE,
-        core_plugin::system(despawn_fixture_agent).on::<DespawnFixtureAgent>(),
+        Runtime::PRE_UPDATE,
+        sekaio::system(despawn_fixture_agent).on::<DespawnFixtureAgent>(),
     );
     app
 }
@@ -137,7 +137,7 @@ struct DespawnFixtureAgent {
     entity: Entity,
     reply: Mutex<Option<oneshot::Sender<()>>>,
 }
-impl core_plugin::Event for DespawnFixtureAgent {}
+impl sekaio::Event for DespawnFixtureAgent {}
 
 fn despawn_fixture_agent(world: &mut World) {
     let requests = world
@@ -233,9 +233,8 @@ fn driver_creation_registers_connected_storage_reuses_files_and_rejects_other_dr
     let mut app = app();
     let workspace = mount_workspace(&mut app, root.path());
     app.add_system(
-        RuntimePlugin::UPDATE,
-        core_plugin::system(agent_fixture)
-            .on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
+        Runtime::UPDATE,
+        sekaio::system(agent_fixture).on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
     );
     let code = r#"function execute(arguments) local a=margatroid:create_agent({node_name=arguments.node_name,alias=arguments.alias,project_root=arguments.project_root,config_path=arguments.config_path,ui_path=arguments.ui_path});margatroid.task:return_result({address=a.address}) end"#;
     let driver = tool(root.path(), "driver-a", code);

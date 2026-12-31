@@ -7,8 +7,7 @@ pub use client_core::{
     RegisterClient, RegisteredClient,
 };
 
-use app_runtime_plugin::RuntimePlugin;
-use core_plugin::{App, Plugin, Resource};
+use sekaio::{App, Resource, Runtime};
 
 #[derive(Clone, Debug)]
 pub struct ClientPlugin {
@@ -18,7 +17,7 @@ pub struct ClientPlugin {
 impl ClientPlugin {
     pub fn new() -> Self {
         Self {
-            schedule: RuntimePlugin::UPDATE.into(),
+            schedule: Runtime::UPDATE.into(),
         }
     }
 
@@ -34,17 +33,18 @@ impl Default for ClientPlugin {
     }
 }
 
+#[derive(Resource)]
 struct ClientPluginInstalled;
-impl Resource for ClientPluginInstalled {}
 
-impl Plugin for ClientPlugin {
-    fn build(self, app: &mut App) {
+impl ClientPlugin {
+    pub fn install(self, app: &mut App) {
+        app.assert_configurable();
         assert!(
             !app.world().contains_resource::<ClientPluginInstalled>(),
             "ClientPlugin is already installed"
         );
         assert!(
-            app.contains_schedule(&self.schedule),
+            app.contains_schedule(self.schedule.as_str()),
             "ClientPlugin schedule does not exist: {}",
             self.schedule
         );
@@ -52,13 +52,7 @@ impl Plugin for ClientPlugin {
             app.world_mut().insert_resource(Clients::default());
         }
         app.world_mut().insert_resource(ClientPluginInstalled);
-        app.add_system(
-            &self.schedule,
-            core_plugin::system(system::client_registration_system).on::<RegisterClient>(),
-        )
-        .add_system(
-            &self.schedule,
-            core_plugin::system(system::client_disconnect_system).on::<ClientDisconnected>(),
-        );
+        app.add_system(self.schedule.as_str(), system::client_registration_system)
+            .add_system(self.schedule.as_str(), system::client_disconnect_system);
     }
 }

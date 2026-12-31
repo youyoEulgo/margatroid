@@ -1,7 +1,7 @@
 # wrapper_resource_core
 
 本 crate 提供包装器路径集合、当前选择、通用变化回调、同步脚本读取及导入协议。
-依赖 `core_plugin` 与通用库；文件 I/O 由 `read_wrapper` 实际完成。
+依赖 `sekaio` 与通用库；文件 I/O 由 `read_wrapper` 实际完成。
 
 ## 主要对象
 
