@@ -200,6 +200,14 @@ fn rejects_escape_and_special_files() {
         symlink(dir.path(), root.join("up")).unwrap();
         reject("link");
         reject("up/outside");
+        // rustix does not expose mkfifoat on Apple platforms.
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("/usr/bin/mkfifo")
+            .arg(root.join("pipe"))
+            .status()
+            .unwrap()
+            .success());
+        #[cfg(not(target_os = "macos"))]
         rustix::fs::mkfifoat(rustix::fs::CWD, root.join("pipe"), rustix::fs::Mode::RUSR).unwrap();
         reject("pipe");
     }

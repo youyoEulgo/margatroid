@@ -76,6 +76,10 @@ async fn raw_paths_symlink_metadata_and_nanosecond_precision() {
         fs::{MetadataExt, symlink},
     };
     let root = tempfile::tempdir().unwrap();
+    // APFS rejects invalid UTF-8 names before the Lua host can see the file.
+    #[cfg(target_os = "macos")]
+    let name = std::ffi::OsStr::new("raw雪.rs");
+    #[cfg(not(target_os = "macos"))]
     let name = std::ffi::OsStr::from_bytes(b"raw\xff.rs");
     let path = root.path().join(name);
     std::fs::write(&path, b"\0\xffpayload").unwrap();
