@@ -36,12 +36,74 @@ pub struct Declaration {
     pub kind: String,
     pub name: String,
     pub docs: String,
+    /// Saved Rust syntax only, never field values or function bodies.
+    pub shape: Shape,
     pub conditions: Vec<String>,
     pub requires_listener: Option<bool>,
     pub once: Option<bool>,
     pub always: Option<bool>,
     /// Unresolved type syntax, not compiler-resolved paths.
     pub relations: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Shape {
+    pub visibility: String,
+    pub signature: String,
+    pub fields: Vec<(String, String)>,
+    pub variants: Vec<(String, String)>,
+}
+
+fn syntax(item: &impl ToTokens) -> String {
+    item.to_token_stream()
+        .to_string()
+        .replace(" :: ", "::")
+        .replace(" < ", "<")
+        .replace("< ", "<")
+        .replace(" >", ">")
+        .replace(" ,", ",")
+        .replace(" : ", ": ")
+        .replace(" (", "(")
+        .replace("& ", "&")
+}
+fn shape(item: &Item) -> Shape {
+    let mut result = Shape::default();
+    let vis = match item {
+        Item::Struct(s) => {
+            result.signature = format!("struct {}{}", s.ident, syntax(&s.generics));
+            for (i, field) in s.fields.iter().enumerate() {
+                let name = field
+                    .ident
+                    .as_ref()
+                    .map_or_else(|| i.to_string(), ToString::to_string);
+                let ty = format!("{} {}", syntax(&field.vis), syntax(&field.ty));
+                result.fields.push((name, ty.trim().into()));
+            }
+            &s.vis
+        }
+        Item::Enum(e) => {
+            result.signature = format!("enum {}{}", e.ident, syntax(&e.generics));
+            for v in &e.variants {
+                let fields = match &v.fields {
+                    syn::Fields::Unit => "unit".to_string(),
+                    fields => syntax(fields),
+                };
+                result.variants.push((v.ident.to_string(), fields));
+            }
+            &e.vis
+        }
+        Item::Fn(f) => {
+            result.signature = syntax(&f.sig);
+            &f.vis
+        }
+        _ => return result,
+    };
+    result.visibility = if matches!(vis, syn::Visibility::Inherited) {
+        "private".into()
+    } else {
+        syntax(vis)
+    };
+    result
 }
 
 impl Declaration {
@@ -216,6 +278,7 @@ impl Scanner<'_> {
             kind: kind.into(),
             name,
             docs: documentation(attrs),
+            shape: Shape::default(),
             conditions: self.conditions.clone(),
             once: None,
             requires_listener: None,
@@ -332,6 +395,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         };
         let n = self.conditions.len();
         self.conditions(attrs);
+        let first = self.index.definitions.len();
         for a in attrs {
             match self.kind(a.path()).as_deref() {
                 Some("derive") => {
@@ -355,6 +419,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 _ => {}
             }
         }
+        for d in &mut self.index.definitions[first..] {
+            d.shape = shape(item);
+        }
         let scoped = matches!(item, Item::Fn(_) | Item::Impl(_));
         if scoped {
             self.scope.push(name);
@@ -364,5 +431,24 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             self.scope.pop();
         }
         self.conditions.truncate(n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inspect_shapes_without_function_bodies() {
+        let s = shape(&syn::parse_quote! {pub struct Start<T: Send>{pub payload:T, count:usize}});
+        assert_eq!(s.signature, "struct Start<T: Send>");
+        assert_eq!(s.visibility, "pub");
+        assert_eq!(s.fields[0], ("payload".into(), "pub T".into()));
+        let tuple = shape(&syn::parse_quote! {struct Id(u64);});
+        assert_eq!(tuple.fields[0], ("0".into(), "u64".into()));
+        let e = shape(&syn::parse_quote! {enum Result<T>{Pending,Done(T)}});
+        assert_eq!(e.variants[1], ("Done".into(), "(T)".into()));
+        let f = shape(&syn::parse_quote! {pub(crate) fn run(w:&mut World){ w.tick(); }});
+        assert_eq!(f.visibility, "pub(crate)");
+        assert_eq!(f.signature, "fn run(w: &mut World)");
     }
 }

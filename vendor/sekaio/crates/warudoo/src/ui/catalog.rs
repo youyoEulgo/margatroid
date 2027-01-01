@@ -451,6 +451,7 @@ mod tests {
                 kind: "System".into(),
                 name: format!("Tick{i}"),
                 docs: String::new(),
+                shape: Default::default(),
                 conditions: vec![],
                 requires_listener: None,
                 once: None,

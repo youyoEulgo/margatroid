@@ -33,36 +33,41 @@ fn reference(w: &Workspace, i: usize, key: &str, ty: &str) -> Option<usize> {
     crate::flow::resolve(w, i, expected, ty)
 }
 impl Workbench {
-    pub(super) fn edit_target(&self) -> Option<Selection> {
-        if let Some(f) = &self.manifest_edit {
-            return Some(Selection::Scope(Scope::Member(f.member)));
+    pub(super) fn open_definition(&self, i: usize, cx: &mut Context<Self>) {
+        let Some(w) = &self.data else { return };
+        let Some(d) = w.definitions.get(i) else {
+            return;
+        };
+        let path = w.root.join(&d.file);
+        let target = format!("{}:{}:{}", path.display(), d.line, d.column);
+        let mut cmd = match std::env::var("WARUDOO_EDITOR").as_deref() {
+            Ok("code") => {
+                let mut cmd = std::process::Command::new("code");
+                cmd.arg("--goto");
+                cmd
+            }
+            Ok("zed") => std::process::Command::new("zed"),
+            _ => return cx.open_with_system(&path),
+        };
+        match cmd.arg(&target).spawn() {
+            Ok(mut child) => {
+                cx.background_spawn(async move {
+                    let _ = child.wait();
+                })
+                .detach();
+            }
+            Err(_) => cx.open_with_system(&path),
         }
-        if let Some(f) = &self.object_edit {
-            return Some(Selection::Definition(f.id));
-        }
-        self.entry_edit.as_ref().and_then(entry::Edit::pending)
     }
     pub(super) fn inspector(&self, w: &Workspace, cx: &Context<Self>) -> impl IntoElement {
-        let edit = self.edit_target();
-        let locked = edit.is_some() || self.creation.is_some();
-        let selection = edit
-            .as_ref()
-            .or(self.pinned.as_ref())
-            .unwrap_or(&self.selection);
+        let selection = self.pinned.as_ref().unwrap_or(&self.selection);
         let id = match selection {
             Selection::Definition(i) => ("definition", *i),
             Selection::Scope(Scope::Member(i)) => ("package", *i),
             _ => ("details", 0),
         };
         let mut body = col().id(id).flex_1().overflow_y_scroll().py_2().gap_1();
-        if let Some(edit) = &self.manifest_edit {
-            body = body.child(self.manifest_form(w, edit, cx));
-        } else if let Some(edit) = &self.object_edit {
-            let d = &w.definitions[edit.id];
-            body = body
-                .child(label(format!("{}  /  {}", d.package, d.name)).px_3())
-                .child(self.object_controls(w, edit.id, cx));
-        } else if let Selection::Trace(ref item) = *selection {
+        if let Selection::Trace(ref item) = *selection {
             body = body.child(self.trace_inspector(item, cx));
         } else if let Selection::FlowNode(kind, name) = selection {
             body = body
@@ -82,7 +87,7 @@ impl Workbench {
             let d = &w.definitions[i];
             let path = w.root.join(&d.file);
             let location = format!("{}:{}:{}", path.display(), d.line, d.column);
-            let target = location.clone();
+
             body = body
                 .child(
                     row()
@@ -116,26 +121,11 @@ impl Workbench {
                         .px_3()
                         .gap_2()
                         .child(
-                            button("open-file", "Open file", false).on_click(move |_, _, cx| {
-                                let mut cmd = match std::env::var("WARUDOO_EDITOR").as_deref() {
-                                    Ok("code") => {
-                                        let mut cmd = std::process::Command::new("code");
-                                        cmd.arg("--goto");
-                                        cmd
-                                    }
-                                    Ok("zed") => std::process::Command::new("zed"),
-                                    _ => return cx.open_with_system(&path),
-                                };
-                                match cmd.arg(&target).spawn() {
-                                    Ok(mut child) => {
-                                        cx.background_spawn(async move {
-                                            let _ = child.wait();
-                                        })
-                                        .detach();
-                                    }
-                                    Err(_) => cx.open_with_system(&path),
-                                }
-                            }),
+                            button("open-file", "Open file", false)
+                                .debug_selector(|| "open-file".into())
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.open_definition(i, cx);
+                                })),
                         )
                         .child(
                             button("copy", "Copy location", false).on_click(move |_, _, cx| {
@@ -143,7 +133,7 @@ impl Workbench {
                             }),
                         ),
                 );
-            body = body.child(self.object_controls(w, i, cx));
+
             if crate::flow::supported(&d.kind) {
                 body = body.child(div().px_3().child(
                     tool("inspect-flow", Icon::Graph, "Show event flow", false).on_click(
@@ -156,12 +146,10 @@ impl Workbench {
             }
             if d.kind == "Schedule" && d.once.is_some() {
                 let once = d.once.unwrap_or_default();
-                body = body
-                    .child(property(
-                        "Execution",
-                        if once { "Once" } else { "Recurring" },
-                    ))
-                    .child(self.lifetime_controls(i, once, cx));
+                body = body.child(property(
+                    "Execution",
+                    if once { "Once" } else { "Recurring" },
+                ));
             }
             if matches!(d.kind.as_str(), "Schedule" | "System") {
                 body = body.child(self.usages(w, i, cx));
@@ -179,7 +167,17 @@ impl Workbench {
                         {
                             links.push((
                                 source,
-                                format!("{}  ·  {}::{}", key, other.package, other.name),
+                                format!(
+                                    "{}  ·  {}::{}",
+                                    match key.as_str() {
+                                        "on" => "Listener",
+                                        "emits" => "Producer",
+                                        "spawns" => "Spawned by",
+                                        k => k,
+                                    },
+                                    other.package,
+                                    other.name
+                                ),
                             ));
                         }
                     }
@@ -193,6 +191,8 @@ impl Workbench {
                     body = body.child(
                         div()
                             .id(("reverse", n))
+                            .debug_selector(move || format!("reverse-{n}"))
+                            .flex_none()
                             .px_3()
                             .py_1()
                             .truncate()
@@ -218,6 +218,7 @@ impl Workbench {
                     body = body.child(
                         div()
                             .id(("initializer", index))
+                            .flex_none()
                             .px_3()
                             .py_1()
                             .truncate()
@@ -233,6 +234,26 @@ impl Workbench {
             }
             if !d.docs.trim().is_empty() {
                 body = body.child(documentation("Documentation", &d.docs));
+            }
+            if !d.shape.signature.is_empty() {
+                body = body
+                    .child(property("Visibility", d.shape.visibility.clone()))
+                    .child(property("Signature", d.shape.signature.clone()));
+            }
+            for (title, items) in [("Fields", &d.shape.fields), ("Variants", &d.shape.variants)] {
+                if !items.is_empty() {
+                    body = body.child(strip().px_3().child(format!("{title}  ·  {}", items.len())));
+                    for (name, ty) in items {
+                        body = body.child(
+                            col()
+                                .flex_none()
+                                .px_3()
+                                .py_1()
+                                .child(label(name.clone()))
+                                .child(div().child(ty.clone())),
+                        );
+                    }
+                }
             }
             for condition in &d.conditions {
                 body = body.child(label(condition.clone()).px_3());
@@ -267,9 +288,7 @@ impl Workbench {
                     }
                 }
             }
-        } else if let Selection::Scope(Scope::Member(i)) = *selection
-            && self.creation.is_none()
-        {
+        } else if let Selection::Scope(Scope::Member(i)) = *selection {
             body = body.child(self.package_panel(w, i, cx));
         } else if let Selection::Entry(i, target) = *selection {
             body = body.child(self.entry_inspector(w, i, target, cx));
@@ -296,16 +315,10 @@ impl Workbench {
                 .position(|m| m.name == w.assemblies[i].package),
             _ => None,
         };
-        let panel = if let Some(form) = &self.creation {
-            self.creation_panel(w, form, cx).into_any_element()
-        } else {
-            match selection {
-                Selection::Runtime(item) => self.runtime_details(item, cx),
-                Selection::Composition(i) => {
-                    self.composition_inspector(w, *i, cx).into_any_element()
-                }
-                _ => body.into_any_element(),
-            }
+        let panel = match selection {
+            Selection::Runtime(item) => self.runtime_details(item, cx),
+            Selection::Composition(i) => self.composition_inspector(w, *i, cx).into_any_element(),
+            _ => body.into_any_element(),
         };
         col()
             .size_full()
@@ -317,7 +330,7 @@ impl Workbench {
                 strip()
                     .px_2()
                     .gap_1()
-                    .when_some(parent.filter(|_| !locked), |s, i| {
+                    .when_some(parent, |s, i| {
                         s.child(
                             button("back-package", "‹", false)
                                 .debug_selector(|| "back-package".into())
@@ -342,16 +355,6 @@ impl Workbench {
                                 )
                             }),
                     )
-                    .when(
-                        self.editor.pending() && !self.inspecting_composition(),
-                        |s| {
-                            s.child(
-                                button("resume-draft", "Draft", true)
-                                    .debug_selector(|| "resume-draft".into())
-                                    .on_click(cx.listener(|v, _, _, cx| v.resume_draft(cx))),
-                            )
-                        },
-                    )
                     .child(
                         tool(
                             "maximize-inspector",
@@ -371,13 +374,13 @@ impl Workbench {
                     .child(
                         tool(
                             "pin",
-                            if self.pinned.is_some() || locked {
+                            if self.pinned.is_some() {
                                 Icon::Locked
                             } else {
                                 Icon::Unlocked
                             },
                             "",
-                            self.pinned.is_some() || locked,
+                            self.pinned.is_some(),
                         )
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.toggle_pin(cx);
@@ -484,4 +487,57 @@ fn flow_details(flow: &Flow, index: usize, cx: &Context<Workbench>) -> Div {
         panel = panel.child(label("No edges in this view").px_2());
     }
     panel
+}
+
+#[cfg(all(test, feature = "preview", debug_assertions))]
+mod tests {
+    use super::*;
+    use ::core::prelude::v1::test;
+    use std::fs;
+    #[gpui::test]
+    fn inspect_nested_generic_and_follow_references_without_writes(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let manifest = "[package]\nname='sekaio'\nversion='0.1.0'\nedition='2024'\n[package.metadata.sekaio]\nrole='plugin'\n[workspace]\n";
+        let lib = "mod nested;";
+        let src = "#[derive(Event)] pub struct Data<T>{pub payload:T}\n#[system(on(Data<u32>))] pub fn consume(w:&mut World){}";
+        fs::create_dir(root.join("src")).unwrap();
+        let files = [
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", lib),
+            ("src/nested.rs", src),
+        ];
+        for (path, text) in files {
+            fs::write(root.join(path), text).unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| Workbench::new(root.clone(), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext, name: &'static str| {
+            let p = cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("Missing {name}"))
+                .center();
+            cx.simulate_click(p, Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("edit-version").is_none());
+        assert!(cx.debug_bounds("add-dependency").is_none());
+        click(cx, "definition-0");
+        assert!(cx.debug_bounds("open-file").is_some());
+        assert!(cx.debug_bounds("edit-object").is_none());
+        click(cx, "reverse-0");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.selection, Selection::Definition(1)));
+            assert_eq!(
+                v.data.as_ref().unwrap().definitions[0].shape.fields[0].0,
+                "payload"
+            );
+        });
+        assert!(cx.debug_bounds("edit-object").is_none());
+        click(cx, "back-package");
+        for (path, text) in files {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text);
+        }
+    }
 }

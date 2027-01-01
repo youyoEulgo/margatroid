@@ -14,23 +14,6 @@ impl Render for DragDefinition {
             .child(self.1.clone())
     }
 }
-#[derive(Clone)]
-pub(super) struct DragPackage(pub usize, pub String);
-#[derive(Clone)]
-pub(super) struct DragComposition(pub usize);
-impl Render for DragPackage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label(self.1.clone())
-            .bg(rgb(SELECT))
-            .text_color(rgb(TEXT))
-            .p_2()
-    }
-}
-impl Render for DragComposition {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        label("Compose").bg(rgb(SELECT)).text_color(rgb(TEXT)).p_2()
-    }
-}
 const KINDS: [&str; 8] = [
     "Component",
     "Resource",
@@ -54,21 +37,20 @@ pub(super) fn kind_color(kind: &str) -> u32 {
         _ => MUTED,
     }
 }
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "Component" => Icon::Cube,
+        "Resource" => Icon::Resource,
+        "Event" => Icon::Event,
+        "System" => Icon::System,
+        "Schedule" => Icon::Clock,
+        "AsyncTask" => Icon::Task,
+        "Compose" => Icon::Layers,
+        _ => Icon::Code,
+    }
+}
 pub(super) fn symbol(kind: &str, side: f32) -> impl IntoElement {
-    sized_icon(
-        match kind {
-            "Component" => Icon::Cube,
-            "Resource" => Icon::Resource,
-            "Event" => Icon::Event,
-            "System" => Icon::System,
-            "Schedule" => Icon::Clock,
-            "AsyncTask" => Icon::Task,
-            "Compose" => Icon::Layers,
-            _ => Icon::Code,
-        },
-        kind_color(kind),
-        side,
-    )
+    sized_icon(kind_icon(kind), kind_color(kind), side)
 }
 pub(super) struct Browser {
     pub scope: Scope,
@@ -77,6 +59,7 @@ pub(super) struct Browser {
     pub list: bool,
     kind: Option<&'static str>,
     filters: bool,
+    create: bool,
     tree_scroll: UniformListScrollHandle,
     results: UniformListScrollHandle,
 }
@@ -89,6 +72,7 @@ impl Default for Browser {
             list: false,
             kind: None,
             filters: false,
+            create: false,
             tree_scroll: UniformListScrollHandle::new(),
             results: UniformListScrollHandle::new(),
         }
@@ -171,17 +155,6 @@ impl Workbench {
                                     ))
                                 },
                             ))
-                            .when_some(
-                                match e.scope {
-                                    Scope::Member(j) => Some(j),
-                                    _ => None,
-                                },
-                                |s, j| {
-                                    s.on_drag(DragPackage(j, e.name.clone()), |item, _, _, cx| {
-                                        cx.new(|_| item.clone())
-                                    })
-                                },
-                            )
                             .child(glyph)
                             .child(div().flex_1().truncate().child(e.name.clone()))
                             .when(e.count > 0, |s| s.child(label(e.count.to_string())))
@@ -347,16 +320,16 @@ impl Workbench {
                                     .on_drag(DragDefinition(i, name), |item, _, _, cx| {
                                         cx.new(|_| item.clone())
                                     })
-                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                    .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {
                                         v.selection = Selection::Definition(i);
+                                        if event.click_count() == 2 {
+                                            v.open_definition(i, cx);
+                                        }
                                         cx.notify();
                                     })),
                                 Item::Entry(n)=>{let (i,target)=w.entries[n];tile.debug_selector(move||format!("entry-{n}")).on_click(cx.listener(move|v,_,_,cx|v.open_entry(i,target,false,cx)))}
                                 Item::Composition(i) => tile
                                     .debug_selector(|| format!("composition-{i}"))
-                                    .on_drag(DragComposition(i), |item, _, _, cx| {
-                                        cx.new(|_| item.clone())
-                                    })
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         v.select_composition(i, cx);
                                     })),
@@ -427,6 +400,49 @@ impl Workbench {
         }
         options
     }
+    fn creation_tools(&self, w: &Workspace, cx: &Context<Self>) -> impl IntoElement {
+        let mut tools = strip()
+            .id("creation-tools")
+            .overflow_x_scroll()
+            .px_1()
+            .gap_1()
+            .child(
+                tool("project-scaffold", Icon::Folder, "Workspace member…", false)
+                    .flex_none()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.browser.create = false;
+                        v.new_scaffold(crate::scaffold::Kind::Domain, cx);
+                    })),
+            );
+        if let Scope::Member(i) = self.browser.scope {
+            let member = &w.members[i];
+            tools = tools.child(
+                label(format!("In {}", member.name))
+                    .max_w(px(135.))
+                    .truncate()
+                    .mx_1(),
+            );
+            for &(kind, _) in package::groups(member.role) {
+                let title = match kind {
+                    "Compose" => "Composition",
+                    "AsyncTask" => "Async Task",
+                    _ => kind,
+                };
+                tools = tools.child(
+                    tool(kind, kind_icon(kind), title, false)
+                        .flex_none()
+                        .debug_selector(move || format!("add-{kind}"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.browser.create = false;
+                            v.start_creation(i, kind, cx);
+                        })),
+                );
+            }
+        } else {
+            tools = tools.child(label("Select a package to create objects."));
+        }
+        tools
+    }
     pub(super) fn project(&self, w: Arc<Workspace>, width: f32, cx: &Context<Self>) -> Div {
         let nav = self.layout.project_width(width);
         let available = width - nav - 5.;
@@ -435,6 +451,15 @@ impl Workbench {
         let mut bar = strip()
             .px_1()
             .gap_1()
+            .child(
+                button("project-create", "+ Create", self.browser.create)
+                    .debug_selector(|| "project-create".into())
+                    .px_1()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.browser.create = !v.browser.create;
+                        cx.notify();
+                    })),
+            )
             .when(available > 460., |s| s.child(self.crumbs(&w, cx)))
             .when(
                 available > 500. && (!query.is_empty() || self.browser.kind.is_some()),
@@ -442,6 +467,7 @@ impl Workbench {
             )
             .child(
                 div()
+                    .min_w_0()
                     .w(px((available * 0.34).clamp(102., 210.)))
                     .h(px(23.))
                     .child(self.search.clone()),
@@ -499,23 +525,31 @@ impl Workbench {
                     .flex_1()
                     .child(self.results(w.clone(), ids, available, cx)),
             );
-        row()
-            .items_stretch()
+        col()
             .flex_1()
             .min_h_0()
-            .child(self.navigator(w, nav, cx))
+            .when(self.browser.create, |s| {
+                s.child(self.creation_tools(&w, cx))
+            })
             .child(
-                div()
-                    .flex_none()
-                    .id("project-divider")
-                    .debug_selector(|| "project-divider".to_owned())
-                    .w(px(5.))
-                    .bg(rgb(BORDER))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .hover(|s| s.bg(rgb(BLUE)))
-                    .on_mouse_down(MouseButton::Left, self.grip(Handle::Project, cx)),
+                row()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.navigator(w, nav, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .id("project-divider")
+                            .debug_selector(|| "project-divider".to_owned())
+                            .w(px(5.))
+                            .bg(rgb(BORDER))
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(|s| s.bg(rgb(BLUE)))
+                            .on_mouse_down(MouseButton::Left, self.grip(Handle::Project, cx)),
+                    )
+                    .child(content),
             )
-            .child(content)
     }
 }
 

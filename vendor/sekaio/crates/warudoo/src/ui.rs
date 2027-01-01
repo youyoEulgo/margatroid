@@ -1,7 +1,6 @@
 mod analysis;
 mod entry;
 mod manifest;
-mod object;
 mod timeline;
 use crate::model::{H, W, Workspace};
 use gpui::{Context, Window, prelude::*, *};
@@ -110,12 +109,11 @@ pub struct Workbench {
     path: PathBuf,
     wizard: Option<wizard::Wizard>,
     creation: Option<package::Creation>,
-    entry_edit: Option<entry::Edit>,
-    object_edit: Option<object::Edit>,
-    manifest_edit: Option<manifest::Edit>,
+    registration: Option<crate::usages::Usage>,
+    schedule_scroll: ScrollHandle,
     created: Option<PathBuf>,
+    entry_info: std::collections::HashMap<(usize, usize), Option<(usize, bool)>>,
     flow: Option<Rc<Flow>>,
-    editor: composition::Editor,
     observed: Option<sekaio_debug_protocol::FlowSnapshot>,
     flow_mode: FlowMode,
     data: Option<Arc<Workspace>>,
@@ -165,12 +163,11 @@ impl Workbench {
             path: path.clone(),
             wizard: None,
             creation: None,
-            entry_edit: None,
-            object_edit: None,
-            manifest_edit: None,
+            registration: None,
+            schedule_scroll: ScrollHandle::new(),
             created: None,
+            entry_info: Default::default(),
             flow: None,
-            editor: Default::default(),
             observed: None,
             flow_mode: FlowMode::Static,
             data: None,
@@ -225,19 +222,43 @@ impl Workbench {
         }
         self.loading = true;
         self.error = None;
-        let job = cx.background_spawn(async move { Workspace::load(&path) });
+        let job = cx.background_spawn(async move {
+            Workspace::load(&path).map(|data| {
+                let entries = data
+                    .entries
+                    .iter()
+                    .filter_map(|&(i, t)| {
+                        let entry = crate::entry::Entry::inspect(&data, i, t).ok()?;
+                        Some(((i, t), entry.current.map(|a| (a, entry.runtime))))
+                    })
+                    .collect();
+                (data, entries)
+            })
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |view, cx| {
                 view.loading = false;
                 match result {
-                    Ok(data) => {
-                        let was_composition = view.inspecting_composition();
+                    Ok((data, entries)) => {
+                        view.entry_info = entries;
                         let was_pinned = view.pinned.is_some();
-                        let restore = view
-                            .editor
-                            .reload(view.data.as_deref(), &data)
-                            .filter(|_| was_composition && view.created.is_none());
+                        let restore = match view.pinned.as_ref().unwrap_or(&view.selection) {
+                            Selection::Composition(i) if view.created.is_none() => view
+                                .data
+                                .as_ref()
+                                .filter(|old| old.root == data.root)
+                                .and_then(|old| old.assemblies.get(*i))
+                                .and_then(|a| {
+                                    data.assemblies.iter().position(|b| {
+                                        a.file == b.file
+                                            && a.name == b.name
+                                            && a.package == b.package
+                                            && a.target == b.target
+                                    })
+                                }),
+                            _ => None,
+                        };
                         if view.data.as_ref().is_some_and(|w| w.root != data.root) {
                             view.disconnect();
                             view.clear_history();
@@ -253,9 +274,8 @@ impl Workbench {
                         view.path = data.root.join("Cargo.toml");
                         view.pinned = None;
                         view.creation = None;
-                        view.object_edit = None;
-                        view.entry_edit = None;
-                        view.manifest_edit = None;
+                        view.registration = None;
+                        view.schedule_scroll = ScrollHandle::new();
                         view.browser.folded.clear();
                         let initial = data.initial();
                         view.data = Some(Arc::new(data));
@@ -297,14 +317,27 @@ impl Workbench {
                                         cx,
                                     ),
                                 Ok("events") => view.open_events(None),
-                                Ok("composition" | "schedules" | "review") => {
+                                Ok("definition") => {
+                                    if let Ok(path) = std::env::var("WARUDOO_DEFINITION")
+                                        && let Some(id) =
+                                            view.data.as_ref().unwrap().definitions.iter().position(
+                                                |d| format!("{}::{}", d.module, d.name) == path,
+                                            )
+                                    {
+                                        let data = view.data.as_ref().unwrap();
+                                        view.choose(
+                                            data.members.iter().position(|m| {
+                                                m.name == data.definitions[id].package
+                                            }),
+                                        );
+                                        view.selection = Selection::Definition(id);
+                                    }
+                                }
+                                Ok("composition" | "schedules") => {
                                     view.browse(Scope::All);
                                     if !view.data.as_ref().unwrap().assemblies.is_empty() {
                                         view.select_composition(0, cx);
                                         view.pinned = Some(view.selection.clone());
-                                        if std::env::var("WARUDOO_TAB").as_deref() == Ok("review") {
-                                            view.sample_review();
-                                        }
                                     }
                                 }
                                 Ok("entry") => {
@@ -356,6 +389,12 @@ impl Workbench {
                                         .iter()
                                         .position(|d| d.kind == "System")
                                     {
+                                        let data = view.data.as_ref().unwrap();
+                                        view.choose(
+                                            data.members.iter().position(|m| {
+                                                m.name == data.definitions[id].package
+                                            }),
+                                        );
                                         view.selection = Selection::Definition(id);
                                     }
                                 }
@@ -648,13 +687,6 @@ impl Render for Workbench {
                         )
                         .on_click(cx.listener(|v, _, _, cx| v.load(v.path.clone(), cx))),
                     )
-                    .child(
-                        tool("new-scaffold", Icon::Folder, "+ Create", false).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.new_scaffold(crate::scaffold::Kind::Domain, cx)
-                            }),
-                        ),
-                    )
                     .child(div().flex_1())
                     .child(self.play_controls(f32::from(win.viewport_size().width) < 1050., cx))
                     .child(div().flex_1())
@@ -875,10 +907,8 @@ impl Render for Workbench {
                 self.runtime_hint()
             } else if self.flow.is_some() && !self.expanded {
                 "Select a node for producers and listeners   ·   × counts observed occurrences"
-            } else if self.inspecting_composition() && self.pinned.is_some() {
-                "Inspector locked    ·    Drag a Schedule or System from Project"
             } else if self.inspecting_composition() {
-                "Pin Inspector to browse and drag items from Project"
+                "Saved composition   ·   Select a linked schedule or system to inspect its definition"
             } else if self.expanded {
                 "Project browser"
             } else {
@@ -913,6 +943,11 @@ impl Render for Workbench {
             ));
         }
         root.children(self.runtime_picker(cx))
+            .children(
+                self.data
+                    .as_deref()
+                    .and_then(|w| self.creation_dialog(w, cx)),
+            )
             .when_some(self.gesture, |s, g| s.child(self.capture(g, cx)))
             .when_some(self.wizard.as_ref(), |s, d| {
                 s.child(self.create_dialog(d, cx))

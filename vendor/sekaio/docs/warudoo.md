@@ -1,6 +1,6 @@
 # Warudoo
 
-Warudoo is a Cargo workspace explorer and package scaffolding tool built with GPUI 0.3. The `cargo-warudoo` app is not a default workspace member or an application dependency. It uses runtime shaders on macOS. The UI does not require the Sekaio runtime or an Inspector connection.
+Warudoo is a workspace explorer, runtime debugger and scaffolding tool built with GPUI 0.3. **Inspector is read-only.** Use it to trace definitions and observe execution. Edit existing Rust and Cargo declarations in your IDE, save, then choose **Refresh**. The GUI writes project source only through explicit Project creation. Launch profiles manage `Warudoo.toml` separately; running builds or programs can also write files. The `cargo-warudoo` app is not a default workspace member or an application dependency. It uses runtime shaders on macOS. The UI does not require the Sekaio runtime or an Inspector connection.
 
 See the [CLI guide](warudoo-cli.md) for headless builds, source edits, JSON output and control of an existing session. The GUI and CLI use the same `warudoo_core` library.
 
@@ -20,7 +20,7 @@ Alternatively, run `cargo run -p cargo-warudoo -- --manifest-path /path/to/Cargo
 
 ## Create workspace members
 
-Choose **+ Create** in the toolbar. Select a template, enter a name, and review the workspace-relative parent and preview before clicking **Create**. A directory selected in Project takes precedence over the template's default folder. After a successful creation Project selects the new package, or the common folder for a paired template.
+Choose **Project → + Create → Workspace member…**. Select a template, enter a name, and review the workspace-relative parent and preview before clicking **Create**. A directory selected in Project takes precedence over the template's default folder. After a successful creation Project selects the new package, or the common folder for a paired template.
 
 | Template | CLI command | Default destination | Generated code |
 | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ crates/player_stats/
 
 The `plugin` package role identifies a behavior library. Runtime setup uses [explicit installation](architecture.md#runtime-installation), not a plugin trait. Existing generated projects are not rewritten.
 
-To wire the templates together, use the [Compose Inspector](#compose-inspector) or manually add the following dependency to `apps/game_client/compose/Cargo.toml` under `[dependencies]`:
+To wire the templates together, add the following dependency to `apps/game_client/compose/Cargo.toml` under `[dependencies]`:
 
 ```toml
 player_stats_plugin = { path = "../../../crates/player_stats/plugin" }
@@ -128,15 +128,17 @@ sekaio::compose! {
 }
 ```
 
-Warudoo reads literal documentation from saved Rust source. It does not expand `include_str!` or execute macros to render it. Edit the comments in source; **Edit** on the package Description changes only Cargo metadata.
+Warudoo reads literal documentation from saved Rust source. It does not expand `include_str!` or execute macros to render it. Edit documentation comments in source and package descriptions in the appropriate Cargo manifest.
 
 CLI: `list packages` includes `description` and `target_docs`. Use `inspect Ready`, `compose inspect Client` or `entry list` for `docs` on the selected object. `list definitions` and `list compositions` remain separate.
 
 ## Package Inspector
 
-Select a package in the Project tree or the Architecture graph. **Metadata** shows the version, description and Rust edition. Edit a locally defined field via **Edit → Review → Apply**. Inherited fields are read-only; change those in the workspace. A package name or role change is not a metadata text edit. Use Cargo and a reference-aware Rust refactor for those changes.
+Select a package in the Project tree or Architecture graph. **Metadata** shows the resolved version, description and Rust edition. Inherited values have a workspace label and a shortcut to the workspace manifest. **Dependencies**, **Used by**, **External Dependencies** and **Diagnostics** are informational. Follow a workspace dependency to inspect its package. Select a declaration to inspect it and use **‹** to return to the package. The package view lists indexed definitions even when they do not match the role's creation templates.
 
-The package lists the objects it owns. Click a row for its Inspector; use **‹** to return to the owning package. Use the **+** beside a group for a new object. New declarations are public and go into an unambiguous library root, not an arbitrary module. The creation form locks its target while you browse Project. **Undo/Redo** for structural changes, **Review**, then **Create**. Cancel does not write. Existing-object edits have a separate review and explicit Apply. Finish or cancel pending edits before refreshing. Drafts are not persisted across restarts.
+## Create objects in Project
+
+Select the destination package in the Project tree, then **+ Create**. Choose a type offered for its role. The separate creation panel keeps that destination while you browse other packages, including when Inspector is pinned. New definitions go into an unambiguous library root, not arbitrary module files. Use **Undo/Redo** for structural changes, then **Review → Create**. Review includes any required dependency changes. **Back** returns to the form. Cancel does not write. Finish or cancel creation before refreshing. Check `git diff` and run `cargo check --workspace` after creation.
 
 | Package | Actions and limits |
 | --- | --- |
@@ -144,35 +146,17 @@ The package lists the objects it owns. Click a row for its Inspector; use **‹*
 | Core | Add a Component, Resource, Event or Schedule. Enter one name and Rust type per public field; no fields produces a unit struct. Creating a resource never inserts it into an app. |
 | Plugin | Create a System or AsyncTask. Drag public Core contracts onto the matching input/output rows and local tasks onto **Spawns**. A System without an **On** event uses `always`. Review any proposed Core dependencies together with the Rust change. The generated function is a stub; write the implementation in Rust. |
 | Compose | Open a specific builder, start an empty or standard one, or copy an unconditional builder from the same library root. Copies do not stay linked. |
-| App | Select a binary or executable example. **+** adds an empty `src/bin/NAME.rs` when Cargo auto-discovery is enabled. Select the new entry to configure it. With multiple binaries, use `cargo run --bin NAME`. |
+| App | Select a binary or executable example. **Entry** adds an empty `src/bin/NAME.rs` when Cargo auto-discovery is enabled. Implement the new entry in Rust. With multiple binaries, use `cargo run --bin NAME`. |
 
-**Dependencies** lists direct workspace relationships. Choose **+ Add** or lock Inspector and drag a package from the tree to this section. Choose the Cargo key before review. Only permitted, non-cyclic library dependencies can be added. **Remove** is limited to simple local path declarations and refuses known source, feature and assembly references. It cannot prove absence of indirect use. **External Dependencies**, **Used by** and **Diagnostics** are informational. Do not manually edit files between review and apply.
+## Application entries
 
-For a supported library-root declaration, **Edit fields** edits one complete Rust field per row (including any `pub`); **Edit macro arguments** changes just the contract, never a function body. Complex, conditional, generic, commented or unsupported forms may require editing Rust directly. No automatic caller migration, type checking or reference renaming is performed. Inspect the diff and run `cargo check --workspace` after applying. Static reverse references and recognizable resource initializers are navigation aids, not runtime evidence.
-
-### Application entries
-
-Search `t:Entry` or open **Application Entries** in the App package. Choose or drop a named Compose builder from an existing direct, unconditional Compose library dependency. Add missing workspace dependencies in the package first. **Single Tick** calls `tick()` once; **Runtime** requires a frame driver in the builder. The frame rate and executor are edited on the builder, not the entry. Only recognized single-purpose templates are replaceable. Custom main functions, ambiguous wrappers and conditional builders are not rewritten. Editing an entry does not launch it. Play is a separate, confirmed action.
+Search `t:Entry` or open **Application Entries** in the App package. Inspector shows the source, documentation and, for recognized templates, the single-tick or runtime mode and a link to the selected builder. A custom or unresolved `main` still has a source link. Selecting an entry does not launch it. Play is a separate, confirmed action.
 
 ## Compose Inspector
 
-1. **Define in Core.** Select a Core package in Project or Crates. In its Inspector click **+** beside **Schedules**, enter a PascalCase name such as `Physics`, choose **Once** or **Recurring**, then **Review → Create**. This appends a public unit label to the selected Core library root. It requires an ordinary unconditional dependency named `sekaio`. No Compose, runtime or dependency is changed. This also works before an application exists.
-2. **Mount in Compose.** In **Project → All**, search `t:Compose` and select a specific builder, or open it from the Compose package’s Inspector. Check the package, name and source location. Lock Inspector to keep that builder visible while browsing other packages. In Project select **All**, search `t:Schedule`, and drag an existing Core label to the bottom drop zone. Repeat only in the compositions that need it. The editor displays written blocks, not implicit runtime registrations or a live app.
-3. Drag a schedule header or use its arrows to move the entire block with its systems. The frame driver fixes the four built-in labels and their order; custom blocks follow them. Without a driver, written order controls execution. **Remove** is available on empty movable schedules only. It detaches a block without deleting a saved type. The Core definition and other compositions are unaffected.
-4. In **Project**, choose **All** and search `t:System`. Drag a System onto a schedule to append it. Drag a mounted row onto another row to reorder or move it, or onto a header to append. Use the arrows to reorder by one position and **×** to unmount without deleting the definition. Click a resolvable path to select its definition. Unlock Inspector to inspect it.
-5. **Undo** and **Redo** navigate up to 64 draft steps, including dependency proposals. A new edit clears redo. **Discard** drops the draft. If you navigate away, use **Draft** in the Inspector header to return. Changing composition, refreshing or opening another workspace requires resolving pending changes first. Closing the process does not save drafts. History never rewrites an applied change.
-6. Click **Review** to compare the planned Rust and Cargo edits. Green `+` and red `-` lines show additions and removals; long unchanged runs are collapsed. **Back** returns to the draft without writing. **Apply** rechecks the plan against the reviewed file contents, writes and rescans. If a file changed, resolve the conflict and refresh rather than overwriting the external edit.
-7. Check `git diff` and run `cargo check --workspace` in the edited workspace. The editor does not compile or execute the target application. Removed systems and schedules do not automatically remove dependencies.
+Search `t:Compose` in **Project → All** or select a builder in the package Inspector. The view shows literal documentation, frame driver, executor, resource initialization expressions and schedules in saved order. Expand **Schedules** to see the lifetime and ordered systems in each block. Follow a resolved link to its definition. Unknown paths are displayed without guessing. The source location opens the Rust file.
 
-Expand **Runtime** to choose **Manual** (no frame driver), **Event** (`Runtime::default()`) or **Fixed** and a positive frame rate. The async executor is independent and requires a direct `sekaio-async-runtime` dependency. Removing the driver preserves written schedules; omitted runtime phases no longer run. Enabling it requires a compatible schedule order.
-
-Expand **Resources** to add, edit, reorder or remove initialization expressions such as `Config::default()`. Confirm field edits to put them in the same draft as schedule changes. The syntax checker does not resolve types or add imports, dependencies or features for these expressions. Only use trusted code. **Schedules** and individual blocks can also be collapsed. Maximize Inspector for more space when reviewing long paths and diffs.
-
-The editor recognizes top-level [compose! declarations](architecture.md#declarative-composition) in library and binary target roots of packages with `role = "compose"`. It does not infer arbitrary `add_system` calls. In **Inspector**, a custom schedule definition can switch between `once` and `recurring` with a separate confirmation. This is not a draft operation: it edits the definition itself and affects **all** uses. Built-in lifetimes are fixed.
-
-Drag-in requires an unambiguous public declaration path. Explicit public module paths and simple re-exports such as the Domain template are supported. Conditional sources, generics, glob-only exports and ambiguous paths are not inferred. Missing workspace Plugin path dependencies (also Core for schedules) are proposed, not added on drop. Use Rust directly for complex imports or conditional assembly.
-
-Only changed bodies are rewritten for system edits. Structural changes can reformat spacing between schedules. The assembly draft never creates or edits definitions. New custom schedule mounts require Core labels. Existing handwritten registrations are not migrated. The editor refuses edits that would lose comments, linked or out-of-workspace targets, and invalid re-parsed compositions. File replacement is atomic per file, not across two files: if a source write fails after editing the manifest, the editor attempts to roll back the manifest only if unchanged. Avoid simultaneous external edits.
+Warudoo recognizes top-level [compose! declarations](architecture.md#declarative-composition) in library and binary target roots of packages with `role = "compose"`. It does not infer arbitrary `add_system` calls. This view shows written registrations, not implicit runtime setup or actual executions. Use **Runtime** for those observations. To change a schedule, lifetime, registration, resource or entry, edit the appropriate Rust source in your IDE and refresh. The GUI does not maintain assembly drafts or accept drops that rewrite saved registrations.
 
 ### Find where a Schedule or System is registered
 
@@ -218,7 +202,7 @@ Other relation keys include `reads:`, `resources:`, `resources_mut:` and `spawns
 
 ## Inspector: selection and pinning
 
-Select a declaration for its package, module, target, source, documentation, conditions and declared relations. Blue reference links indicate unique name-and-kind candidates in the same target, package library or a direct workspace dependency library, not compiler-resolved Rust symbols. Explicit absolute or crate-root paths can resolve via the saved import index. Ambiguous or unsupported expressions remain plain text. **Open file** uses the OS default. Set `WARUDOO_EDITOR=code` or `WARUDOO_EDITOR=zed` to use an installed CLI with line and column. **Copy location** copies `path:line:column`.
+Select a declaration for its package, module, target, source, visibility, signature, documentation, conditions and declared relations. Fields and enum variants describe saved syntax, not live values. Double-click a definition in Project to open its source. Blue reference links indicate unique name-and-kind candidates in the same target, package library or a direct workspace dependency library, not compiler-resolved Rust symbols. Explicit absolute or crate-root paths can resolve via the saved import index. Ambiguous or unsupported expressions remain plain text. **Open file** uses the OS default. Set `WARUDOO_EDITOR=code` or `WARUDOO_EDITOR=zed` to use an installed CLI with line and column. **Copy location** copies `path:line:column`.
 
 Inspector follows the current selection, independently of the active tab. Lock it to pin an object while browsing other items. Unlock to follow the latest selection. A successful reload normally resets the selection and pin. When the same builder is still present in the same workspace, its Inspector and lock are restored.
 
@@ -252,7 +236,7 @@ cargo run --example debug_ipc --features debug-ipc -- '/path/to/socket'
 
 ### Launch profiles (Unix)
 
-Open the target selector immediately left of **Play** (it may say **Attach**). Finish any pending editor changes and stop or disconnect the current session first. Profiles belong to the workspace, not the user. Both the manager and CLI read `Warudoo.toml` next to the workspace root `Cargo.toml`.
+Open the target selector immediately left of **Play** (it may say **Attach**). Finish or cancel Project creation and stop or disconnect the current session first. Profiles belong to the workspace, not the user. Both the manager and CLI read `Warudoo.toml` next to the workspace root `Cargo.toml`.
 
 #### Create and verify
 
@@ -322,6 +306,6 @@ For a development preview of the rendered application window on macOS:
 WARUDOO_PREVIEW=target/graph.png cargo run -p cargo-warudoo --features preview
 ```
 
-Use a fresh output path; this overwrites the named file. Set `WARUDOO_TAB=domain` (or `application`, `foundation`, `app`, `compose`, `core`, `plugin`) for the creation dialog, `WARUDOO_TAB=events` for the event graph, `WARUDOO_TAB=package WARUDOO_PACKAGE=NAME` for a package (optionally `WARUDOO_NEW=System` for a Plugin creation form), `WARUDOO_TAB=entry` for the first App entry, `WARUDOO_TAB=composition` for the Compose Inspector, `WARUDOO_TAB=review` for an in-memory sample mounting an available Core schedule in a compatible composition (no writes), `WARUDOO_TAB=project` for the maximized grid, `WARUDOO_TAB=crates` for the role tree and list, `WARUDOO_TAB=diagnostics` for diagnostics, or `WARUDOO_TAB=stacked` for a top data panel and stacked sidebar. This feature enables GPUI test support and exits after saving a successfully loaded view.
+Use a fresh output path; this overwrites the named file. Set `WARUDOO_TAB=domain` (or `application`, `foundation`, `app`, `compose`, `core`, `plugin`) for the creation dialog, `WARUDOO_TAB=events` for the event graph, `WARUDOO_TAB=package WARUDOO_PACKAGE=NAME` for a package (optionally `WARUDOO_NEW=System` for a Plugin creation form), `WARUDOO_TAB=entry` for the first App entry, `WARUDOO_TAB=composition` for the Compose Inspector, `WARUDOO_TAB=definition WARUDOO_DEFINITION=crate_name::module::Type` for a definition, `WARUDOO_TAB=project` for the maximized grid, `WARUDOO_TAB=crates` for the role tree and list, `WARUDOO_TAB=diagnostics` for diagnostics, or `WARUDOO_TAB=stacked` for a top data panel and stacked sidebar. This feature enables GPUI test support and exits after saving a successfully loaded view.
 
 Use `WARUDOO_TAB=runtime` for the disconnected view. `WARUDOO_TAB=runtime-live` listens for a trusted external application, prints its socket path to stderr and captures the view after 120 ticks. Run the example with `SEKAIO_DEMO_RUN=1` to start it unpaused. `WARUDOO_TAB=runtime-tasks` instead waits for a connected instrumented executor at least two seconds old and captures the task timeline.

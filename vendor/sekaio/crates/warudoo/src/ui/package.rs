@@ -3,8 +3,9 @@ use super::*;
 mod create;
 pub(super) use create::Creation;
 
-fn groups(role: Option<Role>) -> &'static [(&'static str, &'static str)] {
+pub(super) fn groups(role: Option<Role>) -> &'static [(&'static str, &'static str)] {
     match role {
+        Some(Role::App) => &[("Entry", "Application Entries")],
         Some(Role::Core) => &[
             ("Component", "Components"),
             ("Resource", "Resources"),
@@ -122,7 +123,24 @@ impl Workbench {
                 ),
         );
         panel = panel.child(self.package_properties(w, i, cx));
-        for &(kind, title) in groups(m.role) {
+        // Creation is role-specific; inspection includes every indexed declaration.
+        let mut sections = groups(m.role).to_vec();
+        for role in [Role::Core, Role::Plugin] {
+            for &(kind, title) in groups(Some(role)) {
+                if !sections.iter().any(|(k, _)| *k == kind)
+                    && m.definitions
+                        .iter()
+                        .any(|&id| w.definitions[id].kind == kind)
+                {
+                    sections.push((kind, title));
+                }
+            }
+        }
+        for (kind, title) in sections {
+            if kind == "Entry" {
+                panel = panel.child(self.app_entries(w, i, cx));
+                continue;
+            }
             let mut items = Vec::new();
             match kind {
                 "Compose" => {
@@ -199,47 +217,30 @@ impl Workbench {
             }
             let folded = self.folded.contains(kind);
             panel = panel.child(
-                strip()
-                    .gap_1()
-                    .px_1()
-                    .child(
-                        row()
-                            .id(title)
-                            .flex_1()
-                            .h_full()
-                            .gap_2()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .child(icon(if folded { Icon::Right } else { Icon::Down }, MUTED))
-                            .child(project::symbol(kind, 15.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(label(items.len().to_string()))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if !v.folded.remove(kind) {
-                                    v.folded.insert(kind);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button(kind, "+", false)
-                            .debug_selector(move || {
-                                if kind == "Schedule" {
-                                    "add-label".into()
-                                } else {
-                                    format!("add-{kind}")
-                                }
-                            })
-                            .px_2()
-                            .on_click(
-                                cx.listener(move |v, _, _, cx| v.start_creation(i, kind, cx)),
-                            ),
-                    ),
+                strip().gap_1().px_1().child(
+                    row()
+                        .id(title)
+                        .flex_1()
+                        .h_full()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .child(icon(if folded { Icon::Right } else { Icon::Down }, MUTED))
+                        .child(project::symbol(kind, 15.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(label(items.len().to_string()))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if !v.folded.remove(kind) {
+                                v.folded.insert(kind);
+                            }
+                            cx.notify();
+                        })),
+                ),
             );
             if !folded {
                 panel = panel.children(items);
@@ -272,9 +273,6 @@ impl Workbench {
                     types.into_iter().collect::<Vec<_>>().join(", "),
                 ));
             }
-        }
-        if m.role == Some(Role::App) {
-            panel = panel.child(self.app_entries(w, i, cx));
         }
         if m.role == Some(Role::Foundation)
             && let Some(p) = w.metadata.as_ref().and_then(|meta| {
@@ -325,40 +323,6 @@ mod tests {
         cx.run_until_parked();
     }
     #[gpui::test]
-    fn package_dependency_and_entry_review(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers=[]\nresolver='3'\n[workspace.dependencies]\nsekaio='1'\n",
-        )
-        .unwrap();
-        scaffold::create(Kind::App, &root, Path::new(""), "client").unwrap();
-        scaffold::create(Kind::Compose, &root, Path::new(""), "game").unwrap();
-        let main = root.join("apps/client/src/main.rs");
-        let manifest = root.join("apps/client/Cargo.toml");
-        let (view, cx) = cx.add_window_view(|_, cx| Workbench::new(root, cx));
-        cx.run_until_parked();
-        click(cx, "add-dependency");
-        click(cx, "pick-dependency-1");
-        click(cx, "manifest-review");
-        cx.read(|cx| assert_eq!(view.read(cx).error, None));
-        assert!(!fs::read_to_string(&manifest).unwrap().contains("game"));
-        click(cx, "manifest-apply");
-        assert!(fs::read_to_string(&manifest).unwrap().contains("game"));
-        click(cx, "entry-0");
-        click(cx, "entry-builder-0");
-        click(cx, "entry-review");
-        assert!(!fs::read_to_string(&main).unwrap().contains("game::"));
-        click(cx, "entry-apply");
-        cx.read(|cx| assert_eq!(view.read(cx).error, None));
-        assert!(
-            fs::read_to_string(&main)
-                .unwrap()
-                .contains("game::Game::build()")
-        );
-    }
-    #[gpui::test]
     fn create_contract_and_use_it_in_another_package(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -375,6 +339,8 @@ mod tests {
         fs::write(&plugin, "").unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| Workbench::new(root, cx));
         cx.run_until_parked();
+        click(cx, "scope-2"); // All / crates / data
+        click(cx, "project-create");
         click(cx, "add-Component");
         fill(cx, "PascalCase name", "Health");
         click(cx, "add-field");
@@ -382,6 +348,8 @@ mod tests {
         fill(cx, "Rust type", "u32");
         click(cx, "undo-new");
         click(cx, "redo-new");
+        click(cx, "review-label");
+        click(cx, "back-creation");
         click(cx, "review-label");
         assert_eq!(fs::read_to_string(&core).unwrap(), "");
         click(cx, "create-label");
@@ -393,24 +361,20 @@ mod tests {
         click(cx, "open-definition-0");
         click(cx, "back-package");
         click(cx, "open-definition-0");
-        click(cx, "edit-object");
-        click(cx, "pub name: Type");
-        cx.simulate_keystrokes("cmd-a");
-        cx.simulate_input("pub value: u64");
-        cx.run_until_parked();
-        click(cx, "review-object");
-        cx.read(|cx| assert_eq!(view.read(cx).error, None));
-        click(cx, "apply-object");
-        assert!(
-            fs::read_to_string(&core)
-                .unwrap()
-                .contains("pub value: u64")
-        );
-        view.update(cx, |v, cx| {
-            v.choose(Some(1));
-            cx.notify();
+        click(cx, "pin");
+        click(cx, "project-create");
+        click(cx, "add-Schedule");
+        click(cx, "label-lifetime");
+        click(cx, "scope-0");
+        click(cx, "cancel-label");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.creation.is_none());
+            assert_eq!(v.browser.scope, Scope::All);
+            assert!(matches!(v.pinned, Some(Selection::Definition(0))));
         });
-        cx.run_until_parked();
+        click(cx, "scope-3"); // All / crates / logic (after data)
+        click(cx, "project-create");
         click(cx, "add-System");
         fill(cx, "snake_case name", "heal");
         click(cx, "scope-0");

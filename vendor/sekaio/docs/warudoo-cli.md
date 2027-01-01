@@ -1,6 +1,6 @@
 # Warudoo CLI
 
-Run `cargo warudoo --help` for the command list. With the default features, omitting the command opens [the workbench](warudoo.md). The CLI does not open the editor; a launched application can open its own windows. Both front ends use `warudoo_core` in the `cargo-warudoo` package. You can build the CLI without GPUI or display support:
+Run `cargo warudoo --help` for the command list. With the default features, omitting the command opens [the workbench](warudoo.md). The CLI does not open the editor; a launched application can open its own windows. Both front ends use `warudoo_core` in the `cargo-warudoo` package. The GUI Inspector is read-only. Existing CLI edit commands remain available for explicit scripted changes. You can build the CLI without GPUI or display support:
 
 ```sh
 # From the framework repository, install for use in other workspaces:

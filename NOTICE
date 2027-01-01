@@ -14,7 +14,7 @@ Sekaio 0.1.0-dev
 ----------------
 
 vendor/sekaio contains the source snapshot of commit
-8e9892a8e74b0c2c3ac090f945491cfbea4bfe4e. The server uses the local
+7bf597e28fbd5e8e1e46ff0194eac05686a12dd8. The server uses the local
 Rust facade; Warudoo is a separate development tool.
 Copyright (c) 2026 youyoEulgo. MIT license: vendor/sekaio/LICENSE.
 

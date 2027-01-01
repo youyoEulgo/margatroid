@@ -146,39 +146,6 @@ impl Plan {
     }
 }
 
-/// Each step stores only structured assembly data. Never replay a disk write.
-#[derive(Default)]
-pub struct History {
-    pub current: Option<Draft>,
-    pub past: Vec<Option<Draft>>,
-    pub future: Vec<Option<Draft>>,
-}
-impl History {
-    pub fn push(&mut self, next: Draft, a: &Assembly) {
-        if self.current.as_ref().map_or(&a.schedules, |d| &d.slots) == &next.slots
-            && self.current.as_ref().map_or(&a.setup, |d| &d.setup) == &next.setup
-        {
-            return;
-        }
-        if self.past.len() == 64 {
-            self.past.remove(0);
-        }
-        self.past.push(self.current.take());
-        self.current = (next.slots != a.schedules || next.setup != a.setup).then_some(next);
-        self.future.clear();
-    }
-    pub fn step(&mut self, redo: bool) {
-        let (from, to) = if redo {
-            (&mut self.future, &mut self.past)
-        } else {
-            (&mut self.past, &mut self.future)
-        };
-        if let Some(step) = from.pop() {
-            to.push(std::mem::replace(&mut self.current, step));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

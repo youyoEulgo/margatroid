@@ -339,7 +339,7 @@ mod tests {
     #[gpui::test]
     fn switch_template_and_reveal_new_app(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let manifest = dir.path().join("Cargo.toml");
+        let manifest = dir.path().canonicalize().unwrap().join("Cargo.toml");
         std::fs::write(
             &manifest,
             "[workspace]\nmembers=[]\nresolver='3'\n[workspace.dependencies]\nsekaio='1'\n",
@@ -351,7 +351,8 @@ mod tests {
             let p = cx.debug_bounds(name).unwrap().center();
             cx.simulate_click(p, Modifiers::default());
         };
-        click(cx, "new-scaffold");
+        click(cx, "project-create");
+        click(cx, "project-scaffold");
         for template in [
             "template-application",
             "template-foundation",
@@ -388,6 +389,22 @@ mod tests {
             assert_eq!(m.name, "game-client");
             assert!(m.manifest.ends_with("apps/game-client/Cargo.toml"));
         });
+        let binary = dir.path().join("apps/game-client/src/bin/server.rs");
+        click(cx, "project-create");
+        click(cx, "add-Entry");
+        click(cx, "snake_case name");
+        cx.simulate_input("server");
+        cx.run_until_parked();
+        click(cx, "review-label");
+        cx.run_until_parked();
+        assert!(!binary.exists());
+        click(cx, "create-label");
+        cx.run_until_parked();
+        assert!(
+            binary.is_file(),
+            "{:?}",
+            cx.read(|cx| view.read(cx).error.clone())
+        );
     }
     #[gpui::test]
     fn domain_to_event_graph(cx: &mut TestAppContext) {
@@ -403,7 +420,8 @@ mod tests {
                 .center();
             cx.simulate_click(p, Modifiers::default());
         };
-        click(cx, "new-scaffold");
+        click(cx, "project-create");
+        click(cx, "project-scaffold");
         click(cx, "package-name");
         cx.simulate_input("player_stats");
         cx.run_until_parked();

@@ -1,6 +1,8 @@
 use super::*;
+use crate::draft::Plan;
 use crate::{bindings, definition};
-use composition::{Plan, Review};
+mod review;
+use review::Review;
 use search::Search;
 use std::collections::BTreeSet;
 
@@ -162,7 +164,7 @@ impl Workbench {
         kind: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if self.loading || !self.can_reload(cx) {
+        if self.loading || self.wizard.is_some() || !self.can_reload(cx) {
             return;
         }
         let hint = match kind {
@@ -183,7 +185,6 @@ impl Workbench {
             future: vec![],
             review: None,
         });
-        self.pinned = Some(Selection::Scope(Scope::Member(member)));
         self.error = None;
         cx.notify();
     }
@@ -283,6 +284,36 @@ impl Workbench {
         .detach();
         cx.notify();
     }
+    // Only explicit Project creation commits a reviewed source plan.
+    fn write_source(
+        &mut self,
+        cx: &mut Context<Self>,
+        reveal: Option<PathBuf>,
+        write: impl FnOnce(&Workspace) -> Result<(), String> + Send + 'static,
+    ) {
+        let Some(w) = self.data.clone() else { return };
+        self.loading = true;
+        let job = cx.background_spawn(async move { write(&w) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |view, cx| {
+                view.loading = false;
+                match result {
+                    Ok(()) => {
+                        view.creation = None;
+                        view.created = reveal;
+                        view.load(view.path.clone(), cx);
+                    }
+                    Err(e) => {
+                        view.error = Some(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     fn apply_creation(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -312,12 +343,28 @@ impl Workbench {
             expected.apply()
         });
     }
-    pub(in crate::ui) fn creation_panel(
-        &self,
-        w: &Workspace,
-        form: &Creation,
-        cx: &Context<Self>,
-    ) -> Div {
+    // Occlude only the dialog: Project remains available for browsing and contract drops.
+    pub(in crate::ui) fn creation_dialog(&self, w: &Workspace, cx: &Context<Self>) -> Option<Div> {
+        let form = self.creation.as_ref()?;
+        Some(
+            col()
+                .absolute()
+                .right(px(10.))
+                .top(px(TOP + 10.))
+                .bottom(px(STATUS + 10.))
+                .w(px(if form.review.is_some() { 540. } else { 360. }))
+                .max_w_full()
+                .occlude()
+                .rounded(px(5.))
+                .shadow_lg()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(PANEL))
+                .overflow_hidden()
+                .child(self.creation_form(w, form, cx)),
+        )
+    }
+    fn creation_form(&self, w: &Workspace, form: &Creation, cx: &Context<Self>) -> Div {
         let m = &w.members[form.member];
         let kind = form.kind;
         let header = col()
@@ -523,7 +570,7 @@ impl Workbench {
             "Entry" => {
                 body = body
                     .child(label(
-                        "Create an empty binary, then open it to choose a composition.",
+                        "Create an empty binary. Wire the composition in Rust.",
                     ))
                     .child(label("For multiple binaries use cargo run --bin NAME."));
             }
@@ -561,9 +608,7 @@ impl Workbench {
                 .child(div().flex_1())
                 .child(
                     action("cancel-label", "Cancel", false).on_click(cx.listener(|v, _, _, cx| {
-                        if let Some(f) = v.creation.take() {
-                            v.inspect_object(Selection::Scope(Scope::Member(f.member)), cx);
-                        }
+                        v.creation = None;
                         v.error = None;
                         cx.notify();
                     })),
