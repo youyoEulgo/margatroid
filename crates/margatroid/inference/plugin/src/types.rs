@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use sekaio_runtime_core::RuntimeEventSender;
+use sekaio::runtime::RuntimeEventSender;
 use client_core::Clients;
 use sekaio::{Entity, Event, Resource};
 use inference_core::{
@@ -104,7 +104,7 @@ pub(crate) struct InferenceSessionCommit {
     pub source: Arc<std::sync::atomic::AtomicBool>,
     pub cancel: tokio_util::sync::CancellationToken,
     pub value: String,
-    pub reply: sekaio_async_runtime_core::Reply<Result<()>>,
+    pub reply: sekaio::executor::Reply<Result<()>>,
 }
 
 // Persisted session state is interpreted only at this plugin boundary.

@@ -220,6 +220,19 @@ fn dispatch(mut args: Vec<String>) -> Result<ExitCode, String> {
     if parent.is_some() && kind.is_none() {
         return Err("--parent requires a package scaffold command".into());
     }
+    if cmd == "discover" {
+        if args.len() != 1 || package.is_some() || apply || preview {
+            return Err("Usage: discover [--manifest-path PATH] [--json]".into());
+        }
+        let index = crate::discovery::discover(&crate::model::manifest(&path))
+            .map_err(|e| e.to_string())?;
+        print(&json!(index), json)?;
+        return Ok(if index.diagnostics.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     let w = Workspace::load(&path)?;
     let value = if let Some(kind) = kind {
         if args.len() != 2 || package.is_some() {
@@ -242,11 +255,17 @@ fn dispatch(mut args: Vec<String>) -> Result<ExitCode, String> {
         }
     } else {
         match cmd {
-            "workspace" | "graph" | "check" | "dependencies" | "list" | "inspect" | "usages" => {
+            "trace" | "search" | "workspace" | "graph" | "check" | "dependencies" | "list"
+            | "inspect" | "usages" => {
                 if apply || preview {
                     return Err("Write flags are not valid for a query".into());
                 }
-                query::run(&w, &args, package)?
+                if cmd == "trace" || (cmd == "graph" && args.get(1).is_some_and(|s| s == "events"))
+                {
+                    query::graph(&w, &path, &args, package, json)?
+                } else {
+                    query::run(&w, &args, package)?
+                }
             }
             "compose" | "entry" => compose::run(&w, &args, package, apply)?,
             "new-component" | "new-resource" | "new-event" | "new-system" | "new-async-task"

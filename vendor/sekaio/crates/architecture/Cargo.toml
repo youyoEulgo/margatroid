@@ -2,8 +2,10 @@
 name = "sekaio-architecture"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
+description = "Workspace dependency rules and build checks for Sekaio projects"
+documentation = "https://docs.rs/sekaio-architecture"
 
 [dependencies]
 cargo_metadata = "0.23"

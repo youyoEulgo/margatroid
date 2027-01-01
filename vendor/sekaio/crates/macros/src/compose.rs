@@ -63,8 +63,7 @@ pub(super) fn expand(c: Composition) -> Result<Tokens> {
             if c.has_runtime() {
                 continue;
             }
-            let rt = plugin("sekaio-runtime-core").or_else(|_| plugin("sekaio-runtime"))?;
-            quote!(#rt::#path)
+            quote!(#api::runtime::#path)
         } else {
             quote!(#path)
         };

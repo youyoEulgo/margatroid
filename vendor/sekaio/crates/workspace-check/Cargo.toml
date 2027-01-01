@@ -18,8 +18,7 @@ inspector = ["sekaio/inspector", "sekaio-runtime/inspector"]
 debug-ipc = ["inspector", "sekaio-runtime/debug-ipc"]
 
 [dev-dependencies]
-sekaio = { path = "../.." }
-sekaio-core = { path = "../core" }
+sekaio = { path = "../..", features = ["async"] }
 sekaio-runtime = { path = "../runtime" }
 sekaio-async-runtime = { path = "../async-runtime" }
 tokio.workspace = true

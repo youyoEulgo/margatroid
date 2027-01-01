@@ -8,7 +8,7 @@ The launcher needs only `sekaio-debug-protocol`. Bind a single-use `Endpoint`, p
 
 The composition enables the `sekaio-runtime/debug-ipc` feature, which includes `inspector`. After installing `Runtime` and before entering the loop, call `let connection = sekaio_runtime::debug::connect(app.driver_mut(), path, true)?;` with the path supplied by the launcher. The final argument starts the loop paused. The handshake is synchronous. Retain the connection through `app.run()` or `app.run_until(...)`. Call `connection.close()` afterwards to join the worker and retrieve its result. Dropping the guard shuts down the transport. The application never discovers endpoints automatically.
 
-Without a connection, run the same app normally. Without `debug-ipc`, the facade has no protocol dependency, even with `inspector` enabled. Cargo features are additive: for a release without debugging, omit both features; release optimization alone does not disable them.
+Without a connection, run the same app normally. Without `debug-ipc`, `sekaio` has no protocol dependency, even with `inspector` enabled. Cargo features are additive: for a release without debugging, omit both features; release optimization alone does not disable them.
 
 ## Wire format
 

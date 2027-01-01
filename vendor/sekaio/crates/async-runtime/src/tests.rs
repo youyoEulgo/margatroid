@@ -168,12 +168,12 @@ fn controller_dropped_by_a_task_does_not_join_itself() {
 #[cfg(feature = "inspector")]
 mod inspector {
     use super::*;
-    use sekaio_async_runtime_core::backend::{Resource, TaskState};
+    use sekaio::executor::backend::{Resource, TaskState};
 
     #[test]
     fn flow_tracks_accepted_children_after_yield_and_rejects_after_drain() {
         let (handle, mut controller) = AsyncRuntime::start().unwrap();
-        use sekaio_async_runtime_core::backend::FlowSource;
+        use sekaio::executor::backend::FlowSource;
         let flow = FlowSource::default();
         let other = FlowSource::default();
         let mut nested = handle.clone();

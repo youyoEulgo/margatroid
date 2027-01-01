@@ -2,7 +2,7 @@ use super::*;
 use crate::test_runtime::TestApp;
 
 fn inference_app() -> TestApp {
-    let mut update = sekaio::Schedule::new(sekaio_runtime_core::Update);
+    let mut update = sekaio::Schedule::new(sekaio::runtime::Update);
     update.add_system(crate::inference_system);
     TestApp::new(vec![update])
 }
@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
 
-fn detached_world_sender() -> std::sync::Weak<sekaio_runtime_core::RuntimeEventSender> {
+fn detached_world_sender() -> std::sync::Weak<sekaio::runtime::RuntimeEventSender> {
     std::sync::Weak::new()
 }
 

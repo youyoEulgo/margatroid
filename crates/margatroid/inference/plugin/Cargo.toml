@@ -15,9 +15,7 @@ storage_core = { path = "../../storage/core" }
 client_core = { path = "../../client/core" }
 address = { path = "../../address" }
 tool_resource_core = { path = "../../tool_resource/core" }
-sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 base64 = "0.22"
 futures-util = "0.3"
 jsonschema = { version = "0.33", default-features = false }

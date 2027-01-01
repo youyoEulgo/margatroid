@@ -268,7 +268,7 @@ pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
         let weak = Arc::downgrade(&source);
         let guard = state.lifetime.track();
         let lifetime = state.lifetime;
-        if let Err(error) = world.get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>().unwrap().spawn_named("Workspace monitor", async move {
+        if let Err(error) = world.get_resource::<sekaio::executor::AsyncRuntimeHandle>().unwrap().spawn_named("Workspace monitor", async move {
    let _guard=guard;
    loop {
     let value=changes.borrow_and_update().clone();

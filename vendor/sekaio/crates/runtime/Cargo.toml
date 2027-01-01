@@ -3,16 +3,18 @@ name = "sekaio-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Event-driven and fixed-rate frame loops for Sekaio applications"
+documentation = "https://docs.rs/sekaio-runtime"
 
 [package.metadata.sekaio]
 role = "plugin"
 
 [dependencies]
-sekaio-core = { version = "0.1.0-dev", path = "../core" }
-sekaio-runtime-core = { version = "0.1.0-dev", path = "../runtime-core" }
+sekaio = { version = "0.1.0-dev", path = "../..", default-features = false }
 
 [features]
-inspector = ["sekaio-core/inspector"]
+inspector = ["sekaio/inspector"]
 debug-ipc = ["inspector", "dep:sekaio-debug-protocol"]
 
 [target.'cfg(unix)'.dependencies]

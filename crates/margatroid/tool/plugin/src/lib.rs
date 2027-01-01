@@ -9,8 +9,8 @@ mod types;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use sekaio::runtime::RuntimeEventSender;
 use sekaio::Resource;
-use sekaio_runtime_core::RuntimeEventSender;
 use tool_core::{ToolExecutionLimits, ToolTasks};
 pub type TaskObserverBinder = Arc<dyn Fn(sekaio::Entity, String, &ToolTasks) + Send + Sync>;
 

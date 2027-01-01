@@ -41,7 +41,7 @@ The checker uses `cargo metadata --no-deps --offline` to inspect declared path d
 
 ## Build integration
 
-Metadata alone cannot install a Cargo hook. Sekaio uses a private member, `sekaio-workspace-check`, selected by `default-members` and `--workspace`. It also hosts cross-plugin integration tests. The facade does not depend on the checker.
+Metadata alone cannot install a Cargo hook. Sekaio uses a private member, `sekaio-workspace-check`, selected by `default-members` and `--workspace`. It also hosts cross-plugin integration tests. `sekaio` does not depend on the checker.
 
 For another local workspace, add a build dependency to a selected member, using the actual relative path to the tool:
 
@@ -58,4 +58,4 @@ fn main() {
 }
 ```
 
-The script watches the workspace manifest and every known member manifest. Its diagnostics use `cargo::error` (Cargo 1.84+). A command that excludes the gate, such as `cargo check -p sekaio-core`, does not run it. For CI, invoke the CLI explicitly to cover partial builds and new members discovered through globs without edits to existing manifests.
+The script watches the workspace manifest and every known member manifest. Its diagnostics use `cargo::error` (Cargo 1.84+). A command that excludes the gate, such as `cargo check -p sekaio`, does not run it. For CI, invoke the CLI explicitly to cover partial builds and new members discovered through globs without edits to existing manifests.

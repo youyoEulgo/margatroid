@@ -1,8 +1,9 @@
 //! Test compositions with per-fixture closures and real runtime plugins.
 #![allow(dead_code)]
+use sekaio::runtime::{PreUpdate, Startup, Update};
 use sekaio::{App, Schedule, World};
 use sekaio_async_runtime::{AsyncExecutorController, AsyncRuntime};
-use sekaio_runtime::{FrameDriver, PreUpdate, Runtime, Startup, Update};
+use sekaio_runtime::{FrameDriver, Runtime};
 
 pub struct Plan {
     executor: AsyncExecutorController,

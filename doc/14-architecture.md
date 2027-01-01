@@ -183,7 +183,7 @@ The [composition](../crates/margatroid/compose/src/lib.rs) declares which system
 
 Warudoo lists definitions across the workspace. To see what the server actually mounts, inspect `Margatroid` rather than counting every system in Project. Drivers run as tool tasks (`StartWorkspaceAgent` → `ToolExecuteRequest`), and execution uses `storage_core` directly. The standalone VM and storage request plugins are not part of the server schedule.
 
-`compose::build_app` validates paths and configuration and binds observers, service handles and routes before the first tick. It returns a `Margatroid` host, not a bare `sekaio::App`. The host owns the driver and executor controller outside the World. Business systems only use contracts from `sekaio-runtime-core` and `sekaio-async-runtime-core`. The host drains business producers before closing task admission, then keeps ticking to deliver remaining replies until the executor joins.
+`compose::build_app` validates paths and configuration and binds observers, service handles and routes before the first tick. It returns a `Margatroid` host, not a bare `sekaio::App`. The host owns the driver and executor controller outside the World. Business systems only use contracts from `sekaio::runtime` and `sekaio::executor` (the `async` feature). The host drains business producers before closing task admission, then keeps ticking to deliver remaining replies until the executor joins.
 
 The workspace uses strict dependency checks, including declared local runtime plugins in the vendored workspace. The Compose build script runs the check. Plugin tests use a shared test-only implementation of the submission contract; Compose integration tests use the actual runtime plugins.
 

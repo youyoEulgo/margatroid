@@ -21,7 +21,7 @@ sekaio-runtime = { workspace = true, optional = true }
 tracing = "0.1"
 compose = { path = "../../crates/margatroid/compose" }
 tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true }
 axum_core = { path = "../../crates/margatroid/axum_core" }
 tokio = { workspace = true }
 

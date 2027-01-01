@@ -1,3 +1,5 @@
+//! Schedule labels and wake handles for Sekaio frame drivers.
+
 mod error;
 mod resource;
 
@@ -11,7 +13,7 @@ macro_rules! phase {
         impl $label {
             pub const NAME: &'static str = $name;
         }
-        impl sekaio_core::ScheduleLabel for $label {
+        impl crate::ScheduleLabel for $label {
             fn name(&self) -> &str {
                 Self::NAME
             }

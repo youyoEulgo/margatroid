@@ -434,7 +434,7 @@ struct ModelConfigSource {
     view: View<ModelFileSnapshot>,
     sync: SyncContext<ModelFileSnapshot>,
     operations: tokio::sync::Mutex<()>,
-    world: sekaio_runtime_core::RuntimeEventSender,
+    world: sekaio::runtime::RuntimeEventSender,
     lifetime: axum_core::AxumLifetime,
 }
 impl Drop for ModelConfigSource {
@@ -465,7 +465,7 @@ impl ModelConfigView {
         };
         {
             let routes = self.0.file.load().await.unwrap_or_default();
-            let (reply, rx) = sekaio_async_runtime_core::Reply::channel();
+            let (reply, rx) = sekaio::executor::Reply::channel();
             self.0
                 .world
                 .send_event(crate::types::ModelRoutesLoaded { routes, reply });
@@ -495,8 +495,8 @@ impl ModelConfigView {
 enum ModelConfigMonitorTask {}
 
 pub(crate) fn install_model_config_monitor(world: &mut World) {
-    use sekaio_async_runtime_core::AsyncRuntimeHandle;
-    use sekaio_runtime_core::WorldEventExt;
+    use sekaio::executor::AsyncRuntimeHandle;
+    use sekaio::runtime::WorldEventExt;
     let Some(file) = world
         .get_resource::<inference_core::ModelConfigFile>()
         .cloned()

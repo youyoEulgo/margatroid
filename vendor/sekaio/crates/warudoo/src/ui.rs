@@ -2,9 +2,9 @@ mod analysis;
 mod entry;
 mod manifest;
 mod timeline;
+use crate::catalog;
 use crate::model::{H, W, Workspace};
 use gpui::{Context, Window, prelude::*, *};
-mod catalog;
 mod wizard;
 use crate::flow::{Flow, Mode as FlowMode};
 mod chrome;
@@ -54,14 +54,15 @@ const STATUS: f32 = 23.;
 const STRIP: f32 = 28.;
 
 fn role(role: Option<Role>) -> (&'static str, u32) {
-    match role {
-        Some(Role::Core) => ("Core", 0xffbe78),
-        Some(Role::Plugin) => ("Plugin", BLUE),
-        Some(Role::Compose) => ("Compose", 0xc3a6ed),
-        Some(Role::App) => ("App", MINT),
-        Some(Role::Foundation) => ("Foundation", MUTED),
-        None => ("Invalid role", BAD),
-    }
+    let color = match role {
+        Some(Role::Core) => 0xffbe78,
+        Some(Role::Plugin) => BLUE,
+        Some(Role::Compose) => 0xc3a6ed,
+        Some(Role::App) => MINT,
+        Some(Role::Foundation) => MUTED,
+        None => BAD,
+    };
+    (catalog::role_name(role), color)
 }
 // Compact rows keep the identifying suffix. Inspector retains the qualified name.
 fn short_name(name: &str) -> String {

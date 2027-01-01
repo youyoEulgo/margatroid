@@ -48,9 +48,7 @@ version = "0.0.0-nightly"
 [workspace.dependencies]
 sekaio = { path = "vendor/sekaio" }
 sekaio-runtime = { path = "vendor/sekaio/crates/runtime" }
-sekaio-runtime-core = { path = "vendor/sekaio/crates/runtime-core" }
 sekaio-async-runtime = { path = "vendor/sekaio/crates/async-runtime" }
-sekaio-async-runtime-core = { path = "vendor/sekaio/crates/async-runtime-core" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml = "0.9"

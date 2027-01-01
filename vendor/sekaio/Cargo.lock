@@ -781,8 +781,8 @@ dependencies = [
  "rustix",
  "sekaio-architecture",
  "sekaio-debug-protocol",
- "sekaio-discovery",
  "sekaio-syntax",
+ "serde",
  "serde_json",
  "signal-hook",
  "syn 2.0.119",
@@ -4770,8 +4770,9 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 name = "sekaio"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-core",
  "sekaio-macros",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4788,23 +4789,8 @@ dependencies = [
 name = "sekaio-async-runtime"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-async-runtime-core",
+ "sekaio",
  "tokio",
- "tracing",
-]
-
-[[package]]
-name = "sekaio-async-runtime-core"
-version = "0.1.0-dev"
-dependencies = [
- "sekaio-core",
- "tokio",
-]
-
-[[package]]
-name = "sekaio-core"
-version = "0.1.0-dev"
-dependencies = [
  "tracing",
 ]
 
@@ -4815,19 +4801,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "sekaio-discovery"
-version = "0.1.0-dev"
-dependencies = [
- "cargo_metadata",
- "proc-macro2",
- "quote",
- "sekaio-syntax",
- "serde",
- "serde_json",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4845,16 +4818,8 @@ dependencies = [
 name = "sekaio-runtime"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-core",
+ "sekaio",
  "sekaio-debug-protocol",
- "sekaio-runtime-core",
-]
-
-[[package]]
-name = "sekaio-runtime-core"
-version = "0.1.0-dev"
-dependencies = [
- "sekaio-core",
 ]
 
 [[package]]
@@ -4873,7 +4838,6 @@ dependencies = [
  "sekaio",
  "sekaio-architecture",
  "sekaio-async-runtime",
- "sekaio-core",
  "sekaio-runtime",
  "tokio",
 ]

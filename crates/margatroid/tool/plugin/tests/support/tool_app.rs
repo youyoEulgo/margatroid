@@ -1,6 +1,6 @@
 use crate::test_runtime::TestApp;
+use sekaio::runtime::{PreUpdate, Update, WorldEventExt};
 use sekaio::Schedule;
-use sekaio_runtime_core::{PreUpdate, Update, WorldEventExt};
 use tool_plugin::{
     tool_execute_system, tool_host_system, ExecutionBindings, ToolPlugin, ToolRuntime,
 };

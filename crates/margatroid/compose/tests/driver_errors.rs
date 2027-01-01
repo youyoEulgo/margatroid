@@ -6,7 +6,7 @@ use execution_core::{
 };
 use lua_runtime_core::*;
 use sekaio::World;
-use sekaio_runtime_core::WorldEventExt;
+use sekaio::runtime::WorldEventExt;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::{

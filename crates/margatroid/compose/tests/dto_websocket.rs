@@ -1805,7 +1805,7 @@ fn driver_ui_query_and_sync_follow_actual_source_and_recover_from_resource_error
 
 #[test]
 fn driver_ui_change_advances_an_idle_event_driven_world_without_polling_queries() {
-    use sekaio_runtime_core::RuntimeHandle;
+    use sekaio::runtime::RuntimeHandle;
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut harness = Harness::new();
     harness
@@ -1890,7 +1890,7 @@ fn driver_ui_change_advances_an_idle_event_driven_world_without_polling_queries(
 
 #[test]
 fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_loop() {
-    use sekaio_runtime_core::RuntimeHandle;
+    use sekaio::runtime::RuntimeHandle;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let frames = Arc::new(AtomicUsize::new(0));
     let outbound = Arc::new(AtomicUsize::new(0));
@@ -1971,7 +1971,7 @@ fn record_sync_sleeps_when_idle_and_one_commit_does_not_start_a_frame_feedback_l
 
 #[test]
 fn task_output_return_and_cleanup_reach_websocket_without_any_world_update_frames() {
-    use sekaio_runtime_core::RuntimeHandle;
+    use sekaio::runtime::RuntimeHandle;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let frames = Arc::new(AtomicUsize::new(0));
     let events = Arc::new(AtomicUsize::new(0));
@@ -2110,7 +2110,7 @@ fn notify_sources(world: &mut World, owner: Entity, ui_path: Option<std::path::P
     );
     if !waits.is_empty() {
         world
-            .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
                 for wait in waits {
@@ -3237,7 +3237,7 @@ fn registered_and_new_starts_dispatch_actual_path_requests_and_duplicate_new_is_
 
 #[test]
 fn stop_resolves_created_agents_parent_task_id_and_waits_for_real_cleanup() {
-    use sekaio_runtime_core::WorldEventExt;
+    use sekaio::runtime::WorldEventExt;
     let mut h = Harness::with_real_workspace();
     let tasks = h
         .app

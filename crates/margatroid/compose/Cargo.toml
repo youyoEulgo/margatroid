@@ -17,11 +17,9 @@ sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
 axum_core = { path = "../axum_core" }
 address = { path = "../address" }
 client_core = { path = "../client/core" }
-sekaio = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 sekaio-async-runtime = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
 sekaio-runtime = { workspace = true }
-sekaio-runtime-core = { workspace = true }
 tracing-subscriber = { workspace = true }
 axum_plugin = { path = "../axum_plugin" }
 config_core = { path = "../config/core" }

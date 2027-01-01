@@ -1,12 +1,17 @@
 //! Read-only queries over the same saved-source snapshot as the workbench.
-use crate::{flow, model::Workspace};
-use sekaio_discovery::Declaration;
+use crate::discovery::Declaration;
+use crate::{catalog, flow, model::Workspace};
+use sekaio_debug_protocol::FlowSnapshot;
 use serde_json::{Value, json};
 
 pub(super) const HELP: &str =
     "  workspace                 Show workspace packages and architecture mode
+  discover                  Index source definitions with shapes and diagnostics
   check                     Report workspace-wide diagnostics
   graph [events]            Show package dependencies or declared event flow
+  trace SYMBOL [--upstream N] [--downstream N]   Focus the event graph
+  graph events and trace accept --mode static|live|overlay (live session on Unix)
+  search TERMS              Project filters, e.g. t:System on:Increment
   dependencies PACKAGE      Show direct dependencies and dependents
   list KIND                 List packages, components, resources, events, systems,
                             schedules, tasks, compositions, entries or definitions
@@ -119,8 +124,135 @@ fn usages(w: &Workspace, id: usize) -> Value {
     json!({"symbol":declaration(d),"usages":uses})
 }
 
-fn event_graph(w: &Workspace, package: Option<&str>) -> Value {
-    let graph = flow::Flow::build(w, None);
+fn capture(path: &std::path::Path) -> Result<FlowSnapshot, String> {
+    #[cfg(unix)]
+    {
+        let value = crate::bridge::call(path, &["flow".into()])?;
+        if value.is_null() {
+            return Err("Connected application does not provide flow evidence".into());
+        }
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err("Live event graphs require Unix".into())
+    }
+}
+
+pub(super) fn graph(
+    w: &Workspace,
+    path: &std::path::Path,
+    args: &[String],
+    package: Option<&str>,
+    json: bool,
+) -> Result<Value, String> {
+    if let Some(p) = package {
+        member(w, p)?;
+    }
+    let trace = args[0] == "trace";
+    let mut rest = args[if trace { 1 } else { 2 }..].to_vec();
+    let mode = super::take(&mut rest, "--mode")?.unwrap_or_else(|| "static".into());
+    let view = match mode.as_str() {
+        "static" => flow::Mode::Static,
+        "live" => flow::Mode::Live,
+        "overlay" => flow::Mode::Overlay,
+        _ => return Err("Expected --mode static|live|overlay".into()),
+    };
+    let mut depth = |key: &str| -> Result<usize, String> {
+        super::take(&mut rest, key)?.map_or(Ok(usize::MAX), |v| {
+            v.parse()
+                .map_err(|_| format!("Expected a nonnegative hop count for {key}"))
+        })
+    };
+    let (focus, up, down) = if trace {
+        let up = depth("--upstream")?;
+        let down = depth("--downstream")?;
+        let [name] = rest.as_slice() else {
+            return Err(
+                "Usage: trace SYMBOL [--upstream N] [--downstream N] [--mode static|live|overlay]"
+                    .into(),
+            );
+        };
+        let id = symbol(w, name, package)?;
+        if !flow::supported(&w.definitions[id].kind) {
+            return Err("Trace requires an Event, System or AsyncTask".into());
+        }
+        (Some(id), up, down)
+    } else {
+        if !rest.is_empty() {
+            return Err("Usage: graph events [--mode static|live|overlay]".into());
+        }
+        (None, usize::MAX, usize::MAX)
+    };
+    let live = (view != flow::Mode::Static)
+        .then(|| capture(path))
+        .transpose()?;
+    let graph = flow::Flow::bounded(w, focus, view, live.as_ref(), up, down);
+    let root = focus
+        .map(|id| {
+            graph
+                .nodes
+                .iter()
+                .position(|node| node.id == Some(id))
+                .ok_or_else(|| {
+                    format!(
+                        "No matching live observation for '{}'; try --mode overlay",
+                        w.definitions[id].name
+                    )
+                })
+        })
+        .transpose()?;
+    if trace && !json {
+        use std::fmt::Write;
+        let label = |i: usize| {
+            let node = &graph.nodes[i];
+            node.id.map_or_else(
+                || node.name.clone(),
+                |id| format!("{}::{}", w.definitions[id].package, node.name),
+            )
+        };
+        let mut out = format!("{mode} · {}", label(root.unwrap()));
+        if let Some(snapshot) = &live {
+            write!(out, " · dropped: {}", snapshot.dropped).unwrap();
+        }
+        for (edge, ev) in graph.edges.iter().zip(&graph.evidence) {
+            write!(
+                out,
+                "\n{} --{}--> {}",
+                label(edge.from),
+                edge.detail,
+                label(edge.to)
+            )
+            .unwrap();
+            match view {
+                flow::Mode::Static => (),
+                flow::Mode::Live => write!(out, " [observed: {}]", ev.count()).unwrap(),
+                flow::Mode::Overlay => write!(
+                    out,
+                    " [observed: {}, declared: {}]",
+                    ev.count(),
+                    !ev.declared.is_empty()
+                )
+                .unwrap(),
+            }
+        }
+        return Ok(Value::String(out));
+    }
+    let mut value = event_graph(w, graph, if trace { None } else { package });
+    if let Some(id) = root {
+        value["focus"] = json!(id);
+    }
+    if trace || live.is_some() {
+        value["mode"] = json!(mode);
+    }
+    if let Some(snapshot) = live {
+        value["dropped"] = json!(snapshot.dropped);
+    }
+    Ok(value)
+}
+
+fn event_graph(w: &Workspace, graph: flow::Flow, package: Option<&str>) -> Value {
     let mut visible: Vec<_> = graph
         .nodes
         .iter()
@@ -133,9 +265,14 @@ fn event_graph(w: &Workspace, package: Option<&str>) -> Value {
         if selected[e.from] || selected[e.to] {
             visible[e.from] = true;
             visible[e.to] = true;
-            edges.push(
-                json!({"from":e.from,"to":e.to,"relation":e.detail,"types":evidence.declared}),
-            );
+            let mut edge =
+                json!({"from":e.from,"to":e.to,"relation":e.detail,"types":evidence.declared});
+            if graph.mode != flow::Mode::Static {
+                edge["count"] = json!(evidence.count());
+                edge["last"] = json!(evidence.last());
+                edge["observed"] = json!(evidence.observed);
+            }
+            edges.push(edge);
         }
     }
     let nodes: Vec<_> = graph
@@ -233,7 +370,25 @@ pub(super) fn run(w: &Workspace, args: &[String], package: Option<&str>) -> Resu
             json!({"mode":w.mode,"ok":w.diagnostics.is_empty(),"diagnostics":w.diagnostics})
         }
         ["check"] => return Err("check is workspace-wide; omit --package".into()),
-        ["graph", "events"] => event_graph(w, package),
+        ["search", terms @ ..]
+            if !terms.is_empty() && terms.iter().all(|t| !t.starts_with("--")) =>
+        {
+            let scope = scope.map_or(catalog::Scope::All, catalog::Scope::Member);
+            let rows = catalog::project_items(w, &scope, &terms.join(" "), None)
+                .into_iter()
+                .filter_map(|item| {
+                    if let catalog::Item::Definition(i) = item {
+                        return Some(declaration(&w.definitions[i]));
+                    }
+                    let d = item.details(w)?;
+                    Some(json!({
+                        "package": d.package, "kind": d.kind, "name": d.name,
+                        "file": d.file, "line": d.line, "target": d.target,
+                    }))
+                })
+                .collect();
+            Value::Array(rows)
+        }
         ["graph"] => {
             let mut visible = vec![scope.is_none(); w.members.len()];
             if let Some(i) = scope {
@@ -306,7 +461,14 @@ mod tests {
                 .iter()
                 .any(|u| u["source"] == *inc && u["relation"] == "on")
         );
-        let graph = query("graph", "events").unwrap();
+        let graph = graph(
+            &w,
+            Path::new("."),
+            &["graph".into(), "events".into()],
+            None,
+            true,
+        )
+        .unwrap();
         assert!(
             graph["edges"]
                 .as_array()
@@ -326,7 +488,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["to"] == "sekaio-discovery")
+                .any(|e| e["to"] == "sekaio-syntax")
         );
         assert!(run(&w, &args, Some("sekaio")).is_err());
         assert!(run(&w, &args[..1], None).is_err());

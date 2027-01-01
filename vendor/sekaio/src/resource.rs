@@ -1,6 +1,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
+/// Data shared by a world. Each world holds at most one value per resource type.
 pub trait Resource: Send + Sync + 'static {
     #[cfg(feature = "inspector")]
     #[doc(hidden)]

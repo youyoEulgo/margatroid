@@ -19,7 +19,7 @@ use address::WorldAddressExt;
 use axum_core::AxumHandle;
 use config_core::MargatroidConfig;
 use sekaio::World;
-use sekaio_runtime_core::WorldEventExt;
+use sekaio::runtime::WorldEventExt;
 pub use system::{abort_control_system, model_routes_system, workspace_root_system};
 use types::*;
 

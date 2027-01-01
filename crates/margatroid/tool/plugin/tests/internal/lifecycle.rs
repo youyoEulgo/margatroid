@@ -87,7 +87,7 @@ fn missing_agent_returns_an_aborted_correlated_result() {
 #[test]
 fn execution_runs_after_abort_processing_in_update_or_post_update() {
     use agent_core::WorldAgentExt;
-    use sekaio_runtime_core::{PostUpdate, Update};
+    use sekaio::runtime::{PostUpdate, Update};
 
     fn abort(world: &mut World) {
         let request = world

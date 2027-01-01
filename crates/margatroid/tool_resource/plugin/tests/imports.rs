@@ -55,7 +55,7 @@ impl Drop for Fixture {
 }
 
 fn app() -> TestApp {
-    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    let mut update = Schedule::new(sekaio::runtime::Update);
     update.add_system(tool_resource_plugin::tool_import_system);
     TestApp::new(vec![update])
 }
@@ -300,7 +300,7 @@ fn update_listens_for_requests() {
 fn imports_complete_materials_on_the_configured_schedule() {
     let fixture = Fixture::new();
     let path = fixture.entry("sample");
-    let mut post_update = Schedule::new(sekaio_runtime_core::PostUpdate);
+    let mut post_update = Schedule::new(sekaio::runtime::PostUpdate);
     post_update.add_system(tool_resource_plugin::tool_import_system);
     let mut app = TestApp::new(vec![post_update]);
     let owner = app.world_mut().spawn();
@@ -348,7 +348,7 @@ fn publication_does_not_require_a_worker() {
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", fixture.entry("sample"));
     app.world_mut()
-        .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio::executor::AsyncRuntimeHandle>();
     app.world().emit_event(request);
     finish(&mut app, &mut reply).unwrap();
 }

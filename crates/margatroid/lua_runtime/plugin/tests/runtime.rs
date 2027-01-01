@@ -9,9 +9,9 @@ use execution_core::{
 };
 use lua_runtime_core::*;
 use lua_runtime_plugin::{InstalledRuntime, VmThreads};
+use sekaio::executor::Reply;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{Entity, Schedule, World};
-use sekaio_async_runtime_core::Reply;
-use sekaio_runtime_core::WorldEventExt;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -59,9 +59,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(config: LuaRuntimeConfig) -> Self {
-        let mut pre = Schedule::new(sekaio_runtime_core::PreUpdate);
+        let mut pre = Schedule::new(sekaio::runtime::PreUpdate);
         pre.add_system(sekaio::system(lookup_wake).on::<LookupWake>());
-        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        let mut update = Schedule::new(sekaio::runtime::Update);
         update.add_system(lua_runtime_plugin::driver_vm_lifecycle_system);
         update.add_system(lua_runtime_plugin::lookup_driver_turn_system);
         let host_calls = Arc::new(Mutex::new(Vec::new()));

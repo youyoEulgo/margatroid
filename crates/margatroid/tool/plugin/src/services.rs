@@ -4,8 +4,8 @@ use super::handler::TaskAccess;
 use address::WorldAddressExt;
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
+use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
 use sekaio::World;
-use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -563,7 +563,7 @@ fn handle_stop_agent(
     let (tx, rx) = oneshot::channel::<Result<(), agent_core::AgentError>>();
     // Stop may cancel the caller's own tool task: supervise the original reply externally.
     world
-        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
         .expect("AsyncRuntime missing")
         .spawn_named("Agent stop reply", async move {
             match rx.await {

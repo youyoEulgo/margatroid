@@ -42,7 +42,7 @@ mod tests {
     async fn cancelled_record_and_ui_monitors_finish_without_another_tick() {
         use crate::test_runtime::TestApp;
         use crate::{records, types::SyncObservations, ui};
-        use sekaio_runtime_core::WorldEventExt;
+        use sekaio::runtime::WorldEventExt;
 
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(

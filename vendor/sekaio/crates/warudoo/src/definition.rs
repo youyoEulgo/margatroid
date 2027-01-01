@@ -485,7 +485,7 @@ mod tests {
                     "[package.metadata.sekaio]\nrole='app'\n[dependencies]\n{deps}\n"
                 ));
             } else if !role.is_empty() {
-                text.push_str(&format!("[package.metadata.sekaio]\nrole='{role}'\n[dependencies]\nsekaio={{path='{}',default-features=false}}\n{deps}\n",framework.display()));
+                text.push_str(&format!("[package.metadata.sekaio]\nrole='{role}'\n[dependencies]\nsekaio={{path='{}',default-features=false,features=['macros']}}\n{deps}\n",framework.display()));
             }
             if role == "compose" {
                 text.push_str(&format!(

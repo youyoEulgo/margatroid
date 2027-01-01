@@ -5,12 +5,12 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use sekaio::{App, Schedule, World};
-use sekaio_async_runtime_core::{
+use sekaio::executor::{
     backend::{self, Submission, Task},
     AsyncRuntimeError, AsyncRuntimeSnapshot, AsyncRuntimeState,
 };
-use sekaio_runtime_core::RuntimeHandle;
+use sekaio::runtime::RuntimeHandle;
+use sekaio::{App, Schedule, World};
 use tokio::sync::{mpsc::unbounded_channel, mpsc::UnboundedSender, oneshot};
 use tokio::task::JoinSet;
 

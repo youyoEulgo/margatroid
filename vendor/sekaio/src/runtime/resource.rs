@@ -1,8 +1,8 @@
 use std::sync::mpsc::{SyncSender, TrySendError};
 
-use sekaio_core::{Event, EventEmitter, Resource, World};
+use crate::{Event, EventEmitter, Resource, World};
 
-use crate::RuntimeError;
+use super::RuntimeError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeMode {
@@ -27,6 +27,10 @@ impl RuntimeHandle {
         Self { wake_sender }
     }
 
+    /// Wake the driver without adding an event. Multiple wakeups may coalesce.
+    ///
+    /// # Panics
+    /// Panics if the driver has already been dropped.
     pub fn wake(&self) {
         match self.wake_sender.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => {}
@@ -48,14 +52,22 @@ impl RuntimeEventSender {
         Self { emitter, runtime }
     }
 
+    /// Queue an event and wake the driver. Finish producers before dropping the driver.
+    ///
+    /// # Panics
+    /// Panics if the driver has already been dropped.
     pub fn send_event<E: Event>(&self, event: E) {
         self.emitter.emit_event(event);
         self.runtime.wake();
     }
 }
 
+/// Event delivery for a World with an installed runtime. Unlike `World::emit_event`,
+/// these send operations also wake a sleeping driver.
 pub trait WorldEventExt {
+    /// Panics if the World has no runtime handle.
     fn event_sender(&self) -> RuntimeEventSender;
+    /// Panics if no runtime is installed or the driver has been dropped.
     fn send_event<E: Event>(&self, event: E);
 }
 

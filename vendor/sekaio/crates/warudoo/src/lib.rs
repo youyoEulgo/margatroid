@@ -3,9 +3,11 @@ pub mod assembly;
 pub mod bindings;
 #[cfg(unix)]
 pub mod bridge;
+pub mod catalog;
 #[cfg(unix)]
 pub mod debug;
 pub mod definition;
+pub mod discovery;
 pub mod draft;
 pub mod entry;
 pub mod flow;

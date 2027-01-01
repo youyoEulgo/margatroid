@@ -1,6 +1,6 @@
+use crate::discovery::{self, Declaration};
 use cargo_metadata::MetadataCommand;
 use sekaio_architecture::{self as policy, Mode, Role};
-use sekaio_discovery::{self as discovery, Declaration};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -387,7 +387,7 @@ mod tests {
             w.edges
                 .iter()
                 .any(|e| w.members[e.from].name == "cargo-warudoo"
-                    && w.members[e.to].name == "sekaio-discovery")
+                    && w.members[e.to].name == "sekaio-syntax")
         );
         assert!(
             w.members[w.initial().unwrap()]

@@ -12,10 +12,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use syn::{
+    Attribute, Item, Meta, Token,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
-    Attribute, Item, Meta, Token,
 };
 
 #[derive(Debug, Serialize, Default)]

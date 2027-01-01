@@ -1,5 +1,5 @@
+use sekaio::runtime::RuntimeEventSender;
 use sekaio::Resource;
-use sekaio_runtime_core::RuntimeEventSender;
 use lua_runtime_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
@@ -75,7 +75,7 @@ pub(crate) struct VmThread {
 impl VmThread {
     pub fn spawn(
         context: RunContext,
-        runtime: &sekaio_async_runtime_core::AsyncRuntimeHandle,
+        runtime: &sekaio::executor::AsyncRuntimeHandle,
     ) -> Result<Self, LuaRuntimeError> {
         let (finished, mut done) = tokio::sync::watch::channel(false);
         let (complete, joined) = tokio::sync::watch::channel(None);
@@ -207,5 +207,5 @@ pub(crate) struct DriverVmJoined {
 #[derive(Clone, sekaio::Event)]
 pub(crate) struct LookupDriverTurn {
     pub instance: DriverLuaVmInstance,
-    pub reply: sekaio_async_runtime_core::Reply<Option<String>>,
+    pub reply: sekaio::executor::Reply<Option<String>>,
 }

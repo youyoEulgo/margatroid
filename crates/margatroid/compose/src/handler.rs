@@ -1,8 +1,8 @@
 use crate::Margatroid;
 use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
 use config_core::LogLevel;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{App, World};
-use sekaio_runtime_core::WorldEventExt;
 use std::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -190,7 +190,7 @@ async fn drain_business(app: &mut App) -> Result<axum_core::AxumHandle, ComposeE
             let (tx, rx) = tokio::sync::oneshot::channel();
             let path = database.path().to_path_buf();
             app.world()
-                .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+                .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
                 .unwrap()
                 .spawn_named("Drain workspace", async move {
                     let mut failure = None;
@@ -430,8 +430,8 @@ mod drain_tests {
 
     #[tokio::test]
     async fn shutdown_drains_startup_events_and_next_tick_follow_up() {
-        let mut startup = Schedule::new(sekaio_runtime_core::Startup);
-        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        let mut startup = Schedule::new(sekaio::runtime::Startup);
+        let mut update = Schedule::new(sekaio::runtime::Update);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let trace = seen.clone();
         startup.add_system(

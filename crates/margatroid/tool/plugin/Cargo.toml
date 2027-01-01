@@ -21,9 +21,7 @@ inference_core = { path = "../../inference/core" }
 workspace_core = { path = "../../workspace/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 wrapper_resource_core = { path = "../../wrapper_resource/core" }
-sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 futures-util = "0.3"
 jsonschema = { version = "0.33", default-features = false }
 mlua = { version = "0.11", features = ["lua54", "vendored", "async", "serialize", "send"] }

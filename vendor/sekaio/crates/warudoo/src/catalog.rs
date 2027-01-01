@@ -1,15 +1,18 @@
-use super::*;
+//! Saved-source Project scopes and search shared by GUI and CLI.
+use crate::model::Workspace;
+use sekaio_architecture::Role;
+use std::path::PathBuf;
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Scope {
+pub enum Scope {
     All,
     Directory(PathBuf),
     Role(Option<Role>),
     Member(usize),
 }
 
-pub(super) struct Entry {
+pub struct Entry {
     pub scope: Scope,
     pub name: String,
     pub depth: usize,
@@ -119,7 +122,7 @@ fn emit_members(w: &Workspace, mut ids: Vec<usize>, depth: usize, out: &mut Vec<
     }
 }
 
-pub(super) fn tree(w: &Workspace, by_role: bool, folded: &[Scope]) -> Vec<Entry> {
+pub fn tree(w: &Workspace, by_role: bool, folded: &[Scope]) -> Vec<Entry> {
     let mut out = vec![Entry {
         scope: Scope::All,
         name: "All".into(),
@@ -149,7 +152,7 @@ pub(super) fn tree(w: &Workspace, by_role: bool, folded: &[Scope]) -> Vec<Entry>
             let open = !folded.contains(&scope);
             out.push(Entry {
                 scope,
-                name: role(r).0.into(),
+                name: role_name(r).into(),
                 depth: 1,
                 branch: true,
                 count: ids.iter().map(|&i| member_count(w, i)).sum(),
@@ -168,7 +171,7 @@ pub(super) fn tree(w: &Workspace, by_role: bool, folded: &[Scope]) -> Vec<Entry>
     out
 }
 
-pub(super) fn breadcrumb(w: &Workspace, scope: &Scope, by_role: bool) -> Vec<(Scope, String)> {
+pub fn breadcrumb(w: &Workspace, scope: &Scope, by_role: bool) -> Vec<(Scope, String)> {
     // Branch selections retain their own ancestry across a view switch.
     let roles = match scope {
         Scope::Role(_) => true,
@@ -189,7 +192,7 @@ pub(super) fn breadcrumb(w: &Workspace, scope: &Scope, by_role: bool) -> Vec<(Sc
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Item {
+pub enum Item {
     Definition(usize),
     Composition(usize),
     Entry(usize),
@@ -225,7 +228,7 @@ fn member_count(w: &Workspace, i: usize) -> usize {
             .count()
 }
 
-pub(super) fn count(w: &Workspace, scope: &Scope) -> usize {
+pub fn count(w: &Workspace, scope: &Scope) -> usize {
     if *scope == Scope::All {
         return w.definitions.len() + w.assemblies.len() + w.entries.len();
     }
@@ -235,18 +238,18 @@ pub(super) fn count(w: &Workspace, scope: &Scope) -> usize {
         .sum()
 }
 
-pub(super) struct Details<'a> {
+pub struct Details<'a> {
     pub kind: &'a str,
     pub name: &'a str,
     pub target: &'a str,
     pub file: &'a Path,
     pub line: usize,
-    package: &'a str,
-    declaration: Option<&'a sekaio_discovery::Declaration>,
+    pub package: &'a str,
+    declaration: Option<&'a crate::discovery::Declaration>,
 }
 
 impl Item {
-    pub(super) fn details(self, w: &Workspace) -> Option<Details<'_>> {
+    pub fn details(self, w: &Workspace) -> Option<Details<'_>> {
         Some(match self {
             Self::Definition(i) => {
                 let d = w.definitions.get(i)?;
@@ -291,7 +294,7 @@ impl Item {
 }
 
 impl Details<'_> {
-    pub(super) fn source(&self) -> String {
+    pub fn source(&self) -> String {
         format!("{}:{}", self.file.display(), self.line)
     }
 
@@ -305,7 +308,7 @@ impl Details<'_> {
             match term.split_once(':') {
                 Some(("t", value)) => contains(self.kind, value),
                 Some(("c", value)) => contains(self.package, value),
-                Some(("r", value)) => contains(role(member_role).0, value),
+                Some(("r", value)) => contains(role_name(member_role), value),
                 Some(("source", value)) => source(value),
                 Some(("target", value)) => contains(self.target, value),
                 Some(("name", value)) => contains(self.name, value),
@@ -335,7 +338,7 @@ impl Details<'_> {
 }
 
 // Event Graph consumes only indices into Workspace::definitions.
-pub(super) fn items(w: &Workspace, scope: &Scope, query: &str, kind: Option<&str>) -> Vec<usize> {
+pub fn items(w: &Workspace, scope: &Scope, query: &str, kind: Option<&str>) -> Vec<usize> {
     let query = query.to_lowercase();
     let mut result = Vec::new();
     for (i, m) in w.members.iter().enumerate() {
@@ -355,12 +358,7 @@ pub(super) fn items(w: &Workspace, scope: &Scope, query: &str, kind: Option<&str
     result
 }
 
-pub(super) fn project_items(
-    w: &Workspace,
-    scope: &Scope,
-    query: &str,
-    kind: Option<&str>,
-) -> Vec<Item> {
+pub fn project_items(w: &Workspace, scope: &Scope, query: &str, kind: Option<&str>) -> Vec<Item> {
     let mut result: Vec<_> = items(w, scope, query, kind)
         .into_iter()
         .map(Item::Definition)
@@ -393,12 +391,23 @@ pub(super) fn project_items(
     result
 }
 
+pub fn role_name(role: Option<Role>) -> &'static str {
+    match role {
+        Some(Role::Core) => "Core",
+        Some(Role::Plugin) => "Plugin",
+        Some(Role::Compose) => "Compose",
+        Some(Role::App) => "App",
+        Some(Role::Foundation) => "Foundation",
+        None => "Invalid role",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::Declaration;
     use crate::model::{Layout as GraphLayout, Member};
     use ::core::prelude::v1::test;
-    use sekaio_discovery::Declaration;
 
     fn fixture() -> Workspace {
         let mut w = Workspace {

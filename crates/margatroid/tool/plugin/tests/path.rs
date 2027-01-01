@@ -6,8 +6,8 @@ mod test_runtime;
 #[path = "support/tool_app.rs"]
 mod tool_app;
 use address::WorldAddressExt;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{Entity, World};
-use sekaio_runtime_core::WorldEventExt;
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -22,7 +22,7 @@ use tool_plugin::ToolPlugin;
 fn app() -> TestApp {
     tool_app::with_schedules(
         ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")),
-        sekaio::Schedule::new(sekaio_runtime_core::Update),
+        sekaio::Schedule::new(sekaio::runtime::Update),
         |pre, update| {
             pre.add_system(sekaio::system(despawn_fixture_agent).on::<DespawnFixtureAgent>());
             update.add_system(

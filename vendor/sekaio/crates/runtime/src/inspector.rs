@@ -1,6 +1,6 @@
 //! Bounded, in-process debugger connection. Only the runtime thread accesses the App.
 use crate::FrameDriver;
-use sekaio_core::{App, FrameInspection};
+use sekaio::{App, FrameInspection};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::{
     collections::VecDeque,
@@ -16,7 +16,7 @@ const DETAIL_BYTES: usize = 56 * 1024;
 #[derive(Clone, Debug)]
 pub struct InspectorTick {
     pub elapsed: Duration,
-    pub tick: sekaio_core::TickInspection,
+    pub tick: sekaio::TickInspection,
 }
 
 #[derive(Default)]
@@ -25,8 +25,8 @@ struct History {
     idle: bool,
     budget: Option<Duration>,
     frames: VecDeque<InspectorTick>,
-    tasks: Option<sekaio_core::TaskSource>,
-    flow: Option<sekaio_core::FlowSource>,
+    tasks: Option<sekaio::TaskSource>,
+    flow: Option<sekaio::FlowSource>,
 }
 
 pub struct InspectorBatch {
@@ -34,8 +34,8 @@ pub struct InspectorBatch {
     pub idle: bool,
     pub budget: Option<Duration>,
     pub frames: Vec<InspectorTick>,
-    pub tasks: Option<sekaio_core::TaskSnapshot>,
-    pub flow: Option<sekaio_core::FlowSnapshot>,
+    pub tasks: Option<sekaio::TaskSnapshot>,
+    pub flow: Option<sekaio::FlowSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

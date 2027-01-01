@@ -2,8 +2,10 @@
 name = "cargo-warudoo"
 version.workspace = true
 edition = "2024"
+rust-version.workspace = true
 license.workspace = true
-publish = false
+description = "CLI and optional graphical workbench for Sekaio projects"
+documentation = "https://docs.rs/cargo-warudoo"
 
 [lib]
 name = "warudoo_core"
@@ -18,7 +20,7 @@ signal-hook = "0.3"
 
 [dependencies]
 serde_json = "1"
-sekaio-syntax = { path = "../syntax" }
+sekaio-syntax = { path = "../syntax", version = "0.1.0-dev" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
@@ -27,9 +29,9 @@ tempfile = "3"
 cargo_metadata = "0.23"
 gpui = { version = "=0.3.0", optional = true }
 gpui_platform = { optional = true, version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
-sekaio-architecture = { path = "../architecture" }
-sekaio-debug-protocol = { path = "../debug-protocol" }
-sekaio-discovery = { path = "../discovery" }
+sekaio-architecture = { path = "../architecture", version = "0.1.0-dev" }
+sekaio-debug-protocol = { path = "../debug-protocol", version = "0.1.0-dev" }
+serde = { version = "1", features = ["derive"] }
 
 [features]
 default = ["gui"]

@@ -1,5 +1,6 @@
 use crate::CoreError;
 
+/// A world-local handle. Reusing a slot changes its generation; do not use the index alone.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Entity(u64);
 

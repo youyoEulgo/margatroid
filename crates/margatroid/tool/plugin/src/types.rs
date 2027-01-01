@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use sekaio_runtime_core::RuntimeEventSender;
+use sekaio::runtime::RuntimeEventSender;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};

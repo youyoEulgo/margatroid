@@ -1,5 +1,5 @@
+use sekaio::{App, Event, World};
 use sekaio_async_runtime::{AsyncRuntime, AsyncRuntimeHandle, AsyncRuntimeState};
-use sekaio_core::{App, Event, World};
 use sekaio_runtime::*;
 
 struct Progress(u32);

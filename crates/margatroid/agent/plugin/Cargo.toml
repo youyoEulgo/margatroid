@@ -15,9 +15,7 @@ inference_core = { path = "../../inference/core" }
 storage_core = { path = "../../storage/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 address = { path = "../../address" }
-sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
 futures-util = "0.3"
 serde_json = "1"

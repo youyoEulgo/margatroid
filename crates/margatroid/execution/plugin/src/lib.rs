@@ -21,7 +21,7 @@ mod tests {
 
     #[test]
     fn execution_and_finish_listeners_are_registered_together() {
-        let mut update = sekaio::Schedule::new(sekaio_runtime_core::Update);
+        let mut update = sekaio::Schedule::new(sekaio::runtime::Update);
         update.add_system(execution_system);
         let app = TestApp::new(vec![update]);
         assert!(app.has_listener::<gateway::ExecutionRequest>());

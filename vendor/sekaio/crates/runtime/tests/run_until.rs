@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use sekaio_core::{App, Event, Schedule, World};
+use sekaio::{App, Event, Schedule, World};
 use sekaio_runtime::{FrameDriver, Runtime, RuntimeHandle, Startup, Update, WorldEventExt};
 
 struct Notice;
@@ -37,7 +37,7 @@ fn external_stop_wakes_event_driven_runtime_and_allows_event_ticks() {
     let startup = Arc::new(AtomicUsize::new(0));
     let startup_calls = Arc::clone(&startup);
     startup_schedule.add_system(
-        sekaio_core::system(move |_world: &mut World| {
+        sekaio::system(move |_world: &mut World| {
             startup_calls.fetch_add(1, Ordering::Relaxed);
         })
         .always(),
@@ -65,7 +65,7 @@ fn already_stopped_preserves_startup_and_runtime_for_both_modes() {
         let startup = Arc::new(AtomicUsize::new(0));
         let startup_calls = Arc::clone(&startup);
         startup_schedule.add_system(
-            sekaio_core::system(move |_world: &mut World| {
+            sekaio::system(move |_world: &mut World| {
                 startup_calls.fetch_add(1, Ordering::Relaxed);
             })
             .always(),
@@ -105,20 +105,20 @@ fn event_driven_loop_delivers_startup_emissions_on_the_following_tick() {
     let frame_count = Arc::clone(&frames);
     let mut update = Schedule::new(Update);
     update.add_system(
-        sekaio_core::system(move |_: &mut World| {
+        sekaio::system(move |_: &mut World| {
             frame_count.fetch_add(1, Ordering::Relaxed);
         })
         .always(),
     );
     update.add_system(
-        sekaio_core::system(move |world: &mut World| {
+        sekaio::system(move |world: &mut World| {
             if !world.event_reader::<Notice>().is_empty() {
                 stop_signal.store(true, Ordering::Release);
             }
         })
         .on::<Notice>(),
     );
-    startup_schedule.add_system(sekaio_core::system(|world| world.emit_event(Notice)).always());
+    startup_schedule.add_system(sekaio::system(|world| world.emit_event(Notice)).always());
 
     let mut app = App::from_parts(world, vec![startup_schedule, update]);
     driver.run_until(&mut app, || stopped.load(Ordering::Acquire));

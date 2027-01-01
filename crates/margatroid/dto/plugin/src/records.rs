@@ -1,6 +1,6 @@
 use crate::{handler, projection, types::*};
 use agent_core::Agent;
-use sekaio_async_runtime_core::AsyncRuntimeHandle;
+use sekaio::executor::AsyncRuntimeHandle;
 use sekaio::World;
 use margatroid_protocol::{ServerMessage, encode_server_message};
 use serde_json::json;

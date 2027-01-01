@@ -1,7 +1,7 @@
 use address::Address;
 use agent_core::{Agent, AgentState};
+use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
 use sekaio::{Entity, World};
-use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use execution_core::*;
 use futures_util::FutureExt;
 use inference_core::{

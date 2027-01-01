@@ -1,7 +1,7 @@
 //! Optional Unix IPC adapter. Keep the returned connection alive through `run_until`.
 use crate::{FrameDriver, InspectorCommand, InspectorReply};
 use protocol::{Command, Frame};
-use sekaio_core::{SystemSlot, ValueInfo};
+use sekaio::{SystemSlot, ValueInfo};
 pub use sekaio_debug_protocol as protocol;
 use std::{
     io,
@@ -30,7 +30,7 @@ fn slot(s: SystemSlot) -> protocol::Slot {
 fn ns(duration: Duration) -> u64 {
     duration.as_nanos().try_into().unwrap_or(u64::MAX)
 }
-fn execution(e: sekaio_core::Execution) -> protocol::Execution {
+fn execution(e: sekaio::Execution) -> protocol::Execution {
     protocol::Execution {
         system: slot(e.system),
         elapsed_ns: ns(e.elapsed),
@@ -60,7 +60,7 @@ fn sample(frame: crate::InspectorTick) -> protocol::Sample {
 }
 // Leave room for retained tick traces, tasks and metrics within MAX_BYTES.
 // Skip oversized names rather than aliasing two concrete types by truncation.
-fn flow(s: sekaio_core::FlowSnapshot) -> protocol::FlowSnapshot {
+fn flow(s: sekaio::FlowSnapshot) -> protocol::FlowSnapshot {
     let mut remaining = 512 * 1024_usize;
     let mut dropped = s.dropped;
     let edges = s
@@ -86,8 +86,8 @@ fn flow(s: sekaio_core::FlowSnapshot) -> protocol::FlowSnapshot {
         .collect();
     protocol::FlowSnapshot { edges, dropped }
 }
-fn tasks(s: sekaio_core::TaskSnapshot) -> protocol::TaskSnapshot {
-    use sekaio_core::TaskState as State;
+fn tasks(s: sekaio::TaskSnapshot) -> protocol::TaskSnapshot {
+    use sekaio::TaskState as State;
     protocol::TaskSnapshot {
         queued: s.queued,
         active: s.active,

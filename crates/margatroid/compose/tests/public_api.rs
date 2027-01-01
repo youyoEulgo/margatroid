@@ -98,11 +98,11 @@ async fn server_plan_is_complete_before_the_first_tick() {
     assert_eq!(app.schedule_snapshot().total_frames, 0);
     assert!(
         app.world()
-            .contains_resource::<sekaio_runtime_core::RuntimeHandle>()
+            .contains_resource::<sekaio::runtime::RuntimeHandle>()
     );
     assert!(
         app.world()
-            .contains_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+            .contains_resource::<sekaio::executor::AsyncRuntimeHandle>()
     );
     assert!(
         app.world()

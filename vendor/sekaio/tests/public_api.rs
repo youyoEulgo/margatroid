@@ -1,8 +1,8 @@
-use sekaio_core::{system, App, Component, Event, Resource, Schedule, System, SystemInput, World};
+use sekaio::{system, App, Component, Event, Resource, Schedule, System, SystemInput, World};
 use std::panic::catch_unwind;
 
 struct Once(&'static str);
-impl sekaio_core::ScheduleLabel for Once {
+impl sekaio::ScheduleLabel for Once {
     fn name(&self) -> &str {
         self.0
     }
@@ -92,7 +92,7 @@ fn listener_checks_follow_live_subscriptions_not_registration_counts() {
     app.tick();
     assert_eq!(
         app.schedule_snapshot(),
-        sekaio_core::ScheduleSnapshot {
+        sekaio::ScheduleSnapshot {
             registered_systems: 1,
             active_systems: 0,
             total_frames: 2,
@@ -235,4 +235,17 @@ fn system_input_is_collected_only_once() {
     #[cfg(feature = "inspector")]
     assert_eq!(app.inspect_frame().executed[0].system.schedule, "update");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn reply_needs_no_executor() {
+    use sekaio::prelude::*;
+
+    let (reply, mut receiver) = Reply::channel();
+    let other = reply.clone();
+    assert_eq!(reply.send(42), Ok(()));
+    assert_eq!(other.send(7), Err(7));
+    assert_eq!(receiver.try_recv(), Ok(42));
+    assert!(!World::new().contains_resource::<AsyncRuntimeHandle>());
 }

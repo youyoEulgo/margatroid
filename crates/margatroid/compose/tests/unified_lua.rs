@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, StopAgent};
-use sekaio_runtime_core::WorldEventExt;
+use sekaio::runtime::WorldEventExt;
 use compose::{ApplicationOptions, Margatroid as App, build_app};
 use sekaio::{Entity, World};
 use serde_json::{Value, json};
@@ -200,7 +200,7 @@ impl Harness {
         let (tx, mut rx) = oneshot::channel();
         self.app
             .world()
-            .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
             .unwrap()
             .spawn(async move {
                 let _ = tx.send(request.await);

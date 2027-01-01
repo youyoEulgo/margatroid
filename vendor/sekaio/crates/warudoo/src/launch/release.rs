@@ -39,6 +39,7 @@ fn guard(a: &Artifact) -> Result<(), String> {
     guard_features(name, &a.features)
 }
 
+// Also guard pre-consolidation packages when inspecting older applications.
 fn guard_features(name: &str, features: &[String]) -> Result<(), String> {
     if name == "sekaio-debug-protocol" {
         return Err("Release rejected: sekaio-debug-protocol is included; check debug-ipc".into());

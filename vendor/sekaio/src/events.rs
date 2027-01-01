@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+/// A notification delivered to all interested systems in the next tick.
 pub trait Event: Send + Sync + 'static {
     #[cfg(feature = "inspector")]
     #[doc(hidden)]

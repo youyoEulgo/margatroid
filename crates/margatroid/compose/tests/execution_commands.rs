@@ -13,8 +13,8 @@ use execution_core::{
 };
 use inference_core::*;
 use lua_runtime_core::*;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{App, Entity, World};
-use sekaio_runtime_core::WorldEventExt;
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};

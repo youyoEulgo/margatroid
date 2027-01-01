@@ -9,12 +9,12 @@ type RegisteredSystem = (Box<dyn System>, Arc<[TypeId]>);
 /// Configure systems here before moving the schedule into [`crate::App`].
 ///
 /// ```compile_fail
-/// use sekaio_core::{Schedule, World};
+/// use sekaio::{Schedule, World};
 /// Schedule::new("update").run(&mut World::new());
 /// ```
 ///
 /// ```compile_fail
-/// let _: sekaio_core::Schedule = Default::default();
+/// let _: sekaio::Schedule = Default::default();
 /// ```
 pub struct Schedule {
     name: String,
@@ -47,6 +47,10 @@ impl Schedule {
         }
     }
 
+    /// Append one registration. Matching multiple inputs still runs it only once per tick.
+    ///
+    /// # Panics
+    /// A recurring system must declare event inputs or explicitly run `always`.
     pub fn add_system<S: System>(&mut self, system: S) -> &mut Self {
         let mut input = SystemInput::default();
         system.input(&mut input);

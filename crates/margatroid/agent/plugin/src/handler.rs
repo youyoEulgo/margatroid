@@ -6,9 +6,9 @@ use agent_core::{
 };
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
+use sekaio::executor::{AsyncRuntimeHandle, Reply};
+use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
 use sekaio::{Entity, World};
-use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
-use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use storage_core::AgentStorage;
 use tool_core::{TaskChildBinding, ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};

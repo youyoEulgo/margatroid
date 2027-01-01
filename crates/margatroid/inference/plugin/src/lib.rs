@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use inference_core::{InferenceError, InputPreparation, ModelConfigFile, ModelRoutes};
+use sekaio::runtime::WorldEventExt;
 use sekaio::World;
-use sekaio_runtime_core::WorldEventExt;
 
 pub use system::inference_system;
 pub use types::HttpRuntime;

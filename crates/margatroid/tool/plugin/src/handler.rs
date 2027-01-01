@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState};
-use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
+use sekaio::executor::{AsyncRuntimeHandle, Reply};
+use sekaio::runtime::RuntimeEventSender;
 use sekaio::{Entity, Event, World};
-use sekaio_runtime_core::RuntimeEventSender;
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
 use serde::de::DeserializeOwned;
@@ -3427,9 +3427,9 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
     }
 
     fn injection_fixture() -> (TestApp, Arc<RuntimeEventSender>, ToolExecutionContext) {
-        use sekaio_runtime_core::WorldEventExt;
+        use sekaio::runtime::WorldEventExt;
 
-        let mut pre = sekaio::Schedule::new(sekaio_runtime_core::PreUpdate);
+        let mut pre = sekaio::Schedule::new(sekaio::runtime::PreUpdate);
         pre.add_system(crate::tool_host_system);
         let mut app = TestApp::new(vec![pre]);
         let workspace = app.world_mut().spawn();

@@ -3,6 +3,9 @@ name = "sekaio-macros"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Definition and composition macros re-exported by Sekaio"
+documentation = "https://docs.rs/sekaio-macros"
 
 [lib]
 proc-macro = true

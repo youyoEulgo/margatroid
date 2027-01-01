@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use axum::Router;
-use sekaio_runtime_core::RuntimeHandle;
+use sekaio::runtime::RuntimeHandle;
 
 use axum_core::AxumHandle;
 

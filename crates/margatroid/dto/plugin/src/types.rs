@@ -15,7 +15,7 @@ pub(crate) struct DtoState {
     pub workspaces: crate::WorkspaceSyncBinding,
     pub roots: Option<address::ResourceRoots>,
     pub models: Option<crate::probes::ModelConfigView>,
-    pub events: sekaio_runtime_core::RuntimeEventSender,
+    pub events: sekaio::runtime::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
     pub clients: Clients,
     pub lifetime: axum_core::AxumLifetime,
@@ -25,14 +25,14 @@ pub(crate) struct DtoState {
 #[derive(Event)]
 pub(crate) struct WorkspaceRootRequest {
     pub workspace: String,
-    pub reply: sekaio_async_runtime_core::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
+    pub reply: sekaio::executor::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
 }
 
 /// Hands refreshed model routes to the World and requests acknowledgment before client sync.
 #[derive(Clone, Event)]
 pub(crate) struct ModelRoutesLoaded {
     pub routes: inference_core::ModelRoutes,
-    pub reply: sekaio_async_runtime_core::Reply<()>,
+    pub reply: sekaio::executor::Reply<()>,
 }
 
 pub(crate) type Ticket = client_core::RequestTicket;

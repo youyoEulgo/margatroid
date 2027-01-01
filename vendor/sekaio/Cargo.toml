@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/core", "crates/runtime-core", "crates/async-runtime-core", "crates/runtime", "crates/async-runtime", "crates/macros",
-    "crates/syntax", "crates/discovery", "crates/debug-protocol", "crates/architecture", "crates/workspace-check",
+    "crates/runtime", "crates/async-runtime", "crates/macros", "crates/syntax",
+    "crates/debug-protocol", "crates/architecture", "crates/workspace-check",
     "crates/warudoo",
 ]
 default-members = [".", "crates/workspace-check"]
@@ -14,23 +14,42 @@ architecture = "strict"
 version = "0.1.0-dev"
 edition = "2021"
 license = "MIT"
+rust-version = "1.96"
 
 [workspace.dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["sync"] }
 
 [package]
 name = "sekaio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "An event-driven entity-component-system framework for Rust"
+rust-version.workspace = true
+description = "A lightweight Rust ECS with explicit system order and next-tick event delivery"
+documentation = "https://docs.rs/sekaio"
+readme = "README.md"
+keywords = ["ecs", "event-driven", "scheduling"]
+categories = ["game-development", "simulation"]
+include = ["src/**", "examples/**", "tests/**", "benches/**", "docs/**", "README.md", "LICENSE"]
 
 [features]
-inspector = ["sekaio-core/inspector"]
+default = ["macros"]
+macros = ["dep:sekaio-macros"]
+async = ["dep:tokio"]
+inspector = []
 
 [dependencies]
-sekaio-core = { path = "crates/core", version = "0.1.0-dev" }
-sekaio-macros = { path = "crates/macros", version = "0.1.0-dev" }
+sekaio-macros = { path = "crates/macros", version = "0.1.0-dev", optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[[example]]
+name = "counter"
+required-features = ["macros"]
+
+[[test]]
+name = "definitions"
+required-features = ["macros"]
 
 [[bench]]
 name = "runtime"

@@ -4,7 +4,7 @@
 #[path = "../../layout.rs"]
 mod layout;
 use compose::{build_app, ApplicationOptions};
-use sekaio_runtime_core::RuntimeHandle;
+use sekaio::runtime::RuntimeHandle;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,

@@ -1,10 +1,10 @@
 //! Edit only a checked field list or behavior attribute, never the enclosing item.
+use crate::discovery::Declaration;
 use crate::{
     model::Workspace,
     source::{Change, checked_file},
 };
 use sekaio_architecture::Role;
-use sekaio_discovery::Declaration;
 use sekaio_syntax::{Contract, Options};
 use std::{collections::HashSet, fs, ops::Range, path::PathBuf};
 use syn::{Item, Token, Type, parse::Parser, punctuated::Punctuated};
@@ -305,7 +305,7 @@ pub fn open(w: &Workspace, id: usize) -> Result<Snapshot, String> {
     {
         return Err(UNSUPPORTED.into());
     }
-    let index = sekaio_discovery::index_workspace(&meta);
+    let index = crate::discovery::index_workspace(&meta);
     let mut defs = index
         .definitions
         .iter()

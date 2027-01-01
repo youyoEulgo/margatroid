@@ -2,8 +2,8 @@
 mod test_runtime;
 use address::{Address, WorldAddressExt};
 use agent_core::*;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{Entity, Schedule};
-use sekaio_runtime_core::WorldEventExt;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -47,7 +47,7 @@ impl Fixture {
             "",
         )
         .unwrap();
-        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        let mut update = Schedule::new(sekaio::runtime::Update);
         update.add_system(agent_plugin::agent_lifecycle_system);
         let mut app = TestApp::new(vec![update]);
         app.world_mut().insert_resource(sync);
@@ -140,7 +140,7 @@ impl Fixture {
         let rt = self
             .app
             .world()
-            .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+            .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
             .unwrap();
         rt.spawn(async move {
             let _ = tx.send(wait.await);
@@ -436,7 +436,7 @@ fn close_waits_for_execution_and_actual_inference_exit() {
     let ended = stopped.clone();
     f.app
         .world()
-        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let cancel = worker.cancel.clone();

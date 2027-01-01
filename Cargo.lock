@@ -48,8 +48,6 @@ dependencies = [
  "futures-util",
  "inference_core",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -173,8 +171,6 @@ dependencies = [
  "axum_core",
  "futures-util",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -381,9 +377,7 @@ dependencies = [
  "sekaio",
  "sekaio-architecture",
  "sekaio-async-runtime",
- "sekaio-async-runtime-core",
  "sekaio-runtime",
- "sekaio-runtime-core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -550,8 +544,6 @@ dependencies = [
  "percent-encoding",
  "rusqlite",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -638,8 +630,6 @@ dependencies = [
  "margatroid_message",
  "prompt_resource_core",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde",
  "serde_json",
  "storage_core",
@@ -1184,8 +1174,6 @@ dependencies = [
  "margatroid_protocol",
  "reqwest",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1398,8 +1386,6 @@ dependencies = [
  "margatroid_message",
  "mlua",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -1433,8 +1419,8 @@ dependencies = [
  "libc",
  "mlua",
  "prompt_resource_core",
+ "sekaio",
  "sekaio-runtime",
- "sekaio-runtime-core",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2301,8 +2287,9 @@ dependencies = [
 name = "sekaio"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-core",
  "sekaio-macros",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2319,23 +2306,8 @@ dependencies = [
 name = "sekaio-async-runtime"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-async-runtime-core",
+ "sekaio",
  "tokio",
- "tracing",
-]
-
-[[package]]
-name = "sekaio-async-runtime-core"
-version = "0.1.0-dev"
-dependencies = [
- "sekaio-core",
- "tokio",
-]
-
-[[package]]
-name = "sekaio-core"
-version = "0.1.0-dev"
-dependencies = [
  "tracing",
 ]
 
@@ -2363,16 +2335,8 @@ dependencies = [
 name = "sekaio-runtime"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-core",
+ "sekaio",
  "sekaio-debug-protocol",
- "sekaio-runtime-core",
-]
-
-[[package]]
-name = "sekaio-runtime-core"
-version = "0.1.0-dev"
-dependencies = [
- "sekaio-core",
 ]
 
 [[package]]
@@ -2618,8 +2582,6 @@ version = "0.0.0-nightly"
 dependencies = [
  "libc",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -2918,8 +2880,6 @@ dependencies = [
  "mlua",
  "nix",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde",
  "serde_json",
  "storage_core",
@@ -2951,8 +2911,6 @@ name = "tool_resource_plugin"
 version = "0.0.0-nightly"
 dependencies = [
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -3574,8 +3532,6 @@ dependencies = [
  "futures-util",
  "rusqlite",
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "serde_json",
  "storage_core",
  "tempfile",
@@ -3599,8 +3555,6 @@ name = "wrapper_resource_plugin"
 version = "0.0.0-nightly"
 dependencies = [
  "sekaio",
- "sekaio-async-runtime-core",
- "sekaio-runtime-core",
  "tokio",
  "tokio-util",
  "wrapper_resource_core",

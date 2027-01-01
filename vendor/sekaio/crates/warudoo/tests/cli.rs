@@ -39,6 +39,15 @@ fn plans_and_applies_combined_source_and_dependency_changes() {
     assert!(!root.join("apps").exists());
     run(root, "new-application demo");
     run(root, "new-plugin motion");
+    let generated = fs::read_to_string(root.join("apps/demo/compose/Cargo.toml")).unwrap();
+    assert!(generated.contains("features = [\"macros\"]"));
+    assert!(
+        run(root, "discover")["definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == "run_motion")
+    );
     run(root, "new-system advance --package motion --apply");
     let mount = "compose mount-system Demo Update motion::advance";
     let plan = run(root, mount);
@@ -334,4 +343,76 @@ fn profile_discovery_and_preview_do_not_run_commands() {
     assert_eq!(preview["trusted"], false);
     assert!(!preview.to_string().contains("private-value"));
     assert!(!root.join("prepared").exists());
+}
+
+#[test]
+fn project_search_and_directed_event_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='sekaio'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"
+        #[derive(Event)] struct Begin;
+        #[derive(Event)] struct Done;
+        #[derive(Event)] struct Other;
+        #[derive(Component)] struct Data;
+        #[system(always, emits(Begin, Other))] fn produce() {}
+        #[system(on(Begin), spawns(Worker))] fn start() {}
+        #[async_task(emits(Done))] enum Worker {}
+        #[system(on(Done))] fn finish() {}
+    "#,
+    )
+    .unwrap();
+    let rows = run(
+        root,
+        "search t:system ON:begin spawns:work --package sekaio",
+    );
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "start");
+    let graph = run(root, "trace Begin --package sekaio");
+    assert_eq!(graph["mode"], "static");
+    assert_eq!(
+        graph["nodes"][graph["focus"].as_u64().unwrap() as usize]["name"],
+        "Begin"
+    );
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 5);
+    assert!(
+        !graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "Other")
+    );
+    let part = run(root, "trace sekaio::Begin --upstream 0 --downstream 2");
+    assert_eq!(part["edges"].as_array().unwrap().len(), 2);
+    assert!(
+        part["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["name"] == "Worker")
+    );
+    let only = run(root, "trace Done --upstream 0 --downstream 0");
+    assert_eq!(only["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(only["edges"], serde_json::json!([]));
+    assert_eq!(
+        run(root, "graph events"),
+        run(root, "graph events --mode static")
+    );
+    for bad in [
+        "trace Data",
+        "trace Begin --upstream -1",
+        "trace Begin --mode invalid",
+        "trace Begin --apply",
+        "trace Begin --upstream 1 --upstream 2",
+        "search --apply",
+    ] {
+        assert!(!cli(root, bad).output().unwrap().status.success(), "{bad}");
+    }
 }

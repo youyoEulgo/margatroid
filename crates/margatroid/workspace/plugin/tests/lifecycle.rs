@@ -2,9 +2,9 @@
 mod test_runtime;
 use address::WorldAddressExt;
 use agent_core::Agent;
+use sekaio::executor::Reply;
+use sekaio::runtime::WorldEventExt;
 use sekaio::{Entity, Resource, Schedule, World};
-use sekaio_async_runtime_core::Reply;
-use sekaio_runtime_core::WorldEventExt;
 use serde_json::json;
 use std::{
     fs,
@@ -56,9 +56,9 @@ fn despawn_fake_agents(world: &mut World) {
     }
 }
 fn app(root: &Path) -> TestApp {
-    let mut startup = Schedule::new(sekaio_runtime_core::Startup);
+    let mut startup = Schedule::new(sekaio::runtime::Startup);
     startup.add_system(workspace_plugin::load_workspace_system);
-    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    let mut update = Schedule::new(sekaio::runtime::Update);
     update
         .add_system(sekaio::system(despawn_fake_agents).on::<DespawnFakeAgent>())
         .add_system(workspace_plugin::workspace_lifecycle_system)

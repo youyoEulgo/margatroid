@@ -9,13 +9,11 @@ role = "plugin"
 
 [dependencies]
 storage_core = { path = "../core" }
-sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
-sekaio-runtime-core = { workspace = true }
 libc = "0.2"
 tempfile = "3"
 toml = "0.8"

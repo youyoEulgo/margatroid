@@ -2,6 +2,7 @@ use std::any::TypeId;
 
 use crate::{Event, World};
 
+/// An ordered unit of work. Register its inputs once; process the entire matching batch in `run`.
 pub trait System: Send + 'static {
     fn definition_info(&self) -> Option<crate::Descriptor>
     where
@@ -52,7 +53,7 @@ impl SystemInput {
 /// Wrap a function or closure and declare its inputs with `.on::<E>()` or `.always()`.
 ///
 /// ```compile_fail
-/// sekaio_core::Schedule::new("update").add_system(|_: &mut sekaio_core::World| {});
+/// sekaio::Schedule::new("update").add_system(|_: &mut sekaio::World| {});
 /// ```
 pub fn system<F: FnMut(&mut World) + Send + 'static>(f: F) -> FunctionSystem<F> {
     FunctionSystem {

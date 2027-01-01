@@ -4,28 +4,28 @@ use crate::{Event, Schedule, ScheduleSnapshot, World};
 /// A running world with a fixed schedule plan. Register systems before assembly.
 ///
 /// ```compile_fail
-/// use sekaio_core::{App, World};
+/// use sekaio::{App, World};
 /// let mut app = App::from_parts(World::new(), vec![]);
 /// app.tick();
 /// app.add_schedule("late");
 /// ```
 ///
 /// ```compile_fail
-/// use sekaio_core::{system, App, Schedule, World};
+/// use sekaio::{system, App, Schedule, World};
 /// let mut app = App::from_parts(World::new(), vec![Schedule::new("update")]);
 /// app.add_system("update", system(|_| {}).always());
 /// ```
 ///
 /// ```compile_fail
-/// let _: sekaio_core::App = Default::default();
+/// let _: sekaio::App = Default::default();
 /// ```
 ///
 /// ```compile_fail
-/// let app = sekaio_core::App::new();
+/// let app = sekaio::App::new();
 /// ```
 ///
 /// ```compile_fail
-/// use sekaio_core::{App, World};
+/// use sekaio::{App, World};
 /// let mut app = App::from_parts(World::new(), vec![]);
 /// app.add_once_schedule(String::from("startup"));
 /// ```
@@ -87,6 +87,8 @@ impl App {
         self.schedules.snapshot
     }
 
+    /// Freeze the next event batch, then run eligible systems in schedule order.
+    /// Events emitted by a system wait until the next call.
     pub fn tick(&mut self) {
         self.world.tick();
         self.schedules.run(&mut self.world);

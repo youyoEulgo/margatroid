@@ -8,9 +8,7 @@ edition = "2021"
 role = "plugin"
 
 [dependencies]
-sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 axum = { workspace = true }
 tokio = { workspace = true }
 axum_core = { path = "../axum_core" }

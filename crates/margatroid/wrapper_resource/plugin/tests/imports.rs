@@ -53,7 +53,7 @@ impl Drop for Fixture {
 }
 
 fn app() -> TestApp {
-    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    let mut update = Schedule::new(sekaio::runtime::Update);
     update.add_system(wrapper_resource_plugin::wrapper_import_system);
     let mut app = TestApp::new(vec![update]);
     app.world_mut()
@@ -319,7 +319,7 @@ fn publication_does_not_require_a_worker() {
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", fixture.entry("sample"));
     app.world_mut()
-        .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio::executor::AsyncRuntimeHandle>();
     app.world().emit_event(request);
     finish(&mut app, &mut reply).unwrap();
 }

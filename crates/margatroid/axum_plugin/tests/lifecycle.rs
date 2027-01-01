@@ -12,9 +12,9 @@ mod test_runtime;
 use axum::{extract::ws::WebSocketUpgrade, routing::get, Extension, Router};
 use axum_core::{AxumErrorKind, AxumHandle, AxumLifetime};
 use axum_plugin::{start_axum_system, AxumServer};
+use sekaio::runtime::{Startup, Update};
 use sekaio::Schedule;
 use sekaio::{App, World};
-use sekaio_runtime_core::{Startup, Update};
 use test_runtime::TestApp;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

@@ -1,8 +1,8 @@
 //! Source edits are confined to verified token boundaries in a single file.
+use crate::discovery::Declaration;
 use crate::source::Change;
 use cargo_metadata::Metadata;
 use quote::ToTokens;
-use sekaio_discovery::Declaration;
 use sekaio_syntax::{Composition, RuntimeSpec};
 use std::{
     collections::HashSet,
@@ -170,7 +170,7 @@ fn block(mac: &syn::Macro, text: &str, base: usize) -> Result<Block, String> {
         }
     }
     let mut result = Block {
-        docs: sekaio_discovery::documentation(&composition.docs),
+        docs: crate::discovery::documentation(&composition.docs),
         name: composition.name.to_string(),
         slots: vec![],
         setup,
@@ -1059,7 +1059,7 @@ mod tests {
     fn schedule_uses_exact_identity_and_rechecks_lifetime() {
         let (_dir, meta) = workspace(CUSTOM);
         let root = meta.workspace_root.as_std_path();
-        let mut d = sekaio_discovery::index_workspace(&meta)
+        let mut d = crate::discovery::index_workspace(&meta)
             .definitions
             .remove(0);
         let file = root.join(&d.file);
@@ -1075,7 +1075,7 @@ mod tests {
             CUSTOM.replace("recurring,", "once,")
         );
         assert!(set_once(root, &d, false).is_err());
-        let d = sekaio_discovery::index_workspace(&meta)
+        let d = crate::discovery::index_workspace(&meta)
             .definitions
             .remove(0);
         set_once(root, &d, false).unwrap();
@@ -1086,7 +1086,7 @@ mod tests {
     fn rejects_reserved_schedules_and_traversal() {
         let (_dir, meta) = workspace(&CUSTOM.replace("玩法", "Startup"));
         let root = meta.workspace_root.as_std_path();
-        let mut d = sekaio_discovery::index_workspace(&meta)
+        let mut d = crate::discovery::index_workspace(&meta)
             .definitions
             .remove(0);
         assert!(set_once(root, &d, true).is_err());
@@ -1122,7 +1122,7 @@ mod tests {
     fn rejects_external_schedule_and_ambiguous_attributes() {
         let (_dir, meta) = workspace(CUSTOM);
         let root = meta.workspace_root.as_std_path();
-        let mut d = sekaio_discovery::index_workspace(&meta)
+        let mut d = crate::discovery::index_workspace(&meta)
             .definitions
             .remove(0);
         let outside = tempfile::tempdir().unwrap();

@@ -1,9 +1,9 @@
 //! Conservative source-level bindings. Never infer an export from the file name alone.
+use crate::discovery::Declaration;
 use crate::model::Workspace;
 use crate::source::{Change, checked_file as checked};
 use cargo_metadata::{DependencyKind, Metadata, Package, Target};
 use sekaio_architecture::{Role, member_role};
-use sekaio_discovery::Declaration;
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::{Attribute, Item, UseTree, Visibility, visit::Visit};
 use toml_edit::{DocumentMut, InlineTable, Table};

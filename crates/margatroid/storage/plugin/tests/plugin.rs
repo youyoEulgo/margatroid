@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 fn app() -> TestApp {
-    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    let mut update = Schedule::new(sekaio::runtime::Update);
     update.add_system(storage_plugin::storage_system);
     TestApp::new(vec![update])
 }
@@ -186,7 +186,7 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     app.tick();
     let runtime = app
         .world()
-        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while runtime.snapshot().active_tasks == 0 {
@@ -241,7 +241,7 @@ fn closed_executor_rejects_submission() {
 fn missing_executor_reports_submission_failure_not_cancellation() {
     let mut app = app();
     app.world_mut()
-        .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio::executor::AsyncRuntimeHandle>();
     assert_submission_failure(app);
 }
 

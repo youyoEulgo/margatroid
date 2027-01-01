@@ -1,5 +1,5 @@
-use sekaio_discovery::discover;
 use std::path::Path;
+use warudoo_core::discovery::discover;
 
 #[test]
 fn indexes_sources_without_compiling_or_registering_them() {
@@ -17,14 +17,18 @@ fn indexes_sources_without_compiling_or_registering_them() {
     assert_eq!(sys.relations["on"], sys.relations["emits"]);
     assert_eq!(find("NeverCompiled").conditions.len(), 1);
     assert_eq!(index.diagnostics.len(), 2);
-    assert!(index
-        .diagnostics
-        .iter()
-        .any(|e| e.contains("duplicate `Unused` in `on`")));
-    assert!(index
-        .diagnostics
-        .iter()
-        .any(|e| e.contains("both `reads` and `writes`")));
+    assert!(
+        index
+            .diagnostics
+            .iter()
+            .any(|e| e.contains("duplicate `Unused` in `on`"))
+    );
+    assert!(
+        index
+            .diagnostics
+            .iter()
+            .any(|e| e.contains("both `reads` and `writes`"))
+    );
     assert_eq!(
         serde_json::to_string(&index).unwrap(),
         serde_json::to_string(&discover(&path).unwrap()).unwrap()

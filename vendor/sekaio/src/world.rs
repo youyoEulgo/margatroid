@@ -11,6 +11,7 @@ use crate::{
     Resource, System,
 };
 
+/// Owns the entities, components, resources and event queues of one application.
 pub struct World {
     #[cfg(feature = "inspector")]
     flow: crate::FlowSource,
@@ -165,10 +166,12 @@ impl World {
         }
     }
 
+    /// Allocate a live entity with no components.
     pub fn spawn(&mut self) -> Entity {
         self.entities.allocate()
     }
 
+    /// Remove a live entity and its components. Return `false` for a stale handle.
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if !self.entities.is_alive(entity) {
             return false;
@@ -189,6 +192,7 @@ impl World {
         self.entities.iter_alive()
     }
 
+    /// Insert or replace a component. Return `false` if the entity is not alive.
     pub fn insert_component<C: Component>(&mut self, entity: Entity, component: C) -> bool {
         if !self.entities.is_alive(entity) {
             return false;
@@ -234,6 +238,7 @@ impl World {
         self.query.without::<C>(self)
     }
 
+    /// Insert or replace the resource of type `R`.
     pub fn insert_resource<R: Resource>(&mut self, resource: R) {
         #[cfg(feature = "inspector")]
         let resource = {
@@ -260,6 +265,7 @@ impl World {
         self.resources.contains::<R>()
     }
 
+    /// Queue a notification for the next tick. This does not wake a sleeping runtime.
     pub fn emit_event<E: Event>(&self, event: E) {
         self.event_queue
             .write()
@@ -271,6 +277,10 @@ impl World {
         EventEmitter::new(Arc::clone(&self.event_queue))
     }
 
+    /// Borrow this tick’s batch of `E` without consuming it.
+    ///
+    /// # Panics
+    /// Panics inside a system that did not declare `E` as an input.
     pub fn event_reader<E: Event>(&self) -> EventReader<'_, E> {
         if let Some(types) = &self.system_reads {
             assert!(
@@ -333,6 +343,10 @@ impl World {
             .snapshot()
     }
 
+    /// Advance events without running schedules. Normally use [`crate::App::tick`] instead.
+    ///
+    /// # Panics
+    /// Panics if called from a running system.
     pub fn advance_event_frame(&mut self) {
         assert!(
             self.system_reads.is_none(),

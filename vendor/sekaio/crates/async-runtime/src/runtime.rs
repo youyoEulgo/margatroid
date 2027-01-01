@@ -2,7 +2,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
-use sekaio_async_runtime_core::backend::{self, Submission, Task};
+use sekaio::executor::backend::{self, Submission, Task};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 

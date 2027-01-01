@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use sekaio::{App, Event, Schedule, World};
 use sekaio_async_runtime::{
     AsyncRuntime, AsyncRuntimeError, AsyncRuntimeSnapshot, AsyncRuntimeState, Reply,
 };
-use sekaio_core::{App, Event, Schedule, World};
 use sekaio_runtime::*;
 use tokio::sync::oneshot;
 
@@ -20,7 +20,7 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
     update.add_system(
-        sekaio_core::system(move |world: &mut World| {
+        sekaio::system(move |world: &mut World| {
             if !world.event_reader::<Ready>().is_empty() {
                 seen.store(true, Ordering::Release);
             }
@@ -121,7 +121,7 @@ fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
     let _driver = Runtime::default().start(&mut world);
     let mut update = Schedule::new(Update);
     update.add_system(
-        sekaio_core::system(|w: &mut World| {
+        sekaio::system(|w: &mut World| {
             for ask in w.event_reader::<Ask>() {
                 ask.0.send(42).unwrap();
                 assert_eq!(ask.0.clone().send(43), Err(43));

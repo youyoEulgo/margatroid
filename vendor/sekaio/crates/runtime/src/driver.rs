@@ -1,7 +1,7 @@
 #[cfg(feature = "inspector")]
 use crate::inspector::Action;
 use crate::{RuntimeError, RuntimeHandle, RuntimeMode, RuntimeState};
-use sekaio_core::{App, EventSnapshot, World};
+use sekaio::{App, EventSnapshot, World};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::Duration;
 
@@ -17,6 +17,10 @@ impl Runtime {
     pub const UPDATE: &'static str = crate::Update::NAME;
     pub const POST_UPDATE: &'static str = crate::PostUpdate::NAME;
 
+    /// Select fixed-rate ticks instead of sleeping when the event queue is empty.
+    ///
+    /// # Panics
+    /// Panics if `frame_rate` is zero.
     pub fn fixed(frame_rate: u64) -> Self {
         if frame_rate == 0 {
             panic!("{}", RuntimeError::InvalidFrameRate { frame_rate });
@@ -28,6 +32,9 @@ impl Runtime {
     }
 
     /// Connect this world to a new driver. The caller supplies the app's schedules.
+    ///
+    /// # Panics
+    /// Panics if this World already has a runtime handle.
     #[must_use = "dropping the driver disconnects the world’s runtime handle"]
     pub fn start(self, world: &mut World) -> FrameDriver {
         if world.contains_resource::<RuntimeHandle>() {
@@ -216,7 +223,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::{PostUpdate, PreUpdate, Startup, Update, WorldEventExt};
-    use sekaio_core::{Event, Schedule};
+    use sekaio::{Event, Schedule};
 
     use super::*;
 
@@ -231,7 +238,7 @@ mod tests {
         let calls = Arc::new(AtomicBool::new(false));
         let startup_calls = Arc::clone(&calls);
         startup.add_system(
-            sekaio_core::system(move |_world: &mut World| {
+            sekaio::system(move |_world: &mut World| {
                 startup_calls.store(true, Ordering::Release);
             })
             .always(),
@@ -282,7 +289,7 @@ mod tests {
         ]) {
             let calls = Arc::clone(&calls);
             schedule.add_system(
-                sekaio_core::system(move |_world: &mut World| {
+                sekaio::system(move |_world: &mut World| {
                     calls.lock().unwrap().push(label);
                 })
                 .always(),
@@ -337,7 +344,7 @@ mod tests {
         let startup_calls = Arc::clone(&calls);
         let mut startup = Schedule::new(Startup);
         startup.add_system(
-            sekaio_core::system(move |_world: &mut World| {
+            sekaio::system(move |_world: &mut World| {
                 startup_calls.fetch_add(1, Ordering::Relaxed);
             })
             .always(),

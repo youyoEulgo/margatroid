@@ -1,8 +1,10 @@
+//! Task submission handles and one-shot replies for Sekaio applications.
+
 mod error;
 
 pub use error::AsyncRuntimeError;
 
-use sekaio_core::Resource;
+use crate::Resource;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -60,7 +62,7 @@ pub mod backend {
     use std::pin::Pin;
 
     #[cfg(feature = "inspector")]
-    pub use sekaio_core::{FlowSource, Resource, TaskInfo, TaskSnapshot, TaskSource, TaskState};
+    pub use crate::{FlowSource, Resource, TaskInfo, TaskSnapshot, TaskSource, TaskState};
 
     pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -101,12 +103,12 @@ pub mod backend {
 #[derive(Clone)]
 pub struct AsyncRuntimeHandle(
     Arc<dyn backend::Submission>,
-    #[cfg(feature = "inspector")] Arc<std::sync::OnceLock<sekaio_core::FlowSource>>,
+    #[cfg(feature = "inspector")] Arc<std::sync::OnceLock<crate::FlowSource>>,
 );
 
 impl Resource for AsyncRuntimeHandle {
     #[cfg(feature = "inspector")]
-    fn __sekaio_attach_flow(&mut self, flow: &sekaio_core::FlowSource) {
+    fn __sekaio_attach_flow(&mut self, flow: &crate::FlowSource) {
         // Bind pre-existing clones on first insertion. Inserting a clone into
         // another world must not redirect submissions from the original world.
         if let Err(flow) = self.1.set(flow.clone()) {
@@ -115,7 +117,7 @@ impl Resource for AsyncRuntimeHandle {
     }
 
     #[cfg(feature = "inspector")]
-    fn __sekaio_tasks(&self) -> Option<sekaio_core::TaskSource> {
+    fn __sekaio_tasks(&self) -> Option<crate::TaskSource> {
         self.0.task_source()
     }
 }

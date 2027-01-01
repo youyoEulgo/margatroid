@@ -66,12 +66,12 @@ mod tests {
     use crate::test_runtime::TestApp;
     use axum_core::AxumHandle;
     use inference_core::{ModelConfigFile, ModelRoutes};
-    use sekaio_async_runtime_core::Reply;
-    use sekaio_runtime_core::WorldEventExt;
+    use sekaio::executor::Reply;
+    use sekaio::runtime::WorldEventExt;
     use std::time::Duration;
 
     fn app() -> TestApp {
-        let mut pre = sekaio::Schedule::new(sekaio_runtime_core::PreUpdate);
+        let mut pre = sekaio::Schedule::new(sekaio::runtime::PreUpdate);
         pre.add_system(workspace_root_system)
             .add_system(model_routes_system)
             .add_system(abort_control_system);

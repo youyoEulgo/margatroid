@@ -2,12 +2,12 @@
 
 ## Dependency direction
 
-`sekaio` is an untagged foundation facade for ECS primitives and definition macros. It never pulls in a frame driver or executor, even when features unify. See the [workspace policy](workspace-policy.md).
+`sekaio` is an untagged foundation containing ECS primitives, contracts and optional macro exports. It never pulls in a frame driver or executor, even when features unify. See the [workspace policy](workspace-policy.md).
 
 | Domain | Core contracts available to business plugins | Implementation used by Compose |
 | --- | --- | --- |
-| Frame loop | `sekaio-runtime-core`: phases, wake handle, event sender, `WorldEventExt` | `sekaio-runtime`: `Runtime`, `FrameDriver`, optional inspector and Unix debug IPC |
-| Async | `sekaio-async-runtime-core`: submission handle, state, snapshot, `Reply` | `sekaio-async-runtime`: Tokio worker, admission and executor controller |
+| Frame loop | `sekaio::runtime`: phases, wake handle, event sender, `WorldEventExt` | `sekaio-runtime`: `Runtime`, `FrameDriver`, optional inspector and Unix debug IPC |
+| Async | `sekaio::executor` (`async` feature): submission handle, state, snapshot, `Reply` | `sekaio-async-runtime`: Tokio worker, admission and executor controller |
 
 ## Business package roles
 
@@ -41,7 +41,7 @@ sekaio::compose! {
 
 Here `GameConfig` is a resource. `save_core` defines the public `SaveGame` label and its lifetime, `save_plugin` exports `flush_save`, and the composition chooses whether, where and in what order to register them. A dependency on Core alone does not register any schedule. Multiple compositions can mount the same label with different systems or omit it entirely. The four runtime-provided phases are infrastructure, not domain labels. See [executable examples](../crates/workspace-check/tests/compose.rs). The macro and [Compose Inspector](warudoo.md#compose-inspector) share a parser in `sekaio-syntax`.
 
-- Sections are ordered: optional `runtime`, optional `resources`, required `schedules`. The frame driver is `Runtime::default()` or `Runtime::fixed(positive_integer)`. `AsyncRuntime` is optional and requires a direct `sekaio-async-runtime` dependency. Each can occur at most once. Resources are inserted in source order before starting the driver and executor. Add `sekaio-runtime` for the driver or `sekaio-runtime-core` for manual standard phases.
+- Sections are ordered: optional `runtime`, optional `resources`, required `schedules`. The frame driver is `Runtime::default()` or `Runtime::fixed(positive_integer)`. `AsyncRuntime` is optional and requires a direct `sekaio-async-runtime` dependency. Each can occur at most once. Resources are inserted in source order before starting the driver and executor. Add `sekaio-runtime` for the driver. Manual standard phases use `sekaio::runtime` directly.
 - Resource entries are paths, constructor calls or struct literals with simple values. Use handwritten Rust assembly for control flow, arbitrary expressions or dynamic choices.
 - With a frame driver, the four built-in schedules already exist, even when omitted. Use unqualified standard labels in execution order, then any custom labels. Without the driver, only the listed schedules are installed, in the written order. `once` versus `recurring` comes from the label, not the composition.
 - Entries in each block are comma-separated Rust paths to systems, not calls. Repeated schedule or system paths within a composition are rejected syntactically. Different imports, aliases or qualified spellings may still denote the same Rust value. Rust checks types and visibility. Activation and next-tick delivery are unchanged.
@@ -71,7 +71,7 @@ System declarations may also include `reads(C)`, `writes(C)`, `resources(R)`, `r
 
 ## Tool boundaries
 
-[Warudoo](warudoo.md) is a standalone GPUI app that consumes workspace analysis. Neither the facade nor core depends on it. The [local debug protocol](debug-ipc.md) has no ECS dependencies. Its adapter lives in the facade behind `debug-ipc`. The [workspace architecture checker](workspace-policy.md) runs as build tooling, not in ECS macros. Warudoo can launch a trusted debug target or accept an external Unix connection, read bounded tick history and World snapshots, and pause, step or resume the runtime. See [Runtime](warudoo.md#runtime) for launch modes.
+[Warudoo](warudoo.md) is a standalone GPUI app that consumes workspace analysis. The framework does not depend on it. The [local debug protocol](debug-ipc.md) has no ECS dependencies. Its adapter lives in `sekaio-runtime` behind `debug-ipc`. The [workspace architecture checker](workspace-policy.md) runs as build tooling, not in ECS macros. Warudoo can launch a trusted debug target or accept an external Unix connection, read bounded tick history and World snapshots, and pause, step or resume the runtime. See [Runtime](warudoo.md#runtime) for launch modes.
 
 Keep architectural material in `docs/`, public contracts in Rust doc comments and executable usage in `examples/` and tests. Do not maintain a parallel README/DESIGN pair in each crate.
 

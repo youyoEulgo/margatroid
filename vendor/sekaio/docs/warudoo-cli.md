@@ -1,5 +1,7 @@
 # Warudoo CLI
 
+Use `cargo warudoo discover --json` for the raw [static source index](discovery.md), including partial results on diagnostic failure.
+
 Run `cargo warudoo --help` for the command list. With the default features, omitting the command opens [the workbench](warudoo.md). The CLI does not open the editor; a launched application can open its own windows. Both front ends use `warudoo_core` in the `cargo-warudoo` package. The GUI Inspector is read-only. Existing CLI edit commands remain available for explicit scripted changes. You can build the CLI without GPUI or display support:
 
 ```sh
@@ -35,6 +37,23 @@ cargo warudoo entry list
 ```
 
 `list` also accepts `packages`, `components`, `resources`, `events`, `schedules`, `tasks`, `compositions`, `entries` and `definitions`. Use the exact `selector` from a JSON definition row to disambiguate names across targets. `--package` scopes a query, except `check` which covers the entire workspace. Graph edges are static declarations, not a record of execution. `graph events --json` retains declared spellings in `types`. In a connected session use `flow --json` for observed edges, counts and omissions (or `null` without flow support). Dependency edges describe workspace members. `usages` reports recognized contracts, registrations and resource initializers; it does not resolve arbitrary Rust code.
+
+### Project search and event focus
+
+```sh
+cargo warudoo search t:System on:Increment
+cargo warudoo search t:Compose --json
+cargo warudoo trace Increment --upstream 2 --downstream 1
+# With a connected Unix session using the same manifest:
+cargo warudoo trace Increment --mode live --json
+cargo warudoo graph events --mode overlay --json
+```
+
+`search` uses the Project panel’s case-insensitive AND filters, including `name:`, `c:` (package), `t:` (kind), `r:` (role), `source:`, `target:`, `on:`, `emits:`, `spawns:`, `reads:`, `writes:`, `resources:` and `resources_mut:`. Results include declarations, compositions and native entries.
+
+`trace` accepts a saved Event, System or AsyncTask symbol as for `inspect`. Only the starting symbol is scoped by `--package`. It walks producers and consumers separately, then shows edges between selected nodes. Each direction defaults to unlimited hops; use 0 to disable that walk. `focus` is a node ID within the returned JSON, not a persistent identifier.
+
+`trace` and `graph events` default to `--mode static`. `live` includes only observed links, while `overlay` combines observed and declared links using the [Event Graph matching rules](warudoo.md). Both require an active session. A missing live focus is an error, not a fallback to the whole graph. `dropped` covers the entire capture. Edges retain declared `types`, concrete `observed` records, cumulative `count` and latest sequence `last`. These are not per-request traces: a path does not prove that two events belong to one request, and channel replies are not inferred.
 
 ## Assemble an application
 

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::Entity;
 
+/// Data associated with an entity. Each entity holds at most one value per component type.
 pub trait Component: Send + Sync + 'static {
     #[cfg(feature = "inspector")]
     #[doc(hidden)]

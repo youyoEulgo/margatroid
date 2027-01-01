@@ -12,8 +12,7 @@ tool_resource_core = { path = "../core" }
 sekaio = { workspace = true }
 
 [dev-dependencies]
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
+sekaio = { workspace = true, features = ["async"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde_json = "1"
 tokio = { workspace = true }

@@ -274,7 +274,17 @@ fn dependency(workspace: &Item, meta: &Metadata, package: &Path) -> Result<Value
         {
             return Err(NEED_SEKAIO.into());
         }
-        return Ok(inherited());
+        let mut source = inherited();
+        // Generated modules use definition macros even in a minimal workspace.
+        if dep.get("default-features").and_then(Item::as_bool) == Some(false) {
+            let mut features = Array::new();
+            features.push("macros");
+            source
+                .as_inline_table_mut()
+                .unwrap()
+                .insert("features", features.into());
+        }
+        return Ok(source);
     }
     if let Some(framework) = meta
         .workspace_packages()

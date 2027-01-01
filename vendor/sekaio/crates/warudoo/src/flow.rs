@@ -179,6 +179,18 @@ impl Flow {
         mode: Mode,
         live: Option<&FlowSnapshot>,
     ) -> Self {
+        Self::bounded(w, focus, mode, live, usize::MAX, usize::MAX)
+    }
+
+    /// Like `view`, with independent upstream and downstream hop limits.
+    pub fn bounded(
+        w: &Workspace,
+        focus: Option<usize>,
+        mode: Mode,
+        live: Option<&FlowSnapshot>,
+        upstream: usize,
+        downstream: usize,
+    ) -> Self {
         let mut b = Builder::default();
         if mode != Mode::Live {
             for (i, d) in w
@@ -248,7 +260,7 @@ impl Flow {
             // Walk ancestors and descendants independently: a common source
             // such as External is not a path between two unrelated events.
             let mut seen = vec![false; nodes.len()];
-            for backwards in [false, true] {
+            for (backwards, limit) in [(false, downstream), (true, upstream)] {
                 let mut links = vec![vec![]; nodes.len()];
                 for e in &edges {
                     let (a, b) = if backwards {
@@ -259,14 +271,17 @@ impl Flow {
                     links[a].push(b);
                 }
                 let mut visited = vec![false; nodes.len()];
-                let mut queue = VecDeque::from([root]);
+                let mut queue = VecDeque::from([(root, 0)]);
                 visited[root] = true;
-                while let Some(i) = queue.pop_front() {
+                while let Some((i, depth)) = queue.pop_front() {
                     seen[i] = true;
+                    if depth == limit {
+                        continue;
+                    }
                     for &j in &links[i] {
                         if !visited[j] {
                             visited[j] = true;
-                            queue.push_back(j);
+                            queue.push_back((j, depth + 1));
                         }
                     }
                 }

@@ -3,14 +3,17 @@ name = "sekaio-async-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "Optional Tokio executor with explicit shutdown for Sekaio applications"
+documentation = "https://docs.rs/sekaio-async-runtime"
 
 [package.metadata.sekaio]
 role = "plugin"
 
 [features]
-inspector = ["sekaio-async-runtime-core/inspector"]
+inspector = ["sekaio/inspector"]
 
 [dependencies]
-sekaio-async-runtime-core = { version = "0.1.0-dev", path = "../async-runtime-core" }
-tokio = { workspace = true }
-tracing = "0.1"
+sekaio = { version = "0.1.0-dev", path = "../..", default-features = false, features = ["async"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }

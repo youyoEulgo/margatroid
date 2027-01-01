@@ -394,7 +394,7 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     fixture
         .app
         .world()
-        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+        .get_resource::<sekaio::executor::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let source = ExecutionSource::Entity {

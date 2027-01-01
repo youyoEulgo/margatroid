@@ -1,7 +1,7 @@
 use crate::types::*;
 use address::Address;
-use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
-use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
+use sekaio::executor::{AsyncRuntimeHandle, Reply};
+use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
 use sekaio::World;
 use futures_util::FutureExt;
 use lua_runtime_core::host::{self, HostDefinition, HostKind, Margatroid};
@@ -361,7 +361,7 @@ fn reply_stop(reply: &StopDriverLuaVmReply, result: Result<(), LuaRuntimeError>)
 fn submit_start(
     runtime: &AsyncRuntimeHandle,
     pending: oneshot::Receiver<StartContext>,
-) -> Result<(), sekaio_async_runtime_core::AsyncRuntimeError> {
+) -> Result<(), sekaio::executor::AsyncRuntimeError> {
     runtime.spawn_named("Start Lua VM", async move {
         let Ok(context) = pending.await else { return };
         let StartContext {
