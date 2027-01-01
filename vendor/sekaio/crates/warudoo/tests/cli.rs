@@ -322,3 +322,16 @@ fn documentation_follows_each_definition_and_survives_edits() {
             .starts_with("//! Native entry.\n\n")
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn profile_discovery_and_preview_do_not_run_commands() {
+    let dir = workspace();
+    let root = dir.path();
+    fs::write(root.join("Warudoo.toml"),"[launch.gui]\nentry='target/gui'\nprepare=['touch','prepared']\nenv={EXAMPLE='private-value'}\n").unwrap();
+    assert_eq!(run(root, "launches")[0]["id"], "gui");
+    let preview = run(root, "run --launch gui");
+    assert_eq!(preview["trusted"], false);
+    assert!(!preview.to_string().contains("private-value"));
+    assert!(!root.join("prepared").exists());
+}

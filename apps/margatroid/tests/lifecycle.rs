@@ -199,3 +199,34 @@ fn packaged_server_initializes_only_the_roaming_data_directory() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[cfg(all(unix, feature = "warudoo"))]
+#[test]
+fn debug_session_requires_isolated_roots_and_ephemeral_loopback() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_margatroid"));
+    command
+        .env("HOME", &root)
+        .env("SEKAIO_DEBUG_SOCKET", root.join("test.sock"))
+        .env_remove("MARGATROID_DATA")
+        .env_remove("MARGATROID_HOME");
+    let out = command.output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("explicit resource and data roots"));
+    assert!(!root.join(".margatroid").exists());
+    let data = root.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(
+        data.join("config.toml"),
+        "[server]\nbind='127.0.0.1:3939'\n",
+    )
+    .unwrap();
+    let out = command
+        .env("MARGATROID_HOME", &root)
+        .env("MARGATROID_DATA", &data)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("127.0.0.1:0"));
+}

@@ -20,6 +20,7 @@ getrandom = "0.4"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
 [features]
+warudoo = []
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 

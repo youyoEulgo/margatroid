@@ -405,6 +405,8 @@ mod tests {
             usages: Default::default(),
             metadata: None,
             assemblies: Vec::new(),
+            #[cfg(unix)]
+            profiles: Vec::new(),
             entries: Vec::new(),
             root: "/work".into(),
             members: vec![],

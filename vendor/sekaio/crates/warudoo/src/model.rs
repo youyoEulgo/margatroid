@@ -32,6 +32,8 @@ pub struct Edge {
 pub struct Workspace {
     pub usages: crate::usages::Index,
     pub metadata: Option<cargo_metadata::Metadata>,
+    #[cfg(unix)]
+    pub profiles: Vec<crate::launch::Profile>,
     pub entries: Vec<(usize, usize)>,
     pub assemblies: Vec<crate::assembly::Assembly>,
     pub root: PathBuf,
@@ -177,6 +179,8 @@ impl Workspace {
         let mut w = Self {
             usages: Default::default(),
             root: meta.workspace_root.clone().into_std_path_buf(),
+            #[cfg(unix)]
+            profiles: vec![],
             entries: vec![],
             assemblies: crate::assembly::discover(&meta),
             metadata: Some(meta),
@@ -206,6 +210,11 @@ impl Workspace {
                     .map(|(target, _)| (i, target))
                     .collect::<Vec<_>>(),
             );
+        }
+        #[cfg(unix)]
+        match crate::launch::load(&w.root) {
+            Ok(profiles) => w.profiles = profiles,
+            Err(error) => w.diagnostics.push(format!("Warudoo.toml: {error}")),
         }
         w.usages = crate::usages::index(&w);
         Ok(w)

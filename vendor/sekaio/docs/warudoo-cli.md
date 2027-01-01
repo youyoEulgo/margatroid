@@ -1,6 +1,6 @@
 # Warudoo CLI
 
-Run `cargo warudoo --help` for the command list. With the default features, omitting the command opens [the workbench](warudoo.md). No command below opens a window. Both front ends use `warudoo_core` in the `cargo-warudoo` package. You can build the CLI without GPUI or display support:
+Run `cargo warudoo --help` for the command list. With the default features, omitting the command opens [the workbench](warudoo.md). The CLI does not open the editor; a launched application can open its own windows. Both front ends use `warudoo_core` in the `cargo-warudoo` package. You can build the CLI without GPUI or display support:
 
 ```sh
 # From the framework repository, install for use in other workspaces:
@@ -98,6 +98,14 @@ Start a single foreground owner. First review the mode, then explicitly trust th
 # Terminal 1, in the example workspace
 cargo warudoo run demo_app
 cargo warudoo run demo_app --trusted
+```
+
+Alternatively, use an optional [workspace launch profile](warudoo.md#launch-profiles-unix) instead of `run demo_app`. IDs are independent of Cargo targets and cannot be combined with `--package`. The `profile` command below captures performance data; it does not launch anything.
+
+```sh
+cargo warudoo launches --json
+cargo warudoo run --launch desktop             # preview only
+cargo warudoo run --launch desktop --trusted   # prepare and run
 ```
 
 After the connected message, use the same manifest and temporary directory in a second terminal:

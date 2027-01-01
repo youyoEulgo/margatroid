@@ -230,10 +230,11 @@ This check covers Sekaio's Cargo feature gates, not arbitrary application instru
 
 ## Runtime
 
-Open **Runtime** beside Architecture and Event Graph. The Project panel initially collapses to leave room for the timeline. The transport controls remain available across views. On Unix, select an App binary or example in the top bar, click **Play**, check the workspace, target and launch mode, then choose **Build & Run**. Only run trusted workspaces. This is not a sandbox: build scripts, procedural macros and the application run with your permissions.
+Open **Runtime** beside Architecture and Event Graph. The Project panel initially collapses to leave room for the timeline. The transport controls remain available across views. On Unix, select a launch profile, App binary or example in the top bar, click **Play**, check the workspace, target and launch mode, then choose **Build & Run**. Only run trusted workspaces. This is not a sandbox: build scripts, procedural macros and the application run with your permissions.
 
-- **Temporary debug host**: for a recognized entry bound to a supported Compose builder with a runtime, Warudoo builds a temporary executable offline with the project's Compose library and `sekaio` with `debug-ipc`. It runs the composition continuously, **not the App's main function**, even for a single-tick template. It does not rewrite the selected project. The temporary workspace has its own dependency resolution and may differ from the original binary's features and build settings.
-- **Native entry**: for custom mains and executable examples, Warudoo builds the actual target offline with `--locked`, passes `SEKAIO_DEBUG_SOCKET` and waits up to 60 seconds for it to connect. The target must already support [debug IPC](debug-ipc.md) and explicitly pass that path to `sekaio::debug::connect`. Cache dependencies and prepare a lockfile before launching. Unsupported host dependencies or unavailable offline sources can prevent launch; use an external connection instead.
+- **Launch profile**: a workspace-defined preparation command and executable. This is useful when a desktop shell owns a separate runtime process, or the real application needs assets and startup parameters. See [launch profiles](#launch-profiles-unix).
+- **Temporary debug host**: for a recognized entry bound to a supported Compose builder with a runtime, Warudoo builds a temporary executable offline with the project's Compose library and `sekaio-runtime` with `debug-ipc`. It runs the composition continuously, **not the App's main function**, even for a single-tick template. It does not rewrite the selected project. The temporary workspace has its own dependency resolution and may differ from the original binary's features and build settings.
+- **Native entry**: for custom mains and executable examples, Warudoo builds the actual target offline with `--locked`, passes `SEKAIO_DEBUG_SOCKET` and waits up to 60 seconds for it to connect. The target must already support [debug IPC](debug-ipc.md) and explicitly pass that path to `sekaio_runtime::debug::connect`. Cache dependencies and prepare a lockfile before launching. Unsupported host dependencies or unavailable offline sources can prevent launch; use an external connection instead.
 - **External connection**: build the example below, click **Listen · 60 s** in Hierarchy, then **Copy socket path** and run the second command. The demo starts paused unless `SEKAIO_DEMO_RUN` is set. It exits on disconnect.
 
 ```sh
@@ -242,6 +243,24 @@ cargo run --example debug_ipc --features debug-ipc -- '/path/to/socket'
 ```
 
 **Pause** stops at a tick boundary; **Play** or a second click on Pause resumes. **Step** runs one tick even with an empty queue, then stays paused. **Idle** means an event-driven runtime is waiting for input, not paused. Polling does not generate ticks. **Stop** terminates a process launched by Warudoo; for an external app it only disconnects, which can release a pause. Switching workspaces ends the session. The last capture remains available after disconnect until the next connection or workspace switch.
+
+### Launch profiles (Unix)
+
+Optionally add `Warudoo.toml` next to the **workspace root** manifest. Reload the workspace to see changes. The first profile is selected initially; loading, selecting and reviewing do **not** execute it. Without the file, Play works as before. Profiles do not change application entry templates, architecture rules or Build Release.
+
+```toml
+[launch.desktop]
+name = "Desktop"
+prepare = ["bash", "scripts/prepare.sh", "desktop"]
+entry = "target/dev/bin/launcher"
+args = ["--debug-window"]
+[launch.desktop.env]
+APP_DATA = "{workspace}/target/dev/data"
+```
+
+- Each `[launch.ID]` needs `entry`, a relative path to a regular executable inside the workspace, without `..` or symlinks. Other fields are optional. `name` defaults to the ID. The config itself must be a regular file (up to 256 KiB). Check Diagnostics for errors.
+- **Build & Run** executes `prepare` as one argument vector with no implicit shell. After success, Warudoo runs `entry` with `args`. Both use the workspace root as their working directory. The launcher alone gets `env` overrides with literal `{workspace}` substitution and a private `SEKAIO_DEBUG_SOCKET`. Do not store secrets in the file. Review the scripts too: preparation can run arbitrary commands, including network operations.
+- Keep the launcher in the foreground. Connect **one** runtime within 60 seconds of launch, forwarding the socket to the backend if necessary. Do not forward it to unrelated children. Stop closes the debug connection and launcher stdin; exit on disconnect or EOF and reap children. After a grace period Warudoo terminates the owned process group. Do not daemonize or reuse a pre-existing service. Warudoo holds an advisory lock on the configuration during preparation and execution.
 
 ### Reading a frame
 

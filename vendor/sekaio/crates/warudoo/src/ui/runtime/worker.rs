@@ -3,9 +3,7 @@ use super::*;
 use sekaio_debug_protocol::{Batch, Client, Endpoint};
 use std::{
     io,
-    process::Child,
     sync::{
-        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -19,39 +17,14 @@ pub(super) enum Update {
     Stopped,
 }
 
-#[derive(Default)]
-struct Process {
-    cancel: AtomicBool,
-    child: Mutex<Option<Child>>,
-}
-impl Process {
-    fn stop(&self) {
-        self.cancel.store(true, Ordering::Release);
-        if let Some(mut child) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-    fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Acquire)
-    }
-    fn exited(&self) -> bool {
-        self.child
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
-    }
-}
-
 pub(super) struct Session {
-    process: Arc<Process>,
+    cancel: Arc<AtomicBool>,
     commands: mpsc::SyncSender<Command>,
     pub owned: bool,
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        self.process.stop();
+        self.cancel.store(true, Ordering::Release);
     }
 }
 impl Session {
@@ -59,7 +32,7 @@ impl Session {
         self.commands.try_send(command).is_ok()
     }
     pub fn start(
-        target: Option<(Arc<Workspace>, usize, usize)>,
+        target: Option<(Arc<Workspace>, PlayTarget)>,
         manifest: &std::path::Path,
     ) -> io::Result<(Self, async_channel::Receiver<Update>)> {
         let bridge = (std::env::var_os("WARUDOO_CLI").as_deref()
@@ -67,23 +40,23 @@ impl Session {
         .then(|| crate::bridge::Bridge::reserve(manifest))
         .transpose()?;
         let owned = target.is_some();
-        let process = Arc::new(Process::default());
-        let guard = process.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guard = cancel.clone();
         let (commands, rx) = mpsc::sync_channel(1);
         let (tx, updates) = async_channel::bounded(2);
         std::thread::Builder::new()
             .name("warudoo-inspection".into())
             .spawn(move || {
                 let result = connect(target, &guard, &rx, &tx, bridge);
-                let report = !guard.cancelled();
-                guard.stop();
-                if report && let Err(err) = result {
+                if !guard.load(Ordering::Acquire)
+                    && let Err(err) = result
+                {
                     let _ = tx.send_blocking(Update::Failed(err.to_string()));
                 }
             })?;
         Ok((
             Self {
-                process,
+                cancel,
                 commands,
                 owned,
             },
@@ -93,25 +66,30 @@ impl Session {
 }
 
 fn connect(
-    target: Option<(Arc<Workspace>, usize, usize)>,
-    guard: &Process,
+    target: Option<(Arc<Workspace>, PlayTarget)>,
+    cancel: &AtomicBool,
     rx: &mpsc::Receiver<Command>,
     tx: &async_channel::Sender<Update>,
     bridge: Option<crate::bridge::Reservation>,
 ) -> io::Result<()> {
     let launch = target
-        .map(|(w, i, t)| crate::launch::build(&w, i, t, &guard.cancel).map_err(io::Error::other))
-        .transpose()?;
-    if guard.cancelled() {
+        .map(|(w, target)| match target {
+            PlayTarget::Entry(i, t) => crate::launch::build(&w, i, t, cancel),
+            PlayTarget::Profile(n) => crate::launch::build_profile(&w, &w.profiles[n], cancel),
+        })
+        .transpose()
+        .map_err(io::Error::other)?;
+    if cancel.load(Ordering::Acquire) {
         return Ok(());
     }
     let endpoint = Endpoint::bind()?;
+    // Keep Running on this thread so drive drops the IPC client before process cleanup.
+    let mut running = None;
     let message = if let Some(launch) = launch {
-        let mut slot = guard.child.lock().unwrap();
-        if guard.cancelled() {
+        if cancel.load(Ordering::Acquire) {
             return Ok(());
         }
-        *slot = Some(launch.start(endpoint.path()).map_err(io::Error::other)?);
+        running = Some(launch.start(endpoint.path()).map_err(io::Error::other)?);
         String::new()
     } else {
         endpoint.path().display().to_string()
@@ -119,11 +97,19 @@ fn connect(
     if tx.send_blocking(Update::Waiting(message)).is_err() {
         return Ok(());
     }
+    // accept_until takes an Fn callback, but try_wait needs mutable access.
+    let running = std::cell::RefCell::new(running);
+    let exited = || {
+        running
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    };
     let client = endpoint.accept_until(Duration::from_secs(60), || {
-        guard.cancelled() || guard.exited()
+        cancel.load(Ordering::Acquire) || exited()
     });
     let client = client.map_err(|e| {
-        if guard.exited() {
+        if exited() {
             io::Error::other("Application exited before connecting. Check debug-ipc support and SEKAIO_DEBUG_SOCKET.")
         } else { e }
     })?;
@@ -181,4 +167,24 @@ fn drive(
             return Ok(());
         }
     }
+}
+
+// Exercise the real worker outside GPUI's single-threaded test scheduler.
+#[cfg(test)]
+#[test]
+fn confirmed_profile_runs_prepare_on_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(&manifest, "[workspace]\nmembers=[]\nresolver='3'\n").unwrap();
+    std::fs::write(
+        root.join("Warudoo.toml"),
+        "[launch.demo]\nprepare=['sh','-c','echo preparation-failed >&2; exit 1']\nentry='app'\n",
+    )
+    .unwrap();
+    let w = Arc::new(Workspace::load(root).unwrap());
+    let (_session, updates) = Session::start(Some((w, PlayTarget::Profile(0))), &manifest).unwrap();
+    assert!(
+        matches!(updates.recv_blocking(), Ok(Update::Failed(message)) if message.contains("preparation-failed"))
+    );
 }

@@ -31,7 +31,8 @@ impl Workbench {
         if self.loading || self.runtime.active() || !self.can_reload(cx) {
             return;
         }
-        let (Some(workspace), Some((i, t))) = (&self.data, self.runtime.target) else {
+        let (Some(workspace), Some(PlayTarget::Entry(i, t))) = (&self.data, self.runtime.target)
+        else {
             return;
         };
         let phase = match release::describe(workspace, i, t) {

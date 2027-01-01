@@ -1,7 +1,7 @@
 #[path = "../../layout.rs"]
 mod layout;
-use sekaio_runtime_core::RuntimeHandle;
 use compose::{build_app, ApplicationOptions};
+use sekaio_runtime_core::RuntimeHandle;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -112,6 +112,19 @@ fn configure_allocator() {
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     configure_allocator();
+    #[cfg(all(unix, feature = "warudoo"))]
+    let socket = std::env::var_os("SEKAIO_DEBUG_SOCKET").map(std::path::PathBuf::from);
+    #[cfg(all(unix, feature = "warudoo"))]
+    if let Some(path) = &socket {
+        if path.as_os_str().is_empty()
+            || std::env::var_os("MARGATROID_HOME").is_none()
+            || std::env::var_os("MARGATROID_DATA").is_none()
+        {
+            return Err("Warudoo requires explicit resource and data roots".into());
+        }
+        // Never pass the editor endpoint to workers or tools.
+        std::env::remove_var("SEKAIO_DEBUG_SOCKET");
+    }
     let runner_path = std::env::current_exe()?;
     let roots = layout::Layout::resolve(&runner_path, false)?;
     // Publish both roots before any worker threads start.
@@ -124,6 +137,17 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         runner_path,
     };
     let mut app = build_app(options.clone())?;
+    // Validate the resolved configuration before Startup can bind any service.
+    #[cfg(all(unix, feature = "warudoo"))]
+    if socket.is_some()
+        && app
+            .world()
+            .get_resource::<config_core::MargatroidConfig>()
+            .map(|config| config.server_bind())
+            != Some(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+    {
+        return Err("Warudoo requires server.bind = '127.0.0.1:0'".into());
+    }
     tracing::info!(
         "margatroid: starting Nightly (data directory: {})",
         options.data_root.display()
@@ -164,7 +188,16 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let _entered = runtime.enter();
         listen_for_shutdown(stopping.clone(), handle.clone())?
     };
+    #[cfg(all(unix, feature = "warudoo"))]
+    let connection = socket
+        .as_deref()
+        .map(|path| sekaio_runtime::debug::connect(app.driver_mut(), path, false))
+        .transpose()?;
     app.run_until(|| {
+        #[cfg(all(unix, feature = "warudoo"))]
+        if connection.as_ref().is_some_and(|debug| debug.is_finished()) {
+            return true;
+        }
         if stopping.load(Ordering::Acquire) || server.is_stopped() {
             return true;
         }
@@ -195,6 +228,8 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         false
     });
+    #[cfg(all(unix, feature = "warudoo"))]
+    drop(connection);
     let shutdown = runtime.block_on(async {
         let result = loop {
             match compose::shutdown_app(&mut app).await {

@@ -8,7 +8,6 @@ use sekaio_debug_protocol::{Batch, Endpoint};
 use serde_json::json;
 use std::{
     path::Path,
-    process::Child,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -20,6 +19,8 @@ pub(super) const HELP: &str = "Runtime (Unix; use the same manifest in both term
   build TARGET --release [--package APP] [--export NEW_FILE] [--trusted]
       Preview by default. --trusted builds the native binary without running it.
   run TARGET [--package APP] [--trusted]   Preview mode; --trusted builds and runs offline
+  launches                               List workspace launch profiles
+  run --launch ID [--trusted]            Preview or prepare and run a profile
   listen | attach                        Wait up to 60 s for a trusted external app
   stop                                   End session; kill only an owned child
 Run and listen stay in the foreground. Use another terminal for commands.
@@ -31,6 +32,7 @@ pub(super) fn handles(args: &[String]) -> bool {
         Some(
             "build"
                 | "run"
+                | "launches"
                 | "listen"
                 | "attach"
                 | "stop"
@@ -53,13 +55,6 @@ pub(super) fn handles(args: &[String]) -> bool {
 pub(super) fn poll(path: &Path, after: u64) -> Result<Batch, String> {
     serde_json::from_value(bridge::call(path, &["poll".into(), after.to_string()])?)
         .map_err(|e| e.to_string())
-}
-struct Owned(Child);
-impl Drop for Owned {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 fn cancelled() -> Result<Arc<AtomicBool>, String> {
     let flag = Arc::new(AtomicBool::new(false));
@@ -114,35 +109,66 @@ fn release(path: &Path, args: &[String], package: Option<&str>, json: bool) -> R
     }
     print(&details, json)
 }
-fn host(path: &Path, target: Option<(&str, Option<&str>, bool)>, json: bool) -> Result<(), String> {
+enum Selection {
+    Entry(usize, usize),
+    Launch(usize),
+}
+fn host(
+    path: &Path,
+    target: Option<(&str, Option<&str>, bool)>,
+    profile: bool,
+    json: bool,
+) -> Result<(), String> {
     let cancel = cancelled()?;
     let stopped = || cancel.load(Ordering::Acquire);
     let mut plan = None;
     if let Some((target, package, trusted)) = target {
         let w = Workspace::load(path)?;
-        let (i, t) = entry(&w, target, package, false)?;
-        let mode = launch::mode(&w, i, t)?;
-        let details = json!({"workspace":w.root,"package":w.members[i].name,"target":target,"mode":mode,"trusted":trusted});
+        let (selection, mode, details) = if profile {
+            let n = w
+                .profiles
+                .iter()
+                .position(|p| p.id == target)
+                .ok_or_else(|| format!("Unknown launch profile {target}; use launches or check"))?;
+            let p = &w.profiles[n];
+            let mode = p.describe();
+            (
+                Selection::Launch(n),
+                mode.clone(),
+                json!({"workspace":w.root,"launch":target,"name":p.name,"mode":mode,"trusted":trusted}),
+            )
+        } else {
+            let (i, t) = entry(&w, target, package, false)?;
+            let mode = launch::mode(&w, i, t)?;
+            (
+                Selection::Entry(i, t),
+                mode.clone(),
+                json!({"workspace":w.root,"package":w.members[i].name,"target":target,"mode":mode,"trusted":trusted}),
+            )
+        };
         if !trusted {
             print(&details, json)?;
             eprintln!(
-                "Preview only. Add --trusted to allow Cargo and the application to execute code."
+                "Preview only. Add --trusted to allow trusted workspace commands and the application to execute code."
             );
             return Ok(());
         }
         eprintln!("{mode}");
-        plan = Some((w, i, t));
+        plan = Some((w, selection));
     }
     let bridge = Bridge::reserve(path).map_err(|e| e.to_string())?;
     let launch = plan
-        .map(|(w, i, t)| launch::build(&w, i, t, &cancel))
+        .map(|(w, selection)| match selection {
+            Selection::Entry(i, t) => launch::build(&w, i, t, &cancel),
+            Selection::Launch(n) => launch::build_profile(&w, &w.profiles[n], &cancel),
+        })
         .transpose()?;
     if stopped() {
         return Ok(());
     }
     let endpoint = Endpoint::bind().map_err(|e| e.to_string())?;
     let owned = if let Some(launch) = launch {
-        Some(Owned(launch.start_cli(endpoint.path())?))
+        Some(launch.start_cli(endpoint.path())?)
     } else {
         print(&json!({"state":"listening","socket":endpoint.path()}), json)?;
         None
@@ -152,7 +178,7 @@ fn host(path: &Path, target: Option<(&str, Option<&str>, bool)>, json: bool) -> 
         child
             .borrow_mut()
             .as_mut()
-            .is_some_and(|c| matches!(c.0.try_wait(), Ok(Some(_))))
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
     };
     let mut client = match endpoint.accept_until(Duration::from_secs(60), || stopped() || exited())
     {
@@ -199,14 +225,35 @@ pub(super) fn run(
     if package.is_some() && args[0] != "run" {
         return Err("--package applies to run, not a connected session".into());
     }
+    if args[0] == "launches" && args.len() == 1 {
+        let w = Workspace::load(path)?;
+        return print(
+            &json!(
+                w.profiles
+                    .iter()
+                    .map(|p| json!({"id":p.id,"name":p.name,"mode":p.describe()}))
+                    .collect::<Vec<_>>()
+            ),
+            json,
+        );
+    }
+    if args[0] == "run" && args.iter().any(|s| s == "--launch") {
+        let mut args = args[1..].to_vec();
+        let trusted = super::flag(&mut args, "--trusted")?;
+        let id = super::take(&mut args, "--launch")?.ok_or(HELP)?;
+        if package.is_some() || !args.is_empty() {
+            return Err(HELP.into());
+        }
+        return host(path, Some((&id, None, trusted)), true, json);
+    }
     let parts: Vec<_> = args.iter().map(String::as_str).collect();
     match parts.as_slice() {
-        ["run", target] => host(path, Some((target, package, false)), json),
+        ["run", target] => host(path, Some((target, package, false)), false, json),
         ["run", target, "--trusted"] | ["run", "--trusted", target] => {
-            host(path, Some((target, package, true)), json)
+            host(path, Some((target, package, true)), false, json)
         }
-        ["listen" | "attach"] => host(path, None, json),
-        ["run" | "listen" | "attach", ..] => Err(HELP.into()),
+        ["listen" | "attach"] => host(path, None, false, json),
+        ["run" | "launches" | "listen" | "attach", ..] => Err(HELP.into()),
         ["watch" | "profile", ..] => profile::run(path, args, json),
         _ => print(&bridge::call(path, args)?, json),
     }

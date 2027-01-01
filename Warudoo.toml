@@ -1,0 +1,16 @@
+# Play builds the real desktop launcher; its server owns the inspected World.
+[launch.desktop]
+name = "Desktop"
+prepare = ["bash", "scripts/prepare-warudoo.sh", "desktop"]
+entry = "target/warudoo/desktop/bin/margatroid-desktop"
+[launch.desktop.env]
+MARGATROID_HOME = "{workspace}/target/warudoo/desktop/resources"
+MARGATROID_DATA = "{workspace}/target/warudoo/desktop/data"
+
+[launch.server]
+name = "Server"
+prepare = ["bash", "scripts/prepare-warudoo.sh", "server"]
+entry = "target/warudoo/server/bin/margatroid"
+[launch.server.env]
+MARGATROID_HOME = "{workspace}/target/warudoo/server/resources"
+MARGATROID_DATA = "{workspace}/target/warudoo/server/data"

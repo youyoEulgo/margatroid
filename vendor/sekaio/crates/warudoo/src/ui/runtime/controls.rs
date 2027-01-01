@@ -11,14 +11,17 @@ impl Workbench {
         if self.loading || !self.can_reload(cx) {
             return;
         }
-        let (Some(w), Some((i, t))) = (&self.data, self.runtime.target) else {
+        let (Some(w), Some(target)) = (&self.data, self.runtime.target) else {
             self.runtime.picker = true;
             cx.notify();
             return;
         };
         #[cfg(unix)]
         {
-            self.runtime.confirmation = Some(crate::launch::mode(w, i, t));
+            self.runtime.confirmation = Some(match target {
+                PlayTarget::Entry(i, t) => crate::launch::mode(w, i, t),
+                PlayTarget::Profile(n) => Ok(w.profiles[n].describe()),
+            });
         }
         #[cfg(not(unix))]
         {
@@ -34,7 +37,7 @@ impl Workbench {
         } else {
             self.data
                 .as_ref()
-                .and_then(|w| r.target.map(|(i, t)| target_name(w, i, t)))
+                .and_then(|w| r.target.map(|target| target.name(w)))
                 .unwrap_or_else(|| "Attach".into())
         };
         let busy = r.command.is_some();
@@ -152,7 +155,7 @@ impl Workbench {
         if r.active() {
             let (message, action) = if r.owned() {
                 (
-                    "Stop terminates only the process launched for this session.",
+                    "Stop disconnects the debugger and stops the launched session.",
                     "Stop",
                 )
             } else {
@@ -169,11 +172,23 @@ impl Workbench {
                 })),
             );
         } else if let Some(mode) = &r.confirmation {
-            let (i, t) = r.target?;
+            let (title, warning) = match r.target? {
+                PlayTarget::Entry(i, t) => (
+                    format!("{}  /  {}", w.members[i].name, target_name(w, i, t)),
+                    "Only build and run trusted workspaces. Cargo can execute build scripts and procedural macros.",
+                ),
+                #[cfg(unix)]
+                PlayTarget::Profile(n) => (
+                    format!(
+                        "Launch profile: {} ({})",
+                        w.profiles[n].name, w.profiles[n].id
+                    ),
+                    "Only run profiles and workspace code you trust. This profile can execute arbitrary code during build and launch.",
+                ),
+            };
             let description = match mode {
                 Ok(text) | Err(text) => text.clone(),
             };
-            let warning = "Only build and run trusted workspaces. Cargo can execute build scripts and procedural macros.";
             let actions = row()
                 .gap_2()
                 .child(
@@ -190,18 +205,42 @@ impl Workbench {
                     )
                 });
             body = body
-                .child(format!(
-                    "{}  /  {}",
-                    w.members[i].name,
-                    target_name(w, i, t)
-                ))
+                .child(title)
                 .child(label(w.root.display().to_string()))
-                .child(div().p_2().bg(rgb(BASE)).child(description))
+                .child(div().flex_none().p_2().bg(rgb(BASE)).child(description))
                 .child(label(warning).text_color(rgb(ACCENT)))
                 .child(actions);
         } else {
             #[cfg(unix)]
-            if let Some((i, t)) = r.target
+            if !w.profiles.is_empty() {
+                body = body.child(label("LAUNCH PROFILES"));
+                for (n, profile) in w.profiles.iter().enumerate() {
+                    let target = PlayTarget::Profile(n);
+                    body = body.child(
+                        row()
+                            .flex_none()
+                            .h(px(29.))
+                            .id(("pick-profile", n))
+                            .debug_selector(move || format!("pick-profile-{n}"))
+                            .px_2()
+                            .gap_2()
+                            .cursor_pointer()
+                            .rounded(px(3.))
+                            .when(r.target == Some(target), |s| s.bg(rgb(SELECT)))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .child(icon(Icon::Play, BLUE))
+                            .child(div().flex_1().truncate().child(profile.name.clone()))
+                            .child(label(profile.id.clone()).truncate())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.runtime.select_play_target(target);
+                                v.runtime.picker = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            #[cfg(unix)]
+            if let Some(PlayTarget::Entry(i, t)) = r.target
                 && crate::manifest::package(w, i)?.targets[t].is_bin()
             {
                 body = body.child(
@@ -235,14 +274,16 @@ impl Workbench {
                         .gap_2()
                         .cursor_pointer()
                         .rounded(px(3.))
-                        .when(r.target == Some((i, t)), |s| s.bg(rgb(SELECT)))
+                        .when(r.target == Some(PlayTarget::Entry(i, t)), |s| {
+                            s.bg(rgb(SELECT))
+                        })
                         .hover(|s| s.bg(rgb(HOVER)))
                         .child(icon(Icon::Code, MINT))
                         .child(div().flex_1().truncate().child(target.name.clone()))
                         .child(label(w.members[i].name.clone()))
                         .child(label(if target.is_bin() { "Binary" } else { "Example" }))
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            v.runtime.target = Some((i, t));
+                            v.runtime.select_target(i, t);
                             v.runtime.picker = false;
                             cx.notify();
                         })),
@@ -283,7 +324,7 @@ impl Workbench {
                     ),
                     Status::Failed(err) => ("Session ended", err.as_str()),
                     Status::Building => (
-                        "Building offline…",
+                        "Building…",
                         "The selected target will connect automatically.",
                     ),
                     Status::Waiting(_) if self.runtime.owned() => (

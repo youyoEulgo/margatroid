@@ -2,10 +2,13 @@
 
 #[cfg(target_os = "linux")]
 mod ime;
+#[cfg_attr(feature = "warudoo", allow(dead_code))]
 #[path = "../../layout.rs"]
 mod layout;
 mod links;
 mod server;
+#[cfg(feature = "warudoo")]
+mod warudoo;
 
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use server::Server;
@@ -14,7 +17,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
 
 struct Session(Mutex<Option<Server>>);
@@ -70,23 +73,38 @@ fn allow_navigation(url: &tauri::Url, local: &tauri::Url) -> bool {
         || url.origin() == local.origin()
 }
 
-fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn setup(
+    app: &mut tauri::App,
+    #[cfg(feature = "warudoo")] profile: warudoo::Profile,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let launcher = std::env::current_exe()?;
-    let roots = layout::Layout::resolve(&launcher, true)?;
-    let executable = if let Some(install) = layout::Layout::install_dir(&launcher, true)? {
-        install
-            .join("bin")
-            .join(format!("margatroid-server{}", std::env::consts::EXE_SUFFIX))
-    } else {
-        launcher.with_file_name(format!("margatroid{}", std::env::consts::EXE_SUFFIX))
+    #[cfg(not(feature = "warudoo"))]
+    let (roots, server, label) = {
+        let roots = layout::Layout::resolve(&launcher, true)?;
+        let executable = if let Some(install) = layout::Layout::install_dir(&launcher, true)? {
+            install
+                .join("bin")
+                .join(format!("margatroid-server{}", std::env::consts::EXE_SUFFIX))
+        } else {
+            launcher.with_file_name(format!("margatroid{}", std::env::consts::EXE_SUFFIX))
+        };
+        let server = Server::start(&roots, &executable)?;
+        let label = if layout::Layout::packaged(&launcher, true) {
+            "Margatroid Nightly"
+        } else {
+            "Margatroid Nightly · 源码版"
+        };
+        (roots, server, label)
     };
-    let server = Server::start(&roots, &executable)?;
+    #[cfg(feature = "warudoo")]
+    let (roots, server, label) = {
+        warudoo::watch_parent(app.handle().clone())?;
+        let executable =
+            launcher.with_file_name(format!("margatroid{}", std::env::consts::EXE_SUFFIX));
+        let server = Server::start(&profile.roots, &executable, profile.socket)?;
+        (profile.roots, server, warudoo::TITLE)
+    };
     let addr = server.addr;
-    let label = if layout::Layout::packaged(&launcher, true) {
-        "Margatroid Nightly"
-    } else {
-        "Margatroid Nightly · 源码版"
-    };
     let logs = server.logs.clone();
     let owned = server.owned();
     let mode = if server.owned() {
@@ -130,7 +148,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
     );
     #[cfg(target_os = "linux")]
     let picker_script = picker_script + include_str!("ime.js");
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()));
+    #[cfg(feature = "warudoo")]
+    let window = window
+        .visible(true)
+        .incognito(true)
+        .data_directory(roots.data.join("webview"));
+    let window = window
         .title(label)
         .inner_size(1280., 820.)
         .min_inner_size(760., 520.)
@@ -241,42 +265,73 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error + Send + 
             }
         })
         .build(app)?;
-    let main = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            if main.hide().is_ok() {
-                api.prevent_close();
+    #[cfg(not(feature = "warudoo"))]
+    {
+        let main = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if main.hide().is_ok() {
+                    api.prevent_close();
+                }
             }
-        }
-    });
+        });
+    }
+    #[cfg(feature = "warudoo")]
+    {
+        let handle = app.handle().clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                handle.exit(0);
+            }
+        });
+    }
     app.manage(Session(Mutex::new(Some(server))));
     Ok(())
 }
 
 fn main() {
+    #[cfg(feature = "warudoo")]
+    let profile = warudoo::Profile::take().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
     let mut context = tauri::generate_context!();
     // The installed and source clients must not send each other focus or quit events.
+    #[cfg(feature = "warudoo")]
+    context.config_mut().identifier.push_str(".warudoo");
+    #[cfg(not(feature = "warudoo"))]
     if !std::env::current_exe().is_ok_and(|path| layout::Layout::packaged(&path, true)) {
         context.config_mut().identifier.push_str(".dev");
     }
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if args.get(1).is_some_and(|arg| arg == "--quit") {
-                app.exit(0);
-            } else {
-                show(app);
-            }
-        }))
-        .setup(|app| {
-            if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quit")) {
-                app.handle().exit(0);
-            } else if let Err(error) = setup(app) {
-                report(error);
+    let builder = tauri::Builder::default();
+    #[cfg(not(feature = "warudoo"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if args.get(1).is_some_and(|arg| arg == "--quit") {
+            app.exit(0);
+        } else {
+            show(app);
+        }
+    }));
+    let builder = builder.setup(move |app| {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quit")) {
+            app.handle().exit(0);
+            return Ok(());
+        }
+        #[cfg(not(feature = "warudoo"))]
+        if let Err(error) = setup(app) {
+            report(error);
+            app.handle().exit(1);
+        }
+        #[cfg(feature = "warudoo")]
+        if let Err(error) = setup(app, profile) {
+            if !warudoo::stopping() {
+                eprintln!("{error}");
                 app.handle().exit(1);
             }
-            Ok(())
-        })
-        .build(context);
+        }
+        Ok(())
+    });
+    let app = builder.build(context);
     match app {
         Ok(app) => app.run(|app, event| {
             if let RunEvent::Exit = event {

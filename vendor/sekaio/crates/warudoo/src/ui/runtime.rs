@@ -6,6 +6,24 @@ mod release;
 #[cfg(unix)]
 mod worker;
 
+// Indices refer to the same immutable workspace snapshot passed to the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayTarget {
+    Entry(usize, usize),
+    #[cfg(unix)]
+    Profile(usize),
+}
+
+impl PlayTarget {
+    fn name(self, w: &Workspace) -> String {
+        match self {
+            Self::Entry(i, t) => target_name(w, i, t),
+            #[cfg(unix)]
+            Self::Profile(n) => format!("Profile: {}", w.profiles[n].name),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     frame: Option<Rc<Frame>>,
@@ -15,7 +33,7 @@ pub(super) struct Runtime {
     generation: u64,
     state: Status,
     command: Option<Command>,
-    target: Option<(usize, usize)>,
+    target: Option<PlayTarget>,
     name: String,
     picker: bool,
     #[cfg(unix)]
@@ -39,8 +57,12 @@ enum Status {
 
 impl Runtime {
     pub(super) fn select_target(&mut self, i: usize, target: usize) {
+        self.select_play_target(PlayTarget::Entry(i, target));
+    }
+    fn select_play_target(&mut self, target: PlayTarget) {
         if !self.active() {
-            self.target = Some((i, target));
+            self.confirmation = None;
+            self.target = Some(target);
         }
     }
     pub(super) fn reset_workspace(&mut self, old: Option<&Workspace>, w: &Workspace) {
@@ -50,9 +72,28 @@ impl Runtime {
             self.release = None;
         }
         self.confirmation = None;
-        let previous = self
-            .target
-            .and_then(|(i, t)| crate::manifest::package(old?, i)?.targets.get(t));
+        #[cfg(unix)]
+        {
+            let same = old.filter(|old| old.root == w.root);
+            let keep_entry = same.is_some() && matches!(self.target, Some(PlayTarget::Entry(..)));
+            if !keep_entry && !w.profiles.is_empty() {
+                let previous = match self.target {
+                    Some(PlayTarget::Profile(n)) => same.and_then(|old| old.profiles.get(n)),
+                    _ => None,
+                };
+                let n = previous
+                    .and_then(|p| w.profiles.iter().position(|new| new.id == p.id))
+                    .unwrap_or(0);
+                self.target = Some(PlayTarget::Profile(n));
+                return;
+            }
+        }
+        let previous = match self.target {
+            Some(PlayTarget::Entry(i, t)) => old
+                .and_then(|w| crate::manifest::package(w, i))
+                .and_then(|p| p.targets.get(t)),
+            _ => None,
+        };
         self.target = w
             .entries
             .iter()
@@ -60,7 +101,8 @@ impl Runtime {
             .find(|&(i, t)| {
                 crate::manifest::package(w, i).and_then(|p| p.targets.get(t)) == previous
             })
-            .or_else(|| w.entries.first().copied());
+            .or_else(|| w.entries.first().copied())
+            .map(|(i, t)| PlayTarget::Entry(i, t));
     }
     fn paused(&self) -> bool {
         matches!(self.state, Status::Connected { paused: true, .. })
@@ -252,6 +294,9 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn connect_runtime(&mut self, launch: bool, cx: &mut Context<Self>) {
+        if launch && !matches!(self.runtime.confirmation, Some(Ok(_))) {
+            return;
+        }
         self.runtime.picker = false;
         self.runtime.confirmation = None;
         if self.runtime.active() || self.loading {
@@ -260,11 +305,11 @@ impl Workbench {
         #[cfg(unix)]
         {
             let target = if launch {
-                let (Some((i, t)), Some(w)) = (self.runtime.target, &self.data) else {
+                let (Some(target), Some(w)) = (self.runtime.target, &self.data) else {
                     return;
                 };
-                self.runtime.name = target_name(w, i, t);
-                Some((w.clone(), i, t))
+                self.runtime.name = target.name(w);
+                Some((w.clone(), target))
             } else {
                 self.runtime.name = "External".into();
                 None
@@ -387,7 +432,7 @@ impl Workbench {
             }
             Status::Building => {
                 return body
-                    .child(label("Building selected target offline…").p_2())
+                    .child(label("Building selected target…").p_2())
                     .into_any_element();
             }
             Status::Waiting(path) => {
@@ -577,6 +622,22 @@ fn target_name(w: &Workspace, i: usize, t: usize) -> String {
 mod tests {
     use super::*;
     use ::core::prelude::v1::test;
+    #[cfg(unix)]
+    #[test]
+    fn switching_between_profile_and_entry_invalidates_play_review() {
+        let mut runtime = Runtime::default();
+        runtime.select_play_target(PlayTarget::Profile(0));
+        runtime.confirmation = Some(Ok("Profile preview".into()));
+        runtime.select_target(0, 0);
+        assert_eq!(runtime.target, Some(PlayTarget::Entry(0, 0)));
+        assert!(runtime.confirmation.is_none());
+
+        runtime.confirmation = Some(Ok("Entry preview".into()));
+        runtime.select_play_target(PlayTarget::Profile(0));
+        assert_eq!(runtime.target, Some(PlayTarget::Profile(0)));
+        assert!(runtime.confirmation.is_none());
+    }
+
     #[test]
     fn bounded_history_ignores_repeats_and_keeps_gaps() {
         let mut history = Default::default();
@@ -646,4 +707,47 @@ fn history_selection_does_not_pause_capture(cx: &mut TestAppContext) {
     click(cx, "metric-Tick Time");
     click(cx, "architecture");
     cx.read(|cx| assert!(!view.read(cx).runtime_view));
+}
+
+#[cfg(all(unix, test, feature = "preview", debug_assertions))]
+#[gpui::test]
+fn launch_picker_requires_confirmation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = root.join("Cargo.toml");
+    std::fs::write(&manifest, "[workspace]\nmembers=[]\nresolver='3'\n").unwrap();
+    std::fs::write(
+        root.join("Warudoo.toml"),
+        r#"
+[launch.desktop]
+entry='desktop'
+[launch.server]
+prepare=['touch','prepared']
+entry='server'
+"#,
+    )
+    .unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| Workbench::new(manifest, cx));
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, name: &'static str| {
+        let p = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("Missing {name}"))
+            .center();
+        cx.simulate_click(p, Modifiers::default());
+        cx.run_until_parked();
+    };
+    cx.read(|cx| assert_eq!(view.read(cx).runtime.target, Some(PlayTarget::Profile(0))));
+    click(cx, "runtime-target");
+    assert!(cx.debug_bounds("review-release").is_none());
+    click(cx, "pick-profile-1");
+    click(cx, "runtime-play");
+    assert!(cx.debug_bounds("confirm-play").is_some());
+    assert!(!root.join("prepared").exists());
+    cx.read(|cx| {
+        let runtime = &view.read(cx).runtime;
+        assert_eq!(runtime.target, Some(PlayTarget::Profile(1)));
+        assert!(matches!(&runtime.confirmation, Some(Ok(description)) if description.contains("prepared")));
+        assert!(!runtime.active());
+    });
 }

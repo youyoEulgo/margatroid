@@ -196,7 +196,24 @@ MARGATROID_TEST_RUNNER="$PWD/target/debug/margatroid" cargo test --locked --offl
 
 On macOS, use a short, real temporary directory such as `TMPDIR=$(mktemp -d /private/tmp/mg.XXXXXX)` (export it before running tests). Managed paths reject symlink ancestors and Unix sockets have path length limits. The bundled shell tests also require `landstrip` on `PATH`.
 
-Use `compose inspect Margatroid` in Warudoo to see the declared plan. Run the native entry for server startup; the parameterless generated builder lacks production inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
+Use `compose inspect Margatroid` in Warudoo to see the declared plan. Both launch profiles run the real server entry; the parameterless generated builder lacks production inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
+
+### Debugging the real desktop or server with Warudoo (Unix)
+
+Use a trusted checkout. Install the usual platform build tools (including Tauri prerequisites for Desktop), Git and Bun. Cache the locked Cargo dependencies for the root, `vendor/sekaio`, and, for Desktop, `apps/desktop`. Provide a trusted Landstrip 0.22.5 executable via `LANDSTRIP_BIN`, `~/.margatroid/bin/landstrip` or `PATH`. From the repository root:
+
+```sh
+# Once, if the frontend development dependencies are not installed:
+(cd ui/margatroid && NODE_ENV=development bun install --frozen-lockfile)
+# Open this workspace with the matching editor, without installing it:
+cargo run --locked --offline --manifest-path vendor/sekaio/Cargo.toml -p cargo-warudoo -- --manifest-path Cargo.toml
+```
+
+1. Choose **Desktop** (default) or **Server** at the top. Click **Play**, review [Warudoo.toml](../Warudoo.toml) and the [preparation script](../scripts/prepare-warudoo.sh), then **Build & Run**. This runs trusted code, not a sandbox. The script builds all three web interfaces, the server, tool runner and clients, stages tracked resources and Landstrip, and builds the Tauri shell for Desktop.
+2. Desktop opens **Margatroid · Warudoo Debug**. Server starts only the backend. Both expose the server World in Runtime, not the Tauri event loop. **Idle** is normal. Pause, Step one frame, then Play to resume. While paused, UI requests that depend on a tick may wait. **Stop** closes the launched session, including the debug window.
+3. Each profile uses a new `127.0.0.1:0` binding and separate `target/warudoo/{desktop,server}/data` and `resources` directories. The data directory survives subsequent Plays but not `cargo clean`. Do not put important data there. The script refuses unexpected changes to staged binaries or resources; move modified outputs aside before rebuilding. It never imports installed settings or reuses an existing server.
+
+For scripted sessions, see the [Warudoo CLI](../vendor/sekaio/docs/warudoo-cli.md#control-a-running-application-unix): use `run --launch desktop --trusted` or `run --launch server --trusted` instead of the GUI. The `warudoo` feature is for these development binaries only; use the normal packaging flow for distribution.
 
 ## How do both pages read reply number 3?
 

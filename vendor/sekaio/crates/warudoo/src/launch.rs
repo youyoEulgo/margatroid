@@ -1,5 +1,5 @@
 //! Play is not a sandbox. Only call build/start after the user explicitly confirms
-//! the trusted project and mode. The caller owns child kill and wait.
+//! the trusted project and mode. Running owns child cleanup.
 use crate::{entry, manifest, model::Workspace, source::checked_file};
 use cargo_metadata::{Dependency, DependencyKind, Message, Package, Target};
 use std::{
@@ -18,6 +18,11 @@ use std::{
 use tempfile::TempDir;
 use toml_edit::{Array, InlineTable, Value};
 
+mod profiles;
+pub(crate) use profiles::load;
+pub use profiles::{Profile, build_profile};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use std::os::unix::process::CommandExt;
 pub mod release;
 
 const HOST: &str = "warudoo-play-host";
@@ -27,13 +32,14 @@ pub struct Launch {
     root: PathBuf,
     executable: PathBuf,
     host: Option<TempDir>,
+    profile: Option<(Profile, fs::File)>,
 }
 
 impl Launch {
-    pub fn start(self, socket: &Path) -> Result<Child, String> {
+    pub fn start(self, socket: &Path) -> Result<Running, String> {
         self.spawn(socket, Stdio::inherit())
     }
-    pub fn start_cli(self, socket: &Path) -> Result<Child, String> {
+    pub fn start_cli(self, socket: &Path) -> Result<Running, String> {
         // Reserve stdout for the machine-readable CLI protocol.
         let output = std::io::stderr()
             .as_fd()
@@ -41,19 +47,93 @@ impl Launch {
             .map_err(|e| e.to_string())?;
         self.spawn(socket, Stdio::from(output))
     }
-    fn spawn(self, socket: &Path, output: Stdio) -> Result<Child, String> {
+    fn spawn(self, socket: &Path, output: Stdio) -> Result<Running, String> {
         executable(&self.executable)?;
         let stdin = match self.host {
             Some(dir) => host_stdin(dir).map_err(|e| format!("Cannot retain debug host: {e}"))?,
             None => Stdio::null(),
         };
-        Command::new(self.executable)
+        let mut cmd = Command::new(self.executable);
+        let lock = self.profile.map(|(profile, file)| {
+            cmd.process_group(0);
+            profile.configure(&mut cmd, &self.root);
+            file
+        });
+        let stdin = if lock.is_some() {
+            Stdio::piped()
+        } else {
+            stdin
+        };
+        let child = cmd
             .current_dir(self.root)
             .env(SOCKET, socket)
             .stdout(output)
             .stdin(stdin)
             .spawn()
-            .map_err(|e| format!("Cannot start Play: {e}"))
+            .map_err(|e| format!("Cannot start Play: {e}"))?;
+        Ok(Running { child, lock })
+    }
+}
+
+/// Keep the profile lock until shutdown, including during a failed handshake.
+pub struct Running {
+    child: Child,
+    lock: Option<fs::File>,
+}
+impl Running {
+    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+    #[cfg(test)]
+    fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.child.wait()
+    }
+    #[cfg(test)]
+    fn kill(&mut self) -> io::Result<()> {
+        self.child.kill()
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.lock.is_some() {
+            terminate_group(&mut self.child, true);
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+fn terminate_group(child: &mut Child, graceful: bool) {
+    // Launched programs have their own group. Give a profile time to close
+    // its managed children after the IPC client and stdin are disconnected.
+    drop(child.stdin.take());
+    let group = Pid::from_child(child);
+    let mut done = |duration| {
+        let deadline = std::time::Instant::now() + duration;
+        loop {
+            if matches!(child.try_wait(), Ok(Some(_)))
+                && test_kill_process_group(group) == Err(rustix::io::Errno::SRCH)
+            {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if done(if graceful {
+        Duration::from_secs(5)
+    } else {
+        Duration::ZERO
+    }) {
+        return;
+    }
+    let _ = kill_process_group(group, Signal::TERM);
+    if !done(Duration::from_secs(1)) {
+        let _ = kill_process_group(group, Signal::KILL);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -74,7 +154,7 @@ fn host_stdin(dir: TempDir) -> io::Result<Stdio> {
 
 fn executable(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Err("Expected a regular Cargo executable".into());
+        return Err("Expected a regular executable".into());
     }
     Ok(())
 }
@@ -356,6 +436,7 @@ pub fn build(
     Ok(Launch {
         root: w.root.clone(),
         executable: path,
+        profile: None,
         host,
     })
 }
@@ -378,7 +459,7 @@ fn run(
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::other("Build cancelled"));
     }
-    let mut child = cmd.stdout(out).stderr(err).spawn()?;
+    let mut child = cmd.process_group(0).stdout(out).stderr(err).spawn()?;
     let mut line = Vec::new();
     let mut tail = Vec::new();
     let mut status = None;
@@ -399,7 +480,7 @@ fn run(
             if json {
                 for part in buf[..n].split_inclusive(|&b| b == b'\n') {
                     if line.len() + part.len() > 1024 * 1024 {
-                        return Err(io::Error::other("Oversized Cargo message"));
+                        return Err(io::Error::other("Oversized build output line"));
                     }
                     line.extend_from_slice(part);
                     if line.ends_with(b"\n") {
@@ -414,6 +495,9 @@ fn run(
         }
         if idle {
             if let Some(code) = status {
+                if !line.is_empty() {
+                    message(&line);
+                }
                 return Ok((code, tail));
             }
             status = child.try_wait()?;
@@ -423,8 +507,7 @@ fn run(
         }
     })();
     if result.is_err() && status.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_group(&mut child, false);
     }
     result
 }
@@ -461,6 +544,44 @@ mod tests {
         let (i, _) = w.entries[0];
         let main = w.members[i].manifest.parent().unwrap().join("src/main.rs");
         (temp, w, main)
+    }
+
+    #[test]
+    fn trusted_profile_lifecycle() {
+        let (_dir, w, _) = scaffold_project();
+        let config = w.root.join("Warudoo.toml");
+        let text = r#"[launch.gui]
+entry='launcher'
+prepare=['sh','prepare']
+args=['two words']
+env={ROOT='{workspace}'}
+"#;
+        fs::write(&config, text).unwrap();
+        fs::write(
+            w.root.join("prepare"),
+            r#"set -eu
+[ -z "${SEKAIO_DEBUG_SOCKET:-}" ]
+cat >launcher <<'SH'
+#!/bin/sh
+cat >/dev/null
+printf '%s' "$ROOT:$SEKAIO_DEBUG_SOCKET:$1" >closed
+SH
+chmod +x launcher"#,
+        )
+        .unwrap();
+        let w = Workspace::load(&w.root).unwrap();
+        let build = || build_profile(&w, &w.profiles[0], &AtomicBool::new(false));
+        fs::write(&config, text.replace("gui", "other")).unwrap();
+        assert!(build().is_err());
+        assert!(!w.root.join("launcher").exists());
+        fs::write(&config, text).unwrap();
+        let running = build().unwrap().start(Path::new("demo.sock")).unwrap();
+        assert!(build().is_err());
+        drop(running);
+        assert_eq!(
+            fs::read_to_string(w.root.join("closed")).unwrap(),
+            format!("{}:demo.sock:two words", w.root.display())
+        );
     }
 
     #[test]

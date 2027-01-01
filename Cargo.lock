@@ -1429,10 +1429,12 @@ dependencies = [
  "agent_driver_core",
  "axum_core",
  "compose",
+ "config_core",
  "futures-util",
  "libc",
  "mlua",
  "prompt_resource_core",
+ "sekaio-runtime",
  "sekaio-runtime-core",
  "serde_json",
  "tempfile",
@@ -2339,6 +2341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sekaio-debug-protocol"
+version = "0.1.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "sekaio-macros"
 version = "0.1.0-dev"
 dependencies = [
@@ -2354,6 +2365,7 @@ name = "sekaio-runtime"
 version = "0.1.0-dev"
 dependencies = [
  "sekaio-core",
+ "sekaio-debug-protocol",
  "sekaio-runtime-core",
 ]
 

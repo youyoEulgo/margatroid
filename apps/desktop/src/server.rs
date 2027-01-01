@@ -17,6 +17,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 fn endpoint(root: &Path) -> Result<SocketAddr> {
     let config = match fs::read_to_string(root.join("config.toml")) {
         Ok(config) => config,
+        #[cfg(not(feature = "warudoo"))]
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok((Ipv4Addr::LOCALHOST, 3939).into())
         }
@@ -31,6 +32,10 @@ fn endpoint(root: &Path) -> Result<SocketAddr> {
         .and_then(|v| v.as_str())
         .ok_or("Missing server.bind in config.toml")?
         .parse()?;
+    // Validate the raw bind before normalizing wildcard addresses for production.
+    if cfg!(feature = "warudoo") && addr != SocketAddr::from((Ipv4Addr::LOCALHOST, 0)) {
+        return Err("Warudoo requires server.bind = '127.0.0.1:0'".into());
+    }
     if addr.ip().is_unspecified() {
         addr.set_ip(if addr.is_ipv4() {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
@@ -152,7 +157,11 @@ impl Server {
         self.child.is_some()
     }
 
-    pub fn start(roots: &Layout, executable: &Path) -> Result<Self> {
+    pub fn start(
+        roots: &Layout,
+        executable: &Path,
+        #[cfg(feature = "warudoo")] socket: std::ffi::OsString,
+    ) -> Result<Self> {
         let config = roots.data.join("config.toml");
         let addr = endpoint(&roots.data).map_err(|e| {
             format!(
@@ -160,6 +169,7 @@ impl Server {
                 config.display()
             )
         })?;
+        #[cfg(not(feature = "warudoo"))]
         if addr.port() != 0 {
             match connect(addr) {
                 Ok(stream) => {
@@ -177,6 +187,8 @@ impl Server {
             }
         }
         let mut command = Command::new(executable);
+        #[cfg(feature = "warudoo")]
+        command.env(crate::warudoo::SOCKET, socket);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -231,8 +243,7 @@ impl Server {
                     }
                 }
             })?;
-        let ready: SocketAddr = rx
-            .recv_timeout(Duration::from_secs(30))
+        let ready: SocketAddr = wait_ready(rx)
             .map_err(|error| {
                 let reason = match error {
                     mpsc::RecvTimeoutError::Timeout => "等待本地服务启动超时（30 秒）",
@@ -249,10 +260,41 @@ impl Server {
         if ready.ip() != addr.ip() || (addr.port() != 0 && addr.port() != ready.port()) {
             return Err("Unexpected server address".into());
         }
-        let mut ws = register(ready, connect(ready)?)?;
-        let _ = ws.close(None);
+        // A debugger may pause immediately after READY. Do not block the Tauri
+        // event loop on a synchronous WebSocket round trip in that case.
+        #[cfg(not(feature = "warudoo"))]
+        {
+            let mut ws = register(ready, connect(ready)?)?;
+            let _ = ws.close(None);
+        }
+        #[cfg(feature = "warudoo")]
+        if ready.port() == 0 {
+            return Err("Expected an assigned Warudoo server port".into());
+        }
         server.addr = ready;
         Ok(server)
+    }
+}
+
+fn wait_ready(rx: mpsc::Receiver<String>) -> std::result::Result<String, mpsc::RecvTimeoutError> {
+    #[cfg(not(feature = "warudoo"))]
+    return rx.recv_timeout(Duration::from_secs(30));
+
+    // Tauri cannot process the queued exit event until setup returns. Unwind
+    // setup on Stop so Server::drop closes the private pipe even before READY.
+    #[cfg(feature = "warudoo")]
+    {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let result = rx.recv_timeout(Duration::from_millis(50));
+            if crate::warudoo::stopping() {
+                return Err(mpsc::RecvTimeoutError::Disconnected);
+            }
+            if !matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) || Instant::now() >= deadline
+            {
+                return result;
+            }
+        }
     }
 }
 
@@ -272,6 +314,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "warudoo"))]
     use std::{env, net::TcpListener, path::PathBuf};
 
     fn configure(root: &Path, bind: &str) {
@@ -294,6 +337,27 @@ mod tests {
         assert!(text.lines().all(|line| line.chars().count() == 250));
     }
 
+    #[cfg(feature = "warudoo")]
+    #[test]
+    fn requires_prepared_ephemeral_loopback_bind() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(endpoint(root).is_err());
+        for bind in [
+            "0.0.0.0:0",
+            "[::1]:0",
+            "127.0.0.1:3939",
+            "127.0.0.2:0",
+            "bad",
+        ] {
+            configure(root, bind);
+            assert!(endpoint(root).is_err(), "{bind}");
+        }
+        configure(root, "127.0.0.1:0");
+        assert_eq!(endpoint(root).unwrap().to_string(), "127.0.0.1:0");
+    }
+
+    #[cfg(not(feature = "warudoo"))]
     #[test]
     fn addresses_are_local_and_preserve_the_configured_port() {
         let temp = tempfile::tempdir().unwrap();
@@ -309,6 +373,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "warudoo"))]
     #[test]
     fn reject_an_unrelated_listener_instead_of_starting_a_second_server() {
         let temp = tempfile::tempdir().unwrap();
@@ -328,6 +393,7 @@ mod tests {
         peer.join().unwrap();
     }
 
+    #[cfg(not(feature = "warudoo"))]
     #[test]
     #[ignore = "requires a matching MARGATROID_TEST_RUNNER server binary"]
     fn child_ready_workspace_reuse_and_exit() {
