@@ -6,7 +6,7 @@
 
 If you already have `Margatroid-<version>-windows-x64-setup.exe`, run the installer and choose an installation directory. Once installation finishes, open **Margatroid** from the Start menu. The desktop app starts the local server and opens the workbench.
 
-The installer is for Windows x64 and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Before using the built-in sandbox, review the [Windows sandbox requirements](../crates/margatroid/wrapper_resource/README.md#windows-沙箱验证).
+The installer is for Windows x64 and requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Before using the built-in sandbox, review the [Windows sandbox requirements](../packaging/windows/README.md#windows-沙箱验证).
 
 Don't have the installer? Follow the instructions below to install from source.
 

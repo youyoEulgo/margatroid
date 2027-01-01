@@ -717,7 +717,7 @@ if not refs:empty() then
 end
 ```
 
-单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](../../../doc/zh-CN/reference-messages.md)及[命令与 Block 事务](../../../doc/zh-CN/reference-driver.md)。
+单条和序列是不同类型，`to_table()` 直接导出本地对象或数组。`run` 失败抛出结构化异常，按需用 `pcall(agent.run, agent, command)` 捕获。详见[消息值与引用](reference-messages.md)及[命令与 Block 事务](reference-driver.md)。
 
 ## margatroid.agent:creator
 
@@ -1459,12 +1459,3 @@ local explicit = {agent = "/demo/assistant", task_id = "id"}
 
 - `message` : string · required <br>
   错误说明。
-
-## 源码与接入
-
-- [共享对象与完整方法表](core/src/host.rs)
-- [文件方法](core/src/host/files.rs)、[数据转换](core/src/host/data.rs)、[图片](core/src/host/image.rs)、[文本](core/src/host/text.rs)
-- [进程句柄](core/src/host/process.rs)、[HTTP参数及响应](core/src/host/http.rs)
-- [工具worker回调](../tool/plugin/src/handler.rs)、[业务服务](../tool/plugin/src/services.rs)
-- [独立VM回调](plugin/src/handler.rs)
-- [Rust核心类型与接入](core/README.md)、[独立VM装配](plugin/README.md)、[实现设计](DESIGN.md)

@@ -79,8 +79,8 @@ fn main() {
 | 把购物车封装成可复用的插件，验证每笔输入只计一次 | [编写并测试插件](DEVELOPMENT.md) |
 | 为每位顾客分别保存购物车 | [按实体存储状态](PATTERNS.md#按实体存储状态) |
 | 处理后台线程的结果，收到后退出 | [跨线程唤醒应用](PATTERNS.md#跨线程唤醒应用) |
-| 查找实体、查询、事件和调度接口 | [core_plugin](core_plugin/README.md) |
-| 选择事件驱动或固定帧率 | [app_runtime_plugin](app_runtime_plugin/README.md) |
-| 提交 Future，处理错误并等待执行器退出 | [async_runtime_plugin](async_runtime_plugin/README.md) |
+| 查找实体、查询、事件和调度接口 | [core_plugin](core_plugin/src/lib.rs) |
+| 选择事件驱动或固定帧率 | [app_runtime_plugin](app_runtime_plugin/src/lib.rs) |
+| 提交 Future，处理错误并等待执行器退出 | [async_runtime_plugin](async_runtime_plugin/src/lib.rs) |
 
 MECS 通过 `tracing` 发出诊断，由宿主配置输出和过滤。进程信号也由宿主处理。使用事件驱动循环时，宿主设置停止标志后调用 `RuntimeHandle::wake()`，让 `run_until` 重新检查停止条件。

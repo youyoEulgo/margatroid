@@ -328,7 +328,7 @@ client -> server
   本次请求参数。
 
   - `content` : string · required <br>
-    完整 TOML 文本，UTF-8 编码，最大 1 MiB。字段见[推理配置](../../crates/margatroid/inference/plugin/README.md)。
+    完整 TOML 文本，UTF-8 编码，最大 1 MiB。字段见[推理配置](../../crates/margatroid/inference/plugin/src/types.rs)。
 
 example:
 

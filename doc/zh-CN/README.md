@@ -36,7 +36,7 @@
 | --- | --- |
 | 消息字段、表达式语法、求值、推理与工具调用 | [消息与表达式参考](reference-messages.md) |
 | Driver 入口、任务、工具导入、配置、Block、快照与回合 | [Lua Driver 参考](reference-driver.md) |
-| `margatroid` 全局对象、任务、文件、进程、HTTP | [Lua 宿主 API](../../crates/margatroid/lua_runtime/README.md) |
+| `margatroid` 全局对象、任务、文件、进程、HTTP | [Lua 宿主 API](reference-lua-host.md) |
 | 客户端注册、请求参数、返回字段、推送和版本冲突 | [WebSocket API](reference-websocket.md#接口目录) |
 | 工作台注入、UI 资源交付、客户端状态管理 | [Driver UI 集成](12-driver-ui.md#接入工作台) |
 

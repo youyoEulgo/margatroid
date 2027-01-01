@@ -29,7 +29,7 @@ margatroid.execution            - exc
 HostError                       * HostError
 ```
 
-[Message construction, expression evaluation, and calls](reference-messages.md#api-index) · [Tools, processes, and file operations](../crates/margatroid/lua_runtime/README.md#接口目录) · [Complete Driver example](11-lua-driver.md)
+[Message construction, expression evaluation, and calls](reference-messages.md#api-index) · [Tools, processes, and file operations](zh-CN/reference-lua-host.md#接口目录) · [Complete Driver example](11-lua-driver.md)
 
 ## Agent:run and Block transactions
 
@@ -214,7 +214,7 @@ local ctx = margatroid.context
 local settings = ctx.resource_dir .. "/setting.toml"
 ```
 
-For other host fields, see [margatroid.context](../crates/margatroid/lua_runtime/README.md#margatroidcontext).
+For other host fields, see [margatroid.context](zh-CN/reference-lua-host.md#margatroidcontext).
 
 ## margatroid:create_agent
 
@@ -314,7 +314,7 @@ Delivers a single result to the caller that launched the task. The task can cont
 Lua -> host
 
 - `value` : JSON · required <br>
-  A result value or [ToolResult](../crates/margatroid/lua_runtime/README.md#toolresult). The built-in Assistant returns `address` and `task_id`.
+  A result value or [ToolResult](zh-CN/reference-lua-host.md#toolresult). The built-in Assistant returns `address` and `task_id`.
 
 Returns: Execution continues after delivery. A second attempt to deliver a result raises `AlreadyReturned`.
 
@@ -353,7 +353,7 @@ Sends a value to a task in the same workspace.
 Lua -> host
 
 - `target` : Peer | TaskReference · required <br>
-  A trusted peer or an explicit `{agent=address, task_id=id}` [TaskReference](../crates/margatroid/lua_runtime/README.md#taskreference).
+  A trusted peer or an explicit `{agent=address, task_id=id}` [TaskReference](zh-CN/reference-lua-host.md#taskreference).
 
 - `value` : JSON · required · nullable <br>
   The input value for the target task to interpret.
@@ -497,7 +497,7 @@ Example:
 agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 ```
 
-[Tool authoring example](11-lua-driver.md#write-a-tool-for-the-counter) · [Running tool calls](#inference-and-tool-calls) · [ToolResult fields](../crates/margatroid/lua_runtime/README.md#toolresult)
+[Tool authoring example](11-lua-driver.md#write-a-tool-for-the-counter) · [Running tool calls](#inference-and-tool-calls) · [ToolResult fields](zh-CN/reference-lua-host.md#toolresult)
 
 ## exc.block:create
 

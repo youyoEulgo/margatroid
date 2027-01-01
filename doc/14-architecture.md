@@ -77,7 +77,7 @@ The **creator task** is the task that creates the Agent and keeps it running. `c
 
 That explains two seemingly contradictory lines in Chapter 11: `task:return_result()` has already returned the startup result to the workbench, yet `listen()` on the next line can keep running indefinitely. The first line completes a startup request. The second determines what the task does next.
 
-In the source: see `start_agent` in [how the workspace starts a Driver](../crates/margatroid/workspace/plugin/src/handler.rs) and [the relationship between an Agent and its creator task](../crates/margatroid/agent/README.md).
+In the source: see `start_agent` in [how the workspace starts a Driver](../crates/margatroid/workspace/plugin/src/handler.rs) and [the relationship between an Agent and its creator task](../crates/margatroid/agent/core/src/components.rs).
 
 ## Same address, same Agent after a restart?
 
@@ -283,7 +283,7 @@ Rust implements inference and tool execution. Execution submits `InferenceReques
 
 This division of responsibilities is especially useful when writing a custom Driver: **Lua decides which capabilities to use and when. Rust runs and manages them.** The [`/ask` command in Chapter 11](11-lua-driver.md#have-the-counter-call-a-model) takes a different path. Like the built-in Assistant, it can call a model and use tools, but it writes only the current turn’s input and final answer to `recent`.
 
-In the source: see `submit_inference` and `submit_tools` in [effect dispatch](../crates/margatroid/execution/plugin/src/handler.rs), the [inference plugin](../crates/margatroid/inference/plugin/README.md), and the [tool execution plugin](../crates/margatroid/tool/plugin/README.md).
+In the source: see `submit_inference` and `submit_tools` in [effect dispatch](../crates/margatroid/execution/plugin/src/handler.rs), the [inference plugin](../crates/margatroid/inference/plugin/src/handler.rs), and the [tool execution plugin](../crates/margatroid/tool/plugin/src/handler.rs).
 
 ## Where should I start reading the source?
 

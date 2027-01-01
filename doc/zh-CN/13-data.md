@@ -228,4 +228,4 @@ sqlite3 -readonly state.sqlite 'SELECT page_id, content FROM pages WHERE page_id
 
 ---
 
-[上一章：WebSocket API 与自定义 UI](12-driver-ui.md) · [返回目录](README.md) · [存储接口参考](../../crates/margatroid/storage/README.md) · [下一章：架构导读](14-architecture.md)
+[上一章：WebSocket API 与自定义 UI](12-driver-ui.md) · [返回目录](README.md) · [存储接口参考](../../crates/margatroid/storage/core/src/lib.rs) · [下一章：架构导读](14-architecture.md)

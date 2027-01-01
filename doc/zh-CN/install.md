@@ -6,7 +6,7 @@
 
 如果你已有 `Margatroid-<版本>-windows-x64-setup.exe`，运行安装程序，选择安装位置。安装完成后，从开始菜单打开 **Margatroid**。桌面端会启动本机服务并打开工作台。
 
-安装包适用于 Windows x64，需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。使用内置沙箱前，请查看 [Windows 沙箱要求](../../crates/margatroid/wrapper_resource/README.md#windows-沙箱验证)。
+安装包适用于 Windows x64，需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。使用内置沙箱前，请查看 [Windows 沙箱要求](../../packaging/windows/README.md#windows-沙箱验证)。
 
 没有安装包？可以按下面的步骤从源码安装。
 

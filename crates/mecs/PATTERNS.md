@@ -115,7 +115,7 @@ fn main() {
 
 ## 异步任务与回复
 
-- 多个观察者需要结果：让 `AsyncRuntimeHandle::spawn` 接收 `async move`，捕获自有输入、请求标识和发送器。用具名事件携带标识与 `Result`，区分提交失败和业务失败。参见[完整异步示例](async_runtime_plugin/README.md)。
+- 多个观察者需要结果：让 `AsyncRuntimeHandle::spawn` 接收 `async move`，捕获自有输入、请求标识和发送器。用具名事件携带标识与 `Result`，区分提交失败和业务失败。参见[异步运行时源码](async_runtime_plugin/src/lib.rs)。
 - 只有一个等待者：用 `Reply::<T>::channel()`，把回复端随请求发送，在异步侧等待接收端。克隆回复端仍只有一次发送机会；重复发送或接收端关闭会返回原值。
 - 关闭时先停生产者并安排清理，再调用 `begin_drain()` 关闭提交入口。任务仍需 World 回复时继续推进应用，直到 `try_join()` 返回 `Ok(true)`。调用方另行等待自行派生的任务和 worker。
 

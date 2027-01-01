@@ -77,7 +77,7 @@ creator.task_id  tool-path:42045:1
 
 这也解释了第十一章里看似矛盾的两行代码：`task:return_result()` 已经把启动结果交给工作台，下一行 `listen()` 仍可以一直运行。前者完成的是一次启动请求，后者决定这个任务接下来怎样工作。
 
-源码入口：[工作区如何启动 Driver](../../crates/margatroid/workspace/plugin/src/handler.rs) 的 `start_agent`，以及 [Agent 与创建任务的关系](../../crates/margatroid/agent/README.md)。
+源码入口：[工作区如何启动 Driver](../../crates/margatroid/workspace/plugin/src/handler.rs) 的 `start_agent`，以及 [Agent 与创建任务的关系](../../crates/margatroid/agent/core/src/components.rs)。
 
 ## 地址相同，重启后还是原来的助手吗？
 
@@ -239,7 +239,7 @@ counter（普通消息）                  Assistant
 
 这也是自定义 Driver 时最有用的一处分工：**Lua 决定什么时候调用什么能力，Rust 负责执行和管理这些能力。** 第十一章的 [`/ask`](11-lua-driver.md#让计数器调用模型) 就走了另一条分支。它和内置 Assistant 一样可以调用模型和工具，区别在于它只把本轮输入和最终回答写入 `recent`。
 
-源码入口：[效果分派](../../crates/margatroid/execution/plugin/src/handler.rs) 的 `submit_inference` 和 `submit_tools`、[推理插件](../../crates/margatroid/inference/plugin/README.md)、[工具执行插件](../../crates/margatroid/tool/plugin/README.md)。
+源码入口：[效果分派](../../crates/margatroid/execution/plugin/src/handler.rs) 的 `submit_inference` 和 `submit_tools`、[推理插件](../../crates/margatroid/inference/plugin/src/handler.rs)、[工具执行插件](../../crates/margatroid/tool/plugin/src/handler.rs)。
 
 ## 从哪里开始读源码？
 

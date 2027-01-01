@@ -228,4 +228,4 @@ To follow the implementation, start with [how Execution reuses page references](
 
 ---
 
-[Previous: The WebSocket API and Custom UIs](12-driver-ui.md) · [Contents](README.md) · [Storage API Reference](../crates/margatroid/storage/README.md) · [Next: Architecture Overview](14-architecture.md)
+[Previous: The WebSocket API and Custom UIs](12-driver-ui.md) · [Contents](README.md) · [Storage API Reference](../crates/margatroid/storage/core/src/lib.rs) · [Next: Architecture Overview](14-architecture.md)

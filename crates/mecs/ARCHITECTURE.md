@@ -33,7 +33,7 @@
 2. 调度器检查本帧事件的订阅，然后按注册顺序运行阶段（`Schedule`）。每个阶段挑出本帧要执行的 System，按注册顺序逐个交给它们 `&mut World`。
 3. 首帧结束时移除单次阶段。其余阶段在之后每帧继续参与调度。
 
-`App::new()` 创建的阶段列表为空。[RuntimePlugin](app_runtime_plugin/README.md) 按以下顺序注册阶段：
+`App::new()` 创建的阶段列表为空。[RuntimePlugin](app_runtime_plugin/src/lib.rs) 按以下顺序注册阶段：
 
 ```text
 首帧    STARTUP → PRE_UPDATE → UPDATE → POST_UPDATE

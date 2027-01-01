@@ -34,7 +34,7 @@ These tutorials use a running Margatroid server and a separate test workspace. T
 | --- | --- |
 | Message fields, expression syntax, evaluation, inference, and tool calls | [Messages and expressions](reference-messages.md) |
 | Driver entry points, tasks, tool imports, configuration, Blocks, snapshots, and turns | [Lua Driver](reference-driver.md) |
-| The `margatroid` global, tasks, files, processes, and HTTP | [Lua host guide](../resources/skills/margatroid/margatroid-guide/references/lua-host.md) · [Full API in Chinese](../crates/margatroid/lua_runtime/README.md) |
+| The `margatroid` global, tasks, files, processes, and HTTP | [Lua host guide](../resources/skills/margatroid/margatroid-guide/references/lua-host.md) · [Full API in Chinese](zh-CN/reference-lua-host.md) |
 | Client registration, requests, results, notifications, and version conflicts | [WebSocket API](reference-websocket.md#api-index) |
 | Workbench integration, UI resources, and client state | [Driver UI](12-driver-ui.md#connecting-to-the-workbench) |
 

@@ -29,7 +29,7 @@ margatroid.execution            - exc
 HostError                       * HostError
 ```
 
-[消息构造、表达式求值与调用](reference-messages.md#接口目录) · [工具、进程及文件操作](../../crates/margatroid/lua_runtime/README.md#接口目录) · [完整 Driver 示例](11-lua-driver.md)
+[消息构造、表达式求值与调用](reference-messages.md#接口目录) · [工具、进程及文件操作](reference-lua-host.md#接口目录) · [完整 Driver 示例](11-lua-driver.md)
 
 ## Agent:run 与 Block 事务
 
@@ -214,7 +214,7 @@ local ctx = margatroid.context
 local settings = ctx.resource_dir .. "/setting.toml"
 ```
 
-其他宿主字段见 [margatroid.context](../../crates/margatroid/lua_runtime/README.md#margatroidcontext)。
+其他宿主字段见 [margatroid.context](reference-lua-host.md#margatroidcontext)。
 
 ## margatroid:create_agent
 
@@ -314,7 +314,7 @@ agent:run(exc.driver:notify({type = "pong"}))
 Lua -> host
 
 - `value` : JSON · required <br>
-  结果值或 [ToolResult](../../crates/margatroid/lua_runtime/README.md#toolresult)。内置 Assistant 返回 `address` 和 `task_id`。
+  结果值或 [ToolResult](reference-lua-host.md#toolresult)。内置 Assistant 返回 `address` 和 `task_id`。
 
 返回：结果交付后继续执行。重复交付时抛出 `AlreadyReturned` 错误。
 
@@ -353,7 +353,7 @@ local value, source = margatroid.task:receive()
 Lua -> host
 
 - `target` : Peer | TaskReference · required <br>
-  可信引用或显式 `{agent=address, task_id=id}` [TaskReference](../../crates/margatroid/lua_runtime/README.md#taskreference)。
+  可信引用或显式 `{agent=address, task_id=id}` [TaskReference](reference-lua-host.md#taskreference)。
 
 - `value` : JSON · required · nullable <br>
   由目标任务解释的输入值。
@@ -497,7 +497,7 @@ example:
 agent:run(exc.tools:import("tool:local/text-length:dev", "text_length"))
 ```
 
-[工具编写示例](11-lua-driver.md#给计数器写一个工具) · [执行工具调用](#推理与工具调用) · [ToolResult 字段](../../crates/margatroid/lua_runtime/README.md#toolresult)
+[工具编写示例](11-lua-driver.md#给计数器写一个工具) · [执行工具调用](#推理与工具调用) · [ToolResult 字段](reference-lua-host.md#toolresult)
 
 ## exc.block:create
 

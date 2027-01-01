@@ -328,7 +328,7 @@ client -> server
   Request parameters.
 
   - `content` : string · required <br>
-    Complete TOML document encoded in UTF-8, up to 1 MiB. For field definitions, see [Inference configuration](../crates/margatroid/inference/plugin/README.md).
+    Complete TOML document encoded in UTF-8, up to 1 MiB. For field definitions, see [Inference configuration](../crates/margatroid/inference/plugin/src/types.rs).
 
 example:
 
