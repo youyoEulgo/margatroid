@@ -43,7 +43,7 @@ read_only = "wrapper:margatroid/read-only:dev"
 wrapper = "workspace_write"
 
 [compaction]
-threshold = 0.8
+threshold = 0.7
 keep_messages = 16
 
 [inference]
