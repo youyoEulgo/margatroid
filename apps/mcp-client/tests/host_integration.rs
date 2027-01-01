@@ -730,7 +730,7 @@ fn main() {
             .enable_all()
             .build()
             .unwrap();
-        std::process::exit(runtime.block_on(compose::runner_main()));
+        std::process::exit(runtime.block_on(tool_plugin::runner_main()));
     }
     #[cfg(target_os = "linux")]
     {

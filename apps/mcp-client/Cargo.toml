@@ -33,6 +33,7 @@ workspace_core = { path = "../../crates/margatroid/workspace/core" }
 tool_core = { path = "../../crates/margatroid/tool/core" }
 tool_resource_core = { path = "../../crates/margatroid/tool_resource/core" }
 compose = { path = "../../crates/margatroid/compose" }
+tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
 sekaio = { workspace = true }
 tempfile = "3"
 

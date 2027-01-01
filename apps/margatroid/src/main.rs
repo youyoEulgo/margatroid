@@ -21,7 +21,7 @@ fn main() {
             .enable_all()
             .build()
             .expect("tool runtime initialization failed");
-        std::process::exit(runtime.block_on(compose::runner_main()));
+        std::process::exit(runtime.block_on(tool_plugin::runner_main()));
     }
     if let Err(error) = run() {
         eprintln!("margatroid: {error}");

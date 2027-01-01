@@ -4,7 +4,6 @@ mod handler;
 mod types;
 
 pub use error::ComposeError;
-pub use tool_plugin::runner_main;
 pub use types::ApplicationOptions;
 
 sekaio::compose! {

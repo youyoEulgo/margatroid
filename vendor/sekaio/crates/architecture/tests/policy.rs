@@ -13,7 +13,7 @@ fn every_pair_has_an_explicit_policy() {
         for (j, target) in roles.iter().enumerate() {
             assert_eq!(
                 source.permits(*target),
-                j == 0 || (i > j && !(*source == App && *target == Plugin)),
+                j == 0 || i > j,
                 "{source:?} -> {target:?}"
             );
         }

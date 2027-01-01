@@ -22,7 +22,7 @@ role = "plugin"
 | `core` | Foundations |
 | `plugin` | Foundations, core |
 | `compose` | Foundations, core, plugins |
-| `app` | Foundations, core, composition packages |
+| `app` | Foundations, core, plugins, composition packages |
 
 Only untagged libraries may depend on peers. Lower layers may be used directly. For example, when a test needs two sibling plugins, place it in a composition package rather than adding a dev-dependency between plugins.
 

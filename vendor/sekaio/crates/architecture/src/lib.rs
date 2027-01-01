@@ -35,7 +35,7 @@ impl Role {
         match dependency {
             Foundation => true,
             Core => matches!(self, Plugin | Compose | App),
-            Plugin => self == Compose,
+            Plugin => matches!(self, Compose | App),
             Compose => self == App,
             App => false,
         }

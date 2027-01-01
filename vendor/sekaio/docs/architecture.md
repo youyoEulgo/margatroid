@@ -11,7 +11,7 @@
 
 ## Business package roles
 
-Core packages define contracts. Plugins export systems or other implementations, not installation hooks. A composition selects plugins, supplies data and chooses the order of systems. App packages drive the resulting host. These are Cargo dependency rules, not a Rust sandbox: handwritten assembly remains possible.
+Core packages define contracts. Plugins export systems or other implementations, not installation hooks. A composition selects plugins, supplies data and chooses the order of systems. App packages drive the resulting host and may call plugin APIs directly, for example to run a worker process. `compose!` is the recommended assembly path, not a requirement. These are Cargo dependency rules, not a Rust sandbox: handwritten assembly remains possible.
 
 ## Runtime installation
 
