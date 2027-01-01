@@ -11,6 +11,6 @@ sekaio::compose! {
 }
 
 /// Assemble the application without taking ownership of the run loop.
-pub fn build_app() -> sekaio::App {
+pub fn build_app() -> {{Domain}} {
     {{Domain}}::build()
 }

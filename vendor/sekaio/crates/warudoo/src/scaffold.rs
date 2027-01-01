@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     path::{Component, Path, PathBuf},
 };
-use toml_edit::{Array, DocumentMut, Item, Value, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Value, value};
 
 const APPLICATION_FILES: &[(&str, &str)] = &[
     ("app/Cargo.toml", include_str!("../templates/entry.toml")),
@@ -154,7 +154,12 @@ impl Kind {
                 "\n[package.metadata.sekaio]\nrole = \"{}\"\n",
                 self.key()
             ));
-            manifest.push_str("\n[dependencies]\nsekaio = {{dependency}}\n");
+            if self != Self::App {
+                manifest.push_str("\n[dependencies]\nsekaio = {{dependency}}\n");
+            }
+            if self == Self::Compose {
+                manifest.push_str("sekaio-runtime = {{runtime}}\n");
+            }
         }
         let entry = if self == Self::App {
             "src/main.rs"
@@ -202,7 +207,63 @@ fn metadata(manifest: &Path) -> Result<Metadata, String> {
     Ok(meta)
 }
 
-fn dependency(workspace: &Item, meta: &Metadata, package: &Path) -> Result<String, String> {
+fn inherited() -> Value {
+    let mut spec = InlineTable::new();
+    spec.insert("workspace", true.into());
+    spec.into()
+}
+
+// Only share the foundation's source, never its feature flags.
+pub(crate) fn plugin_dependency(
+    root: &Path,
+    workspace: Option<&Item>,
+    package: &Path,
+    foundation: &Item,
+    name: &str,
+) -> Result<Value, String> {
+    let shared = workspace.and_then(|ws| ws.get("dependencies"));
+    if let Some(plugin) = shared.and_then(|deps| deps.get(name)) {
+        if plugin
+            .get("package")
+            .is_some_and(|p| p.as_str() != Some(name))
+        {
+            return Err(format!(
+                "Expected workspace.dependencies.{name} to refer to {name}"
+            ));
+        }
+        return Ok(inherited());
+    }
+    let inherited = foundation.get("workspace").and_then(Item::as_bool) == Some(true);
+    let spec = if inherited {
+        shared
+            .and_then(|deps| deps.get("sekaio"))
+            .ok_or(NEED_SEKAIO)?
+    } else {
+        foundation
+    };
+    if let Some(path) = spec.get("path").and_then(Item::as_str) {
+        let suffix = Path::new("crates").join(name.strip_prefix("sekaio-").unwrap());
+        if inherited || Path::new(path).is_absolute() {
+            return relative_dependency(package, &root.join(path).join(suffix));
+        }
+        return path_dependency(&Path::new(path).join(suffix));
+    }
+    if let Some(version) = spec.as_str() {
+        return Ok(version.into());
+    }
+    let mut source = InlineTable::new();
+    for key in ["version", "registry", "git", "rev", "tag", "branch"] {
+        if let Some(v) = spec.get(key).and_then(Item::as_str) {
+            source.insert(key, v.into());
+        }
+    }
+    if !source.contains_key("version") && !source.contains_key("git") {
+        return Err(format!("Define {name} in [workspace.dependencies]"));
+    }
+    Ok(source.into())
+}
+
+fn dependency(workspace: &Item, meta: &Metadata, package: &Path) -> Result<Value, String> {
     if let Some(dep) = workspace
         .get("dependencies")
         .and_then(|deps| deps.get("sekaio"))
@@ -213,7 +274,17 @@ fn dependency(workspace: &Item, meta: &Metadata, package: &Path) -> Result<Strin
         {
             return Err(NEED_SEKAIO.into());
         }
-        return Ok("{ workspace = true }".into());
+        return Ok(inherited());
+    }
+    if let Some(framework) = meta
+        .workspace_packages()
+        .into_iter()
+        .find(|p| p.name.as_str() == "sekaio")
+    {
+        return relative_dependency(
+            package,
+            framework.manifest_path.parent().unwrap().as_std_path(),
+        );
     }
     let mut paths = BTreeSet::new();
     for dep in meta
@@ -245,13 +316,17 @@ fn dependency(workspace: &Item, meta: &Metadata, package: &Path) -> Result<Strin
     }
     relative_dependency(package, target)
 }
-fn relative_dependency(package: &Path, target: &Path) -> Result<String, String> {
+fn path_dependency(path: &Path) -> Result<Value, String> {
+    let mut spec = InlineTable::new();
+    spec.insert("path", portable(path)?.into());
+    Ok(spec.into())
+}
+fn relative_dependency(package: &Path, target: &Path) -> Result<Value, String> {
     let mut relative = PathBuf::new();
     for base in package.ancestors() {
         if let Ok(rest) = target.strip_prefix(base) {
             relative.push(rest);
-            let path = portable(&relative)?;
-            return Ok(format!("{{ path = {} }}", Value::from(path)));
+            return path_dependency(&relative);
         }
         relative.push("..");
     }
@@ -350,7 +425,14 @@ pub fn create(kind: Kind, root: &Path, parent: &Path, name: &str) -> Result<(), 
     generate(kind, root, parent, name, true).map(drop)
 }
 
-fn render(kind: Kind, root: &Path, dir: &Path, name: &str, dep: &str) -> Vec<Change> {
+fn render(
+    kind: Kind,
+    root: &Path,
+    dir: &Path,
+    name: &str,
+    dep: &str,
+    runtime: &str,
+) -> Vec<Change> {
     let mut domain = String::new();
     for part in name.split(['_', '-']) {
         domain.push_str(&part[..1].to_ascii_uppercase());
@@ -362,7 +444,8 @@ fn render(kind: Kind, root: &Path, dir: &Path, name: &str, dep: &str) -> Vec<Cha
             .replace("{{name}}", name)
             .replace("{{ident}}", &name.replace('-', "_"))
             .replace("{{Domain}}", &domain)
-            .replace("{{dependency}}", dep);
+            .replace("{{dependency}}", dep)
+            .replace("{{runtime}}", runtime);
         changes.push(Change {
             root: root.to_owned(),
             path: dir.join(path),
@@ -417,29 +500,28 @@ pub fn generate(
         }
     }
     let dir = parent.join(name);
-    // Resolve relative paths from the package that consumes the facade.
+    // Resolve relative paths from the package that consumes the foundation.
     let source = root.join(&dir).join(match kind {
         Kind::Application => "compose",
         Kind::Domain => "core",
         _ => "",
     });
-    let dep = if kind == Kind::Foundation {
-        String::new()
-    } else if let Some(framework) = before
-        .workspace_packages()
-        .into_iter()
-        .find(|p| p.name.as_str() == "sekaio" && p.metadata["sekaio"]["role"] == "compose")
-    {
-        if kind != Kind::App && before.workspace_metadata["sekaio"]["architecture"] == "strict" {
-            return Err("The strict framework workspace forbids this role from depending on the compose package sekaio. Select a business workspace instead.".into());
+    let mut dep = String::new();
+    let mut runtime = String::new();
+    if !matches!(kind, Kind::Foundation | Kind::App) {
+        let foundation = dependency(workspace, &before, &source)?;
+        dep = foundation.to_string();
+        if matches!(kind, Kind::Application | Kind::Compose) {
+            runtime = plugin_dependency(
+                &root,
+                Some(workspace),
+                &source,
+                &Item::Value(foundation),
+                "sekaio-runtime",
+            )?
+            .to_string();
         }
-        relative_dependency(
-            &source,
-            framework.manifest_path.parent().unwrap().as_std_path(),
-        )?
-    } else {
-        dependency(workspace, &before, &source)?
-    };
+    }
     if workspace.get("members").is_none() {
         workspace["members"] = value(Array::new());
     }
@@ -458,7 +540,7 @@ pub fn generate(
     if original.contains("\r\n") {
         updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-    let mut changes = render(kind, &root, &root.join(&dir), name, &dep);
+    let mut changes = render(kind, &root, &root.join(&dir), name, &dep, &runtime);
     changes.push(Change {
         root: root.clone(),
         path: manifest.clone(),
@@ -554,8 +636,16 @@ mod tests {
         assert!(pkg.metadata.get("sekaio").is_none());
         assert!(root.join("crates/shared-types/src/lib.rs").is_file());
         assert!(super::create(Kind::Foundation, root, Path::new("other"), "shared_types").is_err());
-        assert!(super::create(Kind::App, root, Path::new(""), "client").is_err());
-        assert!(!root.join("apps").exists());
+        super::create(Kind::App, root, Path::new(""), "client").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("apps/client/src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        assert!(
+            !fs::read_to_string(root.join("apps/client/Cargo.toml"))
+                .unwrap()
+                .contains("[dependencies]")
+        );
     }
 
     #[test]
@@ -607,15 +697,12 @@ mod tests {
         for pkg in meta.workspace_packages() {
             let role = pkg.metadata["sekaio"]["role"].as_str().unwrap();
             assert_eq!(pkg.name.as_str(), format!("game_client_{role}"));
-            assert_eq!(pkg.dependencies.len(), 1);
-            assert_eq!(
-                pkg.dependencies[0].name,
-                if role == "app" {
-                    "game_client_compose"
-                } else {
-                    "sekaio"
-                }
-            );
+            let names: Vec<_> = pkg.dependencies.iter().map(|d| d.name.as_str()).collect();
+            if role == "app" {
+                assert_eq!(names, ["game_client_compose"]);
+            } else {
+                assert_eq!(names, ["sekaio", "sekaio-runtime"]);
+            }
         }
         let dir = root.join("apps/game_client");
         let main = fs::read_to_string(dir.join("app/src/main.rs")).unwrap();
@@ -623,9 +710,36 @@ mod tests {
         let assembly = fs::read_to_string(dir.join("compose/src/lib.rs")).unwrap();
         assert!(assembly.contains("sekaio::compose!"));
         assert!(assembly.contains("GameClient::build()"));
+        assert!(assembly.contains("pub fn build_app() -> GameClient"));
         assert!(dir.join("compose/src/lib.rs").is_file());
         assert!(super::create(kind, root, Path::new("more"), "game_client").is_err());
         assert!(!root.join("more").exists());
+    }
+
+    #[test]
+    fn runtime_prefers_workspace_then_matches_foundation_source() {
+        let runtime = |spec: &str| {
+            let ws = workspace(&BUSINESS.replace("'1' # shared", spec));
+            let plan = generate(Kind::Compose, ws.path(), Path::new(""), "client", false).unwrap();
+            let doc = plan[0].after.parse::<DocumentMut>().unwrap();
+            doc["dependencies"]["sekaio-runtime"].clone()
+        };
+        assert_eq!(
+            runtime("'2'\nsekaio-runtime='3'")["workspace"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(runtime("'2'").as_str(), Some("2"));
+        assert_eq!(
+            runtime("{ path='engine' }")["path"].as_str(),
+            Some("../../engine/crates/runtime")
+        );
+        let git = runtime(
+            "{ git='https://example.org/engine', tag='v2', version='2', features=['inspector'] }",
+        );
+        assert_eq!(git["git"].as_str(), Some("https://example.org/engine"));
+        assert_eq!(git["tag"].as_str(), Some("v2"));
+        assert_eq!(git["version"].as_str(), Some("2"));
+        assert!(git.get("features").is_none());
     }
 
     #[test]
@@ -737,20 +851,12 @@ mod tests {
     }
 
     #[test]
-    fn strict_framework_is_unchanged() {
-        let text = "[workspace]\nmembers = ['framework']\n[workspace.metadata.sekaio]\narchitecture = 'strict'\n";
-        let ws = workspace(text);
-        package(
-            &ws.path().join("framework"),
-            "sekaio",
-            "[package.metadata.sekaio]\nrole = 'compose'",
+    fn strict_framework_foundation_is_usable() {
+        let ws = workspace(
+            "[workspace]\nmembers = ['framework']\n[workspace.metadata.sekaio]\narchitecture = 'strict'\n",
         );
-        let e = create(ws.path(), Path::new(""), "demo").unwrap_err();
-        assert!(e.contains("strict") && e.contains("compose"), "{e}");
-        assert_eq!(
-            fs::read_to_string(ws.path().join("Cargo.toml")).unwrap(),
-            text
-        );
+        package(&ws.path().join("framework"), "sekaio", "");
+        create(ws.path(), Path::new(""), "demo").unwrap();
     }
 
     #[test]

@@ -22,7 +22,7 @@ role = "plugin"
 | `core` | Foundations |
 | `plugin` | Foundations, core |
 | `compose` | Foundations, core, plugins |
-| `app` | Foundations, core, plugins, composition packages |
+| `app` | Foundations, core, composition packages |
 
 Only untagged libraries may depend on peers. Lower layers may be used directly. For example, when a test needs two sibling plugins, place it in a composition package rather than adding a dev-dependency between plugins.
 
@@ -37,7 +37,7 @@ cargo run --offline --locked -q -p sekaio-architecture -- Cargo.toml --json
 
 The second command also accepts a different workspace or member manifest. Omit `--json` for human-readable diagnostics. The CLI checks fresh metadata every time; it does not compile the workspace being inspected. A failed report returns a nonzero exit code.
 
-The checker uses `cargo metadata --no-deps --offline` to inspect declared path dependencies between workspace members. It matches normalized member directories, not package names. It includes inherited, renamed, normal, build, dev, optional and target-specific declarations, even when disabled on this host. Registry and Git dependencies, external paths, and replacements introduced only through Cargo resolution (e.g. `[patch]`) are outside this declared-edge check. Cargo must accept the manifests before policy validation can run.
+The checker uses `cargo metadata --no-deps --offline` to inspect declared path dependencies from workspace members, including direct dependencies with role metadata in separate local workspaces. It matches normalized member directories, not package names. It includes inherited, renamed, normal, build, dev, optional and target-specific declarations, even when disabled on this host. Registry and Git dependencies, untagged external packages, and replacements introduced only through Cargo resolution (e.g. `[patch]`) are outside this declared-edge check. Cargo must accept the manifests before policy validation can run.
 
 ## Build integration
 

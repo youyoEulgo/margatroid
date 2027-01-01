@@ -68,6 +68,52 @@ fn plans_and_applies_combined_source_and_dependency_changes() {
     assert_eq!(run(root, "check")["ok"], true);
 }
 
+#[test]
+fn composition_edits_add_plugins_only_to_compose() {
+    let dir = workspace();
+    let root = dir.path();
+    run(root, "new-application demo");
+    let compose = root.join("apps/demo/compose");
+    let app = root.join("apps/demo/app/Cargo.toml");
+    let original = fs::read_to_string(&app).unwrap();
+    assert!(!original.contains("sekaio ="));
+    assert!(!original.contains("sekaio-runtime"));
+    let manifest = compose.join("Cargo.toml");
+    let source = compose.join("src/lib.rs");
+    let initial = fs::read_to_string(&manifest).unwrap();
+    assert!(initial.contains("crates/runtime"));
+    let bare = initial.split("sekaio-runtime").next().unwrap();
+    fs::write(&manifest, bare).unwrap();
+    fs::write(&source, "sekaio::compose! { pub Demo { schedules {} } }\n").unwrap();
+    let edit = "compose runtime Demo --async";
+    assert_eq!(run(root, edit)["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), bare);
+    run(root, &format!("{edit} --apply"));
+    let async_only = fs::read_to_string(&manifest).unwrap();
+    assert!(async_only.contains("crates/async-runtime"));
+    assert!(!async_only.contains("sekaio-runtime"));
+    run(root, "compose add-schedule Demo Update --apply");
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("crates/runtime")
+    );
+    fs::write(&manifest, async_only).unwrap();
+    run(
+        root,
+        "new-builder Game --standard --package demo_compose --apply",
+    );
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("crates/runtime")
+    );
+    fs::write(root.join("apps/demo/app/src/main.rs"), "fn main() {}").unwrap();
+    run(root, "entry set demo_app Game --runtime --apply");
+    assert_eq!(fs::read_to_string(&app).unwrap(), original);
+    assert_eq!(run(root, "entry inspect demo_app")["runtime"], true);
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "builds a temporary debug host and exercises commands in separate processes"]
@@ -186,14 +232,14 @@ fn release_requires_trust_and_rejects_transitive_inspection() {
     let bytes = fs::read(&export).unwrap();
     assert!(!cli(root, &build).output().unwrap().status.success());
     assert_eq!(fs::read(&export).unwrap(), bytes);
-    let manifest = root.join("Cargo.toml");
+    let manifest = root.join("apps/demo/compose/Cargo.toml");
     let clean = fs::read_to_string(&manifest).unwrap();
     for feature in ["inspector", "debug-ipc"] {
         fs::write(
             &manifest,
             clean.replace(
-                "default-features=false",
-                &format!("default-features=false,features=['{feature}']"),
+                "sekaio-runtime = {",
+                &format!("sekaio-runtime = {{ features = ['{feature}'],"),
             ),
         )
         .unwrap();

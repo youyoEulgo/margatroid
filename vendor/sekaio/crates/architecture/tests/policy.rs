@@ -13,7 +13,7 @@ fn every_pair_has_an_explicit_policy() {
         for (j, target) in roles.iter().enumerate() {
             assert_eq!(
                 source.permits(*target),
-                j == 0 || i > j,
+                j == 0 || (i > j && !(*source == App && *target == Plugin)),
                 "{source:?} -> {target:?}"
             );
         }
@@ -185,4 +185,32 @@ fn real_build_rechecks_workspace_and_sibling_manifests() {
     // A change outside the gate's Cargo dependency graph must invalidate a successful build.
     fs::write(root.join("logic/Cargo.toml"), "[package]\nname='logic'\nversion='0.1.0'\nedition='2021'\n[package.metadata.sekaio]\nrole='plugin'\n").unwrap();
     assert!(run(false).contains("worker (Plugin) -> logic (Plugin)"));
+}
+
+#[test]
+fn nested_runtime_plugins_are_not_a_facade_escape() {
+    let root = fixture("external");
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        text.replace("[workspace]", "[workspace]\nexclude=['vendor/runtime']"),
+    )
+    .unwrap();
+    let vendor = root.join("vendor/runtime");
+    fs::create_dir_all(vendor.join("src")).unwrap();
+    fs::write(vendor.join("src/lib.rs"), "").unwrap();
+    fs::write(vendor.join("Cargo.toml"),"[workspace]\n[package]\nname='runtime'\nversion='1.0.0'\nedition='2021'\n[package.metadata.sekaio]\nrole='plugin'\n").unwrap();
+    let file = root.join("worker/Cargo.toml");
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.push_str("hidden={path='../vendor/runtime',package='runtime',optional=true}\n");
+    fs::write(file, text).unwrap();
+    let report = check(&root.join("Cargo.toml")).unwrap();
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|v| v.contains("worker (Plugin) -> runtime (Plugin)")),
+        "{report:?}"
+    );
 }

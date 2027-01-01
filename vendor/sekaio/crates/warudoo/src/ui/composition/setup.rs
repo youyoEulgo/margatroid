@@ -231,7 +231,7 @@ impl Workbench {
                     }),
                 ),
         )
-        .child(label("Requires sekaio’s async feature."))
+        .child(label("Requires the sekaio-async-runtime plugin."))
     }
 
     fn resource_controls(&self, setup: &Setup, cx: &Context<Self>) -> Div {

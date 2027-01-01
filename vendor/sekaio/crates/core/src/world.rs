@@ -47,11 +47,7 @@ impl World {
     }
 
     #[cfg(feature = "inspector")]
-    pub(crate) fn inspect(
-        &self,
-        plan: &crate::schedule::SchedulePlan,
-        assembly: &crate::Assembly,
-    ) -> crate::FrameInspection {
+    pub(crate) fn inspect(&self, plan: &crate::schedule::SchedulePlan) -> crate::FrameInspection {
         // Never call user renderers under the queue lock (they may emit events).
         let entities = self
             .entity_iter()
@@ -65,7 +61,6 @@ impl World {
         };
         let mut next_tick = Vec::new();
         plan.predict(
-            assembly,
             pending.iter().map(|e| e.id).collect(),
             |schedule, index, name| {
                 next_tick.push(crate::SystemSlot {
@@ -91,7 +86,6 @@ impl World {
     pub(crate) fn inspect_tick(
         &self,
         plan: &crate::schedule::SchedulePlan,
-        assembly: &crate::Assembly,
         remaining: usize,
     ) -> crate::TickInspection {
         let mut builder = Some(crate::TraceBuilder {
@@ -112,7 +106,7 @@ impl World {
             queue.snapshot().pending_event_count
         };
         let pending_types = types.len();
-        let expected = plan.predict(assembly, types, |schedule, index, name| {
+        let expected = plan.predict(types, |schedule, index, name| {
             if let Some(b) = &mut builder {
                 let slot = crate::SystemSlot {
                     schedule: schedule.into(),

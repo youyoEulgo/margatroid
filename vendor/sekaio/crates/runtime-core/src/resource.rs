@@ -1,0 +1,74 @@
+use std::sync::mpsc::{SyncSender, TrySendError};
+
+use sekaio_core::{Event, EventEmitter, Resource, World};
+
+use crate::RuntimeError;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMode {
+    FixedFrame,
+    EventDriven,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeState {
+    Working,
+    Sleeping,
+    Closed,
+}
+
+#[derive(Clone)]
+pub struct RuntimeHandle {
+    wake_sender: SyncSender<()>,
+}
+
+impl RuntimeHandle {
+    pub fn new(wake_sender: SyncSender<()>) -> Self {
+        Self { wake_sender }
+    }
+
+    pub fn wake(&self) {
+        match self.wake_sender.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => {}
+            Err(TrySendError::Disconnected(())) => RuntimeError::WakeChannelDisconnected.panic(),
+        }
+    }
+}
+
+impl Resource for RuntimeHandle {}
+
+#[derive(Clone)]
+pub struct RuntimeEventSender {
+    emitter: EventEmitter,
+    runtime: RuntimeHandle,
+}
+
+impl RuntimeEventSender {
+    fn new(emitter: EventEmitter, runtime: RuntimeHandle) -> Self {
+        Self { emitter, runtime }
+    }
+
+    pub fn send_event<E: Event>(&self, event: E) {
+        self.emitter.emit_event(event);
+        self.runtime.wake();
+    }
+}
+
+pub trait WorldEventExt {
+    fn event_sender(&self) -> RuntimeEventSender;
+    fn send_event<E: Event>(&self, event: E);
+}
+
+impl WorldEventExt for World {
+    fn event_sender(&self) -> RuntimeEventSender {
+        let handle = self
+            .get_resource::<RuntimeHandle>()
+            .unwrap_or_else(|| RuntimeError::RuntimeMissing.panic())
+            .clone();
+        RuntimeEventSender::new(self.event_emitter(), handle)
+    }
+
+    fn send_event<E: Event>(&self, event: E) {
+        self.event_sender().send_event(event);
+    }
+}

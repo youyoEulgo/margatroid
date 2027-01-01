@@ -52,7 +52,7 @@ impl SystemInput {
 /// Wrap a function or closure and declare its inputs with `.on::<E>()` or `.always()`.
 ///
 /// ```compile_fail
-/// sekaio_core::Schedule::new().add_system(|_: &mut sekaio_core::World| {});
+/// sekaio_core::Schedule::new("update").add_system(|_: &mut sekaio_core::World| {});
 /// ```
 pub fn system<F: FnMut(&mut World) + Send + 'static>(f: F) -> FunctionSystem<F> {
     FunctionSystem {

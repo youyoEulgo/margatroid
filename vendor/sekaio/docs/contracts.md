@@ -46,17 +46,15 @@ use sekaio::prelude::*;
 fn sync_work() {}
 ```
 
-Runtime setup and system registration are separate assembly operations.
+A manual composition needs no runtime plugin.
 
 ```rust
 use sekaio::prelude::*;
 #[system(always)]
 fn update(_world: &mut World) {}
-let mut app = App::new();
-Runtime::default().install(&mut app);
-#[cfg(feature = "async")]
-AsyncRuntime::install(&mut app);
-app.add_system(Update, update);
+#[derive(Schedule)] #[sekaio(recurring)] struct Step;
+compose! { pub Manual { schedules { Step { update } } } }
+let mut app = Manual::build();
 app.tick();
 ```
 

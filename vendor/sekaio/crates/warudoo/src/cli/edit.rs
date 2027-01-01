@@ -1,4 +1,4 @@
-//! Single-file edits. The shared editors own validation and disk writes.
+//! Declaration and manifest edits. The shared editors own validation and disk writes.
 use crate::{
     definition,
     manifest::{self, Action},
@@ -162,6 +162,9 @@ pub(super) fn run(
         return Err(HELP.into());
     };
     let change = plan(w, package, cmd, name, rest)?;
+    if *cmd == "new-builder" {
+        return super::compose::finish(crate::draft::Plan::new_builder(w, package, change)?, apply);
+    }
     if apply {
         change.commit()?;
     }

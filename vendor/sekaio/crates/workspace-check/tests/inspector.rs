@@ -1,5 +1,6 @@
 #![cfg(feature = "inspector")]
 use sekaio::prelude::*;
+use sekaio_runtime::*;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -30,7 +31,7 @@ fn idle(_: &mut World) {}
 
 #[test]
 fn snapshots_contain_only_live_values_and_opted_in_fields() {
-    let mut app = App::new();
+    let mut app = App::from_parts(World::new(), vec![]);
     let w = app.world_mut();
     let dead = w.spawn();
     w.insert_component(
@@ -80,14 +81,13 @@ fn slots(frame: &FrameInspection) -> Vec<sekaio::SystemSlot> {
 
 #[test]
 fn prediction_matches_actual_slots_including_once_and_duplicate_inputs() {
-    let mut app = App::new();
-    app.add_schedule("before")
-        .add_once_schedule("once".into())
-        .add_schedule("after")
-        .add_system("before", idle)
-        .add_system("once", count)
-        .add_system("after", count)
-        .add_system("after", count);
+    let mut before = Schedule::new("before");
+    before.add_system(idle);
+    let mut once = Schedule::new(Startup);
+    once.add_system(count);
+    let mut after = Schedule::new("after");
+    after.add_system(count).add_system(count);
+    let mut app = App::from_parts(World::new(), vec![before, once, after]);
     app.world_mut().insert_resource(Count(0));
     app.world().emit_event(Ping(1));
     app.world().emit_event(Pong);
@@ -95,7 +95,7 @@ fn prediction_matches_actual_slots_including_once_and_duplicate_inputs() {
     let before = app.inspect_frame();
     assert_eq!(before.pending.len(), 3);
     assert_eq!(before.next_tick.len(), 4);
-    assert_eq!(before.next_tick[1].schedule, "once");
+    assert_eq!(before.next_tick[1].schedule, Startup::NAME);
     assert_eq!(before.next_tick[3].index, 1);
     assert_eq!(app.schedule_snapshot().total_frames, 0);
     app.tick();
@@ -127,20 +127,22 @@ fn send(handle: &InspectorHandle, command: InspectorCommand) -> InspectorReply {
 fn frame_control_works_for_both_drivers_and_wakes_idle_runtime() {
     use InspectorCommand::*;
     for runtime in [Runtime::default(), Runtime::fixed(60)] {
-        let mut app = App::new();
-        runtime.install(&mut app);
-        app.add_system(Startup, idle).add_system(Update, count);
+        let mut world = World::new();
+        let mut driver = runtime.start(&mut world);
+        let mut startup = Schedule::new(Startup);
+        startup.add_system(idle);
+        let mut update = Schedule::new(Update);
+        update.add_system(count);
+        let mut app = App::from_parts(world, vec![startup, update]);
         app.world_mut().insert_resource(Count(0));
-        let handle = app.attach_inspector(true).unwrap();
+        let handle = driver.attach_inspector(true).unwrap();
         let events = app.world().event_sender();
-        let wake = app
-            .world()
-            .get_resource::<sekaio::RuntimeHandle>()
-            .unwrap()
-            .clone();
+        let wake = app.world().get_resource::<RuntimeHandle>().unwrap().clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let thread = std::thread::spawn(move || app.run_until(|| stopped.load(Ordering::Acquire)));
+        let thread = std::thread::spawn(move || {
+            driver.run_until(&mut app, || stopped.load(Ordering::Acquire))
+        });
         let first = send(&handle, Snapshot);
         assert!(first.paused);
         assert_eq!(first.frame.schedule.total_frames, 0);
@@ -181,15 +183,11 @@ fn frame_control_works_for_both_drivers_and_wakes_idle_runtime() {
 
 #[test]
 fn bounded_connection_and_drop_resume() {
-    let mut app = App::new();
+    let mut world = World::new();
+    let mut driver = Runtime::default().start(&mut world);
+    let handle = driver.attach_inspector(true).unwrap();
     assert!(matches!(
-        app.attach_inspector(true),
-        Err(InspectorError::RuntimeUnavailable)
-    ));
-    Runtime::default().install(&mut app);
-    let handle = app.attach_inspector(true).unwrap();
-    assert!(matches!(
-        app.attach_inspector(true),
+        driver.attach_inspector(true),
         Err(InspectorError::AlreadyAttached)
     ));
     for _ in 0..16 {
@@ -202,15 +200,17 @@ fn bounded_connection_and_drop_resume() {
     let (tx, rx) = std::sync::mpsc::channel();
     let done = Arc::new(AtomicBool::new(false));
     let flag = done.clone();
-    app.add_system(
-        Startup,
+    let mut startup = Schedule::new(Startup);
+    startup.add_system(
         system(move |_| {
             tx.send(()).unwrap();
             flag.store(true, Ordering::Release);
         })
         .always(),
     );
-    let thread = std::thread::spawn(move || app.run_until(|| done.load(Ordering::Acquire)));
+    let mut app = App::from_parts(world, vec![startup]);
+    let thread =
+        std::thread::spawn(move || driver.run_until(&mut app, || done.load(Ordering::Acquire)));
     drop(handle);
     rx.recv_timeout(Duration::from_secs(3)).unwrap();
     thread.join().unwrap();
@@ -224,15 +224,15 @@ fn history_is_bounded_without_polling_or_world_rendering() {
             panic!("tick history must not render the world")
         }
     }
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.world_mut().insert_resource(NeverRender);
-    app.world_mut().spawn();
-    app.world().emit_event(Ping(0));
+    let mut world = World::new();
+    let mut driver = Runtime::default().start(&mut world);
+    world.insert_resource(NeverRender);
+    world.spawn();
+    world.emit_event(Ping(0));
     let done = Arc::new(AtomicBool::new(false));
     let stop = done.clone();
-    app.add_system(
-        Update,
+    let mut update = Schedule::new(Update);
+    update.add_system(
         system(move |w| {
             let n = w.event_reader::<Ping>().into_iter().next().unwrap().0;
             if n == 604 {
@@ -246,8 +246,9 @@ fn history_is_bounded_without_polling_or_world_rendering() {
         .on::<Ping>()
         .on::<Pong>(),
     );
-    let handle = app.attach_inspector(false).unwrap();
-    app.run_until(|| done.load(Ordering::Acquire));
+    let mut app = App::from_parts(world, vec![update]);
+    let handle = driver.attach_inspector(false).unwrap();
+    driver.run_until(&mut app, || done.load(Ordering::Acquire));
     let history = handle.poll(0);
     assert_eq!(history.frames.len(), 600);
     for (i, frame) in history.frames.iter().enumerate() {
@@ -282,13 +283,14 @@ fn oversized_details_do_not_hide_metrics_or_time_spent_before_systems() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    let mut app = App::new();
-    Runtime::fixed(50).install(&mut app);
-    app.world().emit_event(Big);
-    let handle = app.attach_inspector(true).unwrap();
+    let mut world = World::new();
+    let mut driver = Runtime::fixed(50).start(&mut world);
+    world.emit_event(Big);
+    let mut app = App::from_parts(world, vec![]);
+    let handle = driver.attach_inspector(true).unwrap();
     let one = handle.request(InspectorCommand::Step).unwrap();
     let two = handle.request(InspectorCommand::Step).unwrap();
-    app.run_until(|| two.try_recv().is_ok());
+    driver.run_until(&mut app, || two.try_recv().is_ok());
     assert_eq!(one.recv().unwrap().frame.delivered.len(), 1);
     let batch = handle.poll(0);
     assert_eq!(batch.budget, Some(Duration::from_millis(20)));
@@ -303,13 +305,16 @@ fn oversized_details_do_not_hide_metrics_or_time_spent_before_systems() {
 
 #[test]
 fn idle_poll_does_not_wake_or_tick_and_step_consumes_startup() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(Startup, idle);
-    let handle = app.attach_inspector(true).unwrap();
+    let mut world = World::new();
+    let mut driver = Runtime::default().start(&mut world);
+    let mut startup = Schedule::new(Startup);
+    startup.add_system(idle);
+    let mut app = App::from_parts(world, vec![startup]);
+    let handle = driver.attach_inspector(true).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
-    let driver = std::thread::spawn(move || app.run_until(|| stopped.load(Ordering::Acquire)));
+    let thread =
+        std::thread::spawn(move || driver.run_until(&mut app, || stopped.load(Ordering::Acquire)));
     let initial = handle.poll(0);
     assert!(initial.paused && initial.frames.is_empty());
     let zero = send(&handle, InspectorCommand::Snapshot).frame;
@@ -347,7 +352,7 @@ fn idle_poll_does_not_wake_or_tick_and_step_consumes_startup() {
     assert_eq!(handle.poll(1).frames.len(), 1);
     stop.store(true, Ordering::Release);
     drop(handle);
-    driver.join().unwrap();
+    thread.join().unwrap();
 }
 
 #[test]
@@ -355,17 +360,18 @@ fn fixed_driver_records_every_tick_before_first_poll() {
     use std::sync::atomic::AtomicUsize;
     let calls = Arc::new(AtomicUsize::new(0));
     let ticks = calls.clone();
-    let mut app = App::new();
-    Runtime::fixed(1000).install(&mut app);
-    app.add_system(
-        Update,
+    let mut world = World::new();
+    let mut driver = Runtime::fixed(1000).start(&mut world);
+    let mut update = Schedule::new(Update);
+    update.add_system(
         system(move |_| {
             ticks.fetch_add(1, Ordering::Relaxed);
         })
         .always(),
     );
-    let handle = app.attach_inspector(false).unwrap();
-    app.run_until(|| calls.load(Ordering::Relaxed) == 4);
+    let mut app = App::from_parts(world, vec![update]);
+    let handle = driver.attach_inspector(false).unwrap();
+    driver.run_until(&mut app, || calls.load(Ordering::Relaxed) == 4);
     let batch = handle.poll(0);
     assert!(!batch.paused && !batch.idle);
     assert_eq!(batch.budget, Some(Duration::from_millis(1)));

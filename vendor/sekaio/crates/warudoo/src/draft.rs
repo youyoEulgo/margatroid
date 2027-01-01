@@ -94,7 +94,13 @@ impl Draft {
         }
         Ok(Plan {
             source: assembly::plan_setup(a, &self.slots, &self.setup)?,
-            manifest: bindings::plan_dependencies(w, &a.package, &self.additions())?,
+            manifest: bindings::plan_with_plugins(
+                w,
+                &a.package,
+                &self.additions(),
+                self.setup.driver.is_some() || self.slots.iter().any(|s| standard(&s.label)),
+                self.setup.executor,
+            )?,
         })
     }
 }
@@ -105,6 +111,26 @@ pub struct Plan {
     pub manifest: Option<Change>,
 }
 impl Plan {
+    /// The creation editor appends exactly one root compose! invocation.
+    pub fn new_builder(w: &Workspace, package: &str, source: Change) -> Result<Self, String> {
+        let ast = syn::parse_file(&source.after).map_err(|e| e.to_string())?;
+        let Some(syn::Item::Macro(m)) = ast.items.last() else {
+            return Err("Expected a composition".into());
+        };
+        let c = m
+            .mac
+            .parse_body::<sekaio_syntax::Composition>()
+            .map_err(|e| e.to_string())?;
+        let manifest = bindings::plan_with_plugins(
+            w,
+            package,
+            &[],
+            c.has_runtime() || c.schedules.iter().any(|s| s.is_standard()),
+            c.async_runtime,
+        )?;
+        Ok(Self { source, manifest })
+    }
+
     pub fn apply(&self) -> Result<(), String> {
         if let Some(m) = &self.manifest {
             m.commit()?;

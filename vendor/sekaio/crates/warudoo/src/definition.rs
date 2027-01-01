@@ -480,8 +480,18 @@ mod tests {
             let mut text = format!(
                 "[package]\nname='{package}'\nversion='0.1.0'\nedition='2024'\n[lib]\npath='root.rs'\n"
             );
-            if !role.is_empty() {
+            if role == "app" {
+                text.push_str(&format!(
+                    "[package.metadata.sekaio]\nrole='app'\n[dependencies]\n{deps}\n"
+                ));
+            } else if !role.is_empty() {
                 text.push_str(&format!("[package.metadata.sekaio]\nrole='{role}'\n[dependencies]\nsekaio={{path='{}',default-features=false}}\n{deps}\n",framework.display()));
+            }
+            if role == "compose" {
+                text.push_str(&format!(
+                    "sekaio-runtime={{path='{}/crates/runtime'}}\n",
+                    framework.display()
+                ));
             }
             fs::write(base.join("Cargo.toml"), text).unwrap();
             fs::write(base.join("root.rs"), source).unwrap();

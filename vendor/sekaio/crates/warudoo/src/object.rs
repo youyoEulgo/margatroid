@@ -395,7 +395,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         fs::create_dir(root.join("src")).unwrap();
-        fs::write(root.join("Cargo.toml"),format!("[package]\nname='sekaio'\nversion='0.1.0'\nedition='2024'\n[package.metadata.sekaio]\nrole='{role}'\n")).unwrap();
+        fs::write(root.join("Cargo.toml"),format!("[package]\nname='sekaio'\nversion='0.1.0'\nedition='2024'\n[package.metadata.sekaio]\nrole='{role}'\n[workspace]\n")).unwrap();
         fs::write(root.join("src/lib.rs"), src).unwrap();
         (temp, Workspace::load(&root).unwrap())
     }

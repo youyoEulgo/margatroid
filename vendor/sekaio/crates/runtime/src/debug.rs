@@ -1,6 +1,7 @@
 //! Optional Unix IPC adapter. Keep the returned connection alive through `run_until`.
-use crate::{App, InspectorCommand, InspectorExt, InspectorReply, SystemSlot, ValueInfo};
+use crate::{FrameDriver, InspectorCommand, InspectorReply};
 use protocol::{Command, Frame};
+use sekaio_core::{SystemSlot, ValueInfo};
 pub use sekaio_debug_protocol as protocol;
 use std::{
     io,
@@ -29,7 +30,7 @@ fn slot(s: SystemSlot) -> protocol::Slot {
 fn ns(duration: Duration) -> u64 {
     duration.as_nanos().try_into().unwrap_or(u64::MAX)
 }
-fn execution(e: crate::Execution) -> protocol::Execution {
+fn execution(e: sekaio_core::Execution) -> protocol::Execution {
     protocol::Execution {
         system: slot(e.system),
         elapsed_ns: ns(e.elapsed),
@@ -116,8 +117,8 @@ impl Drop for Connection {
     }
 }
 
-/// Connect explicitly to a trusted launcher's endpoint after installing Runtime.
-pub fn connect(app: &mut App, path: &Path, paused: bool) -> io::Result<Connection> {
+/// Connect explicitly to a trusted launcher's endpoint after starting the frame driver.
+pub fn connect(app: &mut FrameDriver, path: &Path, paused: bool) -> io::Result<Connection> {
     let server = protocol::Server::connect(path)?;
     let shutdown = server.shutdown_handle()?;
     let handle = app

@@ -1,5 +1,5 @@
 //! Bounded, in-process debugger connection. Only the runtime thread accesses the App.
-use crate::{resource::RuntimeControl, RuntimeHandle};
+use crate::FrameDriver;
 use sekaio_core::{App, FrameInspection};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::{
@@ -91,7 +91,7 @@ impl InspectorHandle {
     }
 
     /// Submit without waiting for a frame. Wait on the returned receiver from a
-    /// different thread; responses require a running AppRunExt loop.
+    /// different thread; responses require a running frame driver.
     pub fn request(
         &self,
         command: InspectorCommand,
@@ -117,47 +117,34 @@ impl Drop for InspectorHandle {
     }
 }
 
-pub trait InspectorExt {
-    /// Attach after installing Runtime and before entering the loop.
-    fn attach_inspector(&mut self, paused: bool) -> Result<InspectorHandle, InspectorError>;
-}
-impl InspectorExt for App {
-    fn attach_inspector(&mut self, paused: bool) -> Result<InspectorHandle, InspectorError> {
-        let wake = self
-            .world()
-            .get_resource::<RuntimeHandle>()
-            .ok_or(InspectorError::RuntimeUnavailable)?
-            .wake_sender
-            .clone();
-        let runtime = self
-            .world_mut()
-            .get_resource_mut::<RuntimeControl>()
-            .ok_or(InspectorError::RuntimeUnavailable)?;
-        if runtime.inspector.is_some() {
+impl FrameDriver {
+    /// Attach before entering the frame loop.
+    pub fn attach_inspector(&mut self, paused: bool) -> Result<InspectorHandle, InspectorError> {
+        if self.inspector.is_some() {
             return Err(InspectorError::AlreadyAttached);
         }
         let (tx, rx) = sync_channel(16);
         let history = Arc::new(Mutex::new(History {
             paused,
-            budget: runtime.frame_duration(),
+            budget: self.frame_duration(),
             ..Default::default()
         }));
-        runtime.inspector = Some(Port {
+        self.inspector = Some(Port {
             history: history.clone(),
-            rx: Mutex::new(rx),
+            rx,
             paused,
         });
         Ok(InspectorHandle {
             history,
             tx: Some(tx),
-            wake,
+            wake: self.inspector_wake.clone(),
         })
     }
 }
 
 pub(crate) struct Port {
     history: Arc<Mutex<History>>,
-    rx: Mutex<Receiver<Request>>,
+    rx: Receiver<Request>,
     paused: bool,
 }
 
@@ -189,12 +176,12 @@ pub(crate) enum Action {
     Stepped,
 }
 
-impl RuntimeControl {
-    pub(crate) fn boundary(&mut self, app: &mut App, wake: &Receiver<()>) -> Action {
+impl FrameDriver {
+    pub(crate) fn boundary(&mut self, app: &mut App) -> Action {
         let Some(port) = self.inspector.as_mut() else {
             return Action::Run;
         };
-        let request = match port.rx.get_mut().unwrap().try_recv() {
+        let request = match port.rx.try_recv() {
             Ok(req) => req,
             Err(TryRecvError::Disconnected) => {
                 self.inspector = None;
@@ -202,7 +189,7 @@ impl RuntimeControl {
             }
             Err(TryRecvError::Empty) if !port.paused => return Action::Run,
             Err(TryRecvError::Empty) => {
-                Self::wait(wake);
+                self.wait();
                 return Action::Retry;
             }
         };

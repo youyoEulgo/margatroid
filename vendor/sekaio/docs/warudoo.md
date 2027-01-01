@@ -27,7 +27,7 @@ Choose **+ Create** in the toolbar. Select a template, enter a name, and review 
 | Domain | `new-domain` | `crates/NAME/{core,plugin}` | Two libraries with an event contract and its handler |
 | Application | `new-application` | `apps/NAME/{app,compose}` | A thin executable calling its composition library |
 | Foundation | `new-lib` or `new-foundation` | `crates/NAME` | Shared Rust library, no role tag or framework dependency |
-| App | `new-app` | `apps/NAME` | Executable with `Runtime` that ticks once and exits |
+| App | `new-app` | `apps/NAME` | Empty entry ready to bind to a composition |
 | Compose | `new-compose` | `crates/NAME` | Library with `compose!` and a `build_app() -> App` entry point |
 | Core | `new-core` | `crates/NAME` | Standalone library exporting request and completion events |
 | Plugin | `new-plugin` | `crates/NAME` | Library exporting an unregistered `#[system(always)]` behavior |
@@ -152,7 +152,7 @@ For a supported library-root declaration, **Edit fields** edits one complete Rus
 
 ### Application entries
 
-Search `t:Entry` or open **Application Entries** in the App package. Choose or drop a named Compose builder from an existing direct, unconditional Compose library dependency. Add missing workspace dependencies in the package first. **Single Tick** calls `tick()` once; **Runtime** requires a frame driver in the builder and a direct dependency exposing `AppRunExt` (`sekaio` or `sekaio-runtime`). The frame rate and executor are edited on the builder, not the entry. Only recognized single-purpose templates are replaceable. Custom main functions, ambiguous wrappers and conditional builders are not rewritten. Editing an entry does not launch it. Play is a separate, confirmed action.
+Search `t:Entry` or open **Application Entries** in the App package. Choose or drop a named Compose builder from an existing direct, unconditional Compose library dependency. Add missing workspace dependencies in the package first. **Single Tick** calls `tick()` once; **Runtime** requires a frame driver in the builder. The frame rate and executor are edited on the builder, not the entry. Only recognized single-purpose templates are replaceable. Custom main functions, ambiguous wrappers and conditional builders are not rewritten. Editing an entry does not launch it. Play is a separate, confirmed action.
 
 ## Compose Inspector
 
@@ -164,7 +164,7 @@ Search `t:Entry` or open **Application Entries** in the App package. Choose or d
 6. Click **Review** to compare the planned Rust and Cargo edits. Green `+` and red `-` lines show additions and removals; long unchanged runs are collapsed. **Back** returns to the draft without writing. **Apply** rechecks the plan against the reviewed file contents, writes and rescans. If a file changed, resolve the conflict and refresh rather than overwriting the external edit.
 7. Check `git diff` and run `cargo check --workspace` in the edited workspace. The editor does not compile or execute the target application. Removed systems and schedules do not automatically remove dependencies.
 
-Expand **Runtime** to choose **Manual** (no frame driver), **Event** (`Runtime::default()`) or **Fixed** and a positive frame rate. The async executor is independent and requires the `async` feature. Removing the driver preserves written schedules; omitted runtime phases no longer run. Enabling it requires a compatible schedule order.
+Expand **Runtime** to choose **Manual** (no frame driver), **Event** (`Runtime::default()`) or **Fixed** and a positive frame rate. The async executor is independent and requires a direct `sekaio-async-runtime` dependency. Removing the driver preserves written schedules; omitted runtime phases no longer run. Enabling it requires a compatible schedule order.
 
 Expand **Resources** to add, edit, reorder or remove initialization expressions such as `Config::default()`. Confirm field edits to put them in the same draft as schedule changes. The syntax checker does not resolve types or add imports, dependencies or features for these expressions. Only use trusted code. **Schedules** and individual blocks can also be collapsed. Maximize Inspector for more space when reviewing long paths and diffs.
 

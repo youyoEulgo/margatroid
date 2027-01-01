@@ -639,7 +639,17 @@ pub fn plan_dependencies(
     owner: &str,
     packages: &[String],
 ) -> Result<Option<Change>, String> {
-    if packages.is_empty() {
+    plan_with_plugins(w, owner, packages, false, false)
+}
+
+pub(crate) fn plan_with_plugins(
+    w: &Workspace,
+    owner: &str,
+    packages: &[String],
+    runtime: bool,
+    executor: bool,
+) -> Result<Option<Change>, String> {
+    if packages.is_empty() && !runtime && !executor {
         return Ok(None);
     }
     let meta = w.metadata.as_ref().ok_or("Reload workspace metadata")?;
@@ -647,6 +657,34 @@ pub fn plan_dependencies(
     let role = member_role(owner).map_err(|e| e.to_string())?;
     if !matches!(role, Role::Plugin | Role::Compose) {
         return Err("Expected a Plugin or Compose package".into());
+    }
+    let mut plugins = vec![];
+    for (needed, name) in [
+        (runtime, "sekaio-runtime"),
+        (executor, "sekaio-async-runtime"),
+    ] {
+        if !needed {
+            continue;
+        }
+        if role != Role::Compose {
+            return Err("Expected a Compose package".into());
+        }
+        if owner.dependencies.iter().any(|d| {
+            d.name == name && d.kind == DependencyKind::Normal && !d.optional && d.target.is_none()
+        }) {
+            continue;
+        }
+        if owner.dependencies.iter().any(|d| {
+            d.name == name || rust_name(d.rename.as_deref().unwrap_or(&d.name)) == rust_name(name)
+        }) {
+            return Err(format!(
+                "Expected an unconditional normal dependency on {name}"
+            ));
+        }
+        plugins.push(name);
+    }
+    if packages.is_empty() && plugins.is_empty() {
+        return Ok(None);
     }
     let root = meta.workspace_root.as_std_path();
     let path = owner.manifest_path.as_std_path();
@@ -670,7 +708,45 @@ pub fn plan_dependencies(
             return Err(format!("Conflicting new dependency: {name}"));
         }
         let dir = p.manifest_path.as_std_path().parent().unwrap();
-        entries.push((name, relative(path.parent().unwrap(), dir)?));
+        let mut spec = InlineTable::new();
+        spec.insert("path", relative(path.parent().unwrap(), dir)?.into());
+        entries.push((name.as_str(), toml_edit::Value::from(spec)));
+    }
+    if !plugins.is_empty() {
+        let root_doc = read(&root.join("Cargo.toml"))?
+            .parse::<DocumentMut>()
+            .map_err(|e| e.to_string())?;
+        let workspace = root_doc.get("workspace");
+        let foundation = doc
+            .get("dependencies")
+            .and_then(|deps| deps.get("sekaio"))
+            .ok_or("Missing sekaio dependency")?;
+        for name in plugins {
+            if !reserved.insert(rust_name(name)) {
+                return Err(format!("Conflicting new dependency: {name}"));
+            }
+            let spec = crate::scaffold::plugin_dependency(
+                root,
+                workspace,
+                path.parent().unwrap(),
+                foundation,
+                name,
+            )?;
+            if let Some(path_spec) = spec
+                .as_inline_table()
+                .and_then(|table| table.get("path"))
+                .and_then(toml_edit::Value::as_str)
+            {
+                let manifest = path.parent().unwrap().join(path_spec).join("Cargo.toml");
+                if !manifest.is_file() {
+                    return Err(format!(
+                        "Missing {}; define {name} in [workspace.dependencies]",
+                        manifest.display()
+                    ));
+                }
+            }
+            entries.push((name, spec));
+        }
     }
     // Catch newly inherited, renamed, target-specific or optional dependencies,
     // not just exact keys in the local [dependencies] table. No build/resolve.
@@ -691,12 +767,10 @@ pub fn plan_dependencies(
         .or_insert(toml_edit::Item::Table(Table::new()))
         .as_table_mut()
         .ok_or("Expected a [dependencies] table")?;
-    for (name, rel) in entries {
+    for (name, spec) in entries {
         if deps.contains_key(name) {
             return Err(format!("Refusing to replace dependency {name}"));
         }
-        let mut spec = InlineTable::new();
-        spec.insert("path", rel.into());
         deps.insert(name, toml_edit::value(spec));
     }
     let after = doc.to_string();

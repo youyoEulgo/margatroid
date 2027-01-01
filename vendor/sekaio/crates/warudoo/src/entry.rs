@@ -41,7 +41,6 @@ pub struct Entry {
     pub builders: Vec<Builder>,
     pub current: Option<usize>,
     pub runtime: bool,
-    pub api: Option<String>,
     before: String,
 }
 
@@ -124,7 +123,7 @@ fn builders(w: &Workspace, app: &Package) -> Vec<Builder> {
                 continue;
             }
             let name = c.name;
-            let expected = quote::quote!(pub fn build_app() -> sekaio::App { #name::build() });
+            let expected = quote::quote!(pub fn build_app() -> #name { #name::build() });
             let wrapper = ast.items.iter().any(|item| {
                 let syn::Item::Fn(f) = item else { return false };
                 if f.sig.ident != "build_app" {
@@ -145,12 +144,9 @@ fn builders(w: &Workspace, app: &Package) -> Vec<Builder> {
     result
 }
 
-fn render(path: &str, api: Option<&str>) -> String {
-    let (imports, call) = match api {
-        Some(api) => (format!("use {api}::AppRunExt;\n\n"), "run"),
-        None => (String::new(), "tick"),
-    };
-    format!("{imports}fn main() {{\n    let mut app = {path}();\n    app.{call}();\n}}\n")
+fn render(path: &str, runtime: bool) -> String {
+    let call = if runtime { "run" } else { "tick" };
+    format!("fn main() {{\n    let mut app = {path}();\n    app.{call}();\n}}\n")
 }
 
 pub fn documentation<'a>(w: &'a Workspace, i: usize, t: &Target) -> &'a str {
@@ -203,17 +199,9 @@ impl Entry {
             return Err("Read-only: expected an exclusive Rust 2018+ package source.".into());
         }
         let before = read(&w.root, file)?;
-        let api = ["sekaio", "sekaio-runtime"].into_iter().find_map(|name| {
-            let d = app
-                .dependencies
-                .iter()
-                .find(|d| normal(d) && d.name == name)?;
-            ident(d.rename.as_deref().unwrap_or(name))
-        });
         let mut entry = Self {
             file: file.into(),
             before,
-            api,
             builders: builders(w, app),
             current: None,
             runtime: false,
@@ -224,27 +212,21 @@ impl Entry {
 
     fn recognize(&mut self) -> Result<(), String> {
         let s = self.before[doc_prefix(&self.before).len()..].trim();
-        let scaffold = include_str!("../templates/app.rs.in");
-        if s.replace("\r\n", "\n") == scaffold.trim() {
-            return Ok(());
-        }
         // Token streams omit comments; do not silently remove even a single user note.
         if s.contains('/') {
             return Err(CUSTOM.into());
         }
         let source = tokens(s).ok_or(CUSTOM)?;
-        if Some(&source) == tokens("fn main() {}").as_ref()
-            || Some(&source) == tokens(scaffold).as_ref()
-        {
+        if Some(&source) == tokens(include_str!("../templates/app.rs.in")).as_ref() {
             return Ok(());
         }
         for b in &self.builders {
             let alias = b.path.split("::").next().unwrap();
-            for api in std::iter::once(None).chain(self.api.as_deref().map(Some)) {
-                let matches = |path| tokens(&render(path, api)).as_ref() == Some(&source);
+            for runtime in [false, true] {
+                let matches = |path| tokens(&render(path, runtime)).as_ref() == Some(&source);
                 if matches(&b.path) || (b.wrapper && matches(&format!("{alias}::build_app"))) {
                     self.current = Some(b.index);
-                    self.runtime = api.is_some();
+                    self.runtime = runtime;
                     return Ok(());
                 }
             }
@@ -258,17 +240,10 @@ impl Entry {
             .iter()
             .find(|b| b.index == index)
             .ok_or("Add the Compose package in Package → Dependencies + first.")?;
-        let api = if runtime {
-            if !b.runtime {
-                return Err("Configure Runtime in the composition first.".into());
-            }
-            Some(self.api.as_deref().ok_or(
-                "Runtime needs AppRunExt. Add sekaio or sekaio-runtime in Package → Dependencies +.",
-            )?)
-        } else {
-            None
-        };
-        let mut after = render(&b.path, api);
+        if runtime && !b.runtime {
+            return Err("Configure Runtime in the composition first.".into());
+        }
+        let mut after = render(&b.path, runtime);
         if self.before.contains("\r\n") {
             after = after.replace('\n', "\r\n");
         }
@@ -416,7 +391,6 @@ edition='2024'
 role='app'
 [dependencies]
 play-game={package='game',path='../game'}
-engine={package='sekaio',version='1'}
 "#,
         )
         .unwrap();
@@ -460,7 +434,7 @@ engine={package='sekaio',version='1'}
         assert_eq!(e.builders.len(), 2);
         assert!(e.plan(&w.root, 1, true).is_err());
         let review = e.plan(&w.root, 0, true).unwrap();
-        assert!(review.after.contains("use engine::AppRunExt;"));
+        assert!(review.after.starts_with("fn main()"));
         assert!(review.after.contains("play_game::Game::build()"));
         assert!(review.after.contains("app.run();"));
         apply(&w, 0, target, 0, true, &review).unwrap();
@@ -469,7 +443,6 @@ engine={package='sekaio',version='1'}
         let tick = e.plan(&w.root, 1, false).unwrap();
         assert!(tick.after.contains("play_game::Manual::build()"));
         assert!(tick.after.contains("app.tick();"));
-        assert!(!tick.after.contains("AppRunExt"));
     }
 
     #[test]
@@ -514,7 +487,9 @@ engine={package='sekaio',version='1'}
         let review = e.plan(&w.root, 0, true).unwrap();
         let manifest = &w.members[0].manifest;
         let content = fs::read_to_string(manifest).unwrap();
-        fs::write(manifest, content.split("engine=").next().unwrap()).unwrap();
+        let lib = w.root.join("game/src/lib.rs");
+        let source = fs::read_to_string(&lib).unwrap();
+        fs::write(&lib, source.replace("runtime { Runtime::default(), }", "")).unwrap();
         assert!(apply(&w, 0, target, 0, true, &review).is_err());
         fs::write(manifest, content.replace("path=", "optional=true,path=")).unwrap();
         fs::write(&e.file, "fn main() {}").unwrap();

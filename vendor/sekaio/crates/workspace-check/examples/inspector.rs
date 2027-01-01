@@ -23,21 +23,18 @@ fn initialize(world: &mut World) {
 }
 
 fn main() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(Startup, initialize)
-        .add_system(Update, increment);
-    app.world_mut().insert_resource(Counter(0));
-    let inspector = app.attach_inspector(true).unwrap();
+    compose! { pub Demo { runtime {Runtime::default()} resources {Counter(0)} schedules {Startup {initialize} Update {increment}} } }
+    let mut app = Demo::build();
+    let inspector = app.driver_mut().attach_inspector(true).unwrap();
     let wake = app
         .world()
-        .get_resource::<sekaio::RuntimeHandle>()
+        .get_resource::<sekaio_runtime::RuntimeHandle>()
         .unwrap()
         .clone();
     let done = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&done);
     let runtime = std::thread::spawn(move || app.run_until(|| stop.load(Ordering::Acquire)));
-    use InspectorCommand::{Snapshot, Step};
+    use sekaio_runtime::InspectorCommand::{Snapshot, Step};
     for command in [Snapshot, Step, Step] {
         let reply = inspector
             .request(command)

@@ -116,19 +116,19 @@ fn host_dependency(w: &Workspace, owner: usize, d: &Dependency) -> Result<Inline
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| e.to_string())?;
         if root.contains_key("patch") || root.contains_key("replace") {
-            return Err("Cannot verify a patched remote facade for the debug host".into());
+            return Err("Cannot verify a patched remote runtime for the debug host".into());
         }
         let key = d.rename.as_deref().unwrap_or(&d.name);
         let (_, doc) = manifest::read(w, owner)?;
         let spec = doc
             .get("dependencies")
             .and_then(|deps| deps.get(key))
-            .ok_or("Missing facade dependency")?;
+            .ok_or("Missing runtime dependency")?;
         let spec = if spec.get("workspace").and_then(|v| v.as_bool()) == Some(true) {
             root.get("workspace")
                 .and_then(|ws| ws.get("dependencies"))
                 .and_then(|deps| deps.get(key))
-                .ok_or("Missing workspace facade dependency")?
+                .ok_or("Missing workspace runtime dependency")?
         } else {
             spec
         };
@@ -142,16 +142,16 @@ fn host_dependency(w: &Workspace, owner: usize, d: &Dependency) -> Result<Inline
                 }
             }
             if !table.contains_key("git") {
-                return Err("Missing facade Git URL".into());
+                return Err("Missing runtime Git URL".into());
             }
         } else if !d.source.as_ref().is_some_and(|s| s.is_crates_io()) {
-            return Err("Unsupported facade registry for the debug host".into());
+            return Err("Unsupported runtime registry for the debug host".into());
         }
         table.insert("version", Value::from(d.req.to_string()));
     }
     table.insert("default-features", Value::from(d.uses_default_features));
     let mut features: Array = d.features.iter().map(String::as_str).collect();
-    if d.name == "sekaio" {
+    if d.name == "sekaio-runtime" && !d.features.iter().any(|f| f == "debug-ipc") {
         features.push("debug-ipc");
     }
     table.insert("features", Value::Array(features));
@@ -219,7 +219,7 @@ fn plan(w: &Workspace, i: usize, target: usize) -> Result<Plan<'_>, String> {
         return Err("Missing Compose library".into());
     }
     let library = host_dependency(w, i, dep)?;
-    let api = host_dependency(w, owner, dependency(compose, "sekaio")?)?;
+    let runtime = host_dependency(w, owner, dependency(compose, "sekaio-runtime")?)?;
     let (_, builder) = b.path.split_once("::").ok_or("Invalid Compose builder")?;
     plan.host = Some(Host {
         manifest: format!(
@@ -230,7 +230,7 @@ version = "0.0.0"
 edition = "2024"
 [dependencies]
 play_compose = {library}
-sekaio = {api}
+sekaio-runtime = {runtime}
 "#
         ),
         builder: builder.to_owned(),
@@ -260,11 +260,10 @@ impl Host {
         fs::write(
             path.join("src/main.rs"),
             format!(
-                r#"use sekaio::AppRunExt;
-fn main() -> std::io::Result<()> {{
+                r#"fn main() -> std::io::Result<()> {{
     let socket = std::path::PathBuf::from(std::env::var_os("{SOCKET}").expect("missing debug socket"));
     let mut app = play_compose::{}();
-    let connection = sekaio::debug::connect(&mut app, &socket, false)?;
+    let connection = sekaio_runtime::debug::connect(app.driver_mut(), &socket, false)?;
     app.run_until(|| connection.is_finished());
     connection.close()
 }}
@@ -452,11 +451,11 @@ mod tests {
     fn scaffold_project() -> (TempDir, Workspace, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let facade = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let foundation = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
             .unwrap();
-        fs::write(root.join("Cargo.toml"), format!("[workspace]\nmembers=[]\nresolver='3'\n[workspace.dependencies]\nsekaio={{path={}}}\n", Value::from(facade.to_str().unwrap()))).unwrap();
+        fs::write(root.join("Cargo.toml"), format!("[workspace]\nmembers=[]\nresolver='3'\n[workspace.dependencies]\nsekaio={{path={}}}\n", Value::from(foundation.to_str().unwrap()))).unwrap();
         scaffold::create(Kind::Application, &root, Path::new("apps"), "demo").unwrap();
         let w = Workspace::load(&root).unwrap();
         let (i, _) = w.entries[0];
@@ -468,10 +467,19 @@ mod tests {
     fn runtime_template_and_source_guards() {
         let (_dir, w, main) = scaffold_project();
         let (i, t) = w.entries[0];
-        let manifest = &w.members[i].manifest;
-        let text = fs::read_to_string(manifest).unwrap();
-        fs::write(manifest, format!("{text}\nsekaio.workspace = true\n")).unwrap();
-        let w = Workspace::load(&w.root).unwrap();
+        let host = plan(&w, i, t).unwrap().host.unwrap();
+        let manifest = host.manifest.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(manifest["dependencies"].get("sekaio").is_none());
+        assert_eq!(
+            manifest["dependencies"]["sekaio-runtime"]["features"][0].as_str(),
+            Some("debug-ipc")
+        );
+        let dir = host.write(&w.root).unwrap();
+        let source = fs::read_to_string(dir.path().join("src/main.rs")).unwrap();
+        assert!(
+            source.contains("sekaio_runtime::debug::connect(app.driver_mut(), &socket, false)?")
+        );
+        assert!(source.contains("app.run_until("));
         let entry = entry::Entry::inspect(&w, i, t).unwrap();
         let runtime = entry.plan(&w.root, entry.current.unwrap(), true).unwrap();
         fs::write(&main, runtime.after).unwrap();

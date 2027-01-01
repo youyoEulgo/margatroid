@@ -21,6 +21,7 @@ To use this checkout from another Rust project, add a local dependency. Adjust t
 ```toml
 [dependencies]
 sekaio = { path = "../sekaio" }
+sekaio-runtime = { path = "../sekaio/crates/runtime" } # composition only
 ```
 
 ### A two-tick application
@@ -45,12 +46,15 @@ fn display(world: &mut World) {
     }
 }
 
-fn main() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(Startup, greet)
-        .add_system(Update, display);
+compose! {
+    pub Greetings {
+        runtime { Runtime::default() }
+        schedules { Startup { greet } Update { display } }
+    }
+}
 
+fn main() {
+    let mut app = Greetings::build();
     app.tick(); // Queues Greeting. Nothing is printed yet.
     app.tick(); // Prints: Hello from Sekaio!
 }
@@ -66,7 +70,7 @@ fn main() {
 | `Runtime::default()` + `app.run()` | Runs an initial tick, then sleeps when the event queue is empty. | Applications that wait for input |
 | `Runtime::fixed(60)` + `app.run()` | Drives ticks at a configured rate, even without events. | Simulations and continuous updates |
 
-Install the chosen runtime before the first tick. For the two automatic modes, replace the manual `tick()` calls above with `app.run()`. An `always` system runs whenever its schedule runs; it does not wake a sleeping runtime. Use `RuntimeEventSender` to send events from another thread and wake the loop.
+Select the runtime in `compose!`. For the two automatic modes, replace the manual `tick()` calls above with `app.run()`. An `always` system runs whenever its schedule runs; it does not wake a sleeping runtime. Use `RuntimeEventSender` to send events from another thread and wake the loop.
 
 ## Explore and debug with Warudoo
 
@@ -95,7 +99,7 @@ cargo run --locked --example inspector --features inspector
 cargo run --locked --example debug_ipc --features debug-ipc
 ```
 
-The `inspector` feature enables frame inspection and timing. `debug-ipc` includes `inspector` and adds the Unix transport. Neither is enabled by default. The default `async` feature makes the Tokio executor available; it starts only when explicitly installed.
+The `inspector` feature enables frame inspection and timing. `debug-ipc` includes `inspector` and adds the Unix transport. Neither is enabled by default. Enable `debug-ipc` on `sekaio-runtime`. Add `sekaio-async-runtime` to the composition for the optional Tokio executor.
 
 ## Documentation
 

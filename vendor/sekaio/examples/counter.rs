@@ -33,10 +33,18 @@ fn report(world: &mut World) {
     }
 }
 
+#[derive(Schedule)]
+#[sekaio(recurring)]
+struct Step;
+
+compose! {
+    pub Demo {
+        schedules { Step { increment, report } }
+    }
+}
+
 fn main() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(Update, increment).add_system(Update, report);
+    let mut app = Demo::build();
     let id = app.world_mut().spawn();
     app.world_mut().insert_component(id, Counter(0));
     app.world().emit_event(Increment(id));

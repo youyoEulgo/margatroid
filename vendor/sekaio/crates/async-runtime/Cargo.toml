@@ -8,6 +8,6 @@ license.workspace = true
 role = "plugin"
 
 [dependencies]
-sekaio-core = { version = "0.1.0-dev", path = "../core" }
+sekaio-async-runtime-core = { version = "0.1.0-dev", path = "../async-runtime-core" }
 tokio = { workspace = true }
 tracing = "0.1"

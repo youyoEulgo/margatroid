@@ -9,6 +9,11 @@ role = "plugin"
 
 [dependencies]
 sekaio-core = { version = "0.1.0-dev", path = "../core" }
+sekaio-runtime-core = { version = "0.1.0-dev", path = "../runtime-core" }
 
 [features]
 inspector = ["sekaio-core/inspector"]
+debug-ipc = ["inspector", "dep:sekaio-debug-protocol"]
+
+[target.'cfg(unix)'.dependencies]
+sekaio-debug-protocol = { path = "../debug-protocol", version = "0.1.0-dev", optional = true }

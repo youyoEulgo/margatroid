@@ -1,4 +1,4 @@
-use sekaio::{system, App, Event, Resource, Runtime, Update, World};
+use sekaio::{system, App, Event, Resource, Schedule, World};
 use std::{hint::black_box, time::Instant};
 
 const SYSTEMS: usize = 64;
@@ -27,17 +27,18 @@ fn accumulate<const CHANNEL: usize>(world: &mut World) {
 }
 
 fn measure(name: &str, registered: usize, active: usize, batch: u64) {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.world_mut().insert_resource(Totals::default());
+    let mut world = World::new();
+    world.insert_resource(Totals::default());
+    let mut schedule = Schedule::new("update");
     // Keep the schedule size fixed for sparse and dense activation.
     for _ in 0..active {
-        app.add_system(Update, system(accumulate::<0>).on::<Delta<0>>());
+        schedule.add_system(system(accumulate::<0>).on::<Delta<0>>());
     }
     for _ in active..registered {
-        app.add_system(Update, system(accumulate::<1>).on::<Delta<1>>());
+        schedule.add_system(system(accumulate::<1>).on::<Delta<1>>());
     }
 
+    let mut app = App::from_parts(world, vec![schedule]);
     let tick = |app: &mut App| {
         for value in 1..=batch {
             app.world().emit_event(Delta::<0>(black_box(value)));

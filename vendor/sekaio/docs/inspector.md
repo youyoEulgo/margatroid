@@ -6,10 +6,10 @@ Run `cargo run --example inspector --features inspector` for a paused, event-dri
 
 `app.inspect_frame()` returns an owned `FrameInspection`. Call it between ticks; it does not advance the simulation or remove queued events. It works without a frame driver. `app.assembly()` describes registrations, including systems that did not run. The snapshot describes the last tick and the current state, which may have changed since that tick.
 
-- `entities` includes live IDs with generations and attached components. `resources` includes values currently stored in the world. The runtime driver temporarily owns its private control resource while running.
+- `entities` includes live IDs with generations and attached components. `resources` includes values currently stored in the world. The host keeps both controllers outside the World.
 - Concrete derived types render only fields marked `#[sekaio(inspect)]` or `#[sekaio(inspect_with = path)]`. Unmarked values still have a type name. For generic types and manual `Inspect` implementations, register each concrete type with `app.world_mut().inspect_type::<MyType<u32>>()`. Renderers run on the app thread outside the queue lock. Keep them fast, side-effect free and free of secrets, including nested Debug output.
 - `delivered` contains the current event batch grouped by type. `pending` preserves queue order and exposes types, not payloads. The entire pending batch is due on the next tick.
-- `executed` contains completed top-level system calls in order, with elapsed wall time, schedule name and registration index. The World snapshot contains only the latest tick. Standalone `Schedule::run` calls are not separate App records.
+- `executed` contains completed top-level system calls in order, with elapsed wall time, schedule name and registration index. The World snapshot contains only the latest tick.
 - `next_tick` predicts the systems activated by the sampled queue. It is not a guarantee: new events can arrive, and an idle event-driven loop sleeps rather than ticking. One-shot schedules disappear from predictions after their first run.
 
 ## Tick history
@@ -20,7 +20,7 @@ Each record includes wall time around the full `App::tick()`, counts, the slowes
 
 ## Controlling a running loop
 
-Install `Runtime`, then call `app.attach_inspector(true)` to start paused or `false` to start running. Drive `app.run()` or `app.run_until(...)` on the application thread. Send commands via the returned `InspectorHandle` from another thread. The request queue holds 16 entries; `request` does not block and returns a receiver per accepted command. Use `recv_timeout` to avoid waiting indefinitely on stopped or busy applications. Dropping the reply receiver does not cancel the command.
+On a driven host call `app.driver_mut().attach_inspector(true)` to start paused or `false` to start running. Drive `app.run()` or `app.run_until(...)` on the application thread. Send commands via the returned `InspectorHandle` from another thread. The request queue holds 16 entries; `request` does not block and returns a receiver per accepted command. Use `recv_timeout` to avoid waiting indefinitely on stopped or busy applications. Dropping the reply receiver does not cancel the command.
 
 | Command | Reply boundary |
 | --- | --- |

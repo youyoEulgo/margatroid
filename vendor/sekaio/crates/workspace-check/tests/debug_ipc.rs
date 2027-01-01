@@ -1,10 +1,11 @@
 #![cfg(all(unix, feature = "debug-ipc"))]
-use sekaio::{
+use sekaio::prelude::*;
+use sekaio_runtime::{
     debug::{
         self,
         protocol::{Command, Endpoint},
     },
-    prelude::*,
+    *,
 };
 use std::{
     path::Path,
@@ -28,12 +29,12 @@ fn remote_application() {
     let Some(path) = std::env::var_os("SEKAIO_TEST_IPC") else {
         return;
     };
-    let mut app = App::new();
+    let mut world = World::new();
     let ticks = Arc::new(AtomicUsize::new(0));
     let steps = ticks.clone();
-    Runtime::default().install(&mut app);
-    app.add_system(
-        Update,
+    let mut driver = Runtime::default().start(&mut world);
+    let mut update = Schedule::new(Update);
+    update.add_system(
         system(move |w| {
             let n = steps.fetch_add(1, Ordering::Relaxed) + 1;
             w.get_resource_mut::<Count>().unwrap().0 = n;
@@ -43,13 +44,13 @@ fn remote_application() {
         })
         .on::<UpdateRequested>(),
     );
-    let world = app.world_mut();
     world.insert_resource(Count(0));
     let id = world.spawn();
     world.insert_component(id, Position(17, "not exported".into()));
     world.emit_event(UpdateRequested(42));
-    let connection = debug::connect(&mut app, Path::new(&path), true).unwrap();
-    app.run_until(|| ticks.load(Ordering::Relaxed) >= 3);
+    let mut app = App::from_parts(world, vec![update]);
+    let connection = debug::connect(&mut driver, Path::new(&path), true).unwrap();
+    driver.run_until(&mut app, || ticks.load(Ordering::Relaxed) >= 3);
     assert_eq!(
         app.world().get_component::<Position>(id).unwrap().1,
         "not exported"

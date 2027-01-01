@@ -69,6 +69,17 @@ fn report(c: &Change, apply: bool) -> Value {
     super::change(&c.path, &c.before, &c.after, apply)
 }
 
+pub(super) fn finish(plan: crate::draft::Plan, apply: bool) -> Result<Value, String> {
+    if apply {
+        plan.apply()?;
+    }
+    let source = report(&plan.source, apply);
+    Ok(match plan.manifest {
+        Some(m) => json!({"changes":[source, report(&m, apply)], "applied":apply}),
+        None => source,
+    })
+}
+
 fn compose(
     w: &Workspace,
     args: &[&str],
@@ -121,8 +132,9 @@ fn compose(
         }
         return Ok(json!({"changes":changes,"applied":apply}));
     }
-    let mut slots = a.schedules.clone();
-    let mut setup = a.setup.clone();
+    let mut draft = crate::draft::Draft::new(a);
+    let slots = &mut draft.slots;
+    let setup = &mut draft.setup;
     match (op, rest) {
         ("add-resource", [expr]) => {
             assembly::validate_resource(expr)?;
@@ -146,29 +158,29 @@ fn compose(
                 _ => reorder(&mut setup.resources, i, rest[1])?,
             }
         }
-        ("runtime", options) => runtime(&mut setup, options)?,
+        ("runtime", options) => runtime(setup, options)?,
         ("add-schedule", [label]) => slots.push(Slot {
             label: (*label).into(),
             systems: vec![],
         }),
         ("remove-schedule", [label]) => {
-            let i = schedule(&slots, label)?;
+            let i = schedule(slots, label)?;
             if !slots[i].systems.is_empty() {
                 return Err("Remove the systems before removing their schedule".into());
             }
             slots.remove(i);
         }
         ("move-schedule" | "reorder-schedule", [label, position]) => {
-            let i = schedule(&slots, label)?;
-            reorder(&mut slots, i, position)?;
+            let i = schedule(slots, label)?;
+            reorder(slots, i, position)?;
         }
         ("add-system", [label, system]) => {
-            let i = schedule(&slots, label)?;
+            let i = schedule(slots, label)?;
             slots[i].systems.push((*system).into());
         }
         ("remove-system", [label, system])
         | ("move-system" | "reorder-system", [label, system, _]) => {
-            let i = schedule(&slots, label)?;
+            let i = schedule(slots, label)?;
             let systems = &mut slots[i].systems;
             let j = systems
                 .iter()
@@ -182,14 +194,11 @@ fn compose(
         }
         _ => return Err(HELP.into()),
     }
-    let change = assembly::plan_setup(a, &slots, &setup)?;
-    if change.before == change.after {
+    let plan = draft.plan(w, a)?;
+    if plan.source.before == plan.source.after && plan.manifest.is_none() {
         return Err("Composition already matches this selection".into());
     }
-    if apply {
-        change.commit()?;
-    }
-    Ok(report(&change, apply))
+    finish(plan, apply)
 }
 
 fn schedule(slots: &[Slot], label: &str) -> Result<usize, String> {
@@ -286,7 +295,7 @@ fn entries(
             json!({"package":a.package,"name":a.name,"path":b.path,"runtime":b.runtime,"current":e.current == Some(b.index)})
         }).collect();
         return Ok(
-            json!({"docs":entry::documentation(w,i,selected),"package":owner,"target":target,"file":e.file,"runtime":e.runtime,"api":e.api,"builders":builders}),
+            json!({"docs":entry::documentation(w,i,selected),"package":owner,"target":target,"file":e.file,"runtime":e.runtime,"builders":builders}),
         );
     }
     let (name, runtime) = match (op, rest) {
@@ -346,7 +355,11 @@ mod tests {
         .unwrap();
         for (name, role, deps) in [
             ("app", "app", "[dependencies]\ngame={path='../game'}"),
-            ("game", "compose", ""),
+            (
+                "game",
+                "compose",
+                "[dependencies]\nsekaio='1'\nsekaio-runtime='1'",
+            ),
         ] {
             fs::create_dir_all(root.join(name).join("src")).unwrap();
             fs::write(root.join(name).join("Cargo.toml"), format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n[package.metadata.sekaio]\nrole='{role}'\n{deps}\n")).unwrap();

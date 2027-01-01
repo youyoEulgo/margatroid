@@ -28,7 +28,7 @@ fn appearance(kind: Kind) -> (&'static str, Icon, u32, &'static str, &'static st
             Icon::Graph,
             MINT,
             "game_client",
-            "Executable with a minimal, single-tick entry point.",
+            "Executable with a blank entry point.",
         ),
         Kind::Compose => (
             "Compose",

@@ -1,6 +1,6 @@
-use sekaio_async_runtime::AsyncRuntime;
-use sekaio_core::{App, Event};
-use sekaio_runtime::{Runtime, WorldEventExt};
+use sekaio_async_runtime::{AsyncRuntime, AsyncRuntimeHandle, AsyncRuntimeState};
+use sekaio_core::{App, Event, World};
+use sekaio_runtime::*;
 
 struct Progress(u32);
 impl Event for Progress {}
@@ -10,13 +10,15 @@ impl Event for OperationFinished {}
 
 #[test]
 fn owned_future_sends_result_and_progress_as_events() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
+    let mut world = World::new();
+    let _driver = Runtime::default().start(&mut world);
+    let (executor, _controller) = AsyncRuntime::start().unwrap();
+    world.insert_resource(executor);
+    let mut app = App::from_parts(world, vec![]);
 
     let events = app.world().event_sender();
     app.world()
-        .get_resource::<sekaio_async_runtime::AsyncRuntimeHandle>()
+        .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             events.send_event(Progress(50));
@@ -55,13 +57,15 @@ fn owned_future_sends_result_and_progress_as_events() {
 
 #[test]
 fn task_context_is_captured_by_the_caller() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
+    let mut world = World::new();
+    let _driver = Runtime::default().start(&mut world);
+    let (executor, _controller) = AsyncRuntime::start().unwrap();
+    world.insert_resource(executor);
+    let mut app = App::from_parts(world, vec![]);
     let events = app.world().event_sender();
     let value = 21;
     app.world()
-        .get_resource::<sekaio_async_runtime::AsyncRuntimeHandle>()
+        .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             events.send_event(OperationFinished(Ok(value * 2)));
@@ -90,12 +94,9 @@ fn task_context_is_captured_by_the_caller() {
 
 #[test]
 fn executor_runs_without_a_main_loop_or_event_runtime() {
-    let mut app = App::new();
-    AsyncRuntime::install(&mut app);
+    let (executor, _controller) = AsyncRuntime::start().unwrap();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    app.world()
-        .get_resource::<sekaio_async_runtime::AsyncRuntimeHandle>()
-        .unwrap()
+    executor
         .spawn(async move {
             sender.send(42).unwrap();
         })
@@ -109,25 +110,42 @@ fn executor_runs_without_a_main_loop_or_event_runtime() {
 }
 
 #[test]
-#[should_panic(expected = "AsyncRuntime is already installed")]
-fn executor_rejects_duplicate_installation() {
-    let mut app = App::new();
-    AsyncRuntime::install(&mut app);
-    AsyncRuntime::install(&mut app);
+fn independent_executors_do_not_share_shutdown() {
+    let (first, mut controller) = AsyncRuntime::start().unwrap();
+    let (second, _other_controller) = AsyncRuntime::start().unwrap();
+    controller.begin_drain();
+    assert_ne!(first.state(), AsyncRuntimeState::Running);
+    assert_eq!(second.state(), AsyncRuntimeState::Running);
+    second.spawn(async {}).unwrap();
 }
 
 #[test]
-fn neither_runtime_can_be_installed_after_startup() {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    let mut app = App::new();
+#[should_panic(expected = "Runtime is already installed")]
+fn world_rejects_a_second_frame_driver() {
+    let mut world = World::new();
+    let _first = Runtime::default().start(&mut world);
+    let _second = Runtime::default().start(&mut world);
+}
+
+#[test]
+fn starting_runtimes_does_not_supply_schedules_or_insert_an_executor() {
+    let mut world = World::new();
+    let _driver = Runtime::default().start(&mut world);
+    let (executor, _controller) = AsyncRuntime::start().unwrap();
+    let mut app = App::from_parts(world, vec![]);
     app.tick();
-    assert!(catch_unwind(AssertUnwindSafe(|| Runtime::default().install(&mut app))).is_err());
-    assert!(catch_unwind(AssertUnwindSafe(|| AsyncRuntime::install(&mut app))).is_err());
-    assert!(!app.contains_schedule(sekaio_runtime::Update));
-    assert!(!app
-        .world()
-        .contains_resource::<sekaio_runtime::RuntimeHandle>());
-    assert!(!app
-        .world()
-        .contains_resource::<sekaio_async_runtime::AsyncRuntimeHandle>());
+    assert!(!app.contains_schedule(Startup));
+    assert!(!app.contains_schedule(PreUpdate));
+    assert!(!app.contains_schedule(Update));
+    assert!(!app.contains_schedule(PostUpdate));
+    assert!(app.world().contains_resource::<RuntimeHandle>());
+    assert!(!app.world().contains_resource::<AsyncRuntimeHandle>());
+    app.world_mut().insert_resource(executor);
+    assert_eq!(
+        app.world()
+            .get_resource::<AsyncRuntimeHandle>()
+            .unwrap()
+            .state(),
+        AsyncRuntimeState::Running
+    );
 }

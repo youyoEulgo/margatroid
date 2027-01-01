@@ -283,7 +283,8 @@ mod tests {
     #[test]
     fn counter_queries_keep_target_identity() {
         let w = Workspace::load(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let query = |cmd: &str, arg: &str| run(&w, &[cmd.into(), arg.into()], Some("sekaio"));
+        // The counter and inspector examples now live in different packages.
+        let query = |cmd: &str, arg: &str| run(&w, &[cmd.into(), arg.into()], None);
         let systems = query("list", "systems").unwrap();
         let inc = systems
             .as_array()

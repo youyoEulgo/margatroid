@@ -35,7 +35,7 @@ impl Role {
         match dependency {
             Foundation => true,
             Core => matches!(self, Plugin | Compose | App),
-            Plugin => matches!(self, Compose | App),
+            Plugin => self == Compose,
             Compose => self == App,
             App => false,
         }
@@ -139,23 +139,81 @@ pub fn analyze(meta: &Metadata) -> Report {
             )),
         }
     }
+    // --no-deps omits packages in separate workspaces. Read role declarations
+    // directly, without resolving features or executing external build scripts.
+    let mut external = HashMap::new();
+    for dep in members.iter().flat_map(|p| &p.dependencies) {
+        let Some(path) = dep.path.as_ref() else {
+            continue;
+        };
+        let dir = directory(path.as_std_path());
+        if roles.contains_key(&dir) || external.contains_key(&dir) {
+            continue;
+        }
+        let file = dir.join("Cargo.toml");
+        report.manifests.push(file.clone());
+        let role = match external_role(&file) {
+            Ok(role) => role,
+            Err(e) => {
+                report.errors.push(format!("{}: {e}", file.display()));
+                None
+            }
+        };
+        external.insert(dir, role);
+    }
+    report.manifests.sort();
+    report.manifests.dedup();
     for &(pkg, role) in roles.values() {
-        check_edges(pkg, role, &roles, &mut report);
+        check_edges(pkg, role, &roles, &external, &mut report);
     }
     report.errors.sort();
     report.violations.sort();
     report
 }
 
+fn external_role(file: &Path) -> Result<Option<Role>, String> {
+    let source = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let doc = source
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    let Some(cfg) = doc
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("sekaio"))
+    else {
+        return Ok(None);
+    };
+    let table = cfg
+        .as_table_like()
+        .ok_or("invalid package.metadata.sekaio")?;
+    if table.iter().any(|(k, _)| k != "role") {
+        return Err("unknown package.metadata.sekaio key".into());
+    }
+    let Some(value) = table.get("role") else {
+        return Ok(Some(Role::Foundation));
+    };
+    serde_json::from_value(serde_json::Value::from(
+        value.as_str().ok_or("expected role name")?,
+    ))
+    .map(Some)
+    .map_err(|e| e.to_string())
+}
+
 fn check_edges(
     pkg: &Package,
     role: Role,
     roles: &HashMap<PathBuf, (&Package, Role)>,
+    external: &HashMap<PathBuf, Option<Role>>,
     report: &mut Report,
 ) {
     for dep in &pkg.dependencies {
         let Some(path) = &dep.path else { continue };
-        let Some(&(other, to)) = roles.get(&directory(path.as_std_path())) else {
+        let dir = directory(path.as_std_path());
+        let Some(to) = roles
+            .get(&dir)
+            .map(|(_, role)| *role)
+            .or_else(|| external.get(&dir).copied().flatten())
+        else {
             continue;
         };
         report.checked_edges += 1;
@@ -176,7 +234,7 @@ fn check_edges(
             "{}: {} ({role:?}) -> {} ({to:?}) [{}] is not allowed",
             pkg.manifest_path,
             pkg.name,
-            other.name,
+            dep.name,
             details.join(", ")
         ));
     }

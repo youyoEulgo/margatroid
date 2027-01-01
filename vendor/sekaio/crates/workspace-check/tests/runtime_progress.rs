@@ -3,11 +3,10 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use sekaio_async_runtime::{
-    AsyncRuntime, AsyncRuntimeError, AsyncRuntimeHandle, AsyncRuntimeSnapshot, AsyncRuntimeState,
-    Reply,
+    AsyncRuntime, AsyncRuntimeError, AsyncRuntimeSnapshot, AsyncRuntimeState, Reply,
 };
-use sekaio_core::{App, Event, World};
-use sekaio_runtime::{AppRunExt, Runtime, WorldEventExt};
+use sekaio_core::{App, Event, Schedule, World};
+use sekaio_runtime::*;
 use tokio::sync::oneshot;
 
 struct Ready;
@@ -15,13 +14,12 @@ impl Event for Ready {}
 
 #[test]
 fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
+    let mut world = World::new();
+    let mut driver = Runtime::default().start(&mut world);
+    let mut update = Schedule::new(Update);
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
-    app.add_system(
-        Runtime::UPDATE,
+    update.add_system(
         sekaio_core::system(move |world: &mut World| {
             if !world.event_reader::<Ready>().is_empty() {
                 seen.store(true, Ordering::Release);
@@ -29,10 +27,11 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
         })
         .on::<Ready>(),
     );
+    let mut app = App::from_parts(world, vec![update]);
     let (release_tx, release_rx) = oneshot::channel();
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let (started_tx, started_rx) = mpsc::sync_channel(1);
-    let executor = app.world().get_resource::<AsyncRuntimeHandle>().unwrap();
+    let (executor, _controller) = AsyncRuntime::start().unwrap();
     executor
         .spawn(async move {
             started_tx.send(()).unwrap();
@@ -46,7 +45,7 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
         sender.send_event(Ready);
     });
     let started = Instant::now();
-    app.run_until(|| stopped.load(Ordering::Acquire));
+    driver.run_until(&mut app, || stopped.load(Ordering::Acquire));
     assert!(started.elapsed() < Duration::from_secs(2));
 
     release_tx.send(()).unwrap();
@@ -56,12 +55,7 @@ fn event_driven_loop_processes_events_while_an_async_task_is_pending() {
 
 #[test]
 fn snapshot_tracks_queued_and_active_work_across_drain() {
-    let mut app = App::new();
-    AsyncRuntime::install(&mut app);
-    let runtime = app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap();
+    let (runtime, mut controller) = AsyncRuntime::start().unwrap();
     let empty = AsyncRuntimeSnapshot {
         state: AsyncRuntimeState::Running,
         queued_tasks: 0,
@@ -90,7 +84,7 @@ fn snapshot_tracks_queued_and_active_work_across_drain() {
         ..empty
     };
     assert_eq!(runtime.snapshot(), busy);
-    runtime.begin_drain();
+    controller.begin_drain();
     assert!(matches!(
         runtime.spawn(async {}),
         Err(AsyncRuntimeError::NotAccepting)
@@ -104,7 +98,7 @@ fn snapshot_tracks_queued_and_active_work_across_drain() {
     );
     release.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !runtime.try_join().unwrap() {
+    while !controller.try_join().unwrap() {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
@@ -123,11 +117,10 @@ fn snapshot_tracks_queued_and_active_work_across_drain() {
 fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
     struct Ask(Reply<u32>);
     impl Event for Ask {}
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    app.add_system(
-        Runtime::UPDATE,
+    let mut world = World::new();
+    let _driver = Runtime::default().start(&mut world);
+    let mut update = Schedule::new(Update);
+    update.add_system(
         sekaio_core::system(|w: &mut World| {
             for ask in w.event_reader::<Ask>() {
                 ask.0.send(42).unwrap();
@@ -136,12 +129,10 @@ fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
         })
         .on::<Ask>(),
     );
+    let mut app = App::from_parts(world, vec![update]);
     let events = app.world().event_sender();
     let (done, rx) = mpsc::channel();
-    let runtime = app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap();
+    let (runtime, mut controller) = AsyncRuntime::start().unwrap();
     assert_eq!(runtime.state(), AsyncRuntimeState::Running);
     runtime
         .spawn(async { panic!("supervised failure") })
@@ -153,30 +144,21 @@ fn drain_rejects_new_work_but_allows_world_replies_and_reaps_panics() {
             done.send(value.await.unwrap()).unwrap();
         })
         .unwrap();
-    runtime.begin_drain();
+    controller.begin_drain();
     assert_eq!(runtime.state(), AsyncRuntimeState::Draining);
     assert!(matches!(
         runtime.spawn(async {}),
         Err(AsyncRuntimeError::NotAccepting)
     ));
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .try_join()
-        .unwrap()
-    {
+    while !controller.try_join().unwrap() {
         assert!(Instant::now() < deadline);
         app.tick();
         std::thread::yield_now();
     }
     assert_eq!(rx.try_recv(), Ok(42));
     assert_eq!(
-        app.world()
-            .get_resource::<AsyncRuntimeHandle>()
-            .unwrap()
-            .snapshot(),
+        runtime.snapshot(),
         AsyncRuntimeSnapshot {
             state: AsyncRuntimeState::Closed,
             queued_tasks: 0,

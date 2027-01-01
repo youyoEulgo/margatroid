@@ -96,6 +96,9 @@ impl Request {
         } else {
             definition::create(w, &self.package, self.kind, &self.name, &options)?
         };
+        if self.kind == "Compose" {
+            return Plan::new_builder(w, &self.package, source);
+        }
         let manifest =
             bindings::plan_dependencies(w, &self.package, &deps.into_iter().collect::<Vec<_>>())?;
         Ok(Plan { source, manifest })

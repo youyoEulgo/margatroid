@@ -4770,11 +4770,8 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 name = "sekaio"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-async-runtime",
  "sekaio-core",
- "sekaio-debug-protocol",
  "sekaio-macros",
- "sekaio-runtime",
 ]
 
 [[package]]
@@ -4784,15 +4781,24 @@ dependencies = [
  "cargo_metadata",
  "serde",
  "serde_json",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]
 name = "sekaio-async-runtime"
 version = "0.1.0-dev"
 dependencies = [
- "sekaio-core",
+ "sekaio-async-runtime-core",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "sekaio-async-runtime-core"
+version = "0.1.0-dev"
+dependencies = [
+ "sekaio-core",
+ "tokio",
 ]
 
 [[package]]
@@ -4840,6 +4846,15 @@ name = "sekaio-runtime"
 version = "0.1.0-dev"
 dependencies = [
  "sekaio-core",
+ "sekaio-debug-protocol",
+ "sekaio-runtime-core",
+]
+
+[[package]]
+name = "sekaio-runtime-core"
+version = "0.1.0-dev"
+dependencies = [
+ "sekaio-core",
 ]
 
 [[package]]
@@ -4855,6 +4870,7 @@ dependencies = [
 name = "sekaio-workspace-check"
 version = "0.1.0-dev"
 dependencies = [
+ "sekaio",
  "sekaio-architecture",
  "sekaio-async-runtime",
  "sekaio-core",

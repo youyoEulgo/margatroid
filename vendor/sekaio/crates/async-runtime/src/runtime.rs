@@ -1,42 +1,173 @@
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
 
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use sekaio_async_runtime_core::backend::{self, Submission, Task};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 
-use crate::resource::{AsyncRuntimeHandle, ErasedExecutionTask, TaskCounts};
-use crate::AsyncRuntimeError;
+use crate::{AsyncRuntimeError, AsyncRuntimeHandle, AsyncRuntimeSnapshot, AsyncRuntimeState};
 
-pub(crate) fn start_executor() -> AsyncRuntimeHandle {
-    let (task_sender, task_receiver) = unbounded_channel();
-    let (abort, interrupted) = tokio::sync::oneshot::channel();
-    let (startup_sender, startup_receiver) = sync_channel(1);
-    let counts = Arc::new(Mutex::new(TaskCounts::default()));
-    let worker_counts = counts.clone();
-    let thread = thread::Builder::new()
-        .name("sekaio-async-runtime".into())
-        .spawn(move || run_executor(task_receiver, startup_sender, interrupted, worker_counts))
-        .unwrap_or_else(|source| AsyncRuntimeError::ExecutorThreadStartFailed { source }.panic());
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AsyncRuntime;
 
-    match startup_receiver
-        .recv()
-        .expect("async executor startup confirmation channel disconnected")
-    {
-        Ok(()) => AsyncRuntimeHandle::new(task_sender, thread, abort, counts),
-        Err(source) => {
-            thread
-                .join()
-                .expect("async executor thread panicked during startup");
-            AsyncRuntimeError::ExecutorRuntimeBuildFailed { source }.panic()
+impl AsyncRuntime {
+    /// Start a dedicated executor. Keep the controller outside the resource store.
+    pub fn start() -> Result<(AsyncRuntimeHandle, AsyncExecutorController), AsyncRuntimeError> {
+        let (sender, receiver) = unbounded_channel();
+        let (abort, interrupted) = oneshot::channel();
+        let (startup, ready) = sync_channel(1);
+        let shared = Arc::new(Shared(Mutex::new(Admission {
+            sender: Some(sender),
+            snapshot: AsyncRuntimeSnapshot {
+                state: AsyncRuntimeState::Running,
+                queued_tasks: 0,
+                active_tasks: 0,
+                submitted_tasks: 0,
+                completed_tasks: 0,
+                panicked_tasks: 0,
+            },
+        })));
+        let worker = shared.clone();
+        let thread = thread::Builder::new()
+            .name("sekaio-async-runtime".into())
+            .spawn(move || run_executor(receiver, startup, interrupted, worker))
+            .map_err(|source| AsyncRuntimeError::ExecutorThreadStartFailed { source })?;
+
+        let error = match ready.recv() {
+            Ok(Ok(())) => {
+                return Ok((
+                    backend::handle(shared.clone()),
+                    AsyncExecutorController {
+                        shared,
+                        thread: Some(thread),
+                        abort: Some(abort),
+                    },
+                ))
+            }
+            Ok(Err(source)) => AsyncRuntimeError::ExecutorRuntimeBuildFailed { source },
+            Err(_) => AsyncRuntimeError::ExecutorDisconnected,
+        };
+        thread
+            .join()
+            .map_err(|_| AsyncRuntimeError::ExecutorPanicked)?;
+        Err(error)
+    }
+}
+
+struct Admission {
+    // The only sender. Taking it closes admission even for outstanding handles.
+    sender: Option<UnboundedSender<Task>>,
+    snapshot: AsyncRuntimeSnapshot,
+}
+
+struct Shared(Mutex<Admission>);
+
+impl Shared {
+    fn close(&self) {
+        let snapshot = &mut self.lock().snapshot;
+        snapshot.state = AsyncRuntimeState::Closed;
+        snapshot.queued_tasks = 0;
+        snapshot.active_tasks = 0;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Admission> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Submission for Shared {
+    fn submit(&self, task: Task) -> Result<(), AsyncRuntimeError> {
+        let mut gate = self.lock();
+        let Some(sender) = &gate.sender else {
+            drop(gate);
+            return Err(AsyncRuntimeError::NotAccepting);
+        };
+        // Serialize enqueue and accounting with both drain and executor startup.
+        let result = sender.send(task);
+        if result.is_ok() {
+            gate.snapshot.queued_tasks += 1;
+            gate.snapshot.submitted_tasks += 1;
+        }
+        drop(gate); // Dropping a rejected future can reenter the handle.
+        result.map_err(|_| AsyncRuntimeError::ExecutorDisconnected)
+    }
+
+    fn snapshot(&self) -> AsyncRuntimeSnapshot {
+        self.lock().snapshot
+    }
+}
+
+/// Sole owner of executor shutdown. Dropping it cancels outstanding work.
+pub struct AsyncExecutorController {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    abort: Option<oneshot::Sender<()>>,
+}
+
+impl AsyncExecutorController {
+    pub fn snapshot(&self) -> AsyncRuntimeSnapshot {
+        self.shared.snapshot()
+    }
+
+    pub fn state(&self) -> AsyncRuntimeState {
+        self.snapshot().state
+    }
+
+    /// Stop accepting submissions and run all accepted tasks to completion.
+    pub fn begin_drain(&mut self) {
+        let mut gate = self.shared.lock();
+        if let Some(sender) = gate.sender.take() {
+            gate.snapshot.state = AsyncRuntimeState::Draining;
+            drop(gate);
+            drop(sender);
+        }
+    }
+
+    /// Return false without waiting while tasks may still require a reply.
+    pub fn try_join(&mut self) -> Result<bool, AsyncRuntimeError> {
+        if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Ok(false);
+        }
+        self.join()?;
+        Ok(true)
+    }
+
+    fn join(&mut self) -> Result<(), AsyncRuntimeError> {
+        let Some(thread) = self.thread.take() else {
+            return Ok(());
+        };
+        self.begin_drain();
+        // A submitted future can itself own the controller. Never join oneself.
+        if thread.thread().id() == thread::current().id() {
+            // The worker will publish Closed after processing the abort signal.
+            return Ok(());
+        }
+        let result = thread
+            .join()
+            .map_err(|_| AsyncRuntimeError::ExecutorPanicked);
+        self.shared.close();
+        result
+    }
+}
+
+impl Drop for AsyncExecutorController {
+    fn drop(&mut self) {
+        self.begin_drain();
+        if let Some(abort) = self.abort.take() {
+            let _ = abort.send(());
+        }
+        if self.join().is_err() {
+            tracing::error!("async executor thread panicked during drop");
         }
     }
 }
 
 fn run_executor(
-    mut task_receiver: UnboundedReceiver<ErasedExecutionTask>,
+    mut task_receiver: UnboundedReceiver<Task>,
     startup_sender: std::sync::mpsc::SyncSender<Result<(), std::io::Error>>,
     mut interrupted: tokio::sync::oneshot::Receiver<()>,
-    counts: Arc<Mutex<TaskCounts>>,
+    shared: Arc<Shared>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -61,33 +192,40 @@ fn run_executor(
                         tracing::warn!(active=tasks.len(), queued=task_receiver.len(), "async executor dropped before graceful drain");
                     }
                     tasks.shutdown().await;
-                    break;
+                    shared.close();
+                    return;
                 }
                 task = task_receiver.recv(), if receiving => match task {
                     Some(task) => {
                         tasks.spawn(task);
-                        let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
-                        counts.queued -= 1;
-                        counts.active += 1;
+                        let counts = &mut shared.lock().snapshot;
+                        counts.queued_tasks -= 1;
+                        counts.active_tasks += 1;
                     }
                     None => receiving = false,
                 },
                 completed = tasks.join_next(), if !tasks.is_empty() => {
                     if let Some(result) = completed {
-                        let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
-                        counts.active -= 1;
-                        match &result {
-                            Ok(()) => counts.completed += 1,
-                            Err(error) if error.is_panic() => counts.panicked += 1,
-                            Err(_) => {}
+                        {
+                            let counts = &mut shared.lock().snapshot;
+                            counts.active_tasks -= 1;
+                            match &result {
+                                Ok(()) => counts.completed_tasks += 1,
+                                Err(error) if error.is_panic() => counts.panicked_tasks += 1,
+                                Err(_) => {}
+                            }
                         }
-                        drop(counts);
                         if let Err(error) = result {
                             tracing::error!(%error, "async task failed");
                         }
                     }
                 }
             }
+        }
+        // The last task may have dropped the controller on this thread just
+        // as the graceful drain finished, leaving nobody else to join it.
+        if interrupted.try_recv().is_ok() {
+            shared.close();
         }
     });
 }

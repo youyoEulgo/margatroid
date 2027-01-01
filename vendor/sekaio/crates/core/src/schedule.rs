@@ -2,59 +2,84 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::{System, SystemInput, World};
+use crate::{CoreError, ScheduleLabel, System, SystemInput, World};
 
 type RegisteredSystem = (Box<dyn System>, Arc<[TypeId]>);
 
-#[derive(Default)]
+/// Configure systems here before moving the schedule into [`crate::App`].
+///
+/// ```compile_fail
+/// use sekaio_core::{Schedule, World};
+/// Schedule::new("update").run(&mut World::new());
+/// ```
+///
+/// ```compile_fail
+/// let _: sekaio_core::Schedule = Default::default();
+/// ```
 pub struct Schedule {
-    systems: Vec<RegisteredSystem>,
-    #[cfg(feature = "inspector")]
-    names: Vec<&'static str>,
+    name: String,
     once: bool,
+    #[cfg(feature = "inspector")]
+    definition: Option<crate::Descriptor>,
+    #[cfg(feature = "inspector")]
+    info: Vec<crate::SystemInfo>,
+    runtime: RuntimeSchedule,
+}
+
+#[derive(Default)]
+struct RuntimeSchedule {
+    systems: Vec<RegisteredSystem>,
     by_event: HashMap<TypeId, Vec<usize>>,
     unconditional: Vec<usize>,
     active: Vec<usize>,
 }
 
 impl Schedule {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(label: impl ScheduleLabel) -> Self {
+        Self {
+            name: label.name().into(),
+            once: label.once(),
+            #[cfg(feature = "inspector")]
+            definition: label.definition_info(),
+            #[cfg(feature = "inspector")]
+            info: Vec::new(),
+            runtime: RuntimeSchedule::default(),
+        }
     }
 
     pub fn add_system<S: System>(&mut self, system: S) -> &mut Self {
         let mut input = SystemInput::default();
         system.input(&mut input);
-        self.register(system, input);
-        self
-    }
-
-    pub(crate) fn register<S: System>(&mut self, system: S, input: SystemInput) {
-        let index = self.systems.len();
+        #[cfg(feature = "inspector")]
+        let info = crate::SystemInfo {
+            name: system.debug_name(),
+            definition: system.definition_info(),
+            always: input.events.is_empty(),
+            inputs: input.names,
+        };
+        let runtime = &mut self.runtime;
+        let index = runtime.systems.len();
         if input.events.is_empty() {
             assert!(
                 self.once || input.always,
                 "recurring system requires on or always"
             );
-            self.unconditional.push(index);
+            runtime.unconditional.push(index);
         } else {
             for &id in &input.events {
-                self.by_event.entry(id).or_default().push(index);
+                runtime.by_event.entry(id).or_default().push(index);
             }
         }
         #[cfg(feature = "inspector")]
-        self.names.push(system.debug_name());
-        self.systems.push((Box::new(system), input.events.into()));
+        self.info.push(info);
+        runtime
+            .systems
+            .push((Box::new(system), input.events.into()));
+        self
     }
+}
 
-    pub fn run(&mut self, world: &mut World) {
-        self.execute(
-            world,
-            #[cfg(feature = "inspector")]
-            None,
-        );
-    }
-
+impl RuntimeSchedule {
     fn select(
         unconditional: &[usize],
         by_event: &HashMap<TypeId, Vec<usize>>,
@@ -72,19 +97,11 @@ impl Schedule {
         active.dedup();
     }
 
-    #[cfg(feature = "inspector")]
-    fn slot(&self, schedule: &str, index: usize) -> crate::SystemSlot {
-        crate::SystemSlot {
-            schedule: schedule.into(),
-            index,
-            name: self.names[index],
-        }
-    }
-
     fn execute(
         &mut self,
         world: &mut World,
-        #[cfg(feature = "inspector")] mut trace: Option<(&str, &mut Vec<crate::Execution>)>,
+        #[cfg(feature = "inspector")] info: &crate::ScheduleInfo,
+        #[cfg(feature = "inspector")] executed: &mut Vec<crate::Execution>,
     ) {
         Self::select(
             &self.unconditional,
@@ -98,10 +115,14 @@ impl Schedule {
             let start = std::time::Instant::now();
             world.run_system(system.as_mut(), Arc::clone(reads));
             #[cfg(feature = "inspector")]
-            if let Some((name, out)) = &mut trace {
+            {
                 let elapsed = start.elapsed();
-                out.push(crate::Execution {
-                    system: self.slot(name, index),
+                executed.push(crate::Execution {
+                    system: crate::SystemSlot {
+                        schedule: info.name.clone(),
+                        index,
+                        name: info.systems[index].name,
+                    },
                     elapsed,
                 });
             }
@@ -109,7 +130,13 @@ impl Schedule {
     }
 }
 
-type RunPlan = fn(&mut SchedulePlan, &mut World);
+struct PlannedSchedule {
+    name: String,
+    once: bool,
+    #[cfg(feature = "inspector")]
+    assembly_index: usize,
+    runtime: RuntimeSchedule,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScheduleSnapshot {
@@ -123,124 +150,78 @@ pub(crate) struct SchedulePlan {
     pub(crate) executed: Vec<crate::Execution>,
     pub(crate) snapshot: ScheduleSnapshot,
     warned: HashSet<TypeId>,
-    first_plan: Vec<(bool, usize)>,
-    once: Vec<(String, Schedule)>,
-    recurring: Vec<(String, Schedule)>,
-    started: bool,
-    run_plan: RunPlan,
+    schedules: Vec<PlannedSchedule>,
+    #[cfg(feature = "inspector")]
+    pub(crate) assembly: crate::Assembly,
 }
 
 impl SchedulePlan {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(schedules: Vec<Schedule>) -> Self {
+        let mut names = HashSet::new();
+        let mut registered_systems = 0;
+        for schedule in &schedules {
+            if !names.insert(&schedule.name) {
+                CoreError::ScheduleAlreadyExists {
+                    name: schedule.name.clone(),
+                }
+                .panic();
+            }
+            registered_systems += schedule.runtime.systems.len();
+        }
+        #[cfg(feature = "inspector")]
+        let mut assembly = crate::Assembly::default();
+        let schedules = schedules
+            .into_iter()
+            .map(|schedule| {
+                #[cfg(feature = "inspector")]
+                let assembly_index = assembly.schedules.len();
+                #[cfg(feature = "inspector")]
+                assembly.schedules.push(crate::ScheduleInfo {
+                    name: schedule.name.clone(),
+                    once: schedule.once,
+                    definition: schedule.definition,
+                    systems: schedule.info,
+                });
+                PlannedSchedule {
+                    name: schedule.name,
+                    once: schedule.once,
+                    runtime: schedule.runtime,
+                    #[cfg(feature = "inspector")]
+                    assembly_index,
+                }
+            })
+            .collect();
         Self {
+            schedules,
+            #[cfg(feature = "inspector")]
+            assembly,
             #[cfg(feature = "inspector")]
             executed: Vec::new(),
-            first_plan: Vec::new(),
-            snapshot: ScheduleSnapshot::default(),
-            warned: HashSet::new(),
-            once: Vec::new(),
-            recurring: Vec::new(),
-            started: false,
-            run_plan: Self::first_run,
-        }
-    }
-
-    pub(crate) fn add_schedule(&mut self, name: String) -> bool {
-        if self.started || self.contains(&name) {
-            return false;
-        }
-        self.first_plan.push((false, self.recurring.len()));
-        self.recurring.push((name, Schedule::new()));
-        true
-    }
-
-    pub(crate) fn add_once_schedule(&mut self, name: String) -> bool {
-        if self.started || self.contains(&name) {
-            return false;
-        }
-        self.first_plan.push((true, self.once.len()));
-        self.once.push((
-            name,
-            Schedule {
-                once: true,
-                ..Schedule::new()
+            snapshot: ScheduleSnapshot {
+                registered_systems,
+                ..Default::default()
             },
-        ));
-        true
+            warned: HashSet::new(),
+        }
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.once.iter().any(|(current, _)| current == name)
-            || self.recurring.iter().any(|(current, _)| current == name)
-    }
-
-    pub(crate) fn is_started(&self) -> bool {
-        self.started
-    }
-
-    pub(crate) fn schedule_mut(&mut self, name: &str) -> Option<&mut Schedule> {
-        if self.started {
-            return None;
-        }
-        self.once
-            .iter_mut()
-            .chain(&mut self.recurring)
-            .find(|(current, _)| current == name)
-            .map(|(_, schedule)| schedule)
-    }
-
-    fn first_run(&mut self, world: &mut World) {
-        for &(is_once, index) in &self.first_plan {
-            let (_name, schedule) = if is_once {
-                &mut self.once[index]
-            } else {
-                &mut self.recurring[index]
-            };
-            schedule.execute(
-                world,
-                #[cfg(feature = "inspector")]
-                Some((_name, &mut self.executed)),
-            );
-            self.snapshot.active_systems += schedule.active.len();
-        }
-        self.first_plan.clear();
-        self.once.clear();
-        self.started = true;
-        self.run_plan = Self::continued_run;
-    }
-
-    fn continued_run(&mut self, world: &mut World) {
-        for (_name, schedule) in &mut self.recurring {
-            schedule.execute(
-                world,
-                #[cfg(feature = "inspector")]
-                Some((_name, &mut self.executed)),
-            );
-            self.snapshot.active_systems += schedule.active.len();
-        }
+        self.schedules.iter().any(|s| s.name == name)
     }
 
     #[cfg(feature = "inspector")]
     pub(crate) fn predict(
         &self,
-        assembly: &crate::Assembly,
         events: HashSet<TypeId>,
         mut visit: impl FnMut(&str, usize, &'static str),
     ) -> usize {
         let events: Vec<_> = events.into_iter().collect();
         let mut active = Vec::new();
         let mut predicted = 0;
-        let mut once = self.once.iter();
-        let mut recurring = self.recurring.iter();
-        for info in &assembly.schedules {
-            let Some((name, schedule)) = (if info.once {
-                once.next()
-            } else {
-                recurring.next()
-            }) else {
-                continue;
-            };
-            Schedule::select(
+        for entry in &self.schedules {
+            let info = &self.assembly.schedules[entry.assembly_index];
+            let schedule = &entry.runtime;
+            RuntimeSchedule::select(
                 &schedule.unconditional,
                 &schedule.by_event,
                 &events,
@@ -248,17 +229,16 @@ impl SchedulePlan {
             );
             predicted += active.len();
             for &i in &active {
-                visit(name, i, schedule.names[i]);
+                visit(&entry.name, i, info.systems[i].name);
             }
         }
         predicted
     }
 
     pub(crate) fn has_listener(&self, id: &TypeId) -> bool {
-        self.recurring
+        self.schedules
             .iter()
-            .chain(&self.once)
-            .any(|(_, s)| s.by_event.contains_key(id))
+            .any(|s| s.runtime.by_event.contains_key(id))
     }
 
     pub(crate) fn run(&mut self, world: &mut World) {
@@ -274,7 +254,19 @@ impl SchedulePlan {
         #[cfg(feature = "inspector")]
         self.executed.clear();
         self.snapshot.active_systems = 0;
-        (self.run_plan)(self, world);
+        for entry in &mut self.schedules {
+            entry.runtime.execute(
+                world,
+                #[cfg(feature = "inspector")]
+                &self.assembly.schedules[entry.assembly_index],
+                #[cfg(feature = "inspector")]
+                &mut self.executed,
+            );
+            self.snapshot.active_systems += entry.runtime.active.len();
+        }
+        if self.snapshot.total_frames == 0 {
+            self.schedules.retain(|entry| !entry.once);
+        }
         self.snapshot.total_frames = self.snapshot.total_frames.saturating_add(1);
     }
 }
@@ -284,6 +276,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::app::tests::Once;
+    use crate::{system, Event};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     #[test]
     fn warnings_follow_delivery_and_are_local_to_each_plan() {
@@ -294,7 +289,7 @@ mod tests {
             const REQUIRES_LISTENER: bool = false;
         }
         let mut world = World::new();
-        let mut plan = SchedulePlan::new();
+        let mut plan = SchedulePlan::new(vec![]);
         world.emit_event(Optional);
         world.tick();
         plan.run(&mut world);
@@ -306,12 +301,9 @@ mod tests {
             assert_eq!(plan.warned, HashSet::from([TypeId::of::<Required>()]));
             assert!(!world.event_reader::<Required>().is_empty());
         }
-        let mut other = SchedulePlan::new();
-        other.add_once_schedule("init".into());
-        other
-            .schedule_mut("init")
-            .unwrap()
-            .add_system(crate::system(|_| {}).on::<Required>());
+        let mut init = Schedule::new(Once("init"));
+        init.add_system(crate::system(|_| {}).on::<Required>());
+        let mut other = SchedulePlan::new(vec![init]);
         other.run(&mut world);
         assert!(other.warned.is_empty());
         other.run(&mut world);
@@ -321,22 +313,59 @@ mod tests {
     #[test]
     fn first_run_preserves_mixed_registration_order() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let mut plan = SchedulePlan::new();
-        plan.add_schedule("first".into());
-        plan.add_once_schedule("startup".into());
-        plan.add_schedule("last".into());
-
-        for (name, value) in [("first", 1), ("startup", 2), ("last", 3)] {
+        let mut schedules = vec![
+            Schedule::new("first"),
+            Schedule::new(Once("startup")),
+            Schedule::new("last"),
+        ];
+        for (schedule, value) in schedules.iter_mut().zip(1..=3) {
             let calls = Arc::clone(&calls);
-            plan.schedule_mut(name)
-                .unwrap()
-                .add_system(crate::system(move |_| calls.lock().unwrap().push(value)).always());
+            schedule.add_system(crate::system(move |_| calls.lock().unwrap().push(value)).always());
         }
-
+        let mut plan = SchedulePlan::new(schedules);
         let mut world = World::new();
         plan.run(&mut world);
         plan.run(&mut world);
 
         assert_eq!(*calls.lock().unwrap(), [1, 2, 3, 1, 3]);
+    }
+
+    #[test]
+    fn panic_restores_outer_system_permissions_then_unrestricted_reads() {
+        struct Updated;
+        impl Event for Updated {}
+        struct Other;
+        impl Event for Other {}
+        let mut inner = Schedule::new("inner");
+        inner.add_system(
+            system(|world| {
+                world.event_reader::<Updated>();
+            })
+            .always(),
+        );
+        let mut inner = SchedulePlan::new(vec![inner]);
+        let mut outer = Schedule::new("outer");
+        outer.add_system(
+            system(move |world| {
+                assert!(catch_unwind(AssertUnwindSafe(|| inner.run(world))).is_err());
+                assert_eq!(world.event_reader::<Updated>().len(), 1);
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| world.event_reader::<Other>().len())).is_err()
+                );
+            })
+            .on::<Updated>(),
+        );
+        let mut world = World::new();
+        world.emit_event(Updated);
+        world.advance_event_frame();
+        SchedulePlan::new(vec![outer]).run(&mut world);
+        assert!(world.event_reader::<Other>().is_empty());
+        let mut failing = Schedule::new("failing");
+        failing.add_system(system(|world| world.advance_event_frame()).always());
+        assert!(catch_unwind(AssertUnwindSafe(
+            || SchedulePlan::new(vec![failing]).run(&mut world)
+        ))
+        .is_err());
+        assert_eq!(world.event_reader::<Updated>().len(), 1);
     }
 }

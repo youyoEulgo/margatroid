@@ -2,35 +2,26 @@
 
 ## Dependency direction
 
-Applications depend on `sekaio`, the root facade. Its prelude exposes the normal authoring API.
+`sekaio` is an untagged foundation facade for ECS primitives and definition macros. It never pulls in a frame driver or executor, even when features unify. See the [workspace policy](workspace-policy.md).
 
-```text
-sekaio ─┬─ sekaio-runtime ────────┐
-        ├─ sekaio-async-runtime ──┼─ sekaio-core
-        ├─────────────────────────┘
-        └─ sekaio-macros ── sekaio-syntax
-                              ▲
-sekaio-discovery ─────────────┘
-```
-
-- Core owns entities, components, resources, event delivery, scheduling and explicit App assembly. It does not depend on the frame loop, Tokio or proc macros.
-- Runtime installs Startup (once), PreUpdate, Update and PostUpdate, and drives event-based or fixed-rate frames. `App::tick` can also be driven manually.
-- Async runtime provides a Tokio executor, handles and replies. The default `async` feature exposes it; applications still install the executor explicitly. Tasks should exchange owned values and events, not hold a World borrow.
-- Definition macros generate Rust trait implementations and descriptors. They do not scan a workspace, run tasks, install runtimes or infer a program from function bodies. Handwritten implementations remain supported.
+| Domain | Core contracts available to business plugins | Implementation used by Compose |
+| --- | --- | --- |
+| Frame loop | `sekaio-runtime-core`: phases, wake handle, event sender, `WorldEventExt` | `sekaio-runtime`: `Runtime`, `FrameDriver`, optional inspector and Unix debug IPC |
+| Async | `sekaio-async-runtime-core`: submission handle, state, snapshot, `Reply` | `sekaio-async-runtime`: Tokio worker, admission and executor controller |
 
 ## Business package roles
 
-The [scaffolding conventions](warudoo.md#create-workspace-members) separate definitions from registration. In a domain, `core` defines public contracts and `plugin` exports behavior. The package role `plugin` is an architecture label, not an ECS definition or runtime object. In an application, `compose` selects systems and their schedules; `app` drives the resulting application. These pairs are defaults, not cardinality requirements. Registration uses ordinary Rust calls; no installation trait or dynamic registry is involved.
+Core packages define contracts. Plugins export systems or other implementations, not installation hooks. A composition selects plugins, supplies data and chooses the order of systems. App packages drive the resulting host. These are Cargo dependency rules, not a Rust sandbox: handwritten assembly remains possible.
 
 ## Runtime installation
 
-Call `Runtime::default().install(&mut app)` for event-driven execution or `Runtime::fixed(60).install(&mut app)` for fixed-rate execution. Either installs the four standard schedules before `add_system`. With the `async` feature, `AsyncRuntime::install(&mut app)` starts the optional executor. It can also be used independently. Each runtime can be installed only once and only before the first tick. Installation does not run a tick.
+The host owns the controller, driver and ECS `App`, in that drop order. Only the runtime handles are inserted into the World. `Runtime::start(&mut world)` creates the driver; `AsyncRuntime::start()` returns a submission handle and controller. `Schedule::new(label)` and `Schedule::add_system` construct detached schedules. `App::from_parts(world, schedules)` consumes them and freezes the plan. No mutable schedule is exposed by App.
 
-Migration: replace `app.add_plugin(RuntimePlugin::default())` and `app.add_plugin(AsyncRuntimePlugin)` with the calls above. Replace custom `#[plugin] impl Plugin` blocks with explicit assembly functions or direct registration. `Kind::Plugin`, `Assembly::plugins` and `SystemInfo::plugin` are removed; inspect system descriptors for source information instead. Runtime errors no longer include `Plugin` in variant names.
+A driven host provides `run`, `run_until` and `driver_mut`. An async host provides `begin_drain` and nonblocking `try_join`. Stop producers before draining, continue ticking while accepted tasks may need replies from the World, and process any final events. Dropping without a graceful drain cancels outstanding tasks. Business code cannot drain the executor through its handle.
 
 ## Declarative composition
 
-`compose!` is an optional Rust syntax for a composition root, not a seventh ECS definition. It generates a public unit type and an inherent `build() -> App` function. Each call creates a fresh app; no tick, workspace scan, runtime configuration file or global registry is involved. For example, in a composition library with direct dependencies on the referenced libraries:
+`compose!` is an optional Rust syntax for a composition root, not a seventh ECS definition. It generates a host with `build() -> Self`, fallible `try_build()` and `build_with(world)` for prepared inputs. The host dereferences to the ECS App. Each call creates a fresh app; no tick, workspace scan, runtime configuration file or global registry is involved. For example, in a composition library with direct dependencies on the referenced libraries:
 
 ```rust
 sekaio::compose! {
@@ -48,9 +39,9 @@ sekaio::compose! {
 }
 ```
 
-Here `GameConfig` is a resource. `save_core` defines the public `SaveGame` label and its lifetime, `save_plugin` exports `flush_save`, and the composition chooses whether, where and in what order to register them. A dependency on Core alone does not register any schedule. Multiple compositions can mount the same label with different systems or omit it entirely. The four runtime-provided phases are infrastructure, not domain labels. See [executable examples](../tests/compose.rs). The macro and [Compose Inspector](warudoo.md#compose-inspector) share a parser in `sekaio-syntax`.
+Here `GameConfig` is a resource. `save_core` defines the public `SaveGame` label and its lifetime, `save_plugin` exports `flush_save`, and the composition chooses whether, where and in what order to register them. A dependency on Core alone does not register any schedule. Multiple compositions can mount the same label with different systems or omit it entirely. The four runtime-provided phases are infrastructure, not domain labels. See [executable examples](../crates/workspace-check/tests/compose.rs). The macro and [Compose Inspector](warudoo.md#compose-inspector) share a parser in `sekaio-syntax`.
 
-- Sections are ordered: optional `runtime`, optional `resources`, required `schedules`. The frame driver is `Runtime::default()` or `Runtime::fixed(positive_integer)`. `AsyncRuntime` is optional and requires the `async` feature. Each can occur at most once. The frame driver is installed first, then the executor, then resources in source order.
+- Sections are ordered: optional `runtime`, optional `resources`, required `schedules`. The frame driver is `Runtime::default()` or `Runtime::fixed(positive_integer)`. `AsyncRuntime` is optional and requires a direct `sekaio-async-runtime` dependency. Each can occur at most once. Resources are inserted in source order before starting the driver and executor. Add `sekaio-runtime` for the driver or `sekaio-runtime-core` for manual standard phases.
 - Resource entries are paths, constructor calls or struct literals with simple values. Use handwritten Rust assembly for control flow, arbitrary expressions or dynamic choices.
 - With a frame driver, the four built-in schedules already exist, even when omitted. Use unqualified standard labels in execution order, then any custom labels. Without the driver, only the listed schedules are installed, in the written order. `once` versus `recurring` comes from the label, not the composition.
 - Entries in each block are comma-separated Rust paths to systems, not calls. Repeated schedule or system paths within a composition are rejected syntactically. Different imports, aliases or qualified spellings may still denote the same Rust value. Rust checks types and visibility. Activation and next-tick delivery are unchanged.

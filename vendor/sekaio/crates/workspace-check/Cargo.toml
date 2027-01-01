@@ -11,8 +11,23 @@ role = "compose"
 [build-dependencies]
 sekaio-architecture = { path = "../architecture" }
 
+[features]
+default = ["async"]
+async = []
+inspector = ["sekaio/inspector", "sekaio-runtime/inspector"]
+debug-ipc = ["inspector", "sekaio-runtime/debug-ipc"]
+
 [dev-dependencies]
+sekaio = { path = "../.." }
 sekaio-core = { path = "../core" }
 sekaio-runtime = { path = "../runtime" }
 sekaio-async-runtime = { path = "../async-runtime" }
 tokio.workspace = true
+
+[[example]]
+name = "inspector"
+required-features = ["inspector"]
+
+[[example]]
+name = "debug_ipc"
+required-features = ["debug-ipc"]

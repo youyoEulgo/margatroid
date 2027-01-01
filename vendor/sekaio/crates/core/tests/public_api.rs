@@ -1,5 +1,15 @@
 use sekaio_core::{system, App, Component, Event, Resource, Schedule, System, SystemInput, World};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::catch_unwind;
+
+struct Once(&'static str);
+impl sekaio_core::ScheduleLabel for Once {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn once(&self) -> bool {
+        true
+    }
+}
 
 struct Position(i32);
 impl Component for Position {}
@@ -30,18 +40,17 @@ impl System for Listener {
 
 #[test]
 fn activation_uses_current_frame_in_registration_order_once_per_system() {
-    let mut app = App::new();
-    app.world_mut().insert_resource(Calls(Vec::new()));
+    let mut world = World::new();
+    world.insert_resource(Calls(Vec::new()));
     let record =
         |value| system(move |world| world.get_resource_mut::<Calls>().unwrap().0.push(value));
-    app.add_schedule("update")
-        .add_system("update", record(10).on::<Updated>())
-        .add_system("update", record(20).always())
-        .add_system("update", Listener)
-        .add_system(
-            "update",
-            record(30).on::<Other>().on::<Updated>().on::<Updated>(),
-        );
+    let mut update = Schedule::new("update");
+    update
+        .add_system(record(10).on::<Updated>())
+        .add_system(record(20).always())
+        .add_system(Listener)
+        .add_system(record(30).on::<Other>().on::<Updated>().on::<Updated>());
+    let mut app = App::from_parts(world, vec![update]);
     app.world().emit_event(Other);
     app.world().emit_event(Updated);
     app.world().emit_event(Updated);
@@ -66,13 +75,14 @@ fn listener_checks_follow_live_subscriptions_not_registration_counts() {
     impl Event for Notice {
         const REQUIRES_LISTENER: bool = false;
     }
-    let mut app = App::new();
+    let app = App::from_parts(World::new(), vec![]);
     assert!(!app.has_listener::<Notice>());
     assert_eq!(app.check_listener::<Notice>(), Ok(()));
     let missing = Err(std::any::type_name::<Updated>());
     assert_eq!(app.check_listener::<Updated>(), missing);
-    app.add_once_schedule("init".into())
-        .add_system("init", system(|_| {}).on::<Updated>());
+    let mut init = Schedule::new(Once("init"));
+    init.add_system(system(|_| {}).on::<Updated>());
+    let mut app = App::from_parts(World::new(), vec![init]);
     assert!(app.has_listener::<Updated>());
     assert_eq!(app.check_listener::<Updated>(), Ok(()));
     app.world().emit_event(Updated);
@@ -92,7 +102,7 @@ fn listener_checks_follow_live_subscriptions_not_registration_counts() {
 
 #[test]
 fn event_snapshot_tracks_pending_and_delivered_batches() {
-    let mut app = App::new();
+    let mut app = App::from_parts(World::new(), vec![]);
     app.world().emit_event(Updated);
     app.world().emit_event(Other);
     let queued = app.world().event_snapshot();
@@ -118,12 +128,12 @@ fn event_snapshot_tracks_pending_and_delivered_batches() {
 fn empty_input_is_only_allowed_for_once_schedules() {
     let empty = || system(|world| world.insert_resource(Settings(1)));
     assert!(catch_unwind(|| {
-        Schedule::new().add_system(empty());
+        Schedule::new("update").add_system(empty());
     })
     .is_err());
-    let mut app = App::new();
-    app.add_once_schedule("init".into())
-        .add_system("init", empty());
+    let mut init = Schedule::new(Once("init"));
+    init.add_system(empty());
+    let mut app = App::from_parts(World::new(), vec![init]);
     app.tick();
     assert_eq!(app.world_mut().remove_resource::<Settings>().unwrap().0, 1);
     app.tick();
@@ -137,45 +147,13 @@ fn always_and_event_inputs_are_mutually_exclusive() {
 }
 
 #[test]
-fn panic_restores_outer_system_permissions_then_unrestricted_reads() {
-    let mut inner = Schedule::new();
-    inner.add_system(
-        system(|world| {
-            world.event_reader::<Updated>();
-        })
-        .always(),
-    );
-    let mut outer = Schedule::new();
-    outer.add_system(
-        system(move |world| {
-            assert!(catch_unwind(AssertUnwindSafe(|| inner.run(world))).is_err());
-            assert_eq!(world.event_reader::<Updated>().len(), 1);
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| world.event_reader::<Other>().len())).is_err()
-            );
-        })
-        .on::<Updated>(),
-    );
-    let mut world = World::new();
-    world.emit_event(Updated);
-    world.advance_event_frame();
-    outer.run(&mut world);
-    assert!(world.event_reader::<Other>().is_empty());
-    let mut failing = Schedule::new();
-    failing.add_system(system(|world| world.advance_event_frame()).always());
-    assert!(catch_unwind(AssertUnwindSafe(|| failing.run(&mut world))).is_err());
-    assert_eq!(world.event_reader::<Updated>().len(), 1);
-}
-
-#[test]
 fn documented_public_api_composes_from_an_external_crate() {
-    let mut app = App::new();
-    app.world_mut().insert_resource(Settings(1));
-    app.add_schedule("update");
-    let entity = app.world_mut().spawn();
-    assert!(app.world_mut().insert_component(entity, Position(1)));
-    app.add_system(
-        "update",
+    let mut world = World::new();
+    world.insert_resource(Settings(1));
+    let entity = world.spawn();
+    assert!(world.insert_component(entity, Position(1)));
+    let mut update = Schedule::new("update");
+    update.add_system(
         system(move |world| {
             world.get_component_mut::<Position>(entity).unwrap().0 += 1;
             world.get_resource_mut::<Settings>().unwrap().0 += 1;
@@ -184,6 +162,7 @@ fn documented_public_api_composes_from_an_external_crate() {
         .always(),
     );
 
+    let mut app = App::from_parts(world, vec![update]);
     app.tick();
     app.tick();
 
@@ -193,28 +172,67 @@ fn documented_public_api_composes_from_an_external_crate() {
 }
 
 #[test]
-fn schedule_is_independently_usable() {
-    let mut schedule = Schedule::new();
+fn schedule_is_configured_independently_before_assembly() {
+    let mut schedule = Schedule::new("update");
     schedule.add_system(
         system(|world| {
             world.insert_resource(Settings(7));
         })
         .always(),
     );
-    let mut world = World::new();
-
-    schedule.run(&mut world);
-
-    assert_eq!(world.get_resource::<Settings>().unwrap().0, 7);
+    let mut app = App::from_parts(World::new(), vec![schedule]);
+    app.tick();
+    assert_eq!(app.world().get_resource::<Settings>().unwrap().0, 7);
 }
 
 #[test]
 fn app_exposes_read_only_schedule_queries() {
-    let mut app = App::new();
-    app.add_once_schedule("startup".into())
-        .add_schedule("update");
+    let mut app = App::from_parts(
+        World::new(),
+        vec![Schedule::new(Once("startup")), Schedule::new("update")],
+    );
 
     assert!(app.contains_schedule("startup"));
     assert!(app.contains_schedule("update"));
     assert!(!app.contains_schedule("missing"));
+    app.tick();
+    assert!(!app.contains_schedule("startup"));
+    assert!(app.contains_schedule("update"));
+}
+
+#[test]
+fn system_input_is_collected_only_once() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct Count(Arc<AtomicUsize>);
+    impl System for Count {
+        fn input(&self, input: &mut SystemInput) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            input.on::<Updated>();
+        }
+        fn run(&mut self, _: &mut World) {}
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut update = Schedule::new("update");
+    update.add_system(Count(calls.clone()));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let mut app = App::from_parts(World::new(), vec![Schedule::new(Once("init")), update]);
+    app.tick();
+    app.world().emit_event(Updated);
+    #[cfg(feature = "inspector")]
+    {
+        let schedules = &app.assembly().schedules;
+        assert!(schedules[0].once);
+        assert_eq!(schedules[1].name, "update");
+        let info = &schedules[1].systems[0];
+        assert_eq!(info.inputs, [std::any::type_name::<Updated>()]);
+        assert!(!info.always);
+        assert_eq!(app.inspect_frame().next_tick[0].name, info.name);
+    }
+    app.tick();
+    #[cfg(feature = "inspector")]
+    assert_eq!(app.inspect_frame().executed[0].system.schedule, "update");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }

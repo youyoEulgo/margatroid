@@ -6,7 +6,7 @@ fn main() {
 
 #[cfg(unix)]
 fn main() -> std::io::Result<()> {
-    use sekaio::debug::protocol::{Command, Endpoint};
+    use sekaio_runtime::debug::protocol::{Command, Endpoint};
     use std::{env, io, process, time::Duration};
     if let Some(path) = env::args_os()
         .nth(1)
@@ -52,7 +52,8 @@ fn main() -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn application(path: &std::path::Path) -> std::io::Result<()> {
-    use sekaio::{debug, prelude::*};
+    use sekaio::prelude::*;
+    use sekaio_runtime::debug;
     #[derive(Resource)]
     struct Simulation(#[sekaio(inspect)] u32);
     #[derive(Event)]
@@ -84,18 +85,13 @@ fn application(path: &std::path::Path) -> std::io::Result<()> {
     #[system(on(ScoreChanged))]
     fn update_hud(_: &mut World) {}
 
-    let mut app = App::new();
-    Runtime::fixed(30).install(&mut app);
-    app.world_mut().insert_resource(Simulation(0));
+    compose! { pub Demo { runtime {Runtime::fixed(30)} resources {Simulation(0)} schedules {Update {read_input,move_players,resolve_hits,update_hud}} } }
+    let mut app = Demo::build();
     for _ in 0..8 {
         app.world_mut().spawn();
     }
-    app.add_system(Update, read_input)
-        .add_system(Update, move_players)
-        .add_system(Update, resolve_hits)
-        .add_system(Update, update_hud);
     let connection = debug::connect(
-        &mut app,
+        app.driver_mut(),
         path,
         std::env::var_os("SEKAIO_DEMO_RUN").is_none(),
     )?;

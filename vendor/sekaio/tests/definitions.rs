@@ -35,21 +35,15 @@ fn receive(world: &mut World) {
     world.get_resource_mut::<Log>().unwrap().0.push(n as u8);
 }
 
-fn assemble(app: &mut App) {
-    app.world_mut().insert_resource(Log::default());
-    app.add_schedule(Init)
-        .add_schedule(Loop)
-        .add_system(Init, begin)
-        .add_system(Loop, receive);
-}
+compose! { pub Demo { resources { Log::default() } schedules { Init { begin } Loop { receive } } } }
 
 #[test]
 fn definitions_do_not_auto_register_or_execute() {
-    let mut app = App::new();
+    let app = App::from_parts(World::new(), vec![]);
     assert!(!app.contains_schedule(Init));
     assert!(app.check_listener::<Ping>().is_err());
     assert!(app.check_listener::<Other>().is_ok());
-    assemble(&mut app);
+    let mut app = Demo::build();
     app.tick();
     app.world().emit_event(Other);
     app.tick();
@@ -87,8 +81,7 @@ fn definitions_include_source_and_typed_relations() {
 #[cfg(feature = "inspector")]
 #[test]
 fn assembly_keeps_once_schedule_after_execution() {
-    let mut app = App::new();
-    assemble(&mut app);
+    let mut app = Demo::build();
     app.tick();
     let info = app.assembly();
     assert_eq!(info.schedules.len(), 2);

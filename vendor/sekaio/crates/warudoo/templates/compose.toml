@@ -9,3 +9,4 @@ role = "compose"
 
 [dependencies]
 sekaio = {{dependency}}
+sekaio-runtime = {{runtime}}
