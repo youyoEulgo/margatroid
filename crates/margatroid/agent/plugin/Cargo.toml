@@ -1,6 +1,7 @@
 [package]
 name = "agent_plugin"
 version.workspace = true
+description = "Starts and stops Agent instances and completes asynchronous cleanup in the World."
 edition = "2021"
 
 [package.metadata.sekaio]

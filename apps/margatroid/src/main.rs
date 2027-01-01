@@ -1,3 +1,6 @@
+//! Resolve resource and data paths, then run the server assembled by `compose::build_app`.
+//! The Desktop and Server launch profiles both inspect this process, not the desktop shell.
+
 #[path = "../../layout.rs"]
 mod layout;
 use compose::{build_app, ApplicationOptions};

@@ -39,5 +39,6 @@ impl From<tokio::task::JoinError> for ImportTaskError {
     }
 }
 
+/// Returns validated tool metadata and script path or an import task error to the World.
 #[derive(Clone, Event)]
 pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);

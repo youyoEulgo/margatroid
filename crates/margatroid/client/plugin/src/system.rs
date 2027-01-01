@@ -3,6 +3,7 @@ use sekaio::World;
 
 use crate::handler::{handle_client_disconnect, handle_client_registration};
 
+/// Validates client identities and queues matching initial state before replying.
 #[sekaio::system(on(RegisterClient))]
 pub fn client_registration_system(world: &mut World) {
     let requests = world
@@ -15,6 +16,7 @@ pub fn client_registration_system(world: &mut World) {
     }
 }
 
+/// Removes disconnected clients, releases their names, and cancels their senders.
 #[sekaio::system(on(ClientDisconnected))]
 pub fn client_disconnect_system(world: &mut World) {
     let events = world

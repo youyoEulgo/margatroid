@@ -1,6 +1,7 @@
 [package]
 name = "lua_runtime_plugin"
 version.workspace = true
+description = "Manages driver VM threads and handles startup, turn lookup, exit and shutdown."
 edition = "2024"
 
 [package.metadata.sekaio]

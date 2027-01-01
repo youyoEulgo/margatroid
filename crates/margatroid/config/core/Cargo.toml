@@ -1,6 +1,7 @@
 [package]
 name = "config_core"
 version.workspace = true
+description = "Defines validated server, ingress, logging and file tool settings."
 edition = "2024"
 
 [package.metadata.sekaio]

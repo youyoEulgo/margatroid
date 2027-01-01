@@ -1,6 +1,7 @@
 [package]
 name = "compose"
 version.workspace = true
+description = "Assembles the Margatroid server and isolated ToolHost; owns schedule order and shutdown."
 edition = "2024"
 
 [package.metadata.sekaio]

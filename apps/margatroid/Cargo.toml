@@ -1,6 +1,7 @@
 [package]
 name = "margatroid"
 version.workspace = true
+description = "Starts the server with local paths and configuration and coordinates graceful shutdown."
 edition = "2021"
 default-run = "margatroid"
 

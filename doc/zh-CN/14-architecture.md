@@ -147,8 +147,8 @@ assistant   这是你发来的第 5 条消息。
 打开 [Execution 系统](../../crates/margatroid/execution/plugin/src/system.rs)，能看到这样的声明：
 
 ```rust
-#[sekaio::system(on(Incoming, QueueUnlocked))]
-pub(crate) fn execution_system(world: &mut World) { /* ... */ }
+#[sekaio::system(on(Incoming, QueueUnlocked), spawns(ExecutionSupervisorTask))]
+pub fn execution_system(world: &mut World) { /* ... */ }
 ```
 
 读这段代码时，可以把 `on` 理解成「发生这件事时，运行这个系统」。
@@ -172,6 +172,20 @@ pub(crate) fn execution_system(world: &mut World) { /* ... */ }
 一批事件到达后，运行时推进一帧，让订阅了这些事件的 System 有机会处理它们。空闲时运行循环可以休眠。前面的 Lua 也在等 `task:receive()`，浏览器则在等 WebSocket 消息。你按下发送，就把这些等待中的程序依次唤醒了。
 
 源码入口：[事件接收](../../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [Sekaio 调度](../../vendor/sekaio/docs/architecture.md#event-delivery)。
+
+### 用 Warudoo 查找负责这一步的代码
+
+用 [Warudoo](../../vendor/sekaio/docs/warudoo.md) 打开仓库根目录。在 **Project → All** 搜索下表中的表达式，不需要启动服务。单击定义查看职责、字段和引用，双击打开源码。选择 **Show event flow** 可以沿事件的生产者和监听者继续查找。
+
+| 想查什么 | 搜索 | 接着看哪里 |
+| --- | --- | --- |
+| 谁决定系统的运行顺序？ | `t:Compose name:Margatroid` | [服务编排](../../crates/margatroid/compose/src/lib.rs) 的 Startup 运行一次，PreUpdate 先处理服务请求和中断，Update 再处理业务队列。`ToolHost` 只用于独立工具集成。 |
+| 创建工作区后，谁把它放进 World？ | `t:Event name:StartWorkspace` | 选择 `StartWorkspace`，不是 `StartWorkspaceAgent`。新建任务和启动扫描都能发出该事件，由 `start_workspace_system` 安装工作区。 |
+| 启动 Agent 时，为什么有两个同名系统？ | `t:System name:start_agent_system` | [workspace_plugin](../../crates/margatroid/workspace/plugin/src/system.rs) 校验启动请求并转给工具执行；[agent_plugin](../../crates/margatroid/agent/plugin/src/system.rs) 在收到 `StartAgent` 后将实例绑定到父任务。 |
+| 谁发出创建 Agent 实例的事件？ | `emits:StartAgent` | 在 [service_system](../../crates/margatroid/tool/plugin/src/services.rs) 查看 Lua 服务请求如何转成 Agent 生命周期事件。 |
+| 同一目标的下一条消息何时继续处理？ | `on:QueueUnlocked` | 在 `execution_system` 查看队列唤醒，再到 [dispatch](../../crates/margatroid/execution/plugin/src/gateway.rs) 查看操作何时取得执行许可。 |
+
+**Static** 显示声明的关系，不是某次请求的完整调用轨迹。要核对实际运行情况，在 Unix 上选择 **Desktop** 或 **Server**，确认启动后切换到 **Event Graph → Overlay**。未在受追踪的 System 或 Task 中直接发出的事件可能显示为 `External`，不能据此断定发送者不存在。详见[启动与调试说明](../14-architecture.md#debugging-the-real-desktop-or-server-with-warudoo-unix)。
 
 ## 两个页面怎样读到第 3 条回复？
 

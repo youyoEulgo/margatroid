@@ -2,6 +2,7 @@ use crate::StorageDatabase;
 use sekaio::Component;
 use std::{path::PathBuf, sync::Arc};
 
+/// Provides an Agent's database handle, settings path, and default settings.
 #[derive(Clone, Component)]
 pub struct AgentStorage {
     pub(crate) database: StorageDatabase,

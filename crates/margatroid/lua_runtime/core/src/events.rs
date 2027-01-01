@@ -7,6 +7,7 @@ pub type StartDriverLuaVmReply =
     Arc<Mutex<Option<oneshot::Sender<Result<DriverLuaVmInstance, LuaRuntimeError>>>>>;
 pub type StopDriverLuaVmReply = Arc<Mutex<Option<oneshot::Sender<Result<(), LuaRuntimeError>>>>>;
 
+/// Requests a driver VM for the supplied program and environment, with a reply on readiness or failure.
 #[derive(Clone, Debug, Event)]
 pub struct StartDriverLuaVm {
     pub owner: Entity,
@@ -16,12 +17,14 @@ pub struct StartDriverLuaVm {
     pub reply: StartDriverLuaVmReply,
 }
 
+/// Requests cancellation and cleanup of a specific driver VM instance.
 #[derive(Clone, Debug, Event)]
 pub struct StopDriverLuaVm {
     pub instance: DriverLuaVmInstance,
     pub reply: StopDriverLuaVmReply,
 }
 
+/// Reports how a driver VM ended so the World can coordinate cleanup.
 #[derive(Clone, Debug, Event)]
 pub struct DriverLuaVmExited {
     pub instance: DriverLuaVmInstance,

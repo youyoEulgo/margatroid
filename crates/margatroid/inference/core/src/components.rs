@@ -1,9 +1,11 @@
 use crate::{InferenceHandle, InferenceParameters};
 use sekaio::Component;
+/// Tracks the Agent's current inference handle for cancellation and cleanup checks.
 #[derive(Default, Component)]
 pub struct ActiveInference {
     pub current: Option<InferenceHandle>,
 }
+/// Stores the Agent's inference parameters and publishes its selected model's public details.
 #[derive(Clone, Component)]
 pub struct AgentInferenceConfig {
     data: AgentInferenceData,

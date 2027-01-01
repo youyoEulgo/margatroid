@@ -5,6 +5,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub type AgentObservationWait = Pin<Box<dyn Future<Output = Result<(), AgentError>> + Send>>;
 type AgentPublisher =
     Arc<dyn Fn(&mut World, Entity, AgentUpdateKind) -> Vec<AgentObservationWait> + Send + Sync>;
+/// Publishes Agent changes and disables scoped public updates when sources close.
 #[derive(Clone, Resource)]
 pub struct AgentUpdateContext {
     publish: AgentPublisher,

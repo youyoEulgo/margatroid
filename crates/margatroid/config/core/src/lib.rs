@@ -7,6 +7,7 @@ pub use types::{CidrBlock, FileToolConfig, IngressPolicy, IngressRequest, LogLev
 use sekaio::Resource;
 use std::net::SocketAddr;
 
+/// Holds the server bind address, ingress policy, logging settings, and file tool limits.
 #[derive(Clone, Debug, PartialEq, Eq, Resource)]
 pub struct MargatroidConfig {
     server_bind: SocketAddr,

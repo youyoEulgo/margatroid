@@ -1,6 +1,7 @@
 [package]
 name = "inference_plugin"
 version.workspace = true
+description = "Runs provider requests and handles model responses, cancellation and cleanup."
 edition = "2021"
 
 [package.metadata.sekaio]

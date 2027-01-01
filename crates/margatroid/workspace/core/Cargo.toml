@@ -1,6 +1,7 @@
 [package]
 name = "workspace_core"
 version.workspace = true
+description = "Defines workspace identity, project roots, pending work and Agent management requests."
 edition = "2021"
 
 [package.metadata.sekaio]

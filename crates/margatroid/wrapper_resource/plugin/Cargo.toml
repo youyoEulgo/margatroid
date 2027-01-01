@@ -1,6 +1,7 @@
 [package]
 name = "wrapper_resource_plugin"
 version.workspace = true
+description = "Loads wrapper definitions and applies import results to the World."
 edition = "2021"
 
 [package.metadata.sekaio]

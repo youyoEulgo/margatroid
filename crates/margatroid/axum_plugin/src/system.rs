@@ -5,9 +5,11 @@ use sekaio_runtime_core::WorldEventExt;
 use crate::types::{AxumContext, AxumFinished, AxumStarted};
 use crate::AxumServer;
 
+/// Serves HTTP requests and drains tracked work before reporting completion.
 #[sekaio::async_task(emits(AxumStarted, AxumFinished))]
 enum HttpServerTask {}
 
+/// Takes the configured router and submits the HTTP server to the async runtime.
 #[sekaio::system(always, spawns(HttpServerTask))]
 pub fn start_axum_system(world: &mut World) {
     let server = world.get_resource_mut::<AxumServer>().unwrap();
@@ -35,6 +37,7 @@ pub fn start_axum_system(world: &mut World) {
     }
 }
 
+/// Updates the server handle from lifecycle events and logs server failures.
 #[sekaio::system(on(AxumStarted, AxumFinished))]
 pub fn axum_result_system(world: &mut World) {
     let handle = &world.get_resource::<AxumServer>().unwrap().handle;

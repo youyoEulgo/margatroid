@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+/// Holds the validated configuration for starting and running Lua VMs.
 #[derive(Resource)]
 pub struct InstalledRuntime {
     pub(crate) config: LuaRuntimeConfig,
@@ -85,6 +86,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Indexes VM thread handles and lifecycle flags by start ID.
 #[derive(Default, Resource)]
 pub struct VmThreads {
     pub(crate) entries: std::collections::BTreeMap<String, VmThread>,
@@ -214,12 +216,15 @@ impl Drop for ThreadDone {
     }
 }
 
+/// Returns the VM readiness outcome to the World to settle the start request.
 #[derive(Clone, Debug, sekaio::Event)]
 pub(crate) struct StartResult(pub Result<StartOutput, StartError>);
 
+/// Reports the VM shutdown outcome so the World can finalize cleanup and reply.
 #[derive(Clone, Debug, sekaio::Event)]
 pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
 
+/// Asks the World for the current turn of the Agent that owns the driver VM.
 #[derive(Clone, sekaio::Event)]
 pub(crate) struct LookupDriverTurn {
     pub instance: DriverLuaVmInstance,

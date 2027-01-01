@@ -324,6 +324,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
     }
 }
 
+/// Requests supervised cleanup of a tool task and carries the reply channel.
 #[derive(Clone, Event)]
 struct CleanupToolTask {
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -672,6 +673,7 @@ impl Caller {
         ensure_invocation(world, self.0, &self.1, &self.2)
     }
 }
+/// Carries a single tool host request that needs access to the World.
 #[derive(Event)]
 struct HostEvent(Mutex<Option<HostRequest>>);
 enum HostRequest {
@@ -704,6 +706,7 @@ enum HostRequest {
     Message(Caller, String, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
+/// Handles tool host requests in the World and delegates task cleanup to supervisors.
 #[sekaio::system(
     on(HostEvent, CleanupToolTask),
     spawns(crate::services::ToolSupervisorTask)

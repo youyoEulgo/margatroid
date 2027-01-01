@@ -10,6 +10,7 @@ use tokio::sync::watch;
 pub type AgentSessionPersistence =
     Arc<dyn Fn(Option<&str>) -> Result<(), AgentError> + Send + Sync>;
 
+/// Tracks an Agent's owning task, session, operation queue, and lifecycle state.
 #[derive(Component)]
 pub struct Agent {
     operations: crate::AgentQueue,

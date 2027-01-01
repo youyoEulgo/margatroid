@@ -13,6 +13,7 @@ pub struct LuaExecutionIdentity {
 }
 pub type LuaServiceFuture = Pin<Box<dyn Future<Output = Result<Value, LuaRuntimeError>> + Send>>;
 type Invoke = Arc<dyn Fn(LuaExecutionIdentity, String, Value) -> LuaServiceFuture + Send + Sync>;
+/// Routes asynchronous Lua host calls with the caller's execution identity.
 #[derive(Clone, Resource)]
 pub struct LuaServices {
     invoke: Invoke,

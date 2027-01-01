@@ -1,6 +1,7 @@
 [package]
 name = "storage_plugin"
 version.workspace = true
+description = "Dispatches storage requests to asynchronous workers outside the frame loop."
 edition = "2021"
 
 [package.metadata.sekaio]

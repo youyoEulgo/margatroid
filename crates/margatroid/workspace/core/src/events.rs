@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 pub type WorkspaceReply<T> = Arc<Mutex<Option<oneshot::Sender<Result<T, WorkspaceError>>>>>;
 pub type WorkspaceAgentReply<R, E> = Arc<Mutex<Option<oneshot::Sender<Result<R, E>>>>>;
 
+/// Requests a new workspace database and the resulting workspace entity.
 #[derive(Clone, Debug, Event)]
 pub struct CreateWorkspace {
     pub address: String,
@@ -16,6 +17,7 @@ pub struct CreateWorkspace {
     pub project_root: PathBuf,
     pub reply: WorkspaceReply<Entity>,
 }
+/// Supplies an open database and its metadata for workspace installation.
 #[derive(Clone, Debug, Event)]
 pub struct StartWorkspace {
     pub address: String,
@@ -24,11 +26,13 @@ pub struct StartWorkspace {
     pub database: WorkspaceDatabase,
     pub reply: Option<WorkspaceReply<Entity>>,
 }
+/// Requests removal of a workspace entity and its managed data directory.
 #[derive(Clone, Debug, Event)]
 pub struct DeleteWorkspace {
     pub workspace: Entity,
     pub reply: WorkspaceReply<()>,
 }
+/// Requests an Agent start using a saved node or a new Driver path and arguments.
 #[derive(Debug, Event)]
 pub enum StartWorkspaceAgent<R, E> {
     Existing {
@@ -69,6 +73,7 @@ impl<R, E> Clone for StartWorkspaceAgent<R, E> {
         }
     }
 }
+/// Requests archival of a workspace Agent by node name.
 #[derive(Clone, Debug, Event)]
 pub struct ArchiveAgent {
     pub workspace: Entity,
@@ -76,6 +81,7 @@ pub struct ArchiveAgent {
     pub reply: WorkspaceReply<()>,
 }
 
+/// Requests a database upgrade between specified versions for a stopped Agent.
 #[derive(Clone, Debug, Event)]
 pub struct UpgradeAgentDatabase {
     pub workspace: Entity,

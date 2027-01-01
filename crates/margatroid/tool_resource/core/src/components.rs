@@ -9,6 +9,7 @@ use crate::{
 
 type ToolsObserver = std::sync::Arc<dyn Fn(Vec<(String, ToolEntry)>) + Send + Sync>;
 
+/// Stores tool definitions by alias and hides entries whose registrations are no longer available.
 #[derive(Component)]
 pub struct Tools {
     entries: BTreeMap<String, ToolEntry>,

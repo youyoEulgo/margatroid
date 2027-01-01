@@ -1,6 +1,7 @@
 [package]
 name = "prompt_resource_core"
 version.workspace = true
+description = "Reads message resources under configured limits for use in prompts."
 edition = "2021"
 
 [package.metadata.sekaio]

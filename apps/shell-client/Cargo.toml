@@ -1,6 +1,7 @@
 [package]
 name = "shell-client"
 version.workspace = true
+description = "Runs shell commands and interactive terminal sessions for the host."
 edition = "2021"
 
 [package.metadata.sekaio]

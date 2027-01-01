@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 pub type DriverReadySender = Arc<Mutex<Option<oneshot::Sender<Result<(), LuaRuntimeError>>>>>;
 
+/// Tracks the owner's current Lua VM and its wake, readiness, cancellation and exit signals.
 #[derive(Debug, Component)]
 pub struct DriverLuaVm {
     pub instance: DriverLuaVmInstance,

@@ -9,6 +9,7 @@ use crate::WrapperResourceError;
 
 pub type ImportWrapperReply = Arc<Mutex<Option<oneshot::Sender<Result<(), WrapperResourceError>>>>>;
 
+/// Requests validation and registration of a wrapper script under an owner's alias.
 #[derive(Clone, Event)]
 pub struct ImportWrapper {
     pub owner: Entity,

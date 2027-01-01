@@ -147,7 +147,7 @@ In the source: see `parse_routed_message` in [protocol parsing](../crates/margat
 Open the [Execution system](../crates/margatroid/execution/plugin/src/system.rs) and you’ll find the following declaration:
 
 ```rust
-#[sekaio::system(on(Incoming, QueueUnlocked))]
+#[sekaio::system(on(Incoming, QueueUnlocked), spawns(ExecutionSupervisorTask))]
 pub fn execution_system(world: &mut World) { /* ... */ }
 ```
 
@@ -180,6 +180,18 @@ The [composition](../crates/margatroid/compose/src/lib.rs) declares the server�
 `compose::build_app` validates paths and configuration and binds observers, service handles and routes before the first tick. It returns a `Margatroid` host, not a bare `sekaio::App`. The host owns the driver and executor controller outside the World. Business systems only use contracts from `sekaio-runtime-core` and `sekaio-async-runtime-core`. The host drains business producers before closing task admission, then keeps ticking to deliver remaining replies until the executor joins.
 
 The workspace uses strict dependency checks, including declared local runtime plugins in the vendored workspace. The Compose build script runs the check. Plugin tests use a shared test-only implementation of the submission contract; Compose integration tests use the actual runtime plugins.
+
+### Find the responsible code in Warudoo
+
+Open the repository root and search **Project → All**. Select a definition for its responsibilities and references, double-click to open its source, or choose **Show event flow** to trace declared producers and listeners. These searches do not require a running server.
+
+| Question | Search | Follow the result |
+| --- | --- | --- |
+| Who schedules the server? | `t:Compose name:Margatroid` | Inspect Startup, PreUpdate and Update in order. `ToolHost` is a separate composition. |
+| Who installs a workspace? | `t:Event name:StartWorkspace` | Select `StartWorkspace`, not `StartWorkspaceAgent`. Both discovery and creation can supply it to `start_workspace_system`. |
+| Why are there two Agent start systems? | `t:System name:start_agent_system` | [workspace_plugin](../crates/margatroid/workspace/plugin/src/system.rs) validates the launch and requests tool execution. [agent_plugin](../crates/margatroid/agent/plugin/src/system.rs) binds the instance to its parent task on `StartAgent`. |
+| Who requests that instance? | `emits:StartAgent` | Follow the Lua service request through [service_system](../crates/margatroid/tool/plugin/src/services.rs). |
+| When can queued work continue? | `on:QueueUnlocked` | Follow the wakeup to `execution_system`, then inspect [dispatch](../crates/margatroid/execution/plugin/src/gateway.rs) for admission. |
 
 ### Checking the local Sekaio integration
 

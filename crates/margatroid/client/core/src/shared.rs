@@ -21,6 +21,7 @@ pub enum ClientSelector {
     Type(String),
     Name(String),
 }
+/// Tracks connections, registered names, and active requests and routes state updates.
 #[derive(Clone, Default, Resource)]
 pub struct Clients {
     inner: Arc<ClientSlots>,

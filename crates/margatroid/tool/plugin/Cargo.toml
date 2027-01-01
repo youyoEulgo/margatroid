@@ -1,6 +1,7 @@
 [package]
 name = "tool_plugin"
 version.workspace = true
+description = "Launches tool processes and routes host requests and service calls back to the World."
 edition = "2021"
 
 [package.metadata.sekaio]

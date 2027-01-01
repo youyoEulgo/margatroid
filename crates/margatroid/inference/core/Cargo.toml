@@ -1,6 +1,7 @@
 [package]
 name = "inference_core"
 version.workspace = true
+description = "Defines model routes, inference requests and per-Agent inference state."
 edition = "2021"
 
 [package.metadata.sekaio]

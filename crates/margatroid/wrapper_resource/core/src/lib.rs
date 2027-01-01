@@ -160,6 +160,7 @@ pub fn read_wrapper(
 
 pub type WrapperChanged = std::sync::Arc<dyn Fn(Vec<(String, PathBuf)>) + Send + Sync>;
 pub type WrapperSelectionChanged = std::sync::Arc<dyn Fn(Option<String>) + Send + Sync>;
+/// Creates callbacks for an owner's wrapper registry and selection changes.
 #[derive(Clone, sekaio::Resource)]
 pub struct WrapperObserverFactory {
     bind: std::sync::Arc<dyn Fn(Entity) -> (WrapperChanged, WrapperSelectionChanged) + Send + Sync>,

@@ -1,6 +1,7 @@
 [package]
 name = "wrapper_resource_core"
 version.workspace = true
+description = "Defines available wrappers, wrapper selection and import requests."
 edition = "2021"
 
 [package.metadata.sekaio]

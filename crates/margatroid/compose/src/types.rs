@@ -16,5 +16,6 @@ pub(crate) struct ApplicationParts {
     pub workspace: WorkspaceConfig,
 }
 
+/// Distinguishes workspaces draining for shutdown from those pending deletion.
 #[derive(sekaio::Component)]
 pub(crate) struct ApplicationDraining;

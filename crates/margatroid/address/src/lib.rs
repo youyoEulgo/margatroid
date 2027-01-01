@@ -12,6 +12,7 @@ pub use error::AddressError;
 pub use handler::{query_resources, resolve_file};
 pub use types::{ParsedAddress, ResourceFile, ResourceQuery, ResourceRoots};
 
+/// Shares the World's address index for entity registration and lookup.
 #[derive(Resource)]
 struct AddressRegistry(Arc<AddressIndex>);
 

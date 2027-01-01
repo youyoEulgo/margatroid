@@ -1,6 +1,7 @@
 [package]
 name = "tool_core"
 version.workspace = true
+description = "Defines tool requests, task ownership, child bindings and task lifetime tracking."
 edition = "2024"
 
 [package.metadata.sekaio]

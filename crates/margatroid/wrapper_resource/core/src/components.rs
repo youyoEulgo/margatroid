@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use sekaio::Component;
 
+/// Maps wrapper aliases to script paths and publishes changes to the owner's observer.
 #[derive(Clone, Component)]
 pub struct Wrappers {
     entries: BTreeMap<String, PathBuf>,
@@ -51,6 +52,7 @@ impl Wrappers {
     }
 }
 
+/// Tracks the selected wrapper alias and notifies the observer when it changes or is cleared.
 #[derive(Clone, Component)]
 pub struct SelectedWrapper {
     data: SelectedWrapperData,

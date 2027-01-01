@@ -1,6 +1,7 @@
 [package]
 name = "storage_core"
 version.workspace = true
+description = "Manages Agent databases, Blocks, messages, snapshots and usage records."
 edition = "2021"
 
 [package.metadata.sekaio]

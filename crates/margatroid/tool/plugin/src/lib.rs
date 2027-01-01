@@ -18,6 +18,7 @@ pub use handler::{host_requests, runner_main};
 pub use services::{service_system, ExecutionBindings};
 pub use system::tool_execute_system;
 
+/// Configures the tool runner path, execution limits and optional task observer.
 #[derive(Clone, Resource)]
 pub struct ToolPlugin {
     pub(crate) runner_path: PathBuf,
@@ -55,6 +56,7 @@ impl ToolPlugin {
     }
 }
 
+/// Owns the World event sender used by tool executions and Lua host services.
 #[derive(Resource)]
 pub struct ToolRuntime(Arc<RuntimeEventSender>);
 

@@ -36,6 +36,7 @@ pub struct AxumWorkGuard {
     _token: TaskTrackerToken,
 }
 
+/// Shares the HTTP server's bound address, shutdown signal, and completion result.
 #[derive(Clone, Resource)]
 pub struct AxumHandle {
     lifetime: AxumLifetime,

@@ -142,6 +142,7 @@ pub(crate) fn bind_tools(world: &mut World, config: tool_plugin::ToolPlugin) {
     world.insert_resource(config);
 }
 
+/// Finishes workspace tasks and returns the idle database for shutdown.
 #[allow(dead_code)]
 #[sekaio::async_task()]
 enum DrainWorkspaceTask {}

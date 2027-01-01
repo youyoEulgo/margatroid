@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+/// Tracks tool tasks by ID from registration through cleanup and publishes task changes.
 #[derive(Clone, Debug, Component)]
 pub struct ToolTasks {
     shared: Arc<TaskSetShared>,

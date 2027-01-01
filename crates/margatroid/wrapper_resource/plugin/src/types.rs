@@ -5,6 +5,7 @@ use sekaio::{Entity, Event, Resource};
 use tokio_util::sync::CancellationToken;
 use wrapper_resource_core::{ImportWrapperReply, WrapperReadLimits, WrapperResourceError};
 
+/// Sets the byte limit for reading wrapper scripts during import.
 #[derive(Default, Resource)]
 pub struct WrapperImportConfig {
     pub limits: WrapperReadLimits,
@@ -43,5 +44,6 @@ impl From<tokio::task::JoinError> for ImportTaskError {
     }
 }
 
+/// Returns the validated wrapper path or an import task error to the World.
 #[derive(Clone, Event)]
 pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);

@@ -1,6 +1,7 @@
 [package]
 name = "client_core"
 version.workspace = true
+description = "Defines client registration, outbound delivery and subscriptions to state changes."
 edition = "2021"
 
 [package.metadata.sekaio]

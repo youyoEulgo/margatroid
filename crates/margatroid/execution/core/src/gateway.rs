@@ -153,6 +153,7 @@ pub struct MessageCall {
     pub reply: oneshot::Sender<Result<MessageSequence, MessageFailure>>,
 }
 
+/// Sends cancellable message and host calls to the execution plugin and awaits their replies.
 #[derive(Clone, Resource)]
 pub struct ExecutionGateway(
     Arc<dyn Fn(MessageCall) + Send + Sync>,

@@ -9,6 +9,7 @@ use crate::ToolResourceError;
 
 pub type ImportToolReply = Arc<Mutex<Option<oneshot::Sender<Result<(), ToolResourceError>>>>>;
 
+/// Requests validation and registration of a tool file under an owner's alias.
 #[derive(Clone, Event)]
 pub struct ImportTool {
     pub owner: Entity,

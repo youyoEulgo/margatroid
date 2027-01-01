@@ -1,6 +1,7 @@
 [package]
 name = "mcp-client"
 version.workspace = true
+description = "Connects the host to MCP servers over stdio or HTTP."
 edition = "2024"
 publish = false
 

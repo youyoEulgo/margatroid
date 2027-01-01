@@ -1,6 +1,7 @@
 use crate::{handler, types::*};
 use sekaio::World;
 
+/// Returns the project root or an HTTP error for a missing or deleting Workspace.
 #[sekaio::system(on(WorkspaceRootRequest))]
 pub fn workspace_root_system(world: &mut World) {
     use address::WorldAddressExt;
@@ -23,6 +24,7 @@ pub fn workspace_root_system(world: &mut World) {
     }
 }
 
+/// Replaces shared routes and refreshes each configured Agent's public model information.
 #[sekaio::system(on(ModelRoutesLoaded))]
 pub fn model_routes_system(world: &mut World) {
     use inference_core::{AgentInferenceConfig, ModelRoutes};

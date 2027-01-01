@@ -442,6 +442,7 @@ impl Drop for ModelConfigSource {
         self.sync.close();
     }
 }
+/// Serializes model file reads and replacements, refreshing routes before publishing the snapshot.
 #[derive(Clone, sekaio::Resource)]
 pub(crate) struct ModelConfigView(Arc<ModelConfigSource>);
 impl ModelConfigView {
@@ -488,6 +489,7 @@ impl ModelConfigView {
     }
 }
 
+/// Refreshes the model configuration at startup and when the file changes.
 #[allow(dead_code)]
 #[sekaio::async_task()]
 enum ModelConfigMonitorTask {}

@@ -1,6 +1,7 @@
 [package]
 name = "workspace_plugin"
 version.workspace = true
+description = "Loads, creates and removes workspaces and routes Agent startup and database operations."
 edition = "2021"
 
 [package.metadata.sekaio]

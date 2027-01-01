@@ -79,12 +79,14 @@ pub(crate) fn report_provider_diagnostic(
         .report(key, message);
 }
 
+/// Shares the HTTP client and World event sender used by inference workers.
 #[derive(Resource)]
 pub struct HttpRuntime {
     pub(crate) client: reqwest::Client,
     pub(crate) world: Arc<RuntimeEventSender>,
 }
 
+/// Signals that the World can wake the Agent if the finished request is still current.
 #[derive(Clone, Event)]
 pub(crate) struct InferenceCleanupFinished {
     pub agent: Entity,
@@ -93,6 +95,7 @@ pub(crate) struct InferenceCleanupFinished {
     pub instance: String,
 }
 
+/// Asks the World to apply a session extension only if the request is still current and uncancelled.
 #[derive(Clone, Event)]
 pub(crate) struct InferenceSessionCommit {
     pub agent: Entity,

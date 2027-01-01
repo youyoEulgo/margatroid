@@ -8,6 +8,7 @@ pub use error::{InferenceError, InferenceErrorKind};
 pub use events::{InferenceReply, InferenceRequest};
 use std::collections::BTreeMap;
 pub use types::*;
+/// Maps model IDs to provider routes and refreshes Agent model observers on replacement.
 #[derive(Clone, Default, Debug, Resource)]
 pub struct ModelRoutes {
     entries: BTreeMap<String, ModelRoute>,
@@ -42,6 +43,7 @@ pub struct InputPreparation(pub fn(&mut InferenceMessage));
 
 pub use components::PublicModelInfo;
 pub type ModelChanged = std::sync::Arc<dyn Fn(Option<PublicModelInfo>) + Send + Sync>;
+/// Creates a callback for publishing model changes for a specific Agent.
 #[derive(Clone, Resource)]
 pub struct ModelObserverFactory {
     bind: std::sync::Arc<dyn Fn(sekaio::Entity) -> ModelChanged + Send + Sync>,

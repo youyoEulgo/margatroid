@@ -23,6 +23,7 @@ fn ready(value: HostOutput) -> Work {
     std::future::ready(Ok(value)).boxed()
 }
 
+/// Returns a turn completion request to the World after matching inference cleanup.
 #[derive(sekaio::Event)]
 pub(crate) struct Finish {
     target: Entity,
@@ -30,6 +31,7 @@ pub(crate) struct Finish {
     cancel: CancellationToken,
     reply: sekaio_async_runtime_core::Reply<Outcome>,
 }
+/// Checks cancellation, finishes the requested turn if allowed, and replies to the supervisor.
 #[sekaio::system(on(Finish))]
 pub fn finish_system(world: &mut World) {
     let requests = world

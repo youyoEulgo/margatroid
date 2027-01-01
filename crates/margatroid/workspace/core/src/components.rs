@@ -2,6 +2,7 @@ use crate::{WorkspaceDatabase, WorkspaceState};
 use sekaio::Component;
 use std::path::PathBuf;
 
+/// Associates a project root with its workspace database and lifecycle state.
 #[derive(Clone, Debug, Component)]
 pub struct Workspace {
     pub project_root: PathBuf,

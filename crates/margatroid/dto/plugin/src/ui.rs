@@ -108,6 +108,7 @@ pub(crate) fn agent_ui(
     }
 }
 
+/// Publishes Driver UI changes and failures until the watch stops or the server shuts down.
 #[allow(dead_code)]
 #[sekaio::async_task()]
 enum UiMonitorTask {}

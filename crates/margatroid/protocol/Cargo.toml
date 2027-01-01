@@ -1,6 +1,7 @@
 [package]
 name = "margatroid_protocol"
 version.workspace = true
+description = "Parses client requests and encodes server replies, errors and notifications."
 edition = "2024"
 
 [dependencies]

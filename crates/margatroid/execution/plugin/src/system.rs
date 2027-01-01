@@ -1,6 +1,7 @@
 use crate::gateway::{self, Incoming, QueueUnlocked};
 use sekaio::World;
 
+/// Propagates cancellation to running work, replies to the caller, and finishes the operation permit.
 #[sekaio::async_task(emits(
     QueueUnlocked,
     crate::control::Finish,

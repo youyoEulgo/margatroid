@@ -4,9 +4,11 @@ use tool_resource_core::ImportTool;
 use crate::handler::{handle_import, handle_import_result};
 use crate::types::{ImportResult, ImportTaskError};
 
+/// Reads and validates a tool file off the World thread and returns its metadata and script path.
 #[sekaio::async_task(emits(ImportResult))]
 enum ImportToolTask {}
 
+/// Dispatches tool validation and rechecks the owner and cancellation before registering the tool.
 #[sekaio::system(on(ImportTool, ImportResult), spawns(ImportToolTask))]
 pub fn tool_resource_system(world: &mut World) {
     let requests = world

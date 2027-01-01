@@ -6,6 +6,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+/// Shares client connections, query views, and execution access across HTTP and WebSocket handlers.
 #[derive(Clone, Resource)]
 pub(crate) struct DtoState {
     pub gateway: execution_core::ExecutionGateway,
@@ -20,12 +21,14 @@ pub(crate) struct DtoState {
     pub lifetime: axum_core::AxumLifetime,
 }
 
+/// Asks the World to resolve a Workspace address to its project root.
 #[derive(Event)]
 pub(crate) struct WorkspaceRootRequest {
     pub workspace: String,
     pub reply: sekaio_async_runtime_core::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
 }
 
+/// Hands refreshed model routes to the World and requests acknowledgment before client sync.
 #[derive(Clone, Event)]
 pub(crate) struct ModelRoutesLoaded {
     pub routes: inference_core::ModelRoutes,
@@ -76,12 +79,14 @@ pub(crate) enum DtoPayload {
 }
 pub(crate) type RecordRequest<T> =
     Prepared<AgentRecordsQueryDto, storage_core::RecordPage<T>, storage_core::StorageError>;
+/// Requests cancellation of a turn, its matching inference, and unreturned tool tasks.
 #[derive(Clone, Event)]
 pub(crate) struct AbortTurnControl {
     pub request: Arc<Mutex<Option<Prepared<AgentTurnAbortDto, ()>>>>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct DtoAsyncError(pub String);
+/// Owns per-Agent record and UI watches so they can be stopped or replaced.
 #[derive(Default, Resource)]
 pub(crate) struct SyncObservations {
     pub records: BTreeMap<Entity, RecordWatchSlot>,

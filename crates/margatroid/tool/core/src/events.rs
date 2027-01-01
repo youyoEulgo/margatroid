@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 pub type ToolExecuteReply =
     Arc<Mutex<Option<oneshot::Sender<Result<ToolExecuteResponse, ToolError>>>>>;
 
+/// Requests a tool call by registered alias or file path and supplies a reply channel.
 #[derive(Clone, Debug, Event)]
 pub enum ToolExecuteRequest {
     Registered {

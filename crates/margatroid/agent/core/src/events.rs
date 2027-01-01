@@ -7,6 +7,7 @@ use std::{
 use tokio::sync::oneshot;
 
 pub type AgentOperationReply = Arc<Mutex<Option<oneshot::Sender<Result<AgentHandle, AgentError>>>>>;
+/// Requests an Agent bound to a parent task and a handle for tracking readiness.
 #[derive(Clone, Debug, Event)]
 pub struct StartAgent<P: Send + Sync + 'static> {
     pub workspace: Entity,
@@ -19,6 +20,7 @@ pub struct StartAgent<P: Send + Sync + 'static> {
     pub reply: AgentOperationReply,
 }
 pub type AgentStopReply = Arc<Mutex<Option<oneshot::Sender<Result<(), AgentError>>>>>;
+/// Requests shutdown of an Agent through its owning task.
 #[derive(Clone, Debug, Event)]
 pub struct StopAgent {
     pub entity: Entity,

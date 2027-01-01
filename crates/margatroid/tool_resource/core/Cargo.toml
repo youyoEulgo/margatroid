@@ -1,6 +1,7 @@
 [package]
 name = "tool_resource_core"
 version.workspace = true
+description = "Defines tool catalogs and requests to import tools into an Agent."
 edition = "2021"
 
 [package.metadata.sekaio]

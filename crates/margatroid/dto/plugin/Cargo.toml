@@ -1,6 +1,7 @@
 [package]
 name = "dto_plugin"
 version.workspace = true
+description = "Routes WebSocket requests to domain services and sends replies and change notifications."
 edition = "2024"
 
 [package.metadata.sekaio]

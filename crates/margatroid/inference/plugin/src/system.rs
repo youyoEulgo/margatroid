@@ -3,10 +3,11 @@ use inference_core::{ActiveInference, InferenceRequest};
 
 use crate::types::{InferenceCleanupFinished, InferenceSessionCommit};
 
-// The named task reports cleanup; the separate Tokio supervisor commits the session.
+/// Reports cleanup after the separate Tokio supervisor finishes its session work.
 #[sekaio::async_task(emits(InferenceCleanupFinished))]
 enum ModelInferenceTask {}
 
+/// Processes session commits and cleanup notifications before dispatching new inference requests.
 #[sekaio::system(
     on(InferenceSessionCommit, InferenceCleanupFinished, InferenceRequest),
     emits(InferenceCleanupFinished),

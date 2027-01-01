@@ -1,3 +1,5 @@
+//! Handle shell requests from the host. Command output and terminal events travel back as frames.
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;

@@ -1,3 +1,5 @@
+//! Handle MCP requests from the host and manage connections to stdio or HTTP servers.
+
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -1,6 +1,7 @@
 [package]
 name = "address"
 version.workspace = true
+description = "Maps live workspace and Agent addresses to entities and defines resource search roots."
 edition = "2021"
 
 [package.metadata.sekaio]

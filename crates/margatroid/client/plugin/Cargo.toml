@@ -1,6 +1,7 @@
 [package]
 name = "client_plugin"
 version.workspace = true
+description = "Registers connected clients and removes their state on disconnect."
 edition = "2021"
 
 [package.metadata.sekaio]

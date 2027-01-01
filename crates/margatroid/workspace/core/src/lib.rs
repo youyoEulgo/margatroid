@@ -17,6 +17,7 @@ pub use types::*;
 use sekaio::Resource;
 use std::path::PathBuf;
 
+/// Sets the root directory for managed workspace data.
 #[derive(Clone, Debug, Resource)]
 pub struct WorkspaceConfig {
     pub root: PathBuf,

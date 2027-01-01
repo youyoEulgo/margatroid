@@ -36,7 +36,7 @@ impl crate::ToolRuntime {
     }
 }
 
-// A single queue preserves ordering between execution, creation and cleanup requests.
+/// Preserves the order of Lua execution, Agent creation and cleanup requests in one queue.
 #[derive(sekaio::Event)]
 struct ServiceEvent(Mutex<Option<ServiceRequest>>);
 type ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>;
@@ -170,12 +170,15 @@ macro_rules! request {
     }};
 }
 
+/// Checks runner cleanup and finishes bindings and child tasks before retiring the tool task.
 #[sekaio::async_task(emits(ServiceEvent))]
 pub(crate) enum ToolSupervisorTask {}
 
+/// Monitors the Agent stop reply even if stopping the Agent cancels the caller.
 #[sekaio::async_task()]
 enum AgentStopReplyTask {}
 
+/// Processes Lua task and Agent requests in order and forwards Agent starts and stops.
 #[sekaio::system(
     on(ServiceEvent),
     emits(agent_core::StartAgent<storage_core::AgentStorage>, agent_core::StopAgent),
@@ -1177,6 +1180,7 @@ struct Invocation {
     path: Arc<Mutex<PathBuf>>,
     arguments: Value,
 }
+/// Tracks invocation details, monitored Agents and pending Agent creations by execution ID.
 #[derive(Default, sekaio::Resource)]
 pub struct ExecutionBindings {
     invocations: Mutex<HashMap<String, Invocation>>,

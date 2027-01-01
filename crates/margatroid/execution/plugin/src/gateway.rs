@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) type Outcome = Result<HostOutput, MessageFailure>;
 pub(crate) type Work = BoxFuture<'static, Outcome>;
+/// Signals that dispatch can retry a target's blocked operation queue.
 #[derive(sekaio::Event)]
 pub(crate) struct QueueUnlocked(pub Entity);
 enum Action {
@@ -57,6 +58,7 @@ struct Call {
     action: Action,
     reply: Reply,
 }
+/// Transfers one message or host call from the gateway to the World for admission.
 #[derive(sekaio::Event)]
 pub(crate) struct Incoming(Mutex<Option<Call>>);
 pub fn execution_gateway(world: &World) -> ExecutionGateway {
@@ -106,6 +108,7 @@ struct Pending {
     permit: OperationPermit,
     _identity: Arc<()>,
 }
+/// Holds admitted calls and their operation permits in dispatch order for one target.
 #[derive(Default, sekaio::Component)]
 struct Waiting(VecDeque<Pending>);
 

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 pub type InferenceReply<T> = Arc<Mutex<Option<oneshot::Sender<Result<T, InferenceError>>>>>;
+/// Submits messages and model parameters for one cancellable inference with a one-shot reply.
 #[derive(Clone, Event)]
 pub struct InferenceRequest {
     pub id: String,

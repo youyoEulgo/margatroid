@@ -1,6 +1,7 @@
 [package]
 name = "ui_plugin"
 version.workspace = true
+description = "Serves the embedded Margatroid web interface and static assets through Axum."
 edition = "2021"
 
 [package.metadata.sekaio]

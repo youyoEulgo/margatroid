@@ -4,6 +4,7 @@ use sekaio_async_runtime_core::Reply;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
+/// Coordinates shutdown, source cleanup, and entity removal with the World.
 #[derive(Clone, Event)]
 pub(crate) enum AgentCloseEvent {
     Begin {

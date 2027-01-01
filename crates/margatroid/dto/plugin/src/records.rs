@@ -20,6 +20,7 @@ pub(crate) fn usage_dto(
     }
 }
 
+/// Publishes new Agent log entries and token usage changes to clients.
 #[allow(dead_code)]
 #[sekaio::async_task()]
 enum RecordMonitorTask {}

@@ -80,6 +80,7 @@ pub fn router(world: &mut World) -> axum::Router {
 
 pub type TaskObserverBinder =
     std::sync::Arc<dyn Fn(sekaio::Entity, String, &tool_core::ToolTasks) + Send + Sync>;
+/// Binds an Agent's tool task collection to client task updates.
 #[derive(Clone, sekaio::Resource)]
 pub struct TaskSyncInstaller(pub TaskObserverBinder);
 pub struct DtoSyncBindings {

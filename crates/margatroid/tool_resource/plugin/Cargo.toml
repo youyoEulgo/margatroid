@@ -1,6 +1,7 @@
 [package]
 name = "tool_resource_plugin"
 version.workspace = true
+description = "Loads tool definitions and applies import results to the target catalog."
 edition = "2021"
 
 [package.metadata.sekaio]

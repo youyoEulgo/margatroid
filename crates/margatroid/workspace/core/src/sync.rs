@@ -3,6 +3,7 @@ use sekaio::{Entity, Resource, World};
 use std::sync::Arc;
 
 type WorkspacePublisher = Arc<dyn Fn(&mut World, Entity, WorkspaceUpdateKind) + Send + Sync>;
+/// Forwards workspace lifecycle changes to the installed observer.
 #[derive(Clone, Resource)]
 pub struct WorkspaceUpdateContext {
     publish: WorkspacePublisher,

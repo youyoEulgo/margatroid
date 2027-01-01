@@ -81,6 +81,7 @@ impl WorkspaceViews {
         update(&self.view, &self.sync, values);
     }
 }
+/// Connects Workspace lifecycle updates to the shared list used for queries and client sync.
 #[derive(Clone, sekaio::Resource)]
 pub struct WorkspaceSyncBinding {
     pub updates: WorkspaceUpdateContext,
@@ -145,6 +146,7 @@ impl WorkspaceSyncBinding {
     }
 }
 
+/// Applies database snapshots to one Workspace and republishes the Workspace list.
 #[allow(dead_code)]
 #[sekaio::async_task()]
 enum WorkspaceMonitorTask {}
