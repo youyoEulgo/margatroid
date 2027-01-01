@@ -131,9 +131,6 @@ DeepSeek Harness reference:
 - Patch: patches/@earendil-works__pi-ai@1.8.0.patch
 - Patch SHA-256:
   ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da
-- Fixed reference package: /tmp/margatroid-pi-reference-hfbkk3cp/pi-ai
-- Fixed reference patch:
-  /tmp/margatroid-pi-reference-hfbkk3cp/@earendil-works__pi-ai@1.8.0.patch
 
 MIT License
 

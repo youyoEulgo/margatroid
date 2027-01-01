@@ -15,6 +15,7 @@
 - `defmt.txt`：[defmt-parser](https://github.com/knurling-rs/defmt/blob/4a8cdb44891ed57b8ff5a023b6bec7137c48708f/LICENSE-MIT)
 - `dlopen.txt`：[dlopen2、dlopen2_derive](https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE)
 - `mlua.txt`：[mlua-sys](https://github.com/mlua-rs/mlua/blob/e7fa8d75bb3947648605562694d03c1ce4c82b20/LICENSE)
+- `sekaio.txt`：[Sekaio 0.1.0 各子包共用的 MIT 许可证](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/LICENSE)。仅在发布归档未附许可证时使用。
 - `simd.txt`：[uuid-simd、vsimd](https://github.com/Nugine/simd/blob/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE)
 - `webview.txt`：[webview2-com 系列](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE)
 - `objc.txt`：[objc2 系列](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md)。上游仅指向 MIT 条款，另按 Cargo 作者字段列出参与者并附通用 MIT 条款。
