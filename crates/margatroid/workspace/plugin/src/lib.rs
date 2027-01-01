@@ -3,8 +3,8 @@ mod system;
 mod types;
 
 pub use system::{
-    archive_agent_system, create_workspace_system, delete_workspace_system, load_workspace_system,
-    start_agent_system, start_workspace_system, upgrade_database_system,
+    agent_maintenance_system, launch_workspace_driver_system, load_workspace_system,
+    workspace_lifecycle_system,
 };
 
 /// Attach the storage policy before publishing a workspace to clients.

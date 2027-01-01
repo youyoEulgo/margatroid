@@ -77,9 +77,7 @@ impl Harness {
 
         let mut app = plan::Plan::new();
         app.startup.add_system(axum_plugin::start_axum_system);
-        app.update
-            .add_system(axum_plugin::axum_result_system)
-            .add_system(client_plugin::client_lifecycle_system);
+        app.update.add_system(client_plugin::client_lifecycle_system);
         app.world_mut().insert_resource(Clients::default());
         app.execution();
         app.world_mut().insert_resource(
@@ -207,12 +205,9 @@ impl Harness {
             app.startup
                 .add_system(workspace_plugin::load_workspace_system);
             app.update
-                .add_system(workspace_plugin::create_workspace_system)
-                .add_system(workspace_plugin::start_workspace_system)
-                .add_system(workspace_plugin::delete_workspace_system)
-                .add_system(workspace_plugin::start_agent_system)
-                .add_system(workspace_plugin::upgrade_database_system)
-                .add_system(workspace_plugin::archive_agent_system);
+                .add_system(workspace_plugin::workspace_lifecycle_system)
+                .add_system(workspace_plugin::launch_workspace_driver_system)
+                .add_system(workspace_plugin::agent_maintenance_system);
         }
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));

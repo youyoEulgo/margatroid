@@ -1,4 +1,4 @@
-use crate::types::WorkspaceCleanupResult;
+use crate::types::WorkspaceDeleteDrainResult;
 use address::{Address, WorldAddressExt};
 use agent_core::Agent;
 use sekaio_async_runtime_core::AsyncRuntimeHandle;
@@ -93,7 +93,7 @@ pub(crate) fn create_workspace(w: &World, mut r: CreateWorkspace) {
    build
   }).await;
   match result{Ok(Ok(start))=>events.send_event(start),Ok(Err(e))=>reply(&r.reply,Err(e)),Err(e)=>reply(&r.reply,Err(error(WorkspaceErrorKind::DatabaseFailed,e)))}
-   events.send_event(crate::types::WorkspaceWorkCompleted::new(work));
+   events.send_event(crate::types::WorkspaceOpenBatchFinished::new(work));
  }) {
         reply(&rejected, Err(error(WorkspaceErrorKind::DatabaseFailed, e)));
     }
@@ -122,7 +122,7 @@ pub(crate) fn load_workspaces(w: &mut World) {
    }Ok(requests)
   }).await;
   match result{Ok(Ok(req))=>for r in req{events.send_event(r);},Ok(Err(e))=>tracing::error!(error=%e,"Workspace scan failed"),Err(e)=>tracing::error!(error=%e,"Workspace scan worker failed")}
-   events.send_event(crate::types::WorkspaceWorkCompleted::new(work));
+   events.send_event(crate::types::WorkspaceOpenBatchFinished::new(work));
  }) {
         tracing::error!(error=%e, "Workspace scan rejected");
     }
@@ -412,7 +412,7 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
         if failure.is_none() {
             database.wait_idle().await;
         }
-        events.send_event(WorkspaceCleanupResult {
+        events.send_event(WorkspaceDeleteDrainResult {
             workspace: r.workspace,
             directory,
             reply: r.reply,
@@ -426,7 +426,7 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
         reply(&rejected, Err(error(WorkspaceErrorKind::CloseFailed, e)));
     }
 }
-pub(crate) fn delete_result(w: &mut World, r: WorkspaceCleanupResult) {
+pub(crate) fn delete_result(w: &mut World, r: WorkspaceDeleteDrainResult) {
     let result = (|| {
         r.result?;
         let workspace = w.get_component::<Workspace>(r.workspace).ok_or_else(|| {

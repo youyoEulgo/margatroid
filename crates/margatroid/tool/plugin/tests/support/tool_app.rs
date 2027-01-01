@@ -2,7 +2,7 @@ use crate::test_runtime::TestApp;
 use sekaio::Schedule;
 use sekaio_runtime_core::{PreUpdate, Update, WorldEventExt};
 use tool_plugin::{
-    host_requests, service_system, tool_execute_system, ExecutionBindings, ToolPlugin, ToolRuntime,
+    tool_execute_system, tool_host_system, ExecutionBindings, ToolPlugin, ToolRuntime,
 };
 
 #[allow(dead_code)] // Path tests customize the schedules directly.
@@ -16,7 +16,7 @@ pub fn with_schedules(
     configure: impl FnOnce(&mut Schedule, &mut Schedule),
 ) -> TestApp {
     let mut pre = Schedule::new(PreUpdate);
-    pre.add_system(service_system).add_system(host_requests);
+    pre.add_system(tool_host_system);
     execute.add_system(tool_execute_system);
     configure(&mut pre, &mut execute);
     let mut app = TestApp::new(vec![pre, execute]);

@@ -12,7 +12,7 @@ use wrapper_resource_core::{
 };
 
 use crate::types::{
-    ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError, WrapperImportConfig,
+    ImportContext, ImportError, ImportOutput, WrapperImportResult, ImportTaskError, WrapperImportConfig,
 };
 
 pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
@@ -64,7 +64,7 @@ pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
                     .await
                     .map_err(ImportTaskError::from)
                     .and_then(|result| result.map_err(ImportTaskError::Validation));
-                sender.send_event(ImportResult(result));
+                sender.send_event(WrapperImportResult(result));
             })
             .ok()
     }));

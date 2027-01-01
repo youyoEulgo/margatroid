@@ -133,7 +133,7 @@ impl VmThread {
                     });
                 complete.send_replace(Some(result));
                 if let Ok(context) = rejected.await {
-                    events.send_event(StopResult(crate::handler::stop_vm(context).await));
+                    events.send_event(DriverVmStopResult(crate::handler::stop_vm(context).await));
                 }
             })
             .map_err(|error| {
@@ -218,11 +218,11 @@ impl Drop for ThreadDone {
 
 /// Returns the VM readiness outcome to the World to settle the start request.
 #[derive(Clone, Debug, sekaio::Event)]
-pub(crate) struct StartResult(pub Result<StartOutput, StartError>);
+pub(crate) struct DriverVmStartResult(pub Result<StartOutput, StartError>);
 
 /// Reports the VM shutdown outcome so the World can finalize cleanup and reply.
 #[derive(Clone, Debug, sekaio::Event)]
-pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
+pub(crate) struct DriverVmStopResult(pub Result<StopOutput, StopError>);
 
 /// Asks the World for the current turn of the Agent that owns the driver VM.
 #[derive(Clone, sekaio::Event)]

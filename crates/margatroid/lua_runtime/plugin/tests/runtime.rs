@@ -62,9 +62,7 @@ impl Fixture {
         let mut pre = Schedule::new(sekaio_runtime_core::PreUpdate);
         pre.add_system(sekaio::system(lookup_wake).on::<LookupWake>());
         let mut update = Schedule::new(sekaio_runtime_core::Update);
-        update.add_system(lua_runtime_plugin::stop_driver_lua_vm_system);
-        update.add_system(lua_runtime_plugin::start_driver_lua_vm_system);
-        update.add_system(lua_runtime_plugin::driver_lua_vm_exit_system);
+        update.add_system(lua_runtime_plugin::driver_vm_lifecycle_system);
         update.add_system(lua_runtime_plugin::lookup_driver_turn_system);
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = host_calls.clone();

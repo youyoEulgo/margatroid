@@ -59,7 +59,7 @@ impl WorkspacePendingWork {
 }
 
 /// The plugin carries this token into its private completion marker, releasing
-/// it only after start_workspace_system processed all earlier StartWorkspace
+/// it only after workspace_lifecycle_system processed all earlier StartWorkspace
 /// events. Dropping an asynchronous waiter must not release accepted work.
 pub struct WorkspaceWorkToken {
     shared: Arc<Mutex<PendingState>>,

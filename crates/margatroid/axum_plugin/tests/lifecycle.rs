@@ -11,7 +11,7 @@ use std::{
 mod test_runtime;
 use axum::{extract::ws::WebSocketUpgrade, routing::get, Extension, Router};
 use axum_core::{AxumErrorKind, AxumHandle, AxumLifetime};
-use axum_plugin::{axum_result_system, start_axum_system, AxumServer};
+use axum_plugin::{start_axum_system, AxumServer};
 use sekaio::Schedule;
 use sekaio::{App, World};
 use sekaio_runtime_core::{Startup, Update};
@@ -26,10 +26,9 @@ fn app(bind: SocketAddr) -> (TestApp, AxumHandle) {
     with_routes(bind, Router::new(), Schedule::new(Update))
 }
 
-fn with_routes(bind: SocketAddr, router: Router, mut update: Schedule) -> (TestApp, AxumHandle) {
+fn with_routes(bind: SocketAddr, router: Router, update: Schedule) -> (TestApp, AxumHandle) {
     let mut startup = Schedule::new(Startup);
     startup.add_system(start_axum_system);
-    update.add_system(axum_result_system);
     let mut app = TestApp::new(vec![startup, update]);
     let handle = AxumHandle::new();
     app.world_mut().insert_resource(handle.clone());
@@ -58,6 +57,24 @@ async fn stopped(handle: &AxumHandle) {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn listener_publishes_start_and_stop_without_follow_up_events() {
+    let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
+    app.tick();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.local_address().is_none() {
+            assert!(!handle.is_stopped());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    handle.request_shutdown();
+    stopped(&handle).await;
+    assert_eq!(app.schedule_snapshot().total_frames, 1);
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
 }
 
 #[tokio::test]

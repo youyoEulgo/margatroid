@@ -279,7 +279,7 @@ fn retain_and_rollback(
     }
 }
 
-pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
+pub(crate) fn handle_stop_agent(world: &World, request: &StopAgent) {
     let Some(reply) = request
         .reply
         .lock()

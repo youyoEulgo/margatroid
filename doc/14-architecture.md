@@ -147,14 +147,18 @@ In the source: see `parse_routed_message` in [protocol parsing](../crates/margat
 Open the [Execution system](../crates/margatroid/execution/plugin/src/system.rs) and you’ll find the following declaration:
 
 ```rust
-#[sekaio::system(on(Incoming, QueueUnlocked), spawns(ExecutionSupervisorTask))]
+#[sekaio::system(
+    on(ExecutionRequest, ExecutionQueueReady, FinishTurnRequest),
+    spawns(ExecutionSupervisorTask)
+)]
 pub fn execution_system(world: &mut World) { /* ... */ }
 ```
 
 You can read `on` as “when this happens, run this system.”
 
-- `Incoming`: the gateway received a new operation. For example, A sent a message or B queried `recent`.
-- `QueueUnlocked`: the preceding operation freed up the execution slot and more operations are waiting in the queue.
+- `ExecutionRequest`: the gateway received a new operation. For example, A sent a message or B queried `recent`.
+- `ExecutionQueueReady`: the preceding operation freed up the execution slot and more operations are waiting in the queue.
+- `FinishTurnRequest`: inference cleanup finished. After dispatching this batch, the system checks cancellation before closing the matching turn.
 
 `execution_system` first collects the targets involved in this batch of events, then calls `dispatch` for each target. If A and B query the same `counter` at the same time, the scheduler only needs to identify one target for this batch. The queue still holds both requests, each with its own return address.
 
@@ -165,7 +169,7 @@ Margatroid uses **Sekaio**, an event-driven entity-component system written in R
 | `Entity` | The identifier for this instance of `counter` |
 | `Component` | Data attached to an entity, such as `Agent` and `AgentStorage` |
 | `Resource` | An object shared by multiple modules, such as `ExecutionGateway` |
-| `Event` | An input to the scheduler, such as `Incoming` |
+| `Event` | An input to the scheduler, such as `ExecutionRequest` |
 | `System` | A function that processes the batch of inputs, such as `execution_system` |
 | `World` | Where the entities, components, resources, and events live |
 
@@ -190,10 +194,10 @@ Open the repository root and search **Project → All**. Select a definition for
 | Question | Search | Follow the result |
 | --- | --- | --- |
 | Who schedules the server? | `t:Compose name:Margatroid` | Inspect Startup, PreUpdate and Update in order. `ToolHost` is a separate composition. |
-| Who installs a workspace? | `t:Event name:StartWorkspace` | Select `StartWorkspace`, not `StartWorkspaceAgent`. Both discovery and creation can supply it to `start_workspace_system`. |
-| Why are there two Agent start systems? | `t:System name:start_agent_system` | [workspace_plugin](../crates/margatroid/workspace/plugin/src/system.rs) validates the launch and requests tool execution. [agent_plugin](../crates/margatroid/agent/plugin/src/system.rs) binds the instance to its parent task on `StartAgent`. |
-| Who requests that instance? | `emits:StartAgent` | Follow the Lua service request through [service_system](../crates/margatroid/tool/plugin/src/services.rs). |
-| When can queued work continue? | `on:QueueUnlocked` | Follow the wakeup to `execution_system`, then inspect [dispatch](../crates/margatroid/execution/plugin/src/gateway.rs) for admission. |
+| Who installs a workspace? | `t:Event name:StartWorkspace` | Select `StartWorkspace`, not `StartWorkspaceAgent`. Both discovery and creation can supply it to `workspace_lifecycle_system`. |
+| How does a Driver launch become an Agent? | `t:System name:launch_workspace_driver_system` | [workspace_plugin](../crates/margatroid/workspace/plugin/src/system.rs) validates the launch and requests tool execution. [agent_lifecycle_system](../crates/margatroid/agent/plugin/src/system.rs) binds the instance to its parent task on `StartAgent`. |
+| Who requests that instance? | `emits:StartAgent` | Follow the Lua service request through [tool_host_system](../crates/margatroid/tool/plugin/src/system.rs). |
+| When can queued work continue? | `on:ExecutionQueueReady` | Follow the wakeup to `execution_system`, then inspect [dispatch](../crates/margatroid/execution/plugin/src/gateway.rs) for admission. |
 
 ### Checking the local Sekaio integration
 

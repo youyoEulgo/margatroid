@@ -7,10 +7,10 @@ use axum::{
 use futures_util::FutureExt;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::types::{AxumContext, AxumStarted, AxumStopped, AxumTaskError};
+use crate::types::AxumContext;
 use axum_core::{AxumError, AxumErrorKind, AxumHandle};
 
-pub(crate) async fn run_axum(mut context: AxumContext) -> Result<AxumStopped, AxumTaskError> {
+pub(crate) async fn run_axum(mut context: AxumContext) {
     let owner = context.owner.take().unwrap();
     let result = AssertUnwindSafe(serve(context)).catch_unwind().await;
     let result = match result {
@@ -30,8 +30,10 @@ pub(crate) async fn run_axum(mut context: AxumContext) -> Result<AxumStopped, Ax
     };
     owner.0.request_shutdown();
     owner.0.drain_work().await;
-    owner.0.complete(result.clone());
-    result.map(|()| AxumStopped).map_err(AxumTaskError)
+    if let Err(error) = &result {
+        tracing::error!(%error, "Axum service stopped with error");
+    }
+    owner.0.complete(result);
 }
 
 // Configure the server side before HTTP handling or a WebSocket upgrade.
@@ -52,7 +54,8 @@ async fn serve(context: AxumContext) -> Result<(), AxumError> {
         .local_addr()
         .map_err(|error| AxumError::new(AxumErrorKind::Bind, error.to_string()))?;
     context.handle.publish_address(address);
-    context.events.send_event(AxumStarted(address));
+    // The host reads the shared handle in run_until; no World mutation is needed.
+    context.runtime.wake();
     let lifetime = context.handle.lifetime();
     let shutdown = lifetime.clone();
     axum::serve(

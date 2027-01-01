@@ -147,14 +147,18 @@ assistant   这是你发来的第 5 条消息。
 打开 [Execution 系统](../../crates/margatroid/execution/plugin/src/system.rs)，能看到这样的声明：
 
 ```rust
-#[sekaio::system(on(Incoming, QueueUnlocked), spawns(ExecutionSupervisorTask))]
+#[sekaio::system(
+    on(ExecutionRequest, ExecutionQueueReady, FinishTurnRequest),
+    spawns(ExecutionSupervisorTask)
+)]
 pub fn execution_system(world: &mut World) { /* ... */ }
 ```
 
 读这段代码时，可以把 `on` 理解成「发生这件事时，运行这个系统」。
 
-- `Incoming`：网关收到了新操作。例如 A 投递消息，或 B 查询 `recent`。
-- `QueueUnlocked`：前面的操作释放了执行位置，队列里还有后续操作等着处理。
+- `ExecutionRequest`：网关收到了新操作。例如 A 投递消息，或 B 查询 `recent`。
+- `ExecutionQueueReady`：前面的操作释放了执行位置，队列里还有后续操作等着处理。
+- `FinishTurnRequest`：推理清理已结束。系统先分派本帧的队列，再检查取消状态并结束对应回合。
 
 `execution_system` 先收集这批事件涉及的目标，再对每个目标调用 `dispatch`。如果 A 和 B 同时查询同一个 `counter`，这次调度只需找到一个目标，队列里仍然保留两个请求和各自的回复地址。
 
@@ -165,7 +169,7 @@ pub fn execution_system(world: &mut World) { /* ... */ }
 | `Entity` | 这次启动的 `counter` 实例的标识 |
 | `Component` | 挂在实体上的数据，例如 `Agent` 和 `AgentStorage` |
 | `Resource` | 多个模块共用的对象，例如 `ExecutionGateway` |
-| `Event` | 交给调度器的一项输入，例如 `Incoming` |
+| `Event` | 交给调度器的一项输入，例如 `ExecutionRequest` |
 | `System` | 处理这批输入的函数，例如 `execution_system` |
 | `World` | 保存这些实体、组件、资源和事件的地方 |
 
@@ -180,10 +184,10 @@ pub fn execution_system(world: &mut World) { /* ... */ }
 | 想查什么 | 搜索 | 接着看哪里 |
 | --- | --- | --- |
 | 谁决定系统的运行顺序？ | `t:Compose name:Margatroid` | [服务编排](../../crates/margatroid/compose/src/lib.rs) 的 Startup 运行一次，PreUpdate 先处理服务请求和中断，Update 再处理业务队列。`ToolHost` 只用于独立工具集成。 |
-| 创建工作区后，谁把它放进 World？ | `t:Event name:StartWorkspace` | 选择 `StartWorkspace`，不是 `StartWorkspaceAgent`。新建任务和启动扫描都能发出该事件，由 `start_workspace_system` 安装工作区。 |
-| 启动 Agent 时，为什么有两个同名系统？ | `t:System name:start_agent_system` | [workspace_plugin](../../crates/margatroid/workspace/plugin/src/system.rs) 校验启动请求并转给工具执行；[agent_plugin](../../crates/margatroid/agent/plugin/src/system.rs) 在收到 `StartAgent` 后将实例绑定到父任务。 |
-| 谁发出创建 Agent 实例的事件？ | `emits:StartAgent` | 在 [service_system](../../crates/margatroid/tool/plugin/src/services.rs) 查看 Lua 服务请求如何转成 Agent 生命周期事件。 |
-| 同一目标的下一条消息何时继续处理？ | `on:QueueUnlocked` | 在 `execution_system` 查看队列唤醒，再到 [dispatch](../../crates/margatroid/execution/plugin/src/gateway.rs) 查看操作何时取得执行许可。 |
+| 创建工作区后，谁把它放进 World？ | `t:Event name:StartWorkspace` | 选择 `StartWorkspace`，不是 `StartWorkspaceAgent`。新建任务和启动扫描都能发出该事件，由 `workspace_lifecycle_system` 安装工作区。 |
+| Driver 启动后怎样创建 Agent？ | `t:System name:launch_workspace_driver_system` | [workspace_plugin](../../crates/margatroid/workspace/plugin/src/system.rs) 校验启动请求并转给工具执行；[agent_lifecycle_system](../../crates/margatroid/agent/plugin/src/system.rs) 在收到 `StartAgent` 后将实例绑定到父任务。 |
+| 谁发出创建 Agent 实例的事件？ | `emits:StartAgent` | 在 [tool_host_system](../../crates/margatroid/tool/plugin/src/system.rs) 查看 Lua 服务请求如何转成 Agent 生命周期事件。 |
+| 同一目标的下一条消息何时继续处理？ | `on:ExecutionQueueReady` | 在 `execution_system` 查看队列唤醒，再到 [dispatch](../../crates/margatroid/execution/plugin/src/gateway.rs) 查看操作何时取得执行许可。 |
 
 **Project** 列出整个工作区的定义。要看服务实际挂载了哪些系统，打开 `Margatroid` 的编排。Driver 作为工具任务运行（`StartWorkspaceAgent` → `ToolExecuteRequest`），执行层直接调用 `storage_core`，因此默认服务不挂载独立 Lua VM 和存储请求插件。
 

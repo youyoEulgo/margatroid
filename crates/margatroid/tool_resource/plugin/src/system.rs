@@ -2,22 +2,22 @@ use sekaio::World;
 use tool_resource_core::ImportTool;
 
 use crate::handler::{handle_import, handle_import_result};
-use crate::types::{ImportResult, ImportTaskError};
+use crate::types::{ToolImportResult, ImportTaskError};
 
 /// Reads and validates a tool file off the World thread and returns its metadata and script path.
-#[sekaio::async_task(emits(ImportResult))]
+#[sekaio::async_task(emits(ToolImportResult))]
 enum ImportToolTask {}
 
 /// Dispatches tool validation and rechecks the owner and cancellation before registering the tool.
-#[sekaio::system(on(ImportTool, ImportResult), spawns(ImportToolTask))]
-pub fn tool_resource_system(world: &mut World) {
+#[sekaio::system(on(ImportTool, ToolImportResult), spawns(ImportToolTask))]
+pub fn tool_import_system(world: &mut World) {
     let requests = world
         .event_reader::<ImportTool>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
     let results = world
-        .event_reader::<ImportResult>()
+        .event_reader::<ToolImportResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();

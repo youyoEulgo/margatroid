@@ -2569,9 +2569,7 @@ async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
         },
     );
     let mut fixture = Fixture::with_plan(|app, _| {
-        app.pre
-            .add_system(tool_plugin::service_system)
-            .add_system(tool_plugin::host_requests);
+        app.pre.add_system(tool_plugin::tool_host_system);
         app.update.add_system(tool_plugin::tool_execute_system);
         app.agents();
         let world = app.world_mut();

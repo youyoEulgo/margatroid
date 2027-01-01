@@ -432,7 +432,7 @@ fn submit_start(
                 })
             }
         };
-        events.send_event(StartResult(result));
+        events.send_event(DriverVmStartResult(result));
     })
 }
 
@@ -462,7 +462,7 @@ fn submit_stop(world: &World, context: StopContext) {
                 })
             }
         };
-        events.send_event(StopResult(result));
+        events.send_event(DriverVmStopResult(result));
     });
     let context = match submission {
         Ok(()) => match send.send(context) {

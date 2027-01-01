@@ -20,7 +20,7 @@ pub(crate) type Outcome = Result<HostOutput, MessageFailure>;
 pub(crate) type Work = BoxFuture<'static, Outcome>;
 /// Signals that dispatch can retry a target's blocked operation queue.
 #[derive(sekaio::Event)]
-pub(crate) struct QueueUnlocked(pub Entity);
+pub(crate) struct ExecutionQueueReady(pub Entity);
 enum Action {
     Message(MessageAction),
     Host(HostAction),
@@ -60,7 +60,7 @@ struct Call {
 }
 /// Transfers one message or host call from the gateway to the World for admission.
 #[derive(sekaio::Event)]
-pub(crate) struct Incoming(Mutex<Option<Call>>);
+pub(crate) struct ExecutionRequest(Mutex<Option<Call>>);
 pub fn execution_gateway(world: &World) -> ExecutionGateway {
     let events = world.event_sender();
     let host = events.clone();
@@ -73,7 +73,7 @@ pub fn execution_gateway(world: &World) -> ExecutionGateway {
                   action,
                   reply,
               }| {
-            events.send_event(Incoming(Mutex::new(Some(Call {
+            events.send_event(ExecutionRequest(Mutex::new(Some(Call {
                 id,
                 source,
                 target,
@@ -92,7 +92,7 @@ pub fn execution_gateway(world: &World) -> ExecutionGateway {
                   action,
                   reply,
               }| {
-            host.send_event(Incoming(Mutex::new(Some(Call {
+            host.send_event(ExecutionRequest(Mutex::new(Some(Call {
                 id,
                 source,
                 target,
@@ -143,7 +143,7 @@ fn validate(world: &World, call: &Call) -> Result<CancellationToken, MessageFail
 
 pub(crate) fn accept(world: &mut World, targets: &mut BTreeSet<Entity>) {
     let calls: Vec<_> = world
-        .event_reader::<Incoming>()
+        .event_reader::<ExecutionRequest>()
         .into_iter()
         .filter_map(|v| v.0.lock().unwrap().take())
         .collect();
@@ -209,7 +209,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
         let wake = events.clone();
         if !front
             .permit
-            .try_start(mode, move || wake.send_event(QueueUnlocked(target)))
+            .try_start(mode, move || wake.send_event(ExecutionQueueReady(target)))
         {
             return;
         }

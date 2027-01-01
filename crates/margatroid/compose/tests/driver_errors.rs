@@ -359,9 +359,7 @@ impl Fixture {
             lua_runtime_plugin::InstalledRuntime::new(Default::default()).unwrap(),
         );
         app.update
-            .add_system(lua_runtime_plugin::stop_driver_lua_vm_system)
-            .add_system(lua_runtime_plugin::start_driver_lua_vm_system)
-            .add_system(lua_runtime_plugin::driver_lua_vm_exit_system)
+            .add_system(lua_runtime_plugin::driver_vm_lifecycle_system)
             .add_system(lua_runtime_plugin::lookup_driver_turn_system);
         let owner = app.world_mut().spawn();
         let address = app

@@ -54,7 +54,7 @@ impl Drop for Fixture {
 
 fn app() -> TestApp {
     let mut update = Schedule::new(sekaio_runtime_core::Update);
-    update.add_system(wrapper_resource_plugin::wrapper_resource_system);
+    update.add_system(wrapper_resource_plugin::wrapper_import_system);
     let mut app = TestApp::new(vec![update]);
     app.world_mut()
         .insert_resource(wrapper_resource_plugin::WrapperImportConfig::default());
@@ -310,7 +310,7 @@ fn configured_budget_is_enforced_on_the_configured_schedule() {
     let fixture = Fixture::new();
     let path = fixture.entry("sample");
     let mut post_update = Schedule::new(sekaio_runtime_core::PostUpdate);
-    post_update.add_system(wrapper_resource_plugin::wrapper_resource_system);
+    post_update.add_system(wrapper_resource_plugin::wrapper_import_system);
     let mut app = TestApp::new(vec![post_update]);
     app.world_mut()
         .insert_resource(wrapper_resource_plugin::WrapperImportConfig {

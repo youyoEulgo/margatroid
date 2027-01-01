@@ -48,10 +48,7 @@ impl Fixture {
         )
         .unwrap();
         let mut update = Schedule::new(sekaio_runtime_core::Update);
-        update
-            .add_system(agent_plugin::agent_close_system)
-            .add_system(agent_plugin::stop_agent_system)
-            .add_system(agent_plugin::start_agent_system);
+        update.add_system(agent_plugin::agent_lifecycle_system);
         let mut app = TestApp::new(vec![update]);
         app.world_mut().insert_resource(sync);
         let workspace = app.world_mut().spawn();

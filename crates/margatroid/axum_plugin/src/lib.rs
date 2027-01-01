@@ -7,7 +7,7 @@ use axum_core::AxumHandle;
 use sekaio::Resource;
 use std::net::SocketAddr;
 
-pub use system::{axum_result_system, start_axum_system};
+pub use system::start_axum_system;
 
 /// Holds the composed router until startup and requests shutdown on World drop.
 #[derive(Resource)]

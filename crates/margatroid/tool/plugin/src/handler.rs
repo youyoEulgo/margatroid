@@ -250,7 +250,7 @@ pub(crate) fn handle_tool_execute(world: &World, event: ToolExecuteRequest) {
     let finish: tool_core::TaskFinish = Arc::new(move |handle| {
         let (reply, rx) = Reply::channel();
         if let Some(sender) = finish_world.upgrade() {
-            sender.send_event(CleanupToolTask {
+            sender.send_event(ToolCleanupRequest {
                 gate: cleanup.clone(),
                 tasks: finish_tasks.clone(),
                 id: finish_id.clone(),
@@ -326,7 +326,7 @@ pub(crate) fn handle_tool_execute(world: &World, event: ToolExecuteRequest) {
 
 /// Requests supervised cleanup of a tool task and carries the reply channel.
 #[derive(Clone, Event)]
-struct CleanupToolTask {
+pub(crate) struct ToolCleanupRequest {
     gate: Arc<tokio::sync::Mutex<()>>,
     tasks: ToolTasks,
     id: String,
@@ -336,7 +336,7 @@ struct CleanupToolTask {
     reply: ToolReply<()>,
 }
 
-impl CleanupToolTask {
+impl ToolCleanupRequest {
     async fn cleanup(&self) -> Result<(), ToolError> {
         let handle = &self.handle;
         if handle.is_cleanup_complete() {
@@ -675,7 +675,7 @@ impl Caller {
 }
 /// Carries a single tool host request that needs access to the World.
 #[derive(Event)]
-pub(crate) struct HostEvent(Mutex<Option<HostRequest>>);
+pub(crate) struct ToolHostRequest(Mutex<Option<HostRequest>>);
 enum HostRequest {
     Check(Caller, ToolReply<()>),
     Register(
@@ -707,13 +707,9 @@ enum HostRequest {
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
 /// Handles tool host requests in the World and delegates task cleanup to supervisors.
-#[sekaio::system(
-    on(HostEvent, CleanupToolTask),
-    spawns(crate::services::ToolSupervisorTask)
-)]
-pub fn host_requests(world: &mut World) {
+pub(crate) fn handle_host_requests(world: &mut World) {
     let requests = world
-        .event_reader::<HostEvent>()
+        .event_reader::<ToolHostRequest>()
         .into_iter()
         .filter_map(|e| e.0.lock().unwrap().take())
         .collect::<Vec<_>>();
@@ -801,7 +797,7 @@ pub fn host_requests(world: &mut World) {
             }
         }
     }
-    for task in world.event_reader::<CleanupToolTask>() {
+    for task in world.event_reader::<ToolCleanupRequest>() {
         let runtime = world.get_resource::<AsyncRuntimeHandle>().unwrap();
         if let Err(e) = runtime.spawn_named("Tool supervisor", task.clone().supervise()) {
             task.respond(Err(error(Kind::CleanupFailed, e.to_string())));
@@ -816,7 +812,7 @@ async fn host_request<T: Send + 'static>(
         .upgrade()
         .ok_or_else(|| error(Kind::CleanupFailed, "tool World is no longer available"))?;
     let (reply, receiver) = Reply::channel();
-    sender.send_event(HostEvent(Mutex::new(Some(build(reply)))));
+    sender.send_event(ToolHostRequest(Mutex::new(Some(build(reply)))));
     drop(sender);
     receiver
         .await
@@ -1068,7 +1064,7 @@ fn publish_registration(
             let sender = weak.clone();
             let guard = handle.registration_scope().bind(move || {
                 if let Some(sender) = sender.upgrade() {
-                    sender.send_event(HostEvent(Mutex::new(Some(HostRequest::Revoke(
+                    sender.send_event(ToolHostRequest(Mutex::new(Some(HostRequest::Revoke(
                         target, alias, id,
                     )))));
                 }
@@ -3434,7 +3430,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         use sekaio_runtime_core::WorldEventExt;
 
         let mut pre = sekaio::Schedule::new(sekaio_runtime_core::PreUpdate);
-        pre.add_system(super::host_requests);
+        pre.add_system(crate::tool_host_system);
         let mut app = TestApp::new(vec![pre]);
         let workspace = app.world_mut().spawn();
         let address = app

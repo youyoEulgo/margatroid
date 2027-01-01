@@ -25,17 +25,16 @@ fn ready(value: HostOutput) -> Work {
 
 /// Returns a turn completion request to the World after matching inference cleanup.
 #[derive(sekaio::Event)]
-pub(crate) struct Finish {
+pub(crate) struct FinishTurnRequest {
     target: Entity,
     turn: String,
     cancel: CancellationToken,
     reply: sekaio_async_runtime_core::Reply<Outcome>,
 }
 /// Checks cancellation, finishes the requested turn if allowed, and replies to the supervisor.
-#[sekaio::system(on(Finish))]
-pub fn finish_system(world: &mut World) {
+pub(crate) fn finish_turns(world: &mut World) {
     let requests = world
-        .event_reader::<Finish>()
+        .event_reader::<FinishTurnRequest>()
         .into_iter()
         .map(|f| (f.target, f.turn.clone(), f.cancel.clone(), f.reply.clone()))
         .collect::<Vec<_>>();
@@ -158,7 +157,7 @@ pub(crate) fn prepare(
                         .await
                         .map_err(|e| Failure::new("CleanupFailed", e.to_string()))?;
                     let (reply, rx) = sekaio_async_runtime_core::Reply::channel();
-                    events.send_event(Finish {
+                    events.send_event(FinishTurnRequest {
                         target,
                         turn: expected,
                         cancel,

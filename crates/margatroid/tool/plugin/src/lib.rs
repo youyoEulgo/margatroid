@@ -14,9 +14,9 @@ use sekaio_runtime_core::RuntimeEventSender;
 use tool_core::{ToolExecutionLimits, ToolTasks};
 pub type TaskObserverBinder = Arc<dyn Fn(sekaio::Entity, String, &ToolTasks) + Send + Sync>;
 
-pub use handler::{host_requests, runner_main};
-pub use services::{service_system, ExecutionBindings};
-pub use system::tool_execute_system;
+pub use handler::runner_main;
+pub use services::ExecutionBindings;
+pub use system::{tool_execute_system, tool_host_system};
 
 /// Configures the tool runner path, execution limits and optional task observer.
 #[derive(Clone, Resource)]

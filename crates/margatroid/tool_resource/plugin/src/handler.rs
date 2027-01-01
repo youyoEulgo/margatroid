@@ -11,7 +11,7 @@ use tool_resource_core::{
     read_tool, ImportTool, ToolEntry, ToolResourceError, ToolResourceErrorKind as Kind, Tools,
 };
 
-use crate::types::{ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError};
+use crate::types::{ImportContext, ImportError, ImportOutput, ToolImportResult, ImportTaskError};
 
 pub(crate) fn handle_import(world: &mut World, request: ImportTool) {
     let Some(reply) = request
@@ -55,7 +55,7 @@ pub(crate) fn handle_import(world: &mut World, request: ImportTool) {
                     .await
                     .map_err(ImportTaskError::from)
                     .and_then(|result| result.map_err(ImportTaskError::Validation));
-                sender.send_event(ImportResult(result));
+                sender.send_event(ToolImportResult(result));
             })
             .ok()
     }));

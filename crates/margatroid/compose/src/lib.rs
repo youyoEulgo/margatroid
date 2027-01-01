@@ -22,30 +22,22 @@ sekaio::compose! {
                 workspace_plugin::load_workspace_system,
             }
             PreUpdate {
-                tool_plugin::service_system,
-                tool_plugin::host_requests,
+                tool_plugin::tool_host_system,
                 dto_plugin::workspace_root_system,
                 dto_plugin::model_routes_system,
                 dto_plugin::abort_control_system,
             }
             Update {
-                axum_plugin::axum_result_system,
                 client_plugin::client_lifecycle_system,
-                tool_resource_plugin::tool_resource_system,
-                wrapper_resource_plugin::wrapper_resource_system,
+                tool_resource_plugin::tool_import_system,
+                wrapper_resource_plugin::wrapper_import_system,
                 inference_plugin::inference_system,
                 tool_plugin::tool_execute_system,
                 execution_plugin::execution_system,
-                execution_plugin::finish_system,
-                agent_plugin::agent_close_system,
-                agent_plugin::stop_agent_system,
-                agent_plugin::start_agent_system,
-                workspace_plugin::create_workspace_system,
-                workspace_plugin::start_workspace_system,
-                workspace_plugin::delete_workspace_system,
-                workspace_plugin::start_agent_system,
-                workspace_plugin::upgrade_database_system,
-                workspace_plugin::archive_agent_system,
+                agent_plugin::agent_lifecycle_system,
+                workspace_plugin::workspace_lifecycle_system,
+                workspace_plugin::launch_workspace_driver_system,
+                workspace_plugin::agent_maintenance_system,
             }
         }
     }
@@ -65,7 +57,7 @@ sekaio::compose! {
         runtime { Runtime::default(), AsyncRuntime }
         resources { tool_plugin::ExecutionBindings::default() }
         schedules {
-            PreUpdate { tool_plugin::service_system, tool_plugin::host_requests }
+            PreUpdate { tool_plugin::tool_host_system }
             Update { tool_plugin::tool_execute_system }
         }
     }

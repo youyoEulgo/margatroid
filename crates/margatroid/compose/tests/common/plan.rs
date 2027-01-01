@@ -37,9 +37,7 @@ impl Plan {
     pub fn execution(&mut self) {
         self.world
             .insert_resource(execution_plugin::execution_gateway(&self.world));
-        self.update
-            .add_system(execution_plugin::execution_system)
-            .add_system(execution_plugin::finish_system);
+        self.update.add_system(execution_plugin::execution_system);
     }
     pub fn inference(&mut self, path: &std::path::Path) {
         let config = inference_plugin::InferencePlugin::open(path).unwrap();
@@ -69,10 +67,7 @@ impl Plan {
             .add_system(dto_plugin::abort_control_system);
     }
     pub fn agents(&mut self) {
-        self.update
-            .add_system(agent_plugin::agent_close_system)
-            .add_system(agent_plugin::stop_agent_system)
-            .add_system(agent_plugin::start_agent_system);
+        self.update.add_system(agent_plugin::agent_lifecycle_system);
     }
     pub fn finish(self) -> Host {
         Host {

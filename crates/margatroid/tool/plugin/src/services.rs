@@ -38,7 +38,7 @@ impl crate::ToolRuntime {
 
 /// Preserves the order of Lua execution, Agent creation and cleanup requests in one queue.
 #[derive(sekaio::Event)]
-pub(crate) struct ServiceEvent(Mutex<Option<ServiceRequest>>);
+pub(crate) struct LuaServiceRequest(Mutex<Option<ServiceRequest>>);
 type ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>;
 
 enum TaskOutput {
@@ -163,7 +163,7 @@ enum ServiceRequest {
 macro_rules! request {
     ($sender:ident, $variant:ident { $($field:ident),* $(,)? }) => {{
         let (reply, response) = oneshot::channel();
-        $sender.send_event(ServiceEvent(Mutex::new(Some(ServiceRequest::$variant {
+        $sender.send_event(LuaServiceRequest(Mutex::new(Some(ServiceRequest::$variant {
             $($field,)* reply,
         }))));
         response.await.map_err(failure).and_then(|result| result)
@@ -171,21 +171,16 @@ macro_rules! request {
 }
 
 /// Checks runner cleanup and finishes bindings and child tasks before retiring the tool task.
-#[sekaio::async_task(emits(ServiceEvent))]
+#[sekaio::async_task(emits(LuaServiceRequest))]
 pub(crate) enum ToolSupervisorTask {}
 
 /// Monitors the Agent stop reply even if stopping the Agent cancels the caller.
 #[sekaio::async_task()]
-enum AgentStopReplyTask {}
+pub(crate) enum AgentStopReplyTask {}
 
 /// Processes Lua task and Agent requests in order and forwards Agent starts and stops.
-#[sekaio::system(
-    on(ServiceEvent),
-    emits(agent_core::StartAgent<storage_core::AgentStorage>, agent_core::StopAgent),
-    spawns(AgentStopReplyTask)
-)]
-pub fn service_system(world: &mut World) {
-    for event in world.event_reader::<ServiceEvent>() {
+pub(crate) fn handle_service_requests(world: &mut World) {
+    for event in world.event_reader::<LuaServiceRequest>() {
         let Some(request) = event.0.lock().unwrap().take() else {
             continue;
         };

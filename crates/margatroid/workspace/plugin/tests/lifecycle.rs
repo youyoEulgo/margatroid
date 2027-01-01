@@ -61,12 +61,9 @@ fn app(root: &Path) -> TestApp {
     let mut update = Schedule::new(sekaio_runtime_core::Update);
     update
         .add_system(sekaio::system(despawn_fake_agents).on::<DespawnFakeAgent>())
-        .add_system(workspace_plugin::create_workspace_system)
-        .add_system(workspace_plugin::start_workspace_system)
-        .add_system(workspace_plugin::delete_workspace_system)
-        .add_system(workspace_plugin::start_agent_system)
-        .add_system(workspace_plugin::upgrade_database_system)
-        .add_system(workspace_plugin::archive_agent_system)
+        .add_system(workspace_plugin::workspace_lifecycle_system)
+        .add_system(workspace_plugin::launch_workspace_driver_system)
+        .add_system(workspace_plugin::agent_maintenance_system)
         .add_system(sekaio::system(capture_tools).on::<ToolExecuteRequest>());
     let mut app = TestApp::new(vec![startup, update]);
     app.world_mut().insert_resource(Captured::default());

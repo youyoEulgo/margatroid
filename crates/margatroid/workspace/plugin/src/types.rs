@@ -3,22 +3,22 @@ use std::path::PathBuf;
 use workspace_core::{WorkspaceError, WorkspaceReply};
 /// Returns the cleanup outcome and managed directory for the final deletion step.
 #[derive(Clone, sekaio::Event)]
-pub(crate) struct WorkspaceCleanupResult {
+pub(crate) struct WorkspaceDeleteDrainResult {
     pub workspace: Entity,
     pub directory: PathBuf,
     pub reply: WorkspaceReply<()>,
     pub result: Result<(), WorkspaceError>,
 }
 
-/// Holds a pending work token until the startup system processes workspace starts.
-#[derive(Clone, sekaio::Event)]
-pub(crate) struct WorkspaceWorkCompleted {
-    pub token: std::sync::Arc<std::sync::Mutex<Option<workspace_core::WorkspaceWorkToken>>>,
+/// Release pending work only after all open databases from this batch are installed.
+#[derive(sekaio::Event)]
+pub(crate) struct WorkspaceOpenBatchFinished {
+    pub token: std::sync::Mutex<Option<workspace_core::WorkspaceWorkToken>>,
 }
-impl WorkspaceWorkCompleted {
+impl WorkspaceOpenBatchFinished {
     pub fn new(token: workspace_core::WorkspaceWorkToken) -> Self {
         Self {
-            token: std::sync::Arc::new(std::sync::Mutex::new(Some(token))),
+            token: std::sync::Mutex::new(Some(token)),
         }
     }
 }

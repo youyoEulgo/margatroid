@@ -1,18 +1,18 @@
 use crate::handler::*;
-use crate::types::{LookupDriverTurn, StartResult, StopResult};
+use crate::types::{LookupDriverTurn, DriverVmStartResult, DriverVmStopResult};
 use sekaio::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
 
 /// Waits for driver readiness and requests cleanup if startup fails.
-#[sekaio::async_task(emits(StartResult, StopDriverLuaVm))]
+#[sekaio::async_task(emits(DriverVmStartResult, StopDriverLuaVm))]
 enum StartLuaVmTask {}
 
 /// Joins the VM thread and handles cleanup if the stop task cannot take over.
-#[sekaio::async_task(emits(StopResult))]
+#[sekaio::async_task(emits(DriverVmStopResult))]
 enum LuaVmSupervisorTask {}
 
 /// Waits for the VM to end and its thread to join before reporting the stop result.
-#[sekaio::async_task(emits(StopResult))]
+#[sekaio::async_task(emits(DriverVmStopResult))]
 enum StopLuaVmTask {}
 
 /// Returns the Agent's turn only if the requesting VM is still current.
@@ -30,9 +30,12 @@ pub fn lookup_driver_turn_system(world: &mut World) {
     }
 }
 
-/// Cancels matching VMs and removes their state after successful shutdown.
-#[sekaio::system(on(StopDriverLuaVm, StopResult), spawns(StopLuaVmTask))]
-pub fn stop_driver_lua_vm_system(world: &mut World) {
+/// Settle stops before starts, then reconcile exits against the current VM instance.
+#[sekaio::system(
+    on(StopDriverLuaVm, DriverVmStopResult, StartDriverLuaVm, DriverVmStartResult, DriverLuaVmExited),
+    spawns(StopLuaVmTask, StartLuaVmTask, LuaVmSupervisorTask)
+)]
+pub fn driver_vm_lifecycle_system(world: &mut World) {
     let requests = world
         .event_reader::<StopDriverLuaVm>()
         .into_iter()
@@ -42,21 +45,14 @@ pub fn stop_driver_lua_vm_system(world: &mut World) {
         handle_stop_driver_lua_vm(world, request);
     }
     let results = world
-        .event_reader::<StopResult>()
+        .event_reader::<DriverVmStopResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
     for result in results {
         handle_stop_result(world, result.0);
     }
-}
 
-/// Launches driver VMs and checks that each ready instance is still current before replying.
-#[sekaio::system(
-    on(StartDriverLuaVm, StartResult),
-    spawns(StartLuaVmTask, LuaVmSupervisorTask, StopLuaVmTask)
-)]
-pub fn start_driver_lua_vm_system(world: &mut World) {
     let requests = world
         .event_reader::<StartDriverLuaVm>()
         .into_iter()
@@ -66,18 +62,14 @@ pub fn start_driver_lua_vm_system(world: &mut World) {
         handle_start_driver_lua_vm(world, request);
     }
     let results = world
-        .event_reader::<StartResult>()
+        .event_reader::<DriverVmStartResult>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
     for result in results {
         handle_start_result(world, result.0);
     }
-}
 
-/// Records exits for current VMs and schedules cleanup once startup has settled.
-#[sekaio::system(on(DriverLuaVmExited), spawns(StopLuaVmTask))]
-pub fn driver_lua_vm_exit_system(world: &mut World) {
     let events = world
         .event_reader::<DriverLuaVmExited>()
         .into_iter()

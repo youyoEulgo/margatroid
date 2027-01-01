@@ -46,4 +46,4 @@ impl From<tokio::task::JoinError> for ImportTaskError {
 
 /// Returns the validated wrapper path or an import task error to the World.
 #[derive(Clone, Event)]
-pub(crate) struct ImportResult(pub Result<ImportOutput, ImportTaskError>);
+pub(crate) struct WrapperImportResult(pub Result<ImportOutput, ImportTaskError>);

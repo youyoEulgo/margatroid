@@ -56,7 +56,7 @@ impl Drop for Fixture {
 
 fn app() -> TestApp {
     let mut update = Schedule::new(sekaio_runtime_core::Update);
-    update.add_system(tool_resource_plugin::tool_resource_system);
+    update.add_system(tool_resource_plugin::tool_import_system);
     TestApp::new(vec![update])
 }
 
@@ -332,7 +332,7 @@ fn imports_complete_materials_on_the_configured_schedule() {
     let fixture = Fixture::new();
     let path = fixture.entry("sample");
     let mut post_update = Schedule::new(sekaio_runtime_core::PostUpdate);
-    post_update.add_system(tool_resource_plugin::tool_resource_system);
+    post_update.add_system(tool_resource_plugin::tool_import_system);
     let mut app = TestApp::new(vec![post_update]);
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", path);
