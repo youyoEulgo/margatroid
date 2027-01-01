@@ -615,6 +615,50 @@ fn responses_metadata_is_consumed_only_by_the_openai_adapter_over_http() {
 }
 
 #[test]
+fn queued_responses_handoff_reports_the_decision_even_on_failure() {
+    for (status, action) in [("queued", "queued_handoff"), ("in_progress", "reject")] {
+        let mut stream = String::new();
+        for event in [
+            json!({"type":"response.created","response":{"id":"resp_queue","status":status}}),
+            json!({"type":"response.queued"}),
+            json!({"type":"response.audio.delta","sequence_number":2,"delta":"private-audio"}),
+            json!({"type":"response.created","response":{"id":"resp_real","status":"in_progress"}}),
+        ] {
+            stream.push_str(&format!("data: {event}\n\n"));
+        }
+        let trace = trace("responses");
+        stream.push_str(trace.split_once("\n\n").unwrap().1);
+        let server = HttpServer::new(stream);
+        let mut fixture = Fixture::new(&server.url, "openai", "responses");
+        let storage = storage_core::open_storage(
+            &fixture.root.path().join("state.sqlite"),
+            &fixture.root.path().join("setting.toml"),
+            "",
+        )
+        .unwrap();
+        fixture
+            .app
+            .world_mut()
+            .insert_component(fixture.agent, storage.clone());
+        let (request, reply) = fixture.request("queued-request");
+        let result = fixture.run(request, reply);
+        if action == "reject" {
+            assert_eq!(result.unwrap_err().kind, Kind::ResponseInvalid);
+        } else {
+            assert_eq!(result.unwrap().content.as_deref(), Some("ok"));
+        }
+        fixture.idle();
+        let logs = storage_core::read_agent_logs(&storage, None, 100).unwrap();
+        assert!(logs.iter().any(|log| {
+            log.record.stage == "inference.decode"
+                && log.record.message.contains(&format!("action={action}"))
+                && log.record.context_json.as_ref().unwrap()["request_id"] == "queued-request"
+        }));
+        assert!(!serde_json::to_string(&logs).unwrap().contains("private-audio"));
+    }
+}
+
+#[test]
 fn unknown_responses_audio_events_report_to_agent_logs_and_preserve_successful_full() {
     let audio = json!({"type":"response.audio.delta","delta":"private-audio-payload"});
     let marker = "event: response.output_item.done\n";

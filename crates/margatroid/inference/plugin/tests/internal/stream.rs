@@ -2946,6 +2946,151 @@ fn compatible_responses_trace() -> Vec<Value> {
     ]
 }
 
+fn created(id: &str, status: &str) -> Value {
+    json!({"type":"response.created","sequence_number":0,"response":{"id":id,"status":status,"output":[]}})
+}
+
+#[test]
+fn responses_replay_and_queued_handoff_keep_one_real_output() {
+    let first = created("resp_queue", "queued");
+    let next = created("resp_real", "in_progress");
+    let mut trace = compatible_responses_trace();
+    trace.splice(
+        0..1,
+        [
+            first.clone(),
+            first,
+            json!({"type":"response.queued","response":{"id":"resp_queue","status":"queued"}}),
+            json!({"type":"response.audio.delta","sequence_number":2,"delta":"private-audio"}),
+            next,
+        ],
+    );
+    trace.last_mut().unwrap()["response"]["id"] = json!("resp_real");
+    for provider in ["openai", "deepseek", "openrouter"] {
+        let (result, reports) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder(provider), &trace);
+        let response = result.unwrap();
+        assert_eq!(response.content.as_deref(), Some("OK"));
+        assert_eq!(response.usage.unwrap().output_tokens, 2);
+        let reports = reports.join("\n");
+        for field in [
+            "action=ignore_replay",
+            "action=queued_handoff",
+            "id=resp_queue,status=queued,sequence_number=0",
+            "id=resp_real,status=in_progress",
+            "elapsed_ms=",
+            "recent=[response.created,response.queued,response.audio.delta,response.created]",
+            "output_items=0",
+        ] {
+            assert!(reports.contains(field), "{reports}");
+        }
+        assert!(!reports.contains("private-audio"));
+    }
+    assert_eq!(
+        decode_events(ApiFormat::Responses, &trace[..5])
+            .unwrap_err()
+            .kind,
+        Kind::ResponseIncomplete
+    );
+    trace.last_mut().unwrap()["response"]["id"] = json!("resp_queue");
+    assert_eq!(
+        decode_events(ApiFormat::Responses, &trace)
+            .unwrap_err()
+            .kind,
+        Kind::ResponseInvalid
+    );
+}
+
+#[test]
+fn responses_duplicate_rejects_ambiguous_or_bound_streams() {
+    let first = created("resp_queue", "queued");
+    let queued = json!({"type":"response.queued"});
+    let next = created("resp_real", "in_progress");
+    let missing = json!({"type":"response.created"});
+    let mut changed = first.clone();
+    changed["response"]["model"] = json!("private-model");
+    let mut nonempty = first.clone();
+    nonempty["response"]["output"] = json!([{"type":"message"}]);
+    for trace in [
+        vec![missing.clone(), missing],
+        vec![first.clone(), changed],
+        vec![first.clone(), next.clone()],
+        vec![nonempty, queued.clone(), next.clone()],
+        vec![
+            first.clone(),
+            queued.clone(),
+            created("resp_queue", "in_progress"),
+        ],
+        vec![first.clone(), queued.clone(), next.clone(), next.clone()],
+        vec![
+            first.clone(),
+            queued.clone(),
+            json!({"type":"response.audio.delta","output_index":0,"delta":"private-audio"}),
+            next.clone(),
+        ],
+        vec![
+            first.clone(),
+            json!({"type":"response.metadata","response_id":"resp_queue","metadata":{}}),
+            queued.clone(),
+            next.clone(),
+        ],
+        vec![
+            first.clone(),
+            json!({"type":"response.in_progress"}),
+            queued.clone(),
+            next,
+        ],
+    ] {
+        let (result, reports) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &trace);
+        assert_eq!(result.unwrap_err().kind, Kind::ResponseInvalid);
+        assert!(reports.last().unwrap().contains("action=reject"));
+        assert!(!reports.join(" ").contains("private-"));
+    }
+}
+
+#[test]
+fn responses_replay_never_resets_started_items() {
+    let first = created("resp_real", "in_progress");
+    for (item, delta, field) in [
+        (json!({"type":"message"}), None, "text=false"),
+        (
+            json!({"type":"message"}),
+            Some("response.output_text.delta"),
+            "text=true",
+        ),
+        (
+            json!({"type":"reasoning","id":"rs_1"}),
+            Some("response.reasoning_text.delta"),
+            "reasoning=true",
+        ),
+        (
+            json!({"type":"function_call","call_id":"call_1","name":"test","arguments":""}),
+            None,
+            "function_call=true",
+        ),
+    ] {
+        let mut trace = vec![
+            first.clone(),
+            json!({"type":"response.output_item.added","output_index":0,"item":item}),
+        ];
+        if let Some(kind) = delta {
+            trace.push(json!({"type":kind,"output_index":0,"delta":"private-text"}));
+        }
+        trace.push(first.clone());
+        let (result, reports) =
+            decode_provider_events_with_diagnostics(responses_provider_decoder("openai"), &trace);
+        assert_eq!(result.unwrap_err().kind, Kind::ResponseInvalid);
+        let report = reports.last().unwrap();
+        assert!(
+            report.contains("action=reject")
+                && report.contains("output_items=1")
+                && report.contains(field)
+        );
+        assert!(!report.contains("private-text"));
+    }
+}
+
 #[test]
 fn unknown_responses_events_continue_supported_content_without_becoming_terminal() {
     for provider in ["openai", "deepseek", "openrouter"] {

@@ -1251,10 +1251,123 @@ impl ProviderDecoder {
     }
 }
 
+// Track the prelude independently of the bounded diagnostic event history. Once
+// sealed, no number of queued events can make a stream replaceable again.
+#[derive(Clone, Copy, PartialEq)]
+enum Prelude {
+    Created,
+    Queued,
+    Sealed,
+}
+
+struct ResponseStart {
+    at: std::time::Instant,
+    id: Option<String>,
+    status: Option<String>,
+    sequence: Option<u64>,
+    fingerprint: [u8; 32],
+    prelude: Prelude,
+    switched: bool,
+}
+
+fn empty_response(response: &Value) -> bool {
+    response
+        .get("output")
+        .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        && response["error"].is_null()
+        && response["usage"].is_null()
+}
+
+impl ResponseStart {
+    fn new(event: &Value) -> Self {
+        let response = &event["response"];
+        let field = |key: &str| {
+            response[key]
+                .as_str()
+                .filter(|s| protocol_diagnostic_name(s) == *s)
+                .map(str::to_owned)
+        };
+        let id = field("id");
+        let status = field("status");
+        let sequence = event["sequence_number"].as_u64();
+        let valid = id.is_some()
+            && event.get("response_id").is_none_or(|v| v.as_str() == id.as_deref())
+            && empty_response(response)
+            && (response.get("status").is_none()
+                || matches!(status.as_deref(), Some("queued" | "in_progress")))
+            && (event.get("sequence_number").is_none() || sequence.is_some());
+        Self {
+            at: std::time::Instant::now(),
+            id,
+            status,
+            sequence,
+            fingerprint: Sha256::digest(event.to_string().as_bytes()).into(),
+            prelude: if valid {
+                Prelude::Created
+            } else {
+                Prelude::Sealed
+            },
+            switched: false,
+        }
+    }
+
+    fn observe(&mut self, kind: &str, event: &Value) -> Result<()> {
+        if self.prelude == Prelude::Sealed && !self.switched {
+            return Ok(());
+        }
+        let response = &event["response"];
+        let consistent = [response.get("id"), event.get("response_id")]
+            .into_iter()
+            .flatten()
+            .all(|id| id.as_str() == self.id.as_deref());
+        if self.switched && !consistent {
+            return Err(decode("Responses identity changed after queued handoff"));
+        }
+        if self.prelude == Prelude::Sealed {
+            return Ok(());
+        }
+        self.prelude = match kind {
+            "response.queued"
+                if consistent
+                    && event.get("response").is_none_or(Value::is_object)
+                    && empty_response(response)
+                    && (response.get("status").is_none() || response["status"] == "queued") =>
+            {
+                Prelude::Queued
+            }
+            // Unindexed keepalives only. Never treat item-bound audio as padding.
+            "response.audio.delta"
+                if self.prelude == Prelude::Queued
+                    && consistent
+                    && event["delta"].is_string()
+                    && event.as_object().is_some_and(|obj| {
+                        obj.keys()
+                            .all(|k| matches!(k.as_str(), "type" | "delta" | "sequence_number"))
+                    }) =>
+            {
+                Prelude::Queued
+            }
+            _ => Prelude::Sealed,
+        };
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "id={},status={},sequence_number={}",
+            self.id.as_deref().unwrap_or("<missing/invalid>"),
+            self.status.as_deref().unwrap_or("<missing/invalid>"),
+            self.sequence
+                .map_or_else(|| "absent".into(), |n| n.to_string())
+        )
+    }
+}
+
 pub(crate) struct FormatDecoder {
     pub format: ApiFormat,
     codex_events: bool,
     recent_response_events: VecDeque<String>,
+    response_start: Option<ResponseStart>,
     diagnostics: SharedDecoderDiagnostics,
     pub buffer: Vec<u8>,
     pub data: Vec<u8>,
@@ -3957,6 +4070,7 @@ impl FormatDecoder {
             format,
             codex_events: false,
             recent_response_events: VecDeque::new(),
+            response_start: None,
             diagnostics: Arc::default(),
             buffer: vec![],
             data: vec![],
@@ -4141,6 +4255,12 @@ impl FormatDecoder {
                 return Ok(vec![]);
             }
             return Err(decode("Responses event before response.created"));
+        }
+        // Observe even provider-consumed metadata: it binds the stream to its ID.
+        if kind != "response.created" {
+            if let Some(start) = &mut self.response_start {
+                start.observe(&kind, &value)?;
+            }
         }
         if consume_event(&kind, &mut value)? {
             return Ok(vec![]);
@@ -4607,12 +4727,65 @@ impl FormatDecoder {
         );
     }
 
+    fn response_created(&mut self, value: &Value) -> Result<()> {
+        let mut next = ResponseStart::new(value);
+        let Some(first) = &self.response_start else {
+            self.response_start = Some(next);
+            self.started = true;
+            return Ok(());
+        };
+        let safe = self.blocks.is_empty()
+            && first.prelude != Prelude::Sealed
+            && next.prelude != Prelude::Sealed;
+        let replay = safe && first.fingerprint == next.fingerprint;
+        let handoff = safe
+            && first.prelude == Prelude::Queued
+            && first.id != next.id
+            && first.status.as_deref() == Some("queued")
+            && next.status.as_deref() == Some("in_progress");
+        let action = if replay {
+            "ignore_replay"
+        } else if handoff {
+            "queued_handoff"
+        } else {
+            "reject"
+        };
+        let recent = self
+            .recent_response_events
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        let calls = self.blocks.values().any(|b| b.kind == "function_call");
+        let text = self
+            .blocks
+            .values()
+            .any(|b| b.kind == "message" && !hash_matches(&b.text, ""));
+        let reasoning = self.blocks.values().any(|b| {
+            b.kind == "reasoning" && (!hash_matches(&b.text, "") || !hash_matches(&b.reasoning, ""))
+        });
+        report_provider_diagnostic(
+            &self.diagnostics,
+            format!("duplicate response.created:{action}"),
+            format!(
+                "duplicate response.created; action={action}; first=[{}]; next=[{}]; elapsed_ms={}; \
+                 recent=[{recent}]; output_items={}; text={text}; reasoning={reasoning}; function_call={calls}",
+                first.describe(), next.describe(), first.at.elapsed().as_millis(), self.blocks.len(),
+            ),
+        );
+        if handoff {
+            next.switched = true;
+            next.prelude = Prelude::Sealed;
+            self.response_start = Some(next);
+        } else if !replay {
+            return Err(decode("duplicate response.created"));
+        }
+        Ok(())
+    }
+
     fn responses_event(&mut self, kind: &str, value: &Value) -> Result<Vec<ProviderFragment>> {
         if kind == "response.created" {
-            if self.started {
-                return Err(decode("duplicate response.created"));
-            }
-            self.started = true;
+            self.response_created(value)?;
             return Ok(vec![]);
         }
         match kind {
