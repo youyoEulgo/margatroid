@@ -3,8 +3,23 @@ use crate::types::{WorkspaceCleanupResult, WorkspaceWorkCompleted};
 use sekaio::World;
 use workspace_core::*;
 
+#[sekaio::async_task(emits(StartWorkspace, WorkspaceWorkCompleted))]
+enum LoadWorkspacesTask {}
+
+#[sekaio::async_task(emits(StartWorkspace, WorkspaceWorkCompleted))]
+enum CreateWorkspaceTask {}
+
+#[sekaio::async_task(emits(WorkspaceCleanupResult))]
+enum DeleteWorkspaceTask {}
+
+#[sekaio::async_task()]
+enum ArchiveAgentTask {}
+
+#[sekaio::async_task()]
+enum UpgradeDatabaseTask {}
+
 /// Discover persisted workspaces once, including when shutdown drives the first tick.
-#[sekaio::system(always)]
+#[sekaio::system(always, spawns(LoadWorkspacesTask))]
 pub fn load_workspace_system(w: &mut World) {
     let config = w
         .get_resource::<WorkspaceConfig>()
@@ -12,7 +27,7 @@ pub fn load_workspace_system(w: &mut World) {
     assert!(config.root.is_absolute(), "Workspace root must be absolute");
     handler::load_workspaces(w);
 }
-#[sekaio::system(on(CreateWorkspace))]
+#[sekaio::system(on(CreateWorkspace), spawns(CreateWorkspaceTask))]
 pub fn create_workspace_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<CreateWorkspace>()
@@ -46,7 +61,10 @@ pub fn start_workspace_system(w: &mut World) {
             .take();
     }
 }
-#[sekaio::system(on(WorkspaceCleanupResult, DeleteWorkspace))]
+#[sekaio::system(
+    on(WorkspaceCleanupResult, DeleteWorkspace),
+    spawns(DeleteWorkspaceTask)
+)]
 pub fn delete_workspace_system(w: &mut World) {
     let results: Vec<_> = w
         .event_reader::<WorkspaceCleanupResult>()
@@ -65,7 +83,10 @@ pub fn delete_workspace_system(w: &mut World) {
         handler::delete_workspace(w, r);
     }
 }
-#[sekaio::system(on(StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>))]
+#[sekaio::system(
+    on(StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>),
+    emits(tool_core::ToolExecuteRequest)
+)]
 pub fn start_agent_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>>()
@@ -76,7 +97,7 @@ pub fn start_agent_system(w: &mut World) {
         handler::start_agent(w, r);
     }
 }
-#[sekaio::system(on(ArchiveAgent))]
+#[sekaio::system(on(ArchiveAgent), spawns(ArchiveAgentTask))]
 pub fn archive_agent_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<ArchiveAgent>()
@@ -87,7 +108,7 @@ pub fn archive_agent_system(w: &mut World) {
         handler::archive_agent(w, r);
     }
 }
-#[sekaio::system(on(UpgradeAgentDatabase))]
+#[sekaio::system(on(UpgradeAgentDatabase), spawns(UpgradeDatabaseTask))]
 pub fn upgrade_database_system(w: &mut World) {
     let requests: Vec<_> = w
         .event_reader::<UpgradeAgentDatabase>()

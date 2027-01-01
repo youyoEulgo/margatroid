@@ -196,7 +196,7 @@ MARGATROID_TEST_RUNNER="$PWD/target/debug/margatroid" cargo test --locked --offl
 
 On macOS, use a short, real temporary directory such as `TMPDIR=$(mktemp -d /private/tmp/mg.XXXXXX)` (export it before running tests). Managed paths reject symlink ancestors and Unix sockets have path length limits. The bundled shell tests also require `landstrip` on `PATH`.
 
-Use `compose inspect Margatroid` in Warudoo to see the declared plan. Both launch profiles run the real server entry; the parameterless generated builder lacks production inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
+Use `compose inspect Margatroid` in Warudoo to see the declared plan. Both launch profiles run the real server entry; the parameterless generated builder lacks production inputs. System attributes declare event subscriptions, not all data access or all possible emissions. In Event Graph, Static shows the declared routes, including empty `async_task` enums for named inline futures. Live shows observed counts and Overlay compares them. For example, focus `StartWorkspace` to inspect the creating task, or `StartAgent` to see the service producer, concrete storage type, listener and monitor submissions. Callback and shutdown work can have no static system owner. `External` marks work outside tracked system and task scopes; do not infer a continuous request trace across the tool process boundary. The normal server enables the async runtime, not the inspector or debug IPC.
 
 ### Debugging the real desktop or server with Warudoo (Unix)
 

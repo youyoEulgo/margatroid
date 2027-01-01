@@ -111,7 +111,7 @@ impl Runtime {
     fn paused(&self) -> bool {
         matches!(self.state, Status::Connected { paused: true, .. })
     }
-    fn connected(&self) -> bool {
+    pub(super) fn connected(&self) -> bool {
         matches!(self.state, Status::Connected { .. })
     }
     fn active(&self) -> bool {
@@ -253,6 +253,18 @@ impl Workbench {
     }
     pub(super) fn clear_history(&mut self) {
         self.history.clear();
+        self.observed = None;
+        if let Some(flow) = &self.flow
+            && flow.mode != FlowMode::Static
+        {
+            self.rebuild_flow(flow.focus);
+        }
+        if matches!(self.selection, Selection::FlowNode(..)) {
+            self.selection = Selection::None;
+        }
+        if matches!(self.pinned, Some(Selection::FlowNode(..))) {
+            self.pinned = None;
+        }
         self.cursor = None;
         self.budget_ns = None;
         self.analysis = Default::default();
@@ -269,6 +281,15 @@ impl Workbench {
             paused: batch.paused,
             idle: batch.idle,
         };
+        if self.observed != batch.flow {
+            self.observed = batch.flow;
+            if !self.runtime_view
+                && let Some(flow) = &self.flow
+                && flow.mode != FlowMode::Static
+            {
+                self.rebuild_flow(flow.focus);
+            }
+        }
         self.budget_ns = batch.budget_ns.filter(|b| *b > 0);
         append(&mut self.history, batch.frames);
         let remap = |item: Item| {
@@ -815,5 +836,62 @@ entry='server'
         assert_eq!(runtime.target, Some(PlayTarget::Profile(1)));
         assert!(matches!(&runtime.confirmation, Some(Ok(description)) if description.contains("prepared")));
         assert!(!runtime.active());
+    });
+}
+
+#[cfg(all(unix, test, feature = "preview", debug_assertions))]
+#[gpui::test]
+fn flow_modes_follow_polls_and_reset_on_new_capture(cx: &mut TestAppContext) {
+    use sekaio_debug_protocol::{Batch, FlowEdge, FlowSnapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("Cargo.toml");
+    std::fs::write(&manifest, "[workspace]\nmembers=[]\nresolver='3'\n").unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| Workbench::new(manifest, cx));
+    cx.run_until_parked();
+    let batch = |count| Batch {
+        flow: Some(FlowSnapshot {
+            edges: vec![FlowEdge {
+                from_kind: "External".into(),
+                from: "External".into(),
+                to: "example::Ping".into(),
+                relation: "emits".into(),
+                count,
+                last: count,
+                task_id: None,
+            }],
+            dropped: 0,
+        }),
+        ..Default::default()
+    };
+    view.update(cx, |v, cx| {
+        v.receive(batch(1), None);
+        v.open_events(None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for (name, mode) in [
+        ("flow-Live", FlowMode::Live),
+        ("flow-Overlay", FlowMode::Overlay),
+        ("flow-Static", FlowMode::Static),
+    ] {
+        let p = cx.debug_bounds(name).unwrap().center();
+        cx.simulate_click(p, Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            v.receive(batch(3), None);
+            let f = v.flow.as_ref().unwrap();
+            assert_eq!(f.mode, mode);
+            if mode == FlowMode::Static {
+                assert!(f.edges.is_empty());
+            } else {
+                assert_eq!(f.evidence[0].count(), 3);
+            }
+        });
+    }
+    view.update(cx, |v, _| {
+        v.disconnect();
+        assert!(v.observed.is_some());
+        v.clear_history();
+        assert!(v.observed.is_none());
     });
 }

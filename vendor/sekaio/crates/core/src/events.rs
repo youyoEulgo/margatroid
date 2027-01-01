@@ -105,6 +105,10 @@ impl EventReadStorageRegistry {
         values
     }
     #[cfg(feature = "inspector")]
+    pub(crate) fn occurrences(&self, id: &TypeId) -> usize {
+        self.storages.get(id).map_or(0, |storage| storage.len())
+    }
+    #[cfg(feature = "inspector")]
     pub(crate) fn count(&self) -> usize {
         self.active.iter().map(|id| self.storages[id].len()).sum()
     }
@@ -171,6 +175,8 @@ pub struct EventSnapshot {
 }
 
 pub struct EventQueue {
+    #[cfg(feature = "inspector")]
+    pub(crate) flow: crate::FlowSource,
     queued: Vec<Box<dyn ErasedEvent>>,
     snapshot: EventSnapshot,
 }
@@ -200,6 +206,8 @@ impl EventQueue {
     }
     pub(crate) fn new() -> Self {
         Self {
+            #[cfg(feature = "inspector")]
+            flow: Default::default(),
             queued: Vec::new(),
             snapshot: EventSnapshot::default(),
         }
@@ -223,6 +231,8 @@ impl EventQueue {
     /// Enqueue for the next frame boundary, never the current frame.
     pub fn send_event<E: Event>(&mut self, event: E) {
         self.queued.push(Box::new(event));
+        #[cfg(feature = "inspector")]
+        self.flow.emitted(std::any::type_name::<E>());
         self.snapshot.pending_event_count = self.queued.len();
         self.snapshot.total_enqueued = self.snapshot.total_enqueued.saturating_add(1);
         self.snapshot.peak_event_count = self.snapshot.peak_event_count.max(self.queued.len());

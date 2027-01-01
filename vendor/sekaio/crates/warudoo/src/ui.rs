@@ -7,7 +7,7 @@ use crate::model::{H, W, Workspace};
 use gpui::{Context, Window, prelude::*, *};
 mod catalog;
 mod wizard;
-use crate::flow::Flow;
+use crate::flow::{Flow, Mode as FlowMode};
 mod chrome;
 mod inspector;
 mod package;
@@ -21,6 +21,7 @@ enum Selection {
     None,
     Scope(Scope),
     Definition(usize),
+    FlowNode(String, String),
     Entry(usize, usize),
     Composition(usize),
     Runtime(runtime::Item),
@@ -115,7 +116,8 @@ pub struct Workbench {
     created: Option<PathBuf>,
     flow: Option<Rc<Flow>>,
     editor: composition::Editor,
-    focused: bool,
+    observed: Option<sekaio_debug_protocol::FlowSnapshot>,
+    flow_mode: FlowMode,
     data: Option<Arc<Workspace>>,
     loading: bool,
     error: Option<String>,
@@ -169,7 +171,8 @@ impl Workbench {
             created: None,
             flow: None,
             editor: Default::default(),
-            focused: false,
+            observed: None,
+            flow_mode: FlowMode::Static,
             data: None,
             loading: false,
             error: None,
@@ -317,7 +320,7 @@ impl Workbench {
                                 #[cfg(unix)]
                                 Ok("release") => view.review_release(cx),
                                 Ok("runtime") => view.show_runtime(),
-                                Ok("runtime-live" | "runtime-tasks") => {
+                                Ok("runtime-live" | "runtime-tasks" | "events-live") => {
                                     view.connect_runtime(false, cx)
                                 }
                                 Ok("stacked") => {
@@ -385,33 +388,27 @@ impl Workbench {
         self.leave_runtime();
         let Some(w) = &self.data else { return };
 
-        let focus = id
-            .or_else(|| match self.selection {
-                Selection::Definition(i) if crate::flow::supported(&w.definitions[i].kind) => {
-                    Some(i)
-                }
-                _ => None,
-            })
-            .or_else(|| {
-                let items = catalog::items(w, &self.browser.scope, "", None);
-                items
-                    .iter()
-                    .copied()
-                    .find(|&i| w.definitions[i].kind == "System")
-                    .or_else(|| {
-                        items
-                            .into_iter()
-                            .find(|&i| crate::flow::supported(&w.definitions[i].kind))
-                    })
-            });
+        let focus = id.or_else(|| match self.selection {
+            Selection::Definition(i) if crate::flow::supported(&w.definitions[i].kind) => Some(i),
+            _ => None,
+        });
         self.inspector_full = false;
-        self.flow = Some(Rc::new(Flow::build(w, focus)));
-        self.focused = focus.is_some();
+        self.rebuild_flow(focus);
         if let Some(i) = focus {
             self.selection = Selection::Definition(i);
         }
         self.expanded = false;
         self.reset();
+    }
+    fn rebuild_flow(&mut self, focus: Option<usize>) {
+        if let Some(w) = self.data.as_deref() {
+            self.flow = Some(Rc::new(Flow::view(
+                w,
+                focus,
+                self.flow_mode,
+                self.observed.as_ref(),
+            )));
+        }
     }
     fn reset(&mut self) {
         self.zoom = 1.;
@@ -682,6 +679,14 @@ impl Render for Workbench {
             if let Some(path) = std::env::var_os("WARUDOO_PREVIEW")
                 && match std::env::var("WARUDOO_TAB").as_deref() {
                     Ok("runtime-live") => self.history.len() >= 120,
+                    Ok("events-live") => self.observed.as_ref().is_some_and(|f| {
+                        f.edges.iter().any(|e| {
+                            e.relation == "on"
+                                && std::env::var("WARUDOO_EVENT").ok().is_none_or(|event| {
+                                    e.from.split('<').next() == Some(event.as_str())
+                                })
+                        })
+                    }),
                     Ok("runtime-tasks") => self
                         .runtime
                         .tasks
@@ -690,7 +695,15 @@ impl Render for Workbench {
                     _ => true,
                 }
             {
-                if std::env::var("WARUDOO_TAB").as_deref() == Ok("runtime-tasks") {
+                if std::env::var("WARUDOO_TAB").as_deref() == Ok("events-live") {
+                    self.flow_mode = FlowMode::Live;
+                    self.open_events(w.definitions.iter().position(|d| {
+                        d.kind == "Event"
+                            && std::env::var("WARUDOO_EVENT").ok()
+                                == Some(format!("{}::{}", d.module, d.name))
+                    }));
+                    self.collapsed = true;
+                } else if std::env::var("WARUDOO_TAB").as_deref() == Ok("runtime-tasks") {
                     if let Some(t) = self.runtime.tasks.as_ref().and_then(|s| s.tasks.first()) {
                         self.selection = Selection::Runtime(runtime::Item::Task(t.id));
                     }
@@ -844,6 +857,8 @@ impl Render for Workbench {
                 "Inspector"
             } else if self.runtime_view && !self.expanded {
                 self.runtime_hint()
+            } else if self.flow.is_some() && !self.expanded {
+                "Select a node for producers and listeners   ·   × counts observed occurrences"
             } else if self.inspecting_composition() && self.pinned.is_some() {
                 "Inspector locked    ·    Drag a Schedule or System from Project"
             } else if self.inspecting_composition() {

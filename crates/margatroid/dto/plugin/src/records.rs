@@ -20,6 +20,10 @@ pub(crate) fn usage_dto(
     }
 }
 
+#[allow(dead_code)]
+#[sekaio::async_task()]
+enum RecordMonitorTask {}
+
 pub(crate) fn refresh_record_watch(
     world: &mut World,
     entity: sekaio::Entity,

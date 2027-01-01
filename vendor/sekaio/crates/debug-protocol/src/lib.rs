@@ -93,8 +93,28 @@ pub struct TaskSnapshot {
     pub tasks: Vec<TaskInfo>,
 }
 
+/// Cumulative observations for one World. `last` orders observations, not frames.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowEdge {
+    pub from_kind: String,
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub count: u64,
+    pub last: u64,
+    pub task_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowSnapshot {
+    pub edges: Vec<FlowEdge>,
+    pub dropped: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<FlowSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<TaskSnapshot>,
     pub paused: bool,

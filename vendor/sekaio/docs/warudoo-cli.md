@@ -34,7 +34,7 @@ cargo warudoo compose list
 cargo warudoo entry list
 ```
 
-`list` also accepts `packages`, `components`, `resources`, `events`, `schedules`, `tasks`, `compositions`, `entries` and `definitions`. Use the exact `selector` from a JSON definition row to disambiguate names across targets. `--package` scopes a query, except `check` which covers the entire workspace. Graph edges are static declarations, not a record of execution. Dependency edges describe workspace members. `usages` reports recognized contracts, registrations and resource initializers; it does not resolve arbitrary Rust code.
+`list` also accepts `packages`, `components`, `resources`, `events`, `schedules`, `tasks`, `compositions`, `entries` and `definitions`. Use the exact `selector` from a JSON definition row to disambiguate names across targets. `--package` scopes a query, except `check` which covers the entire workspace. Graph edges are static declarations, not a record of execution. `graph events --json` retains declared spellings in `types`. In a connected session use `flow --json` for observed edges, counts and omissions (or `null` without flow support). Dependency edges describe workspace members. `usages` reports recognized contracts, registrations and resource initializers; it does not resolve arbitrary Rust code.
 
 ## Assemble an application
 
@@ -118,6 +118,7 @@ cargo warudoo frame --json
 cargo warudoo frame next
 cargo warudoo stats --last 120
 cargo warudoo entities
+cargo warudoo flow --json   # cumulative across ticks; does not advance the app
 cargo warudoo tasks --json  # live executor, not static `list tasks`; null if unavailable
 cargo warudoo resources
 cargo warudoo resume

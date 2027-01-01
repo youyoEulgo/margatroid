@@ -64,3 +64,36 @@ pub(super) fn expand(attr: Tokens, item: ItemFn, task: bool) -> Result<Tokens> {
         }
     })
 }
+
+/// A marker has no callable implementation. It describes work submitted as a
+/// closure, without inventing a stub async function or changing its captures.
+pub(super) fn task_marker(attr: Tokens, item: syn::ItemEnum) -> Result<Tokens> {
+    if !item.variants.is_empty()
+        || !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+    {
+        return Err(Error::new_spanned(
+            item,
+            "expected a non-generic empty task enum",
+        ));
+    }
+    let api = api()?;
+    let name = &item.ident;
+    let contract = Contract::parse(attr, true, name.span())?;
+    let def = descriptor(
+        &api,
+        &Ident::new("AsyncTask", name.span()),
+        &item.attrs,
+        &contract,
+    );
+    let cfg: Vec<_> = item
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("cfg"))
+        .collect();
+    Ok(quote! {
+        #item
+        #(#cfg)* impl #api::Definition for #name { #def }
+        #(#cfg)* impl #api::TaskDefinition for #name {}
+    })
+}

@@ -171,6 +171,49 @@ mod inspector {
     use sekaio_async_runtime_core::backend::{Resource, TaskState};
 
     #[test]
+    fn flow_tracks_accepted_children_after_yield_and_rejects_after_drain() {
+        let (handle, mut controller) = AsyncRuntime::start().unwrap();
+        use sekaio_async_runtime_core::backend::FlowSource;
+        let flow = FlowSource::default();
+        let other = FlowSource::default();
+        let mut nested = handle.clone();
+        nested.__sekaio_attach_flow(&flow);
+        let mut foreign = handle.clone();
+        foreign.__sekaio_attach_flow(&other);
+        let (sent, ready) = mpsc::channel();
+        handle
+            .spawn_named("parent", async move {
+                tokio::task::yield_now().await;
+                nested.spawn_named("child", async {}).unwrap();
+                sent.send(()).unwrap();
+            })
+            .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        foreign.spawn_named("other", async {}).unwrap();
+        assert_eq!(other.snapshot().edges[0].to, "other");
+        controller.begin_drain();
+        assert!(handle.spawn_named("rejected", async {}).is_err());
+        join(&mut controller);
+        let edges = flow.snapshot().edges;
+        assert_eq!(edges.len(), 2);
+        assert_eq!(
+            (edges[0].from, edges[0].to, edges[0].task_id),
+            ("External", "parent", Some(1))
+        );
+        assert_eq!(
+            (
+                edges[1].from_kind,
+                edges[1].from,
+                edges[1].relation,
+                edges[1].to,
+                edges[1].task_id
+            ),
+            ("AsyncTask", "parent", "spawns", "child", Some(2))
+        );
+        assert!(edges[0].last < edges[1].last);
+    }
+
+    #[test]
     fn task_lifecycle_and_names() {
         let (handle, mut controller) = AsyncRuntime::start().unwrap();
         let source = handle.__sekaio_tasks().unwrap();

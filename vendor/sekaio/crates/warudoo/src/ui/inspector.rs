@@ -64,6 +64,20 @@ impl Workbench {
                 .child(self.object_controls(w, edit.id, cx));
         } else if let Selection::Trace(ref item) = *selection {
             body = body.child(self.trace_inspector(item, cx));
+        } else if let Selection::FlowNode(kind, name) = selection {
+            body = body
+                .child(label(kind.clone()).px_3())
+                .child(div().px_3().child(name.clone()));
+            if let Some(flow) = &self.flow
+                && let Some(index) = flow
+                    .nodes
+                    .iter()
+                    .position(|n| n.id.is_none() && n.name == *name && n.kind == *kind)
+            {
+                body = body
+                    .child(label(flow.nodes[index].target.clone()).px_3())
+                    .child(flow_details(flow, index, cx));
+            }
         } else if let Selection::Definition(i) = *selection {
             let d = &w.definitions[i];
             let path = w.root.join(&d.file);
@@ -78,6 +92,15 @@ impl Workbench {
                         .child(label(d.kind.clone()).text_color(rgb(project::kind_color(&d.kind)))),
                 )
                 .child(div().px_3().text_size(px(15.)).child(d.name.clone()))
+                .when(!self.runtime_view, |body| {
+                    if let Some(flow) = &self.flow
+                        && let Some(index) = flow.nodes.iter().position(|node| node.id == Some(i))
+                    {
+                        body.child(flow_details(flow, index, cx))
+                    } else {
+                        body
+                    }
+                })
                 .child(property("Package", d.package.clone()))
                 .child(property("Module", d.module.clone()))
                 .child(property(
@@ -363,4 +386,102 @@ impl Workbench {
             )
             .child(panel)
     }
+}
+
+// Keep concrete types and task labels even when multiple instantiations share
+// a declaration. Activation counts are per matching input, not handler calls.
+fn flow_details(flow: &Flow, index: usize, cx: &Context<Workbench>) -> Div {
+    let node = &flow.nodes[index];
+    let mut panel = col()
+        .flex_none()
+        .mx_2()
+        .py_1()
+        .gap_1()
+        .bg(rgb(BASE))
+        .rounded(px(4.));
+    let mut found = false;
+    for incoming in [true, false] {
+        let mut title = true;
+        for (i, edge) in flow.edges.iter().enumerate() {
+            let other = if incoming && edge.to == index {
+                edge.from
+            } else if !incoming && edge.from == index {
+                edge.to
+            } else {
+                continue;
+            };
+            if title {
+                let heading = match (node.kind.as_str(), incoming) {
+                    ("Event", true) => "Producers",
+                    ("Event", false) => "Listeners",
+                    (_, true) => "Incoming",
+                    (_, false) => "Outgoing",
+                };
+                panel = panel.child(label(heading).px_2().text_color(rgb(TEXT)));
+                title = false;
+            }
+            found = true;
+            let neighbor = &flow.nodes[other];
+            let selection = neighbor.id.map_or_else(
+                || Selection::FlowNode(neighbor.kind.clone(), neighbor.name.clone()),
+                Selection::Definition,
+            );
+            let info = &flow.evidence[i];
+            let color = match edge.detail.as_str() {
+                "on" => BLUE,
+                "spawns" => MINT,
+                _ => ACCENT,
+            };
+            let suffix = if info.observed.is_empty() {
+                "declared".into()
+            } else {
+                format!("×{}", info.count())
+            };
+            panel = panel.child(
+                row()
+                    .id((if incoming { "incoming" } else { "outgoing" }, i))
+                    .px_2()
+                    .gap_1()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(label(edge.detail.clone()).text_color(rgb(color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(short_name(&neighbor.name)),
+                    )
+                    .child(label(suffix))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.selection = selection.clone();
+                        cx.notify();
+                    })),
+            );
+            if neighbor.id.is_some() {
+                panel = panel.child(label(neighbor.target.clone()).px_2());
+            }
+            for ty in &info.declared {
+                if ty.contains('<') {
+                    panel = panel.child(div().px_2().text_size(px(11.)).child(ty.clone()));
+                }
+            }
+            for e in &info.observed {
+                let task = e
+                    .task_id
+                    .map_or_else(String::new, |id| format!(" · last task #{id}"));
+                panel = panel.child(
+                    div()
+                        .px_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(MINT))
+                        .child(format!("{} → {} · ×{}{}", e.from, e.to, e.count, task)),
+                );
+            }
+        }
+    }
+    if !found {
+        panel = panel.child(label("No edges in this view").px_2());
+    }
+    panel
 }

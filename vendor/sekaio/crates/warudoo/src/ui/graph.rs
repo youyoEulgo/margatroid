@@ -11,22 +11,48 @@ impl Workbench {
         let flow = self.flow.clone();
         let layout = flow.as_ref().map_or(&w.layout, |f| &f.layout);
         let grid = self.grid;
-        let z = ((aw - 48.) / layout.width)
-            .min((ah - 32.) / layout.height)
-            .clamp(0.3, 1.2)
-            * self.zoom;
+        // Long focused pipelines often fit better top-to-bottom. Keep the
+        // original routing for cycles or links skipping intermediate ranks.
+        let fit = |width: f32, height: f32| ((aw - 48.) / width).min((ah - 76.) / height);
+        let across = W + (layout.height - H) * 2.;
+        let down = H + (layout.width - W) * 0.4;
+        let vertical = flow.as_ref().is_some_and(|f| {
+            f.focus.is_some()
+                && fit(across, down) > fit(layout.width, layout.height) * 1.15
+                && f.edges
+                    .iter()
+                    .all(|e| layout.xy[e.to].0 - layout.xy[e.from].0 == 260.)
+        });
+        let (width, height) = if vertical {
+            (across, down)
+        } else {
+            (layout.width, layout.height)
+        };
+        let z = if flow.is_some() {
+            fit(width, height).clamp(0.18, 1.2)
+        } else {
+            ((aw - 48.) / width)
+                .min((ah - 32.) / height)
+                .clamp(0.3, 1.2)
+        } * self.zoom;
         let origin = (
-            (aw - layout.width * z) / 2. + self.offset.0,
-            (ah - layout.height * z) / 2. + self.offset.1,
+            (aw - width * z) / 2. + self.offset.0,
+            (ah - height * z) / 2. + self.offset.1,
         );
         let positions: Vec<_> = layout
             .xy
             .iter()
-            .map(|&(x, y)| (origin.0 + x * z, origin.1 + y * z))
+            .map(|&(x, y)| {
+                let (x, y) = if vertical { (y * 2., x * 0.4) } else { (x, y) };
+                (origin.0 + x * z, origin.1 + y * z)
+            })
             .collect();
         let selected = if let Some(f) = &flow {
             match self.selection {
                 Selection::Definition(id) => f.nodes.iter().position(|n| n.id == Some(id)),
+                Selection::FlowNode(ref k, ref name) => {
+                    f.nodes.iter().position(|n| n.kind == *k && n.name == *name)
+                }
                 _ => None,
             }
         } else {
@@ -75,6 +101,18 @@ impl Workbench {
                     cx.notify();
                 }
             }));
+        let latest = flow
+            .as_ref()
+            .and_then(|f| f.evidence.iter().map(|e| e.last()).max())
+            .unwrap_or(0);
+        let mut activity = vec![0; positions.len()];
+        if let Some(f) = &flow {
+            for (edge, record) in f.edges.iter().zip(&f.evidence) {
+                for i in [edge.from, edge.to] {
+                    activity[i] = activity[i].max(record.last());
+                }
+            }
+        }
         let nodes = positions.clone();
         let data = w.clone();
         let routes = flow.clone();
@@ -111,15 +149,21 @@ impl Workbench {
                             (&f.edges, &f.layout.lanes)
                         });
                     for highlighted in [false, true] {
-                        for (e, lane) in edges.iter().zip(lanes) {
+                        for (i, (e, lane)) in edges.iter().zip(lanes).enumerate() {
+                            let seen = routes.as_ref().is_some_and(|f| f.evidence[i].count() > 0);
                             let focus = selected == Some(e.from) || selected == Some(e.to);
-                            if (focus || e.invalid) != highlighted {
+                            if (focus || e.invalid || seen) != highlighted {
                                 continue;
                             }
                             let color = if e.invalid {
                                 BAD
                             } else if focus && routes.is_none() {
                                 ACCENT
+                            } else if !seen
+                                && !focus
+                                && routes.as_ref().is_some_and(|f| f.mode == FlowMode::Overlay)
+                            {
+                                0x555860
                             } else if routes.is_some() {
                                 match e.detail.as_str() {
                                     "on" => BLUE,
@@ -133,16 +177,31 @@ impl Workbench {
                             let (bx, by) = nodes[e.to];
                             let (x, y) = (ax + W * z, ay + H * z / 2.);
                             let (u, v) = (bx, by + H * z / 2.);
-                            let mut path =
-                                PathBuilder::stroke(px(if highlighted { 2.2 } else { 1.3 }));
-                            path.move_to(at(x, y));
-                            if ax == bx {
+                            let mut path = PathBuilder::stroke(px(if seen && focus {
+                                3.
+                            } else if highlighted {
+                                2.2
+                            } else {
+                                1.3
+                            }));
+                            if vertical {
+                                let (x, y) = (ax + W * z / 2., ay + H * z);
+                                let (u, v) = (bx + W * z / 2., by);
+                                let mid = (y + v) / 2.;
+                                path.move_to(at(x, y));
+                                path.cubic_bezier_to(at(u, v), at(x, mid), at(u, mid));
+                                path.move_to(at(u - 4., v - 7.));
+                                path.line_to(at(u, v));
+                                path.line_to(at(u + 4., v - 7.));
+                            } else if ax == bx {
+                                path.move_to(at(x, y));
                                 let side = x + 35. * z;
                                 path.cubic_bezier_to(at(x, v), at(side, y), at(side, v));
                                 path.move_to(at(x + 6., v - 4.));
                                 path.line_to(at(x, v));
                                 path.line_to(at(x + 6., v + 4.));
                             } else {
+                                path.move_to(at(x, y));
                                 if let Some(lane) = lane {
                                     let lane = origin.1 + lane * z;
                                     path.cubic_bezier_to(
@@ -186,10 +245,14 @@ impl Workbench {
                     _ => 0x35594a,
                 };
                 (
-                    n.name.clone(),
+                    short_name(&n.name),
                     n.kind.clone(),
                     project::kind_color(&n.kind),
-                    if n.id.is_none() { 0x484b50 } else { header },
+                    if n.target == "Unresolved" || n.kind == "External" {
+                        0x484b50
+                    } else {
+                        header
+                    },
                     n.target.clone(),
                     n.id,
                 )
@@ -213,6 +276,11 @@ impl Workbench {
                 )
             };
             let events = flow.is_some();
+            let observed = flow
+                .as_ref()
+                .map(|f| (f.nodes[i].kind.clone(), f.nodes[i].name.clone()));
+            let seen = activity[i] > 0;
+            let newest = seen && activity[i] == latest;
             let active = selected == Some(i);
             surface = surface.child(
                 col()
@@ -223,10 +291,18 @@ impl Workbench {
                     .h(px(H * z))
                     .id(("node", i))
                     .debug_selector(|| format!("node-{i}"))
-                    .when(!events || definition.is_some(), |s| s.cursor_pointer())
+                    .cursor_pointer()
                     .rounded(px(5. * z))
                     .border_1()
-                    .border_color(rgb(if active { ACCENT } else { 0x101112 }))
+                    .border_color(rgb(if active {
+                        ACCENT
+                    } else if newest {
+                        MINT
+                    } else if seen {
+                        BLUE
+                    } else {
+                        0x101112
+                    }))
                     .bg(rgb(0x393a3c))
                     .shadow_sm()
                     .hover(|s| s.border_color(rgb(TEXT)))
@@ -239,6 +315,9 @@ impl Workbench {
                             .px(px(9. * z))
                             .gap(px(6. * z))
                             .bg(rgb(header))
+                            .when(seen, |s| {
+                                s.child(dot(if newest { MINT } else { BLUE }).size(px(6. * z)))
+                            })
                             .when(events, |s| s.child(project::symbol(&kind, 14. * z)))
                             .when(!events, |s| s.child(dot(color).size(px(6. * z))))
                             .child(
@@ -267,9 +346,20 @@ impl Workbench {
                     .children([true, false].map(|left| {
                         div()
                             .absolute()
-                            .top(px((H / 2. - 5.) * z))
-                            .when(left, |s| s.left(px(-5. * z)))
-                            .when(!left, |s| s.right(px(-5. * z)))
+                            .when(vertical, |s| {
+                                s.left(px((W / 2. - 5.) * z)).top(px((if left {
+                                    -5.
+                                } else {
+                                    H - 5.
+                                }) * z))
+                            })
+                            .when(!vertical, |s| {
+                                s.top(px((H / 2. - 5.) * z)).left(px((if left {
+                                    -5.
+                                } else {
+                                    W - 5.
+                                }) * z))
+                            })
                             .size(px(9. * z))
                             .rounded_full()
                             .border_1()
@@ -279,6 +369,8 @@ impl Workbench {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Some(id) = definition {
                             view.selection = Selection::Definition(id);
+                        } else if let Some((kind, name)) = &observed {
+                            view.selection = Selection::FlowNode(kind.clone(), name.clone());
                         } else if !events {
                             view.choose(Some(i));
                         }
@@ -287,14 +379,53 @@ impl Workbench {
             );
         }
         if let Some(f) = flow {
-            if f.nodes.is_empty() {
+            // Place counters beside destination ports, stacking multiple inputs.
+            let mut next = vec![0usize; f.nodes.len()];
+            for (edge, record) in f.edges.iter().zip(&f.evidence) {
+                let count = record.count();
+                if count == 0 {
+                    continue;
+                }
+                let (x, y) = positions[edge.to];
+                let row = next[edge.to];
+                next[edge.to] += 1;
+                if z < 0.52 && selected != Some(edge.to) && selected != Some(edge.from) {
+                    continue;
+                }
+                let color = match edge.detail.as_str() {
+                    "on" => BLUE,
+                    "spawns" => MINT,
+                    _ => ACCENT,
+                };
                 surface = surface.child(
-                    col()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child("No event, system or async task declarations."),
+                    div()
+                        .absolute()
+                        .left(px(if vertical {
+                            x + W * z / 2. + 10. + row as f32 * 32.
+                        } else {
+                            x - (56. * z).clamp(24., 42.)
+                        }))
+                        .top(px(if vertical {
+                            y - 24. * z - 4.
+                        } else {
+                            y + H * z / 2. - 9. + row as f32 * 16.
+                        }))
+                        .text_size(px(10.))
+                        .text_color(rgb(color))
+                        .bg(rgb(BASE))
+                        .rounded(px(3.))
+                        .px_1()
+                        .child(format!("×{count}")),
                 );
+            }
+            if f.nodes.is_empty() {
+                surface = surface.child(col().size_full().items_center().justify_center().child(
+                    if f.mode == FlowMode::Live {
+                        "No observed edges yet. Play or attach an instrumented app."
+                    } else {
+                        "No event, system or async task declarations."
+                    },
+                ));
             }
             let mut legend = row()
                 .absolute()
@@ -305,20 +436,43 @@ impl Workbench {
                 .py(px(2.))
                 .bg(rgb(PANEL))
                 .rounded(px(3.));
-            for (key, color) in [("on", BLUE), ("emits", ACCENT), ("spawns", MINT)] {
-                legend = legend.child(dot(color)).child(label(key));
+            if aw > 390. {
+                for (key, color) in [("on", BLUE), ("emits", ACCENT), ("spawns", MINT)] {
+                    legend = legend.child(dot(color)).child(label(key));
+                }
+            }
+            for (mode, name) in [
+                (FlowMode::Static, "Static"),
+                (FlowMode::Live, "Live"),
+                (FlowMode::Overlay, "Overlay"),
+            ] {
+                legend = legend.child(
+                    button(name, name, mode == f.mode)
+                        .debug_selector(move || format!("flow-{name}"))
+                        .px_1()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.flow_mode = mode;
+                            v.rebuild_flow(v.flow.as_ref().and_then(|f| f.focus));
+                            v.reset();
+                            cx.notify();
+                        })),
+                );
             }
             surface = surface.child(
                 legend.child(
                     button(
                         "all-flows",
-                        if self.focused { "All flows" } else { "Focus" },
+                        if f.focus.is_some() {
+                            "All flows"
+                        } else {
+                            "Focus"
+                        },
                         false,
                     )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if v.focused {
-                            v.flow = Some(Rc::new(Flow::build(&w, None)));
-                            v.focused = false;
+                    .px_1()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        if v.flow.as_ref().is_some_and(|f| f.focus.is_some()) {
+                            v.rebuild_flow(None);
                             v.reset();
                         } else {
                             v.open_events(None);
@@ -327,6 +481,34 @@ impl Workbench {
                     })),
                 ),
             );
+            if f.mode != FlowMode::Static {
+                let status = match &self.observed {
+                    None => "No capture".to_owned(),
+                    Some(s) => format!(
+                        "{} · {} observed{}",
+                        if self.runtime.connected() {
+                            "Connected"
+                        } else {
+                            "Last capture"
+                        },
+                        s.edges.len(),
+                        if s.dropped > 0 {
+                            format!(" · {} omitted", s.dropped)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                };
+                surface = surface.child(
+                    label(status)
+                        .absolute()
+                        .left(px(7.))
+                        .top(px(5.))
+                        .bg(rgb(PANEL))
+                        .px_2()
+                        .py_1(),
+                );
+            }
         }
         surface.into_any_element()
     }

@@ -129,11 +129,13 @@ fn event_graph(w: &Workspace, package: Option<&str>) -> Value {
     // Keep the original selection separate so edge ordering cannot expand the scope.
     let mut edges = Vec::new();
     let selected = visible.clone();
-    for e in graph.edges {
+    for (e, evidence) in graph.edges.into_iter().zip(graph.evidence) {
         if selected[e.from] || selected[e.to] {
             visible[e.from] = true;
             visible[e.to] = true;
-            edges.push(json!({"from":e.from,"to":e.to,"relation":e.detail}));
+            edges.push(
+                json!({"from":e.from,"to":e.to,"relation":e.detail,"types":evidence.declared}),
+            );
         }
     }
     let nodes: Vec<_> = graph

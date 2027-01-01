@@ -4,7 +4,10 @@ use wrapper_resource_core::ImportWrapper;
 use crate::handler::{handle_import, handle_import_result};
 use crate::types::{ImportResult, ImportTaskError};
 
-#[sekaio::system(on(ImportWrapper, ImportResult))]
+#[sekaio::async_task(emits(ImportResult))]
+enum ImportWrapperTask {}
+
+#[sekaio::system(on(ImportWrapper, ImportResult), spawns(ImportWrapperTask))]
 pub fn wrapper_resource_system(world: &mut World) {
     let requests = world
         .event_reader::<ImportWrapper>()

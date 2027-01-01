@@ -4,6 +4,9 @@ use std::collections::HashMap;
 pub trait Resource: Send + Sync + 'static {
     #[cfg(feature = "inspector")]
     #[doc(hidden)]
+    fn __sekaio_attach_flow(&mut self, _flow: &crate::FlowSource) {}
+    #[cfg(feature = "inspector")]
+    #[doc(hidden)]
     fn __sekaio_tasks(&self) -> Option<crate::TaskSource> {
         None
     }

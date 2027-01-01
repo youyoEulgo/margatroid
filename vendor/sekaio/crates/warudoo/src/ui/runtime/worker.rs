@@ -127,6 +127,7 @@ fn drive(
     let mut interval = Duration::ZERO;
     let mut refresh = Refresh::default();
     let mut had_tasks = false;
+    let mut flow_version = None;
     loop {
         let command = match rx.recv_timeout(interval) {
             Ok(c) => Some(c),
@@ -165,7 +166,12 @@ fn drive(
         }
         // Task lifetimes advance independently of ticks, even during Pause.
         let tasks = batch.tasks.is_some();
-        if !tasks
+        let version = batch
+            .flow
+            .as_ref()
+            .map(|f| (f.dropped, f.edges.iter().map(|e| e.last).max()));
+        if version == flow_version
+            && !tasks
             && !had_tasks
             && batch.frames.is_empty()
             && snapshot.is_none()
@@ -174,6 +180,7 @@ fn drive(
             continue;
         }
         had_tasks = tasks;
+        flow_version = version;
         status = Some(state);
         if tx
             .send_blocking(Update::Data(batch, snapshot, command.is_some()))

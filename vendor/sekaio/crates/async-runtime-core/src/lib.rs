@@ -60,7 +60,7 @@ pub mod backend {
     use std::pin::Pin;
 
     #[cfg(feature = "inspector")]
-    pub use sekaio_core::{Resource, TaskInfo, TaskSnapshot, TaskSource, TaskState};
+    pub use sekaio_core::{FlowSource, Resource, TaskInfo, TaskSnapshot, TaskSource, TaskState};
 
     pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -73,21 +73,47 @@ pub mod backend {
         }
 
         #[cfg(feature = "inspector")]
+        fn submit_tracked(
+            &self,
+            name: &'static str,
+            task: Task,
+            _flow: Option<&FlowSource>,
+        ) -> Result<(), AsyncRuntimeError> {
+            self.submit_named(name, task)
+        }
+
+        #[cfg(feature = "inspector")]
         fn task_source(&self) -> Option<TaskSource> {
             None
         }
     }
 
     pub fn handle(submission: Arc<dyn Submission>) -> AsyncRuntimeHandle {
-        AsyncRuntimeHandle(submission)
+        AsyncRuntimeHandle(
+            submission,
+            #[cfg(feature = "inspector")]
+            Default::default(),
+        )
     }
 }
 
 /// Submission and observation only. All clones share one admission gate.
 #[derive(Clone)]
-pub struct AsyncRuntimeHandle(Arc<dyn backend::Submission>);
+pub struct AsyncRuntimeHandle(
+    Arc<dyn backend::Submission>,
+    #[cfg(feature = "inspector")] Arc<std::sync::OnceLock<sekaio_core::FlowSource>>,
+);
 
 impl Resource for AsyncRuntimeHandle {
+    #[cfg(feature = "inspector")]
+    fn __sekaio_attach_flow(&mut self, flow: &sekaio_core::FlowSource) {
+        // Bind pre-existing clones on first insertion. Inserting a clone into
+        // another world must not redirect submissions from the original world.
+        if let Err(flow) = self.1.set(flow.clone()) {
+            self.1 = Arc::new(std::sync::OnceLock::from(flow));
+        }
+    }
+
     #[cfg(feature = "inspector")]
     fn __sekaio_tasks(&self) -> Option<sekaio_core::TaskSource> {
         self.0.task_source()
@@ -117,6 +143,11 @@ impl AsyncRuntimeHandle {
         name: &'static str,
         task: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), AsyncRuntimeError> {
+        #[cfg(feature = "inspector")]
+        {
+            self.0.submit_tracked(name, Box::pin(task), self.1.get())
+        }
+        #[cfg(not(feature = "inspector"))]
         self.0.submit_named(name, Box::pin(task))
     }
 

@@ -5,7 +5,10 @@ use sekaio_runtime_core::WorldEventExt;
 use crate::types::{AxumContext, AxumFinished, AxumStarted};
 use crate::AxumServer;
 
-#[sekaio::system(always)]
+#[sekaio::async_task(emits(AxumStarted, AxumFinished))]
+enum HttpServerTask {}
+
+#[sekaio::system(always, spawns(HttpServerTask))]
 pub fn start_axum_system(world: &mut World) {
     let server = world.get_resource_mut::<AxumServer>().unwrap();
     let router = server.router.take().expect("Axum already started");

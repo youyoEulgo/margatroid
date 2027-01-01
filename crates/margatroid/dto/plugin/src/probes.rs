@@ -487,6 +487,11 @@ impl ModelConfigView {
         self.refresh_locked().await.map(|_| ())
     }
 }
+
+#[allow(dead_code)]
+#[sekaio::async_task()]
+enum ModelConfigMonitorTask {}
+
 pub(crate) fn install_model_config_monitor(world: &mut World) {
     use sekaio_async_runtime_core::AsyncRuntimeHandle;
     use sekaio_runtime_core::WorldEventExt;

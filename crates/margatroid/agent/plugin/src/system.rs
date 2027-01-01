@@ -3,7 +3,16 @@ use agent_core::{StartAgent, StopAgent};
 use sekaio::World;
 use storage_core::AgentStorage;
 
-#[sekaio::system(on(AgentCloseEvent))]
+#[sekaio::async_task(emits(AgentCloseEvent))]
+enum CloseAgentTask {}
+
+#[sekaio::async_task(emits(AgentCloseEvent))]
+enum RollbackAgentTask {}
+
+#[sekaio::async_task()]
+enum StopAgentTask {}
+
+#[sekaio::system(on(AgentCloseEvent), spawns(CloseAgentTask))]
 pub fn agent_close_system(world: &mut World) {
     let events: Vec<_> = world
         .event_reader::<AgentCloseEvent>()
@@ -15,7 +24,7 @@ pub fn agent_close_system(world: &mut World) {
     }
 }
 
-#[sekaio::system(on(StartAgent<AgentStorage>))]
+#[sekaio::system(on(StartAgent<AgentStorage>), spawns(RollbackAgentTask))]
 pub fn start_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StartAgent<AgentStorage>>()
@@ -27,7 +36,7 @@ pub fn start_agent_system(world: &mut World) {
     }
 }
 
-#[sekaio::system(on(StopAgent))]
+#[sekaio::system(on(StopAgent), spawns(StopAgentTask))]
 pub fn stop_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StopAgent>()

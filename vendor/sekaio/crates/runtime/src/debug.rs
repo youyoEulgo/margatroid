@@ -58,6 +58,34 @@ fn sample(frame: crate::InspectorTick) -> protocol::Sample {
         }),
     }
 }
+// Leave room for retained tick traces, tasks and metrics within MAX_BYTES.
+// Skip oversized names rather than aliasing two concrete types by truncation.
+fn flow(s: sekaio_core::FlowSnapshot) -> protocol::FlowSnapshot {
+    let mut remaining = 512 * 1024_usize;
+    let mut dropped = s.dropped;
+    let edges = s
+        .edges
+        .into_iter()
+        .filter_map(|edge| {
+            let bytes = 192 + (edge.from.len() + edge.to.len()) * 6;
+            if bytes > remaining {
+                dropped = dropped.saturating_add(edge.count);
+                return None;
+            }
+            remaining -= bytes;
+            Some(protocol::FlowEdge {
+                from_kind: edge.from_kind.into(),
+                from: edge.from.into(),
+                to: edge.to.into(),
+                relation: edge.relation.into(),
+                count: edge.count,
+                last: edge.last,
+                task_id: edge.task_id,
+            })
+        })
+        .collect();
+    protocol::FlowSnapshot { edges, dropped }
+}
 fn tasks(s: sekaio_core::TaskSnapshot) -> protocol::TaskSnapshot {
     use sekaio_core::TaskState as State;
     protocol::TaskSnapshot {
@@ -187,6 +215,7 @@ pub fn connect(app: &mut FrameDriver, path: &Path, paused: bool) -> io::Result<C
                     let batch = handle.poll(after);
                     Ok(protocol::Batch {
                         tasks: batch.tasks.map(tasks),
+                        flow: batch.flow.map(flow),
                         paused: batch.paused,
                         idle: batch.idle,
                         budget_ns: batch.budget.map(ns),

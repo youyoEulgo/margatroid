@@ -175,13 +175,17 @@ pub fn system(attr: TokenStream, input: TokenStream) -> TokenStream {
         false,
     ))
 }
+/// Declare an async function or a zero-variant task contract for an inline future.
 #[proc_macro_attribute]
 pub fn async_task(attr: TokenStream, input: TokenStream) -> TokenStream {
-    finish(behavior::expand(
-        attr.into(),
-        parse_macro_input!(input as ItemFn),
-        true,
-    ))
+    match parse_macro_input!(input as syn::Item) {
+        syn::Item::Fn(item) => finish(behavior::expand(attr.into(), item, true)),
+        syn::Item::Enum(item) => finish(behavior::task_marker(attr.into(), item)),
+        item => finish(Err(Error::new_spanned(
+            item,
+            "expected async fn or empty task enum",
+        ))),
+    }
 }
 
 /// Define an application builder from runtime, resource and schedule declarations.

@@ -107,6 +107,11 @@ pub(crate) fn agent_ui(
         DriverUiState::Ready(value) => Ok(value),
     }
 }
+
+#[allow(dead_code)]
+#[sekaio::async_task()]
+enum UiMonitorTask {}
+
 pub(crate) fn refresh_ui_watch(
     world: &mut World,
     entity: sekaio::Entity,

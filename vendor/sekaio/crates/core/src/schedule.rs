@@ -113,7 +113,12 @@ impl RuntimeSchedule {
             let (system, reads) = &mut self.systems[index];
             #[cfg(feature = "inspector")]
             let start = std::time::Instant::now();
-            world.run_system(system.as_mut(), Arc::clone(reads));
+            world.run_system(
+                system.as_mut(),
+                Arc::clone(reads),
+                #[cfg(feature = "inspector")]
+                &info.systems[index],
+            );
             #[cfg(feature = "inspector")]
             {
                 let elapsed = start.elapsed();

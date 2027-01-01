@@ -3,6 +3,10 @@ mod component;
 mod entity;
 mod error;
 mod events;
+#[cfg(feature = "inspector")]
+mod flow;
+#[cfg(feature = "inspector")]
+pub use flow::{FlowEdge, FlowSnapshot, FlowSource};
 mod query;
 mod resource;
 mod schedule;

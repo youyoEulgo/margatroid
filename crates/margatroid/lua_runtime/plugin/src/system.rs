@@ -3,6 +3,15 @@ use crate::types::{LookupDriverTurn, StartResult, StopResult};
 use sekaio::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
 
+#[sekaio::async_task(emits(StartResult, StopDriverLuaVm))]
+enum StartLuaVmTask {}
+
+#[sekaio::async_task(emits(StopResult))]
+enum LuaVmSupervisorTask {}
+
+#[sekaio::async_task(emits(StopResult))]
+enum StopLuaVmTask {}
+
 #[sekaio::system(on(LookupDriverTurn))]
 pub fn lookup_driver_turn_system(world: &mut World) {
     for request in world.event_reader::<LookupDriverTurn>() {
@@ -17,7 +26,7 @@ pub fn lookup_driver_turn_system(world: &mut World) {
     }
 }
 
-#[sekaio::system(on(StopDriverLuaVm, StopResult))]
+#[sekaio::system(on(StopDriverLuaVm, StopResult), spawns(StopLuaVmTask))]
 pub fn stop_driver_lua_vm_system(world: &mut World) {
     let requests = world
         .event_reader::<StopDriverLuaVm>()
@@ -37,7 +46,10 @@ pub fn stop_driver_lua_vm_system(world: &mut World) {
     }
 }
 
-#[sekaio::system(on(StartDriverLuaVm, StartResult))]
+#[sekaio::system(
+    on(StartDriverLuaVm, StartResult),
+    spawns(StartLuaVmTask, LuaVmSupervisorTask, StopLuaVmTask)
+)]
 pub fn start_driver_lua_vm_system(world: &mut World) {
     let requests = world
         .event_reader::<StartDriverLuaVm>()
@@ -57,7 +69,7 @@ pub fn start_driver_lua_vm_system(world: &mut World) {
     }
 }
 
-#[sekaio::system(on(DriverLuaVmExited))]
+#[sekaio::system(on(DriverLuaVmExited), spawns(StopLuaVmTask))]
 pub fn driver_lua_vm_exit_system(world: &mut World) {
     let events = world
         .event_reader::<DriverLuaVmExited>()

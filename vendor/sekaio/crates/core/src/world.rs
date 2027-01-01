@@ -13,6 +13,8 @@ use crate::{
 
 pub struct World {
     #[cfg(feature = "inspector")]
+    flow: crate::FlowSource,
+    #[cfg(feature = "inspector")]
     renderers: crate::Renderers,
     entities: EntityAllocator,
     components: ComponentRegistry,
@@ -26,18 +28,26 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
+        let queue = EventQueue::new();
         Self {
+            #[cfg(feature = "inspector")]
+            flow: queue.flow.clone(),
             #[cfg(feature = "inspector")]
             renderers: Default::default(),
             entities: EntityAllocator::new(),
             components: ComponentRegistry::new(),
             resources: ResourceRegistry::new(),
             query: Query::new(),
-            event_queue: Arc::new(RwLock::new(EventQueue::new())),
+            event_queue: Arc::new(RwLock::new(queue)),
             ready_events: Vec::new(),
             event_registry: EventReadStorageRegistry::new(),
             system_reads: None,
         }
+    }
+
+    #[cfg(feature = "inspector")]
+    pub fn flow_source(&self) -> crate::FlowSource {
+        self.flow.clone()
     }
 
     /// Clone the optional executor observer at a safe World boundary.
@@ -225,6 +235,12 @@ impl World {
     }
 
     pub fn insert_resource<R: Resource>(&mut self, resource: R) {
+        #[cfg(feature = "inspector")]
+        let resource = {
+            let mut resource = resource;
+            resource.__sekaio_attach_flow(&self.flow);
+            resource
+        };
         self.resources.insert(resource);
     }
 
@@ -274,7 +290,12 @@ impl World {
         self.event_registry.required_name(id)
     }
 
-    pub(crate) fn run_system(&mut self, system: &mut dyn System, reads: Arc<[TypeId]>) {
+    pub(crate) fn run_system(
+        &mut self,
+        system: &mut dyn System,
+        reads: Arc<[TypeId]>,
+        #[cfg(feature = "inspector")] info: &crate::SystemInfo,
+    ) {
         struct Scope<'a> {
             world: &'a mut World,
             previous: Option<Arc<[TypeId]>>,
@@ -284,11 +305,24 @@ impl World {
                 self.world.system_reads = self.previous.take();
             }
         }
+        #[cfg(feature = "inspector")]
+        for (id, &event) in reads.iter().zip(&info.inputs) {
+            let count = self.event_registry.occurrences(id);
+            if count != 0 {
+                self.flow.activated(event, info.name, count as u64);
+            }
+        }
         let previous = self.system_reads.replace(reads);
         let scope = Scope {
             world: self,
             previous,
         };
+        #[cfg(feature = "inspector")]
+        scope
+            .world
+            .flow_source()
+            .system(info.name, || system.run(scope.world));
+        #[cfg(not(feature = "inspector"))]
         system.run(scope.world);
     }
 

@@ -170,7 +170,17 @@ macro_rules! request {
     }};
 }
 
-#[sekaio::system(on(ServiceEvent))]
+#[sekaio::async_task(emits(ServiceEvent))]
+pub(crate) enum ToolSupervisorTask {}
+
+#[sekaio::async_task()]
+enum AgentStopReplyTask {}
+
+#[sekaio::system(
+    on(ServiceEvent),
+    emits(agent_core::StartAgent<storage_core::AgentStorage>, agent_core::StopAgent),
+    spawns(AgentStopReplyTask)
+)]
 pub fn service_system(world: &mut World) {
     for event in world.event_reader::<ServiceEvent>() {
         let Some(request) = event.0.lock().unwrap().take() else {

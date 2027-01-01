@@ -704,7 +704,10 @@ enum HostRequest {
     Message(Caller, String, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
-#[sekaio::system(on(HostEvent, CleanupToolTask))]
+#[sekaio::system(
+    on(HostEvent, CleanupToolTask),
+    spawns(crate::services::ToolSupervisorTask)
+)]
 pub fn host_requests(world: &mut World) {
     let requests = world
         .event_reader::<HostEvent>()

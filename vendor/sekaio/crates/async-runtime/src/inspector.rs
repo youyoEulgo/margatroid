@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
-use sekaio_async_runtime_core::backend::{Task, TaskInfo, TaskSnapshot, TaskSource, TaskState};
+use sekaio_async_runtime_core::backend::{
+    FlowSource, Task, TaskInfo, TaskSnapshot, TaskSource, TaskState,
+};
 use tokio::sync::mpsc::{error::SendError, UnboundedSender};
 
 const LIVE: usize = 192;
@@ -119,8 +121,9 @@ impl Tracker {
         sender: &UnboundedSender<Tracked>,
         name: &'static str,
         task: Task,
+        flow: Option<&FlowSource>,
     ) -> Result<(), SendError<Tracked>> {
-        // Admission -> history is the only nested lock order. A concurrent first
+        // Lock order: admission -> history -> flow. A concurrent first
         // poll or cancellation must see the submission before updating totals.
         let mut history = self.lock();
         let now = history.now();
@@ -134,6 +137,8 @@ impl Tracker {
             busy: 0,
         };
         let work = Tracked {
+            // Pin attribution to the submitting world even if the handle moves later.
+            flow: flow.cloned(),
             task,
             tracker: self.clone(),
             record,
@@ -143,6 +148,9 @@ impl Tracker {
             rejected.0.record.state = TaskState::Cancelled;
             return Err(rejected);
         }
+        if let Some(flow) = flow {
+            flow.spawned(name, record.id);
+        }
         history.totals.submitted += 1;
         history.totals.queued += 1;
         history.publish(record);
@@ -151,6 +159,7 @@ impl Tracker {
 }
 
 pub(crate) struct Tracked {
+    flow: Option<FlowSource>,
     task: Task,
     tracker: Tracker,
     record: Record,
@@ -193,7 +202,14 @@ impl Future for Tracked {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         self.transition(TaskState::Polling);
         // No lock across user code. Preserve Tokio's panic handling and payload.
-        let result = catch_unwind(AssertUnwindSafe(|| self.task.as_mut().poll(cx)));
+        let work = self.as_mut().get_mut();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut poll = || work.task.as_mut().poll(cx);
+            match &work.flow {
+                Some(flow) => flow.poll_task(work.record.name, work.record.id, poll),
+                None => poll(),
+            }
+        }));
         match result {
             Ok(poll) => {
                 self.transition(if poll.is_ready() {

@@ -144,6 +144,11 @@ impl WorkspaceSyncBinding {
         Ok(view.database.clone())
     }
 }
+
+#[allow(dead_code)]
+#[sekaio::async_task()]
+enum WorkspaceMonitorTask {}
+
 pub fn workspace_sync_binding(clients: Clients) -> WorkspaceSyncBinding {
     let view = Arc::new(Mutex::new((0, Vec::<WorkspaceInfoDto>::new())));
     let sync = state_source(

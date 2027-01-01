@@ -26,6 +26,7 @@ struct History {
     budget: Option<Duration>,
     frames: VecDeque<InspectorTick>,
     tasks: Option<sekaio_core::TaskSource>,
+    flow: Option<sekaio_core::FlowSource>,
 }
 
 pub struct InspectorBatch {
@@ -34,6 +35,7 @@ pub struct InspectorBatch {
     pub budget: Option<Duration>,
     pub frames: Vec<InspectorTick>,
     pub tasks: Option<sekaio_core::TaskSnapshot>,
+    pub flow: Option<sekaio_core::FlowSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +87,7 @@ impl InspectorHandle {
             _ => Vec::new(),
         };
         let (paused, idle, budget, tasks) = (h.paused, h.idle, h.budget, h.tasks.clone());
+        let flow = h.flow.clone();
         // Never enter the executor while holding the history lock.
         drop(h);
         InspectorBatch {
@@ -92,6 +95,7 @@ impl InspectorHandle {
             idle,
             budget,
             frames,
+            flow: flow.map(|s| s.snapshot()),
             tasks: tasks.map(|read| read()),
         }
     }
@@ -162,6 +166,7 @@ impl Port {
         let tick = app.inspect_tick(DETAIL_BYTES);
         let mut h = self.history.lock().unwrap();
         h.tasks = app.world().task_source();
+        h.flow = Some(app.world().flow_source());
         h.paused = self.paused;
         if h.frames.len() == HISTORY {
             h.frames.pop_front();
@@ -215,6 +220,7 @@ impl FrameDriver {
             let mut history = port.history.lock().unwrap();
             history.paused = port.paused;
             history.tasks = app.world().task_source();
+            history.flow = Some(app.world().flow_source());
         }
         let _ = request.reply.try_send(InspectorReply {
             paused: port.paused,

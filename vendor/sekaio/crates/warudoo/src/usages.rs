@@ -1,4 +1,6 @@
 //! Reverse index of registrations in saved, top-level compose blocks.
+mod contracts;
+
 use crate::model::Workspace;
 use cargo_metadata::{DependencyKind, Package, Target};
 use std::{
@@ -36,15 +38,22 @@ pub fn index(w: &Workspace) -> Index {
     let Some(mut resolver) = Resolver::new(w) else {
         return result;
     };
-    // Dragged contract paths are absolute extern or crate-root paths. Do not
-    // shorten them to a name: other packages can export the same symbol.
     for (i, d) in w.definitions.iter().enumerate() {
-        for ty in d.relations.values().flatten() {
-            let path = ty.replace(' ', "");
-            if (path.starts_with("::") || path.starts_with("crate::"))
-                && let Some(id) = resolver.find(&d.package, &w.root.join(&d.file), &path)
-            {
-                result.contracts[i].insert(ty.clone(), id);
+        for (relation, types) in &d.relations {
+            for ty in types {
+                let id = if matches!(relation.as_str(), "on" | "emits" | "spawns") {
+                    resolver.contract(i, ty)
+                } else {
+                    // Preserve absolute dragged paths for other contract kinds.
+                    let path = ty.replace(' ', "");
+                    if !path.starts_with("::") && !path.starts_with("crate::") {
+                        continue;
+                    }
+                    resolver.find(&d.package, &w.root.join(&d.file), &path)
+                };
+                if let Some(id) = id {
+                    result.contracts[i].insert(ty.clone(), id);
+                }
             }
         }
     }
@@ -184,12 +193,13 @@ fn externs<'a>(
 #[derive(Default)]
 struct Scope {
     names: HashMap<String, Option<Symbol>>,
-    glob: bool,
+    globs: Vec<Option<Symbol>>,
 }
 
 struct Symbol {
     public: bool,
     restricted: bool,
+    crate_visible: bool,
     kind: Kind,
 }
 
@@ -197,6 +207,7 @@ enum Kind {
     Definition(usize, usize),
     Module(Option<Rc<Scope>>),
     Import(String),
+    Alias(Option<String>),
 }
 
 fn unconditional(attrs: &[syn::Attribute]) -> bool {
@@ -239,6 +250,16 @@ impl Scope {
                         Kind::Definition(loc.line, loc.column + 1),
                     )
                 }
+                Item::Enum(e) => {
+                    let loc = e.ident.span().start();
+                    (
+                        &e.ident,
+                        &e.vis,
+                        &e.attrs,
+                        Kind::Definition(loc.line, loc.column + 1),
+                    )
+                }
+                Item::Type(t) => (&t.ident, &t.vis, &t.attrs, Kind::Alias(contracts::alias(t))),
                 Item::Mod(m) => (
                     &m.ident,
                     &m.vis,
@@ -253,8 +274,6 @@ impl Scope {
                     let id = match other {
                         Item::Const(i) => &i.ident,
                         Item::Static(i) => &i.ident,
-                        Item::Enum(i) => &i.ident,
-                        Item::Type(i) => &i.ident,
                         Item::Union(i) => &i.ident,
                         Item::Trait(i) => &i.ident,
                         Item::ExternCrate(i) => i.rename.as_ref().map_or(&i.ident, |(_, id)| id),
@@ -274,16 +293,20 @@ impl Scope {
     }
 
     fn add(&mut self, name: String, vis: &Visibility, valid: bool, kind: Kind) {
-        if name != "_" {
-            insert(
+        let symbol = valid.then_some(Symbol {
+            public: matches!(vis, Visibility::Public(_)),
+            restricted: matches!(vis, Visibility::Restricted(v) if v.path.is_ident("crate") || v.path.is_ident("super")),
+            crate_visible: matches!(vis, Visibility::Restricted(v) if v.path.is_ident("crate")),
+            kind,
+        });
+        match name.as_str() {
+            "_" => (),
+            "*" => self.globs.push(symbol),
+            _ => insert(
                 &mut self.names,
                 name.trim_start_matches("r#").to_owned(),
-                valid.then_some(Symbol {
-                    public: matches!(vis, Visibility::Public(_)),
-                    restricted: matches!(vis, Visibility::Restricted(v) if v.path.is_ident("crate") || v.path.is_ident("super")),
-                    kind,
-                }),
-            );
+                symbol,
+            ),
         }
     }
 
@@ -299,7 +322,12 @@ impl Scope {
                 return;
             }
             UseTree::Glob(_) => {
-                self.glob = true;
+                self.add(
+                    "*".into(),
+                    vis,
+                    valid,
+                    Kind::Import(prefix.trim_end_matches("::").to_owned()),
+                );
                 return;
             }
             UseTree::Name(n) => (&n.ident, None),
@@ -329,7 +357,10 @@ impl Scope {
             let rest = local.unwrap_or(&path);
             let (head, tail) = rest.split_once("::").unwrap_or((rest, ""));
             let Some(entry) = self.names.get(head.trim_start_matches("r#")) else {
-                if external || local.is_some() || (self.glob && !path.starts_with("::")) {
+                if external
+                    || local.is_some()
+                    || (!self.globs.is_empty() && !path.starts_with("::"))
+                {
                     return None;
                 }
                 return Some((format!("::{}", path.trim_start_matches("::")), imported));
@@ -414,6 +445,21 @@ impl<'a> Resolver<'a> {
             .clone()
     }
 
+    fn module_file(&mut self, dir: &Path) -> Option<PathBuf> {
+        self.modules
+            .entry(dir.to_owned())
+            .or_insert_with(|| {
+                let flat = dir.with_extension("rs");
+                let nested = dir.join("mod.rs");
+                match (flat.exists(), nested.exists()) {
+                    (true, false) => Some(flat),
+                    (false, true) => Some(nested),
+                    _ => None,
+                }
+            })
+            .clone()
+    }
+
     fn find(&mut self, package: &str, file: &Path, path: &str) -> Option<usize> {
         let owner = (*self.packages.get(package)?)?;
         let mut targets = owner
@@ -488,19 +534,7 @@ impl<'a> Resolver<'a> {
             scope = match &symbol.kind {
                 Kind::Module(Some(child)) => child.clone(),
                 Kind::Module(None) => {
-                    file = self
-                        .modules
-                        .entry(dir.clone())
-                        .or_insert_with(|| {
-                            let flat = dir.with_extension("rs");
-                            let nested = dir.join("mod.rs");
-                            match (flat.exists(), nested.exists()) {
-                                (true, false) => Some(flat),
-                                (false, true) => Some(nested),
-                                _ => None,
-                            }
-                        })
-                        .clone()?;
+                    file = self.module_file(&dir)?;
                     self.scope(&file)?
                 }
                 _ => return None,
@@ -525,7 +559,7 @@ impl<'a> Resolver<'a> {
 mod tests {
     use super::*;
 
-    fn fixture(game: &str) -> (tempfile::TempDir, Workspace) {
+    pub(super) fn fixture(game: &str) -> (tempfile::TempDir, Workspace) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         fs::write(
@@ -568,7 +602,7 @@ mod tests {
         (tmp, Workspace::load(&root).unwrap())
     }
 
-    fn id(w: &Workspace, package: &str, name: &str) -> usize {
+    pub(super) fn id(w: &Workspace, package: &str, name: &str) -> usize {
         w.definitions
             .iter()
             .position(|d| d.package == package && d.name == name)

@@ -5,6 +5,7 @@ pub const HELP: &str = "  pause | resume | step [N]     Step 1–600 ticks and l
   status                        Show current counts, idle state and budget
   frame [N|next]                Current snapshot, retained tick N, or next tick prediction
   entities | entity INDEX[:GENERATION]
+  flow                          Observed event and task edges with cumulative counts
   tasks                         Live executor counters and recent task lifetimes
   resources | resource NAME
   stats [--last N]              Summarize all or the latest N retained ticks";
@@ -43,6 +44,10 @@ pub fn request(client: &mut Client, args: &[String]) -> Result<Value, String> {
     match args.as_slice() {
         ["pause"] => Ok(status(&send(Pause)?)),
         ["resume"] => Ok(status(&send(Resume)?)),
+        ["flow"] => {
+            let batch = client.poll(u64::MAX).map_err(|e| e.to_string())?;
+            Ok(json!(batch.flow))
+        }
         ["tasks"] => {
             let batch = client.poll(u64::MAX).map_err(|e| e.to_string())?;
             Ok(json!(batch.tasks))
@@ -232,6 +237,10 @@ mod tests {
                     },
                     |after| {
                         Ok(Batch {
+                            flow: Some(sekaio_debug_protocol::FlowSnapshot {
+                                edges: vec![],
+                                dropped: 3,
+                            }),
                             tasks: Some(sekaio_debug_protocol::TaskSnapshot {
                                 active: 2,
                                 submitted: 2,
@@ -274,6 +283,7 @@ mod tests {
         ] {
             assert!(run(invalid).is_err());
         }
+        assert_eq!(run("flow").unwrap()["dropped"], 3);
         assert_eq!(run("tasks").unwrap()["active"], 2);
         assert_eq!(run("pause").unwrap()["paused"], true);
         assert_eq!(run("step 3").unwrap()["frame"], 3);

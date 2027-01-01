@@ -180,15 +180,21 @@ Select a Schedule or System in Project and inspect **Saved registrations**. Each
 
 ## Event Graph
 
-Switch from **Architecture** to **Event Graph**, choose **Show event flow** in the Inspector, or drag a System, Event or AsyncTask from Project onto the canvas. The focused view follows both incoming and outgoing edges in the connected component. **All flows** shows the workspace; select a node and choose **Focus** to narrow it. Click a resolved node to inspect its declaration.
+Switch from **Architecture** to **Event Graph**, choose **Show event flow** in the Inspector, or drag a System, Event or AsyncTask from Project onto the canvas. Focus follows upstream producers and downstream consumers separately. Unrelated branches sharing only an input such as `External` stay out of the focused view. **All flows** shows the workspace; select a node and choose **Focus** to narrow it. Click a resolved node to inspect its declaration.
 
 | Edge | Meaning |
 | --- | --- |
 | Blue `on` | Event → listener |
 | Orange `emits` | Producer → Event |
-| Green `spawns` | System → async task |
+| Green `spawns` | Submitter → async task |
 
-The graph shows static declarations, not registration, runtime execution order or observed deliveries. Gray `Unresolved` nodes preserve unknown or ambiguous type references. Both views use the same pan, zoom and fit controls. Dragging a definition onto the graph changes the view only; it never rewrites the source.
+- **Static** shows saved contracts, not registrations or execution. A generic reference and a recognized alias lead to the underlying declaration. Unknown or ambiguous references remain gray `Unresolved` nodes. For an inline future, `#[sekaio::async_task(emits(Loaded))] enum LoadTask {}` declares a task without creating or scheduling one. A system can declare `spawns(LoadTask)`.
+- **Live** shows only observed edges. Play or attach an instrumented app; no `emits` or `spawns` annotations are required. A disconnected view retains the last capture until a new session. This is cumulative, not the selected Runtime frame.
+- **Overlay** combines both. Unobserved declarations are dimmed; blue marks activity and green marks the latest activity in view. Click a node for incoming and outgoing edges, concrete Rust names, counts and the latest related task ID. Click a neighbor to follow it. `×N` counts occurrences, not calls or payload reads.
+
+Event and system names match unique qualified declarations. For display, a short executor label such as `Load` can match a unique `LoadTask` marker ignoring case, punctuation and the optional `Task` suffix. This convention does not establish Rust type identity. Unmatched observations remain visible. `External` includes emissions outside a tracked poll or system; the graph does not infer message-level causality across callbacks. See [observation limits](inspector.md#event-flow).
+
+Use pan, zoom and fit in all modes. Dragging changes the view only. In preview builds, `WARUDOO_TAB=events-live` waits for an observed subscription; set `WARUDOO_EVENT` to its qualified event path without type arguments to focus the capture.
 
 ## Project: definitions and compositions
 

@@ -142,6 +142,10 @@ pub(crate) fn bind_tools(world: &mut World, config: tool_plugin::ToolPlugin) {
     world.insert_resource(config);
 }
 
+#[allow(dead_code)]
+#[sekaio::async_task()]
+enum DrainWorkspaceTask {}
+
 async fn drain_business(app: &mut App) -> Result<axum_core::AxumHandle, ComposeError> {
     use workspace_core::{Workspace, WorkspaceState, WorkspaceUpdateContext, WorkspaceUpdateKind};
     let server = app

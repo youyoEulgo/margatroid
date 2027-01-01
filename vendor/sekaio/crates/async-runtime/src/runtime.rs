@@ -95,11 +95,41 @@ impl Submission for Shared {
     }
 
     #[cfg(feature = "inspector")]
+    fn submit_tracked(
+        &self,
+        name: &'static str,
+        task: Task,
+        flow: Option<&backend::FlowSource>,
+    ) -> Result<(), AsyncRuntimeError> {
+        self.enqueue(name, task, flow)
+    }
+
+    #[cfg(feature = "inspector")]
     fn task_source(&self) -> Option<backend::TaskSource> {
         Some(self.tracker.source())
     }
 
     fn submit_named(&self, _name: &'static str, task: Task) -> Result<(), AsyncRuntimeError> {
+        self.enqueue(
+            _name,
+            task,
+            #[cfg(feature = "inspector")]
+            None,
+        )
+    }
+
+    fn snapshot(&self) -> AsyncRuntimeSnapshot {
+        self.lock().snapshot
+    }
+}
+
+impl Shared {
+    fn enqueue(
+        &self,
+        _name: &'static str,
+        task: Task,
+        #[cfg(feature = "inspector")] flow: Option<&backend::FlowSource>,
+    ) -> Result<(), AsyncRuntimeError> {
         let mut gate = self.lock();
         let Some(sender) = &gate.sender else {
             drop(gate);
@@ -107,7 +137,7 @@ impl Submission for Shared {
         };
         // Serialize enqueue and accounting with both drain and executor startup.
         #[cfg(feature = "inspector")]
-        let result = self.tracker.send(sender, _name, task);
+        let result = self.tracker.send(sender, _name, task, flow);
         #[cfg(not(feature = "inspector"))]
         let result = sender.send(task);
         if result.is_ok() {
@@ -116,10 +146,6 @@ impl Submission for Shared {
         }
         drop(gate); // Dropping a rejected future can reenter the handle.
         result.map_err(|_| AsyncRuntimeError::ExecutorDisconnected)
-    }
-
-    fn snapshot(&self) -> AsyncRuntimeSnapshot {
-        self.lock().snapshot
     }
 }
 
