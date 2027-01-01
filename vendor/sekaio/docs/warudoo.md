@@ -180,7 +180,7 @@ Select a Schedule or System in Project and inspect **Saved registrations**. Each
 
 ## Event Graph
 
-Switch from **Architecture** to **Event Graph**, choose **Show event flow** in the Inspector, or drag a System, Event or AsyncTask from Project onto the canvas. Focus follows upstream producers and downstream consumers separately. Unrelated branches sharing only an input such as `External` stay out of the focused view. **All flows** shows the workspace; select a node and choose **Focus** to narrow it. Click a resolved node to inspect its declaration.
+Switch from **Architecture** to **Event Graph**, choose **Show event flow** in the Inspector, or drag a System, Event or AsyncTask from Project onto the canvas. In every mode, inputs are on the left and outputs on the right. Feedback routes above the graph and returns to the left input. Focus follows upstream producers and downstream consumers separately. Unrelated branches sharing only an input such as `External` stay out of the focused view. **All flows** shows the workspace; select a node and choose **Focus** to narrow it. Click a resolved node to inspect its declaration.
 
 | Edge | Meaning |
 | --- | --- |

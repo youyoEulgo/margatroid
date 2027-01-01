@@ -262,6 +262,55 @@ impl Layout {
         for i in 0..n {
             columns[if degree[i] > 0 { 0 } else { depth - rank[i] }].push(i);
         }
+        Self::place(columns, n, edges)
+    }
+
+    // Rank event pipelines from inputs to outputs. Ignore DFS back edges only
+    // for ranking: feedback still has its real source and destination ports.
+    pub(crate) fn events(n: usize, edges: &[Edge]) -> Self {
+        let mut outputs = vec![vec![]; n];
+        let mut input = vec![false; n];
+        for edge in edges {
+            outputs[edge.from].push(edge.to);
+            input[edge.to] = true;
+        }
+        let mut visited = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        for root in (0..n).filter(|&i| !input[i]).chain(0..n) {
+            if visited[root] {
+                continue;
+            }
+            visited[root] = true;
+            let mut stack = vec![(root, outputs[root].iter())];
+            while let Some((_, children)) = stack.last_mut() {
+                if let Some(&child) = children.next() {
+                    if !visited[child] {
+                        visited[child] = true;
+                        stack.push((child, outputs[child].iter()));
+                    }
+                } else {
+                    order.push(stack.pop().unwrap().0);
+                }
+            }
+        }
+        let mut rank = vec![0usize; n];
+        for node in order.into_iter().rev() {
+            visited[node] = false;
+            for &child in &outputs[node] {
+                if visited[child] {
+                    rank[child] = rank[child].max(rank[node] + 1);
+                }
+            }
+        }
+        let mut columns = vec![vec![]; rank.iter().copied().max().unwrap_or(0) + 1];
+        for (i, col) in rank.into_iter().enumerate() {
+            columns[col].push(i);
+        }
+        Self::place(columns, n, edges)
+    }
+
+    fn place(columns: Vec<Vec<usize>>, n: usize, edges: &[Edge]) -> Self {
+        let depth = columns.len() - 1;
         let rows = columns.iter().map(Vec::len).max().unwrap_or(1).max(1);
         let width = W + depth as f32 * 260.;
         let height = H + (rows - 1) as f32 * 115.;
@@ -274,13 +323,22 @@ impl Layout {
         }
         // Compute routes once, not during every pan or zoom. A lane between
         // adjacent rows avoids crossing cards in the intervening column.
-        let lanes = edges
+        let mut returns = 0;
+        let mut top = 0f32;
+        let mut lanes: Vec<_> = edges
             .iter()
             .map(|e| {
                 let (x, y) = xy[e.from];
                 let (u, v) = xy[e.to];
                 let span = ((u - x) / 260.).round() as i32;
-                if span < 2 {
+                if span <= 0 {
+                    // Reverse and self edges travel outside the cards. Reserve
+                    // horizontal clearance for both turns, even on the boundary.
+                    returns += 1;
+                    top = 22. + returns as f32 * 12.;
+                    return Some(-top);
+                }
+                if span == 1 {
                     return None;
                 }
                 if span > 2 {
@@ -294,6 +352,20 @@ impl Layout {
                     .min_by(|a, b| (a - center).abs().total_cmp(&(b - center).abs()))
             })
             .collect();
+        let mut width = width;
+        let mut height = height;
+        if returns > 0 {
+            let pad = top + 8.;
+            for (x, y) in &mut xy {
+                *x += 42.;
+                *y += pad;
+            }
+            for y in lanes.iter_mut().flatten() {
+                *y += pad;
+            }
+            width += 84.;
+            height += pad;
+        }
         Self {
             xy,
             width,
@@ -338,6 +410,30 @@ mod tests {
         let l = Layout::new(3, &edges);
         let lane = l.lanes[2].unwrap();
         assert!(lane < l.xy[1].1 || lane > l.xy[1].1 + H);
+    }
+    #[test]
+    fn feedback_returns_outside_the_pipeline_without_collapsing_it() {
+        // Input event -> system -> task -> completion event -> same system.
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 1), (1, 4), (4, 4)].map(|(from, to)| Edge {
+            from,
+            to,
+            detail: String::new(),
+            invalid: false,
+        });
+        let l = Layout::events(5, &edges);
+        for i in [0, 1, 2, 4] {
+            assert!(l.xy[edges[i].from].0 + W < l.xy[edges[i].to].0);
+        }
+        for i in [3, 5] {
+            let lane = l.lanes[i].unwrap();
+            assert!(
+                lane >= 0.
+                    && l.xy
+                        .iter()
+                        .all(|&(x, y)| lane < y && x >= 38. && x + W + 38. <= l.width)
+            );
+        }
+        assert_ne!(l.lanes[3], l.lanes[5]);
     }
     #[test]
     fn cycle_and_isolated_nodes_are_distinct() {

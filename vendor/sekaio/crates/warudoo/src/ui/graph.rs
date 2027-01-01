@@ -11,25 +11,11 @@ impl Workbench {
         let flow = self.flow.clone();
         let layout = flow.as_ref().map_or(&w.layout, |f| &f.layout);
         let grid = self.grid;
-        // Long focused pipelines often fit better top-to-bottom. Keep the
-        // original routing for cycles or links skipping intermediate ranks.
-        let fit = |width: f32, height: f32| ((aw - 48.) / width).min((ah - 76.) / height);
-        let across = W + (layout.height - H) * 2.;
-        let down = H + (layout.width - W) * 0.4;
-        let vertical = flow.as_ref().is_some_and(|f| {
-            f.focus.is_some()
-                && fit(across, down) > fit(layout.width, layout.height) * 1.15
-                && f.edges
-                    .iter()
-                    .all(|e| layout.xy[e.to].0 - layout.xy[e.from].0 == 260.)
-        });
-        let (width, height) = if vertical {
-            (across, down)
-        } else {
-            (layout.width, layout.height)
-        };
+        let (width, height) = (layout.width, layout.height);
         let z = if flow.is_some() {
-            fit(width, height).clamp(0.18, 1.2)
+            ((aw - 48.) / width)
+                .min((ah - 76.) / height)
+                .clamp(0.18, 1.2)
         } else {
             ((aw - 48.) / width)
                 .min((ah - 32.) / height)
@@ -42,10 +28,7 @@ impl Workbench {
         let positions: Vec<_> = layout
             .xy
             .iter()
-            .map(|&(x, y)| {
-                let (x, y) = if vertical { (y * 2., x * 0.4) } else { (x, y) };
-                (origin.0 + x * z, origin.1 + y * z)
-            })
+            .map(|&(x, y)| (origin.0 + x * z, origin.1 + y * z))
             .collect();
         let selected = if let Some(f) = &flow {
             match self.selection {
@@ -184,45 +167,31 @@ impl Workbench {
                             } else {
                                 1.3
                             }));
-                            if vertical {
-                                let (x, y) = (ax + W * z / 2., ay + H * z);
-                                let (u, v) = (bx + W * z / 2., by);
-                                let mid = (y + v) / 2.;
-                                path.move_to(at(x, y));
-                                path.cubic_bezier_to(at(u, v), at(x, mid), at(u, mid));
-                                path.move_to(at(u - 4., v - 7.));
-                                path.line_to(at(u, v));
-                                path.line_to(at(u + 4., v - 7.));
-                            } else if ax == bx {
-                                path.move_to(at(x, y));
-                                let side = x + 35. * z;
-                                path.cubic_bezier_to(at(x, v), at(side, y), at(side, v));
-                                path.move_to(at(x + 6., v - 4.));
-                                path.line_to(at(x, v));
-                                path.line_to(at(x + 6., v + 4.));
+                            // Every route leaves the right port and enters the left
+                            // port horizontally, including self and feedback edges.
+                            path.move_to(at(x, y));
+                            if let Some(lane) = lane {
+                                let lane = origin.1 + lane * z;
+                                let turn = if bx <= ax { -1. } else { 1. };
+                                let bend = (38. + turn * 20.) * z;
+                                path.cubic_bezier_to(
+                                    at(x + bend, lane),
+                                    at(x + 38. * z, y),
+                                    at(x + 38. * z, lane),
+                                );
+                                path.line_to(at(u - bend, lane));
+                                path.cubic_bezier_to(
+                                    at(u, v),
+                                    at(u - 38. * z, lane),
+                                    at(u - 38. * z, v),
+                                );
                             } else {
-                                path.move_to(at(x, y));
-                                if let Some(lane) = lane {
-                                    let lane = origin.1 + lane * z;
-                                    path.cubic_bezier_to(
-                                        at(x + 66. * z, lane),
-                                        at(x + 38. * z, y),
-                                        at(x + 28. * z, lane),
-                                    );
-                                    path.line_to(at(u - 66. * z, lane));
-                                    path.cubic_bezier_to(
-                                        at(u, v),
-                                        at(u - 28. * z, lane),
-                                        at(u - 38. * z, v),
-                                    );
-                                } else {
-                                    let mid = (u + x) / 2.;
-                                    path.cubic_bezier_to(at(u, v), at(mid, y), at(mid, v));
-                                }
-                                path.move_to(at(u - 7., v - 4.));
-                                path.line_to(at(u, v));
-                                path.line_to(at(u - 7., v + 4.));
+                                let mid = (u + x) / 2.;
+                                path.cubic_bezier_to(at(u, v), at(mid, y), at(mid, v));
                             }
+                            path.move_to(at(u - 7., v - 4.));
+                            path.line_to(at(u, v));
+                            path.line_to(at(u - 7., v + 4.));
                             if let Ok(p) = path.build() {
                                 win.paint_path(p, rgb(color));
                             }
@@ -346,20 +315,8 @@ impl Workbench {
                     .children([true, false].map(|left| {
                         div()
                             .absolute()
-                            .when(vertical, |s| {
-                                s.left(px((W / 2. - 5.) * z)).top(px((if left {
-                                    -5.
-                                } else {
-                                    H - 5.
-                                }) * z))
-                            })
-                            .when(!vertical, |s| {
-                                s.top(px((H / 2. - 5.) * z)).left(px((if left {
-                                    -5.
-                                } else {
-                                    W - 5.
-                                }) * z))
-                            })
+                            .top(px((H / 2. - 4.5) * z))
+                            .left(px((if left { -4.5 } else { W - 4.5 }) * z))
                             .size(px(9. * z))
                             .rounded_full()
                             .border_1()
@@ -379,7 +336,7 @@ impl Workbench {
             );
         }
         if let Some(f) = flow {
-            // Place counters beside destination ports, stacking multiple inputs.
+            // Keep badges off the arrowheads even when fitting a long pipeline.
             let mut next = vec![0usize; f.nodes.len()];
             for (edge, record) in f.edges.iter().zip(&f.evidence) {
                 let count = record.count();
@@ -400,16 +357,8 @@ impl Workbench {
                 surface = surface.child(
                     div()
                         .absolute()
-                        .left(px(if vertical {
-                            x + W * z / 2. + 10. + row as f32 * 32.
-                        } else {
-                            x - (56. * z).clamp(24., 42.)
-                        }))
-                        .top(px(if vertical {
-                            y - 24. * z - 4.
-                        } else {
-                            y + H * z / 2. - 9. + row as f32 * 16.
-                        }))
+                        .left(px(x - (56. * z).clamp(24., 42.)))
+                        .top(px(y + H * z / 2. - 22. - row as f32 * 16.))
                         .text_size(px(10.))
                         .text_color(rgb(color))
                         .bg(rgb(BASE))

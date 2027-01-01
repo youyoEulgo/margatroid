@@ -295,7 +295,7 @@ impl Flow {
                 true
             });
         }
-        let layout = Layout::new(nodes.len(), &edges);
+        let layout = Layout::events(nodes.len(), &edges);
         Self {
             nodes,
             edges,
