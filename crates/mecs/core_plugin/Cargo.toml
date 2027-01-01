@@ -1,7 +1,0 @@
-[package]
-name = "core_plugin"
-version.workspace = true
-edition = "2021"
-
-[dependencies]
-tracing = "0.1"

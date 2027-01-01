@@ -1,7 +1,0 @@
-[package]
-name = "app_runtime_plugin"
-version.workspace = true
-edition = "2021"
-
-[dependencies]
-core_plugin = { path = "../core_plugin" }
