@@ -212,7 +212,7 @@ pub(crate) fn refresh_ui_watch(
     if let Err(error) = world
         .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
-        .spawn(async move {
+        .spawn_named("UI monitor", async move {
             let result = tokio::spawn(run_ui_watch(context))
                 .await
                 .unwrap_or_else(|error| Err(DtoAsyncError(error.to_string())));

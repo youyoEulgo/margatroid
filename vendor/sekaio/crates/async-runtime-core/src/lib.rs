@@ -59,11 +59,23 @@ pub mod backend {
     use super::*;
     use std::pin::Pin;
 
+    #[cfg(feature = "inspector")]
+    pub use sekaio_core::{Resource, TaskInfo, TaskSnapshot, TaskSource, TaskState};
+
     pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
     pub trait Submission: Send + Sync {
         fn submit(&self, task: Task) -> Result<(), AsyncRuntimeError>;
         fn snapshot(&self) -> AsyncRuntimeSnapshot;
+
+        fn submit_named(&self, _name: &'static str, task: Task) -> Result<(), AsyncRuntimeError> {
+            self.submit(task)
+        }
+
+        #[cfg(feature = "inspector")]
+        fn task_source(&self) -> Option<TaskSource> {
+            None
+        }
     }
 
     pub fn handle(submission: Arc<dyn Submission>) -> AsyncRuntimeHandle {
@@ -75,7 +87,12 @@ pub mod backend {
 #[derive(Clone)]
 pub struct AsyncRuntimeHandle(Arc<dyn backend::Submission>);
 
-impl Resource for AsyncRuntimeHandle {}
+impl Resource for AsyncRuntimeHandle {
+    #[cfg(feature = "inspector")]
+    fn __sekaio_tasks(&self) -> Option<sekaio_core::TaskSource> {
+        self.0.task_source()
+    }
+}
 
 impl AsyncRuntimeHandle {
     /// Submit an owned future. The caller owns its context and any result delivery.
@@ -83,7 +100,24 @@ impl AsyncRuntimeHandle {
         &self,
         task: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), AsyncRuntimeError> {
+        #[cfg(feature = "inspector")]
+        {
+            let name = std::any::type_name_of_val(&task);
+            // Nested async blocks can append several compiler-generated scopes.
+            let name = name.split_once("::{{").map_or(name, |(path, _)| path);
+            self.spawn_named(name, task)
+        }
+        #[cfg(not(feature = "inspector"))]
         self.0.submit(Box::pin(task))
+    }
+
+    /// Submit with an explicit inspector label. Available without the inspector too.
+    pub fn spawn_named(
+        &self,
+        name: &'static str,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), AsyncRuntimeError> {
+        self.0.submit_named(name, Box::pin(task))
     }
 
     pub fn snapshot(&self) -> AsyncRuntimeSnapshot {

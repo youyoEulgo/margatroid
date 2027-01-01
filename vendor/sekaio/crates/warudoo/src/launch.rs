@@ -234,6 +234,9 @@ fn host_dependency(w: &Workspace, owner: usize, d: &Dependency) -> Result<Inline
     if d.name == "sekaio-runtime" && !d.features.iter().any(|f| f == "debug-ipc") {
         features.push("debug-ipc");
     }
+    if d.name == "sekaio-async-runtime" && !d.features.iter().any(|f| f == "inspector") {
+        features.push("inspector");
+    }
     table.insert("features", Value::Array(features));
     Ok(table)
 }
@@ -300,6 +303,12 @@ fn plan(w: &Workspace, i: usize, target: usize) -> Result<Plan<'_>, String> {
     }
     let library = host_dependency(w, i, dep)?;
     let runtime = host_dependency(w, owner, dependency(compose, "sekaio-runtime")?)?;
+    let executor = if assembly.setup.executor {
+        let dep = dependency(compose, "sekaio-async-runtime")?;
+        format!("sekaio-async-runtime = {}", host_dependency(w, owner, dep)?)
+    } else {
+        String::new()
+    };
     let (_, builder) = b.path.split_once("::").ok_or("Invalid Compose builder")?;
     plan.host = Some(Host {
         manifest: format!(
@@ -311,6 +320,7 @@ edition = "2024"
 [dependencies]
 play_compose = {library}
 sekaio-runtime = {runtime}
+{executor}
 "#
         ),
         builder: builder.to_owned(),

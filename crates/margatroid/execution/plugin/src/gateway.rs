@@ -298,7 +298,7 @@ pub(crate) fn dispatch(world: &mut World, target: Entity) {
                 });
             settle(reply, permit, outcome);
         };
-        if let Err(error) = runtime.spawn(supervise) {
+        if let Err(error) = runtime.spawn_named("Execution supervisor", supervise) {
             settle(
                 reply,
                 permit,

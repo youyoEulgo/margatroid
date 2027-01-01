@@ -536,7 +536,7 @@ pub(crate) fn install_model_config_monitor(world: &mut World) {
     if let Err(error) = world
         .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
-        .spawn(async move {
+        .spawn_named("Model config monitor", async move {
             let _guard = guard;
             let result = tokio::spawn(watch_model_config(source)).await;
             match result {

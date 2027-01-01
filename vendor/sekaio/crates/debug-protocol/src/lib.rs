@@ -57,8 +57,46 @@ mod local;
 #[cfg(unix)]
 pub use local::{Client, Endpoint, Server};
 
+/// Executor-relative wall time, independent of the ECS frame clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Queued,
+    Polling,
+    Waiting,
+    Completed,
+    Panicked,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    pub id: u64,
+    pub name: String,
+    pub state: TaskState,
+    pub started_ns: u64,
+    pub elapsed_ns: u64,
+    pub polls: u64,
+    pub busy_ns: u64,
+}
+
+/// Counters cover the executor lifetime; individual records are bounded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSnapshot {
+    pub queued: u64,
+    pub active: u64,
+    pub submitted: u64,
+    pub completed: u64,
+    pub panicked: u64,
+    pub cancelled: u64,
+    pub now_ns: u64,
+    pub tasks: Vec<TaskInfo>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<TaskSnapshot>,
     pub paused: bool,
     pub idle: bool,
     pub budget_ns: Option<u64>,

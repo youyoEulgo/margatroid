@@ -557,7 +557,7 @@ fn handle_stop_agent(
     world
         .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
         .expect("AsyncRuntime missing")
-        .spawn(async move {
+        .spawn_named("Agent stop reply", async move {
             match rx.await {
                 Ok(Ok(_)) => {}
                 other => tracing::error!(result=?other,"injected Agent stop failed"),

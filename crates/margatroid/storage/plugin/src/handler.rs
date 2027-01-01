@@ -60,7 +60,7 @@ pub(crate) fn handle_storage_request(world: &mut World, request: StorageRequest)
     let submitted = catch_unwind(AssertUnwindSafe(|| {
         let runtime = world.get_resource::<AsyncRuntimeHandle>()?;
         runtime
-            .spawn(async move {
+            .spawn_named("Storage request", async move {
                 let reply = context.reply.clone();
                 if let Err(error) = tokio::spawn(storage_task(context)).await {
                     deliver(&reply, Err(StorageError::new(K::WorkerFailed, error)));

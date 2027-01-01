@@ -1,3 +1,5 @@
+mod tasks;
+
 use super::*;
 use sekaio_debug_protocol::Sample;
 use std::{
@@ -29,6 +31,9 @@ impl RenderOnce for Mount {
                     owner: self.0,
                     metric: Metric::Events,
                     range: 120,
+                    show_tasks: cfg!(feature = "preview")
+                        && std::env::var("WARUDOO_TAB").as_deref() == Ok("runtime-tasks"),
+                    task_seconds: 5,
                     menu: false,
                     pointer: None,
                     bounds: Default::default(),
@@ -42,6 +47,8 @@ struct Chart {
     owner: WeakEntity<Workbench>,
     metric: Metric,
     range: usize,
+    show_tasks: bool,
+    task_seconds: u64,
     menu: bool,
     pointer: Option<Point<Pixels>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -372,17 +379,28 @@ impl Chart {
                 button(
                     ("timeline-metric", metric as usize),
                     name,
-                    metric == self.metric,
+                    !self.show_tasks && metric == self.metric,
                 )
                 .debug_selector(move || format!("metric-{name}"))
                 .justify_start()
                 .on_click(cx.listener(move |chart, _, _, cx| {
                     chart.metric = metric;
+                    chart.show_tasks = false;
                     chart.menu = false;
                     cx.notify();
                 })),
             );
         }
+        list = list.child(
+            button("timeline-tasks", "Async Tasks", self.show_tasks)
+                .debug_selector(|| "metric-Async Tasks".into())
+                .justify_start()
+                .on_click(cx.listener(|chart, _, _, cx| {
+                    chart.show_tasks = true;
+                    chart.menu = false;
+                    cx.notify();
+                })),
+        );
         deferred(
             anchored()
                 .anchor(Anchor::BottomLeft)
@@ -392,7 +410,7 @@ impl Chart {
         .with_priority(3)
     }
 
-    fn toolbar(&self, live: bool, cx: &Context<Self>) -> Div {
+    fn tick_ranges(&self, cx: &Context<Self>) -> Div {
         let mut ranges = row().flex_none().rounded(px(3.)).bg(rgb(BASE));
         for n in RANGES {
             ranges = ranges.child(
@@ -407,6 +425,10 @@ impl Chart {
                     })),
             );
         }
+        ranges
+    }
+
+    fn toolbar(&self, live: bool, cx: &Context<Self>) -> Div {
         let open = self.menu;
         let trigger = row()
             .id("timeline-metric")
@@ -432,9 +454,13 @@ impl Chart {
             .when(open, |b| {
                 b.child(div().absolute().top_0().left_0().child(self.menu(cx)))
             })
-            .child(METRICS[self.metric as usize].1)
+            .child(if self.show_tasks {
+                "Async Tasks"
+            } else {
+                METRICS[self.metric as usize].1
+            })
             .child(sized_icon(Icon::Up, MUTED, 11.));
-        row()
+        let bar = row()
             .h(px(33.))
             .flex_none()
             .px(px(6.))
@@ -443,19 +469,21 @@ impl Chart {
             .text_size(px(11.))
             .child(label("Timeline").text_color(rgb(TEXT)))
             .child(trigger)
-            .child(div().flex_1().min_w_0())
-            .child(ranges)
-            .child(
-                button("timeline-live", "Live", false)
-                    .debug_selector(|| "timeline-live".into())
-                    .px(px(6.))
-                    .gap(px(4.))
-                    .bg(rgb(if live { BASE } else { SELECT }))
-                    .child(dot(if live { MINT } else { MUTED }))
-                    .on_click(cx.listener(|chart, _, _, cx| {
-                        let _ = chart.owner.update(cx, |v, cx| v.select_frame(None, cx));
-                    })),
-            )
+            .child(div().flex_1().min_w_0());
+        if self.show_tasks {
+            return bar.child(self.task_ranges(cx));
+        }
+        bar.child(self.tick_ranges(cx)).child(
+            button("timeline-live", "Live", false)
+                .debug_selector(|| "timeline-live".into())
+                .px(px(6.))
+                .gap(px(4.))
+                .bg(rgb(if live { BASE } else { SELECT }))
+                .child(dot(if live { MINT } else { MUTED }))
+                .on_click(cx.listener(|chart, _, _, cx| {
+                    let _ = chart.owner.update(cx, |v, cx| v.select_frame(None, cx));
+                })),
+        )
     }
 
     fn hit(&self, p: Point<Pixels>) -> Option<usize> {
@@ -473,6 +501,17 @@ impl Render for Chart {
             return div();
         };
         let v = owner.read(cx);
+        let panel = col()
+            .size_full()
+            .bg(rgb(BASE))
+            .text_color(rgb(TEXT))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .child(self.toolbar(v.cursor.is_none(), cx));
+        // Follow the current executor snapshot even while inspecting a historical tick.
+        if self.show_tasks {
+            return panel.child(tasks::view(v, self.owner.clone(), self.task_seconds));
+        }
         let samples = slots(&v.history, self.range);
         let now = self.range - 2;
         let hovered = self.pointer.and_then(|p| self.hit(p));
@@ -577,13 +616,7 @@ impl Render for Chart {
                     .child(label("Waiting for frames…")),
             );
         }
-        col()
-            .size_full()
-            .bg(rgb(BASE))
-            .text_color(rgb(TEXT))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .child(self.toolbar(v.cursor.is_none(), cx))
+        panel
             .child(
                 row()
                     .flex_1()

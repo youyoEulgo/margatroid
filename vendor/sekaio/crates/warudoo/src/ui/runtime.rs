@@ -1,8 +1,9 @@
 use super::*;
-use sekaio_debug_protocol::{Batch, Command, Frame, Sample, Value};
+use sekaio_debug_protocol::{Batch, Command, Frame, Sample, TaskSnapshot, Value};
 mod controls;
 #[cfg(unix)]
 mod release;
+pub(super) mod tasks;
 #[cfg(unix)]
 mod worker;
 
@@ -27,10 +28,13 @@ impl PlayTarget {
 #[derive(Default)]
 pub(super) struct Runtime {
     frame: Option<Rc<Frame>>,
+    pub(super) tasks: Option<Rc<TaskSnapshot>>,
+    tasks_folded: bool,
+    recent_open: bool,
     folded: [bool; 2],
     #[cfg(unix)]
     session: Option<worker::Session>,
-    generation: u64,
+    pub(super) generation: u64,
     state: Status,
     command: Option<Command>,
     target: Option<PlayTarget>,
@@ -154,14 +158,21 @@ fn append(history: &mut std::collections::VecDeque<Sample>, frames: Vec<Sample>)
         history.push_back(sample);
     }
 }
-// Indices are local to one snapshot. Never reuse a row number across frames.
+// Tasks update independently of World snapshots, including while paused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
+    Task(u64),
+    World(WorldItem),
+}
+
+// Indices are local to one snapshot. Never reuse a row number across frames.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum WorldItem {
     Entity(usize),
     Resource(usize),
 }
 
-impl Item {
+impl WorldItem {
     #[cfg(unix)]
     fn refreshed(self, old: &Frame, new: &Frame) -> Option<Self> {
         match self {
@@ -232,6 +243,7 @@ impl Workbench {
         self.runtime.command = None;
         self.runtime.state = Status::Offline;
         self.runtime.frame = None;
+        self.runtime.tasks = None;
         if matches!(self.selection, Selection::Runtime(_)) {
             self.selection = Selection::None;
         }
@@ -252,20 +264,6 @@ impl Workbench {
         }
     }
     #[cfg(unix)]
-    fn replace_snapshot(&mut self, frame: Frame) {
-        let remap = |item: Item| {
-            item.refreshed(self.runtime.frame.as_deref()?, &frame)
-                .map(Selection::Runtime)
-        };
-        if let Selection::Runtime(item) = self.selection {
-            self.selection = remap(item).unwrap_or(Selection::None);
-        }
-        if let Some(Selection::Runtime(item)) = self.pinned {
-            self.pinned = remap(item);
-        }
-        self.runtime.frame = Some(Rc::new(frame));
-    }
-    #[cfg(unix)]
     fn receive(&mut self, batch: Batch, snapshot: Option<Box<Frame>>) {
         self.runtime.state = Status::Connected {
             paused: batch.paused,
@@ -273,9 +271,30 @@ impl Workbench {
         };
         self.budget_ns = batch.budget_ns.filter(|b| *b > 0);
         append(&mut self.history, batch.frames);
+        let remap = |item: Item| {
+            let next = match item {
+                Item::Task(id) => {
+                    tasks::find(batch.tasks.as_ref()?, id)?;
+                    item
+                }
+                Item::World(key) => match snapshot.as_deref() {
+                    Some(frame) => {
+                        Item::World(key.refreshed(self.runtime.frame.as_deref()?, frame)?)
+                    }
+                    None => item,
+                },
+            };
+            Some(Selection::Runtime(next))
+        };
+        if let Selection::Runtime(item) = self.selection {
+            self.selection = remap(item).unwrap_or(Selection::None);
+        }
+        if let Some(Selection::Runtime(item)) = self.pinned {
+            self.pinned = remap(item);
+        }
+        self.runtime.tasks = batch.tasks.map(Rc::new);
         if let Some(frame) = snapshot {
-            self.runtime.command = None;
-            self.replace_snapshot(*frame);
+            self.runtime.frame = Some(Rc::new(*frame));
         }
     }
     fn request(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -347,7 +366,12 @@ impl Workbench {
                                     }
                                     v.runtime.state = Status::Waiting(path);
                                 }
-                                worker::Update::Data(batch, snapshot) => v.receive(batch, snapshot),
+                                worker::Update::Data(batch, snapshot, ack) => {
+                                    if ack {
+                                        v.runtime.command = None;
+                                    }
+                                    v.receive(batch, snapshot);
+                                }
                                 worker::Update::Stopped => v.disconnect(),
                                 worker::Update::Failed(e) => {
                                     v.disconnect();
@@ -463,23 +487,48 @@ impl Workbench {
                     ),
             ),
         };
-        let Some(f) = &self.runtime.frame else {
-            return body
-                .child(label("Pause or take a snapshot to inspect the World.").p_2())
-                .into_any_element();
+        let frame = self.runtime.frame.clone();
+        let body = if let Some(f) = &frame {
+            body.child(label(self.frame_stamp(f)).px_2().py_1().flex_none())
+        } else {
+            body.child(
+                label("Pause or take a snapshot to inspect the World.")
+                    .p_2()
+                    .flex_none(),
+            )
         };
-        type Group = (&'static str, usize, fn(usize) -> Item, u32);
+        let tasks = self.runtime.tasks.clone().map(|snapshot| {
+            tasks::Section::new(
+                snapshot,
+                self.runtime.tasks_folded,
+                self.runtime.recent_open,
+            )
+        });
+        type Group = (&'static str, usize, fn(usize) -> WorldItem, u32);
         let groups: [Group; 2] = [
-            ("Entities", f.entities.len(), Item::Entity, BLUE),
-            ("Resources", f.resources.len(), Item::Resource, MINT),
+            (
+                "Entities",
+                frame.as_ref().map_or(0, |f| f.entities.len()),
+                WorldItem::Entity,
+                BLUE,
+            ),
+            (
+                "Resources",
+                frame.as_ref().map_or(0, |f| f.resources.len()),
+                WorldItem::Resource,
+                MINT,
+            ),
         ];
         let folded = self.runtime.folded;
-        let count = groups
-            .iter()
-            .zip(folded)
-            .map(|((_, len, _, _), closed)| if closed { 1 } else { 1 + len })
-            .sum();
-        let frame = f.clone();
+        let mut count = tasks.as_ref().map_or(0, tasks::Section::len);
+        if frame.is_some() {
+            for ((_, len, _, _), closed) in groups.into_iter().zip(folded) {
+                count += if closed { 1 } else { 1 + len };
+            }
+        }
+        if count == 0 {
+            return body.into_any_element();
+        }
         let list = uniform_list(
             "runtime-list",
             count,
@@ -488,6 +537,19 @@ impl Workbench {
 
                 let mut start = 0;
                 for (g, (name, len, item, color)) in groups.into_iter().enumerate() {
+                    // Insert Tasks before Resources even without a World snapshot.
+                    if g == 1
+                        && let Some(tasks) = &tasks
+                    {
+                        let end = start + tasks.len();
+                        for n in start.max(range.start)..end.min(range.end) {
+                            rows.push(tasks.row(n - start, v, cx));
+                        }
+                        start = end;
+                    }
+                    let Some(frame) = &frame else {
+                        continue;
+                    };
                     if range.contains(&start) {
                         rows.push(
                             row()
@@ -515,8 +577,9 @@ impl Workbench {
                         continue;
                     }
                     for n in start.max(range.start)..(start + len).min(range.end) {
-                        let key = item(n - start);
-                        let source = Rc::downgrade(&frame);
+                        let world = item(n - start);
+                        let key = Item::World(world);
+                        let source = Rc::downgrade(frame);
                         let selected = matches!(&v.selection, Selection::Runtime(i) if *i==key);
                         rows.push(
                             row()
@@ -534,7 +597,7 @@ impl Workbench {
                                     div()
                                         .flex_1()
                                         .truncate()
-                                        .child(short_name(&key.title(&frame))),
+                                        .child(short_name(&world.title(frame))),
                                 )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     // Ignore input from rows painted before a refresh.
@@ -556,16 +619,23 @@ impl Workbench {
                 rows
             }),
         );
-        body.child(
-            label(format!("World snapshot · #{}", f.total_frames))
-                .px_2()
-                .py_1(),
-        )
-        .child(list.flex_1().min_h_0().w_full())
-        .into_any_element()
+        body.child(list.flex_1().min_h_0().w_full())
+            .into_any_element()
+    }
+
+    fn frame_stamp(&self, frame: &Frame) -> String {
+        let mut stamp = format!("World #{}", frame.total_frames);
+        if let Some(latest) = self.history.back() {
+            stamp.push_str(&format!(" · Live #{}", latest.frame));
+        }
+        stamp
     }
 
     pub(super) fn runtime_details(&self, item: &Item, _cx: &Context<Self>) -> AnyElement {
+        let item = match *item {
+            Item::Task(id) => return tasks::details(self.runtime.tasks.as_deref(), id),
+            Item::World(item) => item,
+        };
         let Some(f) = &self.runtime.frame else {
             return div().into_any_element();
         };
@@ -576,14 +646,10 @@ impl Workbench {
             .overflow_y_scroll()
             .py_2()
             .gap_1()
-            .child(
-                label(format!("Snapshot · Frame {}", f.total_frames))
-                    .px_3()
-                    .text_color(rgb(MINT)),
-            )
+            .child(label(self.frame_stamp(f)).px_3().text_color(rgb(MINT)))
             .child(div().px_3().text_size(px(15.)).child(item.title(f)));
-        let body = match *item {
-            Item::Entity(i) => {
+        let body = match item {
+            WorldItem::Entity(i) => {
                 let e = &f.entities[i];
                 body.child(property("Index", e.index.to_string()))
                     .child(property("Generation", e.generation.to_string()))
@@ -596,7 +662,7 @@ impl Workbench {
                             .child(fields(c))
                     }))
             }
-            Item::Resource(i) => body
+            WorldItem::Resource(i) => body
                 .child(property("Kind", "Resource"))
                 .child(fields(&f.resources[i])),
         };

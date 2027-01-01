@@ -6,6 +6,44 @@ use std::{
     time::Duration,
 };
 
+/// Executor-relative wall time, independent of the ECS frame clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskState {
+    Queued,
+    Polling,
+    Waiting,
+    Completed,
+    Panicked,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskInfo {
+    pub id: u64,
+    pub name: String,
+    pub state: TaskState,
+    pub started_ns: u64,
+    pub elapsed_ns: u64,
+    pub polls: u64,
+    pub busy_ns: u64,
+}
+
+/// Counters cover the executor lifetime; individual records are bounded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskSnapshot {
+    pub queued: u64,
+    pub active: u64,
+    pub submitted: u64,
+    pub completed: u64,
+    pub panicked: u64,
+    pub cancelled: u64,
+    pub now_ns: u64,
+    pub tasks: Vec<TaskInfo>,
+}
+
+/// A thread-safe reader of executor accounting, never of the live World.
+pub type TaskSource = std::sync::Arc<dyn Fn() -> TaskSnapshot + Send + Sync>;
+
 pub type Fields = Vec<(&'static str, String)>;
 
 #[derive(Debug, Clone)]

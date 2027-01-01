@@ -118,6 +118,7 @@ cargo warudoo frame --json
 cargo warudoo frame next
 cargo warudoo stats --last 120
 cargo warudoo entities
+cargo warudoo tasks --json  # live executor, not static `list tasks`; null if unavailable
 cargo warudoo resources
 cargo warudoo resume
 cargo warudoo watch --metric events --frames 30

@@ -59,7 +59,7 @@ pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
         let runtime = world.get_resource::<AsyncRuntimeHandle>()?;
         let sender = world.event_sender();
         runtime
-            .spawn(async move {
+            .spawn_named("Import wrapper", async move {
                 let result = tokio::spawn(validate_import(context))
                     .await
                     .map_err(ImportTaskError::from)

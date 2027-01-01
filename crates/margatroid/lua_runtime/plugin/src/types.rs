@@ -109,7 +109,7 @@ impl VmThread {
         let events = context.events.clone();
         // Reserve supervision before Lua can execute or request anything from the World.
         runtime
-            .spawn(async move {
+            .spawn_named("Lua VM supervisor", async move {
                 let Ok(join) = handle.await else { return };
                 while !*done.borrow_and_update() {
                     if done.changed().await.is_err() {

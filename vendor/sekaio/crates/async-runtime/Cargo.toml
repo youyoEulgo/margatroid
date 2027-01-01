@@ -7,6 +7,9 @@ license.workspace = true
 [package.metadata.sekaio]
 role = "plugin"
 
+[features]
+inspector = ["sekaio-async-runtime-core/inspector"]
+
 [dependencies]
 sekaio-async-runtime-core = { version = "0.1.0-dev", path = "../async-runtime-core" }
 tokio = { workspace = true }

@@ -43,10 +43,16 @@ fn guard_features(name: &str, features: &[String]) -> Result<(), String> {
     if name == "sekaio-debug-protocol" {
         return Err("Release rejected: sekaio-debug-protocol is included; check debug-ipc".into());
     }
-    if matches!(name, "sekaio" | "sekaio-core" | "sekaio-runtime")
-        && let Some(feature) = features
-            .iter()
-            .find(|f| matches!(f.as_str(), "debug-ipc" | "inspector" | "debug-protocol"))
+    if matches!(
+        name,
+        "sekaio"
+            | "sekaio-core"
+            | "sekaio-runtime"
+            | "sekaio-async-runtime"
+            | "sekaio-async-runtime-core"
+    ) && let Some(feature) = features
+        .iter()
+        .find(|f| matches!(f.as_str(), "debug-ipc" | "inspector" | "debug-protocol"))
     {
         return Err(format!(
             "Release rejected: {name} feature {feature} is enabled ({features:?})"
@@ -245,7 +251,13 @@ mod tests {
     #[test]
     fn debug_packages_and_features() {
         assert!(guard_features("sekaio-debug-protocol", &[]).is_err());
-        for name in ["sekaio", "sekaio-runtime", "sekaio-core"] {
+        for name in [
+            "sekaio",
+            "sekaio-runtime",
+            "sekaio-core",
+            "sekaio-async-runtime",
+            "sekaio-async-runtime-core",
+        ] {
             for feature in ["inspector", "debug-ipc"] {
                 assert!(guard_features(name, &[feature.into()]).is_err());
             }

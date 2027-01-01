@@ -398,7 +398,7 @@ fn submit_start(
     runtime: &AsyncRuntimeHandle,
     pending: oneshot::Receiver<StartContext>,
 ) -> Result<(), sekaio_async_runtime_core::AsyncRuntimeError> {
-    runtime.spawn(async move {
+    runtime.spawn_named("Start Lua VM", async move {
         let Ok(context) = pending.await else { return };
         let events = context.events.clone();
         let instance = context.instance.clone();
@@ -441,7 +441,7 @@ fn submit_stop(world: &World, context: StopContext) {
     let runtime = world.get_resource::<AsyncRuntimeHandle>().unwrap();
     let drain_stop = lock(&context.thread.drain_stop).take();
     let (send, pending) = oneshot::channel::<StopContext>();
-    let submission = runtime.spawn(async move {
+    let submission = runtime.spawn_named("Stop Lua VM", async move {
         let Ok(context) = pending.await else { return };
         let instance = context.instance.clone();
         let reply = context.reply.clone();

@@ -41,6 +41,7 @@ pub(super) fn handles(args: &[String]) -> bool {
                 | "step"
                 | "status"
                 | "frame"
+                | "tasks"
                 | "entities"
                 | "entity"
                 | "resources"

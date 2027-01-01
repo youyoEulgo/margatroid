@@ -260,7 +260,7 @@ fn retain_and_rollback(
     let reply = reply.map(Reply::new);
     let pending = reply.clone();
     let original = failure.clone();
-    if let Err(error) = runtime.spawn(async move {
+    if let Err(error) = runtime.spawn_named("Rollback agent", async move {
         let result = handle.close().await;
         let failure = match result {
             Ok(()) => failure,
@@ -320,7 +320,7 @@ pub(crate) fn handle_stop_agent(world: &mut World, request: StopAgent) {
                 .expect("async runtime missing");
             let pending = Reply::new(reply);
             let reply = pending.clone();
-            if let Err(error) = runtime.spawn(async move {
+            if let Err(error) = runtime.spawn_named("Stop agent", async move {
                 let result = task.finish().await.map_err(cleanup);
                 let _ = reply.send(result);
             }) {
@@ -387,7 +387,7 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
                 .get_resource::<AsyncRuntimeHandle>()
                 .expect("async runtime missing");
             let ctl = control.clone();
-            if let Err(error) = runtime.spawn(async move {
+            if let Err(error) = runtime.spawn_named("Close agent", async move {
                 let result = AssertUnwindSafe(close_agent(sender, entity, ctl.clone(), context))
                     .catch_unwind()
                     .await

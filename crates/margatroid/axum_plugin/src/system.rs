@@ -22,7 +22,7 @@ pub fn start_axum_system(world: &mut World) {
     if let Err(error) = world
         .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
-        .spawn(async move {
+        .spawn_named("HTTP server", async move {
             let result = crate::handler::run_axum(context).await;
             events.send_event(AxumFinished(result));
         })

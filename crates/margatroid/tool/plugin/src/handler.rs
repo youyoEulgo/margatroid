@@ -318,7 +318,7 @@ pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) 
     let Some(runtime) = world.get_resource::<AsyncRuntimeHandle>() else {
         return; // The armed guard reports SubmitFailed and releases the registered task.
     };
-    if let Err(failure) = runtime.spawn(launch_tool(launch)) {
+    if let Err(failure) = runtime.spawn_named("Launch tool", launch_tool(launch)) {
         // Rejection drops the future and its armed launch guard.
         tracing::error!(?failure, "tool launch submission failed");
     }
@@ -797,7 +797,7 @@ pub fn host_requests(world: &mut World) {
     }
     for task in world.event_reader::<CleanupToolTask>() {
         let runtime = world.get_resource::<AsyncRuntimeHandle>().unwrap();
-        if let Err(e) = runtime.spawn(task.clone().supervise()) {
+        if let Err(e) = runtime.spawn_named("Tool supervisor", task.clone().supervise()) {
             task.respond(Err(error(Kind::CleanupFailed, e.to_string())));
         }
     }

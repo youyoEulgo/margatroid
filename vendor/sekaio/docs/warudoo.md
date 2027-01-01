@@ -272,7 +272,15 @@ The left panes show delivered events grouped by type and actual system calls in 
 
 ## Hierarchy: runtime snapshots
 
-Hierarchy lists entities and resources from a separately numbered World snapshot, **not** the selected historical tick. Warudoo requests it on connection, on transport commands and on **Snapshot**. Global **Refresh** rescans source instead. A new snapshot preserves entity identity by index and generation and resources by unique name. Select an entity for its components and exposed fields. Running async tasks are not tracked; `AsyncTask` in Project is a static declaration.
+Hierarchy follows the **current** World, not the selected historical tick. **World #** is the snapshot number; **Live #** is the newest tick in the chart. While running, Warudoo coalesces changed frames into at most one automatic full snapshot per 150 ms, including a trailing refresh when activity stops. Unchanged idle ticks do not trigger repeated full inspections. Connection, Pause, Step, Resume and **Snapshot** capture directly. Use **Snapshot** to inspect interior changes made without a tick. Global **Refresh** rescans source instead.
+
+Select an entity for its components and exposed fields. Selection and pins follow index plus generation for entities and unique names for resources, and clear when the target disappears. Objects created and removed between samples may not appear.
+
+### Async tasks
+
+With an instrumented executor, **Hierarchy → Tasks** lists live work and a collapsed **Recent** section. Select a task or click a lane under **Timeline → Async Tasks** to inspect its ID, status, elapsed time, poll count, wall time spent polling and executor totals. The 1/5/15/60 second ranges use the executor clock, independent of frame history. Lanes represent whole lifetimes, **not CPU usage**. Overlap indicates concurrent outstanding work, not necessarily parallel execution. Pause freezes World ticks, not the executor.
+
+**Queued** means submitted but not yet polled. **Polling** means inside a poll; **Waiting** means the last poll returned pending, including work already woken but not yet polled again. Recent tasks ended as **Completed**, **Panicked** or **Cancelled**. A completed future may have returned an application-level error. Live and recent records are bounded; totals include evicted tasks. See [task coverage](inspector.md#async-task-observation) for instrumentation. `AsyncTask` in Project is a static declaration, not an instance.
 
 ## Panel layout
 
@@ -291,4 +299,4 @@ WARUDOO_PREVIEW=target/graph.png cargo run -p cargo-warudoo --features preview
 
 Use a fresh output path; this overwrites the named file. Set `WARUDOO_TAB=domain` (or `application`, `foundation`, `app`, `compose`, `core`, `plugin`) for the creation dialog, `WARUDOO_TAB=events` for the event graph, `WARUDOO_TAB=package WARUDOO_PACKAGE=NAME` for a package (optionally `WARUDOO_NEW=System` for a Plugin creation form), `WARUDOO_TAB=entry` for the first App entry, `WARUDOO_TAB=composition` for the Compose Inspector, `WARUDOO_TAB=review` for an in-memory sample mounting an available Core schedule in a compatible composition (no writes), `WARUDOO_TAB=project` for the maximized grid, `WARUDOO_TAB=crates` for the role tree and list, `WARUDOO_TAB=diagnostics` for diagnostics, or `WARUDOO_TAB=stacked` for a top data panel and stacked sidebar. This feature enables GPUI test support and exits after saving a successfully loaded view.
 
-Use `WARUDOO_TAB=runtime` for the disconnected view. `WARUDOO_TAB=runtime-live` listens for a trusted external application, prints its socket path to stderr and captures the view after 120 ticks. Run the example with `SEKAIO_DEMO_RUN=1` to start it unpaused.
+Use `WARUDOO_TAB=runtime` for the disconnected view. `WARUDOO_TAB=runtime-live` listens for a trusted external application, prints its socket path to stderr and captures the view after 120 ticks. Run the example with `SEKAIO_DEMO_RUN=1` to start it unpaused. `WARUDOO_TAB=runtime-tasks` instead waits for a connected instrumented executor at least two seconds old and captures the task timeline.

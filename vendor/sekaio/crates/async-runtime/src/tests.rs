@@ -35,7 +35,7 @@ fn snapshot_tracks_queued_and_active_work_across_drain() {
         })
         .unwrap();
     ready.recv_timeout(TIMEOUT).unwrap();
-    clone.spawn(async {}).unwrap();
+    clone.spawn_named("queued", async {}).unwrap();
     let busy = AsyncRuntimeSnapshot {
         queued_tasks: 1,
         active_tasks: 1,
@@ -163,4 +163,104 @@ fn controller_dropped_by_a_task_does_not_join_itself() {
         std::thread::yield_now();
     }
     assert_eq!(handle.snapshot().panicked_tasks, 0);
+}
+
+#[cfg(feature = "inspector")]
+mod inspector {
+    use super::*;
+    use sekaio_async_runtime_core::backend::{Resource, TaskState};
+
+    #[test]
+    fn task_lifecycle_and_names() {
+        let (handle, mut controller) = AsyncRuntime::start().unwrap();
+        let source = handle.__sekaio_tasks().unwrap();
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (reply, value) = Reply::<()>::channel();
+        handle
+            .spawn_named("fetch", async move {
+                started.send(()).unwrap();
+                wait.recv_timeout(TIMEOUT).unwrap();
+                value.await.unwrap();
+            })
+            .unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        handle.spawn(async { panic!("expected panic") }).unwrap();
+        let busy = source();
+        assert_eq!((busy.active, busy.queued), (1, 1));
+        let first = busy.tasks.iter().find(|t| t.name == "fetch").unwrap();
+        assert_eq!((first.state, first.polls), (TaskState::Polling, 1));
+        let second = busy
+            .tasks
+            .iter()
+            .find(|t| t.state == TaskState::Queued)
+            .unwrap();
+        assert!(second.name.ends_with("inspector::task_lifecycle_and_names"));
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.polls, 0);
+        release.send(()).unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while !source()
+            .tasks
+            .iter()
+            .any(|t| t.id == first.id && t.state == TaskState::Waiting)
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        reply.send(()).unwrap();
+        controller.begin_drain();
+        join(&mut controller);
+        drop(handle);
+        drop(controller);
+        let end = source();
+        assert_eq!((end.submitted, end.completed, end.panicked), (2, 1, 1));
+        assert_eq!((end.active, end.queued, end.cancelled), (0, 0, 0));
+        let done = end.tasks.iter().find(|t| t.id == first.id).unwrap();
+        assert_eq!(done.state, TaskState::Completed);
+        assert!(done.polls >= 2);
+        assert_eq!(done.started_ns, first.started_ns);
+        assert!(done.busy_ns >= first.busy_ns && done.busy_ns <= done.elapsed_ns);
+        assert!(done.started_ns + done.elapsed_ns <= end.now_ns);
+        assert!(end
+            .tasks
+            .iter()
+            .any(|t| t.id == second.id && t.state == TaskState::Panicked));
+        assert_eq!(source().tasks, end.tasks);
+    }
+
+    #[test]
+    fn eviction_preserves_totals_and_cancelled_tasks_release_captures() {
+        let (handle, mut controller) = AsyncRuntime::start().unwrap();
+        let source = handle.__sekaio_tasks().unwrap();
+        let capture = std::sync::Arc::new(());
+        let weak = std::sync::Arc::downgrade(&capture);
+        const LABEL: &str = concat!(
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+        );
+        for _ in 0..400 {
+            let held = capture.clone();
+            handle
+                .spawn_named(LABEL, async move {
+                    std::future::pending::<()>().await;
+                    drop(held);
+                })
+                .unwrap();
+        }
+        drop(capture);
+        controller.begin_drain();
+        assert!(handle.spawn_named("rejected", async {}).is_err());
+        let live = source();
+        assert_eq!(live.active + live.queued, 400);
+        assert!(live.tasks.len() <= 256 && !live.tasks.is_empty());
+        assert!(live.tasks.iter().all(|t| t.name.chars().count() == 120));
+        drop(controller);
+        assert!(weak.upgrade().is_none());
+        let end = source();
+        assert_eq!((end.submitted, end.cancelled), (400, 400));
+        assert_eq!((end.active, end.queued), (0, 0));
+        assert!(end.tasks.len() <= 256 && !end.tasks.is_empty());
+        assert!(end.tasks.iter().all(|t| t.state == TaskState::Cancelled));
+    }
 }

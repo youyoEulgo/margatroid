@@ -7,6 +7,9 @@ license.workspace = true
 [package.metadata.sekaio]
 role = "core"
 
+[features]
+inspector = ["sekaio-core/inspector"]
+
 [dependencies]
 sekaio-core = { version = "0.1.0-dev", path = "../core" }
 tokio = { version = "1", features = ["sync"] }

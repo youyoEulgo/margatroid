@@ -80,7 +80,7 @@ pub(crate) fn create_workspace(w: &mut World, mut r: CreateWorkspace) {
         .unwrap()
         .begin_create();
     let rejected = r.reply.clone();
-    if let Err(e) = runtime(w).spawn(async move{
+    if let Err(e) = runtime(w).spawn_named("Create workspace", async move{
   let request=r.clone();let result=tokio::task::spawn_blocking(move||{
    let root=managed_root(&root)?;let directory=workspace_directory(&root,&request.address)?;
    let project=request.project_root.canonicalize().map_err(|e|error(WorkspaceErrorKind::InvalidRequest,e))?;
@@ -108,7 +108,7 @@ pub(crate) fn load_workspaces(w: &mut World) {
     else {
         return;
     };
-    if let Err(e) = runtime(w).spawn(async move{
+    if let Err(e) = runtime(w).spawn_named("Load workspaces", async move{
   let result=tokio::task::spawn_blocking(move||->Result<Vec<StartWorkspace>,WorkspaceError>{
    if !root.exists(){return Ok(Vec::new());}
    let root=root.canonicalize().map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?;let mut requests=Vec::new();
@@ -398,7 +398,7 @@ pub(crate) fn delete_workspace(w: &mut World, mut r: DeleteWorkspace) {
     tasks.close_admission();
     let events = w.event_sender();
     let rejected = r.reply.clone();
-    if let Err(e) = runtime(w).spawn(async move {
+    if let Err(e) = runtime(w).spawn_named("Delete workspace", async move {
         let mut failure = None;
         let list = tasks.list();
         for (_, t) in &list {
@@ -533,7 +533,7 @@ pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
         }
     };
     let rejected = r.reply.clone();
-    if let Err(e) = runtime(w).spawn(async move {
+    if let Err(e) = runtime(w).spawn_named("Archive agent", async move {
         if let Some(task) = task {
             if let Err(e) = task.finish().await {
                 reply(&r.reply, Err(error(WorkspaceErrorKind::CloseFailed, e)));
@@ -587,7 +587,7 @@ pub(crate) fn upgrade_database(w: &mut World, request: UpgradeAgentDatabase) {
         Err(e) => return reply(&sender, Err(e)),
     };
     let rejected = sender.clone();
-    if let Err(e) = runtime(w).spawn(async move {
+    if let Err(e) = runtime(w).spawn_named("Upgrade database", async move {
         let result = tokio::task::spawn_blocking(move || {
             database.upgrade_database(
                 &operation,

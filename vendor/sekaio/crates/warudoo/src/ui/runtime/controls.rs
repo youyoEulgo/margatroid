@@ -398,7 +398,7 @@ impl Workbench {
         } else if self.cursor.is_some() {
             "History does not pause the app   ·   Live follows new ticks"
         } else if self.runtime.connected() {
-            "Hover for metrics   ·   Click to inspect history   ·   Rightmost cell is a prediction"
+            "Timeline menu: ticks or async tasks   ·   Click a bar to inspect"
         } else {
             "Play builds a trusted App   ·   Attach listens for a local debug connection"
         }

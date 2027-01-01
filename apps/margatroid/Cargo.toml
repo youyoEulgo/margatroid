@@ -12,7 +12,7 @@ name = "margatroid"
 path = "src/main.rs"
 
 [features]
-warudoo = ["dep:config_core", "dep:sekaio-runtime", "sekaio-runtime/debug-ipc"]
+warudoo = ["compose/async-inspector", "dep:config_core", "dep:sekaio-runtime", "sekaio-runtime/debug-ipc"]
 
 [dependencies]
 config_core = { path = "../../crates/margatroid/config/core", optional = true }

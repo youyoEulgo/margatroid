@@ -341,7 +341,7 @@ pub(crate) fn handle_inference(world: &mut World, mut request: InferenceRequest)
     if let Err(failure) = world
         .get_resource::<AsyncRuntimeHandle>()
         .expect("inference async runtime missing")
-        .spawn(async move {
+        .spawn_named("Model inference", async move {
             launch_inference(launch).await;
             // Keep the runtime's tracked task alive through the supervisor join.
             notify_cleanup(handle, events, cleanup).await;

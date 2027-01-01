@@ -32,3 +32,11 @@ On a driven host call `app.driver_mut().attach_inspector(true)` to start paused 
 The loop services commands even while sleeping. Pausing stops the frame loop, not background tasks, event producers or manual `App::tick()` calls. Dropping the handle wakes the loop and releases the pause after queued requests are processed. An external stop predicate still needs a wake when the runtime is asleep.
 
 Without the feature, inspection storage, timing, field hooks and the command channel are compiled out. With it, assembly and the last execution trace are retained even without a connected client. Full snapshots are materialized only on request.
+
+## Async task observation
+
+Enable `sekaio-async-runtime/inspector` alongside `sekaio-runtime/inspector` (or `debug-ipc`) in development. The temporary Play host opts in for a composition with an async executor. Install its `AsyncRuntimeHandle` as a World resource. A frame boundary or snapshot publishes a thread-safe accounting reader. `InspectorHandle::poll` samples it without touching the World, advancing a frame or waking the driver. `tasks: None` means unavailable, not zero tasks.
+
+The built-in executor tracks futures submitted directly through `AsyncRuntimeHandle::spawn` or `spawn_named("static label", future)`, not nested Tokio tasks, foreign threads, operating-system processes or individual network requests inside a server future. Use descriptive static labels without sensitive data. Otherwise a shortened Rust future type name is used. Futures, arguments and return values are not serialized.
+
+The inspector retains up to 192 recently changing live records and 64 recent terminal records; names are capped at 120 characters. IDs identify submissions within the executor. Time is monotonic in nanoseconds from executor startup. `elapsed_ns` includes queue and wait time; `busy_ns` measures poll wall time including blocking work, not CPU time. The queued/active split is first poll and the terminal transition is observed at future completion or drop. These boundaries differ from the admission/JoinSet counters in `AsyncRuntimeHandle::snapshot()`. A pause does not stop these clocks. Tracking is compiled out without the executor inspector feature.

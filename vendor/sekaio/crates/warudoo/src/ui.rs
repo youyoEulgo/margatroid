@@ -317,7 +317,9 @@ impl Workbench {
                                 #[cfg(unix)]
                                 Ok("release") => view.review_release(cx),
                                 Ok("runtime") => view.show_runtime(),
-                                Ok("runtime-live") => view.connect_runtime(false, cx),
+                                Ok("runtime-live" | "runtime-tasks") => {
+                                    view.connect_runtime(false, cx)
+                                }
                                 Ok("stacked") => {
                                     view.layout.place(Pane::Hierarchy, true, false);
                                     view.layout.place(Pane::Data, false, false);
@@ -678,10 +680,21 @@ impl Render for Workbench {
         if let Some(w) = self.data.clone() {
             #[cfg(feature = "preview")]
             if let Some(path) = std::env::var_os("WARUDOO_PREVIEW")
-                && (std::env::var("WARUDOO_TAB").as_deref() != Ok("runtime-live")
-                    || self.history.len() >= 120)
+                && match std::env::var("WARUDOO_TAB").as_deref() {
+                    Ok("runtime-live") => self.history.len() >= 120,
+                    Ok("runtime-tasks") => self
+                        .runtime
+                        .tasks
+                        .as_ref()
+                        .is_some_and(|s| s.now_ns >= 2_000_000_000),
+                    _ => true,
+                }
             {
-                if self.runtime_view {
+                if std::env::var("WARUDOO_TAB").as_deref() == Ok("runtime-tasks") {
+                    if let Some(t) = self.runtime.tasks.as_ref().and_then(|s| s.tasks.first()) {
+                        self.selection = Selection::Runtime(runtime::Item::Task(t.id));
+                    }
+                } else if self.runtime_view {
                     self.preview_execution();
                 }
                 win.on_next_frame(move |window, cx| {

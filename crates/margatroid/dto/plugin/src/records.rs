@@ -119,7 +119,7 @@ pub(crate) fn refresh_record_watch(
     if let Err(error) = world
         .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
-        .spawn(async move {
+        .spawn_named("Record monitor", async move {
             let result = tokio::spawn(async move {
                 let _done = done;
                 let _guard = guard;

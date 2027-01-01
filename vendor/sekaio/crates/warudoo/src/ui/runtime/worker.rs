@@ -7,12 +7,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) enum Update {
     Waiting(String),
-    Data(Batch, Option<Box<Frame>>),
+    Data(Batch, Option<Box<Frame>>, bool),
     Failed(String),
     Stopped,
 }
@@ -125,6 +125,8 @@ fn drive(
     let mut after = 0;
     let mut status = None;
     let mut interval = Duration::ZERO;
+    let mut refresh = Refresh::default();
+    let mut had_tasks = false;
     loop {
         let command = match rx.recv_timeout(interval) {
             Ok(c) => Some(c),
@@ -144,29 +146,76 @@ fn drive(
             .transpose()?;
         let batch = client.poll(after)?;
         let state = (batch.paused, batch.idle, batch.budget_ns);
-        // A CLI pause or step went through this same connection, outside the GUI queue.
-        if bridge.is_some()
-            && snapshot.is_none()
-            && batch.paused
-            && (status != Some(state) || !batch.frames.is_empty())
-        {
-            snapshot = Some(Box::new(client.request(Command::Snapshot)?));
-        }
         interval = Duration::from_millis(if batch.paused || batch.idle { 120 } else { 33 });
-        if batch.frames.is_empty() && snapshot.is_none() && status == Some(state) {
-            continue;
-        }
         for sample in &batch.frames {
             if sample.frame <= after {
                 return Err(io::Error::other("Out-of-order tick history"));
             }
             after = sample.frame;
         }
+        // Coalesce fast ticks, but still capture the final change after the World
+        // goes idle. A bridge pause/step needs a precise boundary immediately.
+        if snapshot.is_none()
+            && refresh.due(after, batch.paused, status != Some(state), Instant::now())
+        {
+            snapshot = Some(Box::new(client.request(Command::Snapshot)?));
+        }
+        if let Some(frame) = snapshot.as_deref() {
+            refresh.record(frame.total_frames, Instant::now());
+        }
+        // Task lifetimes advance independently of ticks, even during Pause.
+        let tasks = batch.tasks.is_some();
+        if !tasks
+            && !had_tasks
+            && batch.frames.is_empty()
+            && snapshot.is_none()
+            && status == Some(state)
+        {
+            continue;
+        }
+        had_tasks = tasks;
         status = Some(state);
-        if tx.send_blocking(Update::Data(batch, snapshot)).is_err() {
+        if tx
+            .send_blocking(Update::Data(batch, snapshot, command.is_some()))
+            .is_err()
+        {
             return Ok(());
         }
     }
+}
+
+#[derive(Default)]
+struct Refresh {
+    captured: u64,
+    next: Option<Instant>,
+}
+impl Refresh {
+    fn record(&mut self, frame: u64, now: Instant) {
+        self.captured = frame;
+        self.next = Some(now + Duration::from_millis(150));
+    }
+    fn due(&self, latest: u64, paused: bool, changed: bool, now: Instant) -> bool {
+        if paused {
+            changed || latest > self.captured
+        } else {
+            latest > self.captured && self.next.is_none_or(|next| now >= next)
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn coalesce_snapshots_without_losing_the_last_tick() {
+    let mut refresh = Refresh::default();
+    let start = Instant::now();
+    refresh.record(1, start);
+    assert!(!refresh.due(12, false, false, start));
+    assert!(refresh.due(12, true, true, start));
+    let later = start + Duration::from_secs(1);
+    assert!(refresh.due(12, false, false, later));
+    refresh.record(13, later);
+    assert!(!refresh.due(13, false, false, later + Duration::from_secs(3)));
+    assert!(refresh.due(14, true, false, later));
 }
 
 // Exercise the real worker outside GPUI's single-threaded test scheduler.

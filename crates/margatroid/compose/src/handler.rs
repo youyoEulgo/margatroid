@@ -191,7 +191,7 @@ async fn drain_business(app: &mut App) -> Result<axum_core::AxumHandle, ComposeE
             app.world()
                 .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
                 .unwrap()
-                .spawn(async move {
+                .spawn_named("Drain workspace", async move {
                     let mut failure = None;
                     if let Some(tasks) = tasks {
                         for (_, task) in tasks.list() {

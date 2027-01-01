@@ -40,6 +40,15 @@ impl World {
         }
     }
 
+    /// Clone the optional executor observer at a safe World boundary.
+    #[cfg(feature = "inspector")]
+    pub fn task_source(&self) -> Option<crate::TaskSource> {
+        self.resources
+            .tasks
+            .as_ref()
+            .map(|(_, source)| source.clone())
+    }
+
     /// Register a concrete generic instantiation or a handwritten Inspect implementation.
     #[cfg(feature = "inspector")]
     pub fn inspect_type<T: crate::Inspect + 'static>(&mut self) {

@@ -8,6 +8,11 @@ use tokio::sync::oneshot;
 
 use crate::{AsyncRuntimeError, AsyncRuntimeHandle, AsyncRuntimeSnapshot, AsyncRuntimeState};
 
+#[cfg(feature = "inspector")]
+use crate::inspector::{Tracked as Work, Tracker};
+#[cfg(not(feature = "inspector"))]
+type Work = Task;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AsyncRuntime;
 
@@ -17,17 +22,21 @@ impl AsyncRuntime {
         let (sender, receiver) = unbounded_channel();
         let (abort, interrupted) = oneshot::channel();
         let (startup, ready) = sync_channel(1);
-        let shared = Arc::new(Shared(Mutex::new(Admission {
-            sender: Some(sender),
-            snapshot: AsyncRuntimeSnapshot {
-                state: AsyncRuntimeState::Running,
-                queued_tasks: 0,
-                active_tasks: 0,
-                submitted_tasks: 0,
-                completed_tasks: 0,
-                panicked_tasks: 0,
-            },
-        })));
+        let shared = Arc::new(Shared {
+            #[cfg(feature = "inspector")]
+            tracker: Tracker::new(),
+            admission: Mutex::new(Admission {
+                sender: Some(sender),
+                snapshot: AsyncRuntimeSnapshot {
+                    state: AsyncRuntimeState::Running,
+                    queued_tasks: 0,
+                    active_tasks: 0,
+                    submitted_tasks: 0,
+                    completed_tasks: 0,
+                    panicked_tasks: 0,
+                },
+            }),
+        });
         let worker = shared.clone();
         let thread = thread::Builder::new()
             .name("sekaio-async-runtime".into())
@@ -57,11 +66,15 @@ impl AsyncRuntime {
 
 struct Admission {
     // The only sender. Taking it closes admission even for outstanding handles.
-    sender: Option<UnboundedSender<Task>>,
+    sender: Option<UnboundedSender<Work>>,
     snapshot: AsyncRuntimeSnapshot,
 }
 
-struct Shared(Mutex<Admission>);
+struct Shared {
+    admission: Mutex<Admission>,
+    #[cfg(feature = "inspector")]
+    tracker: Tracker,
+}
 
 impl Shared {
     fn close(&self) {
@@ -72,18 +85,30 @@ impl Shared {
     }
 
     fn lock(&self) -> MutexGuard<'_, Admission> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.admission.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl Submission for Shared {
     fn submit(&self, task: Task) -> Result<(), AsyncRuntimeError> {
+        self.submit_named("task", task)
+    }
+
+    #[cfg(feature = "inspector")]
+    fn task_source(&self) -> Option<backend::TaskSource> {
+        Some(self.tracker.source())
+    }
+
+    fn submit_named(&self, _name: &'static str, task: Task) -> Result<(), AsyncRuntimeError> {
         let mut gate = self.lock();
         let Some(sender) = &gate.sender else {
             drop(gate);
             return Err(AsyncRuntimeError::NotAccepting);
         };
         // Serialize enqueue and accounting with both drain and executor startup.
+        #[cfg(feature = "inspector")]
+        let result = self.tracker.send(sender, _name, task);
+        #[cfg(not(feature = "inspector"))]
         let result = sender.send(task);
         if result.is_ok() {
             gate.snapshot.queued_tasks += 1;
@@ -164,7 +189,7 @@ impl Drop for AsyncExecutorController {
 }
 
 fn run_executor(
-    mut task_receiver: UnboundedReceiver<Task>,
+    mut task_receiver: UnboundedReceiver<Work>,
     startup_sender: std::sync::mpsc::SyncSender<Result<(), std::io::Error>>,
     mut interrupted: tokio::sync::oneshot::Receiver<()>,
     shared: Arc<Shared>,

@@ -6,6 +6,9 @@ edition = "2024"
 [package.metadata.sekaio]
 role = "compose"
 
+[features]
+async-inspector = ["sekaio-async-runtime/inspector"]
+
 [build-dependencies]
 sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
 

@@ -1,3 +1,5 @@
+#[cfg(feature = "inspector")]
+mod inspector;
 mod runtime;
 
 pub use runtime::{AsyncExecutorController, AsyncRuntime};

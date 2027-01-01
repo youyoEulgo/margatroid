@@ -58,6 +58,39 @@ fn sample(frame: crate::InspectorTick) -> protocol::Sample {
         }),
     }
 }
+fn tasks(s: sekaio_core::TaskSnapshot) -> protocol::TaskSnapshot {
+    use sekaio_core::TaskState as State;
+    protocol::TaskSnapshot {
+        queued: s.queued,
+        active: s.active,
+        submitted: s.submitted,
+        completed: s.completed,
+        panicked: s.panicked,
+        cancelled: s.cancelled,
+        now_ns: s.now_ns,
+        tasks: s
+            .tasks
+            .into_iter()
+            .take(256)
+            .map(|t| protocol::TaskInfo {
+                id: t.id,
+                name: t.name.chars().take(120).collect(),
+                state: match t.state {
+                    State::Queued => protocol::TaskState::Queued,
+                    State::Polling => protocol::TaskState::Polling,
+                    State::Waiting => protocol::TaskState::Waiting,
+                    State::Completed => protocol::TaskState::Completed,
+                    State::Panicked => protocol::TaskState::Panicked,
+                    State::Cancelled => protocol::TaskState::Cancelled,
+                },
+                started_ns: t.started_ns,
+                elapsed_ns: t.elapsed_ns,
+                polls: t.polls,
+                busy_ns: t.busy_ns,
+            })
+            .collect(),
+    }
+}
 fn snapshot(reply: InspectorReply) -> Frame {
     let f = reply.frame;
     Frame {
@@ -153,6 +186,7 @@ pub fn connect(app: &mut FrameDriver, path: &Path, paused: bool) -> io::Result<C
                 |after| {
                     let batch = handle.poll(after);
                     Ok(protocol::Batch {
+                        tasks: batch.tasks.map(tasks),
                         paused: batch.paused,
                         idle: batch.idle,
                         budget_ns: batch.budget.map(ns),
