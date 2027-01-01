@@ -1,7 +1,7 @@
 use sekaio::Resource;
 use std::sync::{Arc, Mutex};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct PendingState {
     load_started: bool,
     load_completed: bool,
@@ -58,9 +58,8 @@ impl WorkspacePendingWork {
     }
 }
 
-/// The plugin carries this token into its private completion marker, releasing
-/// it only after workspace_lifecycle_system processed all earlier StartWorkspace
-/// events. Dropping an asynchronous waiter must not release accepted work.
+/// Held by the producer until it hands off the last installation of a batch.
+#[derive(Debug)]
 pub struct WorkspaceWorkToken {
     shared: Arc<Mutex<PendingState>>,
     load: bool,

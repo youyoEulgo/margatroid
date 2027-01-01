@@ -25,7 +25,24 @@ pub struct StartWorkspace {
     pub project_root: PathBuf,
     pub database: WorkspaceDatabase,
     pub reply: Option<WorkspaceReply<Entity>>,
+    /// Only the last installation in a tracked batch carries this guard.
+    pub batch_end: Option<WorkspaceBatchEnd>,
 }
+
+/// Event snapshots can outlive installation. Release the guard explicitly once.
+#[derive(Clone, Debug)]
+pub struct WorkspaceBatchEnd(Arc<Mutex<Option<crate::WorkspaceWorkToken>>>);
+
+impl WorkspaceBatchEnd {
+    pub fn new(work: crate::WorkspaceWorkToken) -> Self {
+        Self(Arc::new(Mutex::new(Some(work))))
+    }
+
+    pub fn finish(self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 /// Requests removal of a workspace entity and its managed data directory.
 #[derive(Clone, Debug, Event)]
 pub struct DeleteWorkspace {

@@ -1,14 +1,14 @@
 use crate::handler;
-use crate::types::{WorkspaceDeleteDrainResult, WorkspaceOpenBatchFinished};
+use crate::types::WorkspaceDeleteDrainResult;
 use sekaio::World;
 use workspace_core::*;
 
 /// Scans managed directories and submits open workspace databases for startup.
-#[sekaio::async_task(emits(StartWorkspace, WorkspaceOpenBatchFinished))]
+#[sekaio::async_task(emits(StartWorkspace))]
 enum LoadWorkspacesTask {}
 
 /// Creates the workspace database and forwards the caller's reply channel to startup.
-#[sekaio::async_task(emits(StartWorkspace, WorkspaceOpenBatchFinished))]
+#[sekaio::async_task(emits(StartWorkspace))]
 enum CreateWorkspaceTask {}
 
 /// Cancels workspace tasks and waits for database activity to stop before deletion.
@@ -38,7 +38,6 @@ pub fn load_workspace_system(w: &mut World) {
     on(
         CreateWorkspace,
         StartWorkspace,
-        WorkspaceOpenBatchFinished,
         WorkspaceDeleteDrainResult,
         DeleteWorkspace
     ),
@@ -54,15 +53,12 @@ pub fn workspace_lifecycle_system(w: &mut World) {
         .into_iter()
         .cloned()
         .collect();
-    for r in req {
-        handler::start_workspace(w, r);
-    }
-    for completion in w.event_reader::<WorkspaceOpenBatchFinished>() {
-        completion
-            .token
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+    for mut request in req {
+        let batch_end = request.batch_end.take();
+        handler::start_workspace(w, request);
+        if let Some(end) = batch_end {
+            end.finish();
+        }
     }
     // Settle earlier cleanup before a new delete can claim the workspace.
     let results: Vec<_> = w

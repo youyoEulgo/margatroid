@@ -342,6 +342,7 @@ fn duplicate_start_reuses_entity_without_closing_shared_connection() {
             project_root: project.path().into(),
             database: connection.clone(),
             reply: Some(reply),
+            batch_end: None,
         });
         assert_eq!(receive(&mut app, &mut rx).unwrap(), entity);
         assert_eq!(connection.is_open(), shared);
@@ -354,6 +355,7 @@ fn duplicate_start_reuses_entity_without_closing_shared_connection() {
         project_root: project.path().into(),
         database: db.clone(),
         reply: Some(reply),
+        batch_end: None,
     });
     assert!(receive(&mut app, &mut rx).is_err());
     assert!(db.is_open());
@@ -1046,11 +1048,49 @@ fn draining_runtime_releases_work_and_rejects_mutations_without_deleting() {
 }
 
 #[test]
-fn work_completion_marker_is_consumed_after_workspace_start_installation() {
+fn empty_scan_releases_work_without_an_event() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path());
+    let pending = app
+        .world()
+        .get_resource::<WorkspacePendingWork>()
+        .unwrap()
+        .clone();
+    until(&mut app, |_| pending.is_idle());
+    assert_eq!(app.world().event_snapshot().total_enqueued, 0);
+}
+
+#[test]
+fn rejected_create_replies_without_enqueuing_a_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(root.path());
+    let pending = app
+        .world()
+        .get_resource::<WorkspacePendingWork>()
+        .unwrap()
+        .clone();
+    until(&mut app, |_| pending.is_idle());
+    let (sender, mut receiver) = reply();
+    app.world().emit_event(CreateWorkspace {
+        address: "/invalid/nested".into(),
+        alias: "Invalid".into(),
+        project_root: root.path().into(),
+        reply: sender,
+    });
+    assert!(receive(&mut app, &mut receiver).is_err());
+    until(&mut app, |_| pending.is_idle());
+    assert_eq!(app.world().event_snapshot().total_enqueued, 1);
+}
+
+#[test]
+fn batch_guard_is_released_after_workspace_start_installation() {
     let root = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let db = disk_workspace(root.path(), "demo", project.path());
     db.close().unwrap();
+    disk_workspace(root.path(), "second", project.path())
+        .close()
+        .unwrap();
     let mut app = app(root.path());
     let pending = app
         .world()
@@ -1060,6 +1100,8 @@ fn work_completion_marker_is_consumed_after_workspace_start_installation() {
     assert!(!pending.is_idle());
     until(&mut app, |_| pending.is_idle());
     assert!(pending.load_completed());
+    assert!(app.world().entity_by_address("/second").is_ok());
+    assert_eq!(app.world().event_snapshot().total_enqueued, 2);
     assert!(app.world().entity_by_address("/demo").is_ok());
     let (sender, mut receiver) = reply();
     app.world().emit_event(CreateWorkspace {
@@ -1073,6 +1115,7 @@ fn work_completion_marker_is_consumed_after_workspace_start_installation() {
     let entity = receive(&mut app, &mut receiver).unwrap();
     until(&mut app, |_| pending.is_idle());
     assert_eq!(app.world().entity_by_address("/created").unwrap(), entity);
+    assert_eq!(app.world().event_snapshot().total_enqueued, 4);
 }
 
 #[test]

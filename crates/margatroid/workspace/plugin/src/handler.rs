@@ -80,7 +80,7 @@ pub(crate) fn create_workspace(w: &World, mut r: CreateWorkspace) {
         .unwrap()
         .begin_create();
     let rejected = r.reply.clone();
-    if let Err(e) = runtime(w).spawn_named("Create workspace", async move{
+    if let Err(e) = runtime(w).spawn_named("Create workspace", async move {
   let request=r.clone();let result=tokio::task::spawn_blocking(move||{
    let root=managed_root(&root)?;let directory=workspace_directory(&root,&request.address)?;
    let project=request.project_root.canonicalize().map_err(|e|error(WorkspaceErrorKind::InvalidRequest,e))?;
@@ -88,12 +88,18 @@ pub(crate) fn create_workspace(w: &World, mut r: CreateWorkspace) {
    std::fs::create_dir(&directory).map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?;
    let build=(||{for category in ["normal","temporary","archived"]{std::fs::create_dir_all(directory.join("agents").join(category)).map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?;}
     let metadata=WorkspaceMetadata{address:request.address.clone(),alias:request.alias.clone(),project_root:project.clone()};
-    let database=WorkspaceDatabase::create(directory.join("workspace.sqlite"),metadata)?;Ok(StartWorkspace{address:request.address,alias:request.alias,project_root:project,database,reply:Some(request.reply)})})();
+    let database=WorkspaceDatabase::create(directory.join("workspace.sqlite"),metadata)?;Ok(StartWorkspace{address:request.address,alias:request.alias,project_root:project,database,reply:Some(request.reply),batch_end:None})})();
    if build.is_err(){let verified=root.join(directory.file_name().unwrap());if verified==directory{if let Err(e)=std::fs::remove_dir_all(&directory){tracing::error!(path=%directory.display(),error=%e,"failed to reclaim new Workspace directory");}}}
    build
   }).await;
-  match result{Ok(Ok(start))=>events.send_event(start),Ok(Err(e))=>reply(&r.reply,Err(e)),Err(e)=>reply(&r.reply,Err(error(WorkspaceErrorKind::DatabaseFailed,e)))}
-   events.send_event(crate::types::WorkspaceOpenBatchFinished::new(work));
+  match result {
+      Ok(Ok(mut start)) => {
+          start.batch_end = Some(WorkspaceBatchEnd::new(work));
+          events.send_event(start);
+      }
+      Ok(Err(e)) => reply(&r.reply, Err(e)),
+      Err(e) => reply(&r.reply, Err(error(WorkspaceErrorKind::DatabaseFailed, e))),
+  }
  }) {
         reply(&rejected, Err(error(WorkspaceErrorKind::DatabaseFailed, e)));
     }
@@ -108,7 +114,7 @@ pub(crate) fn load_workspaces(w: &mut World) {
     else {
         return;
     };
-    if let Err(e) = runtime(w).spawn_named("Load workspaces", async move{
+    if let Err(e) = runtime(w).spawn_named("Load workspaces", async move {
   let result=tokio::task::spawn_blocking(move||->Result<Vec<StartWorkspace>,WorkspaceError>{
    if !root.exists(){return Ok(Vec::new());}
    let root=root.canonicalize().map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?;let mut requests=Vec::new();
@@ -117,16 +123,29 @@ pub(crate) fn load_workspaces(w: &mut World) {
     let open=(||{if !entry.file_type().map_err(|e|error(WorkspaceErrorKind::DatabaseFailed,e))?.is_dir(){return Ok(None);}
      let path=entry.path();let database=WorkspaceDatabase::open(path.join("workspace.sqlite"))?;let metadata=database.metadata()?;
      if workspace_directory(&root,&metadata.address)?!=path {return Err(error(WorkspaceErrorKind::InvalidRequest,"Workspace directory does not match node"));}
-     Ok(Some(StartWorkspace{address:metadata.address,alias:metadata.alias,project_root:metadata.project_root,database,reply:None}))})();
+     Ok(Some(StartWorkspace{address:metadata.address,alias:metadata.alias,project_root:metadata.project_root,database,reply:None,batch_end:None}))})();
     match open{Ok(Some(r))=>requests.push(r),Ok(None)=>{},Err(e)=>tracing::error!(path=%entry.path().display(),error=%e,"Workspace load failed")}
    }Ok(requests)
   }).await;
-  match result{Ok(Ok(req))=>for r in req{events.send_event(r);},Ok(Err(e))=>tracing::error!(error=%e,"Workspace scan failed"),Err(e)=>tracing::error!(error=%e,"Workspace scan worker failed")}
-   events.send_event(crate::types::WorkspaceOpenBatchFinished::new(work));
+  match result {
+      Ok(Ok(mut requests)) => {
+          // The final StartWorkspace follows every earlier installation in this queue.
+          // Empty scans and failures release the producer's guard without an event.
+          if let Some(last) = requests.last_mut() {
+              last.batch_end = Some(WorkspaceBatchEnd::new(work));
+          }
+          for request in requests {
+              events.send_event(request);
+          }
+      }
+      Ok(Err(e)) => tracing::error!(error=%e,"Workspace scan failed"),
+      Err(e) => tracing::error!(error=%e,"Workspace scan worker failed"),
+  }
  }) {
         tracing::error!(error=%e, "Workspace scan rejected");
     }
 }
+
 pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
     if let Some(original) = &r.reply {
         let Some(sender) = claim_reply(original) else {
