@@ -20,7 +20,7 @@ use toml_edit::{Array, InlineTable, Value};
 
 mod profiles;
 pub(crate) use profiles::load;
-pub use profiles::{Profile, build_profile};
+pub use profiles::{Profile, ProfileStore, build_profile};
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use std::os::unix::process::CommandExt;
 pub mod release;

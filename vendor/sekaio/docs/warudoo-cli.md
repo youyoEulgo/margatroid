@@ -100,7 +100,7 @@ cargo warudoo run demo_app
 cargo warudoo run demo_app --trusted
 ```
 
-Alternatively, use an optional [workspace launch profile](warudoo.md#launch-profiles-unix) instead of `run demo_app`. IDs are independent of Cargo targets and cannot be combined with `--package`. The `profile` command below captures performance data; it does not launch anything.
+Alternatively, use an optional [workspace launch profile](warudoo.md#launch-profiles-unix) instead of `run demo_app`. Create, duplicate, rename, set the default or delete profiles using **Manage Profiles…** in the GUI target selector or edit `Warudoo.toml` directly. `launches` is read-only. IDs are independent of Cargo targets and cannot be combined with `--package`. The `profile` command below captures performance data; it does not launch anything.
 
 ```sh
 cargo warudoo launches --json

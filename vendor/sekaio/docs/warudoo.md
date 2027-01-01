@@ -252,7 +252,26 @@ cargo run --example debug_ipc --features debug-ipc -- '/path/to/socket'
 
 ### Launch profiles (Unix)
 
-Optionally add `Warudoo.toml` next to the **workspace root** manifest. Reload the workspace to see changes. The first profile is selected initially; loading, selecting and reviewing do **not** execute it. Without the file, Play works as before. Profiles do not change application entry templates, architecture rules or Build Release.
+Open the target selector immediately left of **Play** (it may say **Attach**). Finish any pending editor changes and stop or disconnect the current session first. Profiles belong to the workspace, not the user. Both the manager and CLI read `Warudoo.toml` next to the workspace root `Cargo.toml`.
+
+#### Create and verify
+
+1. Choose **+ New Profile…**. Set a unique **ID** such as `desktop_debug` (ASCII letters, digits, `_` or `-`, not starting with `-`). **Name** is the label in the selector and defaults to the ID.
+2. **Browse…** for an executable inside the workspace or type its relative path. An output that **Prepare** will build need not exist yet.
+3. Enter **Prepare** and **Arguments** as JSON arrays of strings, or leave them blank. For example, use `["bash", "scripts/prepare.sh", "desktop"]` and `["--title", "Test Window"]`. One element is one argument, including any spaces. There is no implicit shell.
+4. Choose **+ Add Variable** for each environment key and value. Use **−** to remove a row. Keys must be unique. `SEKAIO_DEBUG_SOCKET` is reserved. Values are stored in plain text, not a secret store.
+5. **Apply** saves, reloads the workspace and selects the profile. Check the target selector or run `cargo warudoo launches --json`. **Apply & Review Run…** saves and opens the launch review. Only **Build & Run** starts preparation and execution.
+
+#### Edit, duplicate, set the default or delete
+
+- Choose **Manage Profiles…**, then select the profile on the left. Edit **ID** to rename the configuration key, or just change **Name** to relabel it. Update CLI scripts using a renamed ID. **Cancel** discards the draft.
+- **Duplicate** creates an unsaved copy with a distinct ID. Change paths and environment as needed: this copies configuration, not files or data directories. Apply or cancel before switching profiles.
+- **Make default** followed by **Apply** moves that profile to the front of the file. The first profile is selected on opening the workspace. Selecting a target alone does not change the default.
+- **Delete…** asks for confirmation. Check the ID and choose **Delete Profile**. Deletion takes effect immediately, not on Apply. It never deletes an executable, directory or application data. Removing the last profile leaves an empty `[launch]` table; normal Cargo targets and attachment remain available.
+
+#### Manual configuration
+
+You can still edit the file directly. Use **Refresh** after external changes. If the file changes during editing or is locked by a running profile, saving fails instead of overwriting it. Cancel the draft and reopen the manager after resolving the conflict. Fix invalid TOML in a text editor first. Without this optional file, Play works as before. Profiles do not change application entry templates, architecture rules or Build Release.
 
 ```toml
 [launch.desktop]

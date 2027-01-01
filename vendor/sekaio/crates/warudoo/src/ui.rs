@@ -212,6 +212,14 @@ impl Workbench {
         view
     }
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.load_workspace(path, None, cx);
+    }
+    fn load_workspace(
+        &mut self,
+        path: PathBuf,
+        after_save: Option<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || !self.can_reload(cx) {
             return;
         }
@@ -236,6 +244,12 @@ impl Workbench {
                             view.leave_runtime();
                         }
                         view.runtime.reset_workspace(view.data.as_deref(), &data);
+                        #[cfg(unix)]
+                        if let Some((id, review)) = after_save {
+                            view.runtime.select_saved_profile(&data, &id, review);
+                        }
+                        #[cfg(not(unix))]
+                        let _ = after_save;
                         view.path = data.root.join("Cargo.toml");
                         view.pinned = None;
                         view.creation = None;
@@ -319,6 +333,8 @@ impl Workbench {
                                 }
                                 #[cfg(unix)]
                                 Ok("release") => view.review_release(cx),
+                                #[cfg(unix)]
+                                Ok("profiles") => view.manage_profiles(false, cx),
                                 Ok("runtime") => view.show_runtime(),
                                 Ok("runtime-live" | "runtime-tasks" | "events-live") => {
                                     view.connect_runtime(false, cx)

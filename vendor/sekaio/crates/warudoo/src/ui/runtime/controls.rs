@@ -119,6 +119,10 @@ impl Workbench {
         if let Some(dialog) = &self.runtime.release {
             return Some(self.release_panel(dialog, cx));
         }
+        #[cfg(unix)]
+        if let Some(dialog) = &self.runtime.profiles {
+            return Some(self.profile_panel(dialog, cx));
+        }
         let w = self.data.as_ref()?;
         let r = &self.runtime;
         if !r.picker {
@@ -138,13 +142,15 @@ impl Workbench {
                     .child(icon(Icon::Pulse, BLUE))
                     .child("Runtime target")
                     .child(div().flex_1())
-                    .child(button("close-target", "Close", false).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.runtime.picker = false;
-                            v.runtime.confirmation = None;
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        button("close-target", "Close", false)
+                            .debug_selector(|| "close-target".into())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.runtime.picker = false;
+                                v.runtime.confirmation = None;
+                                cx.notify();
+                            })),
+                    ),
             );
         let mut body = col()
             .id("target-list")
@@ -212,8 +218,25 @@ impl Workbench {
                 .child(actions);
         } else {
             #[cfg(unix)]
-            if !w.profiles.is_empty() {
-                body = body.child(label("LAUNCH PROFILES"));
+            {
+                body = body.child(
+                    row()
+                        .flex_none()
+                        .gap_2()
+                        .child(label("LAUNCH PROFILES"))
+                        .child(div().flex_1())
+                        .child(
+                            button("new-profile", "+ New Profile…", false)
+                                .debug_selector(|| "new-profile".into())
+                                .on_click(cx.listener(|v, _, _, cx| v.manage_profiles(true, cx))),
+                        )
+                        .child(
+                            button("manage-profiles", "Manage Profiles…", false)
+                                .debug_selector(|| "manage-profiles".into())
+                                .on_click(cx.listener(|v, _, _, cx| v.manage_profiles(false, cx))),
+                        ),
+                );
+
                 for (n, profile) in w.profiles.iter().enumerate() {
                     let target = PlayTarget::Profile(n);
                     body = body.child(
@@ -230,6 +253,7 @@ impl Workbench {
                             .hover(|s| s.bg(rgb(HOVER)))
                             .child(icon(Icon::Play, BLUE))
                             .child(div().flex_1().truncate().child(profile.name.clone()))
+                            .when(n == 0, |s| s.child(label("Default").text_color(rgb(MINT))))
                             .child(label(profile.id.clone()).truncate())
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.runtime.select_play_target(target);

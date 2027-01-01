@@ -2,6 +2,8 @@ use super::*;
 use sekaio_debug_protocol::{Batch, Command, Frame, Sample, TaskSnapshot, Value};
 mod controls;
 #[cfg(unix)]
+mod profiles;
+#[cfg(unix)]
 mod release;
 pub(super) mod tasks;
 #[cfg(unix)]
@@ -42,6 +44,8 @@ pub(super) struct Runtime {
     picker: bool,
     #[cfg(unix)]
     release: Option<release::Dialog>,
+    #[cfg(unix)]
+    profiles: Option<profiles::Dialog>,
     confirmation: Option<Result<String, String>>,
     previous_collapse: Option<bool>,
 }
@@ -74,6 +78,7 @@ impl Runtime {
         #[cfg(unix)]
         {
             self.release = None;
+            self.profiles = None;
         }
         self.confirmation = None;
         #[cfg(unix)]
