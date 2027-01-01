@@ -68,7 +68,7 @@ fn workspace_directory(root: &Path, address: &str) -> Result<PathBuf, WorkspaceE
         })?;
     Ok(root.join(name))
 }
-pub(crate) fn create_workspace(w: &mut World, mut r: CreateWorkspace) {
+pub(crate) fn create_workspace(w: &World, mut r: CreateWorkspace) {
     let Some(sender) = claim_reply(&r.reply) else {
         return;
     };
@@ -208,7 +208,7 @@ pub(crate) fn start_workspace(w: &mut World, mut r: StartWorkspace) {
         tracing::error!(error=%e,"Workspace entity start failed");
     }
 }
-pub(crate) fn start_agent(w: &mut World, r: StartWorkspaceAgent<ToolExecuteResponse, ToolError>) {
+pub(crate) fn start_agent(w: &World, r: StartWorkspaceAgent<ToolExecuteResponse, ToolError>) {
     let (entity, sender) = match &r {
         StartWorkspaceAgent::Existing {
             workspace, reply, ..
@@ -472,7 +472,7 @@ pub(crate) fn delete_result(w: &mut World, r: WorkspaceCleanupResult) {
     }
     reply(&r.reply, result);
 }
-pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
+pub(crate) fn archive_agent(w: &World, mut r: ArchiveAgent) {
     let Some(sender) = claim_reply(&r.reply) else {
         return;
     };
@@ -555,7 +555,7 @@ pub(crate) fn archive_agent(w: &mut World, mut r: ArchiveAgent) {
     }
 }
 
-pub(crate) fn upgrade_database(w: &mut World, request: UpgradeAgentDatabase) {
+pub(crate) fn upgrade_database(w: &World, request: UpgradeAgentDatabase) {
     let Some(sender) = claim_reply(&request.reply) else {
         return;
     };

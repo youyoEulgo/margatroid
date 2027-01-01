@@ -14,9 +14,7 @@ impl Harness {
         let mut world = sekaio::World::new();
         world.insert_resource(Clients::default());
         let mut update = sekaio::Schedule::new("update");
-        update
-            .add_system(client_plugin::client_registration_system)
-            .add_system(client_plugin::client_disconnect_system);
+        update.add_system(client_plugin::client_lifecycle_system);
         let app = App::from_parts(world, vec![update]);
         Self {
             app,
@@ -62,6 +60,26 @@ impl Harness {
         self.app.tick();
         self.app.tick();
     }
+}
+
+#[test]
+fn disconnect_wins_when_both_events_arrive_in_one_frame() {
+    let mut harness = Harness::new();
+    let (_socket, connection_id) = harness.connect();
+    let (sender, mut reply) = tokio::sync::oneshot::channel();
+    let world = harness.app.world();
+    world.emit_event(ClientDisconnected { connection_id });
+    world.emit_event(RegisterClient {
+        id: "register".into(),
+        connection_id,
+        client_type: "webui".into(),
+        name: Some("console".into()),
+        reply: std::sync::Arc::new(std::sync::Mutex::new(Some(sender))),
+    });
+    harness.app.tick();
+    assert_eq!(reply.try_recv().unwrap().unwrap().name, "console");
+    assert!(harness.clients().get(connection_id).is_none());
+    assert!(harness.senders[&connection_id].cancel_token().is_cancelled());
 }
 
 #[test]

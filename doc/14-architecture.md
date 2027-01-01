@@ -175,7 +175,9 @@ In the source: the [event handler](../crates/margatroid/execution/plugin/src/sys
 
 ### Who chooses the system order?
 
-The [composition](../crates/margatroid/compose/src/lib.rs) declares the server’s 30 systems. Startup runs once. PreUpdate processes tool services, workspace/model requests and aborts before Update admits inference, tools and execution. Plugins export behavior; they do not choose their schedules. The separate ToolHost only serves isolated tool integrations.
+The [composition](../crates/margatroid/compose/src/lib.rs) declares which systems run in the server. Startup runs once. PreUpdate processes tool services, workspace/model requests and aborts before Update admits inference, tools and execution. Plugins export behavior; they do not choose their schedules. The separate ToolHost only serves isolated tool integrations.
+
+Warudoo lists definitions across the workspace. To see what the server actually mounts, inspect `Margatroid` rather than counting every system in Project. Drivers run as tool tasks (`StartWorkspaceAgent` → `ToolExecuteRequest`), and execution uses `storage_core` directly. The standalone VM and storage request plugins are not part of the server schedule.
 
 `compose::build_app` validates paths and configuration and binds observers, service handles and routes before the first tick. It returns a `Margatroid` host, not a bare `sekaio::App`. The host owns the driver and executor controller outside the World. Business systems only use contracts from `sekaio-runtime-core` and `sekaio-async-runtime-core`. The host drains business producers before closing task admission, then keeps ticking to deliver remaining replies until the executor joins.
 

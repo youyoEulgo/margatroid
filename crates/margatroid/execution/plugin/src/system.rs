@@ -5,6 +5,8 @@ use sekaio::World;
 #[sekaio::async_task(emits(
     QueueUnlocked,
     crate::control::Finish,
+    inference_core::InferenceRequest,
+    tool_core::ToolExecuteRequest,
     tool_resource_core::ImportTool,
     wrapper_resource_core::ImportWrapper
 ))]

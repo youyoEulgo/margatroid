@@ -193,8 +193,7 @@ impl Fixture {
             app.startup.add_system(axum_plugin::start_axum_system);
             app.update
                 .add_system(axum_plugin::axum_result_system)
-                .add_system(client_plugin::client_registration_system)
-                .add_system(client_plugin::client_disconnect_system);
+                .add_system(client_plugin::client_lifecycle_system);
             let clients = client_core::Clients::default();
             let bindings = dto_plugin::sync_bindings(clients.clone());
             let world = app.world_mut();

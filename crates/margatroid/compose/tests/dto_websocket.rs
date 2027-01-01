@@ -79,10 +79,8 @@ impl Harness {
         app.startup.add_system(axum_plugin::start_axum_system);
         app.update
             .add_system(axum_plugin::axum_result_system)
-            .add_system(client_plugin::client_registration_system)
-            .add_system(client_plugin::client_disconnect_system);
+            .add_system(client_plugin::client_lifecycle_system);
         app.world_mut().insert_resource(Clients::default());
-        app.update.add_system(storage_plugin::storage_system);
         app.execution();
         app.world_mut().insert_resource(
             MargatroidConfig::new("127.0.0.1:0".parse().unwrap(), LogLevel::Info, None)

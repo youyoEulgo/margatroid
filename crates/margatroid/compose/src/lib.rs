@@ -14,7 +14,6 @@ sekaio::compose! {
             wrapper_resource_plugin::WrapperImportConfig::default(),
             inference_plugin::input_preparation(),
             tool_plugin::ExecutionBindings::default(),
-            lua_runtime_plugin::VmThreads::default(),
             workspace_core::WorkspacePendingWork::default(),
         }
         schedules {
@@ -31,17 +30,11 @@ sekaio::compose! {
             }
             Update {
                 axum_plugin::axum_result_system,
-                client_plugin::client_registration_system,
-                client_plugin::client_disconnect_system,
+                client_plugin::client_lifecycle_system,
                 tool_resource_plugin::tool_resource_system,
                 wrapper_resource_plugin::wrapper_resource_system,
                 inference_plugin::inference_system,
                 tool_plugin::tool_execute_system,
-                storage_plugin::storage_system,
-                lua_runtime_plugin::stop_driver_lua_vm_system,
-                lua_runtime_plugin::start_driver_lua_vm_system,
-                lua_runtime_plugin::driver_lua_vm_exit_system,
-                lua_runtime_plugin::lookup_driver_turn_system,
                 execution_plugin::execution_system,
                 execution_plugin::finish_system,
                 agent_plugin::agent_close_system,

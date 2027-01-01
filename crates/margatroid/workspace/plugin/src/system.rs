@@ -35,13 +35,8 @@ pub fn load_workspace_system(w: &mut World) {
 /// Schedules workspace creation and tracks pending work through startup.
 #[sekaio::system(on(CreateWorkspace), spawns(CreateWorkspaceTask))]
 pub fn create_workspace_system(w: &mut World) {
-    let req: Vec<_> = w
-        .event_reader::<CreateWorkspace>()
-        .into_iter()
-        .cloned()
-        .collect();
-    for r in req {
-        handler::create_workspace(w, r);
+    for request in w.event_reader::<CreateWorkspace>() {
+        handler::create_workspace(w, request.clone());
     }
 }
 /// Installs or reuses workspace entities before releasing completed work tokens.
@@ -55,12 +50,7 @@ pub fn start_workspace_system(w: &mut World) {
     for r in req {
         handler::start_workspace(w, r);
     }
-    let completed: Vec<_> = w
-        .event_reader::<WorkspaceWorkCompleted>()
-        .into_iter()
-        .cloned()
-        .collect();
-    for completion in completed {
+    for completion in w.event_reader::<WorkspaceWorkCompleted>() {
         completion
             .token
             .lock()
@@ -97,36 +87,23 @@ pub fn delete_workspace_system(w: &mut World) {
     emits(tool_core::ToolExecuteRequest)
 )]
 pub fn start_agent_system(w: &mut World) {
-    let req: Vec<_> = w
+    for request in w
         .event_reader::<StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>>()
-        .into_iter()
-        .cloned()
-        .collect();
-    for r in req {
-        handler::start_agent(w, r);
+    {
+        handler::start_agent(w, request.clone());
     }
 }
 /// Checks workspace and parent ownership before scheduling Agent archival.
 #[sekaio::system(on(ArchiveAgent), spawns(ArchiveAgentTask))]
 pub fn archive_agent_system(w: &mut World) {
-    let req: Vec<_> = w
-        .event_reader::<ArchiveAgent>()
-        .into_iter()
-        .cloned()
-        .collect();
-    for r in req {
-        handler::archive_agent(w, r);
+    for request in w.event_reader::<ArchiveAgent>() {
+        handler::archive_agent(w, request.clone());
     }
 }
 /// Checks that the Agent is stopped and reserves its node for the database upgrade.
 #[sekaio::system(on(UpgradeAgentDatabase), spawns(UpgradeDatabaseTask))]
 pub fn upgrade_database_system(w: &mut World) {
-    let requests: Vec<_> = w
-        .event_reader::<UpgradeAgentDatabase>()
-        .into_iter()
-        .cloned()
-        .collect();
-    for request in requests {
-        handler::upgrade_database(w, request);
+    for request in w.event_reader::<UpgradeAgentDatabase>() {
+        handler::upgrade_database(w, request.clone());
     }
 }

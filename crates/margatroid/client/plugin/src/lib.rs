@@ -7,4 +7,4 @@ pub use client_core::{
     RegisterClient, RegisteredClient,
 };
 
-pub use system::{client_disconnect_system, client_registration_system};
+pub use system::client_lifecycle_system;

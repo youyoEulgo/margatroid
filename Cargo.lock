@@ -386,7 +386,6 @@ dependencies = [
  "sekaio-runtime-core",
  "serde_json",
  "storage_core",
- "storage_plugin",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

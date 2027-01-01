@@ -35,14 +35,13 @@ tool_plugin = { path = "../tool/plugin" }
 tool_core = { path = "../tool/core" }
 tool_resource_plugin = { path = "../tool_resource/plugin" }
 wrapper_resource_plugin = { path = "../wrapper_resource/plugin" }
-storage_plugin = { path = "../storage/plugin" }
-lua_runtime_plugin = { path = "../lua_runtime/plugin" }
 execution_plugin = { path = "../execution/plugin" }
 dto_plugin = { path = "../dto/plugin" }
 ui_plugin = { path = "../ui_plugin" }
 tokio = { workspace = true }
 
 [dev-dependencies]
+lua_runtime_plugin = { path = "../lua_runtime/plugin" }
 sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
 tracing = { workspace = true }
 address = { path = "../address" }

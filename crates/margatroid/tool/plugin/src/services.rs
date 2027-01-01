@@ -38,7 +38,7 @@ impl crate::ToolRuntime {
 
 /// Preserves the order of Lua execution, Agent creation and cleanup requests in one queue.
 #[derive(sekaio::Event)]
-struct ServiceEvent(Mutex<Option<ServiceRequest>>);
+pub(crate) struct ServiceEvent(Mutex<Option<ServiceRequest>>);
 type ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>;
 
 enum TaskOutput {

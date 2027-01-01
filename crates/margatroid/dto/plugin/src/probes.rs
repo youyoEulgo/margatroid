@@ -491,7 +491,7 @@ impl ModelConfigView {
 
 /// Refreshes the model configuration at startup and when the file changes.
 #[allow(dead_code)]
-#[sekaio::async_task()]
+#[sekaio::async_task(emits(crate::types::ModelRoutesLoaded))]
 enum ModelConfigMonitorTask {}
 
 pub(crate) fn install_model_config_monitor(world: &mut World) {
@@ -544,16 +544,18 @@ pub(crate) fn install_model_config_monitor(world: &mut World) {
         .get_resource::<AsyncRuntimeHandle>()
         .unwrap()
         .spawn_named("Model config monitor", async move {
+            use futures_util::FutureExt;
             let _guard = guard;
-            let result = tokio::spawn(watch_model_config(source)).await;
-            match result {
+            // Keep route updates in the tracked task, including during shutdown.
+            match std::panic::AssertUnwindSafe(watch_model_config(source))
+                .catch_unwind()
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     tracing::warn!(reason=%error, "model configuration monitor stopped")
                 }
-                Err(error) => {
-                    tracing::warn!(reason=%error, "model configuration monitor stopped")
-                }
+                Err(_) => tracing::warn!("model configuration monitor panicked"),
             }
         })
     {

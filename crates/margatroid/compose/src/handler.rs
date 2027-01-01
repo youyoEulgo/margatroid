@@ -110,10 +110,6 @@ pub(crate) fn assemble(parts: ApplicationParts) -> Result<Margatroid, ComposeErr
     world.insert_resource(inference.config_file);
     world.insert_resource(inference.routes);
     world.insert_resource(workspace);
-    world.insert_resource(
-        lua_runtime_plugin::InstalledRuntime::new(Default::default())
-            .map_err(|e| ComposeError::new("lua", "", e.to_string()))?,
-    );
 
     // These services capture the runtime event sender, not the host or its controller.
     let mut app = Margatroid::build_with(world)

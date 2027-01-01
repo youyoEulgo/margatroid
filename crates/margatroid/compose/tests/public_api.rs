@@ -84,7 +84,17 @@ async fn server_plan_is_complete_before_the_first_tick() {
         runner_path: std::env::current_exe().unwrap(),
     })
     .unwrap();
-    assert_eq!(app.schedule_snapshot().registered_systems, 30);
+    // Production Drivers are tool tasks; execution accesses storage directly.
+    assert!(app.has_listener::<tool_core::ToolExecuteRequest>());
+    assert!(app.has_listener::<inference_core::InferenceRequest>());
+    assert!(app.has_listener::<client_core::RegisterClient>());
+    assert!(app.has_listener::<client_core::ClientDisconnected>());
+    assert!(!app.has_listener::<storage_core::StorageRequest>());
+    assert!(!app.has_listener::<lua_runtime_core::StartDriverLuaVm>());
+    assert!(
+        !app.world()
+            .contains_resource::<lua_runtime_plugin::VmThreads>()
+    );
     assert_eq!(app.schedule_snapshot().total_frames, 0);
     assert!(
         app.world()

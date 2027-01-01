@@ -3,7 +3,7 @@ use client_core::{ClientDisconnected, ClientIdentity, Clients, RegisterClient};
 use sekaio::World;
 use std::sync::Arc;
 
-pub(crate) fn handle_client_registration(world: &mut World, request: &RegisterClient) {
+pub(crate) fn handle_client_registration(world: &World, request: &RegisterClient) {
     let Some(sender) = request
         .reply
         .lock()
@@ -68,7 +68,7 @@ fn register_client(
     })
 }
 
-pub(crate) fn handle_client_disconnect(world: &mut World, event: &ClientDisconnected) {
+pub(crate) fn handle_client_disconnect(world: &World, event: &ClientDisconnected) {
     world
         .get_resource::<Clients>()
         .unwrap()

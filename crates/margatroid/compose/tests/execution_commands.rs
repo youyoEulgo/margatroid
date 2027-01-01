@@ -77,7 +77,6 @@ impl Fixture {
     fn with_plan(configure: impl FnOnce(&mut plan::Plan, &std::path::Path)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut app = plan::Plan::new();
-        app.update.add_system(storage_plugin::storage_system);
         app.execution();
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));

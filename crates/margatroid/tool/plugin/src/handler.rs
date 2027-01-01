@@ -57,7 +57,7 @@ fn observe_tasks(world: &World, owner: sekaio::Entity) {
     }
 }
 
-pub(crate) fn handle_tool_execute(world: &mut World, event: ToolExecuteRequest) {
+pub(crate) fn handle_tool_execute(world: &World, event: ToolExecuteRequest) {
     use crate::types::ToolInvocation;
     let (request, path, registered, reply) = match event {
         ToolExecuteRequest::Registered {
@@ -675,7 +675,7 @@ impl Caller {
 }
 /// Carries a single tool host request that needs access to the World.
 #[derive(Event)]
-struct HostEvent(Mutex<Option<HostRequest>>);
+pub(crate) struct HostEvent(Mutex<Option<HostRequest>>);
 enum HostRequest {
     Check(Caller, ToolReply<()>),
     Register(

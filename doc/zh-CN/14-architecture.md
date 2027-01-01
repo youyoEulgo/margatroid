@@ -185,6 +185,8 @@ pub fn execution_system(world: &mut World) { /* ... */ }
 | 谁发出创建 Agent 实例的事件？ | `emits:StartAgent` | 在 [service_system](../../crates/margatroid/tool/plugin/src/services.rs) 查看 Lua 服务请求如何转成 Agent 生命周期事件。 |
 | 同一目标的下一条消息何时继续处理？ | `on:QueueUnlocked` | 在 `execution_system` 查看队列唤醒，再到 [dispatch](../../crates/margatroid/execution/plugin/src/gateway.rs) 查看操作何时取得执行许可。 |
 
+**Project** 列出整个工作区的定义。要看服务实际挂载了哪些系统，打开 `Margatroid` 的编排。Driver 作为工具任务运行（`StartWorkspaceAgent` → `ToolExecuteRequest`），执行层直接调用 `storage_core`，因此默认服务不挂载独立 Lua VM 和存储请求插件。
+
 **Static** 显示声明的关系，不是某次请求的完整调用轨迹。要核对实际运行情况，在 Unix 上选择 **Desktop** 或 **Server**，确认启动后切换到 **Event Graph → Overlay**。未在受追踪的 System 或 Task 中直接发出的事件可能显示为 `External`，不能据此断定发送者不存在。详见[启动与调试说明](../14-architecture.md#debugging-the-real-desktop-or-server-with-warudoo-unix)。
 
 ## 两个页面怎样读到第 3 条回复？
