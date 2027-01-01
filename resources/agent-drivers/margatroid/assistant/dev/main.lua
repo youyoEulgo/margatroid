@@ -118,13 +118,14 @@ function execute(argument)
         agent:run(exc.driver:set_sync_payload({phase = name}))
     end
 
-    local function report_failure(err)
+    local function report_failure(err, operation, attempt)
         if type(err) ~= "table" then error(err, 0) end
         -- Do not continue writing state when the host cannot confirm an operation.
         if err.kind == "CommitUnknown" or err.kind == "CleanupFailed" then error(err.message, 2) end
         local details = err.details
         margatroid:log("warn", err.message, {
             code = err.kind, request_id = err.request_id, details = details,
+            operation = operation, attempt = attempt,
         })
         agent:run(exc.driver:notify({type = "error", code = err.kind, message = err.message,
             request_id = err.request_id, details = details}))
@@ -153,6 +154,41 @@ function execute(argument)
             and compaction_split(evaluate(conversation), config.compaction.keep_messages) > 0
     end
 
+    local function retryable(err)
+        if err.kind == "Timeout" or err.kind == "RequestFailed" or err.kind == "ResponseIncomplete" then return true end
+        return (err.kind == "ResponseStatus" or err.kind == "ProviderError") and err.retryable == true
+    end
+
+    -- Retry only the model request, never a tool, snapshot or Block transaction.
+    -- Only ordinary inference supplies a size-recovery callback: a summary cannot compact itself.
+    local function request_with_retry(operation, request, recover_size)
+        local delay_ms, retries = 5000, 5
+        for attempt = 0, retries do
+            if attempt > 0 then phase(operation) end
+            local ok, response = pcall(agent.run, agent, request())
+            if ok then return response, nil, attempt + 1 end
+            local err = response
+            if type(err) ~= "table" then error(err, 0) end
+            local oversized = recover_size and err.kind == "RequestBodyTooLarge"
+            if not oversized and not retryable(err) then return nil, err, attempt + 1 end
+            if attempt == retries then
+                margatroid:log("error", operation == "compact" and "Compaction retries exhausted" or "Inference retries exhausted", {
+                    operation = operation, code = err.kind, message = err.message, request_id = err.request_id,
+                    details = err.details, total = retries, attempts = attempt + 1,
+                })
+                return nil, err, attempt + 1
+            end
+            report_failure(err, operation, attempt + 1)
+            if oversized and not recover_size() then return nil end
+            margatroid:log("warn", operation == "compact" and "Retrying compaction" or "Retrying inference", {
+                operation = operation, code = err.kind, message = err.message, request_id = err.request_id,
+                details = err.details, attempt = attempt + 1, total = retries, delay_ms = delay_ms,
+            })
+            agent:run(exc.driver:set_sync_payload({phase = "retry", attempt = attempt + 1, total = retries, delay_ms = delay_ms}))
+            margatroid.time:sleep(delay_ms)
+        end
+    end
+
     local function compact()
         phase("compact")
         local config = settings()
@@ -163,20 +199,39 @@ function execute(argument)
         end
         local input = evaluate(resource(config.messages.soul)) + messages:slice(0, split)
             + evaluate(resource(config.messages.compact))
-        local ok, summary = pcall(agent.run, agent, exc.inference:call(input, {tag = {compact = true}}))
-        if not ok then return nil, summary end
+        local summary, err, attempts = request_with_retry("compact", function()
+            return exc.inference:call(input, {tag = {compact = true}})
+        end)
+        if err then return nil, err, nil, attempts end
+        local kind = summary and summary:kind() or "missing"
+        local stop = kind == "assistant" and summary:stop_reason() or nil
+        local content = summary and summary:content()
+        local reason
+        if kind ~= "assistant" then reason = "unexpected_kind"
+        elseif stop ~= "completed" then reason = "incomplete_stop"
+        elseif not content then reason = "missing_content"
+        elseif not content:find("%S") then reason = "empty_content" end
+        if reason then
+            local usage = kind == "assistant" and summary:usage() or {}
+            local details = {
+                reason = reason, kind = kind, stop_reason = stop or "missing",
+                content_bytes = content and #content or 0,
+                has_reasoning = summary and summary:has_reasoning(),
+                has_tool_calls = summary and summary:has_tool_calls(),
+                input_tokens = usage.input_tokens, output_tokens = usage.output_tokens,
+                model = config.inference and config.inference.model,
+                summarized_messages = split, retained_messages = messages:len() - split,
+            }
+            return nil, {kind = "InvalidCompactionSummary", details = details,
+                message = ("Compaction did not produce a completed non-empty summary: %s (kind=%s, stop_reason=%s, content_bytes=%d)")
+                    :format(reason, kind, details.stop_reason, details.content_bytes)}, nil, attempts
+        end
         return summary, nil, messages:slice(split, nil)
     end
 
-    local function process_compaction(summary, err, retained)
-        if summary then
-            local content = summary:content()
-            if summary:kind() ~= "assistant" or summary:stop_reason() ~= "completed" or not content or content == "" then
-                err = {message = "Compaction did not produce a completed non-empty summary"}
-            end
-        end
+    local function process_compaction(summary, err, retained, attempts)
         if err then
-            report_failure(err)
+            report_failure(err, "compact", attempts)
             phase("failed")
             return false
         end
@@ -189,37 +244,17 @@ function execute(argument)
         return true
     end
 
-    local function retryable(err)
-        if err.kind == "Timeout" or err.kind == "RequestFailed" or err.kind == "ResponseIncomplete" then return true end
-        return (err.kind == "ResponseStatus" or err.kind == "ProviderError") and err.retryable == true
-    end
-
     local function infer(tag)
-        local delay_ms = 5000
-        for attempt = 0, 5 do
-            phase("inference")
+        phase("inference")
+        local response, err, attempts = request_with_retry("inference", function()
             local input = resource(settings().messages.soul) + conversation
-            local ok, response = pcall(agent.run, agent, exc.inference:call(input, {turn = turn, tag = tag}))
-            if ok then return response end
-            local err = response
-            report_failure(err)
-            if attempt == 5 then
-                margatroid:log("error", "Inference retries exhausted", {
-                    code = err.kind, message = err.message, request_id = err.request_id, details = err.details, total = 5,
-                })
-                break
-            end
-            if err.kind == "RequestBodyTooLarge" then
-                if not process_compaction(compact()) then return nil end
-            elseif not retryable(err) then break end
-            margatroid:log("warn", "Retrying inference", {
-                code = err.kind, message = err.message, request_id = err.request_id, details = err.details,
-                attempt = attempt + 1, total = 5, delay_ms = delay_ms,
-            })
-            agent:run(exc.driver:set_sync_payload({phase = "retry", attempt = attempt + 1, total = 5, delay_ms = delay_ms}))
-            margatroid.time:sleep(delay_ms)
+            return exc.inference:call(input, {turn = turn, tag = tag})
+        end, function() return process_compaction(compact()) end)
+        if err then
+            report_failure(err, "inference", attempts)
+            phase("failed")
         end
-        phase("failed")
+        return response
     end
 
     local function append(message)

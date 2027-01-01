@@ -919,13 +919,13 @@ async fn compact_returns_error_without_context_updates() {
         {
             let mut state = fixture.commands.lock().unwrap();
             state.blocks.insert("recent".into(), original.clone());
-            state.inference_responses.push_back(json!({"type":"error","code":"RequestFailed","message":"provider connection refused"}));
+            state.inference_responses.push_back(json!({"type":"error","code":"ResponseInvalid","message":"invalid provider response"}));
         }
         let prefix = compaction_functions(source);
         let program = format!(
             r#"{prefix}
 local result, failed=compact()
-assert(not result and failed.message=="provider connection refused")
+assert(not result and failed.message=="invalid provider response")
 assert(evaluate(conversation):len()==4)
 assert(not process_compaction(result, failed))
 assert(evaluate(conversation):len()==4)
@@ -943,7 +943,7 @@ end
             assert_eq!(state.states.last().unwrap()["phase"], "failed");
             assert_eq!(
                 state.notifications[0]["message"],
-                "provider connection refused"
+                "invalid provider response"
             );
             assert_eq!(state.calls.iter().filter(|c| *c == "eval soul").count(), 1);
             let refresh = state
@@ -957,6 +957,74 @@ end
         }
         fixture.close(Some(instance)).await;
     }
+}
+
+#[tokio::test]
+async fn compaction_reuses_retry_policy_and_preserves_the_prefix_on_exhaustion() {
+    let mut fixture = Fixture::new();
+    let instance = fixture.start(ASSISTANT).await.unwrap();
+    let commands = fixture.commands.clone();
+    let original = vec![
+        current_user(),
+        completed_summary("first"),
+        current_user(),
+        completed_summary("last"),
+    ];
+    {
+        let mut state = commands.lock().unwrap();
+        state.blocks.insert("recent".into(), original.clone());
+        state.inference_responses = VecDeque::from([
+            retry_error("Timeout", Value::Null, "first"),
+            retry_error("RequestFailed", Value::Null, "second"),
+            retry_error("ResponseIncomplete", Value::Null, "third"),
+            retry_error("ResponseStatus", json!({"retryable":true}), "fourth"),
+            retry_error("ProviderError", json!({"retryable":true}), "fifth"),
+            retry_error("Timeout", Value::Null, "sixth"),
+        ]);
+    }
+    fixture.send(json!({"type":"compact"}));
+    fixture
+        .drive(|| (!failed_states(&commands.lock().unwrap()).is_empty()).then_some(()))
+        .await;
+    {
+        let state = commands.lock().unwrap();
+        assert_eq!(state.compact_prefixes, vec![original[..2].to_vec(); 6]);
+        assert_eq!(state.inference_turns, vec![Value::Null; 6]);
+        assert_eq!(state.inference_tags, vec![Some(json!({"compact":true})); 6]);
+        assert_eq!(state.notifications.len(), 6);
+        assert_eq!(state.notifications[5]["request_id"], "sixth");
+        assert_eq!(retry_states(&state).len(), 5);
+        for pair in state.inference_times.windows(2) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_secs(5));
+        }
+        assert_eq!(state.model(), original);
+        assert!(state.snapshots.is_empty());
+        assert!(!state.calls.iter().any(|op| op == "block.transaction"));
+    }
+    let logs = storage_core::read_agent_logs(
+        fixture
+            .app
+            .world()
+            .get_component::<storage_core::AgentStorage>(fixture.owner)
+            .unwrap(),
+        None,
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        logs.iter()
+            .filter(|e| e.record.message == "Retrying compaction")
+            .count(),
+        5
+    );
+    let exhausted = logs
+        .iter()
+        .find(|e| e.record.message == "Compaction retries exhausted")
+        .unwrap();
+    let details = exhausted.record.details_json.as_ref().unwrap();
+    assert_eq!(details["attempts"], 6);
+    assert_eq!(details["request_id"], "sixth");
+    fixture.close(Some(instance)).await;
 }
 
 #[tokio::test]
@@ -1499,7 +1567,8 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
         oversized_error(),
         json!({"type":"error","code":"ResponseStatus","message":"summary provider failed"}),
         json!({"type":"assistant","content":"","stop_reason":"completed"}),
-        json!({"type":"assistant","content":"partial summary","stop_reason":"length"}),
+        json!({"type":"assistant","content":"partial summary","stop_reason":"length",
+              "usage":{"input_tokens":123,"output_tokens":45}}),
     ] {
         let mut fixture = Fixture::new();
         let instance = fixture.start(ASSISTANT).await.unwrap();
@@ -1565,6 +1634,34 @@ async fn oversized_body_finishes_after_one_failed_or_unusable_normal_compaction(
             100,
         )
         .unwrap();
+        if summary["type"] == "assistant" {
+            let invalid = logs
+                .iter()
+                .find_map(|log| {
+                    let d = log.record.details_json.as_ref()?;
+                    (d["code"] == "InvalidCompactionSummary").then_some(d)
+                })
+                .unwrap();
+            assert_eq!(invalid["operation"], "compact");
+            assert_eq!(invalid["attempt"], 1);
+            let details = &invalid["details"];
+            assert_eq!(details["kind"], "assistant");
+            assert_eq!(details["stop_reason"], summary["stop_reason"]);
+            assert_eq!(
+                details["content_bytes"],
+                summary["content"].as_str().unwrap().len()
+            );
+            assert_eq!(details["summarized_messages"], 2);
+            assert_eq!(details["retained_messages"], 2);
+            assert!(!invalid.to_string().contains("partial summary"));
+            if summary["stop_reason"] == "length" {
+                assert_eq!(details["reason"], "incomplete_stop");
+                assert_eq!(details["input_tokens"], 123);
+                assert_eq!(details["output_tokens"], 45);
+            } else {
+                assert_eq!(details["reason"], "empty_content");
+            }
+        }
         let expected_logs = if summary["code"] == "RequestBodyTooLarge" {
             2
         } else {

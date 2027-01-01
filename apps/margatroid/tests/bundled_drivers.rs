@@ -604,7 +604,7 @@ mod mailbox_compaction {
                             ]
                         );
                     }
-                    // A manual compact fails once; the first normal turn retries the same status.
+                    // Both the manual compaction and the first ordinary turn retry a 503.
                     if attempt == 0 || attempt == 2 {
                         if attempt == 2 {
                             assert_eq!(last["content"], "spawn subagent");
@@ -1175,7 +1175,7 @@ mod mailbox_compaction {
                 &mut socket,
                 "agent.driver.send",
                 "trigger",
-                trigger.clone(),
+                trigger,
                 &mut seen,
             )
             .await;
@@ -1257,21 +1257,8 @@ mod mailbox_compaction {
             )
             .await;
             assert_eq!(agents["agents"][0]["status"], "running");
-            assert_eq!(
-                attempts.load(Ordering::Acquire),
-                1,
-                "failed compaction must not retry itself"
-            );
+            // No second manual request: the same compaction must recover automatically.
             let before_compact = seen.len();
-            let delivered = request(
-                &mut socket,
-                "agent.driver.send",
-                "second-trigger",
-                trigger,
-                &mut seen,
-            )
-            .await;
-            assert_eq!(delivered["data"], true);
             let compact = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     if let Some(value) = seen.iter().find(|value| {
@@ -1290,6 +1277,7 @@ mod mailbox_compaction {
             })
             .await
             .unwrap();
+            assert_eq!(attempts.load(Ordering::Acquire), 2);
             assert_eq!(compact["tag"], json!({"compact":true}));
             assert_eq!(compact["message"]["tag"], compact["tag"]);
             assert_eq!(compact["message"]["content"], "manual summary");

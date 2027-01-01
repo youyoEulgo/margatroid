@@ -18,6 +18,8 @@ After the turn finishes successfully, the Driver sends the final completed assis
 
 The model receives the system prompt followed by `compact + compact_saved + recent`. The UI displays `history + compact + recent`. Summary inference uses `tag.compact = true`. The UI displays the saved summary as a collapsed Compact entry and hides its temporary stream.
 
+Summary requests use the same retry policy as ordinary inference: at most five additional attempts, five seconds apart, for `Timeout`, `RequestFailed`, `ResponseIncomplete`, or `ResponseStatus` and `ProviderError` with explicit retry advice. Each retry uses the same prefix and no turn ID. An oversized summary request does not trigger nested compaction. An invalid summary is not a transport failure: `InvalidCompactionSummary` reports the message kind, stop reason, content byte count and available usage without logging the summary text. Failed summary requests and rejected summaries leave the conversation unchanged.
+
 After a successful summary the Driver snapshots all Blocks, saves the retained suffix and complete tool groups to `compact_saved`, appends the old `compact + recent` to `history`, replaces `compact` with the summary and clears `recent`.
 
 The Driver appends each assistant tool request and its ordered results to `recent` together. A missing task target yields a failed tool result and inference continues. A fatal tool effect stops the Driver before publishing the group. Each append runs once because executed tools may already have changed external state.
