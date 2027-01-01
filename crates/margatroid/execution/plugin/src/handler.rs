@@ -1,6 +1,7 @@
 use address::Address;
 use agent_core::{Agent, AgentState};
-use sekaio::{Entity, RuntimeEventSender, World, WorldEventExt};
+use sekaio::{Entity, World};
+use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use execution_core::*;
 use futures_util::FutureExt;
 use inference_core::{
@@ -623,7 +624,7 @@ mod invocation_tests {
     fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         value.lock().unwrap()
     }
-    use sekaio::App;
+    use crate::test_runtime::TestApp;
     use tool_core::{ToolError, ToolErrorKind, ToolExecuteResponse};
 
     fn prepare_dispatch(
@@ -646,10 +647,8 @@ mod invocation_tests {
             input,
         )
     }
-    fn app() -> App {
-        let mut app = App::new();
-        sekaio::Runtime::default().install(&mut app);
-        app
+    fn app() -> TestApp {
+        TestApp::new(vec![])
     }
 
     fn assistant(calls: &[(&str, &str)]) -> MessageSequence {

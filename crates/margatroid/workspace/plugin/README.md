@@ -10,35 +10,27 @@
 
 | 对象 | 在插件流程中的作用 |
 | --- | --- |
-| `WorkspacePlugin { root }` | 配置管理根并安装 STARTUP / UPDATE Systems |
+| `WorkspaceConfig { root }` | 指定工作区管理根 |
 | `CreateWorkspace` / `StartWorkspace` | 准备目录与连接，随后装配运行实体 |
 | `StartWorkspaceAgent<R, E>` | New / Existing 两种 Driver 启动请求 |
 | `ArchiveAgent` / `DeleteWorkspace` | 发起归档或 Workspace 生命周期清理 |
 | `WorkspacePendingWork` | 跟踪加载与创建，直到 World 完成装配 |
 | `WorkspaceUpdateContext` | 宿主注入的生命周期发布回调 |
 
-事件定义见 [core events](../core/src/events.rs)，安装入口见 [lib](src/lib.rs)。
+事件定义见 [core events](../core/src/events.rs)，调度顺序见 [Compose](../../compose/src/lib.rs)。
 
 ## 安装与创建请求
 
-`root` 要求绝对路径，每个 App 安装一次插件，安装时要求异步运行时已就绪。
+`root` 要求绝对路径，Compose 同时注入 WorkspacePendingWork 与运行时句柄。
 
 `AsyncRuntimeHandle::spawn` 提交失败时，任务释放所持凭证。扫描记录错误，创建和归档回复失败。删除任务提交失败时保留实体、数据库和目录，将状态改为 `Error` 并回复 `CloseFailed`。
 下例中的项目路径由调用方准备为实际目录，管理根与项目目录各自独立：
 
 ```rust
-use sekaio::Runtime;
-use sekaio::AsyncRuntime;
-use sekaio::App;
+// app is the host returned by compose::build_app.
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use workspace_core::CreateWorkspace;
-use workspace_plugin::WorkspacePlugin;
-
-let mut app = App::new();
-Runtime::default().install(&mut app);
-AsyncRuntime::install(&mut app);
-WorkspacePlugin { root: "/srv/margatroid/workspaces".into() }.install(&mut app);
 let (sender, receiver) = oneshot::channel();
 app.world().emit_event(CreateWorkspace {
     address: "/demo".into(),

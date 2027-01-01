@@ -7,10 +7,6 @@ fn driver_wait_host_request_does_not_block_workspace_task_mailbox() {
     std::fs::write(root.path().join("default.toml"), "[custom]\nvalue=1\n").unwrap();
     let mut app = app();
     let workspace = mount_workspace(&mut app, root.path());
-    app.add_system(
-        Runtime::UPDATE,
-        sekaio::system(agent_fixture).on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
-    );
     let driver = tool(
         root.path(),
         "driver-mailbox",

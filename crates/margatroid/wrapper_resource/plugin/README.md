@@ -9,7 +9,7 @@
 
 | 对象 | 用途 |
 | --- | --- |
-| `WrapperResourcePlugin` | 公开插件入口，配置 schedule 与脚本读取预算 |
+| `WrapperImportConfig` | 配置脚本读取预算 |
 | `ImportWrapper` | core 提供的导入事件和唯一回复协议 |
 | `WrapperReadLimits` | `with_limits` 接受的脚本字节预算 |
 | `WrapperObserverFactory` | 装配方提供的 owner 列表和选择变化回调工厂 |
@@ -20,15 +20,11 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 展示真实异步流程：
 
-1. 创建 `App`，插入 `WrapperObserverFactory`，依次安装 `Runtime`、`AsyncRuntime`。
-2. 安装 `WrapperResourcePlugin`，创建 owner，准备绝对脚本路径和 alias。
+1. [Compose](../../compose/src/lib.rs) 提供 `WrapperObserverFactory`、`WrapperImportConfig` 与运行时句柄。
+2. 在 Update 登记 `wrapper_resource_system`，创建 owner，准备绝对脚本路径和 alias。
 3. 创建 oneshot channel，包装 sender 为 `Arc<Mutex<Option<_>>>`，构造 `ImportWrapper`。
 4. 调用 `world.emit_event(request)`，持续驱动 App 并接收最终结果。
 5. 成功后通过 owner 的 `Wrappers` 或 `wrapper_path` 取得登记路径。
-
-`new` / `default` 使用 `Runtime::UPDATE`，`with_schedule` 选择已存在的循环 schedule，
-`with_limits` 设置脚本预算。插件安装检查运行时、唯一安装和 schedule，配置错误触发断言。
-发布时创建 `Wrappers` 需要 `WrapperObserverFactory` Resource；装配方在处理请求前提供它。
 
 ## 校验与完成语义
 
@@ -51,7 +47,7 @@ Handler 从 World 取得 `AsyncRuntimeHandle` 和 `event_sender()`，直接 `spa
 
 ## 接口参考
 
-- [公开插件及安装检查](src/lib.rs)。
+- [公开系统及配置](src/lib.rs)。
 - [Handler](src/handler.rs)：worker、工厂绑定、发布、取消与回复守卫。
 - [System](src/system.rs)、[内部类型](src/types.rs)：事件路由与异步结果。
 - [真实异步导入测试](tests/imports.rs)：路径替换、失败保留、预算和 Entity generation。

@@ -2,7 +2,7 @@ use crate::{handler, types::*};
 use sekaio::World;
 
 #[sekaio::system(on(WorkspaceRootRequest))]
-pub(crate) fn workspace_root_system(world: &mut World) {
+pub fn workspace_root_system(world: &mut World) {
     use address::WorldAddressExt;
     use axum::http::StatusCode as Status;
     use workspace_core::{Workspace, WorkspaceState};
@@ -24,7 +24,7 @@ pub(crate) fn workspace_root_system(world: &mut World) {
 }
 
 #[sekaio::system(on(ModelRoutesLoaded))]
-pub(crate) fn model_routes_system(world: &mut World) {
+pub fn model_routes_system(world: &mut World) {
     use inference_core::{AgentInferenceConfig, ModelRoutes};
     let updates = world
         .event_reader::<ModelRoutesLoaded>()
@@ -47,7 +47,7 @@ pub(crate) fn model_routes_system(world: &mut World) {
 
 /// Cancel the active turn before execution and inference process this batch.
 #[sekaio::system(on(AbortTurnControl))]
-pub(crate) fn abort_control_system(world: &mut World) {
+pub fn abort_control_system(world: &mut World) {
     let requests = world
         .event_reader::<AbortTurnControl>()
         .into_iter()
@@ -61,18 +61,27 @@ pub(crate) fn abort_control_system(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sekaio::{AsyncRuntime, Reply, Runtime, WorldEventExt};
-    use axum_plugin::{AxumHandle, AxumPlugin};
+    use crate::test_runtime::TestApp;
+    use axum_core::AxumHandle;
     use inference_core::{ModelConfigFile, ModelRoutes};
+    use sekaio_async_runtime_core::Reply;
+    use sekaio_runtime_core::WorldEventExt;
     use std::time::Duration;
 
-    fn app() -> sekaio::App {
-        let mut app = sekaio::App::new();
+    fn app() -> TestApp {
+        let mut pre = sekaio::Schedule::new(sekaio_runtime_core::PreUpdate);
+        pre.add_system(workspace_root_system)
+            .add_system(model_routes_system)
+            .add_system(abort_control_system);
+        let mut app = TestApp::new(vec![pre]);
         let bind = "127.0.0.1:0".parse().unwrap();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        AxumPlugin::new(bind).install(&mut app);
-        app.world_mut().insert_resource(Clients::default());
+        app.world_mut().insert_resource(AxumHandle::new());
+        let clients = Clients::default();
+        let bindings = crate::sync_bindings(clients.clone());
+        app.world_mut().insert_resource(bindings.workspace_binding);
+        app.world_mut().insert_resource(bindings.workspace);
+        app.world_mut().insert_resource(bindings.agent);
+        app.world_mut().insert_resource(clients);
         app.world_mut()
             .insert_resource(execution_core::ExecutionGateway::new(|_| unreachable!()));
         app.world_mut().insert_resource(
@@ -82,10 +91,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dto_registers_root_lookup_and_route_projection() {
+    async fn dto_handles_root_lookup_and_route_projection() {
         let mut app = app();
         app.world_mut().insert_resource(ModelRoutes::default());
-        crate::DtoPlugin.install(&mut app);
+        let _router = crate::router(app.world_mut());
         let (reply, mut root) = Reply::channel();
         app.world().send_event(WorkspaceRootRequest {
             workspace: "/missing".into(),
@@ -104,9 +113,8 @@ mod tests {
         applied.try_recv().unwrap();
         let server = app.world().get_resource::<AxumHandle>().unwrap();
         server.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(3), server.wait_stopped())
+        tokio::time::timeout(Duration::from_secs(3), server.drain_work())
             .await
-            .unwrap()
             .unwrap();
     }
 
@@ -120,8 +128,14 @@ mod tests {
             || Box::pin(async { Ok(ModelRoutes::default()) }),
             |_| Box::pin(async { Ok(()) }),
         ));
-        crate::DtoPlugin.install(&mut app);
-        // Before startup the only queued event is the monitor's first projection.
+        let _router = crate::router(app.world_mut());
+        // Exercise projection even when the host cannot start a filesystem watcher.
+        let view = app
+            .world()
+            .get_resource::<crate::probes::ModelConfigView>()
+            .unwrap()
+            .clone();
+        let read = tokio::spawn(async move { view.read().await });
         tokio::time::timeout(Duration::from_secs(3), async {
             while app.world().event_snapshot().pending_event_count == 0 {
                 tokio::task::yield_now().await;
@@ -131,13 +145,15 @@ mod tests {
         .unwrap();
         let server = app.world().get_resource::<AxumHandle>().unwrap().clone();
         server.request_shutdown();
-        let runtime = app
-            .world_mut()
-            .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-            .unwrap();
-        runtime.begin_drain();
+        let error = tokio::time::timeout(Duration::from_secs(3), read)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, "Closed");
+        app.begin_drain();
         tokio::time::timeout(Duration::from_secs(3), async {
-            while !runtime.try_join().unwrap() {
+            while !app.try_join().unwrap() {
                 tokio::task::yield_now().await;
             }
         })

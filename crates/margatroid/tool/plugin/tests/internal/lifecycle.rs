@@ -5,7 +5,7 @@ use crate::test_support;
 use std::sync::{Arc, Mutex};
 
 use agent_core::AgentState;
-use sekaio::{App, AsyncRuntime, Runtime, World};
+use sekaio::{Schedule, World};
 use serde_json::json;
 use tokio::sync::oneshot;
 use tool_core::{ToolExecuteRequest, ToolTasks};
@@ -85,27 +85,53 @@ fn missing_agent_returns_an_aborted_correlated_result() {
 }
 
 #[test]
-fn installation_accepts_only_schedules_after_abort_processing() {
-    for schedule in [
-        Runtime::UPDATE,
-        Runtime::POST_UPDATE,
-        Runtime::PRE_UPDATE,
-        Runtime::STARTUP,
-        "custom",
-    ] {
-        let installed = std::panic::catch_unwind(|| {
-            let mut app = App::new();
-            Runtime::default().install(&mut app);
-            AsyncRuntime::install(&mut app);
-            if schedule == "custom" {
-                app.add_schedule(schedule);
-            }
-            ToolPlugin::new().with_schedule(schedule).install(&mut app);
+fn execution_runs_after_abort_processing_in_update_or_post_update() {
+    use agent_core::WorldAgentExt;
+    use sekaio_runtime_core::{PostUpdate, Update};
+
+    fn abort(world: &mut World) {
+        let request = world
+            .event_reader::<ToolExecuteRequest>()
+            .into_iter()
+            .next()
+            .unwrap()
+            .clone();
+        let ToolExecuteRequest::Registered { agent, .. } = request else {
+            unreachable!()
+        };
+        world.agent_abort_turn(agent, "turn").unwrap();
+    }
+
+    for schedule in [Schedule::new(Update), Schedule::new(PostUpdate)] {
+        let mut app = crate::tool_app::with_schedules(ToolPlugin::new(), schedule, |pre, _| {
+            pre.add_system(sekaio::system(abort).on::<ToolExecuteRequest>());
         });
+        let entity = app.world_mut().spawn();
+        app.world_mut().insert_resource(test_agent_context());
+        app.world_mut().insert_component(
+            entity,
+            test_support::agent(
+                "agent".into(),
+                entity,
+                AgentState::Running,
+                Some("turn".into()),
+                test_agent_context(),
+            ),
+        );
+        let (reply, mut result) = oneshot::channel();
+        app.world().emit_event(ToolExecuteRequest::Registered {
+            id: "task".into(),
+            agent: entity,
+            turn: Some("turn".into()),
+            call_id: "call".into(),
+            alias: "tool".into(),
+            arguments: json!({}),
+            reply: Arc::new(Mutex::new(Some(reply))),
+        });
+        app.tick();
         assert_eq!(
-            installed.is_ok(),
-            matches!(schedule, Runtime::UPDATE | Runtime::POST_UPDATE),
-            "schedule: {schedule}"
+            result.try_recv().unwrap().unwrap().content,
+            "Tool call aborted."
         );
     }
 }
@@ -122,10 +148,7 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
         (json!({"value": 1}), true, None),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        ToolPlugin::new().install(&mut app);
+        let mut app = crate::tool_app::new(ToolPlugin::new());
         let agent = app.world_mut().spawn();
         storage_fixture::mount(app.world_mut(), agent, root.path());
         app.world_mut().insert_component(
@@ -213,8 +236,6 @@ fn dynamic_admission_checks_schema_without_rechecking_recorded_owner() {
 }
 
 fn test_tasks() -> tool_core::ToolTasks {
-    let mut app = sekaio::App::new();
-    let _owner = app.world_mut().spawn();
     tool_core::ToolTasks::new()
 }
 

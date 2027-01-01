@@ -45,9 +45,8 @@ ConfigPlugin：全局配置安装插件
         行为：安装前同步读取并校验config.toml，失败返回错误。
     config(&self) -> &MargatroidConfig
         行为：借用已加载配置，供应用装配监听与日志设施。
-    impl ConfigPlugin
-        install(self, app: &mut App)
-            行为：仅将config插入World，重复安装触发panic；System与事件注册表保持原状。
+    into_config(self) -> MargatroidConfig
+        行为：把验证通过的配置移交 Compose。
 ```
 
 # handler

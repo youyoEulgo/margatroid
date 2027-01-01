@@ -7,33 +7,9 @@
 
 ## 核心入口
 
-- `AgentPlugin::new(sync)` 接收装配层提供的 `AgentUpdateContext`。
-- `with_schedule` 选择调度，默认使用 `Runtime::UPDATE`。
+- [Compose](../../compose/src/lib.rs) 提供 `AgentUpdateContext`，依次调度 `agent_close_system`、`stop_agent_system`、`start_agent_system`。
 - `StartAgent<AgentStorage>` 在当前调度帧创建完整 Agent 实体，回复 `AgentHandle`。
 - `StopAgent` 找到目标的实际创建任务，异步等待该任务及其绑定 Agent 清理完成。
-
-## 装配插件
-
-应用先安装两个运行时插件，再安装 AgentPlugin：
-
-```rust
-use agent_core::AgentUpdateContext;
-use agent_plugin::AgentPlugin;
-use sekaio::Runtime;
-use sekaio::AsyncRuntime;
-use sekaio::App;
-
-fn main() {
-    let mut app = App::new();
-    let updates = AgentUpdateContext::new(|_, _, _| vec![], |_, _| {});
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    AgentPlugin::new(updates).install(&mut app);
-}
-```
-
-示例使用空观察回调展示插件安装。生产装配中的回调负责公共信息和 UI 等来源观察，
-接入位置见 [compose](../../compose/src/lib.rs)。
 
 ## 提交创建请求
 
@@ -60,7 +36,7 @@ ToolTask，以及已打开的 AgentStorage。`StartAgent` 中的 `address` 使�
 
 ## 查阅与验证
 
-- [插件入口](src/lib.rs)：安装条件与系统注册。
+- [插件入口](src/lib.rs)：公开系统。
 - [请求处理](src/handler.rs)：创建校验、任务绑定、关闭和失败清理。
 - [生命周期测试](tests/lifecycle.rs)：完整接入、来源 worker 等待与关闭失败路径。
 - [领域导航](../README.md) 与 [设计](../DESIGN.md)。

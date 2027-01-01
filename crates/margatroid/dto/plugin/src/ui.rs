@@ -3,7 +3,7 @@ use agent_core::Agent;
 use agent_driver_core::{
     DriverUiBundle, DriverUiError, DriverUiState, open_driver_ui_watch, run_driver_ui_monitor,
 };
-use sekaio::AsyncRuntimeHandle;
+use sekaio_async_runtime_core::AsyncRuntimeHandle;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use client_core::ClientFrame;
 use sekaio::World;

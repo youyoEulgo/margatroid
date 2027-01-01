@@ -1,60 +1,20 @@
-use sekaio::Runtime;
 use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
-use axum_plugin::AppAxumExt;
-use sekaio::{App, Resource};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
 #[folder = "../../../ui/margatroid/dist"]
 struct UiAssets;
 
-pub struct UiPlugin {
-    schedule: String,
-}
-
-impl UiPlugin {
-    pub fn new() -> Self {
-        Self {
-            schedule: Runtime::UPDATE.to_owned(),
-        }
-    }
-
-    pub fn with_schedule(mut self, schedule: impl Into<String>) -> Self {
-        self.schedule = schedule.into();
-        self
-    }
-
-    pub fn router() -> Router {
-        Router::new()
-            .route("/", get(index_handler))
-            .route("/assets/{*path}", get(asset_handler))
-            .fallback(asset_handler)
-    }
-}
-
-impl Default for UiPlugin {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[derive(Resource)]
-pub struct UiPluginInstalled;
-
-impl UiPlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        if app.world().contains_resource::<UiPluginInstalled>() {
-            panic!("UiPlugin is already installed");
-        }
-        app.world_mut().insert_resource(UiPluginInstalled);
-        app.add_axum_routes(Self::router());
-    }
+pub fn router() -> Router {
+    Router::new()
+        .route("/", get(index_handler))
+        .route("/assets/{*path}", get(asset_handler))
+        .fallback(asset_handler)
 }
 
 async fn index_handler() -> Result<Response<Body>, StatusCode> {

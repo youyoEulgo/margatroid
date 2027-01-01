@@ -1,7 +1,6 @@
-use sekaio::{Runtime, WorldEventExt};
 use client_plugin::{
-    ClientDisconnected, ClientError, ClientFrame, ClientPlugin, ClientSelector, ClientSender,
-    Clients, ConnectionId, RegisterClient, RegisteredClient,
+    ClientDisconnected, ClientError, ClientFrame, ClientSelector, ClientSender, Clients,
+    ConnectionId, RegisterClient, RegisteredClient,
 };
 use sekaio::App;
 use std::collections::BTreeMap;
@@ -12,9 +11,13 @@ struct Harness {
 }
 impl Harness {
     fn new() -> Self {
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        ClientPlugin::default().install(&mut app);
+        let mut world = sekaio::World::new();
+        world.insert_resource(Clients::default());
+        let mut update = sekaio::Schedule::new("update");
+        update
+            .add_system(client_plugin::client_registration_system)
+            .add_system(client_plugin::client_disconnect_system);
+        let app = App::from_parts(world, vec![update]);
         Self {
             app,
             next: 0,
@@ -40,7 +43,7 @@ impl Harness {
         name: Option<&str>,
     ) -> Result<RegisteredClient, ClientError> {
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
-        self.app.world().send_event(RegisterClient {
+        self.app.world().emit_event(RegisterClient {
             id: id.into(),
             connection_id: connection,
             client_type: kind.into(),
@@ -53,7 +56,7 @@ impl Harness {
     }
     fn disconnect(&mut self, receiver: client_core::ClientReceiver, connection: ConnectionId) {
         drop(receiver);
-        self.app.world().send_event(ClientDisconnected {
+        self.app.world().emit_event(ClientDisconnected {
             connection_id: connection,
         });
         self.app.tick();
@@ -195,7 +198,7 @@ fn duplicate_names_are_atomic_and_disconnect_releases_the_name() {
     assert_eq!(harness.clients().registered(first).unwrap().name, "shared");
     assert!(harness.clients().registered(second).is_none());
     harness.disconnect(first_rx, first);
-    harness.app.world().send_event(ClientDisconnected {
+    harness.app.world().emit_event(ClientDisconnected {
         connection_id: first,
     });
     harness.app.tick();
@@ -239,7 +242,7 @@ fn cancelled_registration_reply_leaves_the_connection_unregistered() {
     let (receiver, connection) = harness.connect();
     let (sender, result) = tokio::sync::oneshot::channel();
     drop(result);
-    harness.app.world().send_event(RegisterClient {
+    harness.app.world().emit_event(RegisterClient {
         id: "cancelled".into(),
         connection_id: connection,
         client_type: "webui".into(),

@@ -1,4 +1,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[path = "support/tool_app.rs"]
+mod tool_app;
 
 #[path = "support/lifecycle.rs"]
 mod test_support;
@@ -14,8 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::AgentState;
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
+use sekaio::Entity;
 use serde_json::{json, Value};
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tool_core::{
     ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest, ToolExecuteResponse,
@@ -38,7 +43,7 @@ fn imported_entry(path: &std::path::Path) -> ToolEntry {
 }
 
 struct Fixture {
-    app: App,
+    app: TestApp,
     agent: Entity,
     root: tempfile::TempDir,
     configuration: ToolConfiguration,
@@ -51,7 +56,6 @@ impl Fixture {
 
     fn with_limits(limits: ToolExecutionLimits) -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let mut app = App::new();
         let runner = {
             use std::os::unix::fs::PermissionsExt;
             let home = root.path().join("application home");
@@ -80,12 +84,11 @@ impl Fixture {
             std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o700)).unwrap();
             runner
         };
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        ToolPlugin::new()
-            .with_runner_path(runner)
-            .with_limits(limits)
-            .install(&mut app);
+        let mut app = crate::tool_app::new(
+            ToolPlugin::new()
+                .with_runner_path(runner)
+                .with_limits(limits),
+        );
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()

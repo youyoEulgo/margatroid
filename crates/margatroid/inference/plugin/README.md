@@ -8,7 +8,7 @@ Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` �
 
 | 对象 | 职责 |
 | --- | --- |
-| `InferencePlugin` | `open(&Path)` 校验模型文件，`with_schedule` 选择运行阶段 |
+| `InferencePlugin` | `open(&Path)` 校验模型文件，返回 `routes` 和 `config_file` |
 | `ModelConfigFile` | 每次执行重读路由，提供读取和原子替换闭包 |
 | `ApiAdapter` | 按 provider/API 组合选择具体请求处理器及解码器 |
 | `ProviderFragment` | 正文、思考、工具参数、usage 和终态的单一通道材料 |
@@ -19,25 +19,17 @@ Agent 创建时同步挂载 `ActiveInference::default()`。`inference_system` �
 
 ## 装配与模型文件
 
-安装顺序及公开调用如下，执行环境使用 Tokio，模型文件路径由应用提供。
+Compose 负责准备运行时句柄、`client_core::Clients` 和调度，在 `PreUpdate` 中止控制之后的 `Update` 或 `PostUpdate` 注册系统。
 
 ```rust
-use sekaio::Runtime;
-use sekaio::AsyncRuntime;
-use sekaio::App;
-use inference_plugin::InferencePlugin;
-use std::path::Path;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    InferencePlugin::open(Path::new("models.toml"))?.install(&mut app);
-    Ok(())
-}
+let config = inference_plugin::InferencePlugin::open(path)?;
+let http = inference_plugin::HttpRuntime::new(&world);
+world.insert_resource(config.config_file);
+world.insert_resource(config.routes);
+world.insert_resource(inference_plugin::input_preparation());
+world.insert_resource(http);
+update.add_system(inference_plugin::inference_system);
 ```
-
-默认 schedule 为 `UPDATE`，支持 `UPDATE`、`POST_UPDATE`，二者均在 `PRE_UPDATE` 中止控制之后执行。插件按一次安装配置并检查运行资源及推理 schedule。
 
 ```toml
 [[models]]

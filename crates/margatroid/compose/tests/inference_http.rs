@@ -1,4 +1,7 @@
 mod common;
+#[path = "common/plan.rs"]
+mod plan;
+use sekaio::Entity;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -10,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::AgentState;
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use inference_core::{
     ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
     InferenceParameters, InferenceRequest, InferenceResponse, InferenceStopReason,
@@ -151,7 +153,7 @@ fn trace(format: &str) -> String {
 }
 
 struct Fixture {
-    app: App,
+    app: plan::Host,
     agent: Entity,
     root: tempfile::TempDir,
     frames: client_core::ClientReceiver,
@@ -185,13 +187,24 @@ impl Fixture {
             "private-test-key"
         };
         std::fs::write(&config, format!("[[models]]\nid='route'\nmodel='upstream-model'\nprovider='{provider}'\napi_type='{api_type}'\nbase_url='{url}'\napi_key='{api_key}'\ncontext_window='128k'\n{provider_config}\n")).unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        InferencePlugin::open(&config).unwrap().install(&mut app);
+        let mut app = plan::Plan::new();
+        app.inference(&config);
         if dto {
-            axum_plugin::AxumPlugin::bind("127.0.0.1:0".parse().unwrap()).install(&mut app);
-            client_plugin::ClientPlugin::new().install(&mut app);
+            app.startup.add_system(axum_plugin::start_axum_system);
+            app.update
+                .add_system(axum_plugin::axum_result_system)
+                .add_system(client_plugin::client_registration_system)
+                .add_system(client_plugin::client_disconnect_system);
+            let clients = client_core::Clients::default();
+            let bindings = dto_plugin::sync_bindings(clients.clone());
+            let world = app.world_mut();
+            world.insert_resource(clients);
+            world.insert_resource(bindings.workspace_binding);
+            world.insert_resource(bindings.workspace);
+            world.insert_resource(bindings.agent);
+            world.insert_resource(bindings.models);
+            world.insert_resource(bindings.wrappers);
+            world.insert_resource(dto_plugin::TaskSyncInstaller(bindings.tasks));
             app.world_mut().insert_resource(
                 config_core::MargatroidConfig::new(
                     "127.0.0.1:0".parse().unwrap(),
@@ -200,8 +213,10 @@ impl Fixture {
                 )
                 .unwrap(),
             );
-            execution_plugin::ExecutionPlugin::new().install(&mut app);
-            dto_plugin::DtoPlugin::new().install(&mut app);
+        }
+        app.execution();
+        if dto {
+            app.http(false);
         }
         let (frames_sender, frames) = client_core::ClientSender::channel(256);
         if !dto {
@@ -250,7 +265,7 @@ impl Fixture {
         app.world_mut()
             .insert_component(agent, ActiveInference::default());
         Self {
-            app,
+            app: app.finish(),
             agent,
             root,
             frames,
@@ -353,7 +368,6 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     let mut fixture = Fixture::new(&server.url, "openai", "chat_completions");
     let target = fixture.agent;
     let config = fixture.request("params").0.config;
-    execution_plugin::ExecutionPlugin::new().install(&mut fixture.app);
     let storage = storage_core::open_storage(
         &fixture.root.path().join("typed.sqlite"),
         &fixture.root.path().join("setting.toml"),
@@ -383,7 +397,7 @@ fn typed_inference_reaches_streaming_provider_without_text_commands() {
     fixture
         .app
         .world()
-        .get_resource::<sekaio::AsyncRuntimeHandle>()
+        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let source = ExecutionSource::Entity {
@@ -1281,8 +1295,8 @@ fn address_only_state_and_streams_preserve_target_through_vm_restart() {
         if let Some(address) = fixture
             .app
             .world()
-            .get_resource::<axum_plugin::AxumHandle>()
-            .and_then(axum_plugin::AxumHandle::local_address)
+            .get_resource::<axum_core::AxumHandle>()
+            .and_then(axum_core::AxumHandle::local_address)
         {
             break address;
         }
@@ -1828,7 +1842,7 @@ fn model_configuration_api_reads_replaces_and_syncs_external_edits_without_agent
         if let Some(address) = fixture
             .app
             .world()
-            .get_resource::<axum_plugin::AxumHandle>()
+            .get_resource::<axum_core::AxumHandle>()
             .unwrap()
             .local_address()
         {

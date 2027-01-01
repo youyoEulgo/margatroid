@@ -15,7 +15,7 @@
 
 | 对象 | 接入与生命周期职责 |
 | --- | --- |
-| `LuaRuntimePlugin` | 配置调度与 VM 预算，安装启停、退出和日志回合查询系统 |
+| `InstalledRuntime` / `VmThreads` | 保存已验证的 VM 预算与线程监督状态 |
 | `LuaRuntimeConfig` | 保存内存、源码、启动等待与 hook 配置 |
 | `StartDriverLuaVm` | 传入 owner、workspace、程序、环境及启动回复端 |
 | `DriverLuaVmInstance` | 用完整 owner Entity 和 start_id 标识一次启动 |
@@ -26,19 +26,17 @@
 ## 从应用安装到启动回复
 
 完整应用安装见 [运行测试](tests/runtime.rs) 的 `Fixture::new`：
-先安装 `Runtime` 和 `AsyncRuntime`，
-随后使用下面的公开入口安装独立 VM 处理：
+Compose 准备运行时句柄，在组装 App 前插入资源并注册系统：
 
 ```rust
-use sekaio::App;
-use lua_runtime_plugin::{LuaRuntimeConfig, LuaRuntimePlugin};
+use lua_runtime_plugin as lua;
 
-fn install_lua_runtime(app: &mut App) {
-    LuaRuntimePlugin::new()
-        .with_config(LuaRuntimeConfig::default())
-        .unwrap()
-        .install(app);
-}
+world.insert_resource(lua::VmThreads::default());
+world.insert_resource(lua::InstalledRuntime::new(config)?);
+update.add_system(lua::stop_driver_lua_vm_system);
+update.add_system(lua::start_driver_lua_vm_system);
+update.add_system(lua::driver_lua_vm_exit_system);
+update.add_system(lua::lookup_driver_turn_system);
 ```
 
 调用方建立实际 owner 与 Workspace，安装 `LuaServices`，再发送 `StartDriverLuaVm`。
@@ -62,7 +60,7 @@ fn install_lua_runtime(app: &mut App) {
 内部 Tokio 任务返回原领域 Result，
 监督者通过 `RuntimeEventSender` 发送私有 `StartResult` / `StopResult` 事件，原启停 System 读取并回复。
 内部任务 panic/cancel 的 `JoinError` 转为 `CleanupFailed`，保留实例和原 reply；启动失败取消并等待停止清理，停止失败等待线程 join。
-日志通过 `Reply::channel()` 创建一次回复，发送私有事件 `LookupDriverTurn`。系统核对 owner 和 start_id，再读取 Agent 当前 turn；实例已失效或 Agent 缺失 时返回 `None`。等待回复和排空运行时期间须驱动 `with_schedule` 指定的调度。
+日志通过 `Reply::channel()` 创建一次回复，发送私有事件 `LookupDriverTurn`。系统核对 owner 和 start_id，再读取 Agent 当前 turn；实例已失效或 Agent 缺失 时返回 `None`。等待回复和排空运行时期间须驱动 注册这些系统的调度。
 
 ## 业务身份怎样保留
 

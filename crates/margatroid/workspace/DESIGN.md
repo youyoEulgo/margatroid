@@ -60,16 +60,13 @@ WorkspaceWorkToken：core公开句柄，内部实现私有
 
 公开，定义于workspace_plugin：
 ```text
-WorkspacePlugin：工作区插件
-    root: PathBuf--插件安装时提供的Workspace目录根路径
-    impl WorkspacePlugin
-        install(self, app: &mut App)
-            行为：校验root为绝对路径，写入独立的WorkspaceConfig及WorkspacePendingWork资源，依次注册：
+Compose 根据绝对路径创建 WorkspaceConfig，并注入 WorkspacePendingWork，依次调度：
                 STARTUP: #[sekaio::system(always)] load_workspace_system
                 UPDATE: #[sekaio::system(on(CreateWorkspace))] create_workspace_system
                 UPDATE: #[sekaio::system(on(StartWorkspace, WorkspaceWorkCompleted))] start_workspace_system
                 UPDATE: #[sekaio::system(on(WorkspaceCleanupResult, DeleteWorkspace))] delete_workspace_system
                 UPDATE: #[sekaio::system(on(StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>))] start_agent_system
+                UPDATE: upgrade_database_system
                 UPDATE: #[sekaio::system(on(ArchiveAgent))] archive_agent_system
 ```
 
@@ -412,9 +409,7 @@ WorkspaceErrorKind：Clone
 # 持有关系
 
 ```text
-WorkspacePlugin
-└── root: PathBuf
-
+Compose 提供以下初始化资源：
 World
 ├── WorkspaceConfig（Resource）
 │   └── root: PathBuf

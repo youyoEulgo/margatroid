@@ -21,16 +21,14 @@ System列出处理事件、提交任务、产出事件及回复；实施状态�
 
 公开：
 ```text
-DtoPlugin：零字段，Default
-    new() -> Self
-    install(self, app: &mut App)
-            行为：检查Runtime/AsyncRuntime/Axum及MargatroidConfig，复用World唯一Clients；存在的typed绑定须与该槽位一致。
+router(world: &mut World) -> axum::Router
+    行为：读取 AxumHandle、MargatroidConfig 和共享 Clients，构造路由，交给 Compose 合并。
                 取得装配层提供的WorkspaceUpdateContext与AgentUpdateContext，复用World唯一Clients，初始化公共视图和SyncObservations；存在ModelConfigFile时安装其原有来源监控。
                 对安装前已有实体初始化一次探针来源；后续只由实际Installed、SourcesInstalled、Changed、Closing及Removed回调驱动。
                 workspace.res和workspace.sync均从登记的database投影version、current_version和status；未知状态按unavailable输出。
                 Workspace登记仅来自workspace_core数据库确认提交通知；Workspace初始化System负责目录加载，workspace.yaml属于定义文件。
                 注册GET /ws、POST /agent-package/{action}及GET/HEAD /{workspace}/{*path}；文件handler复用既有ingress、AxumLifetime及RuntimeEventSender，业务System及公共事件保持原样。
-                DtoState.events直接使用world.event_sender()；插件依次注册：
+                DtoState.events直接使用world.event_sender()；Compose 依次调度：
                 PRE_UPDATE: #[sekaio::system(on(WorkspaceRootRequest))] workspace_root_system
                 PRE_UPDATE: #[sekaio::system(on(ModelRoutesLoaded))] model_routes_system
                 PRE_UPDATE: #[sekaio::system(on(AbortTurnControl))] abort_control_system

@@ -1,21 +1,20 @@
-use sekaio::{AsyncRuntimeHandle, World, WorldEventExt};
+use sekaio::World;
+use sekaio_async_runtime_core::AsyncRuntimeHandle;
+use sekaio_runtime_core::WorldEventExt;
 
-use crate::types::{AxumBind, AxumContext, AxumFinished, AxumStarted};
-use crate::{AxumHandle, AxumRoutes};
+use crate::types::{AxumContext, AxumFinished, AxumStarted};
+use crate::AxumServer;
 
 #[sekaio::system(always)]
-pub(crate) fn start_axum_system(world: &mut World) {
-    let router = world
-        .get_resource_mut::<AxumRoutes>()
-        .unwrap()
-        .router
-        .take()
-        .unwrap();
-    let handle = world.get_resource::<AxumHandle>().unwrap().clone();
+pub fn start_axum_system(world: &mut World) {
+    let server = world.get_resource_mut::<AxumServer>().unwrap();
+    let router = server.router.take().expect("Axum already started");
+    let handle = server.handle.clone();
+    let bind = server.bind;
     let events = world.event_sender();
     let context = AxumContext {
         router,
-        bind: world.get_resource::<AxumBind>().unwrap().0,
+        bind,
         owner: Some(crate::handler::CompletionOwner(handle.clone())),
         handle,
         events: events.clone(),
@@ -34,10 +33,10 @@ pub(crate) fn start_axum_system(world: &mut World) {
 }
 
 #[sekaio::system(on(AxumStarted, AxumFinished))]
-pub(crate) fn axum_result_system(world: &mut World) {
-    let handle = world.get_resource::<AxumHandle>().unwrap();
+pub fn axum_result_system(world: &mut World) {
+    let handle = &world.get_resource::<AxumServer>().unwrap().handle;
     for started in world.event_reader::<AxumStarted>() {
-        *handle.address.write().unwrap() = Some(started.0);
+        handle.publish_address(started.0);
     }
     for result in world.event_reader::<AxumFinished>() {
         match &result.0 {

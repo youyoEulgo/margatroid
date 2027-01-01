@@ -4,16 +4,13 @@
 
 ## 接入静态页面
 
-应用完成 `AxumPlugin` 装配后，在首次 tick 前调用 `UiPlugin::new().install(&mut app)`。插件将页面 Router 合并到 HTTP 服务。服务装配顺序见 [axum_plugin 接入示例](../axum_plugin/README.md)。
-
-自行管理原生 Axum Router 时，调用 `merge` 合并页面路由：
+装配方在首次 tick 前使用 `merge` 合并页面路由，见 [axum_plugin 接入示例](../axum_plugin/README.md)。
 
 ```rust
 use axum::Router;
-use ui_plugin::UiPlugin;
 
 fn main() {
-    let router: Router = Router::new().merge(UiPlugin::router());
+    let router: Router = Router::new().merge(ui_plugin::router());
     let _application_routes = router;
 }
 ```

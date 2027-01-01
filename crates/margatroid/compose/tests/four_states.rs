@@ -1,8 +1,8 @@
 #![allow(dead_code, unused_imports)]
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
-use compose::{ApplicationOptions, build_app};
-use sekaio::{App, Entity};
+use compose::{ApplicationOptions, Margatroid as App, build_app};
+use sekaio::Entity;
 use execution_core::{HostAction, HostOutput, ExecutionSource, ExecutionGateway};
 use serde_json::{Value, json};
 use std::{

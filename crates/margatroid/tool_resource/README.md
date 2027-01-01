@@ -11,7 +11,7 @@
 | `ToolEntry` | 登记后的描述、schema、脚本路径及任务绑定信息 |
 | `Tools` | 实体上的 alias 集合与注册生命周期凭证 |
 | `ImportTool` | 携带 owner、路径、取消令牌和回复端的导入请求 |
-| `ToolResourcePlugin` | 调度异步文件校验并发布登记结果 |
+| `tool_resource_system` | 调度异步文件校验并发布登记结果 |
 
 一个工具目录包含以下文件：
 
@@ -29,7 +29,7 @@ Lua 文本属于本次读取结果，执行流程由 [Tool 领域](../tool/READM
 ## 最小调用流程
 
 1. 调用入口解析资源地址，准备存活实体、合法 alias 与绝对入口路径。
-2. 安装运行时和 `ToolResourcePlugin`，发送 `ImportTool`。
+2. 安装运行时和 `tool_resource_system`，发送 `ImportTool`。
 3. plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。提交失败时回复 `WorkerFailed`；受理后由 blocking worker 调用 `read_tool`，交回规范脚本路径、描述和 schema。
 4. ECS 结果入口复核 owner 与取消状态，通过 `Tools::insert` 原子登记，再回复 `Result<(), ToolResourceError>`。
 5. 使用方通过 `WorldToolResourceExt::tool_entry` 或 `Tools::get` 取得定义。

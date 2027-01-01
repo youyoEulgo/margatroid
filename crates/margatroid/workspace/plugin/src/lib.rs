@@ -1,38 +1,11 @@
 mod handler;
 mod system;
 mod types;
-use sekaio::{App, AsyncRuntimeHandle, Runtime};
-use std::path::PathBuf;
-use workspace_core::WorkspaceConfig;
 
-pub struct WorkspacePlugin {
-    pub root: PathBuf,
-}
-impl WorkspacePlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        assert!(self.root.is_absolute(), "Workspace root must be absolute");
-        assert!(
-            !app.world().contains_resource::<WorkspaceConfig>(),
-            "WorkspacePlugin already installed"
-        );
-        assert!(
-            app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntime required"
-        );
-        app.world_mut()
-            .insert_resource(WorkspaceConfig { root: self.root });
-        app.world_mut()
-            .insert_resource(workspace_core::WorkspacePendingWork::default());
-        app.add_system(Runtime::STARTUP, system::load_workspace_system)
-            .add_system(Runtime::UPDATE, system::create_workspace_system)
-            .add_system(Runtime::UPDATE, system::start_workspace_system)
-            .add_system(Runtime::UPDATE, system::delete_workspace_system)
-            .add_system(Runtime::UPDATE, system::start_agent_system)
-            .add_system(Runtime::UPDATE, system::upgrade_database_system)
-            .add_system(Runtime::UPDATE, system::archive_agent_system);
-    }
-}
+pub use system::{
+    archive_agent_system, create_workspace_system, delete_workspace_system, load_workspace_system,
+    start_agent_system, start_workspace_system, upgrade_database_system,
+};
 
 /// Attach the storage policy before publishing a workspace to clients.
 pub fn install_database_inspector(

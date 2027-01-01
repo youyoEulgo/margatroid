@@ -16,7 +16,7 @@ World、网络适配与异步领域观察共享同一个 `Clients` 槽位，
 ## 一次连接的生命周期
 
 网络入口先调用 `Clients::allocate`，取得连接标识、接收器和取消令牌。
-`ClientPlugin` 接收 `RegisterClient`，校验 `webui` 类型和名称，
+`client_registration_system` 接收 `RegisterClient`，校验 `webui` 类型和名称，
 将身份写入共享注册表。身份在登记后固定，系统随后初始化符合条件的当前状态来源。
 
 业务更新通过同一 Clients 选择身份并入队；writer 从 receiver 取出消息后写入传输。

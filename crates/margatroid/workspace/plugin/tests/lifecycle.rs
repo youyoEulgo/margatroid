@@ -1,6 +1,10 @@
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
 use address::WorldAddressExt;
 use agent_core::Agent;
-use sekaio::{App, AsyncRuntime, Entity, Reply, Resource, Runtime, World, WorldEventExt};
+use sekaio::{Entity, Resource, Schedule, World};
+use sekaio_async_runtime_core::Reply;
+use sekaio_runtime_core::WorldEventExt;
 use serde_json::json;
 use std::{
     fs,
@@ -11,13 +15,13 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use test_runtime::TestApp;
 use tokio::sync::{oneshot, watch};
 use tool_core::{
     TaskFinish, ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse,
     ToolExecutionLimits, ToolTaskHandle, ToolTasks,
 };
 use workspace_core::*;
-use workspace_plugin::WorkspacePlugin;
 
 #[derive(Default)]
 struct Captured(Vec<ToolExecuteRequest>);
@@ -51,23 +55,34 @@ fn despawn_fake_agents(world: &mut World) {
         let _ = request.reply.send(());
     }
 }
-fn app(root: &Path) -> App {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(
-        Runtime::UPDATE,
-        sekaio::system(despawn_fake_agents).on::<DespawnFakeAgent>(),
-    );
-    AsyncRuntime::install(&mut app);
+fn app(root: &Path) -> TestApp {
+    let mut startup = Schedule::new(sekaio_runtime_core::Startup);
+    startup.add_system(workspace_plugin::load_workspace_system);
+    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    update
+        .add_system(sekaio::system(despawn_fake_agents).on::<DespawnFakeAgent>())
+        .add_system(workspace_plugin::create_workspace_system)
+        .add_system(workspace_plugin::start_workspace_system)
+        .add_system(workspace_plugin::delete_workspace_system)
+        .add_system(workspace_plugin::start_agent_system)
+        .add_system(workspace_plugin::upgrade_database_system)
+        .add_system(workspace_plugin::archive_agent_system)
+        .add_system(sekaio::system(capture_tools).on::<ToolExecuteRequest>());
+    let mut app = TestApp::new(vec![startup, update]);
     app.world_mut().insert_resource(Captured::default());
-    WorkspacePlugin { root: root.into() }.install(&mut app);
-    app.add_system(
-        Runtime::UPDATE,
-        sekaio::system(capture_tools).on::<ToolExecuteRequest>(),
-    );
+    app.world_mut()
+        .insert_resource(WorkspaceConfig { root: root.into() });
+    app.world_mut()
+        .insert_resource(WorkspacePendingWork::default());
     app
 }
-fn until(app: &mut App, mut condition: impl FnMut(&App) -> bool) {
+#[test]
+#[should_panic(expected = "Workspace root must be absolute")]
+fn startup_rejects_relative_root() {
+    app(Path::new("relative")).tick();
+}
+
+fn until(app: &mut TestApp, mut condition: impl FnMut(&TestApp) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !condition(app) {
         app.tick();
@@ -75,7 +90,7 @@ fn until(app: &mut App, mut condition: impl FnMut(&App) -> bool) {
         assert!(Instant::now() < deadline, "Workspace test timed out");
     }
 }
-fn receive<T>(app: &mut App, rx: &mut oneshot::Receiver<T>) -> T {
+fn receive<T>(app: &mut TestApp, rx: &mut oneshot::Receiver<T>) -> T {
     let mut value = None;
     until(app, |_| match rx.try_recv() {
         Ok(v) => {
@@ -116,7 +131,7 @@ fn disk_workspace(root: &Path, name: &str, project: &Path) -> WorkspaceDatabase 
     )
     .unwrap()
 }
-fn loaded(app: &mut App, node: &str) -> Entity {
+fn loaded(app: &mut TestApp, node: &str) -> Entity {
     until(app, |app| app.world().entity_by_address(node).is_ok());
     app.world().entity_by_address(node).unwrap()
 }
@@ -193,7 +208,7 @@ fn install_task(
     handle
 }
 fn bind_fake_agent(
-    app: &mut App,
+    app: &mut TestApp,
     workspace: Entity,
     parent: Entity,
     task: &ToolTaskHandle,
@@ -208,19 +223,20 @@ fn bind_fake_agent(
         Agent::new(workspace, parent, id.into(), "/project".into()),
     );
     let sender = app.world().event_sender();
-    let binding = task.bind_child(
-        entity,
-        Arc::new(move || {
-            let sender = sender.clone();
-            Box::pin(async move {
-                let (reply, rx) = Reply::channel();
-                sender.send_event(DespawnFakeAgent { entity, reply });
-                rx.await
-                    .map_err(|e| ToolError::new(ToolErrorKind::CleanupFailed, e.to_string()))
-            })
-        }),
-    )
-    .unwrap();
+    let binding = task
+        .bind_child(
+            entity,
+            Arc::new(move || {
+                let sender = sender.clone();
+                Box::pin(async move {
+                    let (reply, rx) = Reply::channel();
+                    sender.send_event(DespawnFakeAgent { entity, reply });
+                    rx.await
+                        .map_err(|e| ToolError::new(ToolErrorKind::CleanupFailed, e.to_string()))
+                })
+            }),
+        )
+        .unwrap();
     app.world_mut().insert_component(entity, binding);
     entity
 }
@@ -288,7 +304,10 @@ fn create_prepares_database_then_starts_entity_and_replies_original_once() {
     assert_eq!(workspace.database.metadata().unwrap().address, "/created");
     assert_eq!(
         workspace.database.path(),
-        root.path().join("created/workspace.sqlite").canonicalize().unwrap()
+        root.path()
+            .join("created/workspace.sqlite")
+            .canonicalize()
+            .unwrap()
     );
     assert!(workspace.database.list_agents().unwrap().is_empty());
     assert_eq!(
@@ -465,7 +484,10 @@ fn existing_child_start_uses_recorded_parent_entity() {
     let mut app = app(root.path());
     let workspace = loaded(&mut app, "/demo");
     let parent = app.world_mut().spawn();
-    let address = app.world_mut().register_address(parent, "/demo/parent").unwrap();
+    let address = app
+        .world_mut()
+        .register_address(parent, "/demo/parent")
+        .unwrap();
     app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
@@ -507,7 +529,10 @@ fn archive_waits_actual_parent_task_then_moves_files_and_updates_registry() {
         .database
         .clone();
     let parent = app.world_mut().spawn();
-    let address = app.world_mut().register_address(parent, "/demo/parent").unwrap();
+    let address = app
+        .world_mut()
+        .register_address(parent, "/demo/parent")
+        .unwrap();
     app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
@@ -838,7 +863,10 @@ fn archive_rejects_agent_whose_parent_disagrees_with_registry() {
         .database
         .clone();
     let parent = app.world_mut().spawn();
-    let address = app.world_mut().register_address(parent, "/demo/other").unwrap();
+    let address = app
+        .world_mut()
+        .register_address(parent, "/demo/other")
+        .unwrap();
     app.world_mut().insert_component(parent, address);
     app.world_mut().insert_component(
         parent,
@@ -980,10 +1008,7 @@ fn draining_runtime_releases_work_and_rejects_mutations_without_deleting() {
     db.close().unwrap();
     let mut app = app(root.path());
     let workspace = loaded(&mut app, "/demo");
-    app.world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    app.begin_drain();
     let (sender, mut rx) = reply();
     app.world().emit_event(CreateWorkspace {
         address: "/new".into(),
@@ -1179,7 +1204,7 @@ fn old_agent_requires_explicit_offline_upgrade_before_driver_dispatch() {
             .clone()
     };
     assert_eq!(info().status, "upgrade_required");
-    let start = |app: &mut App| {
+    let start = |app: &mut TestApp| {
         let (reply, rx) = tool_reply();
         app.world().emit_event(StartWorkspaceAgent::Existing {
             workspace,
@@ -1191,7 +1216,7 @@ fn old_agent_requires_explicit_offline_upgrade_before_driver_dispatch() {
     let mut rx = start(&mut app);
     assert!(receive(&mut app, &mut rx).is_err());
     assert!(app.world().get_resource::<Captured>().unwrap().0.is_empty());
-    let upgrade = |app: &mut App, from_version, to_version| {
+    let upgrade = |app: &mut TestApp, from_version, to_version| {
         let (reply, mut rx) = reply();
         app.world().emit_event(UpgradeAgentDatabase {
             workspace,

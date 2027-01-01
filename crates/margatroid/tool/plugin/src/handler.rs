@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState};
-use sekaio::{AsyncRuntimeHandle, Entity, Event, Reply, RuntimeEventSender, World};
+use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
+use sekaio::{Entity, Event, World};
+use sekaio_runtime_core::RuntimeEventSender;
 use futures_util::{FutureExt, StreamExt};
 use mlua::{HookTriggers, Lua, LuaSerdeExt, Value as LuaValue, VmState};
 use serde::de::DeserializeOwned;
@@ -702,11 +704,8 @@ enum HostRequest {
     Message(Caller, String, ToolReply<crate::services::MessageRoute>),
     Logs(String, ToolReply<Vec<(AgentStorage, Value)>>),
 }
-pub(crate) fn install_host_requests(app: &mut sekaio::App) {
-    app.add_system(sekaio::Runtime::PRE_UPDATE, host_requests);
-}
 #[sekaio::system(on(HostEvent, CleanupToolTask))]
-fn host_requests(world: &mut World) {
+pub fn host_requests(world: &mut World) {
     let requests = world
         .event_reader::<HostEvent>()
         .into_iter()
@@ -3199,10 +3198,7 @@ fn parse_configuration(
 }
 
 #[cfg(test)]
-#[cfg(test)]
 fn test_tasks() -> tool_core::ToolTasks {
-    let mut app = sekaio::App::new();
-    let _owner = app.world_mut().spawn();
     tool_core::ToolTasks::new()
 }
 
@@ -3243,7 +3239,7 @@ mod world_sender_tests {
             .map(|(alias, entry)| (alias.clone(), entry.clone()))
             .collect()
     }
-    use sekaio::{App, AsyncRuntime, Runtime};
+    use crate::test_runtime::TestApp;
     use tool_core::ToolExecutionLimits;
     use workspace_core::WorkspaceState;
 
@@ -3428,12 +3424,12 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         }
     }
 
-    fn injection_fixture() -> (App, Arc<RuntimeEventSender>, ToolExecutionContext) {
-        use sekaio::WorldEventExt;
+    fn injection_fixture() -> (TestApp, Arc<RuntimeEventSender>, ToolExecutionContext) {
+        use sekaio_runtime_core::WorldEventExt;
 
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        super::install_host_requests(&mut app);
+        let mut pre = sekaio::Schedule::new(sekaio_runtime_core::PreUpdate);
+        pre.add_system(super::host_requests);
+        let mut app = TestApp::new(vec![pre]);
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -3529,7 +3525,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         (app, sender, context)
     }
 
-    async fn world_action<T>(app: &mut App, action: impl std::future::Future<Output = T>) -> T {
+    async fn world_action<T>(app: &mut TestApp, action: impl std::future::Future<Output = T>) -> T {
         tokio::pin!(action);
         loop {
             if let Some(result) = action.as_mut().now_or_never() {
@@ -3798,10 +3794,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
 
     #[test]
     fn draining_rejects_tool_launch_and_releases_its_reply() {
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        ToolPlugin::new().install(&mut app);
+        let mut app = crate::tool_app::new(ToolPlugin::new());
         let root = tempfile::tempdir().unwrap();
         let workspace = app.world_mut().spawn();
         let agent = app.world_mut().spawn();
@@ -3860,10 +3853,7 @@ emit({'type':'stopped','result':{'Ok':None},'cleanup_proven':True})
         app.world_mut().insert_component(agent, tasks.clone());
         let sender = Arc::downgrade(&app.world().get_resource::<crate::ToolRuntime>().unwrap().0);
         let (reply, mut receiver) = oneshot::channel();
-        app.world_mut()
-            .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-            .unwrap()
-            .begin_drain();
+        app.begin_drain();
         handle_tool_execute(
             app.world_mut(),
             ToolExecuteRequest::Registered {

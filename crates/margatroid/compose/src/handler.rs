@@ -1,7 +1,8 @@
+use crate::Margatroid;
 use crate::{ApplicationOptions, ComposeError, types::ApplicationParts};
-use axum_plugin::AxumPlugin;
 use config_core::LogLevel;
-use sekaio::{App, AsyncRuntime, Runtime};
+use sekaio::{App, World};
+use sekaio_runtime_core::WorldEventExt;
 use std::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
@@ -9,7 +10,11 @@ pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, 
     let resource_root = std::fs::canonicalize(&options.resource_root)
         .map_err(|e| ComposeError::new("resources", &options.resource_root, e.to_string()))?;
     if !resource_root.is_dir() {
-        return Err(ComposeError::new("resources", resource_root, "expected a resource directory"));
+        return Err(ComposeError::new(
+            "resources",
+            resource_root,
+            "expected a resource directory",
+        ));
     }
     let data_root = std::fs::canonicalize(&options.data_root)
         .map_err(|e| ComposeError::new("root", &options.data_root, e.to_string()))?;
@@ -31,7 +36,7 @@ pub(crate) fn prepare(options: &ApplicationOptions) -> Result<ApplicationParts, 
         .map_err(|e| ComposeError::new("config", &config_path, e.to_string()))?;
     let inference = inference_plugin::InferencePlugin::open(&models_path)
         .map_err(|e| ComposeError::new("inference", &models_path, e.to_string()))?;
-    let workspace = workspace_plugin::WorkspacePlugin {
+    let workspace = workspace_core::WorkspaceConfig {
         root: workspace_path,
     };
     Ok(ApplicationParts {
@@ -78,7 +83,7 @@ fn install_tracing(level: LogLevel, filter: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError> {
+pub(crate) fn assemble(parts: ApplicationParts) -> Result<Margatroid, ComposeError> {
     let ApplicationParts {
         options,
         config,
@@ -88,49 +93,60 @@ pub(crate) fn install(app: &mut App, parts: ApplicationParts) -> Result<(), Comp
     } = parts;
     install_tracing(config.config().log_level(), config.config().log_filter())
         .map_err(|e| ComposeError::new("config", options.data_root.join("config.toml"), e))?;
-    app.world_mut()
-        .insert_resource(address::ResourceRoots::new(&options.resource_root));
+    let mut world = World::new();
+    world.insert_resource(address::ResourceRoots::new(&options.resource_root));
     let clients = client_core::Clients::default();
     let bindings = dto_plugin::sync_bindings(clients.clone());
-    let agent_sync = bindings.agent.clone();
-    let task_sync = bindings.tasks.clone();
-    app.world_mut().insert_resource(bindings.workspace);
-    app.world_mut().insert_resource(bindings.workspace_binding);
-    app.world_mut().insert_resource(bindings.agent);
-    app.world_mut().insert_resource(bindings.models);
-    app.world_mut().insert_resource(bindings.wrappers);
-    app.world_mut()
-        .insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
-    app.world_mut().insert_resource(clients);
+    let task_sync = bindings.tasks;
+    world.insert_resource(bindings.workspace);
+    world.insert_resource(bindings.workspace_binding);
+    world.insert_resource(bindings.agent);
+    world.insert_resource(bindings.models);
+    world.insert_resource(bindings.wrappers);
+    world.insert_resource(dto_plugin::TaskSyncInstaller(task_sync.clone()));
+    world.insert_resource(clients);
     let bind = config.config().server_bind();
-    Runtime::default().install(app);
-    AsyncRuntime::install(app);
-    AxumPlugin::bind(bind).install(app);
-    config.install(app);
-    client_plugin::ClientPlugin::new().install(app);
-    tool_resource_plugin::ToolResourcePlugin::new().install(app);
-    wrapper_resource_plugin::WrapperResourcePlugin::new().install(app);
-    inference.install(app);
-    tool_plugin::ToolPlugin::new()
-        .with_task_observer(task_sync)
-        .with_runner_path(options.runner_path)
-        .with_limits(tool_limits)
-        .install(app);
-    storage_plugin::StoragePlugin::new().install(app);
-    lua_runtime_plugin::LuaRuntimePlugin::new().install(app);
-    execution_plugin::ExecutionPlugin::new().install(app);
-    agent_plugin::AgentPlugin::new(agent_sync).install(app);
-    workspace.install(app);
-    dto_plugin::DtoPlugin::new().install(app);
-    ui_plugin::UiPlugin::default().install(app);
-    Ok(())
+    world.insert_resource(config.into_config());
+    world.insert_resource(inference.config_file);
+    world.insert_resource(inference.routes);
+    world.insert_resource(workspace);
+    world.insert_resource(
+        lua_runtime_plugin::InstalledRuntime::new(Default::default())
+            .map_err(|e| ComposeError::new("lua", "", e.to_string()))?,
+    );
+
+    // These services capture the runtime event sender, not the host or its controller.
+    let mut app = Margatroid::build_with(world)
+        .map_err(|e| ComposeError::new("runtime", "", e.to_string()))?;
+    let world = app.world_mut();
+    world.insert_resource(inference_plugin::HttpRuntime::new(world));
+    bind_tools(
+        world,
+        tool_plugin::ToolPlugin::new()
+            .with_task_observer(task_sync)
+            .with_runner_path(options.runner_path)
+            .with_limits(tool_limits),
+    );
+    world.insert_resource(execution_plugin::execution_gateway(world));
+    let server = axum_core::AxumHandle::new();
+    world.insert_resource(server.clone());
+    let routes = dto_plugin::router(world).merge(ui_plugin::router());
+    world.insert_resource(axum_plugin::AxumServer::new(bind, routes, &server));
+    Ok(app)
 }
 
-pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeError> {
+pub(crate) fn bind_tools(world: &mut World, config: tool_plugin::ToolPlugin) {
+    let runtime = tool_plugin::ToolRuntime::new(world.event_sender());
+    world.insert_resource(runtime.lua_services());
+    world.insert_resource(runtime);
+    world.insert_resource(config);
+}
+
+async fn drain_business(app: &mut App) -> Result<axum_core::AxumHandle, ComposeError> {
     use workspace_core::{Workspace, WorkspaceState, WorkspaceUpdateContext, WorkspaceUpdateKind};
     let server = app
         .world()
-        .get_resource::<axum_plugin::AxumHandle>()
+        .get_resource::<axum_core::AxumHandle>()
         .ok_or_else(|| ComposeError::new("axum", "", "Axum service missing"))?
         .clone();
     server.request_shutdown();
@@ -173,7 +189,7 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
             let (tx, rx) = tokio::sync::oneshot::channel();
             let path = database.path().to_path_buf();
             app.world()
-                .get_resource::<sekaio::AsyncRuntimeHandle>()
+                .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
                 .unwrap()
                 .spawn(async move {
                     let mut failure = None;
@@ -236,34 +252,32 @@ pub(crate) async fn shutdown_application(app: &mut App) -> Result<(), ComposeErr
             && server.is_stopped()
             && app.world().event_snapshot().pending_event_count == 0
         {
-            let runtime = app
-                .world_mut()
-                .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-                .unwrap();
-            runtime.begin_drain();
-            loop {
-                let joined = app
-                    .world_mut()
-                    .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-                    .unwrap()
-                    .try_join()
-                    .map_err(|e| ComposeError::new("runtime", "", e.to_string()))?;
-                if app.world().event_snapshot().pending_event_count != 0 {
-                    app.tick();
-                } else if joined {
-                    break;
-                } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-            }
-            return server
-                .result()
-                .unwrap_or(Ok(()))
-                .map_err(|e| ComposeError::new("axum", "", e.to_string()));
+            return Ok(server);
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         app.tick();
     }
+}
+
+pub(crate) async fn shutdown_application(app: &mut Margatroid) -> Result<(), ComposeError> {
+    let server = drain_business(app).await?;
+    app.begin_drain();
+    loop {
+        let joined = app
+            .try_join()
+            .map_err(|e| ComposeError::new("runtime", "", e.to_string()))?;
+        if app.world().event_snapshot().pending_event_count != 0 {
+            app.tick();
+        } else if joined {
+            break;
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+    server
+        .result()
+        .unwrap_or(Ok(()))
+        .map_err(|e| ComposeError::new("axum", "", e.to_string()))
 }
 
 fn resolve_tool_limits(
@@ -399,5 +413,58 @@ mod tool_limit_tests {
                 matches!(resolve_tool_limits(&config), Err(config_core::ConfigError::InvalidToolLimit { field: actual, .. }) if actual == field)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+    use sekaio::{Schedule, system};
+    use std::sync::Arc;
+    use std::time::Duration;
+    struct Started;
+    impl sekaio::Event for Started {}
+    struct FollowUp;
+    impl sekaio::Event for FollowUp {}
+
+    #[tokio::test]
+    async fn shutdown_drains_startup_events_and_next_tick_follow_up() {
+        let mut startup = Schedule::new(sekaio_runtime_core::Startup);
+        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let trace = seen.clone();
+        startup.add_system(
+            system(move |world: &mut World| {
+                trace.lock().unwrap().push("startup");
+                world.emit_event(Started);
+            })
+            .always(),
+        );
+        startup.add_system(
+            system(|_: &mut World| panic!("started event reached startup")).on::<Started>(),
+        );
+        let trace = seen.clone();
+        update.add_system(
+            system(move |world: &mut World| {
+                trace.lock().unwrap().push("started");
+                world.emit_event(FollowUp);
+            })
+            .on::<Started>(),
+        );
+        let trace = seen.clone();
+        update.add_system(
+            system(move |_: &mut World| trace.lock().unwrap().push("follow-up")).on::<FollowUp>(),
+        );
+        let mut world = World::new();
+        let server = axum_core::AxumHandle::new();
+        server.complete(Ok(()));
+        world.insert_resource(server);
+        let mut app = App::from_parts(world, vec![startup, update]);
+        tokio::time::timeout(Duration::from_secs(3), drain_business(&mut app))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["startup", "started", "follow-up"]);
+        assert_eq!(app.world().event_snapshot().pending_event_count, 0);
     }
 }

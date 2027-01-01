@@ -10,7 +10,7 @@ Agent 迁移走 `POST /agent-package/{export,inspect,import}`。请求带 `X-Mar
 
 `PRE_UPDATE` 依次注册 `WorkspaceRootRequest`、`ModelRoutesLoaded`、`AbortTurnControl` 的处理系统。连接处理函数转换普通 WebSocket 请求，`DtoPayload` 仅在 Server 内使用，ECS 队列接收领域事件。
 
-完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。自定义装配和集成测试先准备运行调度、异步运行时、Axum 服务、配置及客户端集合，再依次安装 `ExecutionPlugin` 和 `DtoPlugin::new()`。DTO 安装时通过 World 取得 `execution_core::ExecutionGateway`，只依赖该网关接口。
+完整后端通过 [compose::build_app](../../compose/README.md) 装配本插件。调用 `dto_plugin::router(&mut world)` 前插入运行时句柄、`axum_core::AxumHandle`、配置、客户端集合、同步绑定和 `execution_core::ExecutionGateway`。该函数初始化私有监控并返回路由，由装配方合并。
 
 领域写入使用同一批同步绑定。装配方可先创建绑定，再把各字段交给对应领域：
 
@@ -28,7 +28,7 @@ let workspace_updates = bindings.workspace;
 
 ## 入口与职责
 
-`DtoPlugin` 安装 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把网络地址解析为包含代际的实体，绑定后异步调用网关。地址复用后，旧请求仍绑定原实体。
+`router` 提供 `/ws` 和 Workspace 文件路由。连接处理函数从共享 `Clients` 核验身份，用只读 `AddressIndex` 把网络地址解析为包含代际的实体，绑定后异步调用网关。地址复用后，旧请求仍绑定原实体。
 
 每个请求只派发一个动作。消息、Block、配置、模型、运行时 wrapper 选择、回合、Driver 输入和工具导入走 `HostAction`。`agent.message.send` 整批提交 User，`agent.driver.send` 原样提交一个 JSON 值。配置全文读写原样转发 `ConfigRead`、`ConfigUpdate { content, revision }`。`SetWrapper(alias)` 只更新运行时选择。
 
@@ -46,7 +46,7 @@ let workspace_updates = bindings.workspace;
 
 | 接口 | 用途 |
 | --- | --- |
-| `DtoPlugin::new` | 创建HTTP与WebSocket接入插件 |
+| `router` | 创建HTTP与WebSocket路由 |
 | `sync_bindings` | 为同一Clients集合创建领域同步能力 |
 | `agent_sync_context` | 创建Agent状态更新上下文 |
 | `workspace_sync_binding` | 关联Workspace更新与登记快照 |
@@ -81,7 +81,7 @@ Agent 操作和 Driver UI 查询成功时直接交付强类型响应。Block 读
 
 ## 查阅实现
 
-- [插件安装与公开绑定](src/lib.rs)
+- [路由与公开绑定](src/lib.rs)
 - [请求受理](src/system.rs)、[网络处理](src/handler.rs)
 - [状态探针](src/probes.rs)、[Workspace来源](src/workspaces.rs)
 - [记录同步](src/records.rs)、[UI资源读取](src/ui.rs)

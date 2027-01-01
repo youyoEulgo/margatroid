@@ -11,34 +11,36 @@ Agent 和 Workspace 在创建实体时同步挂载 `ToolTasks::new()`。`tool_ex
 
 | 对象 | 作用 |
 | --- | --- |
-| `ToolPlugin` | 配置执行调度、runner 路径、预算和任务观察者 |
+| `ToolPlugin` | 配置 runner 路径、预算和任务观察者 |
 | `ToolExecuteRequest` | 通过 `Registered` 或 `Path` 提交一次调用 |
 | `ToolTasks` | 调用宿主持有的活动任务集合 |
 | `ToolExecutionLimits` | 配置 VM 内存与输出窗口 |
 | `TaskObserverBinder` | 任务集合初始化时安装观察能力 |
 | `LuaServices` | 使用执行身份转交 Agent 与任务等业务操作 |
 
-公开安装接口见 [lib](src/lib.rs)，业务服务安装入口为 `install_lua_services`，runner 入口为 `runner_main`。
+公开接口见 [lib](src/lib.rs)，runner 入口为 `runner_main`。
 
 ## 跑通一次路径调用
 
-[路径执行测试](tests/path.rs) 展示如何安装 `Runtime`、`AsyncRuntime` 和 `ToolPlugin`，并给执行实体挂载 `ToolTasks::new()`。`ToolPlugin` 调用 `install_lua_services`，应用已有 `LuaServices` 时直接复用。
-应用把实际 runner 路径传入安装函数：
+[路径执行测试](tests/path.rs) 和 [测试组合](tests/support/tool_app.rs) 展示如何构建调度和资源，并给执行实体挂载 `ToolTasks::new()`。
+Compose 在 `PreUpdate` 注册 `service_system` 和 `host_requests`，在中止处理之后的 `Update` 或 `PostUpdate` 注册 `tool_execute_system`。
+在已有运行时句柄的 World 中显式插入资源：
 
 ```rust
-use sekaio::App;
-use std::path::PathBuf;
-use tool_plugin::ToolPlugin;
+use sekaio_runtime_core::WorldEventExt;
+use tool_plugin::{ExecutionBindings, ToolPlugin, ToolRuntime};
 
-fn install_tool_plugin(app: &mut App, runner: PathBuf) {
-    ToolPlugin::new().with_runner_path(runner).install(app);
-}
+let runtime = ToolRuntime::new(world.event_sender());
+world.insert_resource(runtime.lua_services());
+world.insert_resource(runtime);
+world.insert_resource(ExecutionBindings::default());
+world.insert_resource(ToolPlugin::new().with_runner_path(runner));
 ```
 
 随后发送 `ToolExecuteRequest::Path { initiator, path, arguments, reply }`，其中 `path` 为工具的 `main.lua` 绝对路径。推进应用调度，
 从 reply 读取结果，继续等待任务集合清空；测试同时演示真实 schema 校验。
 注册入口的调用、原调用 ID 和 alias 关联见 [执行测试](tests/execution.rs)。
-`ToolPlugin::new()` 选择当前程序同目录的 runner；`with_schedule` 接受 UPDATE 或 POST_UPDATE。
+`ToolPlugin::new()` 选择当前程序同目录的 runner。
 `with_limits` 配置预算，`with_task_observer` 配置任务观察者。
 
 ## 一次执行的所有权交接
@@ -49,7 +51,7 @@ fn install_tool_plugin(app: &mut App, runner: PathBuf) {
 4. Return 帧交付原调用结果；Write/Replace、输入和宿主请求继续服务活动任务。
 5. 结束时监督器回收 worker、后代、管道与临时资源，再通过 core 完成移除。
 
-`ToolRuntime` 与 `ServiceOwner` 各持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调只保留对应的 `Weak`。
+`ToolRuntime` 持有 `Arc<RuntimeEventSender>`，执行上下文和服务回调只保留对应的 `Weak`。
 启动端当场处理交接错误，将交接 panic 转为 `SubmitFailed`。显式补偿先解除 guard，确保回复或取消只执行一次。运行时缺失、提交失败或启动 Future 在交接前被丢弃时，由 guard 析构补偿。
 
 交接成功表示监督器接管任务。监督器负责交付执行结果并完成清理。
@@ -73,7 +75,7 @@ Worker 的 `Send` 帧携带显式来源选择及可选目标代际，`Input` 帧
 动态注册要求显式 `script_path`。描述选用 `description` 字符串或 `description_path` 文件，schema 选用 `input_schema` 值或 `schema_path` 文件，每对来源各选一项。异步 worker 读取并校验材料，World 阶段复核执行身份、目标及 `lifetime`，再原子发布整批值快照。
 
 自动任务和工具 worker 转发的共享服务调用都携带 `LuaExecutionIdentity`。需要访问 World 时，`request!` 将具名 `ServiceRequest` 和对应类型的 oneshot 回复端封装为 `ServiceEvent`。
-`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。设置 `with_schedule` 后，服务系统仍在 `PRE_UPDATE` 运行。
+`service_system` 在 `PRE_UPDATE` 按顺序取出请求，调用相应处理函数核对身份和目标。
 
 工具宿主用 `Address::validate` 校验地址格式，用 `world.entity_by_address` 定位实体，再核对组件和 Workspace。测试夹具先调用 `world.register_address(entity, path)`，再把返回的 `Address` 挂到同一实体；更换地址前先移除旧组件。
 

@@ -28,8 +28,10 @@ wrapper_resource_core = { path = "../../wrapper_resource/core" }
 tool_core = { path = "../../tool/core" }
 tool_resource_core = { path = "../../tool_resource/core" }
 margatroid_protocol = { path = "../../protocol" }
-sekaio = { workspace = true, features = ["async"] }
-axum_plugin = { path = "../../axum_plugin" }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
+axum_core = { path = "../../axum_core" }
 axum = { version = "0.8", features = ["ws"] }
 tungstenite = "0.29"
 futures-util = "0.3"

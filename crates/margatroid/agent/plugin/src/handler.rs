@@ -1,15 +1,14 @@
-use crate::{
-    types::{AgentCloseEvent, CloseControl, CloseStatus},
-    AgentInstalled,
-};
+use crate::types::{AgentCloseEvent, CloseControl, CloseStatus};
 use address::{Address, WorldAddressExt};
 use agent_core::{
     Agent, AgentCloseFuture, AgentError, AgentErrorKind, AgentHandle, AgentReply, AgentState,
     AgentUpdateContext, AgentUpdateKind, StartAgent, StopAgent, WorldAgentExt,
 };
-use sekaio::{AsyncRuntimeHandle, Entity, Reply, RuntimeEventSender, World, WorldEventExt};
 use futures_util::{future::join_all, FutureExt};
 use inference_core::ActiveInference;
+use sekaio::{Entity, World};
+use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
+use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use std::{panic::AssertUnwindSafe, sync::Arc};
 use storage_core::AgentStorage;
 use tool_core::{TaskChildBinding, ToolError, ToolErrorKind, ToolTaskHandle, ToolTasks};
@@ -41,9 +40,9 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
     else {
         return;
     };
-    let installed = world
-        .get_resource::<AgentInstalled>()
-        .expect("AgentPlugin missing")
+    let sync = world
+        .get_resource::<AgentUpdateContext>()
+        .expect("AgentUpdateContext missing")
         .clone();
     let prepared = (|| {
         let workspace = world
@@ -73,8 +72,8 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         let parent_address = world
             .get_component::<Address>(request.parent)
             .ok_or_else(|| error(AgentErrorKind::InvalidRequest, "parent Address missing"))?;
-        let address =
-            Address::validate(&request.address).map_err(|e| error(AgentErrorKind::InvalidRequest, e))?;
+        let address = Address::validate(&request.address)
+            .map_err(|e| error(AgentErrorKind::InvalidRequest, e))?;
         let (parent, leaf) = request.address.rsplit_once('/').ok_or_else(|| {
             error(
                 AgentErrorKind::InvalidRequest,
@@ -177,7 +176,9 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
         Ok(binding) => binding,
         Err(e) => {
             retain_and_rollback(
-                world.get_resource::<AsyncRuntimeHandle>().expect("async runtime missing"),
+                world
+                    .get_resource::<AsyncRuntimeHandle>()
+                    .expect("async runtime missing"),
                 parent_task,
                 handle,
                 Some(reply),
@@ -188,10 +189,8 @@ pub(crate) fn handle_start_agent(world: &mut World, request: StartAgent<AgentSto
     };
     world.insert_component(entity, binding);
     let publication = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut waits = installed
-            .sync
-            .notify(world, entity, AgentUpdateKind::Installed);
-        waits.extend(installed.sync.notify(
+        let mut waits = sync.notify(world, entity, AgentUpdateKind::Installed);
+        waits.extend(sync.notify(
             world,
             entity,
             AgentUpdateKind::SourcesInstalled {
@@ -345,7 +344,10 @@ fn request_close(
         if !matches!(*status, CloseStatus::Running) {
             *status = CloseStatus::Running;
             control.result.send_replace(CloseStatus::Running);
-            sender.send_event(AgentCloseEvent::Begin { entity, control: control.clone() });
+            sender.send_event(AgentCloseEvent::Begin {
+                entity,
+                control: control.clone(),
+            });
         }
     }
     Box::pin(async move {
@@ -381,11 +383,14 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
                 Err(error) => return finish_close(&control, Err(error)),
             };
             let sender = world.event_sender();
-            let runtime = world.get_resource::<AsyncRuntimeHandle>().expect("async runtime missing");
+            let runtime = world
+                .get_resource::<AsyncRuntimeHandle>()
+                .expect("async runtime missing");
             let ctl = control.clone();
             if let Err(error) = runtime.spawn(async move {
                 let result = AssertUnwindSafe(close_agent(sender, entity, ctl.clone(), context))
-                    .catch_unwind().await
+                    .catch_unwind()
+                    .await
                     .unwrap_or_else(|_| Err(cleanup("Agent close supervisor panicked")));
                 finish_close(&ctl, result);
             }) {
@@ -393,7 +398,9 @@ pub(crate) fn handle_agent_close(world: &mut World, event: AgentCloseEvent) {
             }
         }
         AgentCloseEvent::CloseSources { entity, reply } => {
-            let waits = world.get_resource::<AgentUpdateContext>().cloned()
+            let waits = world
+                .get_resource::<AgentUpdateContext>()
+                .cloned()
                 .ok_or_else(|| cleanup("Agent update context missing"))
                 .map(|sync| sync.notify(world, entity, AgentUpdateKind::SourcesClosing));
             let _ = reply.send(waits);
@@ -421,31 +428,40 @@ struct CloseContext {
 }
 
 fn prepare_close(world: &mut World, entity: Entity) -> Result<CloseContext, AgentError> {
-        if !world.contains_component::<Agent>(entity) {
-            return Err(cleanup("close target is no longer an Agent"));
-        }
-        world.agent_begin_close(entity)?;
-        let drain = world.get_component::<Agent>(entity).unwrap().operations().clone();
-        let tasks = world
-            .get_component::<ToolTasks>(entity)
-            .ok_or_else(|| cleanup("Agent tasks missing"))?
-            .clone();
-        tasks.close_admission();
-        for (_, task) in tasks.list() {
-            task.cancel();
-        }
-        let inference = world
-            .get_component::<ActiveInference>(entity)
-            .and_then(|v| v.current.clone());
-        if let Some(handle) = &inference {
-            handle.retire_source();
-            handle.cancel();
-        }
-        let storage = world
-            .get_component::<AgentStorage>(entity)
-            .ok_or_else(|| cleanup("Agent storage missing"))?
-            .clone();
-        Ok(CloseContext { drain, tasks, inference, storage })
+    if !world.contains_component::<Agent>(entity) {
+        return Err(cleanup("close target is no longer an Agent"));
+    }
+    world.agent_begin_close(entity)?;
+    let drain = world
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .operations()
+        .clone();
+    let tasks = world
+        .get_component::<ToolTasks>(entity)
+        .ok_or_else(|| cleanup("Agent tasks missing"))?
+        .clone();
+    tasks.close_admission();
+    for (_, task) in tasks.list() {
+        task.cancel();
+    }
+    let inference = world
+        .get_component::<ActiveInference>(entity)
+        .and_then(|v| v.current.clone());
+    if let Some(handle) = &inference {
+        handle.retire_source();
+        handle.cancel();
+    }
+    let storage = world
+        .get_component::<AgentStorage>(entity)
+        .ok_or_else(|| cleanup("Agent storage missing"))?
+        .clone();
+    Ok(CloseContext {
+        drain,
+        tasks,
+        inference,
+        storage,
+    })
 }
 
 async fn close_agent(
@@ -454,7 +470,12 @@ async fn close_agent(
     control: Arc<CloseControl>,
     context: CloseContext,
 ) -> Result<(), AgentError> {
-    let CloseContext { drain, tasks, inference, storage } = context;
+    let CloseContext {
+        drain,
+        tasks,
+        inference,
+        storage,
+    } = context;
     let mut errors = Vec::new();
     if let Err(e) = drain.drain().await {
         errors.push(e.to_string());
@@ -481,7 +502,9 @@ async fn close_agent(
     }
     let (reply, rx) = Reply::channel();
     sender.send_event(AgentCloseEvent::CloseSources { entity, reply });
-    let waits = rx.await.map_err(|_| cleanup("World close response lost"))??;
+    let waits = rx
+        .await
+        .map_err(|_| cleanup("World close response lost"))??;
     control
         .observations
         .lock()

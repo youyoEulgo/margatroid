@@ -1,24 +1,25 @@
 use super::*;
 use address::WorldAddressExt;
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
 use lua_runtime_core::{DriverLuaVmInstance, DriverWakeSlot};
+use sekaio::Entity;
 use tool_resource_core::ToolEntry;
 
-fn fixture(url: String, format: &str) -> (App, Entity) {
+fn fixture(url: String, format: &str) -> (TestApp, Entity) {
     let mut selected = route(url);
     selected.api_type = format.into();
     if format == "messages" {
         selected.provider = "anthropic".into();
     }
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    crate::InferencePlugin {
-        schedule: Runtime::UPDATE.into(),
-        path: None,
-        routes: inference_core::ModelRoutes::new(BTreeMap::from([("route".into(), selected)])),
-    }
-    .install(&mut app);
+    let mut app = inference_app();
+    let http = HttpRuntime::new(app.world());
+    let world = app.world_mut();
+    world.insert_resource(client_core::Clients::default());
+    world.insert_resource(inference_core::ModelRoutes::new(BTreeMap::from([(
+        "route".into(),
+        selected,
+    )])));
+    world.insert_resource(crate::input_preparation());
+    world.insert_resource(http);
     let agent = app.world_mut().spawn();
     app.world_mut().insert_component(
         agent,
@@ -65,7 +66,7 @@ fn entry(alias: &str, owner: Option<&str>) -> ToolEntry {
 }
 
 fn submit(
-    app: &App,
+    app: &TestApp,
     agent: Entity,
     id: &str,
 ) -> oneshot::Receiver<Result<InferenceResponse, InferenceError>> {
@@ -81,10 +82,7 @@ fn submit(
 #[tokio::test]
 async fn draining_runtime_rejects_launch_and_finishes_original_handle() {
     let (mut app, agent) = fixture("http://127.0.0.1:1".into(), "chat_completions");
-    app.world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    app.begin_drain();
     let mut reply = submit(&app, agent, "rejected");
     app.tick();
     assert_eq!(
@@ -101,7 +99,7 @@ async fn draining_runtime_rejects_launch_and_finishes_original_handle() {
 }
 
 async fn response(
-    app: &mut App,
+    app: &mut TestApp,
     agent: Entity,
     mut reply: oneshot::Receiver<Result<InferenceResponse, InferenceError>>,
 ) -> InferenceResponse {

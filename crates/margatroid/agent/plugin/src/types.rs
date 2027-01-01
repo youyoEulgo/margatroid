@@ -1,5 +1,6 @@
 use agent_core::{AgentError, AgentObservationWait};
-use sekaio::{Entity, Event, Reply};
+use sekaio::{Entity, Event};
+use sekaio_async_runtime_core::Reply;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 

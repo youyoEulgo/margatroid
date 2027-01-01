@@ -14,7 +14,7 @@ method(args) -> xxx
 # 板块定义
 
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  模型配置Resource；Plugin安装
+# lib         core/src/lib.rs；plugin/src/lib.rs  模型配置Resource；公开系统
 # components  core/src/components.rs  ActiveInference
 # events      core/src/events.rs  InferenceRequest
 # system      plugin/src/system.rs  请求路由
@@ -63,20 +63,14 @@ ModelConfigFile：公开Resource，Clone；按需读取文件内容
 
 ```text
 -- 公开，定义于inference_plugin
-InferencePlugin：单次推理执行插件
-    schedule: String
+InferencePlugin：推理配置快照
     routes: ModelRoutes
-    path: Option<PathBuf>--open始终设置绝对来源路径；None仅供插件内显式内存测试构造
+    config_file: ModelConfigFile
     open(path: &Path) -> Result<Self, InferenceError>
         行为：
             有界读取models.toml，完整校验provider、api_type及路由选项；
             校验成功后才构造插件。
-    impl InferencePlugin
-        install(self, app: &mut App)
-            行为：
-                检查运行设施，重复安装时报错；
-                schedule仅允许UPDATE或POST_UPDATE，PRE_UPDATE及执行顺序待定的自定义schedule触发安装错误；
-                安装ModelRoutes、InputPreparation(types::compact_input)、model_config_file提供的ModelConfigFile及共享reqwest HTTP客户端，挂载inference_system。任务直接交给运行时，Tokio Handle由执行器管理；
+    Compose 注入 routes、config_file、input_preparation() 与 HttpRuntime::new(world)，在 Update 调度：
                 #[sekaio::system(on(InferenceSessionCommit, InferenceCleanupFinished, InferenceRequest))] inference_system
                 推理直接由AsyncRuntimeHandle::spawn提交Output=()的任务；模型选择/安全路由公共信息的实际变动通过注入的Agent公共信息入口提交agent.sync，路由查询和HTTP构造仅读取配置。
 ```

@@ -10,7 +10,7 @@ System区分事件、异步结果、提交任务和oneshot回复，使用Rust名
 # 板块格式
 
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  VM通知扩展、公开出口与插件安装
+# lib         core/src/lib.rs；plugin/src/lib.rs  VM通知扩展、公开系统与资源
 # components  core/src/components.rs  DriverLuaVm组件
 # events      core/src/events.rs  VM启停请求及退出通知
 # system      plugin/src/system.rs  请求及异步结果路由
@@ -37,12 +37,7 @@ WorldLuaRuntimeExt：VM通知扩展，公开trait
 
 公开，定义于lua_runtime_plugin：
 ```text
-LuaRuntimePlugin：VM执行插件
-    schedule: String
-    config: LuaRuntimeConfig
-    impl LuaRuntimePlugin
-        install(self, app: &mut App)
-            行为：检查运行设施及预算，重复安装时报错，初始化plugin私有VmThreads资源；依次注册：
+Compose 提供 VmThreads 和 InstalledRuntime::new(config) 校验后的配置，在 Update 中依次调度：
                 #[sekaio::system(on(StopDriverLuaVm, StopResult))] stop_driver_lua_vm_system
                 #[sekaio::system(on(StartDriverLuaVm, StartResult))] start_driver_lua_vm_system
                 #[sekaio::system(on(DriverLuaVmExited))] driver_lua_vm_exit_system
@@ -233,10 +228,10 @@ Plan(Command)：只构造命令，不执行。Transaction 只收集 Block 写操
 ```text
 StartContext：启动等待上下文--instance、ready接收端、cancel、events: RuntimeEventSender、原reply、config
 StopContext：停止等待上下文--instance、ended接收端、thread: VmThread、可选原reply；内部自动收口时reply=None
-InstalledRuntime：plugin私有Resource--config: LuaRuntimeConfig
+InstalledRuntime：校验后的Resource--config: LuaRuntimeConfig
 LookupDriverTurn：plugin私有事件，impl Event + Clone
     instance: DriverLuaVmInstance
-    reply: sekaio::Reply<Option<String>>
+    reply: sekaio_async_runtime_core::Reply<Option<String>>
 DriverLogger：私有诊断上下文--可选storage、LuaServices、真实LuaExecutionIdentity、events: RuntimeEventSender、instance、source_address、origin及待捕获诊断
     append：用Reply::channel()创建回复对，events.send_event(LookupDriverTurn { instance, reply })后等待当前turn，通道断开返回Closed。已有存储沿blocking提交，存储缺省时普通日志可经execution_log转交，转交失败时沿既有tracing输出；故障通过execution_finished完成对应任务诊断。
 VmThreads：lua_runtime_plugin私有Resource

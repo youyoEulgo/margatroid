@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use sekaio::RuntimeEventSender;
+use sekaio_runtime_core::RuntimeEventSender;
 use client_core::Clients;
 use sekaio::{Entity, Event, Resource};
 use inference_core::{
@@ -80,9 +80,9 @@ pub(crate) fn report_provider_diagnostic(
 }
 
 #[derive(Resource)]
-pub(crate) struct HttpRuntime {
-    pub client: reqwest::Client,
-    pub world: Arc<RuntimeEventSender>,
+pub struct HttpRuntime {
+    pub(crate) client: reqwest::Client,
+    pub(crate) world: Arc<RuntimeEventSender>,
 }
 
 #[derive(Clone, Event)]
@@ -101,7 +101,7 @@ pub(crate) struct InferenceSessionCommit {
     pub source: Arc<std::sync::atomic::AtomicBool>,
     pub cancel: tokio_util::sync::CancellationToken,
     pub value: String,
-    pub reply: sekaio::Reply<Result<()>>,
+    pub reply: sekaio_async_runtime_core::Reply<Result<()>>,
 }
 
 // Persisted session state is interpreted only at this plugin boundary.

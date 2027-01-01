@@ -2,8 +2,6 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AxumErrorKind {
-    Installation,
-    RoutesFrozen,
     Bind,
     Serve,
     Panicked,
@@ -17,7 +15,7 @@ pub struct AxumError {
 }
 
 impl AxumError {
-    pub(crate) fn new(kind: AxumErrorKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: AxumErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),

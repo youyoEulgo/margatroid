@@ -20,7 +20,7 @@ method(args) -> xxx
 # events      core/src/events.rs  StartAgent、StopAgent及回复类型
 # system      plugin/src/system.rs  同步创建实体、挂载组件和回复
 # handler     plugin/src/handler.rs  启停处理、回滚和关闭清理
-# types       plugin/src/types.rs；plugin/src/lib.rs  关闭操作的内部状态及AgentInstalled安装标记
+# types       plugin/src/types.rs；plugin/src/lib.rs  关闭操作的内部状态
 # types pub   core/src/types.rs；core/src/sync.rs；core/src/queue.rs  操作队列、AgentHandle、公开状态与同步数据
 # error       core/src/error.rs  AgentError
 ```
@@ -74,18 +74,7 @@ validate_public_json(value: &Value) -> Result<(), AgentError>
     行为：fits递归检查对象值及数组元素，每进入容器消耗一层，最多32层；再以serde_json::to_writer写入Budget(64 * 1024)，每次write按字节数checked_sub，超额报WriteZero，flush直接成功。超深或写入失败返回InvalidRequest。
 
 -- 公开，定义于agent_plugin
-AgentPlugin：Agent启动插件
-    schedule: String
-    sync: AgentUpdateContext
-    new(sync: AgentUpdateContext) -> Self
-        行为：默认UPDATE，保存必需探针。
-    with_schedule(self, schedule: impl Into<String>) -> Self
-    impl AgentPlugin
-        install(self, app: &mut App)
-            行为：核对运行设施及schedule，插入私有AgentInstalled，在同一schedule依次注册：
-                #[sekaio::system(on(AgentCloseEvent))] agent_close_system
-                #[sekaio::system(on(StopAgent))] stop_agent_system
-                #[sekaio::system(on(StartAgent<AgentStorage>))] start_agent_system
+Compose 注入 AgentUpdateContext，依次登记 agent_close_system、stop_agent_system 与 start_agent_system。
 ```
 
 # components
@@ -219,7 +208,7 @@ handle_agent_close(world: &mut World, event: AgentCloseEvent)
 handle_stop_agent(world: &mut World, request: StopAgent)
     行为：认领回复，执行stop_agent_system所述查找与任务提交。
 handle_start_agent(world: &mut World, request: StartAgent<AgentStorage>)
-    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从AgentInstalled取sync，并从World取得RuntimeEventSender，创建CloseControl和AgentHandle。
+    行为：执行同步校验及read_session_state；读取失败在spawn前返回错误。创建Agent并通过with_session_state安装已加载会话和调用write_session_extension的提交回调，再挂载实体和绑定；从World取得AgentUpdateContext，并从World取得RuntimeEventSender，创建CloseControl和AgentHandle。
         notify安装发生panic或返回清理等待项时，把等待存入CloseControl.observations并走retain_and_rollback，由异步任务await。
 ```
 
@@ -255,8 +244,6 @@ AgentCloseEvent：Clone + Event
     Begin { entity: Entity, control: Arc<CloseControl> }
     CloseSources { entity: Entity, reply: Reply<Result<Vec<AgentObservationWait>, AgentError>> }
     Remove { entity: Entity, reply: Reply<Result<(), AgentError>> }
-AgentInstalled：plugin内部Resource
-    sync: AgentUpdateContext
 CloseControl
     status: Mutex<CloseStatus>
     result: watch::Sender<CloseStatus>

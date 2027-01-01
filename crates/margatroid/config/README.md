@@ -10,7 +10,7 @@ Config 领域提供 daemon 启动时使用的服务器入口、日志和工具�
 - `IngressPolicy` 表达回环、全部地址或 IP/CIDR 列表策略，并检查 Origin 与 Host。
 - `LogLevel` 与可选 filter 提供日志装配参数，filter 指定时作为完整过滤表达式。
 - `FileToolConfig` 保留配置文件中的可选容量，compose 补齐工具领域默认值。
-- `ConfigPlugin` 负责文件读取和 Resource 安装。
+- `ConfigPlugin` 负责文件读取，Compose 注入配置资源。
 
 ## 配置一个本地实例
 

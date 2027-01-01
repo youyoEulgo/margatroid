@@ -1,5 +1,4 @@
-use sekaio::AppRunExt;
-use axum_plugin::AxumHandle;
+use axum_core::AxumHandle;
 use compose::{ApplicationOptions, build_app};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};

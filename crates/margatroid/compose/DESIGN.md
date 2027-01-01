@@ -28,9 +28,9 @@ Margatroid使用原生Axum和具名领域事件。网络服务与长期任务由
 
 公开：
 ```text
-build_app(options: ApplicationOptions) -> Result<App, ComposeError>
-    行为：构造插件、读取启动配置、安装基础设施和业务插件，返回App供宿主启动运行循环。
-shutdown_app(app: &mut App) -> Future<Output = Result<(), ComposeError>>
+build_app(options: ApplicationOptions) -> Result<Margatroid, ComposeError>
+    行为：读取启动配置、装配调度与资源，返回持有运行时的宿主。
+shutdown_app(app: &mut Margatroid) -> Future<Output = Result<(), ComposeError>>
     行为：调用handler::shutdown_application，持续推进World，等待已受理的生产任务与退出清理完成。
 
 ```
@@ -42,7 +42,7 @@ shutdown_app(app: &mut App) -> Future<Output = Result<(), ComposeError>>
 私有：
 ```text
 prepare(options: &ApplicationOptions) -> Result<ApplicationParts, ComposeError>
-    行为：通过ConfigPlugin与InferencePlugin::open读取配置，按数据根构造WorkspacePlugin { root }，准备资源根及runner路径。创建App和安装插件前，调用resolve_tool_limits补齐并校验config的tools预算，预算错误映射到config领域及config.toml路径。任一步失败即返回错误；工作区由单独的启动流程激活。
+    行为：通过ConfigPlugin与InferencePlugin::open读取配置，按数据根构造WorkspaceConfig { root }，准备资源根及runner路径。创建宿主前，调用resolve_tool_limits补齐并校验config的tools预算，预算错误映射到config领域及config.toml路径。任一步失败即返回错误；工作区由单独的启动流程激活。
 
 resolve_tool_limits(config: &FileToolConfig) -> Result<ToolExecutionLimits, ConfigError>
     行为：将lua_vm_memory_limit和task_output_buffer_window分别映射到lua_vm_memory_bytes和cache_bytes，缺省时采用工具领域默认值2GiB和128MiB。显式零值触发错误并报告对应tools字段路径。lua_vm_memory_bytes仅限制工具Lua VM分配器，cache_bytes仅约束任务输出窗口；Rust、外部进程和返回结果容量沿用各自规则。
@@ -53,23 +53,19 @@ install_tracing(level: LogLevel, filter: Option<&str>) -> Result<(), String>
         首次安装用filter，缺省时用level对应的小写指令；EnvFilter::try_new解析失败则返回错误。
         调用tracing_subscriber::fmt配置compact、stderr和EnvFilter，try_init失败返回错误，仅成功后保存配置。
 
-install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
+assemble(parts: ApplicationParts) -> Result<Margatroid, ComposeError>
     行为：以配置的log_level和log_filter调用install_tracing，失败映射为config领域及数据根下config.toml路径。
         仅按options.resource_root构造address::ResourceRoots并作为Resource插入World。
         创建唯一Clients，只调用一次dto_plugin::sync_bindings(clients.clone())，取得共享AgentUpdateContext衍生的通用绑定包；WorkspaceSyncBinding与任务来源分别持有自己的视图。
         将唯一Clients、WorkspaceUpdateContext、AgentUpdateContext及推理和包装器core定义的ObserverFactory作为Resource插入同一World。DTO plugin持有网络探针和集合绑定状态，其他plugin仅使用core通用入口或装配方注入的回调。
-        ClientPlugin和DtoPlugin复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
+        Client与DTO系统复用同一Clients Resource；WorkspaceUpdateContext与AgentUpdateContext保存core定义的通用回调，由DTO构造，安装前注入World。
         Tools::new()与ToolTasks::new()分别以空参数构造。绑定包的生命周期回调在Installed时绑定工具和任务。ToolPlugin同时接收tasks通用回调，供Agent以外的对象使用，按集合身份幂等去重。
         领域plugin只调用自身或其他领域core入口。compose组装DTO函数返回的绑定，通过owned回调注入wire编码函数。
-        依次安装Runtime、AsyncRuntime、AxumPlugin、配置、Client、ToolResource、WrapperResource、Inference、Tool、Storage、LuaRuntime、Mcl、Agent、Workspace、Dto及Ui插件。消息资源由求值器按地址直接读取。
-        将已校验Lua预算通过ToolPlugin::with_limits注入工具插件，runner路径通过with_runner_path传入，绑定包tasks回调通过with_task_observer传入。
-        HTTP/WebSocket使用原生路由；bind参数交AxumPlugin，ingress由config_core持有并由DTO handler直接校验。
-        Client共享槽位统一持有连接身份和sender，World与Axum共享同一Arc，取代ConnState副本。发送源每次按当前Client筛选sender。
-        DtoPlugin在build中注册/ws原生Router及自有State；UiPlugin在build中自行注册静态Router，取代Compose手动调用UiPlugin::router和add_http_routes的流程。
-        各插件使用AppAxumExt::add_axum_routes提交已完成with_state的Router；所有插件安装完成后STARTUP直接通过AsyncRuntimeHandle::spawn运行Axum服务，ECS继续推进。
-        handler自行选择直接返回Response、使用专用channel/oneshot或发送领域事件。
-        DTO/UI仅将AxumPlugin作为基础设施依赖。业务plugin的领域依赖仅指向core和Sekaio。
-        使用Sekaio的下一帧事件批次和显式系统注册。安装时将abort_control_system固定在Runtime::PRE_UPDATE；execution_system、inference_system和tool_execute_system仅接受UPDATE或POST_UPDATE，PRE_UPDATE及顺序待定的自定义schedule触发安装错误。
+        lib.rs 的 compose! 定义 Startup、PreUpdate、Update 的执行顺序；运行时实现仅由 Compose 引用。
+        将工具预算、runner 路径与任务观察回调作为 ToolPlugin 配置注入 World。
+        Compose 合并 dto_plugin::router(world) 和 ui_plugin::router()，将 AxumServer 放入 World，启动系统只消费一次路由。
+        DTO 只依赖 axum_core 的契约。App 从宿主访问共享 AxumHandle，业务插件不能依赖 axum_plugin。
+        abort_control_system 在 PreUpdate 处理；execution_system、inference_system 和 tool_execute_system 在 Update 运行。
         同帧中止先清turn，再取消已受理的推理和仍待return的工具。业务System在执行前校验turn并拦截旧turn事件。
         Workspace仅在初始化schedule扫描目录；Installed探针以实际数据库提交watch取代Workspace YAML监控。创建和删除提交及Workspace状态变化沿各自统一入口更新公共视图。
         Agent Installed绑定组件和工具/任务集合探针；实际UI及存储SourcesInstalled后建立UI、设置和已提交记录的异步监控，SourcesClosing取消并等待真实monitor/worker退出，再退休视图。
@@ -77,7 +73,7 @@ install(app: &mut App, parts: ApplicationParts) -> Result<(), ComposeError>
         探针和监控在实际变化后直接投递更新，取代dto_sync_system、WebSocketMessageSend、sync中转通道及活动帧轮询。业务命令、生命周期及中止控制沿用原事件链。
         沿用API目录的sync类别及现有网络事件。仅状态源按版本覆盖，有序记录和chunk逐帧投递。
 
-shutdown_application(app: &mut App) -> Future<Output = Result<(), ComposeError>>--handler私有
+shutdown_application(app: &mut Margatroid) -> Future<Output = Result<(), ComposeError>>--handler私有
     行为：关闭外部新业务受理并请求Axum停止；保持World和AsyncRuntime推进。
         进入循环前执行一次app.tick，保留普通启动帧；每轮发现新增Workspace，异步初始化加载和已受理创建须先交接到实体，再按正常关闭清理。
         World阶段逐个Workspace关闭database及ToolTasks的受理门，克隆并等待所有实际工具任务及在途操作；保留Workspace和Agent持久目录。
@@ -111,7 +107,7 @@ ApplicationParts：安装前材料
     config: config_plugin::ConfigPlugin
     tool_limits: tool_core::ToolExecutionLimits
     inference: inference_plugin::InferencePlugin
-    workspace: workspace_plugin::WorkspacePlugin
+    workspace: workspace_core::WorkspaceConfig
 ApplicationDraining：私有单元结构Component
     行为：应用退出受理时挂载；仅标记本应用退出拥有的Workspace收口，与用户DeleteWorkspace的Deleting区分。
 ```
@@ -132,14 +128,10 @@ ComposeError：装配错误--保留失败领域、文件路径及原错误，输
 Daemon
 ├── 进程全局tracing subscriber--Compose初始化，输出至stderr
 └── build_app
-    ├── ApplicationOptions
-    ├── Sekaio Runtime / AsyncRuntime
-    ├── Margatroid AxumPlugin
-    │   └── Router集合、AxumHandle及共享退出跟踪
-    └── 各领域Plugin
-        ├── DtoPlugin--/ws原生handler，自有协议/连接State
-        ├── UiPlugin--静态资源handler，直接响应
-        └── 各自core--业务状态、专用事件、通道与退出责任
+    └── Margatroid
+        ├── AsyncExecutorController：停止提交、回收执行器
+        ├── FrameDriver：唤醒与帧驱动
+        └── App：固定调度计划及 World（句柄、配置、路由与业务状态）
 
 应用退出编排
 ├── 关闭新受理，通知Axum和Workspace停止

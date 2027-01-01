@@ -1,12 +1,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sekaio::{Entity, Event, Resource};
+use sekaio::{Entity, Event};
 use tokio_util::sync::CancellationToken;
 use tool_resource_core::{ImportToolReply, ToolResourceError};
-
-#[derive(Resource)]
-pub(crate) struct ImportConfig {}
 
 pub(crate) struct ImportContext {
     pub owner: Entity,

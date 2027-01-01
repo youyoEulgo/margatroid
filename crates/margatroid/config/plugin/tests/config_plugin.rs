@@ -51,8 +51,9 @@ fn installs_validated_configuration_without_a_file() {
     .unwrap();
     let plugin = ConfigPlugin::new(config.clone());
     assert_eq!(plugin.config(), &config);
-    let mut app = App::new();
-    plugin.install(&mut app);
+    let mut world = sekaio::World::new();
+    world.insert_resource(plugin.into_config());
+    let app = App::from_parts(world, vec![]);
     assert_eq!(
         app.world().get_resource::<MargatroidConfig>(),
         Some(&config)
@@ -66,8 +67,9 @@ fn build_installs_loaded_snapshot_without_reading_again() {
     let expected = plugin.config().clone();
     assert_eq!(file.path.parent(), Some(file.directory.path()));
     fs::remove_file(&file.path).unwrap();
-    let mut app = App::new();
-    plugin.install(&mut app);
+    let mut world = sekaio::World::new();
+    world.insert_resource(plugin.into_config());
+    let mut app = App::from_parts(world, vec![]);
     assert_eq!(
         app.world().get_resource::<MargatroidConfig>(),
         Some(&expected)
@@ -76,12 +78,11 @@ fn build_installs_loaded_snapshot_without_reading_again() {
 }
 
 #[test]
-#[should_panic(expected = "ConfigPlugin is already installed")]
-fn refuses_duplicate_installation() {
+fn loaded_snapshots_are_independent() {
     let file = File::new(BASE);
-    let mut app = App::new();
-    file.open().unwrap().install(&mut app);
-    file.open().unwrap().install(&mut app);
+    let first = file.open().unwrap().into_config();
+    fs::write(&file.path, BASE.replace("3939", "3940")).unwrap();
+    assert_ne!(first, file.open().unwrap().into_config());
 }
 
 #[test]

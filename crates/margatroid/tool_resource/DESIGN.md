@@ -12,7 +12,7 @@ method(args) -> xxx
 
 # 板块定义
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；公开系统
 # components  core/src/components.rs  Tools统一入口集合
 # events      core/src/events.rs  ImportTool
 # system      plugin/src/system.rs  导入请求与异步结果路由
@@ -40,13 +40,7 @@ WorldToolResourceExt：工具入口扩展，公开trait
 
 公开，定义于tool_resource_plugin：
 ```text
-ToolResourcePlugin：工具路径登记插件
-    schedule: String
-    impl ToolResourcePlugin
-        install(self, app: &mut App)
-            行为：
-                检查异步设施，重复安装触发断言；
-                注册#[sekaio::system(on(ImportTool, ImportResult))] tool_resource_system。
+Compose 在 Update 调度 #[sekaio::system(on(ImportTool, ImportResult))] tool_resource_system。
 ```
 
 ## 函数

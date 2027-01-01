@@ -2,9 +2,10 @@
 
 use super::handler::TaskAccess;
 use address::WorldAddressExt;
-use sekaio::{App, RuntimeEventSender, World, WorldEventExt};
 use futures_util::FutureExt;
 use lua_runtime_core::{LuaExecutionIdentity, LuaRuntimeError, LuaRuntimeErrorKind, LuaServices};
+use sekaio::World;
+use sekaio_runtime_core::{RuntimeEventSender, WorldEventExt};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -20,29 +21,19 @@ mod creation_tests;
 fn failure(message: impl ToString) -> LuaRuntimeError {
     LuaRuntimeError::new(LuaRuntimeErrorKind::ExecutionFailed, message.to_string())
 }
-pub fn install(app: &mut App) {
-    if app.world().contains_resource::<LuaServices>() {
-        return;
-    }
-    app.add_system(sekaio::Runtime::PRE_UPDATE, service_system);
-    let sender = Arc::new(app.world().event_sender());
-    let weak = Arc::downgrade(&sender);
-    app.world_mut()
-        .insert_resource(ExecutionBindings::default());
-    app.world_mut()
-        .insert_resource(ServiceOwner { _sender: sender });
-    app.world_mut()
-        .insert_resource(LuaServices::new(move |identity, method, arguments| {
+
+impl crate::ToolRuntime {
+    /// The service callback stops accepting requests when this runtime is dropped.
+    pub fn lua_services(&self) -> LuaServices {
+        let weak = Arc::downgrade(&self.0);
+        LuaServices::new(move |identity, method, arguments| {
             let sender = weak.upgrade();
             Box::pin(async move {
                 let sender = sender.ok_or_else(|| failure("Lua host stopped"))?;
                 invoke(sender, identity, method, arguments).await
             })
-        }));
-}
-#[derive(sekaio::Resource)]
-struct ServiceOwner {
-    _sender: Arc<RuntimeEventSender>,
+        })
+    }
 }
 
 // A single queue preserves ordering between execution, creation and cleanup requests.
@@ -180,7 +171,7 @@ macro_rules! request {
 }
 
 #[sekaio::system(on(ServiceEvent))]
-fn service_system(world: &mut World) {
+pub fn service_system(world: &mut World) {
     for event in world.event_reader::<ServiceEvent>() {
         let Some(request) = event.0.lock().unwrap().take() else {
             continue;
@@ -564,7 +555,7 @@ fn handle_stop_agent(
     let (tx, rx) = oneshot::channel::<Result<(), agent_core::AgentError>>();
     // Stop may cancel the caller's own tool task: supervise the original reply externally.
     world
-        .get_resource::<sekaio::AsyncRuntimeHandle>()
+        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
         .expect("AsyncRuntime missing")
         .spawn(async move {
             match rx.await {
@@ -1177,7 +1168,7 @@ struct Invocation {
     arguments: Value,
 }
 #[derive(Default, sekaio::Resource)]
-struct ExecutionBindings {
+pub struct ExecutionBindings {
     invocations: Mutex<HashMap<String, Invocation>>,
     diagnostics: Arc<Mutex<HashMap<String, BTreeMap<u64, MonitoredAgent>>>>,
     creating: Mutex<HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>>,

@@ -56,7 +56,7 @@ async fn explicit_ui_sources_are_independent_and_existing_start_merges_new_defau
         if let Some(addr) = h
             .app
             .world()
-            .get_resource::<axum_plugin::AxumHandle>()
+            .get_resource::<axum_core::AxumHandle>()
             .unwrap()
             .local_address()
         {

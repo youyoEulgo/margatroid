@@ -5,11 +5,15 @@ use workspace_core::*;
 
 /// Discover persisted workspaces once, including when shutdown drives the first tick.
 #[sekaio::system(always)]
-pub(crate) fn load_workspace_system(w: &mut World) {
+pub fn load_workspace_system(w: &mut World) {
+    let config = w
+        .get_resource::<WorkspaceConfig>()
+        .expect("WorkspaceConfig missing");
+    assert!(config.root.is_absolute(), "Workspace root must be absolute");
     handler::load_workspaces(w);
 }
 #[sekaio::system(on(CreateWorkspace))]
-pub(crate) fn create_workspace_system(w: &mut World) {
+pub fn create_workspace_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<CreateWorkspace>()
         .into_iter()
@@ -20,7 +24,7 @@ pub(crate) fn create_workspace_system(w: &mut World) {
     }
 }
 #[sekaio::system(on(StartWorkspace, WorkspaceWorkCompleted))]
-pub(crate) fn start_workspace_system(w: &mut World) {
+pub fn start_workspace_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<StartWorkspace>()
         .into_iter()
@@ -43,7 +47,7 @@ pub(crate) fn start_workspace_system(w: &mut World) {
     }
 }
 #[sekaio::system(on(WorkspaceCleanupResult, DeleteWorkspace))]
-pub(crate) fn delete_workspace_system(w: &mut World) {
+pub fn delete_workspace_system(w: &mut World) {
     let results: Vec<_> = w
         .event_reader::<WorkspaceCleanupResult>()
         .into_iter()
@@ -62,7 +66,7 @@ pub(crate) fn delete_workspace_system(w: &mut World) {
     }
 }
 #[sekaio::system(on(StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>))]
-pub(crate) fn start_agent_system(w: &mut World) {
+pub fn start_agent_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<StartWorkspaceAgent<tool_core::ToolExecuteResponse, tool_core::ToolError>>()
         .into_iter()
@@ -73,7 +77,7 @@ pub(crate) fn start_agent_system(w: &mut World) {
     }
 }
 #[sekaio::system(on(ArchiveAgent))]
-pub(crate) fn archive_agent_system(w: &mut World) {
+pub fn archive_agent_system(w: &mut World) {
     let req: Vec<_> = w
         .event_reader::<ArchiveAgent>()
         .into_iter()
@@ -84,7 +88,7 @@ pub(crate) fn archive_agent_system(w: &mut World) {
     }
 }
 #[sekaio::system(on(UpgradeAgentDatabase))]
-pub(crate) fn upgrade_database_system(w: &mut World) {
+pub fn upgrade_database_system(w: &mut World) {
     let requests: Vec<_> = w
         .event_reader::<UpgradeAgentDatabase>()
         .into_iter()

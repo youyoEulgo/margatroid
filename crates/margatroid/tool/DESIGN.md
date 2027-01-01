@@ -41,23 +41,16 @@ parse_tool_result(value: &serde_json::Value) -> Result<ToolExecuteResponse, Tool
 
 公开，定义于tool_plugin：
 ```text
-ToolPlugin：工具执行插件
-    schedule: String
+ToolPlugin：工具执行配置 Resource
     runner_path: PathBuf
     limits: ToolExecutionLimits
     observe_tasks: Option<Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>>--装配方注入回调并负责对接dto_plugin
     with_task_observer(self, observe: Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>) -> Self
         行为：plugin只保存装配方提供的通用集合绑定回调。
-    impl ToolPlugin
-        install(self, app: &mut App)
-            行为：
-                require 执行设施可用、预算有效、首次安装
-                require schedule in [Runtime::UPDATE, Runtime::POST_UPDATE]
-                services::install(app)
-                install #[sekaio::system(on(ToolExecuteRequest))] tool_execute_system
+    Compose 注入该资源并在 Update 中调度 tool_execute_system。
 
 TaskObserverBinder = Arc<dyn Fn(Entity, String, &tool_core::ToolTasks) + Send + Sync>
-ToolRuntime(Arc<RuntimeEventSender>)：plugin私有Resource
+ToolRuntime(Arc<RuntimeEventSender>)：Resource
     行为：插件安装时保存独立于schedule的World事件发送器；owned执行材料只持Weak。
 
 ```
@@ -713,9 +706,9 @@ LuaExecutionTask（tool_core公开组件）
     resource_dir: PathBuf--自动任务的真实Lua入口路径
     行为：复用原任务scope/输入/输出/Return能力，创建的Agent通过同一任务scope登记清理责任；core支持通用任务身份，对象与网络同步由plugin绑定。
 LuaServices安装（plugin/src/services.rs）
-    install(app: &mut App)
-        行为：应用内唯一服务表，ServiceOwner持有Arc<RuntimeEventSender>，LuaServices只捕获Weak；自动执行和tool bin转发使用同一invoke。
-        已有LuaServices则直接返回；首次安装时在Runtime::PRE_UPDATE注册#[sekaio::system(on(ServiceEvent))] service_system，插入ExecutionBindings、ServiceOwner及LuaServices。
+    ToolRuntime::lua_services(&self) -> LuaServices
+        行为：ToolRuntime 持有事件发送器，LuaServices 只捕获 Weak。
+        Compose 注入 ExecutionBindings、ToolRuntime 和 LuaServices，在 PreUpdate 中依次调度 service_system 与 host_requests。
     ServiceEvent(Mutex<Option<ServiceRequest>>)：plugin私有Event
     ServiceReply<T> = oneshot::Sender<Result<T, LuaRuntimeError>>
     TaskOutput = Return(Value) | Append(Value) | Replace(Value)

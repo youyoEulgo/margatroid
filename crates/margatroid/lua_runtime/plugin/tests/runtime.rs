@@ -1,18 +1,23 @@
 #[path = "../../tests/fixture.rs"]
 mod process_fixture;
 use address::WorldAddressExt;
-use sekaio::{App, AsyncRuntime, AsyncRuntimeHandle, Entity, Reply, Runtime, World, WorldEventExt};
-use lua_runtime_core::*;
-use lua_runtime_plugin::LuaRuntimePlugin;
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
 use execution_core::{
-    HostAction, HostCall, HostOutput, ExecutionSource, MessageAction, MessageFailure, ExecutionGateway,
-    Reference,
+    ExecutionGateway, ExecutionSource, HostAction, HostCall, HostOutput, MessageAction,
+    MessageFailure, Reference,
 };
+use lua_runtime_core::*;
+use lua_runtime_plugin::{InstalledRuntime, VmThreads};
+use sekaio::{Entity, Schedule, World};
+use sekaio_async_runtime_core::Reply;
+use sekaio_runtime_core::WorldEventExt;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -45,7 +50,7 @@ fn lookup_wake(world: &mut World) {
 
 struct Fixture {
     _directory: tempfile::TempDir,
-    app: App,
+    app: TestApp,
     owner: Entity,
     workspace: Entity,
     host_calls: Arc<Mutex<Vec<HostRecord>>>,
@@ -54,17 +59,93 @@ struct Fixture {
 
 impl Fixture {
     fn new(config: LuaRuntimeConfig) -> Self {
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        app.add_system(
-            Runtime::PRE_UPDATE,
-            sekaio::system(lookup_wake).on::<LookupWake>(),
+        let mut pre = Schedule::new(sekaio_runtime_core::PreUpdate);
+        pre.add_system(sekaio::system(lookup_wake).on::<LookupWake>());
+        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        update.add_system(lua_runtime_plugin::stop_driver_lua_vm_system);
+        update.add_system(lua_runtime_plugin::start_driver_lua_vm_system);
+        update.add_system(lua_runtime_plugin::driver_lua_vm_exit_system);
+        update.add_system(lua_runtime_plugin::lookup_driver_turn_system);
+        let host_calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = host_calls.clone();
+        update.add_system(
+            sekaio::system(move |world: &mut World| {
+                for event in world.event_reader::<FixtureHostCall>() {
+                    let call = event.0.lock().unwrap().take().unwrap();
+                    let ExecutionSource::Entity {
+                        entity,
+                        address,
+                        instance,
+                    } = call.source
+                    else {
+                        panic!("runtime fixture requires an entity source");
+                    };
+                    assert_eq!(address, "/test/runtime");
+                    let owner = world.entity_by_address("/test/runtime").unwrap();
+                    assert_eq!((entity, call.target), (owner, owner));
+                    recorded.lock().unwrap().push(HostRecord {
+                        source: entity,
+                        instance: instance.clone(),
+                        target: call.target,
+                        action: call.action.clone(),
+                    });
+                    let result = match call.action {
+                        HostAction::Ready => {
+                            world
+                                .driver_ready(&DriverLuaVmInstance {
+                                    owner: entity,
+                                    start_id: instance.unwrap(),
+                                })
+                                .unwrap();
+                            Ok(HostOutput::Value(json!(true)))
+                        }
+                        HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
+                        HostAction::BlockTransaction(ref ops)
+                            if matches!(
+                                ops.as_slice(),
+                                [execution_core::BlockOperation::Clear { .. }]
+                            ) =>
+                        {
+                            Err(MessageFailure::new("MissingBlock", "not found"))
+                        }
+                        HostAction::BlockTransaction(_)
+                        | HostAction::Create { .. }
+                        | HostAction::Snapshot { .. }
+                        | HostAction::Snapshots
+                        | HostAction::Restore { .. }
+                        | HostAction::SetSyncPayload(_)
+                        | HostAction::Notify(_) => Ok(HostOutput::Value(json!(null))),
+                        HostAction::ConfigSet { .. } | HostAction::ConfigReset { .. } => {
+                            Ok(HostOutput::Value(json!(true)))
+                        }
+                        HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
+                        HostAction::Clear { .. } => {
+                            Err(MessageFailure::new("MissingBlock", "not found"))
+                        }
+                        action => panic!("unexpected host action: {action:?}"),
+                    };
+                    let _ = call.reply.send(result);
+                }
+            })
+            .on::<FixtureHostCall>(),
         );
-        LuaRuntimePlugin::new()
-            .with_config(config)
-            .unwrap()
-            .install(&mut app);
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let recorded = exits.clone();
+        update.add_system(
+            sekaio::system(move |world: &mut World| {
+                recorded.lock().unwrap().extend(
+                    world
+                        .event_reader::<DriverLuaVmExited>()
+                        .into_iter()
+                        .cloned(),
+                );
+            })
+            .on::<DriverLuaVmExited>(),
+        );
+        let mut app = TestApp::new(vec![pre, update]);
+        app.world_mut().insert_resource(VmThreads::default());
+        app.world_mut()
+            .insert_resource(InstalledRuntime::new(config).unwrap());
         let owner = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -159,83 +240,6 @@ impl Fixture {
             host_events.send_event(FixtureHostCall(Mutex::new(Some(call))));
         });
         app.world_mut().insert_resource(gateway);
-        let host_calls = Arc::new(Mutex::new(Vec::new()));
-        let recorded = host_calls.clone();
-        app.add_system(
-            Runtime::UPDATE,
-            sekaio::system(move |world: &mut World| {
-                for event in world.event_reader::<FixtureHostCall>() {
-                    let call = event.0.lock().unwrap().take().unwrap();
-                    let ExecutionSource::Entity {
-                        entity,
-                        address,
-                        instance,
-                    } = call.source
-                    else {
-                        panic!("runtime fixture requires an entity source");
-                    };
-                    assert_eq!(address, "/test/runtime");
-                    assert_eq!((entity, call.target), (owner, owner));
-                    recorded.lock().unwrap().push(HostRecord {
-                        source: entity,
-                        instance: instance.clone(),
-                        target: call.target,
-                        action: call.action.clone(),
-                    });
-                    let result = match call.action {
-                        HostAction::Ready => {
-                            world
-                                .driver_ready(&DriverLuaVmInstance {
-                                    owner: entity,
-                                    start_id: instance.unwrap(),
-                                })
-                                .unwrap();
-                            Ok(HostOutput::Value(json!(true)))
-                        }
-                        HostAction::Materialize(rows) => Ok(HostOutput::Value(json!(rows))),
-                        HostAction::BlockTransaction(ref ops)
-                            if matches!(
-                                ops.as_slice(),
-                                [execution_core::BlockOperation::Clear { .. }]
-                            ) =>
-                        {
-                            Err(MessageFailure::new("MissingBlock", "not found"))
-                        }
-                        HostAction::BlockTransaction(_)
-                        | HostAction::Create { .. }
-                        | HostAction::Snapshot { .. }
-                        | HostAction::Snapshots
-                        | HostAction::Restore { .. }
-                        | HostAction::SetSyncPayload(_)
-                        | HostAction::Notify(_) => Ok(HostOutput::Value(json!(null))),
-                        HostAction::ConfigSet { .. } | HostAction::ConfigReset { .. } => {
-                            Ok(HostOutput::Value(json!(true)))
-                        }
-                        HostAction::ConfigGet => Ok(HostOutput::Value(json!({"value":42}))),
-                        HostAction::Clear { .. } => {
-                            Err(MessageFailure::new("MissingBlock", "not found"))
-                        }
-                        action => panic!("unexpected host action: {action:?}"),
-                    };
-                    let _ = call.reply.send(result);
-                }
-            })
-            .on::<FixtureHostCall>(),
-        );
-        let exits = Arc::new(Mutex::new(Vec::new()));
-        let recorded = exits.clone();
-        app.add_system(
-            Runtime::UPDATE,
-            sekaio::system(move |world: &mut World| {
-                recorded.lock().unwrap().extend(
-                    world
-                        .event_reader::<DriverLuaVmExited>()
-                        .into_iter()
-                        .cloned(),
-                );
-            })
-            .on::<DriverLuaVmExited>(),
-        );
         Self {
             _directory: directory,
             app,
@@ -310,7 +314,7 @@ impl Fixture {
     }
 }
 
-async fn drive<T>(app: &mut App, receiver: &mut oneshot::Receiver<T>) -> T {
+async fn drive<T>(app: &mut TestApp, receiver: &mut oneshot::Receiver<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         app.tick();
@@ -327,12 +331,7 @@ async fn drive<T>(app: &mut App, receiver: &mut oneshot::Receiver<T>) -> T {
 #[tokio::test]
 async fn draining_rejects_start_before_vm_execution() {
     let mut fixture = Fixture::new(LuaRuntimeConfig::default());
-    fixture
-        .app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    fixture.app.begin_drain();
     let error = fixture.start("error('must not run')").await.unwrap_err();
     assert_eq!(error.kind, LuaRuntimeErrorKind::Closed);
     assert!(
@@ -351,12 +350,7 @@ async fn draining_still_joins_an_active_vm_before_stop_reply() {
         .start("margatroid:current_agent():run(margatroid.execution.driver:ready()); while true do end")
         .await
         .unwrap();
-    fixture
-        .app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    fixture.app.begin_drain();
     fixture.stop(instance).await.unwrap();
     assert!(
         !fixture
@@ -365,14 +359,7 @@ async fn draining_still_joins_an_active_vm_before_stop_reply() {
             .contains_component::<DriverLuaVm>(fixture.owner)
     );
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !fixture
-        .app
-        .world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .try_join()
-        .unwrap()
-    {
+    while !fixture.app.try_join().unwrap() {
         assert!(Instant::now() < deadline, "VM supervisor did not drain");
         tokio::task::yield_now().await;
     }

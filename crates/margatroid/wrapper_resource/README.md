@@ -35,7 +35,7 @@ Windows x64 测试基线为 [Microsoft MXC 1.3.0](https://github.com/microsoft/m
 ## 最小调用流程
 
 1. 调用入口完成资源地址解析、资源种类和跨类别 alias 检查。
-2. 装配运行时、`WrapperObserverFactory` 与 `WrapperResourcePlugin`。
+2. 装配运行时、`WrapperObserverFactory` 与 `WrapperImportConfig` 及 `wrapper_resource_system`。
 3. 为存活 owner 发送 `ImportWrapper`，提供合法 alias、绝对路径、取消令牌和回复端。
 4. plugin 直接调用 `AsyncRuntimeHandle::spawn` 提交校验任务。提交失败时回复 `WorkerFailed`；受理后由 blocking worker 调用 `read_wrapper`，完成后由 ECS 登记规范路径并回复。
 5. 为 owner 装配 `SelectedWrapper`，通过 `wrapper_select` 选择已登记 alias。

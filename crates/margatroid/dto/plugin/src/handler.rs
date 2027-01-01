@@ -1169,7 +1169,7 @@ pub(crate) async fn workspace_file_handler(
         let axum::extract::Path((workspace, path)) = path.map_err(|_| Status::BAD_REQUEST)?;
         address::Address::validate(&workspace).map_err(|_| Status::BAD_REQUEST)?;
         validate_workspace_file_path(&path)?;
-        let (reply, rx) = sekaio::Reply::channel();
+        let (reply, rx) = sekaio_async_runtime_core::Reply::channel();
         state
             .events
             .send_event(WorkspaceRootRequest { workspace, reply });

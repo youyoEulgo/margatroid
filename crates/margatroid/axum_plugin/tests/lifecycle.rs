@@ -7,22 +7,34 @@ use std::{
     time::Duration,
 };
 
-use sekaio::{AsyncRuntime, Runtime};
+#[path = "../../test_runtime.rs"]
+mod test_runtime;
 use axum::{extract::ws::WebSocketUpgrade, routing::get, Extension, Router};
-use axum_plugin::{AppAxumExt, AxumErrorKind, AxumHandle, AxumLifetime, AxumPlugin};
+use axum_core::{AxumErrorKind, AxumHandle, AxumLifetime};
+use axum_plugin::{axum_result_system, start_axum_system, AxumServer};
+use sekaio::Schedule;
 use sekaio::{App, World};
+use sekaio_runtime_core::{Startup, Update};
+use test_runtime::TestApp;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::Notify,
 };
 
-fn app(bind: SocketAddr) -> (App, AxumHandle) {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    AxumPlugin::bind(bind).install(&mut app);
-    let handle = app.world().get_resource::<AxumHandle>().unwrap().clone();
+fn app(bind: SocketAddr) -> (TestApp, AxumHandle) {
+    with_routes(bind, Router::new(), Schedule::new(Update))
+}
+
+fn with_routes(bind: SocketAddr, router: Router, mut update: Schedule) -> (TestApp, AxumHandle) {
+    let mut startup = Schedule::new(Startup);
+    startup.add_system(start_axum_system);
+    update.add_system(axum_result_system);
+    let mut app = TestApp::new(vec![startup, update]);
+    let handle = AxumHandle::new();
+    app.world_mut().insert_resource(handle.clone());
+    app.world_mut()
+        .insert_resource(AxumServer::new(bind, router, &handle));
     (app, handle)
 }
 
@@ -50,20 +62,20 @@ async fn stopped(handle: &AxumHandle) {
 
 #[tokio::test]
 async fn native_http_and_ecs_keep_running_without_request_events() {
-    let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
-    app.add_axum_routes(Router::new().route(
+    let router = Router::new().route(
         "/native",
         get(|| async { ([("x-native", "yes")], "native response") }),
-    ));
+    );
     let ticks = Arc::new(AtomicUsize::new(0));
     let observed = ticks.clone();
-    app.add_system(
-        Runtime::UPDATE,
+    let mut update = Schedule::new(Update);
+    update.add_system(
         sekaio::system(move |_: &mut World| {
             observed.fetch_add(1, Ordering::Relaxed);
         })
         .always(),
     );
+    let (mut app, handle) = with_routes("127.0.0.1:0".parse().unwrap(), router, update);
     let address = start(&mut app, &handle).await;
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
@@ -85,14 +97,13 @@ async fn native_http_and_ecs_keep_running_without_request_events() {
 
 #[tokio::test]
 async fn upgraded_work_is_registered_before_upgrade_and_delays_completion() {
-    let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
     let entered = Arc::new(Notify::new());
     let cancelled = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let route_entered = entered.clone();
     let route_cancelled = cancelled.clone();
     let route_release = release.clone();
-    app.add_axum_routes(Router::new().route(
+    let router = Router::new().route(
         "/ws",
         get(
             move |upgrade: WebSocketUpgrade, Extension(lifetime): Extension<AxumLifetime>| {
@@ -112,7 +123,12 @@ async fn upgraded_work_is_registered_before_upgrade_and_delays_completion() {
                 }
             },
         ),
-    ));
+    );
+    let (mut app, handle) = with_routes(
+        "127.0.0.1:0".parse().unwrap(),
+        router,
+        Schedule::new(Update),
+    );
     let address = start(&mut app, &handle).await;
     let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
         .await
@@ -134,10 +150,7 @@ async fn upgraded_work_is_registered_before_upgrade_and_delays_completion() {
 #[tokio::test]
 async fn rejected_startup_cancels_lifetime_and_completes_without_another_tick() {
     let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
-    app.world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    app.begin_drain();
     app.tick();
     assert!(handle.lifetime().is_cancelled());
     assert_eq!(
@@ -161,25 +174,22 @@ async fn bind_failure_completes_without_more_ecs_ticks() {
 }
 
 #[tokio::test]
-async fn routes_freeze_at_startup() {
+async fn startup_consumes_the_router_only_once() {
     let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
-    start(&mut app, &handle).await;
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        app.add_axum_routes(Router::new().route("/late", get(|| async { "late" })));
-    }));
-    assert!(outcome.is_err());
+    let address = start(&mut app, &handle).await;
+    app.tick();
+    assert_eq!(handle.local_address(), Some(address));
     handle.request_shutdown();
     stopped(&handle).await;
 }
 
 #[tokio::test]
 async fn ordinary_request_finishes_before_shutdown_completion() {
-    let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let route_entered = entered.clone();
     let route_release = release.clone();
-    app.add_axum_routes(Router::new().route(
+    let router = Router::new().route(
         "/slow",
         get(move || {
             let entered = route_entered.clone();
@@ -190,7 +200,12 @@ async fn ordinary_request_finishes_before_shutdown_completion() {
                 "finished"
             }
         }),
-    ));
+    );
+    let (mut app, handle) = with_routes(
+        "127.0.0.1:0".parse().unwrap(),
+        router,
+        Schedule::new(Update),
+    );
     let address = start(&mut app, &handle).await;
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
@@ -209,13 +224,16 @@ async fn ordinary_request_finishes_before_shutdown_completion() {
     stopped(&handle).await;
 }
 
-#[test]
-fn dropping_app_immediately_after_startup_preserves_completion() {
+#[tokio::test]
+async fn dropping_app_immediately_after_startup_preserves_completion() {
     let (mut app, handle) = app("127.0.0.1:0".parse().unwrap());
     app.tick();
     drop(app);
     assert!(handle.lifetime().is_cancelled());
-    if let Err(error) = handle.result().expect("startup must settle on drop") {
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(5), handle.wait_stopped())
+        .await
+        .unwrap()
+    {
         assert_eq!(error.kind, AxumErrorKind::Cancelled);
     }
 }
@@ -226,5 +244,8 @@ async fn app_drop_requests_shutdown_without_blocking_join_in_plugin() {
     start(&mut app, &handle).await;
     drop(app);
     assert!(handle.lifetime().is_cancelled());
+    let _result = tokio::time::timeout(Duration::from_secs(5), handle.wait_stopped())
+        .await
+        .unwrap();
     assert!(handle.is_stopped());
 }

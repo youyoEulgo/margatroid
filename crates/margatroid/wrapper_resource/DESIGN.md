@@ -14,7 +14,7 @@ core提供包装器读取、路径集合与选择；plugin通过Sekaio异步运�
 # 板块格式
 
 ```text
-# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；Plugin安装
+# lib         core/src/lib.rs；plugin/src/lib.rs  路径扩展及文件读取；公开系统
 # components  core/src/components.rs  Wrappers与SelectedWrapper
 # events      core/src/events.rs  ImportWrapper
 # system      plugin/src/system.rs  导入请求与异步结果路由
@@ -40,11 +40,8 @@ WorldWrapperResourceExt：包装器路径扩展，公开trait
 
 公开，定义于wrapper_resource_plugin：
 ```text
-WrapperResourcePlugin
-    schedule: String
-    limits: WrapperReadLimits
-    install(self, app: &mut App)
-            行为：检查运行设施和安装次数，重复安装触发断言，注册#[sekaio::system(on(ImportWrapper, ImportResult))] wrapper_resource_system；导入创建集合时只通过core的WrapperObserverFactory绑定通用回调。
+WrapperImportConfig { limits: WrapperReadLimits }
+    Compose 注入配置，在 Update 调度 wrapper_resource_system；集合通过 WrapperObserverFactory 绑定回调。
 ```
 
 ## 函数

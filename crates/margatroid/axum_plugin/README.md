@@ -1,25 +1,24 @@
 # axum_plugin
 
-`axum_plugin` 为 Margatroid 应用装配原生 Axum HTTP 服务。接入方提交已绑定 State 的 `axum::Router`，插件合并路由、启动监听，并提供覆盖 HTTP 请求与升级连接的服务生命周期句柄。
+`axum_plugin` 为 Margatroid 应用装配原生 Axum HTTP 服务。接入方提交已绑定 State 的 `axum::Router`，装配方合并路由、启动监听，并提供覆盖 HTTP 请求与升级连接的服务生命周期句柄。
 
 ## 装配一个 HTTP 入口
 
 `start_axum_system` 在 `STARTUP` 用 `#[sekaio::system(always)]` 执行一次，事件输入为空。`UPDATE` 中的 `axum_result_system` 通过 `#[sekaio::system(on(AxumStarted, AxumFinished))]` 声明输入，任一事件即可触发。`#[sekaio::system(always)]` 只控制调度，读取声明范围外的事件会 panic。
 
 ```rust
-use sekaio::{AppRunExt, Runtime};
-use sekaio::AsyncRuntime;
 use axum::{routing::get, Router};
-use axum_plugin::{AppAxumExt, AxumPlugin};
-use sekaio::App;
+use axum_core::AxumHandle;
+use axum_plugin::{AxumServer, start_axum_system, axum_result_system};
+use sekaio::{Schedule, World};
 
-fn main() {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    AxumPlugin::bind("127.0.0.1:3000".parse().unwrap()).install(&mut app);
-    app.add_axum_routes(Router::new().route("/health", get(|| async { "ok" })));
-    app.run();
+fn configure(world: &mut World, startup: &mut Schedule, update: &mut Schedule) {
+    startup.add_system(start_axum_system);
+    update.add_system(axum_result_system);
+    let handle = AxumHandle::new();
+    let router = Router::new().route("/health", get(|| async { "ok" }));
+    world.insert_resource(handle.clone());
+    world.insert_resource(AxumServer::new("127.0.0.1:3000".parse().unwrap(), router, &handle));
 }
 ```
 
@@ -27,12 +26,11 @@ fn main() {
 
 ## 服务对象
 
-- `AxumPlugin`：通过 `bind(SocketAddr)` 选择监听地址。
-- `AppAxumExt`：通过 `add_axum_routes(Router)` 合并原生路由。
+- `AxumServer`：持有监听地址、合并后的 Router 和句柄。下列生命周期类型均来自 [axum_core](../axum_core/src/lib.rs)。
 - `AxumHandle`：查询地址、请求停止、等待完成并读取最终结果。
 - `AxumLifetime`：向 handler 提供共享停止信号与工作登记入口。
 - `AxumWorkGuard`：通过 RAII 将升级连接及其工作纳入服务完成条件。
-- `AxumError` / `AxumErrorKind`：表达安装、路由冻结、绑定和运行错误。
+- `AxumError` / `AxumErrorKind`：表达绑定和运行错误。
 
 handler 沿用 Axum 的响应、State、Extension 与提取器接口。服务通过 `ConnectInfo<SocketAddr>` 提供真实对端地址，并将 `AxumLifetime` 注入 Extension。
 
@@ -49,5 +47,5 @@ App 释放时请求服务停止。应用级关闭流程保持 World 推进，等
 ## 继续阅读
 
 - [公开接口与句柄](src/lib.rs)、[启动与结果发布](src/system.rs)、[监听与关闭流程](src/handler.rs)。
-- [生命周期测试](tests/lifecycle.rs)：HTTP 响应、升级工作登记、绑定失败和路由冻结。
+- [生命周期测试](tests/lifecycle.rs)：HTTP 响应、升级工作登记、绑定失败和一次性启动。
 - [设计与完整接口](DESIGN.md)。

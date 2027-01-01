@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
-use sekaio::{App, AsyncRuntime, Runtime};
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[path = "support/tool_app.rs"]
+mod tool_app;
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -61,12 +64,8 @@ fn real_tool_worker_http_posts_binary_and_preserves_redirect_response() {
             margatroid.task:return_result('http passed')
         end
     "#).unwrap();
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    ToolPlugin::new()
-        .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
-        .install(&mut app);
+    let mut app =
+        crate::tool_app::new(ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")));
     let owner = app.world_mut().spawn();
     app.world_mut().insert_component(owner, ToolTasks::new());
     let (sender, mut reply) = oneshot::channel();

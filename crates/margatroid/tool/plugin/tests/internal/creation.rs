@@ -3,9 +3,7 @@ use super::*;
 #[test]
 fn message_route_requires_unique_live_binding_for_workspace_task() {
     let root = tempfile::tempdir().unwrap();
-    let mut app = App::new();
-    sekaio::Runtime::default().install(&mut app);
-    install(&mut app);
+    let mut app = crate::tool_app::new(crate::ToolPlugin::new());
     let world = app.world_mut();
     world.insert_resource(execution_core::ExecutionGateway::new(|_| panic!("routing is pure")));
     let owner = world.spawn();
@@ -198,9 +196,7 @@ async fn failed_start_reply_uses_retained_child_close_before_storage_compensatio
         "[custom]\nvalue=1\n",
     )
     .unwrap();
-    let mut app = sekaio::App::new();
-    sekaio::Runtime::default().install(&mut app);
-    super::install(&mut app);
+    let mut app = crate::tool_app::new(crate::ToolPlugin::new());
     let parent = app.world_mut().spawn();
     let child = app.world_mut().spawn();
     let tasks = tool_core::ToolTasks::new();

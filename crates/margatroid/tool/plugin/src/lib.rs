@@ -9,17 +9,17 @@ mod types;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sekaio::{
-    App, AsyncRuntimeHandle, Resource, Runtime, RuntimeEventSender, RuntimeHandle, WorldEventExt,
-};
+use sekaio::Resource;
+use sekaio_runtime_core::RuntimeEventSender;
 use tool_core::{ToolExecutionLimits, ToolTasks};
 pub type TaskObserverBinder = Arc<dyn Fn(sekaio::Entity, String, &ToolTasks) + Send + Sync>;
 
-pub use handler::runner_main;
+pub use handler::{host_requests, runner_main};
+pub use services::{service_system, ExecutionBindings};
+pub use system::tool_execute_system;
 
 #[derive(Clone, Resource)]
 pub struct ToolPlugin {
-    pub(crate) schedule: String,
     pub(crate) runner_path: PathBuf,
     pub(crate) limits: ToolExecutionLimits,
     pub(crate) observe_tasks: Option<TaskObserverBinder>,
@@ -33,7 +33,6 @@ impl ToolPlugin {
             .unwrap_or_else(|| PathBuf::from("tool_runner"));
         Self {
             observe_tasks: None,
-            schedule: Runtime::UPDATE.into(),
             runner_path,
             limits: ToolExecutionLimits::default(),
         }
@@ -43,10 +42,6 @@ impl ToolPlugin {
         self.observe_tasks = Some(observer);
         self
     }
-    pub fn with_schedule(mut self, schedule: impl Into<String>) -> Self {
-        self.schedule = schedule.into();
-        self
-    }
 
     pub fn with_runner_path(mut self, runner_path: impl Into<PathBuf>) -> Self {
         self.runner_path = runner_path.into();
@@ -54,52 +49,20 @@ impl ToolPlugin {
     }
 
     pub fn with_limits(mut self, limits: ToolExecutionLimits) -> Self {
+        limits.validate().expect("ToolPlugin limits invalid");
         self.limits = limits;
         self
     }
 }
 
 #[derive(Resource)]
-struct ToolRuntime(Arc<RuntimeEventSender>);
+pub struct ToolRuntime(Arc<RuntimeEventSender>);
 
-impl ToolPlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        assert!(
-            app.world().contains_resource::<RuntimeHandle>(),
-            "Runtime required by ToolPlugin"
-        );
-        assert!(
-            app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntime required by ToolPlugin"
-        );
-        assert!(
-            !app.world().contains_resource::<Self>(),
-            "ToolPlugin already installed"
-        );
-        assert!(
-            app.contains_schedule(self.schedule.as_str()),
-            "ToolPlugin schedule missing"
-        );
-        assert!(
-            matches!(
-                self.schedule.as_str(),
-                Runtime::UPDATE | Runtime::POST_UPDATE
-            ),
-            "ToolPlugin requires UPDATE or POST_UPDATE after turn abort handling"
-        );
-        let sender = Arc::new(app.world().event_sender());
-        app.world_mut().insert_resource(ToolRuntime(sender));
-        services::install(app);
-        handler::install_host_requests(app);
-        self.limits.validate().expect("ToolPlugin limits invalid");
-        let schedule = self.schedule.clone();
-        app.world_mut().insert_resource(self);
-        app.add_system(schedule.as_str(), system::tool_execute_system);
+impl ToolRuntime {
+    pub fn new(sender: RuntimeEventSender) -> Self {
+        Self(Arc::new(sender))
     }
 }
-
-pub use services::install as install_lua_services;
 
 impl Default for ToolPlugin {
     fn default() -> Self {
@@ -110,3 +73,12 @@ impl Default for ToolPlugin {
 #[cfg(test)]
 #[path = "../tests/support/lifecycle.rs"]
 mod test_support;
+
+#[cfg(test)]
+extern crate self as tool_plugin;
+#[cfg(test)]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[cfg(test)]
+#[path = "../tests/support/tool_app.rs"]
+mod tool_app;

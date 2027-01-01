@@ -2,7 +2,6 @@ mod handler;
 
 pub use config_core::{ConfigError, MargatroidConfig};
 
-use sekaio::App;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -24,15 +23,7 @@ impl ConfigPlugin {
     pub fn config(&self) -> &MargatroidConfig {
         &self.config
     }
-}
-
-impl ConfigPlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        assert!(
-            !app.world().contains_resource::<MargatroidConfig>(),
-            "ConfigPlugin is already installed"
-        );
-        app.world_mut().insert_resource(self.config);
+    pub fn into_config(self) -> MargatroidConfig {
+        self.config
     }
 }

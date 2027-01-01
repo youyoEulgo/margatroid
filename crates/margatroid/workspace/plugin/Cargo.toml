@@ -13,7 +13,9 @@ serde_json = "1"
 workspace_core = { path = "../core" }
 agent_core = { path = "../../agent/core" }
 address = { path = "../../address" }
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 futures-util = "0.3"
 
@@ -23,3 +25,4 @@ storage_core = { path = "../../storage/core" }
 rusqlite = "0.31"
 serde_json = { workspace = true }
 tempfile = "3"
+tokio = { workspace = true }

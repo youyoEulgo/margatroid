@@ -14,7 +14,10 @@ fn assembly_reports_domain_and_path_before_starting_services() {
         .err()
         .expect("missing config should fail");
     assert_eq!(error.domain, "config");
-    assert_eq!(error.path, root.path().canonicalize().unwrap().join("config.toml"));
+    assert_eq!(
+        error.path,
+        root.path().canonicalize().unwrap().join("config.toml")
+    );
     fs::write(
         root.path().join("config.toml"),
         "[server]\nbind='127.0.0.1:0'\n",
@@ -24,7 +27,10 @@ fn assembly_reports_domain_and_path_before_starting_services() {
         .err()
         .expect("missing model routes should fail");
     assert_eq!(error.domain, "inference");
-    assert_eq!(error.path, root.path().canonicalize().unwrap().join("models.toml"));
+    assert_eq!(
+        error.path,
+        root.path().canonicalize().unwrap().join("models.toml")
+    );
     assert!(!root.path().join("workspaces/agents").exists());
 }
 
@@ -33,61 +39,17 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
-    for domain in [
-        "agent",
-        "agent_driver",
-        "client",
-        "config",
-        "workspace",
-        "lua_runtime",
-        "storage",
-        "execution",
-        "tool",
-        "inference",
-        "tool_resource",
-        "prompt_resource",
-        "wrapper_resource",
-        "dto",
-    ] {
-        for layer in ["core", "plugin"] {
-            let manifest = root.join(domain).join(layer).join("Cargo.toml");
-            if !manifest.is_file() {
-                continue;
-            }
-            let document: toml::Value = fs::read_to_string(&manifest).unwrap().parse().unwrap();
-            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-                let Some(dependencies) = document.get(section).and_then(toml::Value::as_table)
-                else {
-                    continue;
-                };
-                for (name, definition) in dependencies {
-                    let Some(path) = definition.get("path").and_then(toml::Value::as_str) else {
-                        continue;
-                    };
-                    let target = manifest
-                        .parent()
-                        .unwrap()
-                        .join(path)
-                        .canonicalize()
-                        .unwrap();
-                    if !target.starts_with(root) || target == root.join("message") {
-                        continue;
-                    }
-                    if layer == "core" {
-                        panic!("{domain}/core has a same-layer domain dependency: {name}");
-                    }
-                    assert!(
-                        target.ends_with("core")
-                            || target.ends_with("address")
-                            || target.ends_with("protocol")
-                            || (domain == "dto"
-                                && name == "axum_plugin"
-                                && target.ends_with("axum_plugin")),
-                        "{domain}/plugin has a domain plugin dependency: {name}"
-                    );
-                }
-            }
-        }
+    let report = sekaio_architecture::check(&root.join("compose/Cargo.toml")).unwrap();
+    assert_eq!(report.mode, sekaio_architecture::Mode::Strict);
+    assert!(!report.failed(), "{report:?}");
+    // Include the actual runtime plugins, not just same-workspace dependencies.
+    for plugin in ["runtime", "async-runtime"] {
+        assert!(
+            report
+                .manifests
+                .iter()
+                .any(|path| path.ends_with(format!("vendor/sekaio/crates/{plugin}/Cargo.toml")))
+        );
     }
     for package in ["protocol_next", "protocol", "message"] {
         let manifest = root.join(package).join("Cargo.toml");
@@ -105,4 +67,39 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn server_plan_is_complete_before_the_first_tick() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("config.toml"),
+        "[server]\nbind='127.0.0.1:0'\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("models.toml"), "models=[]\n").unwrap();
+    let mut app = build_app(ApplicationOptions {
+        resource_root: root.path().into(),
+        data_root: root.path().into(),
+        runner_path: std::env::current_exe().unwrap(),
+    })
+    .unwrap();
+    assert_eq!(app.schedule_snapshot().registered_systems, 30);
+    assert_eq!(app.schedule_snapshot().total_frames, 0);
+    assert!(
+        app.world()
+            .contains_resource::<sekaio_runtime_core::RuntimeHandle>()
+    );
+    assert!(
+        app.world()
+            .contains_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
+    );
+    assert!(
+        app.world()
+            .get_resource::<axum_core::AxumHandle>()
+            .unwrap()
+            .local_address()
+            .is_none()
+    );
+    compose::shutdown_app(&mut app).await.unwrap();
 }

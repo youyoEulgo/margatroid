@@ -7,7 +7,5 @@ edition = "2021"
 role = "plugin"
 
 [dependencies]
-axum_plugin = { path = "../axum_plugin" }
 axum = { workspace = true }
-sekaio = { workspace = true }
 rust-embed = { workspace = true }

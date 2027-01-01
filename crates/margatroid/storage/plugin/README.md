@@ -10,7 +10,7 @@
 
 | 对象 | 作用 |
 | --- | --- |
-| `StoragePlugin` | 安装存储请求处理 System |
+| `storage_system` | 处理存储请求 |
 | `AgentStorage` | 挂在请求 owner Entity 上的已连接句柄 |
 | `StorageRequest` | 携带 owner、operation、cancel 和 reply 的输入事件 |
 | `StorageReply` | `Arc<Mutex<Option<oneshot::Sender<...>>>>`，用于领取并完成原请求 |
@@ -19,25 +19,9 @@
 插件公开入口见 [lib](src/lib.rs)，请求结构见 [core events](../core/src/events.rs)。
 插件依赖 storage core 和 Sekaio 的事件与异步运行时。
 
-## 安装到 App
+## 装配
 
-依次安装应用运行时、异步运行时与存储插件：
-
-```rust
-use sekaio::Runtime;
-use sekaio::AsyncRuntime;
-use sekaio::App;
-use storage_plugin::StoragePlugin;
-
-let mut app = App::new();
-Runtime::default().install(&mut app);
-AsyncRuntime::install(&mut app);
-StoragePlugin::new().install(&mut app);
-```
-
-`StoragePlugin::new()` 使用 `Runtime::UPDATE`。
-`with_schedule(name)` 只指定受理请求的 System 所在的 schedule。
-每个 App 安装一次插件，安装时要求 `AsyncRuntimeHandle` 已存在。
+[Compose](../../compose/src/lib.rs) 在 Update 登记 `storage_plugin::storage_system`，通过 `AsyncRuntimeHandle` 提交任务。
 
 ## 一次请求如何完成
 

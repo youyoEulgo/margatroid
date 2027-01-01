@@ -1,22 +1,22 @@
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+use sekaio::{Entity, Schedule};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use storage_core::*;
-use storage_plugin::StoragePlugin;
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-fn app() -> App {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    StoragePlugin::new().install(&mut app);
-    app
+fn app() -> TestApp {
+    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    update.add_system(storage_plugin::storage_system);
+    TestApp::new(vec![update])
 }
 fn request(
-    app: &App,
+    app: &TestApp,
     owner: Entity,
     operation: StorageOperation,
     cancel: CancellationToken,
@@ -31,7 +31,7 @@ fn request(
     rx
 }
 fn wait(
-    app: &mut App,
+    app: &mut TestApp,
     rx: &mut oneshot::Receiver<Result<StorageValue, StorageError>>,
 ) -> Result<StorageValue, StorageError> {
     app.tick();
@@ -186,7 +186,7 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     app.tick();
     let runtime = app
         .world()
-        .get_resource::<sekaio::AsyncRuntimeHandle>()
+        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while runtime.snapshot().active_tasks == 0 {
@@ -199,8 +199,14 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
         rx.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
+    app.begin_drain();
+    assert!(!app.try_join().unwrap());
     let start = Instant::now();
     release.send(()).unwrap();
+    while !app.try_join().unwrap() {
+        assert!(Instant::now() < deadline, "executor did not drain");
+        std::thread::yield_now();
+    }
     drop(app);
     assert!(start.elapsed() >= Duration::from_millis(30));
     holder.join().unwrap();
@@ -215,37 +221,38 @@ fn shutdown_waits_for_real_worker_join_and_delivers_committed_result() {
     assert!(!cfg.exists());
 }
 #[test]
-#[should_panic(expected = "already installed")]
-fn duplicate_installation_is_rejected() {
-    StoragePlugin::new().install(&mut app());
+fn update_listens_for_requests() {
+    assert!(app().has_listener::<StorageRequest>());
 }
+
 #[test]
-#[should_panic(expected = "requires AsyncRuntime")]
-fn missing_async_facilities_are_rejected() {
-    StoragePlugin::new()
-        .with_schedule("update")
-        .install(&mut App::new());
+fn closed_executor_rejects_submission() {
+    let mut app = app();
+    app.begin_drain();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !app.try_join().unwrap() {
+        assert!(Instant::now() < deadline, "executor did not close");
+        std::thread::yield_now();
+    }
+    assert_submission_failure(app);
 }
 
 #[test]
 fn missing_executor_reports_submission_failure_not_cancellation() {
     let mut app = app();
     app.world_mut()
-        .remove_resource::<sekaio::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
     assert_submission_failure(app);
 }
 
 #[test]
 fn draining_executor_reports_submission_failure_not_cancellation() {
-    let mut app = app();
-    app.world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    let app = app();
+    app.begin_drain();
     assert_submission_failure(app);
 }
 
-fn assert_submission_failure(mut app: App) {
+fn assert_submission_failure(mut app: TestApp) {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(&dir.path().join("db"), &dir.path().join("cfg"), "").unwrap();
     let owner = app.world_mut().spawn();

@@ -2,7 +2,7 @@
 mod runtime_support;
 use address::WorldAddressExt;
 use agent_core::Agent;
-use sekaio::WorldEventExt;
+use sekaio_runtime_core::WorldEventExt;
 use runtime_support::{DRIVER, Harness, drive, until};
 use serde_json::json;
 use std::sync::{Arc, Mutex};

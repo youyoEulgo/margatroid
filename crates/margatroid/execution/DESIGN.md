@@ -41,13 +41,7 @@ validate_identifier(value: &str) -> Result<(), ExecutionError>
 ## 类型
 
 ```text
-ExecutionPlugin { schedule: String }
-    new() -> Self -- default取Runtime::UPDATE
-    with_schedule(self, schedule: impl Into<String>) -> Self -- 替换调度名
-    install(self, app: &mut App)
-        行为：要求RuntimeHandle、AsyncRuntimeHandle，只允许安装一次，调度须已存在且为UPDATE或POST_UPDATE。
-        插入InstalledExecution标记并调用gateway::install；同调度安装execution_system监听Incoming和QueueUnlocked，finish_system只监听Finish。
-InstalledExecution -- Resource
+Compose 将 execution_gateway(world) 作为 Resource 注入，在 Update 依次登记 execution_system 和 finish_system。
 ```
 
 # components
@@ -66,7 +60,7 @@ Pending { call: Call, permit: OperationPermit, _identity: Arc<()> }
 ```text
 Incoming(Mutex<Option<Call>>) -- ExecutionGateway投递，accept取一次
 QueueUnlocked(Entity) -- 队首许可的解锁回调投递，仅重试指定目标
-Finish { target: Entity, turn: String, cancel: CancellationToken, reply: sekaio::Reply<Outcome> }
+Finish { target: Entity, turn: String, cancel: CancellationToken, reply: sekaio_async_runtime_core::Reply<Outcome> }
     -- 在等待所关联ActiveInference结束后投递
 ```
 
@@ -86,8 +80,8 @@ finish_system(world: &mut World)
 ## 函数
 
 ```text
-gateway::install(app: &mut App)
-    行为：插入ExecutionGateway，两种回调捕获World事件发送器，将各自action和reply封装为同一个Incoming。
+gateway::execution_gateway(world: &World) -> ExecutionGateway
+    行为：两种回调捕获 World 事件发送器，将各自 action 和 reply 封装为同一个 Incoming。
 handler::validate_identity(world: &World, target: Entity, source: &ExecutionSource) -> Result<Option<CancellationToken>, ExecutionError>
     行为：目标Agent为Starting或Running。外部身份至多512字节，trim后至少一个字符，控制字符或取消状态触发SourceInvalid。
         实体须存活且Address匹配；任务实例查ToolTasks的execution_id、取消与清理状态；VM核对owner与start_id。实例缺省时返回None。
@@ -259,7 +253,7 @@ MessageFailure { request_id: Option<String>, kind: String, message: String, retr
 
 ```text
 World
-├── InstalledExecution、ExecutionGateway → 事件发送器 → Incoming → Call → Action、Reply
+├── ExecutionGateway → 事件发送器 → Incoming → Call → Action、Reply
 ├── Agent实体
 │   ├── Agent → AgentQueue
 │   ├── Waiting → Pending → Call、OperationPermit、身份Arc

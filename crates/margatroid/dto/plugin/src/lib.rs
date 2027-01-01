@@ -1,7 +1,7 @@
 mod handler;
 mod package;
-mod transfer;
 mod probes;
+mod transfer;
 mod workspaces;
 pub use probes::{
     ToolObserverFactory, agent_sync_context, model_sync_binding, resource_sync_bindings,
@@ -16,107 +16,66 @@ mod types;
 mod ui;
 
 use address::WorldAddressExt;
-use sekaio::{AsyncRuntimeHandle, Runtime, RuntimeHandle, WorldEventExt};
-use axum_plugin::{AppAxumExt, AxumHandle};
+use axum_core::AxumHandle;
 use config_core::MargatroidConfig;
-use sekaio::App;
+use sekaio::World;
+use sekaio_runtime_core::WorldEventExt;
+pub use system::{abort_control_system, model_routes_system, workspace_root_system};
 use types::*;
 
-#[derive(Default)]
-pub struct DtoPlugin;
-impl DtoPlugin {
-    pub fn new() -> Self {
-        Self
-    }
-}
-impl DtoPlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        assert!(
-            app.world().contains_resource::<RuntimeHandle>()
-                && app.world().contains_resource::<AsyncRuntimeHandle>()
-        );
-        assert!(!app.world().contains_resource::<DtoState>());
-        let lifetime = app
-            .world()
-            .get_resource::<AxumHandle>()
-            .expect("AxumPlugin required")
-            .lifetime();
-        if !app.world().contains_resource::<WorkspaceSyncBinding>() {
-            let bindings = sync_bindings(
-                app.world()
-                    .get_resource::<client_core::Clients>()
-                    .unwrap()
-                    .clone(),
-            );
-            app.world_mut().insert_resource(bindings.workspace_binding);
-            app.world_mut().insert_resource(bindings.workspace);
-            if !app
-                .world()
-                .contains_resource::<agent_core::AgentUpdateContext>()
-            {
-                app.world_mut().insert_resource(bindings.agent);
-            }
-            app.world_mut()
-                .insert_resource(TaskSyncInstaller(bindings.tasks));
-        }
-        let agent_context = probes::get_or_create_agent_context(app.world_mut());
-        probes::install_resource_bindings(app.world_mut(), agent_context);
-        let mut state = DtoState {
-            gateway: app
-                .world()
-                .get_resource::<execution_core::ExecutionGateway>()
-                .expect("ExecutionGateway required before DtoPlugin")
-                .clone(),
-            addresses: app.world_mut().address_index(),
-            agents: probes::AgentQueries::default(),
-            workspaces: app
-                .world()
-                .get_resource::<WorkspaceSyncBinding>()
-                .unwrap()
-                .clone(),
-            roots: app
-                .world()
-                .get_resource::<address::ResourceRoots>()
-                .cloned(),
-            models: None,
-            events: app.world().event_sender(),
-            ingress: app
-                .world()
-                .get_resource::<MargatroidConfig>()
-                .expect("configuration required")
-                .server_ingress()
-                .clone(),
-            clients: app
-                .world()
-                .get_resource::<client_core::Clients>()
-                .expect("ClientPlugin required")
-                .clone(),
-            lifetime,
-        };
-        app.world_mut().insert_resource(state.clone());
-        app.world_mut().insert_resource(SyncObservations::default());
-        probes::initialize_agent_sources(app.world_mut());
-        workspaces::install_workspace_monitor(app.world_mut());
-        probes::install_model_config_monitor(app.world_mut());
-        state.models = app
-            .world()
-            .get_resource::<probes::ModelConfigView>()
-            .cloned();
-        app.add_axum_routes(
-            axum::Router::new()
-                .route("/ws", axum::routing::get(handler::ws_handler))
-                .route("/agent-package/{action}", axum::routing::post(transfer::handle))
-                .route(
-                    "/{workspace}/{*path}",
-                    axum::routing::get(handler::workspace_file_handler),
-                )
-                .with_state(state),
+#[cfg(test)]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+
+/// Build once after inserting the shared sync bindings, gateway and Axum handle.
+pub fn router(world: &mut World) -> axum::Router {
+    assert!(!world.contains_resource::<DtoState>());
+    let lifetime = world
+        .get_resource::<AxumHandle>()
+        .expect("AxumHandle required")
+        .lifetime();
+    let mut state = DtoState {
+        gateway: world
+            .get_resource::<execution_core::ExecutionGateway>()
+            .expect("ExecutionGateway required")
+            .clone(),
+        addresses: world.address_index(),
+        agents: probes::AgentQueries::default(),
+        workspaces: world
+            .get_resource::<WorkspaceSyncBinding>()
+            .unwrap()
+            .clone(),
+        roots: world.get_resource::<address::ResourceRoots>().cloned(),
+        models: None,
+        events: world.event_sender(),
+        ingress: world
+            .get_resource::<MargatroidConfig>()
+            .expect("configuration required")
+            .server_ingress()
+            .clone(),
+        clients: world
+            .get_resource::<client_core::Clients>()
+            .expect("Clients required")
+            .clone(),
+        lifetime,
+    };
+    world.insert_resource(state.clone());
+    world.insert_resource(SyncObservations::default());
+    probes::initialize_agent_sources(world);
+    workspaces::install_workspace_monitor(world);
+    probes::install_model_config_monitor(world);
+    state.models = world.get_resource::<probes::ModelConfigView>().cloned();
+    axum::Router::new()
+        .route("/ws", axum::routing::get(handler::ws_handler))
+        .route(
+            "/agent-package/{action}",
+            axum::routing::post(transfer::handle),
         )
-        .add_system(Runtime::PRE_UPDATE, system::workspace_root_system)
-        .add_system(Runtime::PRE_UPDATE, system::model_routes_system)
-        .add_system(Runtime::PRE_UPDATE, system::abort_control_system);
-    }
+        .route(
+            "/{workspace}/{*path}",
+            axum::routing::get(handler::workspace_file_handler),
+        )
+        .with_state(state)
 }
 
 pub type TaskObserverBinder =

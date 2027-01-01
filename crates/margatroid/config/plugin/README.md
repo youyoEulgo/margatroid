@@ -1,6 +1,6 @@
 # config_plugin
 
-`config_plugin` 读取启动 TOML，校验后把 MargatroidConfig 安装到 World。
+`config_plugin` 读取启动 TOML，校验后向装配层返回 MargatroidConfig。
 文件读取发生在 `open`；`build` 发布已经加载的配置快照。
 
 ## 核心入口
@@ -16,14 +16,15 @@
 
 ```rust
 use config_plugin::{ConfigError, ConfigPlugin, MargatroidConfig};
-use sekaio::App;
+use sekaio::{App, World};
 use std::path::Path;
 
 fn load(path: &Path) -> Result<App, ConfigError> {
     let plugin = ConfigPlugin::open(path)?;
     let bind = plugin.config().server_bind();
-    let mut app = App::new();
-    plugin.install(&mut app);
+    let mut world = World::new();
+    world.insert_resource(plugin.into_config());
+    let app = App::from_parts(world, vec![]);
     let installed = app.world().get_resource::<MargatroidConfig>().unwrap();
     assert_eq!(installed.server_bind(), bind);
     Ok(app)
@@ -33,7 +34,7 @@ fn load(path: &Path) -> Result<App, ConfigError> {
 最小文件包含 `[server]` 与 `bind = "127.0.0.1:3939"`。
 log 与 tools 可省略，allow 默认为 localhost，日志级别默认为 info。
 应用装配取得这些值后创建实际日志、网络和工具执行设施。
-每个 App 安装一次 ConfigPlugin。
+Compose 使用 `into_config()` 取得快照。
 
 ## 文件校验
 

@@ -1,14 +1,21 @@
+#[cfg(target_os = "linux")]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
 #[path = "support/lifecycle.rs"]
 mod test_support;
+#[cfg(target_os = "linux")]
+#[path = "support/tool_app.rs"]
+mod tool_app;
 // Pure Lua skill resource integration through the actual tool host.
 #[path = "support/storage.rs"]
 mod storage_fixture;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use crate::test_runtime::TestApp;
     use address::WorldAddressExt;
     use agent_core::AgentState;
-    use sekaio::{App, AsyncRuntime, Entity, Runtime};
+    use sekaio::Entity;
     use serde_json::{json, Value};
     use std::{
         path::PathBuf,
@@ -29,7 +36,7 @@ mod linux {
         "附属资料：真实 UTF-8 内容。\nRead this reference after the instructions.\n";
 
     struct Fixture {
-        app: App,
+        app: TestApp,
         agent: Entity,
         root: tempfile::TempDir,
         resource: PathBuf,
@@ -71,12 +78,9 @@ mod linux {
                     },
                 )
                 .unwrap();
-            let mut app = App::new();
-            Runtime::default().install(&mut app);
-            AsyncRuntime::install(&mut app);
-            ToolPlugin::new()
-                .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
-                .install(&mut app);
+            let mut app = crate::tool_app::new(
+                ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")),
+            );
             let workspace = app.world_mut().spawn();
             let address = app
                 .world_mut()

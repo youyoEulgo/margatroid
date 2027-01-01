@@ -1,6 +1,6 @@
 #[path = "../../layout.rs"]
 mod layout;
-use sekaio::{AppRunExt, RuntimeHandle};
+use sekaio_runtime_core::RuntimeHandle;
 use compose::{build_app, ApplicationOptions};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -21,7 +21,7 @@ fn main() {
             .enable_all()
             .build()
             .expect("tool runtime initialization failed");
-        std::process::exit(runtime.block_on(tool_plugin::runner_main()));
+        std::process::exit(runtime.block_on(compose::runner_main()));
     }
     if let Err(error) = run() {
         eprintln!("margatroid: {error}");
@@ -131,7 +131,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::info!("resource directory: {}", options.resource_root.display());
     let server = app
         .world()
-        .get_resource::<axum_plugin::AxumHandle>()
+        .get_resource::<axum_core::AxumHandle>()
         .expect("Axum service installed")
         .clone();
     let reported = std::cell::Cell::new(false);

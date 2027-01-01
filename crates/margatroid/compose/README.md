@@ -18,27 +18,27 @@ fn create_backend(
     resource_root: PathBuf,
     data_root: PathBuf,
     runner_path: PathBuf,
-) -> Result<sekaio::App, compose::ComposeError> {
+) -> Result<compose::Margatroid, compose::ComposeError> {
     build_app(ApplicationOptions { resource_root, data_root, runner_path })
 }
 ```
 
 `build_app` 读取服务和模型配置，不会替你创建配置文件或安装资源。[主程序](../../../apps/margatroid/src/main.rs) 展示了如何在首次启动时创建数据目录、写入默认配置，以及在退出时关闭服务。
 
-`build_app` 在安装插件前初始化进程级 `tracing`，以紧凑格式写入 stderr。`config.toml` 中的 `log.filter` 优先于 `log.level`。绑定 Agent 的日志沿用 Agent 存储与提交探针。
+`build_app` 在创建宿主前初始化进程级 `tracing`，以紧凑格式写入 stderr。`config.toml` 中的 `log.filter` 优先于 `log.level`。绑定 Agent 的日志沿用 Agent 存储与提交探针。
 
 同一进程重复装配须使用相同的级别与过滤配置。过滤指令解析失败、配置冲突或已有其他全局 subscriber 时返回 `ComposeError`。
 
-各领域显式注册 System 的事件输入，直接用 `AsyncRuntimeHandle::spawn` 提交异步工作。需要 World 处理的请求通过 `RuntimeEventSender` 发送具名事件，一次性结果可直接回复。关闭时先等待各模块完成任务提交，再停止提交；执行器回收任务期间 World 继续处理剩余请求，线程回收且事件队列为空才正常退出。
+各领域声明 System 的事件输入，Compose 集中指定顺序，直接用 `AsyncRuntimeHandle::spawn` 提交异步工作。需要 World 处理的请求通过 `RuntimeEventSender` 发送具名事件，一次性结果可直接回复。关闭时先等待各模块完成任务提交，再停止提交；执行器回收任务期间 World 继续处理剩余请求，线程回收且事件队列为空才正常退出。
 
 ## 运行与退出
 
-`build_app` 返回 `sekaio::App`。宿主通过 `AppRunExt` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，Execution、工具和推理在后续调度受理。
+`build_app` 返回 `compose::Margatroid`。宿主通过 `run()` 或 `run_until()` 驱动运行，或在测试中调用 `App::tick` 推进调度。中止控制在PRE_UPDATE运行，Execution、工具和推理在后续调度受理。
 
 同步运行循环返回后，在启用time driver的Tokio运行时中等待关闭完成。同步宿主可使用以下函数：
 
 ```rust,no_run
-fn close_backend(app: &mut sekaio::App) -> Result<(), Box<dyn std::error::Error>> {
+fn close_backend(app: &mut compose::Margatroid) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -55,9 +55,9 @@ fn close_backend(app: &mut sekaio::App) -> Result<(), Box<dyn std::error::Error>
 
 一个Workspace关联项目目录，并通过数据库管理Agent登记。Driver任务创建Agent，Agent再持有自己的Execution队列、推理句柄、工具任务和存储。停止创建任务会等待它绑定的Agent完成关闭。
 
-同步绑定在领域插件安装前创建，随后将共享Clients集合交给状态探针和异步来源。记录监控使用存储的真实提交水位，配置及UI监控关联实际文件来源。
+同步绑定在构建宿主前创建，随后将共享Clients集合交给状态探针和异步来源。记录监控使用存储的真实提交水位，配置及UI监控关联实际文件来源。
 
-这些关系在 [handler.rs](src/handler.rs) 的安装与退出流程中集中体现。各领域的行为入口分别见 [Workspace](../workspace/README.md)、[Agent](../agent/README.md)、[工具](../tool/README.md) 和 [DTO](../dto/README.md)。
+这些关系在 [handler.rs](src/handler.rs) 的资源注入与退出流程中集中体现。各领域的行为入口分别见 [Workspace](../workspace/README.md)、[Agent](../agent/README.md)、[工具](../tool/README.md) 和 [DTO](../dto/README.md)。
 
 ## 示例与参考
 

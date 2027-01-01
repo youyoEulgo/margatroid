@@ -1,0 +1,12 @@
+[package]
+name = "axum_core"
+version.workspace = true
+edition = "2021"
+
+[package.metadata.sekaio]
+role = "core"
+
+[dependencies]
+sekaio = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }

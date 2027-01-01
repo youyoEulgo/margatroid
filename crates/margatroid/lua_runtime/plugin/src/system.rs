@@ -4,7 +4,7 @@ use sekaio::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
 
 #[sekaio::system(on(LookupDriverTurn))]
-pub(crate) fn lookup_driver_turn_system(world: &mut World) {
+pub fn lookup_driver_turn_system(world: &mut World) {
     for request in world.event_reader::<LookupDriverTurn>() {
         let turn = if current_instance(world, &request.instance) {
             world
@@ -18,7 +18,7 @@ pub(crate) fn lookup_driver_turn_system(world: &mut World) {
 }
 
 #[sekaio::system(on(StopDriverLuaVm, StopResult))]
-pub(crate) fn stop_driver_lua_vm_system(world: &mut World) {
+pub fn stop_driver_lua_vm_system(world: &mut World) {
     let requests = world
         .event_reader::<StopDriverLuaVm>()
         .into_iter()
@@ -38,7 +38,7 @@ pub(crate) fn stop_driver_lua_vm_system(world: &mut World) {
 }
 
 #[sekaio::system(on(StartDriverLuaVm, StartResult))]
-pub(crate) fn start_driver_lua_vm_system(world: &mut World) {
+pub fn start_driver_lua_vm_system(world: &mut World) {
     let requests = world
         .event_reader::<StartDriverLuaVm>()
         .into_iter()
@@ -58,7 +58,7 @@ pub(crate) fn start_driver_lua_vm_system(world: &mut World) {
 }
 
 #[sekaio::system(on(DriverLuaVmExited))]
-pub(crate) fn driver_lua_vm_exit_system(world: &mut World) {
+pub fn driver_lua_vm_exit_system(world: &mut World) {
     let events = world
         .event_reader::<DriverLuaVmExited>()
         .into_iter()

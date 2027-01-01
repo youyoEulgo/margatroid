@@ -1,4 +1,12 @@
 use super::*;
+use crate::test_runtime::TestApp;
+
+fn inference_app() -> TestApp {
+    let mut update = sekaio::Schedule::new(sekaio_runtime_core::Update);
+    update.add_system(crate::inference_system);
+    TestApp::new(vec![update])
+}
+
 use lua_runtime_core::DriverLuaVm;
 #[path = "tool_contract.rs"]
 mod tool_contract;
@@ -7,7 +15,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
 
-fn detached_world_sender() -> std::sync::Weak<sekaio::RuntimeEventSender> {
+fn detached_world_sender() -> std::sync::Weak<sekaio_runtime_core::RuntimeEventSender> {
     std::sync::Weak::new()
 }
 
@@ -457,11 +465,8 @@ async fn cancellation_cleanup_budget_replies_error_and_keeps_real_join_active() 
 #[tokio::test]
 async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
     use agent_core::AgentWakeSlot;
-    use sekaio::{App, Runtime};
 
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    app.add_system(Runtime::UPDATE, crate::system::inference_system);
+    let mut app = inference_app();
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());
@@ -607,17 +612,10 @@ async fn real_cleanup_wakes_matching_driver_only_after_supervisor_finishes() {
 #[tokio::test]
 async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events() {
     use agent_core::AgentWakeSlot;
-    use sekaio::{App, Runtime};
 
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    sekaio::AsyncRuntime::install(&mut app);
-    let world = Arc::new(app.world().event_sender());
-    app.world_mut().insert_resource(HttpRuntime {
-        world,
-        client: reqwest::Client::new(),
-    });
-    app.add_system(Runtime::UPDATE, crate::system::inference_system);
+    let mut app = inference_app();
+    let http = HttpRuntime::new(app.world());
+    app.world_mut().insert_resource(http);
     let agent = app.world_mut().spawn();
     let component =
         agent_core::Agent::new(agent, agent, "driver-task".into(), std::env::temp_dir());
@@ -667,10 +665,7 @@ async fn cleanup_waits_async_for_actual_handle_without_self_rescheduling_events(
             cleanup,
         ))
         .unwrap();
-    app.world_mut()
-        .get_resource_mut::<AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    app.begin_drain();
     let mut waiting = Box::pin(AgentWakeSlot::wait(wake));
     assert!(waiting.as_mut().now_or_never().is_none());
     app.tick();
@@ -3568,9 +3563,7 @@ async fn session_extension_commits_only_to_the_current_live_agent_request() {
         "replaced-request",
         "closing",
     ] {
-        let mut app = sekaio::App::new();
-        sekaio::Runtime::default().install(&mut app);
-        app.add_system(sekaio::Runtime::UPDATE, crate::system::inference_system);
+        let mut app = inference_app();
         let entity = app.world_mut().spawn();
         let component = Agent::new(entity, entity, "task".into(), std::env::temp_dir());
         let instance = component.instance().to_owned();

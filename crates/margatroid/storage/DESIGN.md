@@ -303,11 +303,7 @@ page<T>(db: &Connection, table: &str, query: RecordRange, decode: impl Fn(&Conne
 
 公开，定义于storage_plugin：
 ```text
-StoragePlugin：存储执行插件
-    schedule: String
-    impl StoragePlugin
-        install(self, app: &mut App)
-            行为：检查异步设施，重复安装时报错；注册#[sekaio::system(on(StorageRequest))] storage_system。
+Compose 在 Update 中调度 #[sekaio::system(on(StorageRequest))] storage_system。
 ```
 
 # components

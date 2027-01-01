@@ -104,7 +104,7 @@ Pi 的工具结果从实际调用取得名称。Pi 收到 `top_p` 或 `stop` 时
 
 ## 一次完整推理
 
-1. 从模型文件 `[[models]]` 配置选择 id，通过 `InferencePlugin::open` 安装推理处理。
+1. 从模型文件 `[[models]]` 配置选择 id，通过 `InferencePlugin::open` 加载推理配置，由 Compose 登记推理系统。
 2. 调用方发送含完整 Agent Entity、消息、参数及 oneshot 的 `InferenceRequest`；当前 Agent 的 Tools 固定为本次完整工具定义快照。
 3. 监督任务重读模型文件、按三层转换构造 HTTP，请求与响应通过对应 API 编解码器处理。
 4. `ProviderFragment` 经过接受门进入唯一累积器；文本变化发出累计 `content` / `reasoning` 快照，最终通过 oneshot 返回 `InferenceResponse`。

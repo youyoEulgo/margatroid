@@ -6,10 +6,18 @@ edition = "2024"
 [package.metadata.sekaio]
 role = "compose"
 
+[build-dependencies]
+sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
+
 [dependencies]
+axum_core = { path = "../axum_core" }
 address = { path = "../address" }
 client_core = { path = "../client/core" }
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 tracing-subscriber = { workspace = true }
 axum_plugin = { path = "../axum_plugin" }
 config_core = { path = "../config/core" }
@@ -31,6 +39,7 @@ ui_plugin = { path = "../ui_plugin" }
 tokio = { workspace = true }
 
 [dev-dependencies]
+sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
 tracing = { workspace = true }
 address = { path = "../address" }
 inference_core = { path = "../inference/core" }

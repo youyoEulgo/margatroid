@@ -20,7 +20,7 @@ Agent 的 `Normal`、`Temporary`、`Archived` 类别描述登记及目录归属�
 
 ## 管理目录与项目目录
 
-管理根由 `WorkspacePlugin.root` 指定，单个 Workspace 使用下列布局：
+管理根由 `WorkspaceConfig.root` 指定，单个 Workspace 使用下列布局：
 
 ```text
 <管理根>/<节点名>/

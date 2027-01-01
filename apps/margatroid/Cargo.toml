@@ -14,9 +14,8 @@ path = "src/main.rs"
 [dependencies]
 tracing = "0.1"
 compose = { path = "../../crates/margatroid/compose" }
-sekaio = { workspace = true }
-axum_plugin = { path = "../../crates/margatroid/axum_plugin" }
-tool_plugin = { path = "../../crates/margatroid/tool/plugin" }
+sekaio-runtime-core = { workspace = true }
+axum_core = { path = "../../crates/margatroid/axum_core" }
 tokio = { workspace = true }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

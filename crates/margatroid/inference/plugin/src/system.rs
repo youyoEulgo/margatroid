@@ -8,7 +8,7 @@ use crate::types::{InferenceCleanupFinished, InferenceSessionCommit};
     InferenceCleanupFinished,
     InferenceRequest
 ))]
-pub(crate) fn inference_system(world: &mut World) {
+pub fn inference_system(world: &mut World) {
     let commits = world
         .event_reader::<InferenceSessionCommit>()
         .into_iter()

@@ -1,12 +1,20 @@
-use sekaio::{Resource, RuntimeEventSender};
+use sekaio::Resource;
+use sekaio_runtime_core::RuntimeEventSender;
 use lua_runtime_core::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Resource)]
-pub(crate) struct InstalledRuntime {
-    pub config: LuaRuntimeConfig,
+pub struct InstalledRuntime {
+    pub(crate) config: LuaRuntimeConfig,
+}
+
+impl InstalledRuntime {
+    pub fn new(config: LuaRuntimeConfig) -> Result<Self, LuaRuntimeError> {
+        config.validate()?;
+        Ok(Self { config })
+    }
 }
 
 pub(crate) struct RunContext {
@@ -78,8 +86,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[derive(Default, Resource)]
-pub(crate) struct VmThreads {
-    pub entries: std::collections::BTreeMap<String, VmThread>,
+pub struct VmThreads {
+    pub(crate) entries: std::collections::BTreeMap<String, VmThread>,
 }
 
 #[derive(Clone)]
@@ -92,7 +100,7 @@ pub(crate) struct VmThread {
 impl VmThread {
     pub fn spawn(
         context: RunContext,
-        runtime: &sekaio::AsyncRuntimeHandle,
+        runtime: &sekaio_async_runtime_core::AsyncRuntimeHandle,
     ) -> Result<Self, LuaRuntimeError> {
         let (finished, mut done) = tokio::sync::watch::channel(false);
         let (complete, joined) = tokio::sync::watch::channel(None);
@@ -215,5 +223,5 @@ pub(crate) struct StopResult(pub Result<StopOutput, StopError>);
 #[derive(Clone, sekaio::Event)]
 pub(crate) struct LookupDriverTurn {
     pub instance: DriverLuaVmInstance,
-    pub reply: sekaio::Reply<Option<String>>,
+    pub reply: sekaio_async_runtime_core::Reply<Option<String>>,
 }

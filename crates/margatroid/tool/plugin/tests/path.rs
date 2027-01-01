@@ -1,30 +1,36 @@
 #![cfg(target_os = "linux")]
 #[path = "internal/mailbox.rs"]
 mod mailbox_tests;
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[path = "support/tool_app.rs"]
+mod tool_app;
 use address::WorldAddressExt;
-use sekaio::{App, AsyncRuntime, Entity, Runtime, World, WorldEventExt};
+use sekaio::{Entity, World};
+use sekaio_runtime_core::WorldEventExt;
 use serde_json::{json, Value};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tool_core::{ToolError, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
 use tool_plugin::ToolPlugin;
 
-fn app() -> App {
-    let mut app = App::new();
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    ToolPlugin::new()
-        .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
-        .install(&mut app);
-    app.add_system(
-        Runtime::PRE_UPDATE,
-        sekaio::system(despawn_fixture_agent).on::<DespawnFixtureAgent>(),
-    );
-    app
+fn app() -> TestApp {
+    tool_app::with_schedules(
+        ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")),
+        sekaio::Schedule::new(sekaio_runtime_core::Update),
+        |pre, update| {
+            pre.add_system(sekaio::system(despawn_fixture_agent).on::<DespawnFixtureAgent>());
+            update.add_system(
+                sekaio::system(agent_fixture)
+                    .on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
+            );
+        },
+    )
 }
 fn tool(root: &Path, name: &str, code: &str) -> std::path::PathBuf {
     let dir = root.join(name);
@@ -39,7 +45,7 @@ fn tool(root: &Path, name: &str, code: &str) -> std::path::PathBuf {
     dir.join("main.lua")
 }
 fn execute(
-    app: &mut App,
+    app: &mut TestApp,
     entity: Entity,
     path: std::path::PathBuf,
     arguments: Value,
@@ -53,7 +59,7 @@ fn execute(
     });
     rx
 }
-fn wait<T>(app: &mut App, mut rx: oneshot::Receiver<T>) -> T {
+fn wait<T>(app: &mut TestApp, mut rx: oneshot::Receiver<T>) -> T {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         app.tick();
@@ -64,7 +70,7 @@ fn wait<T>(app: &mut App, mut rx: oneshot::Receiver<T>) -> T {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
-fn drain(app: &mut App, entity: Entity) {
+fn drain(app: &mut TestApp, entity: Entity) {
     let until = Instant::now() + Duration::from_secs(10);
     while !app
         .world()
@@ -108,7 +114,7 @@ fn path_execution_needs_only_task_collection_and_validates_actual_schema() {
     drain(&mut app, entity);
 }
 
-fn mount_workspace(app: &mut App, root: &Path) -> Entity {
+fn mount_workspace(app: &mut TestApp, root: &Path) -> Entity {
     let managed = root.join("managed");
     for kind in ["normal", "temporary", "archived"] {
         std::fs::create_dir_all(managed.join("agents").join(kind)).unwrap();
@@ -232,10 +238,6 @@ fn driver_creation_registers_connected_storage_reuses_files_and_rejects_other_dr
     .unwrap();
     let mut app = app();
     let workspace = mount_workspace(&mut app, root.path());
-    app.add_system(
-        Runtime::UPDATE,
-        sekaio::system(agent_fixture).on::<agent_core::StartAgent<storage_core::AgentStorage>>(),
-    );
     let code = r#"function execute(arguments) local a=margatroid:create_agent({node_name=arguments.node_name,alias=arguments.alias,project_root=arguments.project_root,config_path=arguments.config_path,ui_path=arguments.ui_path});margatroid.task:return_result({address=a.address}) end"#;
     let driver = tool(root.path(), "driver-a", code);
     let args = json!({"node_name":"coder","alias":"Coder","project_root":root.path(),"config_path":root.path().join("default.toml"),"ui_path":root.path().join("ui")});

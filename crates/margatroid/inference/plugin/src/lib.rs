@@ -10,82 +10,51 @@ mod types;
 use std::path::Path;
 use std::time::Duration;
 
-use sekaio::{App, AsyncRuntimeHandle, Runtime, RuntimeHandle, WorldEventExt};
-use inference_core::{InferenceError, ModelRoutes};
+use inference_core::{InferenceError, InputPreparation, ModelConfigFile, ModelRoutes};
+use sekaio::World;
+use sekaio_runtime_core::WorldEventExt;
 
-use types::HttpRuntime;
+pub use system::inference_system;
+pub use types::HttpRuntime;
 
 pub struct InferencePlugin {
-    schedule: String,
-    routes: ModelRoutes,
-    path: Option<std::path::PathBuf>,
+    pub routes: ModelRoutes,
+    pub config_file: ModelConfigFile,
 }
 
 impl InferencePlugin {
     pub fn open(path: &Path) -> Result<Self, InferenceError> {
+        let routes = handler::load_model_routes(path)?;
+        let path = std::path::absolute(path).map_err(|_| {
+            InferenceError::new(
+                inference_core::InferenceErrorKind::InvalidModelRoute,
+                "model configuration path unavailable",
+            )
+        })?;
         Ok(Self {
-            schedule: Runtime::UPDATE.into(),
-            routes: handler::load_model_routes(path)?,
-            path: Some(std::path::absolute(path).map_err(|_| {
-                InferenceError::new(
-                    inference_core::InferenceErrorKind::InvalidModelRoute,
-                    "model configuration path unavailable",
-                )
-            })?),
+            routes,
+            config_file: handler::model_config_file(path),
         })
-    }
-
-    pub fn with_schedule(mut self, schedule: impl Into<String>) -> Self {
-        self.schedule = schedule.into();
-        self
     }
 }
 
-impl InferencePlugin {
-    pub fn install(self, app: &mut App) {
-        app.assert_configurable();
-        if !app.world().contains_resource::<client_core::Clients>() {
-            app.world_mut()
-                .insert_resource(client_core::Clients::default());
-        }
+pub fn input_preparation() -> InputPreparation {
+    InputPreparation(types::compact_input)
+}
 
-        assert!(
-            app.world().contains_resource::<RuntimeHandle>(),
-            "Runtime required by InferencePlugin"
-        );
-        assert!(
-            app.world().contains_resource::<AsyncRuntimeHandle>(),
-            "AsyncRuntime required by InferencePlugin"
-        );
-        assert!(
-            !app.world().contains_resource::<HttpRuntime>(),
-            "InferencePlugin already installed"
-        );
-        assert!(
-            app.contains_schedule(self.schedule.as_str()),
-            "InferencePlugin schedule missing"
-        );
-        assert!(
-            matches!(
-                self.schedule.as_str(),
-                Runtime::UPDATE | Runtime::POST_UPDATE
-            ),
-            "InferencePlugin must run in UPDATE or POST_UPDATE after abort control"
-        );
+impl HttpRuntime {
+    pub fn new(world: &World) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .build()
             .expect("inference HTTP client creation failed");
-        if let Some(path) = self.path {
-            app.world_mut()
-                .insert_resource(handler::model_config_file(path));
+        Self {
+            world: std::sync::Arc::new(world.event_sender()),
+            client,
         }
-        app.world_mut().insert_resource(self.routes);
-        app.world_mut()
-            .insert_resource(inference_core::InputPreparation(types::compact_input));
-        let world = std::sync::Arc::new(app.world().event_sender());
-        app.world_mut()
-            .insert_resource(HttpRuntime { world, client });
-        app.add_system(self.schedule.as_str(), system::inference_system);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;

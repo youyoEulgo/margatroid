@@ -1,13 +1,10 @@
 use std::net::SocketAddr;
 
-use sekaio::RuntimeEventSender;
 use axum::Router;
-use sekaio::{Event, Resource};
+use sekaio::Event;
+use sekaio_runtime_core::RuntimeEventSender;
 
-use crate::{AxumError, AxumHandle};
-
-#[derive(Resource)]
-pub(crate) struct AxumBind(pub SocketAddr);
+use axum_core::{AxumError, AxumHandle};
 
 pub(crate) struct AxumContext {
     pub router: Router,

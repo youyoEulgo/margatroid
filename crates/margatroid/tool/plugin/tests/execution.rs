@@ -1,4 +1,8 @@
 #![cfg(target_os = "linux")]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[path = "support/tool_app.rs"]
+mod tool_app;
 use address::WorldAddressExt;
 use agent_core::WorldAgentExt;
 
@@ -15,8 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::AgentState;
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
+use sekaio::Entity;
 use serde_json::{json, Value};
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tool_core::{
     ToolConfiguration, ToolError, ToolErrorKind as Kind, ToolExecuteRequest, ToolExecuteResponse,
@@ -39,7 +44,7 @@ fn imported_entry(path: &std::path::Path) -> ToolEntry {
 }
 
 struct Fixture {
-    app: App,
+    app: TestApp,
     agent: Entity,
     root: tempfile::TempDir,
     configuration: ToolConfiguration,
@@ -77,13 +82,11 @@ impl Fixture {
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
             wrapper
         };
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        ToolPlugin::new()
-            .with_runner_path(runner)
-            .with_limits(limits)
-            .install(&mut app);
+        let mut app = crate::tool_app::new(
+            ToolPlugin::new()
+                .with_runner_path(runner)
+                .with_limits(limits),
+        );
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()

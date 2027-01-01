@@ -148,7 +148,7 @@ Open the [Execution system](../crates/margatroid/execution/plugin/src/system.rs)
 
 ```rust
 #[sekaio::system(on(Incoming, QueueUnlocked))]
-pub(crate) fn execution_system(world: &mut World) { /* ... */ }
+pub fn execution_system(world: &mut World) { /* ... */ }
 ```
 
 You can read `on` as “when this happens, run this system.”
@@ -173,6 +173,14 @@ When a batch of events arrives, the runtime advances one frame so the systems su
 
 In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [Sekaio scheduling](../vendor/sekaio/docs/architecture.md#event-delivery).
 
+### Who chooses the system order?
+
+The [composition](../crates/margatroid/compose/src/lib.rs) declares the server’s 30 systems. Startup runs once. PreUpdate processes tool services, workspace/model requests and aborts before Update admits inference, tools and execution. Plugins export behavior; they do not choose their schedules. The separate ToolHost only serves isolated tool integrations.
+
+`compose::build_app` validates paths and configuration and binds observers, service handles and routes before the first tick. It returns a `Margatroid` host, not a bare `sekaio::App`. The host owns the driver and executor controller outside the World. Business systems only use contracts from `sekaio-runtime-core` and `sekaio-async-runtime-core`. The host drains business producers before closing task admission, then keeps ticking to deliver remaining replies until the executor joins.
+
+The workspace uses strict dependency checks, including declared local runtime plugins in the vendored workspace. The Compose build script runs the check. Plugin tests use a shared test-only implementation of the submission contract; Compose integration tests use the actual runtime plugins.
+
 ### Checking the local Sekaio integration
 
 The root workspace uses the source snapshot in `vendor/sekaio` via `[workspace.dependencies]`. The snapshot has its own Cargo workspace and lockfile. Its source revision is recorded in `NOTICE`. Updating a separate Sekaio checkout does not change the server. Review and replace the snapshot explicitly when adopting framework fixes. The historical `crates/mecs` sources are not workspace members or runtime dependencies.
@@ -188,7 +196,7 @@ MARGATROID_TEST_RUNNER="$PWD/target/debug/margatroid" cargo test --locked --offl
 
 On macOS, use a short, real temporary directory such as `TMPDIR=$(mktemp -d /private/tmp/mg.XXXXXX)` (export it before running tests). Managed paths reject symlink ancestors and Unix sockets have path length limits. The bundled shell tests also require `landstrip` on `PATH`.
 
-The server still uses explicit assembly in `compose::build_app`: paths, configuration and service handles are runtime inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
+Use `compose inspect Margatroid` in Warudoo to see the declared plan. Run the native entry for server startup; the parameterless generated builder lacks production inputs. System attributes declare event subscriptions, not all data access or all possible emissions. The static graph is not a runtime trace. The normal server enables the async runtime, not the inspector or debug IPC.
 
 ## How do both pages read reply number 3?
 

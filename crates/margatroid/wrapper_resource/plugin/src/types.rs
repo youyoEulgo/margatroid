@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sekaio::{Entity, Event, Resource};
-use wrapper_resource_core::{ImportWrapperReply, WrapperReadLimits, WrapperResourceError};
 use tokio_util::sync::CancellationToken;
+use wrapper_resource_core::{ImportWrapperReply, WrapperReadLimits, WrapperResourceError};
 
-#[derive(Resource)]
-pub(crate) struct ImportConfig {
+#[derive(Default, Resource)]
+pub struct WrapperImportConfig {
     pub limits: WrapperReadLimits,
 }
 

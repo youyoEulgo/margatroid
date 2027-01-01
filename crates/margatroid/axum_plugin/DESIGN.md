@@ -13,11 +13,11 @@ Margatroid通过原生Router和异步任务装配Axum服务，沿用现有外部
 # 板块格式
 
 ```text
-# lib         src/lib.rs  插件安装、路由注册与共享生命周期
+# lib         src/lib.rs  服务资源与系统导出
 # system      src/system.rs  服务启动及异步任务结果收口
 # handler     src/handler.rs  Axum监听、停止及真实退出
 # types       src/types.rs；src/handler.rs  服务材料、结果及CompletionOwner
-# error       src/error.rs  服务错误
+# error       ../axum_core/src/error.rs  服务错误
 ```
 
 # lib
@@ -26,22 +26,13 @@ Margatroid通过原生Router和异步任务装配Axum服务，沿用现有外部
 
 公开：
 ```text
-AxumPlugin：Margatroid应用层的Axum服务装配基础设施
-    bind: SocketAddr
-    install(self, app: &mut App)
-            行为：检查Runtime、AsyncRuntime及单次安装条件；注册空AxumRoutes和AxumHandle。业务路由、协议分类和请求处理归各领域。
-                STARTUP: #[sekaio::system(always)] start_axum_system
-                UPDATE: #[sekaio::system(on(AxumStarted, AxumFinished))] axum_result_system
+AxumServer：服务资源，由装配方显式插入
+    new(bind: SocketAddr, router: axum::Router, handle: &AxumHandle) -> Self
+    行为：启动时取走合并后的Router，资源释放时请求停止。
+    STARTUP: start_axum_system
+    UPDATE: axum_result_system
 
-AppAxumExt：原生路由装配入口
-    add_axum_routes(&mut self, router: axum::Router) -> &mut Self
-        行为：启动前合并已完成with_state的Router<()>；handler、extractor、middleware及错误响应由提供该Router的插件决定。启动后路由冻结，变更时报错；重复路由触发Axum装配校验错误。
-    impl AppAxumExt for App
-
-AxumRoutes：装配阶段Router资源
-    router: Option<axum::Router>--启动时取走，之后为None
-    impl Resource
-
+共享契约（../axum_core/src/lib.rs）：
 AxumLifetime：可克隆服务生命周期能力
     shutdown: CancellationToken--共享停止信号
     connections: TaskTracker--仅跟踪已升级连接的退出
@@ -72,7 +63,7 @@ AxumHandle：监听状态和停止能力，公开Resource
 原生路由与领域自有状态取代以下通用桥接能力：HttpRequestReceived、WebSocketMessageReceived、WebSocketStreamOpened、mecs_stream分类、统一响应Session、Client名称索引及业务请求排队。
 各插件的handler自行选择直接返回Response、自建channel/oneshot、发送所属领域事件或插件专用事件。
 AxumLifetime仅协调退出，任务执行与消息传递归调用方。
-DTO和UI仅为原生路由与生命周期装配依赖本基础设施。业务plugin的领域依赖仅指向core和Sekaio。
+DTO通过axum_core共享生命周期；UI只提供Router。业务plugin的领域依赖仅指向core和Sekaio。
 ```
 
 # system
@@ -134,7 +125,7 @@ AxumFinished：插件私有普通Event，持有Result<AxumStopped, AxumTaskError
 
 公开：
 ```text
-AxumError：安装、路由冻结、bind、serve及清理错误
+AxumError：bind、serve及清理错误
     kind: AxumErrorKind
     message: String
     impl Display + std::error::Error
@@ -145,11 +136,11 @@ AxumError：安装、路由冻结、bind、serve及清理错误
 ```text
 Margatroid App
 ├── Sekaio Runtime + AsyncRuntime
-├── AxumPlugin
-│   ├── AxumRoutes--只在启动前持有Router
+├── AxumServer
+│   ├── Router--只在启动前持有Router
 │   └── AxumHandle--停止与真实完成
-├── DtoPlugin--提供/ws Router及自有State
-└── UiPlugin--提供静态Router
+├── dto_plugin::router--提供/ws Router及自有State
+└── ui_plugin::router--提供静态Router
 
 异步任务run_axum
 ├── TapIo<TcpListener, ...> + 合并后的原生Router

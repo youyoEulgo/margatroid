@@ -1,7 +1,9 @@
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
 use address::{Address, WorldAddressExt};
 use agent_core::*;
-use agent_plugin::AgentPlugin;
-use sekaio::{App, AsyncRuntime, Entity, Runtime, WorldEventExt};
+use sekaio::{Entity, Schedule};
+use sekaio_runtime_core::WorldEventExt;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -10,12 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 use storage_core::{open_storage, AgentStorage};
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tool_core::*;
 use workspace_core::{Workspace, WorkspaceDatabase, WorkspaceMetadata};
 
 struct Fixture {
-    app: App,
+    app: TestApp,
     root: tempfile::TempDir,
     workspace: Entity,
     task: ToolTaskHandle,
@@ -44,12 +47,18 @@ impl Fixture {
             "",
         )
         .unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        AgentPlugin::new(sync).install(&mut app);
+        let mut update = Schedule::new(sekaio_runtime_core::Update);
+        update
+            .add_system(agent_plugin::agent_close_system)
+            .add_system(agent_plugin::stop_agent_system)
+            .add_system(agent_plugin::start_agent_system);
+        let mut app = TestApp::new(vec![update]);
+        app.world_mut().insert_resource(sync);
         let workspace = app.world_mut().spawn();
-        let address = app.world_mut().register_address(workspace, "/demo").unwrap();
+        let address = app
+            .world_mut()
+            .register_address(workspace, "/demo")
+            .unwrap();
         app.world_mut().insert_component(workspace, address);
         app.world_mut()
             .insert_component(workspace, Workspace::new(root.path().into(), database));
@@ -134,11 +143,12 @@ impl Fixture {
         let rt = self
             .app
             .world()
-            .get_resource::<sekaio::AsyncRuntimeHandle>()
+            .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
             .unwrap();
         rt.spawn(async move {
             let _ = tx.send(wait.await);
-        }).unwrap();
+        })
+        .unwrap();
         self.until(&mut rx)
     }
 }
@@ -153,16 +163,15 @@ fn draining_reports_close_rejection_to_shared_waiters() {
     let (request, mut rx) = f.request();
     f.app.world().send_event(request);
     let handle = f.until(&mut rx).unwrap();
-    f.app
-        .world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    f.app.begin_drain();
     let first = handle.close();
     let second = handle.close();
     f.tick();
     for wait in [first, second] {
-        let error = wait.now_or_never().expect("close waiter stalled").unwrap_err();
+        let error = wait
+            .now_or_never()
+            .expect("close waiter stalled")
+            .unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::CleanupFailed);
     }
     assert!(f.app.world().is_alive(handle.entity()));
@@ -213,7 +222,10 @@ fn unexpected_despawn_does_not_confirm_child_cleanup() {
     let entity = handle.entity();
     assert!(f.app.world_mut().despawn(entity));
     assert!(f.task.child_close(entity).is_some());
-    assert_eq!(f.close(handle).unwrap_err().kind, AgentErrorKind::CleanupFailed);
+    assert_eq!(
+        f.close(handle).unwrap_err().kind,
+        AgentErrorKind::CleanupFailed
+    );
     assert!(f.task.child_close(entity).is_some());
     assert!(f.storage.is_open());
     storage_core::close_storage(&f.storage).unwrap();
@@ -263,7 +275,10 @@ fn stale_stop_does_not_stop_agent_reusing_address_and_slot() {
         entity: old,
         reply: Arc::new(Mutex::new(Some(tx))),
     });
-    assert_eq!(f.until(&mut rx).unwrap_err().kind, AgentErrorKind::AgentMissing);
+    assert_eq!(
+        f.until(&mut rx).unwrap_err().kind,
+        AgentErrorKind::AgentMissing
+    );
     assert!(f.app.world().is_alive(current.entity()));
     assert!(!f.task.cancel_token().is_cancelled());
     assert!(f.storage.is_open());
@@ -395,7 +410,12 @@ fn close_waits_for_execution_and_actual_inference_exit() {
     f.app.world().send_event(req);
     let handle = f.until(&mut rx).unwrap();
     let entity = handle.entity();
-    let queue = f.app.world().get_component::<Agent>(entity).unwrap().operations();
+    let queue = f
+        .app
+        .world()
+        .get_component::<Agent>(entity)
+        .unwrap()
+        .operations();
     let mut permit = queue.admit("worker", &Arc::new(())).unwrap();
     assert!(permit.try_start(agent_core::OperationMode::Concurrent, || {}));
     let released = Arc::new(AtomicBool::new(false));
@@ -419,7 +439,7 @@ fn close_waits_for_execution_and_actual_inference_exit() {
     let ended = stopped.clone();
     f.app
         .world()
-        .get_resource::<sekaio::AsyncRuntimeHandle>()
+        .get_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>()
         .unwrap()
         .spawn(async move {
             let cancel = worker.cancel.clone();
@@ -432,7 +452,8 @@ fn close_waits_for_execution_and_actual_inference_exit() {
             });
             worker.attach_task(join).unwrap();
             let _ = tx.send(());
-        }).unwrap();
+        })
+        .unwrap();
     f.until(&mut installed);
     drop(handle.close());
     for _ in 0..100 {
@@ -462,7 +483,8 @@ fn start_rejects_foreign_workspace_parent() {
         foreign,
         Agent::new(foreign, foreign, "other".into(), f.root.path().into()),
     );
-    let address = f.app
+    let address = f
+        .app
         .world_mut()
         .register_address(foreign, "/foreign/parent")
         .unwrap();

@@ -3,7 +3,7 @@ use sekaio::World;
 use storage_core::StorageRequest;
 
 #[sekaio::system(on(StorageRequest))]
-pub(crate) fn storage_system(world: &mut World) {
+pub fn storage_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StorageRequest>()
         .into_iter()

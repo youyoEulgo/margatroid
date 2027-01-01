@@ -1,6 +1,8 @@
 use crate::{control, evaluate_storage, handler};
 use agent_core::{Agent, AgentError, AgentErrorKind, OperationMode, OperationPermit};
-use sekaio::{App, AsyncRuntimeHandle, Entity, World, WorldEventExt};
+use sekaio::{Entity, World};
+use sekaio_async_runtime_core::AsyncRuntimeHandle;
+use sekaio_runtime_core::WorldEventExt;
 use execution_core::{ExecutionGateway, ExecutionSource, MessageAction, MessageCall, MessageFailure};
 use execution_core::{HostAction, HostCall, HostOutput};
 use futures_util::{FutureExt, future::BoxFuture};
@@ -57,49 +59,47 @@ struct Call {
 }
 #[derive(sekaio::Event)]
 pub(crate) struct Incoming(Mutex<Option<Call>>);
-pub(crate) fn install(app: &mut App) {
-    let events = app.world().event_sender();
+pub fn execution_gateway(world: &World) -> ExecutionGateway {
+    let events = world.event_sender();
     let host = events.clone();
-    app.world_mut().insert_resource(
-        ExecutionGateway::new(
-            move |MessageCall {
-                      id,
-                      source,
-                      target,
-                      cancel,
-                      action,
-                      reply,
-                  }| {
-                events.send_event(Incoming(Mutex::new(Some(Call {
-                    id,
-                    source,
-                    target,
-                    cancel,
-                    action: Action::Message(action),
-                    reply: Reply::Message(reply),
-                }))))
-            },
-        )
-        .with_host(
-            move |HostCall {
-                      id,
-                      source,
-                      target,
-                      cancel,
-                      action,
-                      reply,
-                  }| {
-                host.send_event(Incoming(Mutex::new(Some(Call {
-                    id,
-                    source,
-                    target,
-                    cancel,
-                    action: Action::Host(action),
-                    reply: Reply::Host(reply),
-                }))))
-            },
-        ),
-    );
+    ExecutionGateway::new(
+        move |MessageCall {
+                  id,
+                  source,
+                  target,
+                  cancel,
+                  action,
+                  reply,
+              }| {
+            events.send_event(Incoming(Mutex::new(Some(Call {
+                id,
+                source,
+                target,
+                cancel,
+                action: Action::Message(action),
+                reply: Reply::Message(reply),
+            }))))
+        },
+    )
+    .with_host(
+        move |HostCall {
+                  id,
+                  source,
+                  target,
+                  cancel,
+                  action,
+                  reply,
+              }| {
+            host.send_event(Incoming(Mutex::new(Some(Call {
+                id,
+                source,
+                target,
+                cancel,
+                action: Action::Host(action),
+                reply: Reply::Host(reply),
+            }))))
+        },
+    )
 }
 struct Pending {
     call: Call,

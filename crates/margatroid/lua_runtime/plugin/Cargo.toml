@@ -15,7 +15,9 @@ workspace_core = { path = "../../workspace/core" }
 execution_core = { path = "../../execution/core" }
 agent_core = { path = "../../agent/core" }
 storage_core = { path = "../../storage/core" }
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 futures-util = "0.3"
 mlua = { version = "0.11", features = ["lua54", "vendored", "async"] }
 serde_json = "1"
@@ -25,4 +27,4 @@ tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }

@@ -8,6 +8,11 @@ role = "plugin"
 
 [dependencies]
 wrapper_resource_core = { path = "../core" }
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 tokio = { version = "1", features = ["rt", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

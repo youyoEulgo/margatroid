@@ -4,13 +4,15 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Component;
 use std::sync::{Arc, Mutex};
 
-use sekaio::{AsyncRuntimeHandle, World, WorldEventExt};
+use sekaio::World;
+use sekaio_async_runtime_core::AsyncRuntimeHandle;
+use sekaio_runtime_core::WorldEventExt;
 use wrapper_resource_core::{
     read_wrapper, ImportWrapper, WrapperResourceError, WrapperResourceErrorKind as Kind, Wrappers,
 };
 
 use crate::types::{
-    ImportConfig, ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError,
+    ImportContext, ImportError, ImportOutput, ImportResult, ImportTaskError, WrapperImportConfig,
 };
 
 pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
@@ -47,7 +49,7 @@ pub(crate) fn handle_import(world: &mut World, request: ImportWrapper) {
         path: request.path,
         cancel: request.cancel,
         limits: world
-            .get_resource::<ImportConfig>()
+            .get_resource::<WrapperImportConfig>()
             .expect("resource import configuration must exist")
             .limits,
         reply: Arc::new(Mutex::new(Some(reply))),

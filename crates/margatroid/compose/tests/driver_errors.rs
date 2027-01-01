@@ -1,10 +1,12 @@
+#[path = "common/plan.rs"]
+mod plan;
 use address::WorldAddressExt;
-use sekaio::{App, AsyncRuntime, Runtime, World, WorldEventExt};
-use lua_runtime_core::*;
-use lua_runtime_plugin::LuaRuntimePlugin;
 use execution_core::{
-    Invocation, HostAction, HostOutput, MessageAction, MessageFailure, ExecutionGateway, Reference,
+    ExecutionGateway, HostAction, HostOutput, Invocation, MessageAction, MessageFailure, Reference,
 };
+use lua_runtime_core::*;
+use sekaio::World;
+use sekaio_runtime_core::WorldEventExt;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::{
@@ -338,7 +340,7 @@ impl Commands {
 
 // Run the shipped driver in the real Workspace Lua VM with controlled gateway replies.
 struct Fixture {
-    app: App,
+    app: plan::Host,
     _root: tempfile::TempDir,
     owner: sekaio::Entity,
     workspace: sekaio::Entity,
@@ -350,10 +352,17 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        LuaRuntimePlugin::new().install(&mut app);
+        let mut app = plan::Plan::new();
+        app.world_mut()
+            .insert_resource(lua_runtime_plugin::VmThreads::default());
+        app.world_mut().insert_resource(
+            lua_runtime_plugin::InstalledRuntime::new(Default::default()).unwrap(),
+        );
+        app.update
+            .add_system(lua_runtime_plugin::stop_driver_lua_vm_system)
+            .add_system(lua_runtime_plugin::start_driver_lua_vm_system)
+            .add_system(lua_runtime_plugin::driver_lua_vm_exit_system)
+            .add_system(lua_runtime_plugin::lookup_driver_turn_system);
         let owner = app.world_mut().spawn();
         let address = app
             .world_mut()
@@ -461,8 +470,7 @@ impl Fixture {
         });
         struct Ready(DriverLuaVmInstance);
         impl sekaio::Event for Ready {}
-        app.add_system(
-            Runtime::UPDATE,
+        app.update.add_system(
             sekaio::system(move |world: &mut World| {
                 let instances: Vec<_> = world
                     .event_reader::<Ready>()
@@ -491,8 +499,7 @@ impl Fixture {
             }));
         let exits = Arc::new(Mutex::new(Vec::new()));
         let records = exits.clone();
-        app.add_system(
-            Runtime::UPDATE,
+        app.update.add_system(
             sekaio::system(move |world: &mut World| {
                 records.lock().unwrap().extend(
                     world
@@ -504,7 +511,7 @@ impl Fixture {
             .on::<DriverLuaVmExited>(),
         );
         Self {
-            app,
+            app: app.finish(),
             _root: root,
             owner,
             workspace,

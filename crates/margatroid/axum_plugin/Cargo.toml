@@ -7,10 +7,12 @@ edition = "2021"
 role = "plugin"
 
 [dependencies]
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true }
+axum_core = { path = "../axum_core" }
 futures-util = { workspace = true }
 tracing = { workspace = true }
 

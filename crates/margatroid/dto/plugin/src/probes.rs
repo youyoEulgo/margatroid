@@ -2,8 +2,8 @@ use crate::projection;
 use agent_core::{AgentUpdateContext, AgentUpdateKind};
 use agent_driver_core::{DriverUiBundle, DriverUiState, DriverUiWatch};
 use client_core::{ClientFrame, ClientPrepareError, ClientSelector, Clients, SyncContext, SyncKey};
-use sekaio::{Entity, World};
 use margatroid_protocol::*;
+use sekaio::{Entity, World};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
@@ -348,19 +348,6 @@ pub(crate) fn initialize_agent_sources(world: &mut World) {
         assert!(waits.is_empty());
     }
 }
-pub(crate) fn get_or_create_agent_context(world: &mut World) -> AgentUpdateContext {
-    if let Some(context) = world.get_resource::<AgentUpdateContext>() {
-        return context.clone();
-    }
-    let context = agent_sync_context(
-        world
-            .get_resource::<Clients>()
-            .expect("Clients required")
-            .clone(),
-    );
-    world.insert_resource(context.clone());
-    context
-}
 pub type ToolChangeObserver =
     Arc<dyn Fn(Vec<(String, tool_resource_core::ToolEntry)>) + Send + Sync>;
 #[derive(Clone)]
@@ -436,14 +423,6 @@ pub fn model_sync_binding(context: AgentUpdateContext) -> inference_core::ModelO
         })
     })
 }
-pub(crate) fn install_resource_bindings(world: &mut World, context: AgentUpdateContext) {
-    if !world.contains_resource::<inference_core::ModelObserverFactory>() {
-        world.insert_resource(model_sync_binding(context.clone()));
-    }
-    if !world.contains_resource::<wrapper_resource_core::WrapperObserverFactory>() {
-        world.insert_resource(wrapper_sync_binding(context));
-    }
-}
 
 #[derive(Clone, PartialEq)]
 struct ModelFileSnapshot {
@@ -455,8 +434,8 @@ struct ModelConfigSource {
     view: View<ModelFileSnapshot>,
     sync: SyncContext<ModelFileSnapshot>,
     operations: tokio::sync::Mutex<()>,
-    world: sekaio::RuntimeEventSender,
-    lifetime: axum_plugin::AxumLifetime,
+    world: sekaio_runtime_core::RuntimeEventSender,
+    lifetime: axum_core::AxumLifetime,
 }
 impl Drop for ModelConfigSource {
     fn drop(&mut self) {
@@ -485,7 +464,7 @@ impl ModelConfigView {
         };
         {
             let routes = self.0.file.load().await.unwrap_or_default();
-            let (reply, rx) = sekaio::Reply::channel();
+            let (reply, rx) = sekaio_async_runtime_core::Reply::channel();
             self.0
                 .world
                 .send_event(crate::types::ModelRoutesLoaded { routes, reply });
@@ -509,7 +488,8 @@ impl ModelConfigView {
     }
 }
 pub(crate) fn install_model_config_monitor(world: &mut World) {
-    use sekaio::{AsyncRuntimeHandle, WorldEventExt};
+    use sekaio_async_runtime_core::AsyncRuntimeHandle;
+    use sekaio_runtime_core::WorldEventExt;
     let Some(file) = world
         .get_resource::<inference_core::ModelConfigFile>()
         .cloned()

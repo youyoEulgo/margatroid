@@ -11,7 +11,7 @@ mod storage_fixture;
 #[cfg(target_os = "linux")]
 mod linux {
     use agent_core::WorldAgentExt;
-    use sekaio::{App, AsyncRuntime, Entity, Runtime};
+    use sekaio::Entity;
     use serde_json::{Value, json};
     use std::{
         path::PathBuf,
@@ -20,13 +20,12 @@ mod linux {
     };
     use tokio::sync::oneshot;
     use tool_core::{ToolError, ToolErrorKind, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
-    use tool_plugin::ToolPlugin;
     use tool_resource_core::{ToolEntry, Tools, read_tool};
 
     type Reply = oneshot::Receiver<Result<ToolExecuteResponse, ToolError>>;
     const DEADLINE: Duration = Duration::from_secs(30);
     struct Fixture {
-        app: App,
+        app: compose::ToolHost,
         agent: Entity,
         root: tempfile::TempDir,
         resource: PathBuf,
@@ -73,12 +72,7 @@ mod linux {
                     },
                 )
                 .unwrap();
-            let mut app = App::new();
-            Runtime::default().install(&mut app);
-            AsyncRuntime::install(&mut app);
-            ToolPlugin::new()
-                .with_runner_path(std::env::current_exe().unwrap())
-                .install(&mut app);
+            let mut app = compose::build_tool_host(std::env::current_exe().unwrap()).unwrap();
             let workspace = app.world_mut().spawn();
             use address::WorldAddressExt as _;
             let address = app.world_mut().register_address(workspace, "/mcp").unwrap();
@@ -736,7 +730,7 @@ fn main() {
             .enable_all()
             .build()
             .unwrap();
-        std::process::exit(runtime.block_on(tool_plugin::runner_main()));
+        std::process::exit(runtime.block_on(compose::runner_main()));
     }
     #[cfg(target_os = "linux")]
     {

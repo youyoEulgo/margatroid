@@ -89,20 +89,7 @@ ProbeFactory<T>
 
 公开，定义于client_plugin：
 ```text
-ClientPlugin
-    schedule: String
-    new() -> Self
-    impl Default
-    with_schedule(self, schedule: impl Into<String>) -> Self
-    install(self, app: &mut App)
-            行为：检查运行计划和安装标记；复用已有Clients，槽位缺失时安装唯一默认槽位；仅安装注册及断连System。
-                #[sekaio::system(on(RegisterClient))] client_registration_system
-                #[sekaio::system(on(ClientDisconnected))] client_disconnect_system
-```
-
-私有，定义于client_plugin：
-```text
-ClientPluginInstalled：安装标记，Resource
+Compose 注入 Clients，依次登记 client_registration_system 与 client_disconnect_system。
 ```
 
 # components
@@ -287,7 +274,7 @@ ClientPrepareError
 ```text
 compose创建唯一Clients
 ├── World Resource
-├── ClientPlugin
+├── 注册与断连系统
 ├── DTO State / Axum handler
 ├── 异步文件与记录监控
 └── 同步领域统一更新入口

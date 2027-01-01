@@ -1,8 +1,8 @@
 #![allow(dead_code, unused_imports)]
 use address::{Address, WorldAddressExt};
 use agent_core::{Agent, AgentHandle, AgentState, StartAgent, StopAgent, WorldAgentExt};
-use compose::{ApplicationOptions, build_app};
-use sekaio::{App, Entity};
+use compose::{ApplicationOptions, Margatroid as App, build_app};
+use sekaio::Entity;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -207,56 +207,6 @@ async fn shutdown(app: &mut App) {
         .await
         .expect("application shutdown timed out")
         .unwrap();
-}
-
-struct Started;
-impl sekaio::Event for Started {}
-struct FollowUp;
-impl sekaio::Event for FollowUp {}
-
-#[tokio::test]
-async fn shutdown_drains_startup_events_and_next_tick_follow_up() {
-    use sekaio::{Runtime, World, system};
-
-    let root = tempfile::tempdir().unwrap();
-    prepare_root(root.path());
-    let mut app = build_app(ApplicationOptions {
-        resource_root: root.path().into(),
-        data_root: root.path().into(),
-        runner_path: runner(),
-    })
-    .unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let trace = seen.clone();
-    app.add_system(
-        Runtime::STARTUP,
-        system(move |world: &mut World| {
-            trace.lock().unwrap().push("startup");
-            world.emit_event(Started);
-        })
-        .always(),
-    );
-    app.add_system(
-        Runtime::STARTUP,
-        system(|_: &mut World| panic!("started event reached startup")).on::<Started>(),
-    );
-    let trace = seen.clone();
-    app.add_system(
-        Runtime::UPDATE,
-        system(move |world: &mut World| {
-            trace.lock().unwrap().push("started");
-            world.emit_event(FollowUp);
-        })
-        .on::<Started>(),
-    );
-    let trace = seen.clone();
-    app.add_system(
-        Runtime::UPDATE,
-        system(move |_: &mut World| trace.lock().unwrap().push("follow-up")).on::<FollowUp>(),
-    );
-    shutdown(&mut app).await;
-    assert_eq!(*seen.lock().unwrap(), ["startup", "started", "follow-up"]);
-    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
 }
 
 #[tokio::test]

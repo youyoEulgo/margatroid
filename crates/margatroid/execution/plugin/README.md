@@ -4,7 +4,7 @@
 
 ## 装配
 
-先安装 Runtime、AsyncRuntime，配置 ResourceRoots 与所需领域，再装 ExecutionPlugin 和使用其 ExecutionGateway 的 DtoPlugin。Compose 负责实际装配。ExecutionPlugin 默认 UPDATE，可改 POST_UPDATE；PRE_UPDATE 留给中止控制。
+Compose 在 World 中配置运行时句柄、ResourceRoots 与所需领域，插入 `execution_plugin::execution_gateway(&world)` 供 DTO 等调用方使用。在 `Update` 或 `PostUpdate` 中依次注册 `execution_system`、`finish_system`，确保 `PreUpdate` 的中止控制先执行。
 
 ## 执行
 

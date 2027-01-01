@@ -40,8 +40,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_record_and_ui_monitors_finish_without_another_tick() {
+        use crate::test_runtime::TestApp;
         use crate::{records, types::SyncObservations, ui};
-        use sekaio::{Runtime, WorldEventExt};
+        use sekaio_runtime_core::WorldEventExt;
 
         let root = tempfile::tempdir().unwrap();
         let storage = storage_core::open_storage(
@@ -50,15 +51,9 @@ mod tests {
             "value=1\n",
         )
         .unwrap();
-        let mut app = sekaio::App::new();
-        Runtime::default().install(&mut app);
-        sekaio::AsyncRuntime::install(&mut app);
-        axum_plugin::AxumPlugin::new("127.0.0.1:0".parse().unwrap()).install(&mut app);
-        let lifetime = app
-            .world()
-            .get_resource::<axum_plugin::AxumHandle>()
-            .unwrap()
-            .lifetime();
+        let mut app = TestApp::new(vec![]);
+        let server = axum_core::AxumHandle::new();
+        let lifetime = server.lifetime();
         let sender = app.world().event_sender();
         let addresses = address::WorldAddressExt::address_index(app.world_mut());
         app.world_mut().insert_resource(DtoState {
@@ -89,7 +84,8 @@ mod tests {
         assert!(records::refresh_record_watch(app.world_mut(), entity).is_empty());
         let completion = |world: &sekaio::World| {
             world.get_resource::<SyncObservations>().unwrap().records[&entity]
-                .completion.clone()
+                .completion
+                .clone()
         };
         let first = completion(app.world());
         assert!(records::refresh_record_watch(app.world_mut(), entity).is_empty());
@@ -110,15 +106,9 @@ mod tests {
         assert!(records::stop_record_watch(app.world_mut(), entity).is_empty());
         assert!(ui::stop_ui_watch(app.world_mut(), entity).is_empty());
         assert!(first.wait().now_or_never().unwrap().is_ok());
-        let server = app
-            .world()
-            .get_resource::<axum_plugin::AxumHandle>()
-            .unwrap()
-            .clone();
         server.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(3), server.wait_stopped())
+        tokio::time::timeout(Duration::from_secs(3), server.drain_work())
             .await
-            .unwrap()
             .unwrap();
         storage_core::close_storage(&storage).unwrap();
     }

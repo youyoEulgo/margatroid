@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use address::Address;
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use sekaio::{AsyncRuntimeHandle, Reply, WorldEventExt};
+use sekaio_async_runtime_core::{AsyncRuntimeHandle, Reply};
+use sekaio_runtime_core::WorldEventExt;
 use client_core::ClientFrame;
 use sekaio::World;
 use futures_util::{FutureExt, StreamExt};
@@ -354,7 +355,7 @@ pub(crate) fn handle_inference(world: &mut World, mut request: InferenceRequest)
 
 async fn notify_cleanup(
     handle: InferenceHandle,
-    events: sekaio::RuntimeEventSender,
+    events: sekaio_runtime_core::RuntimeEventSender,
     cleanup: InferenceCleanupFinished,
 ) {
     if let Err(failure) = handle.wait_finished().await {

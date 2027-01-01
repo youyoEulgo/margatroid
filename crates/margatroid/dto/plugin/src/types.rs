@@ -1,5 +1,5 @@
-use sekaio::{Entity, Event, Resource};
 use margatroid_protocol::*;
+use sekaio::{Entity, Event, Resource};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -14,22 +14,22 @@ pub(crate) struct DtoState {
     pub workspaces: crate::WorkspaceSyncBinding,
     pub roots: Option<address::ResourceRoots>,
     pub models: Option<crate::probes::ModelConfigView>,
-    pub events: sekaio::RuntimeEventSender,
+    pub events: sekaio_runtime_core::RuntimeEventSender,
     pub ingress: config_core::IngressPolicy,
     pub clients: Clients,
-    pub lifetime: axum_plugin::AxumLifetime,
+    pub lifetime: axum_core::AxumLifetime,
 }
 
 #[derive(Event)]
 pub(crate) struct WorkspaceRootRequest {
     pub workspace: String,
-    pub reply: sekaio::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
+    pub reply: sekaio_async_runtime_core::Reply<Result<std::path::PathBuf, axum::http::StatusCode>>,
 }
 
 #[derive(Clone, Event)]
 pub(crate) struct ModelRoutesLoaded {
     pub routes: inference_core::ModelRoutes,
-    pub reply: sekaio::Reply<()>,
+    pub reply: sekaio_async_runtime_core::Reply<()>,
 }
 
 pub(crate) type Ticket = client_core::RequestTicket;
@@ -111,7 +111,7 @@ pub(crate) struct RecordMonitorContext {
     pub changes: storage_core::RecordChanges,
     pub position: storage_core::RecordWatermarks,
     pub cancel: tokio_util::sync::CancellationToken,
-    pub lifetime: axum_plugin::AxumLifetime,
+    pub lifetime: axum_core::AxumLifetime,
 }
 pub(crate) use client_core::Clients;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +143,6 @@ pub(crate) struct UiMonitorContext {
     pub completion: crate::monitor::MonitorCompletionGuard,
     pub monitor: agent_driver_core::DriverUiMonitor,
     pub watch: agent_driver_core::DriverUiWatch,
-    pub lifetime: axum_plugin::AxumLifetime,
-    pub guard: axum_plugin::AxumWorkGuard,
+    pub lifetime: axum_core::AxumLifetime,
+    pub guard: axum_core::AxumWorkGuard,
 }

@@ -4,16 +4,19 @@ use sekaio::World;
 use storage_core::AgentStorage;
 
 #[sekaio::system(on(AgentCloseEvent))]
-pub(crate) fn agent_close_system(world: &mut World) {
-    let events: Vec<_> = world.event_reader::<AgentCloseEvent>()
-        .into_iter().cloned().collect();
+pub fn agent_close_system(world: &mut World) {
+    let events: Vec<_> = world
+        .event_reader::<AgentCloseEvent>()
+        .into_iter()
+        .cloned()
+        .collect();
     for event in events {
         handler::handle_agent_close(world, event);
     }
 }
 
 #[sekaio::system(on(StartAgent<AgentStorage>))]
-pub(crate) fn start_agent_system(world: &mut World) {
+pub fn start_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StartAgent<AgentStorage>>()
         .into_iter()
@@ -25,7 +28,7 @@ pub(crate) fn start_agent_system(world: &mut World) {
 }
 
 #[sekaio::system(on(StopAgent))]
-pub(crate) fn stop_agent_system(world: &mut World) {
+pub fn stop_agent_system(world: &mut World) {
     let requests: Vec<_> = world
         .event_reader::<StopAgent>()
         .into_iter()

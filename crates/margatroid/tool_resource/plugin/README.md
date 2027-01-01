@@ -9,7 +9,7 @@
 
 | 对象 | 用途 |
 | --- | --- |
-| `ToolResourcePlugin` | 公开插件入口；`new` / `default` 选择 update schedule |
+| `tool_resource_system` | 响应工具导入请求 |
 | `ImportTool` | core 提供的导入事件，携带完整 owner、alias、路径、取消令牌及回复端 |
 | `ImportToolReply` | 共享 oneshot sender，发送 `Result<(), ToolResourceError>` |
 | `Tools` / `ToolEntry` | 成功导入后可查询的集合与工具定义 |
@@ -18,14 +18,11 @@
 
 [导入测试](tests/imports.rs) 的 `app`、`import_request`、`finish` 给出完整可执行流程：
 
-1. 创建 `App`，依次安装 `Runtime`、`AsyncRuntime` 和 `ToolResourcePlugin`。
+1. [Compose](../../compose/src/lib.rs) 启用两个运行时并在 Update 登记 `tool_resource_system`。
 2. 创建 owner，准备工具目录main.lua的绝对入口路径。
 3. 创建 oneshot channel，把 sender 包装为 `Arc<Mutex<Option<_>>>`，构造 `ImportTool`。
 4. 调用 `world.emit_event(request)`，持续驱动 App，接收 oneshot 的最终结果。
 5. 成功后借用 owner 的 `Tools`，通过 alias 取得路径、描述和 schema。
-
-`with_schedule(schedule)` 可选择已存在的循环 schedule。插件安装检查运行时资源、
-唯一安装和 schedule；配置错误触发断言。默认 schedule 为 `Runtime::UPDATE`。
 
 ## 输入与完成语义
 
@@ -48,7 +45,7 @@ Handler 从 World 取得 `AsyncRuntimeHandle` 和 `event_sender()`，直接 `spa
 
 ## 接口参考
 
-- [公开插件实现](src/lib.rs)：构造、schedule 配置和安装检查。
+- [公开插件实现](src/lib.rs)：公开系统。
 - [Handler](src/handler.rs)：校验 worker、集合发布、取消与唯一回复。
 - [System](src/system.rs)、[内部类型](src/types.rs)：事件路由和异步结果类型。
 - [真实异步导入测试](tests/imports.rs)：定义保存、重复 alias、取消和 Entity generation。

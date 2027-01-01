@@ -1,16 +1,18 @@
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use test_runtime::TestApp;
 
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
+use sekaio::{Entity, Schedule};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 use wrapper_resource_core::{
     ImportWrapper, WrapperResourceError, WrapperResourceErrorKind as Kind, Wrappers,
 };
-use wrapper_resource_plugin::WrapperResourcePlugin;
-use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -50,19 +52,16 @@ impl Drop for Fixture {
     }
 }
 
-fn app() -> App {
-    let mut app = App::new();
+fn app() -> TestApp {
+    let mut update = Schedule::new(sekaio_runtime_core::Update);
+    update.add_system(wrapper_resource_plugin::wrapper_resource_system);
+    let mut app = TestApp::new(vec![update]);
+    app.world_mut()
+        .insert_resource(wrapper_resource_plugin::WrapperImportConfig::default());
     app.world_mut()
         .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    app.world_mut()
-        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
-            (Arc::new(|_| {}), Arc::new(|_| {}))
-        }));
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    WrapperResourcePlugin::default().install(&mut app);
     app
 }
 
@@ -88,7 +87,7 @@ fn import_request(
 }
 
 fn finish(
-    app: &mut App,
+    app: &mut TestApp,
     receiver: &mut oneshot::Receiver<Result<(), WrapperResourceError>>,
 ) -> Result<(), WrapperResourceError> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -104,7 +103,7 @@ fn finish(
     }
 }
 
-fn await_validation(app: &App) {
+fn await_validation(app: &TestApp) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.world().event_snapshot().pending_event_count == 0 {
         assert!(Instant::now() < deadline, "validation timed out");
@@ -290,40 +289,37 @@ fn invalid_paths_do_not_create_collections() {
 }
 
 #[test]
-#[should_panic(expected = "AsyncRuntime is required")]
-fn installation_requires_async_runtime() {
-    let mut app = App::new();
-    app.world_mut()
-        .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
-            (Arc::new(|_| {}), Arc::new(|_| {}))
-        }));
-    Runtime::default().install(&mut app);
-    WrapperResourcePlugin::default().install(&mut app);
+fn update_listens_for_requests() {
+    assert!(app().has_listener::<ImportWrapper>());
 }
 
 #[test]
-#[should_panic(expected = "already installed")]
-fn duplicate_installation_is_rejected() {
+fn closed_executor_rejects_submission() {
     let mut app = app();
-    WrapperResourcePlugin::default().install(&mut app);
+    app.begin_drain();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !app.try_join().unwrap() {
+        assert!(Instant::now() < deadline, "executor did not close");
+        std::thread::yield_now();
+    }
+    assert_submission_failure(app);
 }
 
 #[test]
 fn configured_budget_is_enforced_on_the_configured_schedule() {
     let fixture = Fixture::new();
     let path = fixture.entry("sample");
-    let mut app = App::new();
+    let mut post_update = Schedule::new(sekaio_runtime_core::PostUpdate);
+    post_update.add_system(wrapper_resource_plugin::wrapper_resource_system);
+    let mut app = TestApp::new(vec![post_update]);
+    app.world_mut()
+        .insert_resource(wrapper_resource_plugin::WrapperImportConfig {
+            limits: wrapper_resource_core::WrapperReadLimits { script_bytes: 1 },
+        });
     app.world_mut()
         .insert_resource(wrapper_resource_core::WrapperObserverFactory::new(|_| {
             (Arc::new(|_| {}), Arc::new(|_| {}))
         }));
-    let limits = wrapper_resource_core::WrapperReadLimits { script_bytes: 1 };
-    Runtime::default().install(&mut app);
-    AsyncRuntime::install(&mut app);
-    WrapperResourcePlugin::new()
-        .with_schedule(Runtime::POST_UPDATE)
-        .with_limits(limits)
-        .install(&mut app);
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", path);
     app.world().emit_event(request);
@@ -384,21 +380,18 @@ fn shutdown_before_publication_completes_the_original_reply() {
 fn missing_executor_completes_the_original_reply() {
     let mut app = app();
     app.world_mut()
-        .remove_resource::<sekaio::AsyncRuntimeHandle>();
+        .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
     assert_submission_failure(app);
 }
 
 #[test]
 fn draining_executor_completes_the_original_reply() {
-    let mut app = app();
-    app.world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    let app = app();
+    app.begin_drain();
     assert_submission_failure(app);
 }
 
-fn assert_submission_failure(mut app: App) {
+fn assert_submission_failure(mut app: TestApp) {
     let owner = app.world_mut().spawn();
     let path = PathBuf::from("/unopened/entry");
     let (request, mut reply) = import_request(owner, "sample", path.clone());

@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::types::{AxumContext, AxumStarted, AxumStopped, AxumTaskError};
-use crate::{AxumError, AxumErrorKind, AxumHandle};
+use axum_core::{AxumError, AxumErrorKind, AxumHandle};
 
 pub(crate) async fn run_axum(mut context: AxumContext) -> Result<AxumStopped, AxumTaskError> {
     let owner = context.owner.take().unwrap();
@@ -29,8 +29,7 @@ pub(crate) async fn run_axum(mut context: AxumContext) -> Result<AxumStopped, Ax
         }
     };
     owner.0.request_shutdown();
-    owner.0.lifetime.connections.close();
-    owner.0.lifetime.connections.wait().await;
+    owner.0.drain_work().await;
     owner.0.complete(result.clone());
     result.map(|()| AxumStopped).map_err(AxumTaskError)
 }
@@ -52,10 +51,10 @@ async fn serve(context: AxumContext) -> Result<(), AxumError> {
     let address = listener
         .local_addr()
         .map_err(|error| AxumError::new(AxumErrorKind::Bind, error.to_string()))?;
-    *context.handle.address.write().unwrap() = Some(address);
+    context.handle.publish_address(address);
     context.events.send_event(AxumStarted(address));
     let lifetime = context.handle.lifetime();
-    let shutdown = lifetime.shutdown.clone();
+    let shutdown = lifetime.clone();
     axum::serve(
         low_latency(listener),
         context
@@ -63,7 +62,7 @@ async fn serve(context: AxumContext) -> Result<(), AxumError> {
             .layer(Extension(lifetime))
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown.cancelled_owned())
+    .with_graceful_shutdown(async move { shutdown.cancelled().await })
     .await
     .map_err(|error| AxumError::new(AxumErrorKind::Serve, error.to_string()))
 }

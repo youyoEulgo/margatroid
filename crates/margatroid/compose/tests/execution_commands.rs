@@ -1,25 +1,26 @@
 mod common;
+#[path = "common/plan.rs"]
+mod plan;
+use wrapper_resource_core::{ImportWrapper, SelectedWrapper, Wrappers};
 #[path = "common/runner.rs"]
 mod runner_path;
 
 use address::WorldAddressExt;
 use agent_core::{Agent, AgentState, WorldAgentExt};
-use sekaio::{App, AsyncRuntime, Entity, Runtime, World, WorldEventExt};
+use execution_core::{
+    ExecutionGateway, ExecutionSource, Expression, HostAction as Host, HostOutput, Invocation,
+    MessageAction, MessageFailure,
+};
 use inference_core::*;
 use lua_runtime_core::*;
-use execution_core::{
-    Invocation, Expression, HostAction as Host, HostOutput, ExecutionSource, MessageAction,
-    MessageFailure, ExecutionGateway,
-};
-use execution_plugin::ExecutionPlugin;
-use wrapper_resource_core::{ImportWrapper, Wrappers, SelectedWrapper};
+use sekaio::{App, Entity, World};
+use sekaio_runtime_core::WorldEventExt;
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use storage_core::{AgentStorage, StorageOperation, StorageValue, execute_storage, open_storage};
-use storage_plugin::StoragePlugin;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tool_core::{
@@ -56,7 +57,7 @@ enum ToolMode {
 }
 
 struct Fixture {
-    app: App,
+    app: plan::Host,
     owner: Entity,
     root: tempfile::TempDir,
     inference: Arc<Mutex<Vec<InferenceRequest>>>,
@@ -71,12 +72,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_plan(|_, _| {})
+    }
+    fn with_plan(configure: impl FnOnce(&mut plan::Plan, &std::path::Path)) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        StoragePlugin::new().install(&mut app);
-        ExecutionPlugin::new().install(&mut app);
+        let mut app = plan::Plan::new();
+        app.update.add_system(storage_plugin::storage_system);
+        app.execution();
         app.world_mut()
             .insert_resource(address::ResourceRoots::new(root.path()));
         let workspace = app.world_mut().spawn();
@@ -130,8 +132,7 @@ impl Fixture {
         let submitted = inference_submissions.clone();
         let auto_inference = Arc::new(AtomicBool::new(true));
         let automatic = auto_inference.clone();
-        app.add_system(
-            Runtime::UPDATE,
+        app.update.add_system(
             sekaio::system(move |world: &mut World| {
                 let requests = world
                     .event_reader::<InferenceRequest>()
@@ -176,8 +177,7 @@ impl Fixture {
         let recorded = tools.clone();
         let tool_submissions = Arc::new(Mutex::new(Vec::new()));
         let submitted = tool_submissions.clone();
-        app.add_system(
-            Runtime::UPDATE,
+        app.update.add_system(
             sekaio::system(move |world: &mut World| {
                 // A real ToolPlugin must own the original reply, including Registered
                 // calls made by the bundled Driver, not just its Path launch.
@@ -316,8 +316,7 @@ impl Fixture {
         );
         let imports = Arc::new(Mutex::new(Vec::new()));
         let recorded = imports.clone();
-        app.add_system(
-            Runtime::UPDATE,
+        app.update.add_system(
             sekaio::system(move |world: &mut World| {
                 for request in world
                     .event_reader::<ImportTool>()
@@ -375,8 +374,9 @@ impl Fixture {
             .on::<ImportTool>()
             .on::<ImportWrapper>(),
         );
+        configure(&mut app, root.path());
         Self {
-            app,
+            app: app.finish(),
             owner,
             root,
             inference,
@@ -661,12 +661,14 @@ fn attached_inference(
 // No provider credentials or network: the fixture owns and drains every reply.
 #[tokio::test]
 async fn fragmented_history_projects_bounded_ranges_without_changing_the_page() {
-    let mut f = Fixture::new();
-    let config = f.root.path().join("projection.toml");
-    fs::write(&config, "models=[]\n").unwrap();
-    inference_plugin::InferencePlugin::open(&config)
-        .unwrap()
-        .install(&mut f.app);
+    let mut f = Fixture::with_plan(|app, root| {
+        let config = root.join("projection.toml");
+        fs::write(&config, "models=[]\n").unwrap();
+        app.world_mut()
+            .insert_resource(client_core::Clients::default());
+        app.inference(&config);
+    });
+
     let ranges = (0..512).map(|i| [i, 1]).collect::<Vec<_>>();
     // SHA-256 of the answer content and 512 reasoning bytes, respectively.
     let guard = json!({"calls":[],"content":"0db52f4076c082518412afd3dd3576e2cb0c63703fd7fed5e23ade60efef31d9","reasoning":"64164443bb63e338ef1cfdb12a57117cd1212270cc935a798f6e8a665cdf4659"});
@@ -794,11 +796,7 @@ async fn typed_gateway_uses_agent_queue_storage_and_domain_replies() {
     let queue = f.agent().operations().clone();
     f.drain().await.unwrap();
     assert_eq!((queue.pending(), queue.active()), (0, 0));
-    f.app
-        .world_mut()
-        .get_resource_mut::<sekaio::AsyncRuntimeHandle>()
-        .unwrap()
-        .begin_drain();
+    f.app.begin_drain();
     assert_eq!(f.call(eval("typed")).await.unwrap_err().kind, "Closed");
     queue.drain().await.unwrap();
 }
@@ -1199,14 +1197,16 @@ async fn real_http_unknown_tool_is_preserved_then_fails_current_tool_admission()
         );
         stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trace}", trace.len()).as_bytes()).await.unwrap();
     });
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::with_plan(|app, root| {
+        let config = root.join("http-models.toml");
+        fs::write(&config, format!("[[models]]\nid='test/model'\nmodel='upstream'\nprovider='openai'\napi_type='chat_completions'\nbase_url='{url}'\napi_key='fixture'\ncontext_window='128k'\n")).unwrap();
+        app.world_mut()
+            .insert_resource(client_core::Clients::default());
+        app.inference(&config);
+    });
     fixture.add_tool("bash");
     fixture.auto_inference.store(false, Ordering::Release);
-    let config = fixture.root.path().join("http-models.toml");
-    fs::write(&config, format!("[[models]]\nid='test/model'\nmodel='upstream'\nprovider='openai'\napi_type='chat_completions'\nbase_url='{url}'\napi_key='fixture'\ncontext_window='128k'\n")).unwrap();
-    inference_plugin::InferencePlugin::open(&config)
-        .unwrap()
-        .install(&mut fixture.app);
+
     let _ready = fixture.vm("http-driver");
     let turn = fixture.start().await;
     let gateway = fixture.gateway();
@@ -2559,14 +2559,6 @@ async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
         .nth(3)
         .unwrap();
     let runner = runner_path::runner();
-    let mut fixture = Fixture::new();
-    fixture
-        .app
-        .world_mut()
-        .insert_resource(inference_core::ModelObserverFactory::new(|_| {
-            Arc::new(|_| {})
-        }));
-    fixture.auto_inference.store(false, Ordering::Release);
     let notifications = Arc::new(Mutex::new(Vec::new()));
     let events = notifications.clone();
     let sync = agent_core::AgentUpdateContext::new(
@@ -2577,10 +2569,27 @@ async fn real_driver() -> (Fixture, ToolTaskHandle, Notifications) {
             }
         },
     );
-    tool_plugin::ToolPlugin::new()
-        .with_runner_path(&runner)
-        .install(&mut fixture.app);
-    agent_plugin::AgentPlugin::new(sync).install(&mut fixture.app);
+    let mut fixture = Fixture::with_plan(|app, _| {
+        app.pre
+            .add_system(tool_plugin::service_system)
+            .add_system(tool_plugin::host_requests);
+        app.update.add_system(tool_plugin::tool_execute_system);
+        app.agents();
+        let world = app.world_mut();
+        let runtime = tool_plugin::ToolRuntime::new(world.event_sender());
+        world.insert_resource(runtime.lua_services());
+        world.insert_resource(runtime);
+        world.insert_resource(tool_plugin::ExecutionBindings::default());
+        world.insert_resource(tool_plugin::ToolPlugin::new().with_runner_path(&runner));
+        world.insert_resource(sync);
+    });
+    fixture
+        .app
+        .world_mut()
+        .insert_resource(inference_core::ModelObserverFactory::new(|_| {
+            Arc::new(|_| {})
+        }));
+    fixture.auto_inference.store(false, Ordering::Release);
     fixture
         .app
         .world_mut()

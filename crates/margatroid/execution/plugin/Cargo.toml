@@ -18,7 +18,9 @@ wrapper_resource_core = { path = "../../wrapper_resource/core" }
 tool_core = { path = "../../tool/core" }
 inference_core = { path = "../../inference/core" }
 address = { path = "../../address" }
-sekaio = { workspace = true, features = ["async"] }
+sekaio = { workspace = true }
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,4 +30,4 @@ tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["time", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }

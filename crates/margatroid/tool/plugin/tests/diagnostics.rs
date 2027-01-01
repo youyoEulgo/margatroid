@@ -1,4 +1,8 @@
 #![cfg(target_os = "linux")]
+#[path = "../../../test_runtime.rs"]
+mod test_runtime;
+#[path = "support/tool_app.rs"]
+mod tool_app;
 
 #[path = "support/lifecycle.rs"]
 mod test_support;
@@ -8,13 +12,14 @@ mod storage_fixture;
 
 use address::WorldAddressExt;
 use agent_core::AgentState;
-use sekaio::{App, AsyncRuntime, Entity, Runtime};
+use sekaio::Entity;
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use storage_core::{AgentLogLevel, AgentLogSource, AgentStorage, StoredAgentLog};
+use test_runtime::TestApp;
 use tokio::sync::oneshot;
 use tool_core::{ToolError, ToolExecuteRequest, ToolExecuteResponse, ToolTasks};
 use tool_plugin::ToolPlugin;
@@ -22,7 +27,7 @@ use tool_resource_core::{read_tool, ToolEntry, Tools};
 use workspace_core::WorkspaceState;
 
 struct Fixture {
-    app: App,
+    app: TestApp,
     agent: Entity,
     root: tempfile::TempDir,
 }
@@ -30,12 +35,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mut app = App::new();
-        Runtime::default().install(&mut app);
-        AsyncRuntime::install(&mut app);
-        ToolPlugin::new()
-            .with_runner_path(env!("CARGO_BIN_EXE_tool_runner"))
-            .install(&mut app);
+        let mut app = crate::tool_app::new(
+            ToolPlugin::new().with_runner_path(env!("CARGO_BIN_EXE_tool_runner")),
+        );
         let workspace = app.world_mut().spawn();
         let address = app
             .world_mut()

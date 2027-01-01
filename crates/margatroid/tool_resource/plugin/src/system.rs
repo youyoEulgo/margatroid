@@ -5,7 +5,7 @@ use crate::handler::{handle_import, handle_import_result};
 use crate::types::{ImportResult, ImportTaskError};
 
 #[sekaio::system(on(ImportTool, ImportResult))]
-pub(crate) fn tool_resource_system(world: &mut World) {
+pub fn tool_resource_system(world: &mut World) {
     let requests = world
         .event_reader::<ImportTool>()
         .into_iter()
