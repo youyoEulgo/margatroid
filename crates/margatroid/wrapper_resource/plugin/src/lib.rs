@@ -1,6 +1,5 @@
 mod handler;
 mod system;
-mod types;
 
 pub use system::wrapper_import_system;
-pub use types::WrapperImportConfig;
+pub use wrapper_resource_core::WrapperImportConfig;

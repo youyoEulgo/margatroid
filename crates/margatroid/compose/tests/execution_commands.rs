@@ -333,7 +333,7 @@ impl Fixture {
                     world
                         .get_component_mut::<Tools>(request.owner)
                         .unwrap()
-                        .insert(request.alias, common::tool(request.path))
+                        .insert(request.alias, request.material.into_inner())
                         .unwrap();
                     if let Some(sender) = request.reply.lock().unwrap().take() {
                         let _ = sender.send(Ok(()));
@@ -364,7 +364,7 @@ impl Fixture {
                     world
                         .get_component_mut::<Wrappers>(request.owner)
                         .unwrap()
-                        .insert(request.alias, request.path);
+                        .insert(request.alias, request.material.into_inner());
                     if let Some(sender) = request.reply.lock().unwrap().take() {
                         let _ = sender.send(Ok(()));
                     }
@@ -1781,6 +1781,49 @@ async fn live_message_resources_need_no_alias_and_missing_files_fail_evaluation(
         "InvalidMessage"
     );
     assert!(Expression::parse("@name").is_err());
+    assert!(f.imports.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn invalid_material_never_reaches_the_world_import_listeners() {
+    let mut f = Fixture::new();
+    let tool = f.root.path().join("tools/scope/bad/dev");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(tool.join("main.lua"), "return 1").unwrap();
+    fs::write(tool.join("description.md"), "broken").unwrap();
+    fs::write(tool.join("input.schema.json"), "[").unwrap();
+    let wrapper = f.root.path().join("wrappers/scope/large/dev");
+    fs::create_dir_all(&wrapper).unwrap();
+    fs::write(
+        wrapper.join(if cfg!(windows) { "main.cmd" } else { "main.sh" }),
+        "echo hello",
+    )
+    .unwrap();
+    f.app
+        .world_mut()
+        .insert_resource(wrapper_resource_core::WrapperImportConfig {
+            limits: wrapper_resource_core::WrapperReadLimits { script_bytes: 1 },
+        });
+    for (action, reason) in [
+        (
+            Host::ImportTool {
+                address: "tool:scope/bad:dev".into(),
+                alias: "bad".into(),
+            },
+            "InvalidDefinition",
+        ),
+        (
+            Host::ImportWrapper {
+                address: "wrapper:scope/large:dev".into(),
+                alias: "large".into(),
+            },
+            "TooLarge",
+        ),
+    ] {
+        let error = f.host(action).await.unwrap_err();
+        assert_eq!(error.kind, "ImportDenied");
+        assert!(error.message.contains(reason), "{error:?}");
+    }
     assert!(f.imports.lock().unwrap().is_empty());
 }
 

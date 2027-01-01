@@ -188,6 +188,7 @@ pub fn execution_system(world: &mut World) { /* ... */ }
 | Driver 启动后怎样创建 Agent？ | `t:System name:launch_workspace_driver_system` | [workspace_plugin](../../crates/margatroid/workspace/plugin/src/system.rs) 校验启动请求并转给工具执行；[agent_lifecycle_system](../../crates/margatroid/agent/plugin/src/system.rs) 在收到 `StartAgent` 后将实例绑定到父任务。 |
 | 谁发出创建 Agent 实例的事件？ | `emits:StartAgent` | 在 [tool_host_system](../../crates/margatroid/tool/plugin/src/system.rs) 查看 Lua 服务请求如何转成 Agent 生命周期事件。 |
 | 同一目标的下一条消息何时继续处理？ | `on:ExecutionQueueReady` | 在 `execution_system` 查看队列唤醒，再到 [dispatch](../../crates/margatroid/execution/plugin/src/gateway.rs) 查看操作何时取得执行许可。 |
+| 谁接收导入结果？ | `on:ImportTool` | [执行任务](../../crates/margatroid/execution/plugin/src/control.rs)先在阻塞线程上校验文件。成功后，`tool_import_system` 注册工具并通过请求携带的 `oneshot` 回复。`ImportWrapper` 同理，回复不会出现在事件图中。 |
 
 **Project** 列出整个工作区的定义。要看服务实际挂载了哪些系统，打开 `Margatroid` 的编排。Driver 作为工具任务运行（`StartWorkspaceAgent` → `ToolExecuteRequest`），执行层直接调用 `storage_core`，因此默认服务不挂载独立 Lua VM 和存储请求插件。
 

@@ -275,41 +275,69 @@ fn import(
     {
         return Err(Failure::new("AliasConflict", "alias in use"));
     }
+    let limits = world
+        .get_resource::<wrapper_resource_core::WrapperImportConfig>()
+        .map(|c| c.limits)
+        .unwrap_or_default();
     let events = world.event_sender();
     Ok(async move {
-        let path = tokio::task::spawn_blocking(move || resolve_file(&root, &address))
-            .await
-            .map_err(failed)?
-            .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
+        enum Material {
+            Tool(tool_resource_core::ValidatedTool),
+            Wrapper(wrapper_resource_core::ValidatedWrapper),
+        }
+        let checked = cancel.clone();
+        let name = alias.clone();
+        let material = tokio::task::spawn_blocking(move || {
+            let path = resolve_file(&root, &address)
+                .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
+            if checked.is_cancelled() {
+                return Err(Failure::new("Cancelled", "import cancelled"));
+            }
+            let denied = |e: String| Failure::new("ImportDenied", format!("alias {name}: {e}"));
+            if wrapper {
+                wrapper_resource_core::ValidatedWrapper::read(&path, &limits)
+                    .map(Material::Wrapper)
+                    .map_err(|e| denied(e.to_string()))
+            } else {
+                tool_resource_core::ValidatedTool::read(&path)
+                    .map(Material::Tool)
+                    .map_err(|e| denied(e.to_string()))
+            }
+        })
+        .await
+        .map_err(failed)??;
         if cancel.is_cancelled() {
             return Err(Failure::new("Cancelled", "import cancelled"));
         }
         let lost =
             |_: oneshot::error::RecvError| Failure::new("CleanupFailed", "import reply lost");
-        if wrapper {
-            let (tx, rx) = oneshot::channel();
-            events.send_event(ImportWrapper {
-                owner,
-                alias,
-                path,
-                cancel,
-                reply: Arc::new(Mutex::new(Some(tx))),
-            });
-            rx.await
-                .map_err(lost)?
-                .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
-        } else {
-            let (tx, rx) = oneshot::channel();
-            events.send_event(ImportTool {
-                owner,
-                alias,
-                path,
-                cancel,
-                reply: Arc::new(Mutex::new(Some(tx))),
-            });
-            rx.await
-                .map_err(lost)?
-                .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
+        match material {
+            Material::Tool(material) => {
+                let (tx, rx) = oneshot::channel();
+                events.send_event(ImportTool {
+                    owner,
+                    alias,
+                    material,
+                    cancel,
+                    reply: Arc::new(Mutex::new(Some(tx))),
+                });
+                rx.await
+                    .map_err(lost)?
+                    .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
+            }
+            Material::Wrapper(material) => {
+                let (tx, rx) = oneshot::channel();
+                events.send_event(ImportWrapper {
+                    owner,
+                    alias,
+                    material,
+                    cancel,
+                    reply: Arc::new(Mutex::new(Some(tx))),
+                });
+                rx.await
+                    .map_err(lost)?
+                    .map_err(|e| Failure::new("ImportDenied", e.to_string()))?;
+            }
         }
         Ok(ok())
     }

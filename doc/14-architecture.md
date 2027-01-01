@@ -198,6 +198,7 @@ Open the repository root and search **Project → All**. Select a definition for
 | How does a Driver launch become an Agent? | `t:System name:launch_workspace_driver_system` | [workspace_plugin](../crates/margatroid/workspace/plugin/src/system.rs) validates the launch and requests tool execution. [agent_lifecycle_system](../crates/margatroid/agent/plugin/src/system.rs) binds the instance to its parent task on `StartAgent`. |
 | Who requests that instance? | `emits:StartAgent` | Follow the Lua service request through [tool_host_system](../crates/margatroid/tool/plugin/src/system.rs). |
 | When can queued work continue? | `on:ExecutionQueueReady` | Follow the wakeup to `execution_system`, then inspect [dispatch](../crates/margatroid/execution/plugin/src/gateway.rs) for admission. |
+| Who receives the import result? | `on:ImportTool` | The [execution supervisor](../crates/margatroid/execution/plugin/src/control.rs) validates files on a blocking worker. On success, `tool_import_system` registers the tool and replies on the request’s `oneshot` channel. As with `ImportWrapper`, this reply is not an event edge. |
 
 ### Checking the local Sekaio integration
 

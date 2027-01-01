@@ -197,7 +197,7 @@ fn cloned_import_requests_share_a_single_reply() {
     let request = ImportTool {
         owner: world.spawn(),
         alias: "sample".into(),
-        path: PathBuf::from("/sample"),
+        material: tool_resource_core::ValidatedTool::read(&valid_tool(&Fixture::new())).unwrap(),
         cancel: CancellationToken::new(),
         reply: Arc::new(Mutex::new(Some(sender))),
     };

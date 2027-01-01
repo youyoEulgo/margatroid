@@ -965,6 +965,9 @@ fn disconnected_import_cancels_but_shutdown_waits_for_actual_gateway_reply() {
     use tool_resource_core::{ImportTool, ToolResourceError, ToolResourceErrorKind};
     let mut h = Harness::new();
     resource_query_fixture(&mut h);
+    let dir = h.root.path().join("tools/team/coder/dev");
+    std::fs::write(dir.join("description.md"), "lookup").unwrap();
+    std::fs::write(dir.join("input.schema.json"), "{}").unwrap();
     let mut socket = h.connect();
     h.register(&mut socket, "webui", "import-client");
     h.operation(
@@ -984,7 +987,7 @@ fn disconnected_import_cancels_but_shutdown_waits_for_actual_gateway_reply() {
         .clone();
     assert_eq!(import.owner, h.agent);
     assert_eq!(import.alias, "lookup");
-    assert!(import.path.ends_with("tools/team/coder/dev/main.lua"));
+    assert!(import.material.into_inner().script_path.ends_with("tools/team/coder/dev/main.lua"));
     let reply = import.reply.lock().unwrap().take().unwrap();
     drop(socket);
     h.wait(|_| import.cancel.is_cancelled());

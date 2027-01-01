@@ -97,7 +97,7 @@ fn cloned_import_requests_share_a_single_reply() {
     let request = ImportWrapper {
         owner: world.spawn(),
         alias: "sample".into(),
-        path: PathBuf::from("/sample"),
+        material: wrapper_resource_core::ValidatedWrapper::read(&Fixture::new().write("main.sh", "echo test"), &Default::default()).unwrap(),
         cancel: CancellationToken::new(),
         reply: Arc::new(Mutex::new(Some(sender))),
     };

@@ -11,7 +11,7 @@ use sekaio::{Entity, World};
 
 pub use components::{RegistrationBinding, RegistrationId, Tools};
 pub use error::{ToolResourceError, ToolResourceErrorKind};
-pub use events::{ImportTool, ImportToolReply};
+pub use events::{ImportTool, ImportToolReply, ValidatedTool};
 pub use types::{
     InjectedToolDefinition, RegisterToolsRequest, TaskReference, ToolEntry, ToolInput,
 };

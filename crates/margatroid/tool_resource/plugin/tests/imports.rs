@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 use test_runtime::TestApp;
+use tool_resource_core::ValidatedTool;
 
 use sekaio::{Entity, Schedule};
 use tokio::sync::oneshot;
@@ -70,7 +70,7 @@ fn import_request(
         ImportTool {
             owner,
             alias: alias.into(),
-            path,
+            material: ValidatedTool::read(&path).unwrap(),
             cancel: CancellationToken::new(),
             reply: Arc::new(Mutex::new(Some(sender))),
         },
@@ -82,25 +82,11 @@ fn finish(
     app: &mut TestApp,
     receiver: &mut oneshot::Receiver<Result<(), ToolResourceError>>,
 ) -> Result<(), ToolResourceError> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        app.tick();
-        match receiver.try_recv() {
-            Ok(result) => return result,
-            Err(oneshot::error::TryRecvError::Empty) => {}
-            Err(error) => panic!("reply disconnected: {error}"),
-        }
-        assert!(Instant::now() < deadline, "import reply timed out");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-fn await_validation(app: &TestApp) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while app.world().event_snapshot().pending_event_count == 0 {
-        assert!(Instant::now() < deadline, "validation timed out");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    app.tick();
+    assert_eq!(app.world().event_snapshot().pending_event_count, 0);
+    receiver
+        .try_recv()
+        .expect("publication must reply in one frame")
 }
 
 fn entry(path: PathBuf) -> ToolEntry {
@@ -171,9 +157,8 @@ fn failed_validation_preserves_existing_alias_and_reports_actual_path() {
         .insert("sample".into(), entry(first.clone()))
         .unwrap();
     app.world_mut().insert_component(owner, collection);
-    let (request, mut reply) = import_request(owner, "sample", broken);
-    app.world().emit_event(request);
-    let error = finish(&mut app, &mut reply).unwrap_err();
+    let error = ValidatedTool::read(&broken).unwrap_err();
+    assert_eq!(app.world().event_snapshot().total_enqueued, 0);
     assert_eq!(error.kind, Kind::InvalidDefinition);
     assert!(error.path.is_some());
     assert_eq!(
@@ -201,8 +186,6 @@ fn cancellation_after_validation_prevents_publication_and_preserves_old_path() {
     let (request, mut reply) = import_request(owner, "sample", new);
     let cancel = request.cancel.clone();
     app.world().emit_event(request);
-    app.tick();
-    await_validation(&app);
     assert!(matches!(
         reply.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
@@ -230,8 +213,6 @@ fn completed_validation_cannot_write_into_reused_entity_index() {
     let owner = app.world_mut().spawn();
     let (request, mut reply) = import_request(owner, "sample", path);
     app.world().emit_event(request);
-    app.tick();
-    await_validation(&app);
     app.world_mut().despawn(owner);
     let replacement = app.world_mut().spawn();
     assert_eq!(owner.index(), replacement.index());
@@ -244,18 +225,20 @@ fn completed_validation_cannot_write_into_reused_entity_index() {
 }
 
 #[test]
-fn validates_owner_alias_and_precancelled_requests_before_worker_submission() {
+fn validates_owner_alias_and_precancelled_requests_before_publication() {
+    let fixture = Fixture::new();
+    let path = fixture.entry("valid");
     let mut app = app();
     let owner = app.world_mut().spawn();
     for alias in ["", "1sample", "a.b", "a/b", "a b", "中文"] {
-        let (request, mut reply) = import_request(owner, alias, PathBuf::from("/missing"));
+        let (request, mut reply) = import_request(owner, alias, path.clone());
         app.world().emit_event(request);
         assert_eq!(
             finish(&mut app, &mut reply).unwrap_err().kind,
             Kind::InvalidAlias
         );
     }
-    let (request, mut reply) = import_request(owner, "valid", PathBuf::from("/missing"));
+    let (request, mut reply) = import_request(owner, "valid", path.clone());
     request.cancel.cancel();
     app.world().emit_event(request);
     assert_eq!(
@@ -263,7 +246,7 @@ fn validates_owner_alias_and_precancelled_requests_before_worker_submission() {
         Kind::Cancelled
     );
     app.world_mut().despawn(owner);
-    let (request, mut reply) = import_request(owner, "valid", PathBuf::from("/missing"));
+    let (request, mut reply) = import_request(owner, "valid", path.clone());
     app.world().emit_event(request);
     assert_eq!(
         finish(&mut app, &mut reply).unwrap_err().kind,
@@ -303,9 +286,7 @@ fn invalid_paths_do_not_create_collections() {
         fixture.0.join("missing"),
         fixture.0.clone(),
     ] {
-        let (request, mut reply) = import_request(owner, "sample", path);
-        app.world().emit_event(request);
-        assert!(finish(&mut app, &mut reply).is_err());
+        assert!(ValidatedTool::read(&path).is_err());
         assert!(!app.world().contains_component::<Tools>(owner));
     }
 }
@@ -313,18 +294,6 @@ fn invalid_paths_do_not_create_collections() {
 #[test]
 fn update_listens_for_requests() {
     assert!(app().has_listener::<ImportTool>());
-}
-
-#[test]
-fn closed_executor_rejects_submission() {
-    let mut app = app();
-    app.begin_drain();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !app.try_join().unwrap() {
-        assert!(Instant::now() < deadline, "executor did not close");
-        std::thread::yield_now();
-    }
-    assert_submission_failure(app);
 }
 
 #[test]
@@ -373,46 +342,13 @@ fn canonicalizes_a_real_entry_symlink_before_publication() {
 }
 
 #[test]
-fn shutdown_before_publication_completes_the_original_reply() {
+fn publication_does_not_require_a_worker() {
+    let fixture = Fixture::new();
     let mut app = app();
     let owner = app.world_mut().spawn();
-    let (request, mut reply) = import_request(owner, "sample", PathBuf::from("/unopened/entry"));
-    app.world().emit_event(request);
-    app.tick();
-    await_validation(&app);
-    assert!(matches!(
-        reply.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    ));
-    drop(app);
-    assert_eq!(
-        reply.try_recv().unwrap().unwrap_err().kind,
-        Kind::WorkerFailed
-    );
-}
-
-#[test]
-fn missing_executor_completes_the_original_reply() {
-    let mut app = app();
+    let (request, mut reply) = import_request(owner, "sample", fixture.entry("sample"));
     app.world_mut()
         .remove_resource::<sekaio_async_runtime_core::AsyncRuntimeHandle>();
-    assert_submission_failure(app);
-}
-
-#[test]
-fn draining_executor_completes_the_original_reply() {
-    let app = app();
-    app.begin_drain();
-    assert_submission_failure(app);
-}
-
-fn assert_submission_failure(mut app: TestApp) {
-    let owner = app.world_mut().spawn();
-    let path = PathBuf::from("/unopened/entry");
-    let (request, mut reply) = import_request(owner, "sample", path.clone());
     app.world().emit_event(request);
-    app.tick();
-    let error = reply.try_recv().unwrap().unwrap_err();
-    assert_eq!(error.kind, Kind::WorkerFailed);
-    assert_eq!(error.path, Some(path));
+    finish(&mut app, &mut reply).unwrap();
 }

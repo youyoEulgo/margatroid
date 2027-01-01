@@ -1,7 +1,7 @@
 [package]
 name = "wrapper_resource_plugin"
 version.workspace = true
-description = "Loads wrapper definitions and applies import results to the World."
+description = "Publishes validated wrapper imports and acknowledges the caller."
 edition = "2021"
 
 [package.metadata.sekaio]
@@ -10,10 +10,9 @@ role = "plugin"
 [dependencies]
 wrapper_resource_core = { path = "../core" }
 sekaio = { workspace = true }
-sekaio-async-runtime-core = { workspace = true }
-sekaio-runtime-core = { workspace = true }
-tokio = { version = "1", features = ["rt", "sync"] }
-tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
+sekaio-async-runtime-core = { workspace = true }
+sekaio-runtime-core = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { workspace = true }

@@ -1,18 +1,18 @@
 use crate::handler::*;
-use crate::types::{LookupDriverTurn, DriverVmStartResult, DriverVmStopResult};
+use crate::types::{LookupDriverTurn, DriverVmReady, DriverVmJoined};
 use sekaio::World;
 use lua_runtime_core::{DriverLuaVmExited, StartDriverLuaVm, StopDriverLuaVm};
 
 /// Waits for driver readiness and requests cleanup if startup fails.
-#[sekaio::async_task(emits(DriverVmStartResult, StopDriverLuaVm))]
+#[sekaio::async_task(emits(DriverVmReady, StopDriverLuaVm))]
 enum StartLuaVmTask {}
 
 /// Joins the VM thread and handles cleanup if the stop task cannot take over.
-#[sekaio::async_task(emits(DriverVmStopResult))]
+#[sekaio::async_task(emits(DriverVmJoined))]
 enum LuaVmSupervisorTask {}
 
-/// Waits for the VM to end and its thread to join before reporting the stop result.
-#[sekaio::async_task(emits(DriverVmStopResult))]
+/// Waits for the VM to end and its thread to join before requesting removal.
+#[sekaio::async_task(emits(DriverVmJoined))]
 enum StopLuaVmTask {}
 
 /// Returns the Agent's turn only if the requesting VM is still current.
@@ -32,7 +32,7 @@ pub fn lookup_driver_turn_system(world: &mut World) {
 
 /// Settle stops before starts, then reconcile exits against the current VM instance.
 #[sekaio::system(
-    on(StopDriverLuaVm, DriverVmStopResult, StartDriverLuaVm, DriverVmStartResult, DriverLuaVmExited),
+    on(StopDriverLuaVm, DriverVmJoined, StartDriverLuaVm, DriverVmReady, DriverLuaVmExited),
     spawns(StopLuaVmTask, StartLuaVmTask, LuaVmSupervisorTask)
 )]
 pub fn driver_vm_lifecycle_system(world: &mut World) {
@@ -44,13 +44,13 @@ pub fn driver_vm_lifecycle_system(world: &mut World) {
     for request in requests {
         handle_stop_driver_lua_vm(world, request);
     }
-    let results = world
-        .event_reader::<DriverVmStopResult>()
+    let events = world
+        .event_reader::<DriverVmJoined>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
-    for result in results {
-        handle_stop_result(world, result.0);
+    for event in events {
+        handle_vm_joined(world, event);
     }
 
     let requests = world
@@ -61,13 +61,13 @@ pub fn driver_vm_lifecycle_system(world: &mut World) {
     for request in requests {
         handle_start_driver_lua_vm(world, request);
     }
-    let results = world
-        .event_reader::<DriverVmStartResult>()
+    let events = world
+        .event_reader::<DriverVmReady>()
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
-    for result in results {
-        handle_start_result(world, result.0);
+    for event in events {
+        handle_vm_ready(world, event);
     }
 
     let events = world

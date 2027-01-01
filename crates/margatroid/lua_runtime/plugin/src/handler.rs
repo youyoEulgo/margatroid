@@ -210,45 +210,23 @@ pub(crate) fn handle_start_driver_lua_vm(world: &mut World, request: StartDriver
     }
 }
 
-pub(crate) fn handle_start_result(world: &mut World, result: Result<StartOutput, StartError>) {
-    match result {
-        Ok(output) => {
-            let result = if current_instance(world, &output.instance) {
-                if let Some(thread) = world
-                    .get_resource::<VmThreads>()
-                    .and_then(|threads| threads.entries.get(&output.instance.start_id))
-                {
-                    thread.start_settled.store(true, Ordering::Release);
-                }
-                Ok(output.instance.clone())
-            } else {
-                Err(failure(
-                    LuaRuntimeErrorKind::InstanceMismatch,
-                    "VM changed while waiting for ready",
-                ))
-            };
-            reply_start(&output.reply, result);
-            maybe_stop_exited(world, &output.instance);
+pub(crate) fn handle_vm_ready(world: &mut World, event: DriverVmReady) {
+    let result = if current_instance(world, &event.instance) {
+        if let Some(thread) = world
+            .get_resource::<VmThreads>()
+            .and_then(|threads| threads.entries.get(&event.instance.start_id))
+        {
+            thread.start_settled.store(true, Ordering::Release);
         }
-        Err(error) => {
-            if let Some(instance) = &error.instance
-                && error.cleanup_completed
-                && current_instance(world, instance)
-            {
-                world.remove_component::<DriverLuaVm>(instance.owner);
-                world
-                    .get_resource_mut::<VmThreads>()
-                    .unwrap()
-                    .entries
-                    .remove(&instance.start_id);
-            }
-            if let Some(reply) = error.reply {
-                reply_start(&reply, Err(error.error));
-            } else {
-                tracing::error!(error = %error.error, "Lua start coordination failed");
-            }
-        }
-    }
+        Ok(event.instance.clone())
+    } else {
+        Err(failure(
+            LuaRuntimeErrorKind::InstanceMismatch,
+            "VM changed while waiting for ready",
+        ))
+    };
+    reply_start(&event.reply, result);
+    maybe_stop_exited(world, &event.instance);
 }
 
 pub(crate) fn handle_stop_driver_lua_vm(world: &mut World, request: StopDriverLuaVm) {
@@ -293,37 +271,23 @@ pub(crate) fn handle_stop_driver_lua_vm(world: &mut World, request: StopDriverLu
     submit_stop(world, context);
 }
 
-pub(crate) fn handle_stop_result(world: &mut World, result: Result<StopOutput, StopError>) {
-    match result {
-        Ok(output) => {
-            let result = if current_instance(world, &output.instance) {
-                world.remove_component::<DriverLuaVm>(output.instance.owner);
-                world
-                    .get_resource_mut::<VmThreads>()
-                    .unwrap()
-                    .entries
-                    .remove(&output.instance.start_id);
-                Ok(())
-            } else {
-                Err(failure(
-                    LuaRuntimeErrorKind::InstanceMismatch,
-                    "VM changed while waiting for stop",
-                ))
-            };
-            if let Some(reply) = &output.reply {
-                reply_stop(reply, result);
-            }
-        }
-        Err(error) => {
-            if let Some(instance) = error.instance {
-                tracing::error!(?instance, error = %error.error, "Lua VM stop failed");
-            }
-            if let Some(reply) = error.reply {
-                reply_stop(&reply, Err(error.error));
-            } else {
-                tracing::error!(error = %error.error, "Lua stop coordination failed");
-            }
-        }
+pub(crate) fn handle_vm_joined(world: &mut World, event: DriverVmJoined) {
+    let result = if current_instance(world, &event.instance) {
+        world.remove_component::<DriverLuaVm>(event.instance.owner);
+        world
+            .get_resource_mut::<VmThreads>()
+            .unwrap()
+            .entries
+            .remove(&event.instance.start_id);
+        Ok(())
+    } else {
+        Err(failure(
+            LuaRuntimeErrorKind::InstanceMismatch,
+            "VM changed while waiting for stop",
+        ))
+    };
+    if let Some(reply) = &event.reply {
+        reply_stop(reply, result);
     }
 }
 
@@ -400,39 +364,42 @@ fn submit_start(
 ) -> Result<(), sekaio_async_runtime_core::AsyncRuntimeError> {
     runtime.spawn_named("Start Lua VM", async move {
         let Ok(context) = pending.await else { return };
-        let events = context.events.clone();
-        let instance = context.instance.clone();
-        let reply = context.reply.clone();
-        let cancel = context.cancel.clone();
-        let result = match tokio::spawn(start_vm(context)).await {
-            Ok(result) => result,
-            Err(error) => {
-                cancel.cancel();
-                let (sender, receiver) = oneshot::channel();
-                events.send_event(StopDriverLuaVm {
-                    instance: instance.clone(),
-                    reply: Arc::new(Mutex::new(Some(sender))),
-                });
-                let cleanup = receiver.await.unwrap_or_else(|_| {
-                    Err(failure(
-                        LuaRuntimeErrorKind::CleanupFailed,
-                        "VM startup cleanup reply was lost",
-                    ))
-                });
-                let cleanup_completed = cleanup.is_ok();
-                let description = match cleanup {
-                    Ok(()) => error.to_string(),
-                    Err(cleanup) => format!("{error}; startup cleanup failed: {cleanup}"),
-                };
-                Err(StartError {
-                    instance: Some(instance),
-                    reply: Some(reply),
-                    error: failure(LuaRuntimeErrorKind::CleanupFailed, description),
-                    cleanup_completed,
-                })
-            }
+        let StartContext {
+            instance,
+            ready,
+            cancel,
+            events,
+            reply,
+            config,
+        } = context;
+        let readiness = tokio::spawn(wait_ready(ready, config.startup_timeout))
+            .await
+            .unwrap_or_else(|e| Err(failure(LuaRuntimeErrorKind::CleanupFailed, e.to_string())));
+        let Err(error) = readiness else {
+            events.send_event(DriverVmReady { instance, reply });
+            return;
         };
-        events.send_event(DriverVmStartResult(result));
+        // A successful stop already removed this instance from the World.
+        cancel.cancel();
+        let (sender, receiver) = oneshot::channel();
+        events.send_event(StopDriverLuaVm {
+            instance,
+            reply: Arc::new(Mutex::new(Some(sender))),
+        });
+        let cleanup = receiver.await.unwrap_or_else(|_| {
+            Err(failure(
+                LuaRuntimeErrorKind::CleanupFailed,
+                "VM startup cleanup reply was lost",
+            ))
+        });
+        let error = match cleanup {
+            Ok(()) => error,
+            Err(cleanup) => failure(
+                LuaRuntimeErrorKind::CleanupFailed,
+                format!("{error}; startup cleanup failed: {cleanup}"),
+            ),
+        };
+        reply_start(&reply, Err(error));
     })
 }
 
@@ -443,26 +410,7 @@ fn submit_stop(world: &World, context: StopContext) {
     let (send, pending) = oneshot::channel::<StopContext>();
     let submission = runtime.spawn_named("Stop Lua VM", async move {
         let Ok(context) = pending.await else { return };
-        let instance = context.instance.clone();
-        let reply = context.reply.clone();
-        let thread = context.thread.clone();
-        let result = match tokio::spawn(stop_vm(context)).await {
-            Ok(result) => result,
-            Err(error) => {
-                // A coordination failure must still wait for the real VM thread.
-                let joined = thread.wait_finished().await;
-                let description = match joined {
-                    Ok(()) => error.to_string(),
-                    Err(joined) => format!("{error}; VM join failed: {joined}"),
-                };
-                Err(StopError {
-                    instance: Some(instance),
-                    reply,
-                    error: failure(LuaRuntimeErrorKind::CleanupFailed, description),
-                })
-            }
-        };
-        events.send_event(DriverVmStopResult(result));
+        finish_stop(events, context).await;
     });
     let context = match submission {
         Ok(()) => match send.send(context) {
@@ -488,95 +436,49 @@ fn submit_stop(world: &World, context: StopContext) {
     }
 }
 
-async fn start_vm(context: StartContext) -> Result<StartOutput, StartError> {
-    let StartContext {
-        instance,
-        ready,
-        cancel,
-        events,
-        reply,
-        config,
-    } = context;
-    let readiness = if let Some(timeout) = config.startup_timeout {
-        tokio::time::timeout(timeout, ready)
-            .await
-            .map_err(|_| {
-                failure(
-                    LuaRuntimeErrorKind::StartupTimeout,
-                    "Driver ready timed out",
-                )
-            })
-            .and_then(|result| {
-                result.map_err(|_| {
-                    failure(
-                        LuaRuntimeErrorKind::CleanupFailed,
-                        "Driver ready sender was lost",
-                    )
-                })
-            })
-            .and_then(|result| result)
-    } else {
-        ready.await.unwrap_or_else(|_| {
-            Err(failure(
-                LuaRuntimeErrorKind::CleanupFailed,
-                "Driver ready sender was lost",
-            ))
-        })
+async fn wait_ready(
+    ready: oneshot::Receiver<Result<(), LuaRuntimeError>>,
+    timeout: Option<std::time::Duration>,
+) -> Result<(), LuaRuntimeError> {
+    let message = match timeout {
+        Some(duration) => tokio::time::timeout(duration, ready).await.map_err(|_| {
+            failure(
+                LuaRuntimeErrorKind::StartupTimeout,
+                "Driver ready timed out",
+            )
+        })?,
+        None => ready.await,
     };
-    match readiness {
-        Ok(()) => Ok(StartOutput { instance, reply }),
-        Err(error) => {
-            cancel.cancel();
-            let (sender, receiver) = oneshot::channel();
-            events.send_event(StopDriverLuaVm {
-                instance: instance.clone(),
-                reply: Arc::new(Mutex::new(Some(sender))),
-            });
-            let cleanup = receiver.await.unwrap_or_else(|_| {
-                Err(failure(
-                    LuaRuntimeErrorKind::CleanupFailed,
-                    "VM startup cleanup reply was lost",
-                ))
-            });
-            let cleanup_completed = cleanup.is_ok();
-            let error = match cleanup {
-                Ok(()) => error,
-                Err(cleanup) => failure(
-                    LuaRuntimeErrorKind::CleanupFailed,
-                    format!("{error}; startup cleanup failed: {cleanup}"),
-                ),
-            };
-            Err(StartError {
-                instance: Some(instance),
-                reply: Some(reply),
-                error,
-                cleanup_completed,
-            })
-        }
-    }
+    message.unwrap_or_else(|_| {
+        Err(failure(
+            LuaRuntimeErrorKind::CleanupFailed,
+            "Driver ready sender was lost",
+        ))
+    })
 }
 
-pub(crate) async fn stop_vm(context: StopContext) -> Result<StopOutput, StopError> {
+pub(crate) async fn finish_stop(events: RuntimeEventSender, context: StopContext) {
     let StopContext {
         instance,
         ended,
         reply,
         thread,
     } = context;
+    // Always join, including when the VM lost its end notification.
     let result = ended.await.unwrap_or_else(|_| {
         Err(failure(
             LuaRuntimeErrorKind::EndNotificationLost,
             "VM ended sender was lost",
         ))
     });
-    let joined = thread.wait_finished().await;
-    match result.and(joined) {
-        Ok(()) => Ok(StopOutput { instance, reply }),
-        Err(error) => Err(StopError {
-            instance: Some(instance),
-            reply,
-            error,
-        }),
+    match result.and(thread.wait_finished().await) {
+        Ok(()) => events.send_event(DriverVmJoined { instance, reply }),
+        Err(error) => {
+            tracing::error!(?instance, %error, "Lua VM stop failed");
+            if let Some(reply) = reply {
+                reply_stop(&reply, Err(error));
+            }
+        }
     }
 }
 

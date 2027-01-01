@@ -11,7 +11,7 @@ use sekaio::{Entity, World};
 
 pub use components::{Wrappers, SelectedWrapper};
 pub use error::{WrapperResourceError, WrapperResourceErrorKind};
-pub use events::{ImportWrapper, ImportWrapperReply};
+pub use events::{ImportWrapper, ImportWrapperReply, ValidatedWrapper};
 pub use types::{WrapperInput, WrapperReadLimits};
 
 use WrapperResourceErrorKind as Kind;
@@ -176,4 +176,10 @@ impl WrapperObserverFactory {
     pub fn for_owner(&self, owner: Entity) -> (WrapperChanged, WrapperSelectionChanged) {
         (self.bind)(owner)
     }
+}
+
+/// Script budget captured by the execution supervisor before starting import I/O.
+#[derive(Default, sekaio::Resource)]
+pub struct WrapperImportConfig {
+    pub limits: WrapperReadLimits,
 }

@@ -53,33 +53,6 @@ pub(crate) struct StopContext {
     pub thread: VmThread,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct StartOutput {
-    pub instance: DriverLuaVmInstance,
-    pub reply: StartDriverLuaVmReply,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct StartError {
-    pub instance: Option<DriverLuaVmInstance>,
-    pub reply: Option<StartDriverLuaVmReply>,
-    pub error: LuaRuntimeError,
-    pub cleanup_completed: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct StopOutput {
-    pub instance: DriverLuaVmInstance,
-    pub reply: Option<StopDriverLuaVmReply>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct StopError {
-    pub instance: Option<DriverLuaVmInstance>,
-    pub reply: Option<StopDriverLuaVmReply>,
-    pub error: LuaRuntimeError,
-}
-
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -133,7 +106,7 @@ impl VmThread {
                     });
                 complete.send_replace(Some(result));
                 if let Ok(context) = rejected.await {
-                    events.send_event(DriverVmStopResult(crate::handler::stop_vm(context).await));
+                    crate::handler::finish_stop(events, context).await;
                 }
             })
             .map_err(|error| {
@@ -216,13 +189,19 @@ impl Drop for ThreadDone {
     }
 }
 
-/// Returns the VM readiness outcome to the World to settle the start request.
+/// Verify the current instance and reconcile a possible early exit before acknowledging readiness.
 #[derive(Clone, Debug, sekaio::Event)]
-pub(crate) struct DriverVmStartResult(pub Result<StartOutput, StartError>);
+pub(crate) struct DriverVmReady {
+    pub instance: DriverLuaVmInstance,
+    pub reply: StartDriverLuaVmReply,
+}
 
-/// Reports the VM shutdown outcome so the World can finalize cleanup and reply.
+/// Remove the joined instance from the World before acknowledging shutdown.
 #[derive(Clone, Debug, sekaio::Event)]
-pub(crate) struct DriverVmStopResult(pub Result<StopOutput, StopError>);
+pub(crate) struct DriverVmJoined {
+    pub instance: DriverLuaVmInstance,
+    pub reply: Option<StopDriverLuaVmReply>,
+}
 
 /// Asks the World for the current turn of the Agent that owns the driver VM.
 #[derive(Clone, sekaio::Event)]
