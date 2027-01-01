@@ -35,6 +35,48 @@ fn assembly_reports_domain_and_path_before_starting_services() {
 }
 
 #[test]
+fn workspace_policy_rejects_registry_runtime_dependencies_in_business_plugins() {
+    let root: toml::Value = include_str!("../../../../Cargo.toml").parse().unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(fixture.path().join("lib.rs"), "").unwrap();
+    let mut config: toml::Value = r#"
+[workspace]
+[package]
+name = "business-plugin"
+version = "0.1.0"
+edition = "2024"
+[package.metadata.sekaio]
+role = "plugin"
+[lib]
+path = "lib.rs"
+[dependencies]
+driver = { package = "sekaio-runtime", version = "0.1", optional = true }
+[dev-dependencies]
+sekaio-async-runtime = "0.1"
+"#
+    .parse()
+    .unwrap();
+    config["workspace"]
+        .as_table_mut()
+        .unwrap()
+        .insert("metadata".into(), root["workspace"]["metadata"].clone());
+    fs::write(&manifest, toml::to_string(&config).unwrap()).unwrap();
+    let report = sekaio_architecture::check(&manifest).unwrap();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.failed());
+    for name in ["sekaio-runtime", "sekaio-async-runtime"] {
+        assert!(
+            report
+                .violations
+                .iter()
+                .any(|v| v.contains(&format!("business-plugin (Plugin) -> {name} (Plugin)"))),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -42,15 +84,6 @@ fn domain_cores_are_independent_and_plugins_only_depend_on_cores() {
     let report = sekaio_architecture::check(&root.join("compose/Cargo.toml")).unwrap();
     assert_eq!(report.mode, sekaio_architecture::Mode::Strict);
     assert!(!report.failed(), "{report:?}");
-    // Include the actual runtime plugins, not just same-workspace dependencies.
-    for plugin in ["runtime", "async-runtime"] {
-        assert!(
-            report
-                .manifests
-                .iter()
-                .any(|path| path.ends_with(format!("vendor/sekaio/crates/{plugin}/Cargo.toml")))
-        );
-    }
     for package in ["protocol_next", "protocol", "message"] {
         let manifest = root.join(package).join("Cargo.toml");
         if !manifest.is_file() {

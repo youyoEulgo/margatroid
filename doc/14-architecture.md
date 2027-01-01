@@ -175,7 +175,7 @@ Margatroid uses **Sekaio**, an event-driven entity-component system written in R
 
 When a batch of events arrives, the runtime advances one frame so the systems subscribed to those events can process them. The run loop can sleep when idle. Meanwhile, Lua is waiting at `task:receive()` and the browser is waiting for WebSocket messages. Clicking send wakes each of these programs in turn.
 
-In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [Sekaio scheduling](../vendor/sekaio/docs/architecture.md#event-delivery).
+In the source: the [event handler](../crates/margatroid/execution/plugin/src/system.rs) is only a dozen or so lines long. Next, read `accept` and `dispatch` in [gateway.rs](../crates/margatroid/execution/plugin/src/gateway.rs) to see how requests enter the queue and get their turn to run. For the exact order of steps in a frame, see [Sekaio scheduling](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/docs/architecture.md#event-delivery).
 
 ### Who chooses the system order?
 
@@ -200,15 +200,16 @@ Open the repository root and search **Project → All**. Select a definition for
 | When can queued work continue? | `on:ExecutionQueueReady` | Follow the wakeup to `execution_system`, then inspect [dispatch](../crates/margatroid/execution/plugin/src/gateway.rs) for admission. |
 | Who receives the import result? | `on:ImportTool` | The [execution supervisor](../crates/margatroid/execution/plugin/src/control.rs) validates files on a blocking worker. On success, `tool_import_system` registers the tool and replies on the request’s `oneshot` channel. As with `ImportWrapper`, this reply is not an event edge. |
 
-### Checking the local Sekaio integration
+### Checking the Sekaio integration
 
-The root workspace uses the source snapshot in `vendor/sekaio` via `[workspace.dependencies]`. The snapshot has its own Cargo workspace and lockfile. Its source revision is recorded in `NOTICE`. Updating a separate Sekaio checkout does not change the server. Review and replace the snapshot explicitly when adopting framework fixes. The historical `crates/mecs` sources are not workspace members or runtime dependencies.
+The root `[workspace.dependencies]` selects [Sekaio](https://crates.io/crates/sekaio) from crates.io. `Cargo.lock` pins the exact versions and checksums. `[workspace.metadata.sekaio.external]` marks both runtime crates as plugins so the strict architecture check also covers registry dependencies. Warudoo is a separate tool: install it with `cargo install cargo-warudoo --locked` (add `--no-default-features` for CLI only).
 
 From the repository root, with dependencies cached and the Web UI built:
 
 ```sh
 cargo tree --locked --offline -p margatroid -i sekaio
-cargo run --locked --offline --manifest-path vendor/sekaio/Cargo.toml -p cargo-warudoo --no-default-features -- list systems --manifest-path Cargo.toml
+cargo warudoo check
+cargo warudoo list systems
 cargo build --locked --offline -p margatroid
 MARGATROID_TEST_RUNNER="$PWD/target/debug/margatroid" cargo test --locked --offline -p compose --test application_shutdown
 ```
@@ -219,16 +220,16 @@ Use `compose inspect Margatroid` in Warudoo to see the declared plan. Both launc
 
 ### Debugging the real desktop or server with Warudoo (Unix)
 
-Use a trusted checkout. Install the usual platform build tools (including Tauri prerequisites for Desktop), Git and Bun. Cache the locked Cargo dependencies for the root, `vendor/sekaio`, and, for Desktop, `apps/desktop`. Provide a trusted Landstrip 0.22.5 executable via `LANDSTRIP_BIN`, `~/.margatroid/bin/landstrip` or `PATH`. From the repository root:
+Use a trusted checkout. Install the usual platform build tools (including Tauri prerequisites for Desktop), Git and Bun. Cache the locked Cargo dependencies for the root workspace and, for Desktop, `apps/desktop`. Provide a trusted Landstrip 0.22.5 executable via `LANDSTRIP_BIN`, `~/.margatroid/bin/landstrip` or `PATH`. From the repository root:
 
 ```sh
 # Once, if the frontend development dependencies are not installed:
 (cd ui/margatroid && NODE_ENV=development bun install --frozen-lockfile)
-# Open this workspace with the matching editor, without installing it:
-cargo run --locked --offline --manifest-path vendor/sekaio/Cargo.toml -p cargo-warudoo -- --manifest-path Cargo.toml
+# Open the workspace with the GUI-enabled installation:
+cargo warudoo
 ```
 
-Use the target selector next to Play → **+ New Profile…** or **Manage Profiles…** to [create, edit, duplicate or delete profiles](../vendor/sekaio/docs/warudoo.md#launch-profiles-unix). For a logging variant, duplicate **Server**, set a new ID, add `RUST_LOG` = `debug`, then **Apply**. This still shares the Server staging and data directories. **Make default** changes profile order in the tracked `Warudoo.toml`; **Delete…** removes only the selected configuration after confirmation.
+Use the target selector next to Play → **+ New Profile…** or **Manage Profiles…** to [create, edit, duplicate or delete profiles](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/docs/warudoo.md#launch-profiles-unix). For a logging variant, duplicate **Server**, set a new ID, add `RUST_LOG` = `debug`, then **Apply**. This still shares the Server staging and data directories. **Make default** changes profile order in the tracked `Warudoo.toml`; **Delete…** removes only the selected configuration after confirmation.
 
 1. Choose **Desktop** (default) or **Server** at the top. Click **Play**, review [Warudoo.toml](../Warudoo.toml) and the [preparation script](../scripts/prepare-warudoo.sh), then **Build & Run**. This runs trusted code, not a sandbox. The script builds all three web interfaces, the server, tool runner and clients, stages tracked resources and Landstrip, and builds the Tauri shell for Desktop.
 2. Desktop opens **Margatroid · Warudoo Debug**. Server starts only the backend. Both expose the server World in Runtime, not the Tauri event loop. **Idle** is normal. Pause, Step one frame, then Play to resume. While paused, UI requests that depend on a tick may wait. **Stop** closes the launched session, including the debug window.
@@ -236,7 +237,7 @@ Use the target selector next to Play → **+ New Profile…** or **Manage Profil
 
 **Hierarchy** automatically follows the current World after ticks. With a fresh profile, create a workspace in the debug window to see its entity and monitor. **Timeline → Async Tasks** shows overlapping lifetimes, including work waiting while the server World is idle. Click a lane or a task under **Hierarchy → Tasks** to see poll timing and totals. **Recent** shows short-lived tasks. This tracks direct Sekaio executor submissions: the HTTP service is one task, not one task per request. The frame loop can pause while monitors, inference and tool supervisors continue. The normal build does not enable task observation.
 
-For scripted sessions, see the [Warudoo CLI](../vendor/sekaio/docs/warudoo-cli.md#control-a-running-application-unix): use `run --launch desktop --trusted` or `run --launch server --trusted` instead of the GUI. The `warudoo` feature is for these development binaries only; use the normal packaging flow for distribution.
+For scripted sessions, see the [Warudoo CLI](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/docs/warudoo-cli.md#control-a-running-application-unix): use `run --launch desktop --trusted` or `run --launch server --trusted` instead of the GUI. The `warudoo` feature is for these development binaries only; use the normal packaging flow for distribution.
 
 ## How do both pages read reply number 3?
 

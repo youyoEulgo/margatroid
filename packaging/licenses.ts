@@ -70,6 +70,12 @@ function frontend() {
 
 // Some registry crates omit the license file from their monorepo root.
 const fallback: Record<string, string> = {
+  'sekaio-architecture': 'sekaio',
+  'sekaio-async-runtime': 'sekaio',
+  'sekaio-debug-protocol': 'sekaio',
+  'sekaio-macros': 'sekaio',
+  'sekaio-runtime': 'sekaio',
+  'sekaio-syntax': 'sekaio',
   'mlua-sys': 'mlua',
   'alloc-stdlib': 'alloc',
   'uuid-simd': 'simd',

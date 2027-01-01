@@ -11,7 +11,7 @@ role = "compose"
 async-inspector = ["sekaio-async-runtime/inspector"]
 
 [build-dependencies]
-sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
+sekaio-architecture.workspace = true
 
 [dependencies]
 axum_core = { path = "../axum_core" }
@@ -40,7 +40,7 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 lua_runtime_plugin = { path = "../lua_runtime/plugin" }
-sekaio-architecture = { path = "../../../vendor/sekaio/crates/architecture" }
+sekaio-architecture.workspace = true
 tracing = { workspace = true }
 address = { path = "../address" }
 inference_core = { path = "../inference/core" }

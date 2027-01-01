@@ -175,11 +175,13 @@ pub fn execution_system(world: &mut World) { /* ... */ }
 
 一批事件到达后，运行时推进一帧，让订阅了这些事件的 System 有机会处理它们。空闲时运行循环可以休眠。前面的 Lua 也在等 `task:receive()`，浏览器则在等 WebSocket 消息。你按下发送，就把这些等待中的程序依次唤醒了。
 
-源码入口：[事件接收](../../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [Sekaio 调度](../../vendor/sekaio/docs/architecture.md#event-delivery)。
+源码入口：[事件接收](../../crates/margatroid/execution/plugin/src/system.rs) 只有十几行。接着读 [gateway.rs](../../crates/margatroid/execution/plugin/src/gateway.rs) 里的 `accept` 和 `dispatch`，可以看到请求怎样进入队列、取得执行机会。帧的具体顺序见 [Sekaio 调度](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/docs/architecture.md#event-delivery)。
 
 ### 用 Warudoo 查找负责这一步的代码
 
-用 [Warudoo](../../vendor/sekaio/docs/warudoo.md) 打开仓库根目录。在 **Project → All** 搜索下表中的表达式，不需要启动服务。单击定义查看职责、字段和引用，双击打开源码。选择 **Show event flow** 可以沿事件的生产者和监听者继续查找。
+Margatroid 从 crates.io 获取 [Sekaio](https://crates.io/crates/sekaio)，由 `Cargo.lock` 锁定版本。根清单中的 `[workspace.metadata.sekaio.external]` 将两个运行时包声明为插件，业务插件不能直接依赖它们。
+
+运行 `cargo install cargo-warudoo --locked` 单独安装 [Warudoo](https://github.com/youyoEulgo/sekaio/blob/38d18b1c5a756bef50eb86ad3c7c9c41ab1b9ae0/docs/warudoo.md)，然后在仓库根目录运行 `cargo warudoo`。在 **Project → All** 搜索下表中的表达式，不需要启动服务。单击定义查看职责、字段和引用，双击打开源码。选择 **Show event flow** 可以沿事件的生产者和监听者继续查找。
 
 | 想查什么 | 搜索 | 接着看哪里 |
 | --- | --- | --- |

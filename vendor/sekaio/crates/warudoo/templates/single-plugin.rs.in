@@ -1,5 +1,0 @@
-use sekaio::{World, system};
-
-/// The composition crate chooses the schedule and registration order.
-#[system(always)]
-pub fn run_{{ident}}(_world: &mut World) {}

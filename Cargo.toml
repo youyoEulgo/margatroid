@@ -36,19 +36,24 @@ members = [
     "crates/margatroid/compose",
     "crates/margatroid/ui_plugin",
 ]
-exclude = ["vendor/vt100", "vendor/sekaio", "crates/mecs"]
+exclude = ["vendor/vt100", "crates/mecs"]
 resolver = "3"
 
 [workspace.metadata.sekaio]
 architecture = "strict"
 
+[workspace.metadata.sekaio.external]
+sekaio-runtime = "plugin"
+sekaio-async-runtime = "plugin"
+
 [workspace.package]
 version = "0.0.0-nightly"
 
 [workspace.dependencies]
-sekaio = { path = "vendor/sekaio" }
-sekaio-runtime = { path = "vendor/sekaio/crates/runtime" }
-sekaio-async-runtime = { path = "vendor/sekaio/crates/async-runtime" }
+sekaio = "0.1.0"
+sekaio-runtime = "0.1.0"
+sekaio-async-runtime = "0.1.0"
+sekaio-architecture = "0.1.0"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml = "0.9"

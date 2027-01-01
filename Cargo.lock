@@ -2285,7 +2285,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29c84ea14daa00b13cb3a2f5db2b6fe7bb6e32bb34340e5a6dbb78885f56731f"
 dependencies = [
  "sekaio-macros",
  "tokio",
@@ -2294,7 +2296,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-architecture"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f655041c80b1a6490e837a9dc27d64f9c1d22cae7d9e75d6e9b2345f301b6cf"
 dependencies = [
  "cargo_metadata",
  "serde",
@@ -2304,7 +2308,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-async-runtime"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa4171a14ca2ec6acc538399e217ced161511c02ddff5ef2467538ea6b49f63c"
 dependencies = [
  "sekaio",
  "tokio",
@@ -2313,7 +2319,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-debug-protocol"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c5a2b8e8265c3a79aab92657758357c91eb648f95d564aef09d05511082898"
 dependencies = [
  "serde",
  "serde_json",
@@ -2322,7 +2330,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-macros"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371d875671a2ffdef4a76d647c38661c9d42827d102e5d553ffa943dc270d628"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2333,7 +2343,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-runtime"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "732350c1c73302a4fe55e03d76f6af1c25ba1631a9ddd9009c2edaea9f3945be"
 dependencies = [
  "sekaio",
  "sekaio-debug-protocol",
@@ -2341,7 +2353,9 @@ dependencies = [
 
 [[package]]
 name = "sekaio-syntax"
-version = "0.1.0-dev"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b0daf87e67e3b329f7efd7641e0299bc5fe96eff01c2793dc2a8d6bccdfe823"
 dependencies = [
  "proc-macro2",
  "quote",

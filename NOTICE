@@ -10,13 +10,14 @@ licenses/KaTeX-fonts.txt and licenses/OFL-1.1.txt. Linux and macOS packages
 also include Landstrip licensing and source in licenses/ (see Landstrip.txt).
 The Windows package includes Microsoft MXC under bin/MXC-LICENSE.md.
 
-Sekaio 0.1.0-dev
-----------------
+Sekaio 0.1.0
+------------
 
-vendor/sekaio contains the source snapshot of commit
-31ea76f2585a9bf160b964e13b4f5dd794b01d55. The server uses the local
-Rust framework; Warudoo is a separate development tool.
-Copyright (c) 2026 youyoEulgo. MIT license: vendor/sekaio/LICENSE.
+The server uses Sekaio and its runtime crates from crates.io.
+Upstream project: https://github.com/youyoEulgo/sekaio
+Copyright (c) 2026 youyoEulgo. MIT license: licenses/rust/sekaio.txt in the source tree,
+licenses/Rust.txt in desktop distributions.
+Warudoo is installed separately and is not bundled with the server.
 
 vt100 0.16.2
 ------------

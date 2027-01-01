@@ -1,8 +1,0 @@
-use sekaio::Event;
-
-#[derive(Event)]
-pub struct {{Domain}}Requested;
-
-#[derive(Event)]
-#[sekaio(requires_listener = false)]
-pub struct {{Domain}}Completed;

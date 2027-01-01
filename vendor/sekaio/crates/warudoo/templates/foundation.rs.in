@@ -1,3 +1,0 @@
-//! Shared, framework-independent types and helpers for `{{name}}`.
-
-#![forbid(unsafe_code)]
