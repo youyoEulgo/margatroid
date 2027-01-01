@@ -6,6 +6,8 @@ mod ime;
 #[path = "../../layout.rs"]
 mod layout;
 mod links;
+#[cfg(target_os = "macos")]
+mod package_save;
 mod server;
 #[cfg(feature = "warudoo")]
 mod warudoo;
@@ -154,6 +156,24 @@ fn setup(
         .visible(true)
         .incognito(true)
         .data_directory(roots.data.join("webview"));
+    #[cfg(target_os = "macos")]
+    let window = {
+        let saves = package_save::Saves::default();
+        let origin = url.clone();
+        window.on_download(move |_, event| {
+            saves
+                .handle(event, &origin, |name| {
+                    FileDialog::new()
+                        .add_filter("Margatroid Agent", &["mga"])
+                        .set_file_name(name)
+                        .save_file()
+                })
+                .unwrap_or_else(|error| {
+                    report(format!("无法保存 .mga 文件：{error}"));
+                    false
+                })
+        })
+    };
     let window = window
         .title(label)
         .inner_size(1280., 820.)

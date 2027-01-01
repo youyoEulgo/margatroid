@@ -56,7 +56,7 @@ Once the dot turns green again, select 项目文档. Your discussion about the i
 
 ### Take an assistant to another workspace
 
-Stop a regular assistant, click **… → Export agent** on the right, and save the `.mga` file locally. Browsers that support a file picker will ask where to save it. Others use your download settings. The original assistant stays in its workspace.
+Stop a regular assistant, click **… → Export agent** on the right, and save the `.mga` file locally. The macOS desktop app opens a Save dialog. On the web, browsers with a file picker ask where to save the file; others use your download settings. The original assistant stays in its workspace.
 
 **Only import `.mga` packages from trusted sources.** Import starts the assistant. The built-in Assistant automatically runs custom initialization entries (`initialization.custom`), which can launch tools or external programs. Packages are compressed, not encrypted. Configuration overrides may contain credentials, and logs, snapshots and message pages may include sensitive content removed from the conversation.
 
