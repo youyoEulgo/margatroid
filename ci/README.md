@@ -23,4 +23,6 @@ bun ci/main.ts all
 
 ## GitHub
 
-工作流合入默认分支后，打开 Actions → Desktop Nightly → Run workflow，选分支和 `target`。唯一触发事件是 `workflow_dispatch`；GitHub 也允许有权限的人通过 CLI/API 手动调度同一事件。没有 push、PR、标签或定时触发。`all` 在远端并行运行 Windows、Linux、macOS；单个平台失败不会取消其他平台。DEB/RPM 在 Ubuntu 24.04 编译，Arch 在独立 Arch 容器内编译。分别在 Ubuntu 24.04、Fedora 43 和 Arch 容器内验证安装、动态链接和卸载。每个成功任务只上传安装包和摘要到 Actions Artifacts，保留 14 天。仓库权限只读；不用于[编号发行](../packaging/RELEASING.md)。
+工作流合入默认分支后，打开 Actions → Desktop Nightly → Run workflow，选分支和 `target`。唯一触发事件是 `workflow_dispatch`；GitHub 也允许有权限的人通过 CLI/API 手动调度同一事件。没有 push、PR、标签或定时触发。`all` 在远端并行运行 Windows、Linux、macOS；单个平台失败不会取消其他平台。DEB/RPM 在 Ubuntu 24.04 编译，Arch 在独立 Arch 容器内编译。分别在 Ubuntu 24.04、Fedora 43 和 Arch 容器内验证安装、动态链接和卸载。构建任务只有仓库读取权限，安装包和摘要在 Actions Artifacts 保留 14 天。
+
+**发布 Nightly**：在默认分支选择 `all`。所有平台通过后，独立的发布任务会校验五个安装包，生成 `SHA256SUMS`，更新 `nightly` 标签和同名预发布。若分支已有新提交，旧构建不会发布。其他分支或单平台只生成 Artifacts。[编号发行](../packaging/RELEASING.md) 不走此流程。

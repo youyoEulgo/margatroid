@@ -6,7 +6,7 @@ Cargo 和 Tauri 使用 `0.0.0-nightly` 作为内部占位值，Windows 安装器
 
 ## 手动构建 Nightly
 
-本地运行 `bun ci/main.ts doctor` 和 `bun ci/main.ts all`。GitHub Actions 的 **Desktop Nightly** 只接受手动调度，不响应 push、PR 或标签。两者都不创建 Release。各平台准备步骤及验证范围见 [桌面 CI](../ci/README.md)。
+本地运行 `bun ci/main.ts doctor` 和 `bun ci/main.ts all`。GitHub Actions 的 **Desktop Nightly** 只接受手动调度，不响应 push、PR 或标签。本地构建不发布。手动调度默认分支的 `all` 时，全平台通过后自动发布滚动的 `nightly` 预发布，使用[固定说明](../ci/nightly.md)，不生成更新摘要。各平台准备步骤及验证范围见 [桌面 CI](../ci/README.md)。
 
 ## 什么时候可以发编号版本？
 
