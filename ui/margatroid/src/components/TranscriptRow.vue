@@ -57,28 +57,35 @@ function onTranscriptClick(event: MouseEvent) {
   const link =
     event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
   if (link) {
-    // Sandboxed srcdoc Drivers cannot download. Forward only a user's click on
-    // a rewritten workspace link to the same-origin shell, not arbitrary popups.
+    // Popups inherit the Driver sandbox, so even a redirect to an attachment
+    // would be blocked. Let the shell handle only ordinary user activations.
     if (
-      event.isTrusted &&
-      link.hasAttribute('download') &&
-      window.frameElement &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey
+      !event.isTrusted ||
+      event.button !== 0 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      !window.frameElement ||
+      !(link instanceof HTMLAnchorElement) ||
+      (link.protocol !== 'https:' && link.protocol !== 'http:')
     ) {
-      const host = window.parent.document;
-      const download = host.createElement('a');
-      download.href = link.href;
-      download.download = '';
-      download.target = '_blank';
-      download.rel = 'noopener noreferrer';
-      event.preventDefault();
-      host.body.append(download);
-      download.click();
-      download.remove();
+      return;
     }
+
+    const host = window.parent.document;
+    const download = link.hasAttribute('download');
+    if (!download && link.origin === host.location.origin) return;
+
+    const forwarded = host.createElement('a');
+    forwarded.href = link.href;
+    if (download) forwarded.download = '';
+    forwarded.target = '_blank';
+    forwarded.rel = 'noopener noreferrer';
+    event.preventDefault();
+    host.body.append(forwarded);
+    forwarded.click();
+    forwarded.remove();
     return;
   }
   const image = previewImageFromTarget(event.target);
