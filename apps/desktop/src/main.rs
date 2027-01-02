@@ -6,7 +6,7 @@ mod ime;
 #[path = "../../layout.rs"]
 mod layout;
 mod links;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod package_save;
 mod server;
 #[cfg(feature = "warudoo")]
@@ -156,7 +156,7 @@ fn setup(
         .visible(true)
         .incognito(true)
         .data_directory(roots.data.join("webview"));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let window = {
         let saves = package_save::Saves::default();
         let origin = url.clone();

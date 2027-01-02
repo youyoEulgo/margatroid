@@ -1,4 +1,4 @@
-//! WKWebView lacks showSaveFilePicker, so the workbench downloads a local blob.
+//! WKWebView and WebKitGTK lack showSaveFilePicker, so the workbench downloads a local blob.
 //! Keep the chosen path native; no filesystem API is exposed to web content.
 use std::{collections::HashMap, io, path::PathBuf, sync::Mutex};
 use tauri::{webview::DownloadEvent, Url};
