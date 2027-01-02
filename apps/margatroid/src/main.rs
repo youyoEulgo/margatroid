@@ -112,6 +112,25 @@ fn configure_allocator() {
     }
 }
 
+// Workers inherit this even when the Agent runs without a wrapper.
+fn resource_search_path(
+    resources: &std::path::Path,
+    inherited: Option<&std::ffi::OsStr>,
+) -> std::io::Result<std::ffi::OsString> {
+    let bin = resources.join("bin");
+    let paths = inherited
+        .filter(|value| !value.is_empty())
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|path| path != &bin);
+    std::env::join_paths(std::iter::once(bin.clone()).chain(paths)).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("cannot build PATH for {}: {error}", bin.display()),
+        )
+    })
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     configure_allocator();
@@ -130,7 +149,9 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let runner_path = std::env::current_exe()?;
     let roots = layout::Layout::resolve(&runner_path, false)?;
-    // Publish both roots before any worker threads start.
+    // Publish the roots and search path before any worker threads start.
+    let path = resource_search_path(&roots.resources, std::env::var_os("PATH").as_deref())?;
+    std::env::set_var("PATH", path);
     std::env::set_var("MARGATROID_HOME", &roots.resources);
     std::env::set_var("MARGATROID_DATA", &roots.data);
     initialize_home(&roots.resources, &roots.data)?;
@@ -307,6 +328,27 @@ fn listen_for_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_bin_precedes_inherited_paths_without_adding_empty_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("资源 home");
+        let bin = resources.join("bin");
+        let other = dir.path().join("other bin");
+        let last = dir.path().join("last");
+        let original = std::env::join_paths([&other, &bin, &last]).unwrap();
+        let path = resource_search_path(&resources, Some(&original)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&path).collect::<Vec<_>>(),
+            [bin.clone(), other, last]
+        );
+        for inherited in [None, Some(std::ffi::OsStr::new(""))] {
+            assert_eq!(
+                resource_search_path(&resources, inherited).unwrap(),
+                bin.as_os_str()
+            );
+        }
+    }
 
     #[test]
     fn initial_home_contains_empty_routes_and_only_runtime_structure() {

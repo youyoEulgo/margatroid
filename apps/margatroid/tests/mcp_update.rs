@@ -209,3 +209,31 @@ fn first_registration_deduplicates_replay_and_only_remote_calls_have_short_deadl
     .exec()
     .unwrap();
 }
+
+#[test]
+fn builtin_replay_does_not_save_and_explicit_update_targets_only_builtin() {
+    let (lua, _) = fixture();
+    lua.load(r#"
+        ctx.call_id='initialize-builtin-1'
+        old_args.alias_prefix=nil
+        local state={}
+        methods.prepare(old_args,ctx,state)
+        assert(state.builtin)
+        methods.persist(state.replay,nil,state.builtin)
+        assert(writes==0)
+        local other={tool='agent_introduce',arguments='{}'}
+        config_json=encode({initialization={builtin={methods.replay('mcp_register',old_args),other},custom={other}}})
+        function margatroid.config:set(path,value)
+            assert(path=='initialization.builtin' and #value==2)
+            assert(decode(value[1].arguments).server.command=='new-command')
+            assert(encode(value[2])==encode(other))
+            writes=writes+1
+        end
+        ctx.call_id='ordinary-call'
+        local update={}
+        methods.prepare(new_args,ctx,update,{kind='mcp_update',agent='/agent',task_id='old',
+            register_alias='mcp_register',replay=state.replay,builtin=state.builtin})
+        methods.persist(update.replay,update.replacing,update.builtin)
+        assert(writes==1 and #closed==1)
+    "#).exec().unwrap();
+}

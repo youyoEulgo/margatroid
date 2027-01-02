@@ -50,7 +50,9 @@ function execute(argument)
     local address, alias = context.agent_info.address, context.alias
     local function target(id) return { agent = address, task_id = id } end
     local previous = services(address, alias)
-    persist(alias, argument)
+    if not (context.call_id or ""):match("^initialize%-builtin%-%d+$") then
+        persist(alias, argument)
+    end
     for _, id in ipairs(previous) do
         if id ~= context.task_id then pcall(function() margatroid.task:finish(target(id)) end) end
     end

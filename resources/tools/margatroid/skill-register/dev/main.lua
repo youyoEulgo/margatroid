@@ -178,6 +178,7 @@ end
 
 -- Replace the whole startup array only when adding a new registration.
 local function persist_registration(context, replay_arguments)
+    if (context.call_id or ""):match("^initialize%-builtin%-%d+$") then return end
     local config = margatroid:current_agent():run(margatroid.execution.config:get())
     local custom = config.initialization and config.initialization.custom
     if type(custom) ~= "table" or margatroid.data:encode("json", custom):sub(1, 1) ~= "[" then

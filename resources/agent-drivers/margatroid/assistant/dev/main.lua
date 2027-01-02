@@ -83,14 +83,20 @@ function execute(argument)
             agent:run(exc.tools:import_wrapper(address, alias))
         end
         agent:run(exc.tools:set_wrapper(config.execution.wrapper))
-        for index, item in ipairs((config.initialization or {}).custom or {}) do
-            local request = msg:assistant({tool_calls = {{
-                id = "initialize-" .. index, tool_name = item.tool, arguments = item.arguments,
-            }}})
-            local results = agent:run(exc.tools:call(request))
-            local reply = results[0]:to_table()
-            assert(not reply.failed, reply.content)
+        -- Built-in replay IDs tell self-saving tools not to copy defaults into custom.
+        local function replay(entries, prefix)
+            for index, item in ipairs(entries or {}) do
+                local request = msg:assistant({tool_calls = {{
+                    id = prefix .. index, tool_name = item.tool, arguments = item.arguments,
+                }}})
+                local results = agent:run(exc.tools:call(request))
+                local reply = results[0]:to_table()
+                assert(not reply.failed, reply.content)
+            end
         end
+        local initialization = config.initialization or {}
+        replay(initialization.builtin, "initialize-builtin-")
+        replay(initialization.custom, "initialize-")
         if not subdriver then
             margatroid.tools:register({agent = agent.address, tools = {{
                 alias = "subagent",

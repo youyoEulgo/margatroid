@@ -53,4 +53,6 @@ api_key = ""
 
 [initialization]
 # Each entry names an imported tool and supplies its arguments as a JSON string.
+# Driver defaults run before the independent, Agent-managed registration list.
+builtin = []
 custom = []

@@ -506,6 +506,8 @@ mod mailbox_compaction {
             let data = home.path().join(".margatroid");
             std::fs::create_dir(&data).unwrap();
             std::fs::create_dir(data.join("bin")).unwrap();
+            // Startup runs without a wrapper: resolve a bundled command by name.
+            std::os::unix::fs::symlink("/bin/sh", data.join("bin/test-init-shell")).unwrap();
             std::fs::copy(
                 crate::shell_client::shell_client(),
                 data.join("bin/shell-client"),
@@ -698,9 +700,13 @@ mod mailbox_compaction {
             settings["execution"] = json!({});
             settings["compaction"] = json!({"threshold":0.8,"keep_messages":2});
             settings["tools"]["init_exec"] = json!("tool:margatroid/bash-exec:dev");
+            settings["initialization"]["builtin"] = json!([{
+                "tool":"init_exec",
+                "arguments":json!({"cmd":"test-init-shell -c 'printf builtin' > initialization-result.txt"}).to_string()
+            }]);
             settings["initialization"]["custom"] = json!([{
                 "tool":"init_exec",
-                "arguments":json!({"cmd":"printf initialized > initialization-result.txt"}).to_string()
+                "arguments":json!({"cmd":"printf +custom >> initialization-result.txt"}).to_string()
             }]);
             std::fs::write(&settings_file, toml::to_string(&settings).unwrap()).unwrap();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1121,7 +1127,7 @@ mod mailbox_compaction {
             );
             assert_eq!(
                 std::fs::read_to_string(project.join("initialization-result.txt")).unwrap(),
-                "initialized"
+                "builtin+custom"
             );
             assert!(config["data"].get("driver_task").is_none());
             let unbound_after_restart = request(

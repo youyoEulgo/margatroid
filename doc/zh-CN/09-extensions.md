@@ -91,6 +91,10 @@ project/
 
 <img src="../images/09/restart.png" width="368" alt="重新启动助手后，工具列表里仍有 time_now 和 time_update">
 
+Assistant 先执行 `initialization.builtin`，再执行 `initialization.custom`。两个数组的条目格式相同，分别覆盖。内置的 MCP、Skill 和自我介绍不会自动写入 `custom`。显式更新内置 MCP 连接时，当前 Agent 会覆盖整个 `builtin` 数组。
+
+Server 启动时将 `MARGATROID_HOME/bin` 放在自身 `PATH` 的最前面。即使不使用 Wrapper，也可以直接按名称启动该目录里的 stdio MCP 服务，不会修改系统 `PATH`。
+
 **Advanced → Configuration** 编辑的是合并后的有效 TOML，不会改写 Driver 文件。保存时只记录字段值的变化，不保留注释和格式。`initialization.custom` 是数组，修改时会整组替换，请保留仍需使用的条目。[导出的包](04-workspace.md)会携带这些配置覆盖，包括启动参数中的凭据。
 
 启动时遇到问题，可以按注册类型检查：

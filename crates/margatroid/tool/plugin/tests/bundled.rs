@@ -75,7 +75,7 @@ impl Fixture {
             std::fs::write(
                 &runner,
                 format!(
-                    "#!/bin/sh\nexport MARGATROID_HOME={}\nexport PATH=/usr/bin:/bin\nexec {} \"$@\"\n",
+                    "#!/bin/sh\nexport MARGATROID_HOME={}\nexport PATH=\"$MARGATROID_HOME/bin:/usr/bin:/bin\"\nexec {} \"$@\"\n",
                     quote(&home),
                     quote(std::path::Path::new(env!("CARGO_BIN_EXE_tool_runner")))
                 ),

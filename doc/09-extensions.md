@@ -91,6 +91,10 @@ Once registration succeeds and the startup settings are saved, the assistant rel
 
 <img src="images/09/restart.png" width="368" alt="The tool list still includes time_now and time_update after restarting the assistant">
 
+The Assistant runs `initialization.builtin` first, then `initialization.custom`. Both lists use the same entry format and are overridden independently. Built-in MCP, Skill and introduction entries are not copied into `custom`. Updating a built-in MCP connection explicitly overrides the Agent’s `builtin` list.
+
+The server prepends `MARGATROID_HOME/bin` to its own `PATH`. A stdio MCP server installed there can be started by name even without a wrapper. This does not change the system `PATH`.
+
 In **Advanced → Configuration**, you edit the effective TOML, not the Driver’s file. Saving keeps only changes to field values, not comments or formatting. `initialization.custom` is an array: editing it replaces the whole list. Keep the entries you still need. [Exported packages](04-workspace.md) carry these overrides, including any credentials in startup arguments.
 
 If you run into problems at startup, check the following:

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-export PATH="${MARGATROID_HOME:?MARGATROID_HOME is required}/bin${PATH:+:$PATH}"
+: "${MARGATROID_HOME:?MARGATROID_HOME is required}"
 
 resource_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 

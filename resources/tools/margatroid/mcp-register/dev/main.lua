@@ -113,11 +113,12 @@ local function call_remote(arguments, context, binding)
 end
 
 
-local function custom_initialization()
+local function startup_entries(builtin)
     local config = margatroid:current_agent():run(margatroid.execution.config:get())
-    local custom = config.initialization and config.initialization.custom
-    if type(custom) ~= "table" or object(custom) then error("initialization.custom must be an array", 0) end
-    return custom
+    local key = builtin and "builtin" or "custom"
+    local entries = config.initialization and config.initialization[key]
+    if type(entries) ~= "table" or object(entries) then error("initialization." .. key .. " must be an array", 0) end
+    return entries, "initialization." .. key
 end
 
 local function make_replay(register_alias, arguments)
@@ -132,9 +133,9 @@ local function same_replay(item, replay)
         margatroid.data:decode("json", replay.arguments))
 end
 
-local function locate_replay(custom, binding)
+local function locate_replay(entries, binding)
     local found
-    for index, item in ipairs(custom) do
+    for index, item in ipairs(entries) do
         if same_replay(item, binding.replay)
             or (binding.previous_replay ~= nil and same_replay(item, binding.previous_replay)) then
             if found then error("multiple matching MCP startup registrations", 0) end
@@ -146,18 +147,20 @@ local function locate_replay(custom, binding)
 end
 
 -- Only the saved registration entry is replaced; unrelated order and entries stay intact.
-local function persist_registration(replay, replacing)
-    local custom = custom_initialization()
+local function persist_registration(replay, replacing, builtin)
+    -- Defaults are already saved. Only an explicit update pins an Agent override.
+    if builtin and not replacing then return end
+    local entries, path = startup_entries(builtin)
     if replacing then
-        local index = locate_replay(custom, replacing)
-        custom[index] = replay
+        local index = locate_replay(entries, replacing)
+        entries[index] = replay
     else
-        for _, item in ipairs(custom) do
+        for _, item in ipairs(entries) do
             if same_replay(item, replay) then return end
         end
-        custom[#custom + 1] = replay
+        entries[#entries + 1] = replay
     end
-    margatroid:current_agent():run(margatroid.execution.config:set("initialization.custom", custom))
+    margatroid:current_agent():run(margatroid.execution.config:set(path, entries))
 end
 
 local function prepare_registration(arguments, context, state, binding)
@@ -186,15 +189,17 @@ local function prepare_registration(arguments, context, state, binding)
             or not object(binding.replay) then
             error("invalid MCP update binding", 0)
         end
-        local custom = custom_initialization()
-        local index = locate_replay(custom, binding)
-        state.replacing = {replay = custom[index]}
+        state.builtin = binding.builtin
+        local entries = startup_entries(state.builtin)
+        local index = locate_replay(entries, binding)
+        state.replacing = {replay = entries[index]}
         state.register_alias = binding.register_alias
     else
+        state.builtin = (context.call_id or ""):match("^initialize%-builtin%-%d+$") ~= nil
         state.register_alias = context.alias
         if type(state.register_alias) ~= "string" or state.register_alias == "" then error("missing MCP registration alias", 0) end
     end
-    state.replay = make_replay(state.register_alias, {server = server, alias_prefix = state.prefix})
+    state.replay = make_replay(state.register_alias, state.builtin and arguments or {server = server, alias_prefix = state.prefix})
     if binding ~= nil then
         margatroid.task:finish({agent = binding.agent, task_id = binding.task_id})
     end
@@ -332,7 +337,7 @@ local function register_server(arguments, context, state)
             script_path = context.resource_dir .. context.platform.separator .. "main.lua",
             description = "Replace this MCP server connection with complete new server and alias_prefix parameters, and replace its saved startup registration. Closes the old server task before connecting the new one.",
             input_schema = state.update_schema, lifetime = {agent = context.task_address, task_id = context.task_id},
-            binding = {kind = "mcp_update", agent = context.agent_info.address,
+            binding = {kind = "mcp_update", agent = context.agent_info.address, builtin = state.builtin,
                 task_id = context.task_id, register_alias = state.register_alias,
                 replay = state.replay,
                 previous_replay = state.replacing and state.replacing.replay or nil},
@@ -340,7 +345,7 @@ local function register_server(arguments, context, state)
         -- The host validates and commits the entire batch, including the updater.
         margatroid.tools:register({tools=definitions})
         registered = true
-        local saved, save_error = pcall(persist_registration, state.replay, state.replacing)
+        local saved, save_error = pcall(persist_registration, state.replay, state.replacing, state.builtin)
         if saved then
             -- Keep the serving task alive after returning; aliases depend on it.
             margatroid.task:return_result('{"task_id":' .. margatroid.data:encode("json", context.task_id) .. ',"aliases":'
