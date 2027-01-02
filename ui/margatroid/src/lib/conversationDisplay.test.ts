@@ -279,7 +279,7 @@ test('tool errors stay on their own rows and never mark the fold', () => {
     kind: 'error',
     message: assistant({ content: 'boom' }),
   });
-  const imageRow = row({ key: 'images', role: 'user', kind: 'images', message: user('') });
+  const imageRow = row({ key: 'media', role: 'user', kind: 'media', message: user('') });
   const tagRow = row({
     key: 'tag',
     role: 'tag',
@@ -302,7 +302,7 @@ test('tool errors stay on their own rows and never mark the fold', () => {
   const nodes = groupTranscriptRows([failedRow, failedCall, errorRow, imageRow, tagRow, goodTool]);
   assert.deepEqual(
     nodes.map((node) => (node.kind === 'collapsed' ? 'collapsed' : node.kind)),
-    ['collapsed', 'error', 'images', 'tagGroup', 'collapsed'],
+    ['collapsed', 'error', 'media', 'tagGroup', 'collapsed'],
   );
   assert.ok(!('failed' in nodes[0].group));
   assert.equal(nodes[0].group.rows[0].message.failed, true);

@@ -391,7 +391,7 @@ fn response() -> tool_core::ToolExecuteResponse {
         call_id: "wrong-call".into(),
         alias: "wrong-alias".into(),
         content: "normal".into(),
-        images: vec![],
+        data: vec![],
         failed: false,
     }
 }

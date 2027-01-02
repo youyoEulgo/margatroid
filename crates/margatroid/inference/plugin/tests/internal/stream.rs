@@ -99,7 +99,7 @@ fn request() -> InferenceRequest {
         tag: None,
         messages: vec![inference_core::InferenceMessage::User {
             content: "hello".into(),
-            images: vec![],
+            data: vec![],
 
             extension: None,
         }],
@@ -834,7 +834,7 @@ fn native_tool_result() -> InferenceMessage {
     InferenceMessage::Tool {
         call_id: "call-id".into(),
         content: "tool result".into(),
-        images: vec![],
+        data: vec![],
         failed: false,
         extension: None,
     }
@@ -3852,7 +3852,7 @@ fn replay_input(response: InferenceResponse) -> DomainRequest {
         messages: vec![
             InferenceMessage::User {
                 content: "hello".into(),
-                images: vec![],
+                data: vec![],
                 extension: None,
             },
             InferenceMessage::Assistant {
@@ -3863,7 +3863,7 @@ fn replay_input(response: InferenceResponse) -> DomainRequest {
             },
             InferenceMessage::User {
                 content: "continue".into(),
-                images: vec![],
+                data: vec![],
                 extension: None,
             },
         ],

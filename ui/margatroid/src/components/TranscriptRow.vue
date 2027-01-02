@@ -13,7 +13,7 @@ import {
 import { formatToolPayload } from '@/lib/format';
 import { renderMarkdown } from '@/lib/markdown';
 import { formatRecordTime } from '@/lib/time';
-import { imageSource } from '@/lib/images';
+import MediaPreview from '@/components/MediaPreview.vue';
 import ImagePreview from '@/components/ImagePreview.vue';
 import { previewImageFromTarget, type PreviewImage } from '@/lib/imagePreview';
 
@@ -113,13 +113,12 @@ function onTranscriptClick(event: MouseEvent) {
       </summary>
       <div v-if="noticeOpen" class="delegation-body">
         <div class="delegation-text">{{ row.message.content }}</div>
-        <div v-if="row.message.images?.length" class="image-row history-image-row">
-          <img
-            v-for="(image, index) in row.message.images"
+        <div v-if="row.message.media?.length" class="image-row history-image-row">
+          <MediaPreview
+            v-for="(item, index) in row.message.media"
             :key="index"
-            :src="imageSource(image)"
-            :alt="t('Image {number}', { number: index + 1 })"
-            loading="lazy"
+            :item="item"
+            :number="index + 1"
           />
         </div>
         <button
@@ -171,16 +170,15 @@ function onTranscriptClick(event: MouseEvent) {
         </div>
       </details>
       <div
-        v-else-if="row.kind === 'images'"
+        v-else-if="row.kind === 'media'"
         class="image-row history-image-row"
-        :aria-label="t('Message images')"
+        :aria-label="t('Message attachments')"
       >
-        <img
-          v-for="(image, index) in row.message.images ?? []"
+        <MediaPreview
+          v-for="(item, index) in row.message.media ?? []"
           :key="index"
-          :src="imageSource(image)"
-          :alt="t('Image {number}', { number: index + 1 })"
-          loading="lazy"
+          :item="item"
+          :number="index + 1"
         />
       </div>
       <details v-else-if="row.kind === 'thinking'" class="message-disclosure message-thinking">
@@ -213,16 +211,15 @@ function onTranscriptClick(event: MouseEvent) {
           formatToolPayload(row.message.content)
         }}</pre>
         <div
-          v-if="row.message.images?.length"
+          v-if="row.message.media?.length"
           class="image-row history-image-row"
-          :aria-label="t('Tool result images')"
+          :aria-label="t('Tool result attachments')"
         >
-          <img
-            v-for="(image, index) in row.message.images"
+          <MediaPreview
+            v-for="(item, index) in row.message.media"
             :key="index"
-            :src="imageSource(image)"
-            :alt="t('Tool image {number}', { number: index + 1 })"
-            loading="lazy"
+            :item="item"
+            :number="index + 1"
           />
         </div>
       </details>
@@ -243,16 +240,15 @@ function onTranscriptClick(event: MouseEvent) {
             formatToolPayload(toolResult(row.message, row.tool.id)?.content)
           }}</pre>
           <div
-            v-if="toolResult(row.message, row.tool.id)?.images?.length"
+            v-if="toolResult(row.message, row.tool.id)?.media?.length"
             class="image-row history-image-row"
-            :aria-label="t('Tool result images')"
+            :aria-label="t('Tool result attachments')"
           >
-            <img
-              v-for="(image, index) in toolResult(row.message, row.tool.id)?.images ?? []"
+            <MediaPreview
+              v-for="(item, index) in toolResult(row.message, row.tool.id)?.media ?? []"
               :key="index"
-              :src="imageSource(image)"
-              :alt="t('Tool image {number}', { number: index + 1 })"
-              loading="lazy"
+              :item="item"
+              :number="index + 1"
             />
           </div>
         </template>

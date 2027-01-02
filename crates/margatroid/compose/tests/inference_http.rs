@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use address::WorldAddressExt;
 use agent_core::AgentState;
 use inference_core::{
-    ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceImage, InferenceMessage,
+    ActiveInference, InferenceError, InferenceErrorKind as Kind, InferenceMedia, InferenceMessage,
     InferenceParameters, InferenceRequest, InferenceResponse, InferenceStopReason,
     InferenceToolCall,
 };
@@ -286,7 +286,7 @@ impl Fixture {
                 messages: vec![InferenceMessage::User {
                     extension: None,
                     content: "hello".into(),
-                    images: vec![],
+                    data: vec![],
                 }],
                 config: InferenceParameters {
                     model: "route".into(),
@@ -818,7 +818,7 @@ fn tool_result_images_keep_each_formats_native_or_deferred_layout() {
             extension: None,
             call_id: "call".into(),
             content: "result".into(),
-            images: vec![InferenceImage {
+            data: vec![InferenceMedia {
                 media_type: "image/png".into(),
                 data: "iVBORw0KGgo=".into(),
             }],
@@ -1460,7 +1460,7 @@ fn historical_reasoning_fixture() -> Vec<InferenceMessage> {
         InferenceMessage::User {
             extension: None,
             content: "previous question".into(),
-            images: vec![],
+            data: vec![],
         },
         InferenceMessage::Assistant {
             extension: None,
@@ -1476,13 +1476,13 @@ fn historical_reasoning_fixture() -> Vec<InferenceMessage> {
             extension: None,
             call_id: "prior-call".into(),
             content: "previous tool result".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
         },
         InferenceMessage::User {
             extension: None,
             content: "continue".into(),
-            images: vec![],
+            data: vec![],
         },
     ]
 }
@@ -1664,7 +1664,7 @@ fn native_response_extensions_survive_storage_replay_at_source_and_do_not_cross_
             request.messages.push(InferenceMessage::User {
                 extension: None,
                 content: "next".into(),
-                images: vec![],
+                data: vec![],
             });
             second.run(request, reply).unwrap();
             second.idle();
@@ -2024,7 +2024,7 @@ fn responses_unsigned_reasoning_only_history_fails_before_http_without_mutating_
             InferenceMessage::User {
                 extension: None,
                 content: "start reasoning".into(),
-                images: vec![],
+                data: vec![],
             },
             InferenceMessage::Assistant {
                 extension: None,
@@ -2035,7 +2035,7 @@ fn responses_unsigned_reasoning_only_history_fails_before_http_without_mutating_
             InferenceMessage::User {
                 extension: None,
                 content: "continue after interruption".into(),
-                images: vec![],
+                data: vec![],
             },
         ];
         let original = serde_json::to_value(&history).unwrap();
@@ -2217,7 +2217,7 @@ fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_a
             },
             InferenceMessage::User {
                 content: "question".into(),
-                images: vec![],
+                data: vec![],
                 extension: Some(extension.clone()),
             },
             InferenceMessage::Assistant {
@@ -2228,7 +2228,7 @@ fn message_extensions_and_session_state_do_not_leak_into_provider_http_without_a
             },
             InferenceMessage::User {
                 content: "continue".into(),
-                images: vec![],
+                data: vec![],
                 extension: Some(extension.clone()),
             },
         ];
@@ -2394,7 +2394,7 @@ fn chat_vendor_reasoning_tool_deltas_and_cache_usage_roundtrip_with_exact_reques
         request.messages.push(InferenceMessage::Tool {
             call_id: "native-call".into(),
             content: "result".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
             extension: None,
         });

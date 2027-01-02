@@ -3,11 +3,28 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[path = "../../inline_media.rs"]
+pub mod media;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Media {
     pub media_type: String,
     pub data: String,
+}
+
+pub fn validate_media(data: &[Media]) -> Result<(), &'static str> {
+    if data.len() > media::MAX_MEDIA_PER_MESSAGE {
+        return Err("too many media attachments");
+    }
+    let mut total = 0;
+    for part in data {
+        total += media::validate_item(&part.media_type, &part.data)?;
+        if total > media::MAX_MESSAGE_MEDIA_BYTES {
+            return Err("message media exceed 20 MiB decoded");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

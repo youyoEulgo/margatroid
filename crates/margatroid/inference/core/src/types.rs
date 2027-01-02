@@ -237,8 +237,8 @@ pub enum InferenceMessage {
         )]
         extension: Option<serde_json::Map<String, Value>>,
         content: String,
-        #[serde(default, rename = "data")]
-        images: Vec<InferenceImage>,
+        #[serde(default)]
+        data: Vec<InferenceMedia>,
     },
     Assistant {
         #[serde(
@@ -261,8 +261,8 @@ pub enum InferenceMessage {
         extension: Option<serde_json::Map<String, Value>>,
         call_id: String,
         content: String,
-        #[serde(default, rename = "data")]
-        images: Vec<InferenceImage>,
+        #[serde(default)]
+        data: Vec<InferenceMedia>,
         #[serde(default)]
         failed: bool,
     },
@@ -279,11 +279,7 @@ pub struct InferenceToolCall {
     pub name: String,
     pub arguments: Value,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct InferenceImage {
-    pub media_type: String,
-    pub data: String,
-}
+pub use margatroid_message::Media as InferenceMedia;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InferenceUsage {
     pub input_tokens: u64,

@@ -12,7 +12,7 @@ import {
   type RequestAgentMessage,
 } from "@/types/protocol";
 import { useWorkbenchStore } from "@/stores/workbench";
-import { imageSource } from "@/lib/images";
+import MediaPreview from "@/components/MediaPreview.vue";
 import { X } from "lucide-vue-next";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import SnapshotToolbar from "@/components/SnapshotToolbar.vue";
@@ -1009,16 +1009,17 @@ onMounted(() => {
               <pre v-if="'content' in message && message.content">{{
                 message.content
               }}</pre>
-              <pre v-else>{{ JSON.stringify(message, null, 2) }}</pre>
+              <pre v-else-if="!('data' in message && message.data?.length)">{{ JSON.stringify(message, null, 2) }}</pre>
               <div
-                v-if="message.type === 'tool_call' && message.data?.length"
+                v-if="'data' in message && message.data?.length"
                 class="advanced-images"
+                :aria-label="t('Tool result attachments')"
               >
-                <img
-                  v-for="(image, imageIndex) in message.data"
-                  :key="imageIndex"
-                  :src="imageSource(image)"
-                  :alt="t('Tool result')"
+                <MediaPreview
+                  v-for="(item, itemIndex) in message.data"
+                  :key="itemIndex"
+                  :item="item"
+                  :number="itemIndex + 1"
                 />
               </div>
             </article>

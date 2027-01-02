@@ -161,3 +161,20 @@ fn a_match_cannot_hide_a_late_load_failure() {
     );
     assert_eq!(seq.export_json().unwrap_err(), "page missing");
 }
+
+#[test]
+fn inline_media_limits_apply_to_final_base64_and_decoded_message_total() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use margatroid_message::{media, validate_media, Media};
+    let mut bytes = vec![0; media::MAX_MEDIA_BASE64_BYTES / 4 * 3];
+    bytes[..5].copy_from_slice(b"%PDF-");
+    let item = Media {
+        media_type: "application/pdf".into(),
+        data: STANDARD.encode(&bytes),
+    };
+    assert_eq!(item.data.len(), 10 * 1024 * 1024);
+    assert!(validate_media(std::slice::from_ref(&item)).is_ok());
+    assert!(validate_media(&vec![item; 3]).is_err());
+    bytes.push(0);
+    assert!(media::validate_item("application/pdf", &STANDARD.encode(&bytes)).is_err());
+}

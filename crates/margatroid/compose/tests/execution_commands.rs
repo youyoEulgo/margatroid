@@ -240,7 +240,7 @@ impl Fixture {
                                 call_id: request.call_id.clone(),
                                 alias: request.alias.clone(),
                                 content: "tool is not imported".into(),
-                                images: Vec::new(),
+                                data: Vec::new(),
                                 failed: true,
                             }));
                         }
@@ -267,7 +267,7 @@ impl Fixture {
                                     request.alias
                                 },
                                 content: "untrusted response".into(),
-                                images: vec![],
+                                data: vec![],
                                 failed: false,
                             }));
                             continue;
@@ -303,7 +303,7 @@ impl Fixture {
                                 call_id: request.call_id,
                                 alias: request.alias,
                                 content: request.arguments.to_string(),
-                                images: vec![],
+                                data: vec![],
                                 failed: false,
                             }))
                             .unwrap();

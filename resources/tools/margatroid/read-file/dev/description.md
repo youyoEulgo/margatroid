@@ -1,1 +1,3 @@
-Read a UTF-8 text file with one-based line numbers. Relative paths start at the project root. Use offset and limit to select a window. File size limit: 16 MiB. Numbered output limit: 256 KiB. CRLF appears as LF. Empty files and offsets beyond the last line return an end-of-file message.
+Read UTF-8 text or inspect a media file. Relative paths start at the project root. Text returns numbered lines (offset and limit), up to 16 MiB input and 256 KiB output. CRLF appears as LF; empty files and offsets past the last line return an end-of-file message.
+
+PNG, JPEG, GIF and WebP are recognized by signature or extension. By default images use a preview (1280 px longest side, 300 KiB target, first frame only). Set compress=false for the original. MP3, WAV, OGG, FLAC, M4A, MP4, WebM, MOV and PDF are attached unchanged after checking their headers against their extensions. Each attachment must fit 10 MiB after Base64 encoding. Reading a file does not display it to the user.

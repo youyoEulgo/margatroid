@@ -434,7 +434,7 @@ fn new_and_existing_start_forward_the_exact_tool_reply_and_arguments() {
                         call_id: "task".into(),
                         alias: "driver".into(),
                         content: "started".into(),
-                        images: vec![],
+                        data: vec![],
                         failed: false,
                     }))
                     .unwrap();

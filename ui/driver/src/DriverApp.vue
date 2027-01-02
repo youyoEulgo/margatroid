@@ -24,7 +24,7 @@ import {
   ChevronDown,
   ChevronRight,
   CloudOff,
-  ImagePlus,
+  Paperclip,
   Menu,
   MessageSquare,
   PanelRight,
@@ -60,14 +60,10 @@ import { buildConversationMessages, buildTranscriptNodes } from "@/lib/conversat
 import { formatRecordTime } from "@/lib/time";
 import { compactTokenNumber, usageMetrics } from "@/lib/usage";
 import { conversationStatus, syncPayloadLabel } from "@/lib/syncPayload";
-import {
-  IMAGE_ACCEPT,
-  importImage,
-  imageSource,
-  validateImageBudget,
-  wireImages,
-  type DraftImage,
-} from "@/lib/images";
+import { MEDIA_ACCEPT, importAttachments, type DraftMedia } from "@/lib/images";
+import { transferFiles } from "@/lib/media";
+import MediaPreview from "@/components/MediaPreview.vue";
+import ImagePreference from "@/components/ImagePreference.vue";
 
 const store = useWorkbenchStore();
 const {
@@ -121,19 +117,19 @@ const conversationNodes = computed(() =>
 );
 
 const draft = ref("");
-const draftImages = ref<DraftImage[]>([]);
-const imagePicker = ref<HTMLInputElement | null>(null);
+const attachments = ref<DraftMedia[]>([]);
+const filePicker = ref<HTMLInputElement | null>(null);
 const uploadMenuOpen = ref(false);
 const composerError = ref("");
-const importingImages = ref(false);
+const importingFiles = ref(false);
 const dragActive = ref(false);
 const compacting = ref(false);
 let draftGeneration = 0;
 let pickerGeneration = 0;
-function openImagePicker() {
+function openFilePicker() {
   uploadMenuOpen.value = false;
   pickerGeneration = draftGeneration;
-  imagePicker.value?.click();
+  filePicker.value?.click();
 }
 const composerRoute = computed(
   () =>
@@ -143,15 +139,16 @@ watch(
   composerRoute,
   () => {
     draftGeneration++;
+    dragActive.value = false;
     draft.value = "";
-    draftImages.value = [];
+    attachments.value = [];
     composerError.value = "";
-    importingImages.value = false;
+    importingFiles.value = false;
     submittingMessage.value = false;
     continuing.value = false;
     uploadMenuOpen.value = false;
     modelMenuOpen.value = false;
-    if (imagePicker.value) imagePicker.value.value = "";
+    if (filePicker.value) filePicker.value.value = "";
   },
   { flush: "sync" },
 );
@@ -180,27 +177,23 @@ async function compactContext() {
   }
 }
 async function importFiles(files: File[]) {
-  if (!canEditComposer.value || importingImages.value || !files.length) return;
+  if (!canEditComposer.value || importingFiles.value || !files.length) return;
   const generation = draftGeneration;
-  importingImages.value = true;
+  importingFiles.value = true;
+  uploadMenuOpen.value = false;
   composerError.value = "";
   try {
-    validateImageBudget([
-      ...draftImages.value.map((image) => image.size),
-      ...files.map((file) => file.size),
-    ]);
-    const imported: DraftImage[] = [];
-    for (const file of files) imported.push(await importImage(file));
-    if (generation === draftGeneration) draftImages.value.push(...imported);
+    const imported = await importAttachments(files, attachments.value);
+    if (generation === draftGeneration) attachments.value.push(...imported);
   } catch (error) {
     if (generation === draftGeneration)
       composerError.value =
-        error instanceof Error ? error.message : t('Image import failed');
+        error instanceof Error ? error.message : t('Attachment import failed');
   } finally {
-    if (generation === draftGeneration) importingImages.value = false;
+    if (generation === draftGeneration) importingFiles.value = false;
   }
 }
-function pickImages(event: Event) {
+function pickFiles(event: Event) {
   const input = event.target as HTMLInputElement;
   if (pickerGeneration === draftGeneration)
     void importFiles(Array.from(input.files ?? []));
@@ -211,7 +204,7 @@ function dragHasFiles(event: DragEvent): boolean {
 }
 
 function dragEnter(event: DragEvent) {
-  if (!dragHasFiles(event) || !canEditComposer.value) return;
+  if (!dragHasFiles(event) || !canEditComposer.value || importingFiles.value) return;
   event.preventDefault();
   dragActive.value = true;
 }
@@ -233,17 +226,11 @@ function dragLeave(event: DragEvent) {
 function dropFiles(event: DragEvent) {
   dragActive.value = false;
   if (!canEditComposer.value) return;
-  const files = Array.from(event.dataTransfer?.files ?? []).filter((file) =>
-    file.type.startsWith("image/"),
-  );
-  if (files.length) void importFiles(files);
+  void importFiles(transferFiles(event.dataTransfer));
 }
 
-function pasteImages(event: ClipboardEvent) {
-  const files = Array.from(event.clipboardData?.items ?? [])
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => file !== null);
+function pasteFiles(event: ClipboardEvent) {
+  const files = transferFiles(event.clipboardData);
   if (!files.length) return;
   event.preventDefault();
   void importFiles(files);
@@ -504,19 +491,19 @@ onBeforeUnmount(() => {
 async function submitMessage() {
   const text = draft.value.trim();
   if (
-    (!text && !draftImages.value.length) ||
+    (!text && !attachments.value.length) ||
     !canEditComposer.value ||
-    importingImages.value
+    importingFiles.value
   )
     return;
   const generation = draftGeneration;
   submittingMessage.value = true;
   composerError.value = "";
   try {
-    await store.sendMessage(text, wireImages(draftImages.value));
+    await store.sendMessage(text, attachments.value);
     if (generation !== draftGeneration) return;
     draft.value = "";
-    draftImages.value = [];
+    attachments.value = [];
     resumeMessages();
   } catch (error) {
     if (generation === draftGeneration)
@@ -533,7 +520,7 @@ const showContinueButton = computed(
   () =>
     !selectedAgentWorking.value &&
     !draft.value.trim() &&
-    !draftImages.value.length &&
+    !attachments.value.length &&
     selectedCanContinue.value,
 );
 
@@ -541,7 +528,7 @@ async function continueGeneration() {
   if (
     !showContinueButton.value ||
     !canEditComposer.value ||
-    importingImages.value ||
+    importingFiles.value ||
     continuing.value
   )
     return;
@@ -902,37 +889,31 @@ async function copyMessage(message: ConversationEntry) {
       >
         <form class="composer-box" @submit.prevent="submitMessage">
           <input
-            ref="imagePicker"
+            ref="filePicker"
             class="image-picker"
             type="file"
-            :accept="IMAGE_ACCEPT"
+            :accept="MEDIA_ACCEPT"
             multiple
-            @change="pickImages"
+            @change="pickFiles"
           />
           <div
-            v-if="draftImages.length"
+            v-if="attachments.length"
             class="image-row draft-image-row"
-            :aria-label="t('Attached images')"
+            :aria-label="t('Attachments')"
           >
             <div
-              v-for="image in draftImages"
-              :key="image.id"
+              v-for="(item, index) in attachments"
+              :key="item.id"
               class="draft-image"
+              :title="item.name"
             >
-              <img
-                :src="imageSource(image)"
-                :alt="image.name"
-                :title="image.name"
-              />
+              <MediaPreview :item="item" :number="index + 1" />
+              <span class="attachment-name">{{ item.name }}</span>
               <button
                 type="button"
-                :disabled="submittingMessage"
-                :aria-label="t('Remove {name}', { name: image.name })"
-                @click="
-                  draftImages = draftImages.filter(
-                    (item) => item.id !== image.id,
-                  )
-                "
+                :disabled="submittingMessage || importingFiles"
+                :aria-label="t('Remove {name}', { name: item.name })"
+                @click="attachments.splice(index, 1)"
               >
                 <X :size="14" />
               </button>
@@ -944,7 +925,7 @@ async function copyMessage(message: ConversationEntry) {
               v-model="draft"
               :disabled="!canEditComposer"
               rows="1"
-              @paste="pasteImages"
+              @paste="pasteFiles"
               :placeholder="
                 !selectedWorkspace
                   ? t('Select a workspace...')
@@ -967,31 +948,30 @@ async function copyMessage(message: ConversationEntry) {
               <button
                 class="icon-button"
                 type="button"
-                :title="t('Add image')"
-                :aria-label="t('Add image')"
+                :title="t('Add attachment')"
+                :aria-label="t('Add attachment')"
                 :aria-expanded="uploadMenuOpen"
-                :disabled="!canEditComposer || importingImages"
+                :disabled="!canEditComposer || importingFiles"
                 @click="uploadMenuOpen = !uploadMenuOpen"
               >
                 <Plus :size="19" />
               </button>
-              <div v-if="uploadMenuOpen" class="upload-menu" role="menu">
+              <div v-if="uploadMenuOpen" class="upload-menu" role="group" :aria-label="t('Add attachment')">
                 <button
                   type="button"
                   class="upload-menu-item"
-                  role="menuitem"
-                  @click="openImagePicker"
+                  @click="openFilePicker"
                 >
-                  <span class="upload-menu-icon"><ImagePlus :size="15" /></span>
+                  <span class="upload-menu-icon"><Paperclip :size="15" /></span>
                   <span class="upload-menu-copy">
-                    <strong>{{ t('Upload image') }}</strong>
-                    <small>{{ t('Attach an image to your next message') }}</small>
+                    <strong>{{ t('Upload media or PDF') }}</strong>
+                    <small>{{ t('Choose images, audio, video or PDF') }}</small>
                   </span>
                 </button>
+                <ImagePreference class="upload-menu-item" />
                 <button
                   type="button"
                   class="upload-menu-item"
-                  role="menuitem"
                   :disabled="compacting"
                   @click="compactContext"
                 >
@@ -1005,8 +985,8 @@ async function copyMessage(message: ConversationEntry) {
                 </button>
               </div>
             </div>
-            <span v-if="importingImages" class="image-import-label"
-              >{{ t('Importing images…') }}</span
+            <span v-if="importingFiles" class="image-import-label"
+              >{{ t('Importing attachments…') }}</span
             >
             <span
               v-if="submittingMessage"
@@ -1091,7 +1071,7 @@ async function copyMessage(message: ConversationEntry) {
               type="button"
               :title="t('Continue generation')"
               :aria-label="t('Continue generation')"
-              :disabled="!canEditComposer || importingImages || continuing"
+              :disabled="!canEditComposer || importingFiles || continuing"
               @click="continueGeneration"
             >
               <Play :size="15" fill="currentColor" :stroke-width="0" />
@@ -1102,8 +1082,8 @@ async function copyMessage(message: ConversationEntry) {
               type="submit"
               :title="t('Send message')"
               :disabled="
-                (!draft.trim() && !draftImages.length) ||
-                importingImages ||
+                (!draft.trim() && !attachments.length) ||
+                importingFiles ||
                 submittingMessage ||
                 !selectedWorkspace ||
                 connectionStatus !== 'online' ||
@@ -1357,9 +1337,9 @@ async function copyMessage(message: ConversationEntry) {
     <AdvancedPanel v-if="advancedOpen" :key="composerRoute" @close="advancedOpen = false" />
     <div v-if="dragActive" class="image-drop-overlay">
       <div class="image-drop-card">
-        <ImagePlus :size="28" />
-        <strong>{{ t('Drop images to attach') }}</strong>
-        <span>{{ t('Images will be added to the current message') }}</span>
+        <Paperclip :size="28" />
+        <strong>{{ t('Drop files to attach') }}</strong>
+        <span>{{ t('Attach images, audio, video or PDF to this message') }}</span>
       </div>
     </div>
   </div>

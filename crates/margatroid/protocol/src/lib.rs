@@ -1,4 +1,6 @@
 mod error;
+#[path = "../../inline_media.rs"]
+mod media;
 pub mod types;
 pub use error::{ProtocolError, ProtocolErrorDto};
 pub use types::*;
@@ -467,7 +469,7 @@ fn validate_value(
     value: &Value,
     depth: usize,
     nodes: &mut usize,
-    inspect_images: bool,
+    inspect_media: bool,
 ) -> Result<(), ProtocolError> {
     *nodes += 1;
     if depth > 64 || *nodes > 100_000 {
@@ -476,14 +478,14 @@ fn validate_value(
     match value {
         Value::Array(values) => {
             for value in values {
-                validate_value(value, depth + 1, nodes, inspect_images)?;
+                validate_value(value, depth + 1, nodes, inspect_media)?;
             }
         }
         Value::Object(values) => {
-            if inspect_images && values.get("type").and_then(Value::as_str) == Some("compact") {
+            if inspect_media && values.get("type").and_then(Value::as_str) == Some("compact") {
                 return Err(invalid("compact message type has been removed"));
             }
-            if inspect_images
+            if inspect_media
                 && values
                     .get("type")
                     .and_then(Value::as_str)
@@ -498,22 +500,19 @@ fn validate_value(
                     return Err(invalid("removed message field"));
                 }
             }
-            if inspect_images && values.contains_key("media_type") && values.contains_key("data") {
-                validate_image(value)?;
+            if inspect_media && values.contains_key("media_type") && values.contains_key("data") {
+                validate_media_item(value)?;
             }
-            if inspect_images && let Some(Value::Array(images)) = values.get("data") {
-                if images.len() > 8 {
-                    return Err(invalid("message has too many images"));
+            if inspect_media && let Some(Value::Array(items)) = values.get("data") {
+                if items.len() > media::MAX_MEDIA_PER_MESSAGE {
+                    return Err(invalid("too many media attachments"));
                 }
-                let mut decoded_total = 0usize;
-                for image in images {
-                    validate_image(image)?;
-                    let data = image["data"].as_str().unwrap();
-                    let padding = data.bytes().rev().take_while(|byte| *byte == b'=').count();
-                    decoded_total += data.len() / 4 * 3 - padding;
+                let mut total = 0;
+                for item in items {
+                    total += validate_media_item(item)?;
                 }
-                if decoded_total > 20 * 1024 * 1024 {
-                    return Err(invalid("message images exceed total size limit"));
+                if total > media::MAX_MESSAGE_MEDIA_BYTES {
+                    return Err(invalid("message media exceed total size limit"));
                 }
             }
             for (key, value) in values {
@@ -521,7 +520,7 @@ fn validate_value(
                     value,
                     depth + 1,
                     nodes,
-                    inspect_images && key != "tag" && key != "extension",
+                    inspect_media && !matches!(key.as_str(), "tag" | "extension" | "data"),
                 )?;
             }
         }
@@ -530,32 +529,14 @@ fn validate_value(
     Ok(())
 }
 
-fn validate_image(value: &Value) -> Result<(), ProtocolError> {
-    let media = value
-        .get("media_type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("invalid image media type"))?;
-    let data = value
-        .get("data")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("invalid image data"))?;
-    if data.is_empty() || data.len() > (5_usize * 1024 * 1024).div_ceil(3) * 4 {
-        return Err(invalid("image exceeds size limit or is empty"));
-    }
-    let bytes = STANDARD
-        .decode(data)
-        .map_err(|_| invalid("image must use canonical standard base64"))?;
-    let valid = match media {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
-    };
-    if !valid || bytes.len() > 5 * 1024 * 1024 {
-        return Err(invalid("image signature or size is invalid"));
-    }
-    Ok(())
+fn validate_media_item(value: &Value) -> Result<usize, ProtocolError> {
+    let mime = value["media_type"]
+        .as_str()
+        .ok_or_else(|| invalid("invalid media type"))?;
+    let data = value["data"]
+        .as_str()
+        .ok_or_else(|| invalid("invalid media data"))?;
+    media::validate_item(mime, data).map_err(invalid)
 }
 
 pub(crate) fn validate_server_value(value: &Value) -> Result<(), ProtocolError> {

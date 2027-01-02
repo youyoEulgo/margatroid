@@ -8,6 +8,7 @@ edition = "2021"
 role = "plugin"
 
 [dependencies]
+margatroid_message = { path = "../../message" }
 tempfile = "3"
 inference_core = { path = "../core" }
 agent_core = { path = "../../agent/core" }

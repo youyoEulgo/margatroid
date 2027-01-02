@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use inference_core::{
-    DomainRequest, InferenceError, InferenceErrorKind, InferenceImage, InferenceMessage,
+    DomainRequest, InferenceError, InferenceErrorKind, InferenceMedia, InferenceMessage,
     InferenceStopReason, InferenceUsage,
 };
 use reqwest::{
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::types::{
     decode, incomplete, invalid, message_guard, message_prefixes, normalize, text_hash,
-    validate_user_images, ApiFormat, ProviderDecoder, ProviderFragment, ProviderHttpRequest,
+    validate_media, ApiFormat, ProviderDecoder, ProviderFragment, ProviderHttpRequest,
     ProviderRouteInput, ReplaySource, MAX_MESSAGE_BYTES, MAX_RESPONSE_BYTES,
 };
 type Result<T> = std::result::Result<T, InferenceError>;
@@ -207,22 +207,25 @@ struct JsonSchema {
     json: Value,
 }
 
-fn image_content(images: &[InferenceImage]) -> Result<Vec<ConverseContent>> {
-    validate_user_images(images)?;
-    images
-        .iter()
-        .map(|image| {
-            let format = match image.media_type.as_str() {
+fn media_content(data: &[InferenceMedia]) -> Result<Vec<ConverseContent>> {
+    validate_media(data)?;
+    data.iter()
+        .map(|media| {
+            let format = match media.media_type.as_str() {
                 "image/jpeg" => "jpeg",
                 "image/png" => "png",
                 "image/gif" => "gif",
                 "image/webp" => "webp",
-                _ => return Err(invalid("Bedrock image media type is unsupported")),
+                mime => {
+                    return Ok(ConverseContent::Text(format!(
+                        "[Attachment omitted: {mime} is unsupported on this Bedrock route.]"
+                    )))
+                }
             };
             Ok(ConverseContent::Image(ImageBlock {
                 format: format.into(),
                 source: ImageSource {
-                    bytes: image.data.clone(),
+                    bytes: media.data.clone(),
                 },
             }))
         })
@@ -261,9 +264,7 @@ impl TryFrom<DomainRequest> for ConverseRequest {
                     }
                     system.push(ConverseContent::Text(content.clone()));
                 }
-                InferenceMessage::User {
-                    content, images, ..
-                } => {
+                InferenceMessage::User { content, data, .. } => {
                     let mut blocks = Vec::new();
                     if !content.is_empty() {
                         if content.trim().is_empty() {
@@ -271,7 +272,7 @@ impl TryFrom<DomainRequest> for ConverseRequest {
                         }
                         blocks.push(ConverseContent::Text(content.clone()));
                     }
-                    blocks.extend(image_content(images)?);
+                    blocks.extend(media_content(data)?);
                     if blocks.is_empty() {
                         return Err(invalid("Bedrock user message is empty"));
                     }
@@ -317,7 +318,7 @@ impl TryFrom<DomainRequest> for ConverseRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     failed,
                     ..
                 } => {
@@ -329,7 +330,7 @@ impl TryFrom<DomainRequest> for ConverseRequest {
                         }
                         blocks.push(ConverseContent::Text(content.clone()));
                     }
-                    blocks.extend(image_content(images)?);
+                    blocks.extend(media_content(data)?);
                     if blocks.is_empty() {
                         return Err(invalid("Bedrock tool result is empty"));
                     }
@@ -1832,7 +1833,7 @@ mod tests {
             messages: vec![InferenceMessage::User {
                 extension: None,
                 content: "Question".into(),
-                images: vec![],
+                data: vec![],
             }],
             tools: vec![],
             config: inference_core::InferenceParameters {
@@ -1863,6 +1864,71 @@ mod tests {
             provider_config: Some(&config),
         })
     }
+    #[test]
+    fn unsupported_media_becomes_text_in_place_for_users_and_tools() {
+        let data = vec![
+            InferenceMedia {
+                media_type: "audio/wav".into(),
+                data: "UklGRiQAAABXQVZFZm10IA==".into(),
+            },
+            InferenceMedia {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgo=".into(),
+            },
+            InferenceMedia {
+                media_type: "video/webm".into(),
+                data: "GkXfo4dCgoR3ZWJt".into(),
+            },
+            InferenceMedia {
+                media_type: "application/pdf".into(),
+                data: "JVBERi0xLjcKJSVFT0YK".into(),
+            },
+        ];
+        let messages = vec![
+            InferenceMessage::User {
+                extension: None,
+                content: String::new(),
+                data: data.clone(),
+            },
+            InferenceMessage::Assistant {
+                extension: None,
+                content: None,
+                reasoning: None,
+                tool_calls: vec![inference_core::InferenceToolCall {
+                    id: "call".into(),
+                    name: "lookup".into(),
+                    arguments: json!({}),
+                }],
+            },
+            InferenceMessage::Tool {
+                extension: None,
+                call_id: "call".into(),
+                content: String::new(),
+                data,
+                failed: false,
+            },
+        ];
+        let mut input = domain();
+        input.messages = messages;
+        let request = ConverseRequest::try_from(input).unwrap();
+        let http = adapter().process_request(request).unwrap();
+        let wire: Value = serde_json::from_slice(&http.body).unwrap();
+        let messages = &wire["messages"];
+        let parts = &messages[0]["content"];
+        assert_eq!(parts, &messages[2]["content"][0]["toolResult"]["content"]);
+        assert_eq!(
+            parts[1],
+            json!({"image":{"format":"png","source":{"bytes":"iVBORw0KGgo="}}})
+        );
+        assert_eq!(parts.as_array().unwrap().len(), 4);
+        for (index, mime) in [(0, "audio/wav"), (2, "video/webm"), (3, "application/pdf")] {
+            assert_eq!(
+                parts[index],
+                json!({"text":format!("[Attachment omitted: {mime} is unsupported on this Bedrock route.]")})
+            );
+        }
+    }
+
     #[test]
     fn concrete_request_auth_endpoint_and_config_are_explicit() {
         let http = adapter()
@@ -1966,7 +2032,7 @@ mod tests {
         request.messages.push(InferenceMessage::User {
             extension: None,
             content: "Latest question".into(),
-            images: vec![],
+            data: vec![],
         });
         request.tools.push(inference_core::InferenceToolDefinition {
             name: "weather".into(),

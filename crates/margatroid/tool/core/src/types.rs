@@ -12,18 +12,15 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolImage {
-    pub media_type: String,
-    pub data: String,
-}
+pub use margatroid_message::Media;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolExecuteResponse {
     pub call_id: String,
     pub alias: String,
     pub content: String,
-    pub images: Vec<ToolImage>,
+    #[serde(alias = "images")]
+    pub data: Vec<Media>,
     pub failed: bool,
 }
 
@@ -33,7 +30,7 @@ impl ToolExecuteResponse {
             call_id,
             alias,
             content: "Tool call aborted.".into(),
-            images: Vec::new(),
+            data: Vec::new(),
             failed: true,
         }
     }

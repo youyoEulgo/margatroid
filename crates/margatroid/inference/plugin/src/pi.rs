@@ -4,7 +4,7 @@ use crate::{
     types::{self, ProviderDecoder, ProviderFragment, ProviderHttpRequest, ProviderRouteInput},
 };
 use inference_core::{
-    DomainRequest, InferenceError, InferenceErrorKind, InferenceImage, InferenceMessage,
+    DomainRequest, InferenceError, InferenceErrorKind, InferenceMedia, InferenceMessage,
     InferenceStopReason, InferenceToolCall, InferenceUsage,
 };
 use reqwest::{Method, Url};
@@ -317,13 +317,13 @@ impl TryFrom<DomainRequest> for PiMessagesRequest {
                 ),
                 InferenceMessage::User {
                     content,
-                    images,
+                    data,
                     extension,
                 } => {
-                    let content = if images.is_empty() {
+                    let content = if data.is_empty() {
                         UserContent::Text(content)
                     } else {
-                        UserContent::Parts(user_parts(content, images))
+                        UserContent::Parts(user_parts(content, data))
                     };
                     (
                         Message::User {
@@ -379,7 +379,7 @@ impl TryFrom<DomainRequest> for PiMessagesRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     failed,
                     extension,
                 } => {
@@ -391,7 +391,7 @@ impl TryFrom<DomainRequest> for PiMessagesRequest {
                         Message::ToolResult {
                             tool_call_id: call_id,
                             tool_name: name,
-                            content: user_parts(content, images),
+                            content: user_parts(content, data),
                             is_error: failed,
                             timestamp: 0,
                         },
@@ -438,15 +438,26 @@ impl TryFrom<DomainRequest> for PiMessagesRequest {
         })
     }
 }
-fn user_parts(content: String, images: Vec<InferenceImage>) -> Vec<UserPart> {
+fn user_parts(content: String, data: Vec<InferenceMedia>) -> Vec<UserPart> {
     let mut parts = Vec::new();
-    if !content.is_empty() || images.is_empty() {
+    if !content.is_empty() || data.is_empty() {
         parts.push(UserPart::Text { text: content });
     }
-    parts.extend(images.into_iter().map(|i| UserPart::Image {
-        data: i.data,
-        mime_type: i.media_type,
-    }));
+    for media in data {
+        if !media.media_type.starts_with("image/") {
+            parts.push(UserPart::Text {
+                text: format!(
+                    "[Attachment omitted: {} is unsupported on this pi-messages route.]",
+                    media.media_type
+                ),
+            });
+            continue;
+        }
+        parts.push(UserPart::Image {
+            data: media.data,
+            mime_type: media.media_type,
+        });
+    }
     parts
 }
 pub(crate) struct Pi<T> {
@@ -1215,7 +1226,7 @@ mod tests {
         InferenceMessage::User {
             extension: None,
             content: "hello".into(),
-            images: vec![],
+            data: vec![],
         }
     }
     fn adapter(cfg: Option<&Value>) -> Pi<PiMessagesRequest> {
@@ -1289,6 +1300,69 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_media_becomes_text_in_place_for_users_and_tools() {
+        let data = vec![
+            InferenceMedia {
+                media_type: "audio/wav".into(),
+                data: "UklGRiQAAABXQVZFZm10IA==".into(),
+            },
+            InferenceMedia {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgo=".into(),
+            },
+            InferenceMedia {
+                media_type: "video/webm".into(),
+                data: "GkXfo4dCgoR3ZWJt".into(),
+            },
+            InferenceMedia {
+                media_type: "application/pdf".into(),
+                data: "JVBERi0xLjcKJSVFT0YK".into(),
+            },
+        ];
+        let messages = vec![
+            InferenceMessage::User {
+                extension: None,
+                content: String::new(),
+                data: data.clone(),
+            },
+            InferenceMessage::Assistant {
+                extension: None,
+                content: None,
+                reasoning: None,
+                tool_calls: vec![inference_core::InferenceToolCall {
+                    id: "call".into(),
+                    name: "lookup".into(),
+                    arguments: json!({}),
+                }],
+            },
+            InferenceMessage::Tool {
+                extension: None,
+                call_id: "call".into(),
+                content: String::new(),
+                data,
+                failed: false,
+            },
+        ];
+        let request = PiMessagesRequest::try_from(domain(messages)).unwrap();
+        let http = adapter(None).process_request(request).unwrap();
+        let wire: Value = serde_json::from_slice(&http.body).unwrap();
+        let messages = &wire["context"]["messages"];
+        let parts = &messages[0]["content"];
+        assert_eq!(parts, &messages[2]["content"]);
+        assert_eq!(
+            parts[1],
+            json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="})
+        );
+        assert_eq!(parts.as_array().unwrap().len(), 4);
+        for (index, mime) in [(0, "audio/wav"), (2, "video/webm"), (3, "application/pdf")] {
+            assert_eq!(
+                parts[index],
+                json!({"type":"text","text":format!("[Attachment omitted: {mime} is unsupported on this pi-messages route.]")})
+            );
+        }
+    }
+
+    #[test]
     fn actual_request_transcript_media_association_and_stable_cache() {
         let mut d = domain(vec![
             user(),
@@ -1306,7 +1380,7 @@ mod tests {
                 extension: None,
                 call_id: "call".into(),
                 content: "result".into(),
-                images: vec![InferenceImage {
+                data: vec![InferenceMedia {
                     media_type: "image/png".into(),
                     data: "iVBORw0KGgo=".into(),
                 }],

@@ -1404,20 +1404,20 @@ local explicit = {agent = "/demo/assistant", task_id = "id"}
 - `content` : string · required <br>
   结果正文。
 
-- `images` : array<ToolImage> · optional <br>
-  成功结果可携带图片。
+- `data` : array<Media> · optional <br>
+  成功结果可携带媒体。旧工具的 `images` 字段仍可用，但不能与 `data` 同时提供。
 
 普通结果值中，字符串作为正文，其余JSON值编码为正文。
 
-## ToolImage
+## Media
 
-工具结果图片。
+工具结果与用户消息共用的媒体格式。单项 Base64 上限为 10 MiB；推理时每条消息最多 8 项，解码后合计不超过 20 MiB。
 
 - `media_type` : string · required <br>
-  `Possible values` : image/png、image/jpeg、image/gif、image/webp。
+  `Possible values` : image/png、image/jpeg、image/gif、image/webp、audio/mpeg、audio/wav、audio/ogg、audio/flac、audio/mp4、video/mp4、video/webm、video/quicktime、application/pdf。
 
 - `data` : string · required <br>
-  标准Base64编码的图片内容。
+  标准 Base64 编码的文件内容，不含 Data URI 前缀。
 
 ## TaskReadResult
 

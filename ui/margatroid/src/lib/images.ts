@@ -1,13 +1,25 @@
 import { t } from '@/i18n';
 import { randomId } from '@/lib/id';
-import type { UserImage } from '@/types/protocol';
+import type { Media } from '@/types/protocol';
+import { originalImages } from './imagePreference';
+import {
+  IMAGE_TYPES,
+  MEDIA_TYPES,
+  MAX_ITEMS,
+  MAX_BASE64_BYTES,
+  MAX_DECODED_BYTES,
+  decodedSize,
+  rawMediaType,
+  validMedia,
+} from './media';
 
-export const MAX_IMAGES = 8;
 export const MAX_IMAGE_DIMENSION = 1280;
 export const IMAGE_QUALITY = 0.8;
 export const IMAGE_TARGET_BYTES = 307200;
-export const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
-export interface DraftImage extends UserImage {
+const rawExtensions = ['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.mp4', '.webm', '.mov', '.pdf'];
+export const MEDIA_ACCEPT = [...MEDIA_TYPES, ...rawExtensions].join(',');
+
+export interface DraftMedia extends Media {
   id: string;
   name: string;
   size: number;
@@ -24,8 +36,23 @@ export function imageMediaType(bytes: Uint8Array): string | null {
   return null;
 }
 
-export function validateImageBudget(sizes: number[]) {
-  if (sizes.length > MAX_IMAGES) throw new Error(t('Maximum 8 images per message'));
+function checkCount(count: number) {
+  if (count > MAX_ITEMS) throw new Error(t('Maximum 8 attachments per message'));
+}
+
+function checkItemSize(encodedBytes: number) {
+  if (encodedBytes > MAX_BASE64_BYTES)
+    throw new Error(t('Each attachment must be at most 10 MiB in Base64'));
+}
+
+function checkTotal(bytes: number) {
+  if (bytes > MAX_DECODED_BYTES)
+    throw new Error(t('Attachments must total at most 20 MiB decoded per message'));
+}
+
+function checkRawSize(bytes: number, existing = 0) {
+  checkItemSize(4 * Math.ceil(bytes / 3));
+  checkTotal(existing + bytes);
 }
 
 interface DecodedImage {
@@ -108,23 +135,51 @@ function encode(canvas: HTMLCanvasElement, type: string, quality: number): Promi
   });
 }
 
-async function imageData(blob: Blob): Promise<string> {
+async function attachment(file: File, blob: Blob, media_type: string): Promise<DraftMedia> {
+  checkRawSize(blob.size);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   for (let index = 0; index < bytes.length; index += 32768)
     binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
-  return btoa(binary);
+  const data = btoa(binary);
+  checkItemSize(data.length);
+  if (!data) throw new Error(t('Empty attachment'));
+  return { id: randomId(), name: file.name, media_type, size: bytes.length, data };
+}
+
+// Only compressed images may exceed the raw budget. Inspect a bounded header
+// before reading the full file when the browser cannot identify its type.
+export async function importMedia(
+  file: File,
+  original = originalImages(),
+  existing = 0,
+): Promise<DraftMedia> {
+  if (!file.size) throw new Error(t('Empty attachment'));
+  const name = file.name.toLowerCase();
+  const raw = MEDIA_TYPES.includes(file.type) && !IMAGE_TYPES.includes(file.type);
+  if (original || raw || (!file.type && rawExtensions.some((ext) => name.endsWith(ext)))) {
+    checkRawSize(file.size, existing);
+  }
+  const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const imageType = imageMediaType(head);
+  if (!imageType || original) {
+    const type = imageType ?? rawMediaType(head, file);
+    if (!type)
+      throw new Error(
+        t('Use PNG, JPEG, GIF or WebP images, MP3, WAV, OGG, FLAC, M4A, MP4, WebM, MOV or PDF'),
+      );
+    checkRawSize(file.size, existing);
+    return attachment(file, file, type);
+  }
+  return compressImage(file);
 }
 
 /**
- * Mirrors the read_image preview policy: decode the actual source, never reject
+ * Mirrors the read_file image preview policy: decode the actual source, never reject
  * solely for its original byte size, cap the long edge, preserve transparency
  * when it exists, and shrink until the preview fits the target byte budget.
  */
-export async function importImage(file: File): Promise<DraftImage> {
-  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-  const sourceType = imageMediaType(head);
-  if (!sourceType) throw new Error(t('Use PNG, JPEG, GIF or WebP images'));
+async function compressImage(file: File): Promise<DraftMedia> {
   const decoded = await decodeImage(file);
   try {
     const initial = scaledSize(decoded.width, decoded.height, MAX_IMAGE_DIMENSION);
@@ -143,18 +198,13 @@ export async function importImage(file: File): Promise<DraftImage> {
           // A browser may fall back to another encoder when the requested
           // WebP/JPEG type is unavailable. Trust the returned MIME type.
           const mediaType = blob.type || type;
-          if (!IMAGE_ACCEPT.split(',').includes(mediaType))
+          if (!IMAGE_TYPES.includes(mediaType))
             throw new Error(t('Image encoding produced an unsupported format'));
-          return {
-            id: randomId(),
-            name: file.name,
-            size: blob.size,
-            media_type: mediaType,
-            data: await imageData(blob),
-          };
+          return attachment(file, blob, mediaType);
         }
       }
-      if (width === 1 && height === 1) throw new Error(t('Image cannot fit the preview size limit'));
+      if (width === 1 && height === 1)
+        throw new Error(t('Image cannot fit the preview size limit'));
       const ratio = Math.max(
         0.5,
         Math.min(
@@ -171,9 +221,29 @@ export async function importImage(file: File): Promise<DraftImage> {
   }
 }
 
-export function imageSource(image: UserImage): string {
-  return `data:${image.media_type};base64,${image.data}`;
+// Import atomically, with one preference snapshot for the entire selection.
+export async function importAttachments(files: File[], draft: DraftMedia[]): Promise<DraftMedia[]> {
+  checkCount(draft.length + files.length);
+  const original = originalImages();
+  let total = draft.reduce((sum, item) => sum + item.size, 0);
+  const imported: DraftMedia[] = [];
+  for (const file of files) {
+    const item = await importMedia(file, original, total);
+    total += item.size;
+    checkTotal(total);
+    imported.push(item);
+  }
+  return imported;
 }
-export function wireImages(images: UserImage[]): UserImage[] {
-  return images.map(({ media_type, data }) => ({ media_type, data }));
+
+export function wireMedia(items: Media[]): Media[] {
+  checkCount(items.length);
+  let total = 0;
+  return items.map(({ media_type, data }) => {
+    checkItemSize(data.length);
+    if (!validMedia(media_type, data)) throw new Error(t('Invalid attachment'));
+    total += decodedSize(data);
+    checkTotal(total);
+    return { media_type, data };
+  });
 }

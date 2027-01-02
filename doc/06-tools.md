@@ -22,7 +22,7 @@ Under **Sandbox** on the left, click `read_only`. Once a check mark appears next
 | --- | --- |
 | List the files in a directory | `list_dir` |
 | Search files for text | `grep` |
-| Read a text file | `read_file` |
+| Read text, images, audio, video or PDFs | `read_file` |
 | Replace a passage in a file | `edit` |
 | Create a file or replace its entire contents | `write_file` |
 | Run a command | `bash_exec` on Linux and macOS, `pwsh_exec` on Windows |
@@ -30,6 +30,12 @@ Under **Sandbox** on the left, click `read_only`. Once a check mark appears next
 | Come back later to check progress | `alarm` |
 
 The tools depend on the computer running the assistant. For example, if you connect from a Mac browser to a Windows server, the assistant uses PowerShell on the Windows server. To check the version, ask the assistant to inspect `$PSVersionTable.PSVersion`. When you import an assistant from an `.mga` file, the destination Driver supplies the platform defaults. Check any tool overrides carried in the package.
+
+### Reading media
+
+`read_file` returns a compressed preview of PNG, JPEG, GIF and WebP images by default. Ask for `compress: false` to read the original. When attaching images yourself, choose **+ → Upload original images without compression** before adding files. MP3, WAV, OGG, FLAC, M4A, MP4, WebM, MOV and PDF files are sent unchanged.
+
+Each attachment must fit 10 MiB after Base64 encoding (7.5 MiB of file data). A message can include up to 8 attachments totaling 20 MiB before encoding. Trim large clips first. The model and route both need to support the media type; a successful file read alone does not mean the model saw the attachment.
 
 ### Ask the assistant to check back later
 

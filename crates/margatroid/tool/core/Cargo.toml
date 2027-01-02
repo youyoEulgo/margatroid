@@ -8,7 +8,7 @@ edition = "2024"
 role = "core"
 
 [dependencies]
-base64 = "0.22"
+margatroid_message = { path = "../../message" }
 sekaio = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -16,4 +16,5 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

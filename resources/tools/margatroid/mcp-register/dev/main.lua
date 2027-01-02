@@ -56,7 +56,7 @@ local function format_result(response)
     if not object(result) or type(result.content) ~= "table" then
         return failure("invalid MCP call result: expected an object with content array")
     end
-    local text, images = {}, {}
+    local text, media = {}, {}
     for _, item in ipairs(result.content) do
         if type(item) ~= "table" then error("invalid MCP content item") end
         if item.type == "text" and type(item.text) == "string" then
@@ -66,12 +66,22 @@ local function format_result(response)
                 mirrored = decoded and json_equal(value, result.structuredContent)
             end
             if not mirrored then text[#text + 1] = item.text end
-        elseif item.type == "image" and type(item.data) == "string"
+        elseif (item.type == "image" or item.type == "audio") and type(item.data) == "string"
             and type(item.mimeType) == "string" and result.isError ~= true then
-            images[#images + 1] = { media_type = item.mimeType, data = item.data }
+            if #item.data > 10 * 1024 * 1024 then return failure("Attachment exceeds 10 MiB Base64 limit") end
+            local mime = item.mimeType
+            if item.type == "audio" then
+                if mime == "audio/mp3" then mime = "audio/mpeg" end
+                if mime == "audio/x-wav" then mime = "audio/wav" end
+                if mime ~= "audio/mpeg" and mime ~= "audio/wav" and mime ~= "audio/ogg"
+                    and mime ~= "audio/flac" and mime ~= "audio/mp4" then
+                    return failure("Unsupported audio format: " .. mime)
+                end
+            end
+            media[#media + 1] = { media_type = mime, data = item.data }
         else
-            -- Preserve resource/audio/unknown content, and images on failed calls,
-            -- in text: the host rejects images on failed result envelopes.
+            -- Preserve resource/unknown content, and media on failed calls,
+            -- in text: the host rejects media on failed result envelopes.
             text[#text + 1] = margatroid.data:encode("json", item)
         end
     end
@@ -79,7 +89,7 @@ local function format_result(response)
         text[#text + 1] = margatroid.data:encode("json", result.structuredContent)
     end
     local envelope = { ok = result.isError ~= true, content = table.concat(text, "\n") }
-    if #images > 0 then envelope.images = images end
+    if #media > 0 then envelope.data = media end
     return envelope
 end
 

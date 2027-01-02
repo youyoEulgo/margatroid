@@ -1,3 +1,4 @@
+import { wireMedia } from '@/lib/images';
 import { interpolate, t } from '@/i18n';
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
@@ -19,7 +20,7 @@ import {
   type WorkspaceConfig,
   type WorkspaceInfo,
   type WorkspaceReference,
-  type UserImage,
+  type Media,
   type WorkspaceSnapshot,
   type AgentDatabase,
   type AgentInfo,
@@ -88,7 +89,7 @@ export type MessageRole = 'system' | 'user' | 'assistant' | 'tool' | 'tag';
 export interface ToolResult {
   content: string;
   failed: boolean;
-  images?: UserImage[];
+  media?: Media[];
 }
 export interface ConversationEntry {
   key: string;
@@ -100,7 +101,7 @@ export interface ConversationEntry {
   content: string;
   toolCalls: ToolCall[];
   failed: boolean;
-  images?: UserImage[];
+  media?: Media[];
   timestamp: number;
   kind: string;
   payload: unknown;
@@ -256,7 +257,7 @@ function decodeMessage(
   | 'content'
   | 'toolCalls'
   | 'failed'
-  | 'images'
+  | 'media'
   | 'toolCallId'
   | 'toolName'
   | 'tag'
@@ -270,7 +271,7 @@ function decodeMessage(
         content: message.content,
         toolCalls: [],
         failed: false,
-        images: message.type === 'user' ? message.data : undefined,
+        media: message.type === 'user' ? message.data : undefined,
         toolCallId: null,
         toolName: null,
         tag: normalizeTag(message.tag),
@@ -293,7 +294,7 @@ function decodeMessage(
         content: message.content,
         toolCalls: [],
         failed: message.failed,
-        images: message.data,
+        media: message.data,
         toolCallId: message.tool_call_id,
         toolName: message.tool_name,
         tag: normalizeTag(message.tag),
@@ -384,7 +385,7 @@ function mergeToolResults(entries: ConversationEntry[]): ConversationEntry[] {
       batch.toolResults.set(entry.toolCallId, {
         content: entry.content,
         failed: entry.failed,
-        images: entry.images,
+        media: entry.media,
       });
     } else merged.push(entry);
   }
@@ -2055,15 +2056,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       pendingContinueAgents.delete(target.agent);
     }
   }
-  async function sendMessage(content: string, images: UserImage[] = []): Promise<true> {
-    if (!content.trim() && !images.length) throw new Error(t('Message is empty'));
+  async function sendMessage(content: string, media: Media[] = []): Promise<true> {
+    if (!content.trim() && !media.length) throw new Error(t('Message is empty'));
     const target = currentTarget()!;
     if (!selectedAgentState.value?.model)
       throw new Error(t('Select an active model before sending messages'));
     const message: RequestAgentMessage = {
       type: 'user',
       content: content.trim(),
-      data: images.map(({ media_type, data }) => ({ media_type, data })),
+      data: wireMedia(media),
     };
     const result = await request(
       {

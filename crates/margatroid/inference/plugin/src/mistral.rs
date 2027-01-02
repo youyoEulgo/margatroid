@@ -128,8 +128,9 @@ impl Mistral<ChatCompletionsRequest> {
     }
     pub(crate) fn process_request(
         &self,
-        request: ChatCompletionsRequest,
+        mut request: ChatCompletionsRequest,
     ) -> Result<ProviderHttpRequest> {
+        request.restrict_media(types::Vendor::Mistral);
         let mut source = Source::new(
             "mistral",
             "chat_completions",
@@ -159,7 +160,7 @@ impl Mistral<ChatCompletionsRequest> {
                 _ => None,
             })
             .collect::<std::collections::HashSet<_>>();
-        let mut tool_images: HashMap<String, Vec<UserPart>> = HashMap::new();
+        let mut tool_media: HashMap<String, Vec<UserPart>> = HashMap::new();
         for msg in &request.messages {
             if let ChatMessage::Other(v) = &msg.message {
                 if v["role"] == "user" && tool_sources.contains(&msg.source_index) {
@@ -180,14 +181,24 @@ impl Mistral<ChatCompletionsRequest> {
                             let url = p["image_url"]["url"]
                                 .as_str()
                                 .ok_or_else(|| invalid("invalid tool image"))?;
-                            tool_images
+                            tool_media
                                 .entry(id.clone())
                                 .or_default()
                                 .push(UserPart::ImageUrl {
                                     image_url: url.into(),
                                 });
+                        } else if p["type"] == "text" {
+                            let id = current
+                                .as_ref()
+                                .ok_or_else(|| invalid("tool text missing call association"))?;
+                            tool_media
+                                .entry(id.clone())
+                                .or_default()
+                                .push(UserPart::Text {
+                                    text: str_field(p, "text")?.to_owned(),
+                                });
                         } else {
-                            return Err(invalid("unexpected synthetic tool image content"));
+                            return Err(invalid("unexpected synthetic tool media content"));
                         }
                     }
                 }
@@ -266,7 +277,7 @@ impl Mistral<ChatCompletionsRequest> {
                             text.into()
                         };
                         let mut parts = vec![UserPart::Text { text }];
-                        parts.extend(tool_images.remove(id).unwrap_or_default());
+                        parts.extend(tool_media.remove(id).unwrap_or_default());
                         messages.push(WireMessage::Tool {
                             tool_call_id: ids.get(id)?,
                             name,
@@ -953,7 +964,7 @@ mod tests {
         InferenceMessage::User {
             extension: None,
             content: "hello".into(),
-            images: vec![],
+            data: vec![],
         }
     }
     fn adapter(config: Option<&Value>) -> Mistral<ChatCompletionsRequest> {
@@ -1031,7 +1042,7 @@ mod tests {
                 extension: None,
                 call_id: "original-call-id".into(),
                 content: "failed output".into(),
-                images: vec![inference_core::InferenceImage {
+                data: vec![inference_core::InferenceMedia {
                     media_type: "image/png".into(),
                     data: "iVBORw0KGgo=".into(),
                 }],
@@ -1308,7 +1319,7 @@ mod tests {
                 extension: None,
                 call_id: id.into(),
                 content: text.into(),
-                images: vec![inference_core::InferenceImage {
+                data: vec![inference_core::InferenceMedia {
                     media_type: "image/png".into(),
                     data: "iVBORw0KGgo=".into(),
                 }],

@@ -976,8 +976,8 @@ fn result_images_are_validated_by_the_core_across_the_runner_protocol() {
     fixture.tool("image", "function execute(args, binding) margatroid.task:return_result({ok=true,content='image',images={{media_type='image/png',data='iVBORw0KGgo='}}}); margatroid.task:finish(margatroid.task.self) end");
     let reply = fixture.execute("image", "image", json!({}));
     let result = fixture.response(reply).unwrap();
-    assert_eq!(result.images.len(), 1);
-    assert_eq!(result.images[0].media_type, "image/png");
+    assert_eq!(result.data.len(), 1);
+    assert_eq!(result.data[0].media_type, "image/png");
     fixture.removed("image");
     fixture.tool("invalid-image", "function execute() margatroid.task:return_result({ok=true,content='image',images={{media_type='image/png',data='eA=='}}}) end");
     let reply = fixture.execute("invalid-image", "invalid-image", json!({}));

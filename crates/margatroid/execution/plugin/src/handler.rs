@@ -1,14 +1,14 @@
 use address::Address;
 use agent_core::{Agent, AgentState};
-use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
-use sekaio::{Entity, World};
 use execution_core::*;
 use futures_util::FutureExt;
 use inference_core::{
     AgentInferenceConfig, InferenceMessage, InferenceRequest, InferenceResponse, InferenceToolCall,
 };
 use lua_runtime_core::DriverLuaVm;
-use margatroid_message::{AgentMessage, Media, MessageSequence, TokenUsage, ToolCall};
+use margatroid_message::{AgentMessage, MessageSequence, TokenUsage, ToolCall};
+use sekaio::runtime::{RuntimeEventSender, WorldEventExt};
+use sekaio::{Entity, World};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -262,15 +262,6 @@ fn typed_calls(
         .collect()
 }
 
-fn inference_images(data: Vec<Media>) -> Vec<inference_core::InferenceImage> {
-    data.into_iter()
-        .map(|image| inference_core::InferenceImage {
-            media_type: image.media_type,
-            data: image.data,
-        })
-        .collect()
-}
-
 fn project_message(message: AgentMessage) -> Result<InferenceMessage, MessageFailure> {
     Ok(match message {
         AgentMessage::System {
@@ -284,7 +275,7 @@ fn project_message(message: AgentMessage) -> Result<InferenceMessage, MessageFai
         } => InferenceMessage::User {
             content,
             extension,
-            images: inference_images(data),
+            data,
         },
         AgentMessage::Assistant {
             reasoning,
@@ -322,7 +313,7 @@ fn project_message(message: AgentMessage) -> Result<InferenceMessage, MessageFai
                 call_id: tool_call_id,
                 content,
                 extension,
-                images: inference_images(data),
+                data,
                 failed,
             }
         }
@@ -549,7 +540,7 @@ async fn message_tool_reply(
     (call, receiver, fallback): PendingTool,
 ) -> Result<AgentMessage, MessageFailure> {
     use tool_core::ToolErrorKind::*;
-    let (content, images, failed) = match (receiver, fallback) {
+    let (content, data, failed) = match (receiver, fallback) {
         (None, Some(message)) => (message, Vec::new(), true),
         (Some(receiver), None) => match receiver.await {
             Ok(Ok(response)) => {
@@ -561,7 +552,7 @@ async fn message_tool_reply(
                         "tool response association does not match request",
                     ));
                 }
-                (response.content, response.images, response.failed)
+                (response.content, response.data, response.failed)
             }
             Ok(Err(failure)) => match failure.kind {
                 TaskMissing if failure.is_missing_target() => {
@@ -597,13 +588,7 @@ async fn message_tool_reply(
         tool_call_id: call.id,
         tool_name: call.name,
         content,
-        data: images
-            .into_iter()
-            .map(|image| Media {
-                media_type: image.media_type,
-                data: image.data,
-            })
-            .collect(),
+        data,
         failed,
     })
 }
@@ -620,6 +605,7 @@ fn tool_batch_prefix() -> String {
 #[cfg(test)]
 mod invocation_tests {
     use super::*;
+    use margatroid_message::Media;
     use serde_json::json;
     fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         value.lock().unwrap()
@@ -723,7 +709,7 @@ mod invocation_tests {
         assert_eq!(request.turn.as_deref(), Some("turn"));
         assert_eq!(request.tag, Some(json!({"token":1})));
         assert!(
-            matches!(request.messages.as_slice(), [InferenceMessage::User { images, extension: Some(ext), .. }] if images[0].data == "abc" && ext == &tag)
+            matches!(request.messages.as_slice(), [InferenceMessage::User { data, extension: Some(ext), .. }] if data[0].data == "abc" && ext == &tag)
         );
         let response = InferenceResponse {
             reasoning: Some("reason".into()),
@@ -846,7 +832,7 @@ mod invocation_tests {
                 call_id: "a".into(),
                 alias: "lookup".into(),
                 content: "done".into(),
-                images: vec![],
+                data: vec![],
                 failed: false,
             }))
             .unwrap();

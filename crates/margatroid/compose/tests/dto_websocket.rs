@@ -554,7 +554,7 @@ fn abort_control_runs_next_frame_freezes_inference_and_only_cancels_unreturned_t
         call_id: "background-call".into(),
         alias: "bash".into(),
         content: "started".into(),
-        images: vec![],
+        data: vec![],
         failed: false,
     }))
     .unwrap();
@@ -1162,7 +1162,7 @@ fn explicit_tool_reply_keeps_request_identity_and_invalid_input_never_echoes_sec
             alias,
             call_id,
             content: "old-private-result".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
         }))
         .unwrap();
@@ -2299,7 +2299,7 @@ fn aborting_user_turn_preserves_free_inference_and_free_pending_tool() {
         call_id: "free-call".into(),
         alias: "free-tool".into(),
         content: "done".into(),
-        images: vec![],
+        data: vec![],
         failed: false,
     }))
     .unwrap();
@@ -2798,7 +2798,7 @@ fn complete_driver(
             call_id: "driver-task".into(),
             alias: "driver".into(),
             content: "started".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
         }))
         .unwrap();
@@ -3176,7 +3176,7 @@ fn registered_and_new_starts_dispatch_actual_path_requests_and_duplicate_new_is_
             alias: "driver".into(),
             content: "ready".into(),
             failed: false,
-            images: vec![],
+            data: vec![],
         }))
         .unwrap();
     assert_eq!(
@@ -3229,7 +3229,7 @@ fn registered_and_new_starts_dispatch_actual_path_requests_and_duplicate_new_is_
             alias: "driver".into(),
             content: "returned".into(),
             failed: false,
-            images: vec![],
+            data: vec![],
         }))
         .unwrap();
     assert_eq!(h.next(&mut socket, |v| v["id"] == "new")["success"], true);

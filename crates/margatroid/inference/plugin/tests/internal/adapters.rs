@@ -7,7 +7,7 @@ fn domain() -> DomainRequest {
         messages: vec![
             InferenceMessage::User {
                 content: "prompt".into(),
-                images: vec![],
+                data: vec![],
 
                 extension: None,
             },
@@ -293,7 +293,7 @@ fn responses_reject_unsigned_reasoning_only_without_touching_domain() {
         };
         input.messages.push(InferenceMessage::User {
             content: "continue".into(),
-            images: vec![],
+            data: vec![],
             extension: None,
         });
         let original = input.clone();
@@ -330,14 +330,14 @@ fn responses_keep_visible_text_and_tool_pairs_even_with_reasoning_or_empty_conte
         InferenceMessage::Tool {
             call_id: "call-1".into(),
             content: "tool output".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
 
             extension: None,
         },
         InferenceMessage::User {
             content: "continue".into(),
-            images: vec![],
+            data: vec![],
 
             extension: None,
         },
@@ -403,21 +403,21 @@ fn other_vendor_rejections_are_after_common_conversion_not_domain_admission() {
 
 #[test]
 fn domain_media_serializes_once_under_data_without_provider_fields() {
-    let image = inference_core::InferenceImage {
+    let image = inference_core::InferenceMedia {
         media_type: "image/png".into(),
         data: "bytes".into(),
     };
     for message in [
         InferenceMessage::User {
             content: "user".into(),
-            images: vec![image.clone()],
+            data: vec![image.clone()],
 
             extension: None,
         },
         InferenceMessage::Tool {
             call_id: "call".into(),
             content: "result".into(),
-            images: vec![image],
+            data: vec![image],
             failed: false,
 
             extension: None,
@@ -449,7 +449,7 @@ fn request_body_has_no_hidden_local_text_limit() {
     let mut input = domain();
     input.messages[0] = InferenceMessage::User {
         content: "x".repeat(17 * 1024 * 1024),
-        images: vec![],
+        data: vec![],
 
         extension: None,
     };
@@ -588,12 +588,12 @@ fn opaque_extensions_reach_each_concrete_api_without_native_field_injection() {
             },
             InferenceMessage::User {
                 content: "first".into(),
-                images: vec![],
+                data: vec![],
                 extension: None,
             },
             InferenceMessage::User {
                 content: "second".into(),
-                images: vec![],
+                data: vec![],
                 extension: None,
             },
             InferenceMessage::Assistant {
@@ -701,7 +701,7 @@ fn responses_split_items_and_media_projection_keep_source_extensions() {
         InferenceMessage::Tool {
             call_id: "call".into(),
             content: "result".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
             extension: Some(extension.clone()),
         },
@@ -952,4 +952,108 @@ fn chat_reasoning_uses_the_first_nonempty_field_for_capture_and_replay() {
         assert_eq!(body["messages"][1][field], "keep");
         assert!(!body["messages"][1].to_string().contains("ignored"));
     }
+}
+
+#[test]
+fn inline_media_is_specialized_for_users_and_tool_results_without_changing_history() {
+    let media = [
+        ("audio/wav", "UklGRgQAAABXQVZF"),
+        ("video/mp4", "AAAAEGZ0eXBpc29t"),
+        ("application/pdf", "JVBERi0xLjcK"),
+    ]
+    .map(|(mime, data)| InferenceMedia {
+        media_type: mime.into(),
+        data: data.into(),
+    })
+    .to_vec();
+    let mut request = domain();
+    request.messages = vec![
+        InferenceMessage::User {
+            content: "inspect".into(),
+            data: media.clone(),
+            extension: None,
+        },
+        InferenceMessage::Assistant {
+            reasoning: None,
+            content: None,
+            extension: None,
+            tool_calls: vec![InferenceToolCall {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                arguments: json!({}),
+            }],
+        },
+        InferenceMessage::Tool {
+            call_id: "call-1".into(),
+            content: "loaded".into(),
+            data: media.clone(),
+            failed: false,
+            extension: None,
+        },
+    ];
+    let send = |vendor, format| {
+        let adapter = adapter(vendor, format);
+        let wire = adapter
+            .process_request(adapter.encode(request.clone()).unwrap())
+            .unwrap();
+        serde_json::from_slice::<Value>(&wire.body).unwrap()
+    };
+    let chat = send(Vendor::OpenRouter, ApiFormat::ChatCompletions);
+    let parts = &chat["messages"][0]["content"];
+    assert_eq!(
+        parts[1],
+        json!({"type":"input_audio","input_audio":{"format":"wav","data":media[0].data}})
+    );
+    assert_eq!(
+        parts[2]["video_url"]["url"],
+        format!("data:video/mp4;base64,{}", media[1].data)
+    );
+    assert_eq!(
+        parts[3]["file"]["file_data"],
+        format!("data:application/pdf;base64,{}", media[2].data)
+    );
+    for i in 0..3 {
+        assert_eq!(
+            chat["messages"][3]["content"][i * 2]["text"],
+            "tool_call_id: call-1"
+        );
+        assert_eq!(chat["messages"][3]["content"][i * 2 + 1], parts[i + 1]);
+    }
+    let openai = send(Vendor::OpenAi, ApiFormat::ChatCompletions);
+    assert_eq!(openai["messages"][0]["content"][2]["type"], "text");
+    assert!(!openai.to_string().contains(&media[1].data));
+    let responses = send(Vendor::OpenAi, ApiFormat::Responses);
+    for input in [
+        &responses["input"][0]["content"],
+        &responses["input"][2]["output"],
+    ] {
+        assert_eq!(
+            input[1]["audio_url"],
+            format!("data:audio/wav;base64,{}", media[0].data)
+        );
+        assert_eq!(input[2]["type"], "input_text");
+        assert_eq!(input[3]["type"], "input_file");
+    }
+    let anthropic = send(Vendor::Anthropic, ApiFormat::Messages);
+    for parts in [
+        &anthropic["messages"][0]["content"],
+        &anthropic["messages"][2]["content"][0]["content"],
+    ] {
+        assert_eq!(parts[1]["type"], "text");
+        assert_eq!(parts[2]["type"], "text");
+        assert_eq!(parts[3]["type"], "document");
+        assert_eq!(parts[3]["source"]["data"], media[2].data);
+    }
+    for format in [
+        ApiFormat::ChatCompletions,
+        ApiFormat::Messages,
+        ApiFormat::Responses,
+    ] {
+        let body = send(Vendor::DeepSeek, format).to_string();
+        assert!(body.contains("Attachment not sent"));
+        for item in &media {
+            assert!(!body.contains(&item.data));
+        }
+    }
+    assert_eq!(chat, send(Vendor::OpenRouter, ApiFormat::ChatCompletions));
 }

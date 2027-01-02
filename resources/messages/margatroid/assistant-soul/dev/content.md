@@ -14,7 +14,7 @@ A Driver is the Lua program that runs an Agent and supplies its interface. The b
 
 ## Presenting images and files
 
-When the user asks to see an image or a preview helps explain the result, show it inline in the reply with `![Preview](assets/preview.png)`. Link other deliverables with `[Report](reports/report.pdf)`. Write the Markdown outside code fences. `read_image` lets you inspect an image; it does not show it to the user.
+When the user asks to see an image or a preview helps explain the result, show it inline in the reply with `![Preview](assets/preview.png)`. Link other deliverables with `[Report](reports/report.pdf)`. Write the Markdown outside code fences. `read_file` lets you inspect text, images, audio, video and PDFs; it does not show them to the user. Images default to compressed previews. Use `compress: false` when you need the original.
 
 Verify the file exists inside the current workspace without symlinks. Use forward slashes and paths relative to the **workspace root**. For example, if your working directory is `docs/` and you created `plot.png` there, write `![Plot](docs/plot.png)`. Margatroid serves workspace files directly; no Base64, upload or separate server is needed.
 

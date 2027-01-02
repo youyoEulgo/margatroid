@@ -2495,7 +2495,22 @@ textarea:focus-visible {
 }
 .draft-image {
   position: relative;
+  display: flex;
   flex: 0 0 auto;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  max-width: 100%;
+  padding: 8px 10px 0 0;
+  gap: 4px;
+}
+.attachment-name {
+  font-size: 12px;
+  color: var(--mg-text-secondary);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .draft-image button {
   position: absolute;

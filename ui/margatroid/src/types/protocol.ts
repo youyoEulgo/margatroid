@@ -1,3 +1,5 @@
+import { validMedia } from '@/lib/media';
+
 export interface WorkspaceRef {
   id: string;
   name: string;
@@ -54,7 +56,7 @@ export interface ToolCall {
   tool_name: string;
   arguments: string;
 }
-export interface UserImage {
+export interface Media {
   media_type: string;
   data: string;
 }
@@ -66,7 +68,7 @@ interface AgentMessageBase {
 export type BasicAgentMessage = AgentMessageBase &
   (
     | { type: 'system'; content: string }
-    | { type: 'user'; content: string; data?: UserImage[] }
+    | { type: 'user'; content: string; data?: Media[] }
     | {
         type: 'assistant';
         request_id?: string | null;
@@ -78,7 +80,7 @@ export type BasicAgentMessage = AgentMessageBase &
       }
     | {
         type: 'tool_call';
-        data?: UserImage[];
+        data?: Media[];
         tool_call_id: string;
         tool_name: string;
         content: string;
@@ -695,7 +697,7 @@ const logRecord = (v: unknown): boolean =>
   nullableString(v.origin) &&
   nullableString(v.raw_error) &&
   nullableString(v.traceback);
-function images(value: unknown): boolean {
+function mediaList(value: unknown): boolean {
   return (
     value === undefined ||
     (Array.isArray(value) &&
@@ -703,13 +705,7 @@ function images(value: unknown): boolean {
         (image) =>
           isRecord(image) &&
           Object.keys(image).every((key) => key === 'media_type' || key === 'data') &&
-          ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(
-            String(image.media_type),
-          ) &&
-          string(image.data) &&
-          image.data.length > 0 &&
-          image.data.length % 4 === 0 &&
-          /^[A-Za-z0-9+/]+={0,2}$/.test(image.data),
+          validMedia(image.media_type, image.data),
       ))
   );
 }
@@ -757,7 +753,7 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
         messageBase(value, ['type', 'content', 'created_at_ms', 'data', 'tag', 'extension']) &&
         optionalCreatedAt(value.created_at_ms) &&
         string(value.content) &&
-        images(value.data)
+        mediaList(value.data)
       );
     case 'assistant':
       return (
@@ -785,7 +781,7 @@ export function isBasicAgentMessage(value: unknown): value is BasicAgentMessage 
         string(value.tool_call_id) &&
         string(value.tool_name) &&
         typeof value.failed === 'boolean' &&
-        images(value.data)
+        mediaList(value.data)
       );
     default:
       return false;

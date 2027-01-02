@@ -468,7 +468,7 @@ mod tests {
                 },
                 InferenceMessage::User {
                     content: "hello".into(),
-                    images: vec![],
+                    data: vec![],
                     extension: None,
                 },
             ],

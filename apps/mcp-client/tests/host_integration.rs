@@ -427,7 +427,7 @@ mod linux {
             assert_eq!(serde_json::from_str::<Value>(second).unwrap(), value);
         }
         let image = json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="});
-        let audio = json!({"type":"audio","mimeType":"audio/wav","data":"YXVkaW8="});
+        let audio = json!({"type":"audio","mimeType":"audio/wav","data":"UklGRgQAAABXQVZF"});
         let resource = json!({"type":"resource_link","uri":"example://resource","name":"extra"});
         let reply = f.execute("mixed-content", "format_echo", json!({"result_case":{
             "content":[{"type":"text","text":"independent explanation"},{"type":"text","text":mirror},image,audio,resource],
@@ -436,14 +436,15 @@ mod linux {
         let response = f.response(reply).unwrap();
         assert!(!response.failed);
         let lines: Vec<_> = response.content.lines().collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "independent explanation");
-        assert_eq!(serde_json::from_str::<Value>(lines[1]).unwrap(), audio);
-        assert_eq!(serde_json::from_str::<Value>(lines[2]).unwrap(), resource);
-        assert_eq!(serde_json::from_str::<Value>(lines[3]).unwrap(), structured);
-        assert_eq!(response.images.len(), 1);
-        assert_eq!(response.images[0].media_type, "image/png");
-        assert_eq!(response.images[0].data, image["data"]);
+        assert_eq!(serde_json::from_str::<Value>(lines[1]).unwrap(), resource);
+        assert_eq!(serde_json::from_str::<Value>(lines[2]).unwrap(), structured);
+        assert_eq!(response.data.len(), 2);
+        assert_eq!(response.data[1].media_type, "audio/wav");
+        assert_eq!(response.data[1].data, audio["data"]);
+        assert_eq!(response.data[0].media_type, "image/png");
+        assert_eq!(response.data[0].data, image["data"]);
         let reply = f.execute("failed-mirror", "format_echo", json!({"result_case":{
             "content":[{"type":"text","text":mirror}],"structuredContent":structured,"isError":true
         }}));

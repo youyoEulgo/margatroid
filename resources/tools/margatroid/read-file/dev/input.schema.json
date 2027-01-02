@@ -6,20 +6,44 @@
     "path": {
       "type": "string",
       "minLength": 1,
-      "description": "Absolute path or project-root-relative path of the UTF-8 text file to read. Maximum file size: 16 MiB."
+      "description": "Absolute or project-root-relative file path. Text files: up to 16 MiB."
     },
     "offset": {
       "type": "integer",
       "minimum": 1,
       "default": 1,
-      "description": "One-based first line to return. Defaults to 1."
+      "description": "Text only. One-based first line to return. Defaults to 1."
     },
     "limit": {
       "type": "integer",
       "minimum": 1,
       "maximum": 10000,
       "default": 2000,
-      "description": "Maximum number of lines to return. Defaults to 2000. Selected numbered output must fit within 256 KiB."
+      "description": "Text only. Maximum number of lines to return. Defaults to 2000. Selected numbered output must fit within 256 KiB."
+    },
+    "compress": {
+      "type": "boolean",
+      "default": true,
+      "description": "Images only. Set false to attach original bytes without decoding or compression."
+    },
+    "max_dimension": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1280,
+      "description": "Maximum preview side in pixels, preserving aspect ratio; small images are never enlarged. Raise this for fine details."
+    },
+    "quality": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 80,
+      "description": "Initial JPEG quality for opaque images; lowered to at most 70 then 60 before reducing dimensions. Transparent images preserve alpha as lossless WebP."
+    },
+    "target_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 307200,
+      "description": "Desired maximum encoded preview bytes. Increase to preserve more detail; dimensions shrink further if encoding alone cannot fit. An impossible target fails explicitly."
     }
   },
   "required": [

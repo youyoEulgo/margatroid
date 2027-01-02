@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRenderer, h, markRaw, nextTick } from 'vue';
 import '../lib/conversationDisplay.test';
+import '../lib/media.test';
 import '../i18n/locale.test';
 import '../lib/confirm.test';
 import '../components/confirmDialog.test';
@@ -65,10 +66,9 @@ import {
   parseAgentPackageInfo,
 } from '../lib/agentPackage';
 import {
-  validateImageBudget,
-  wireImages,
+  wireMedia,
   imageMediaType,
-  importImage,
+  importMedia,
 } from '../lib/images';
 
 const workspace = '/demo';
@@ -1142,13 +1142,13 @@ test('Driver UI documents inline entry assets and inject the selected agent', as
 
 test('images keep wire-only metadata and reject unsupported formats or excessive budgets', async () => {
   const image = { media_type: 'image/png', data: 'iVBORw0KGgo=', name: 'private.png', size: 8 };
-  assert.deepEqual(wireImages([image]), [{ media_type: image.media_type, data: image.data }]);
+  assert.deepEqual(wireMedia([image]), [{ media_type: image.media_type, data: image.data }]);
   assert.equal(imageMediaType(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])), 'image/png');
   assert.equal(imageMediaType(new TextEncoder().encode('<svg/>')), null);
-  validateImageBudget(Array(8).fill(2 * 1024 * 1024));
-  assert.throws(() => validateImageBudget(Array(9).fill(1)), /8 images/);
+  wireMedia(Array(8).fill(image));
+  assert.throws(() => wireMedia(Array(9).fill(image)), /8 attachments/);
   await assert.rejects(
-    importImage(new File(['<svg/>'], 'fake.png', { type: 'image/png' })),
+    importMedia(new File(['<svg/>'], 'fake.png', { type: 'image/png' })),
     /PNG, JPEG, GIF or WebP/,
   );
   assert.equal(isAgentMessage({ type: 'user', content: '', data: [{ media_type: 'image/svg+xml', data: 'abcd' }] }), false);
@@ -1156,8 +1156,8 @@ test('images keep wire-only metadata and reject unsupported formats or excessive
 
 test('media and tool formatting retain structured data', async () => {
   const image = { media_type: 'image/png', data: 'YWJj', local: 'not wire' };
-  assert.deepEqual(wireImages([image]), [{ media_type: image.media_type, data: image.data }]);
-  assert.throws(() => validateImageBudget(Array(9).fill(1)), /8/);
+  assert.deepEqual(wireMedia([image]), [{ media_type: image.media_type, data: image.data }]);
+  assert.throws(() => wireMedia(Array(9).fill(image)), /8/);
   assert.ok(formatToolPayload({ hello: 'world' }).includes('hello'));
 });
 
@@ -2146,7 +2146,11 @@ test('reconnect rejects in-flight evaluate and requeries the view after state', 
 test('sendMessage sends one named user frame without wake or MCL wrappers', async () => {
   const e = await setup();
   try {
-    const pending = e.store.sendMessage('hello', [{ media_type: 'image/png', data: 'YWJj' }]);
+    await assert.rejects(e.store.sendMessage('', [{ media_type: 'text/html', data: 'YWJj' }]), /Invalid attachment/);
+    const pending = e.store.sendMessage('hello', [
+      { media_type: 'image/png', data: 'YWJj' },
+      { media_type: 'audio/mpeg', data: 'SUQz', name: 'local.mp3', size: 3 },
+    ]);
     const wire = e.sent.at(-1)!;
     assert.equal(wire.type, 'agent.message.send');
     assert.deepEqual(wire.message, {
@@ -2155,7 +2159,10 @@ test('sendMessage sends one named user frame without wake or MCL wrappers', asyn
         {
           type: 'user',
           content: 'hello',
-          data: [{ media_type: 'image/png', data: 'YWJj' }],
+          data: [
+            { media_type: 'image/png', data: 'YWJj' },
+            { media_type: 'audio/mpeg', data: 'SUQz' },
+          ],
         },
       ],
     });

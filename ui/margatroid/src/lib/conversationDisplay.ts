@@ -9,7 +9,7 @@ export type DisplayMessage = ConversationEntry & { tagGroup?: TagGroupInfo };
 export type TranscriptRowKind =
   | 'delegation'
   | 'alarm'
-  | 'images'
+  | 'media'
   | 'thinking'
   | 'content'
   | 'error'
@@ -209,7 +209,7 @@ export function buildTranscriptRows(messages: readonly DisplayMessage[]): Transc
         });
         continue;
       }
-      if (message.images?.length) push('images');
+      if (message.media?.length) push('media');
       if (messageHasContent(message)) push('content');
       if (messageShowsMeta(message)) push('meta');
       continue;

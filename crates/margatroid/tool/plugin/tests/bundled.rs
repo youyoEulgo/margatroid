@@ -291,7 +291,7 @@ impl Fixture {
             Ok(response) => {
                 assert_eq!(response.call_id, format!("call-{id}"));
                 assert_eq!(response.alias, alias);
-                assert!(response.images.is_empty());
+                assert!(response.data.is_empty());
                 response.failed
             }
             Err(error) => {
@@ -478,13 +478,13 @@ fn all_supported_image_formats_return_previews_and_reject_bad_inputs() {
         let bytes = real_image_bytes(format);
         let path = f.root.path().join(name);
         std::fs::write(&path, &bytes).unwrap();
-        let result = f.call("read-image", json!({"path":name}));
+        let result = f.call("read-file", json!({"path":name}));
         assert!(!result.failed, "{}", result.content);
-        assert_eq!(result.images.len(), 1);
-        assert_eq!(result.images[0].media_type, "image/jpeg");
+        assert_eq!(result.data.len(), 1);
+        assert_eq!(result.data[0].media_type, "image/jpeg");
         use base64::Engine;
         let preview = base64::engine::general_purpose::STANDARD
-            .decode(&result.images[0].data)
+            .decode(&result.data[0].data)
             .unwrap();
         assert_eq!(image::load_from_memory(&preview).unwrap().width(), 20);
         assert_eq!(image::load_from_memory(&preview).unwrap().height(), 10);
@@ -500,19 +500,138 @@ fn all_supported_image_formats_return_previews_and_reject_bad_inputs() {
         ("corrupt.png", b"\x89PNG\r\n\x1a\nfixture".as_slice()),
     ] {
         std::fs::write(f.root.path().join(name), bytes).unwrap();
-        assert!(f.fails("read-image", json!({"path":name})));
+        assert!(f.fails("read-file", json!({"path":name})));
     }
     let file = std::fs::File::create(f.root.path().join("huge.png")).unwrap();
     file.set_len(5 * 1024 * 1024 + 1).unwrap();
-    assert!(f.fails("read-image", json!({"path":"huge.png"})));
+    assert!(f.fails("read-file", json!({"path":"huge.png"})));
 }
 
 #[test]
-fn image_source_larger_than_five_mib_is_compressed_before_delivery() {
+fn read_file_detects_image_signatures_and_can_skip_preview_generation() {
+    use base64::Engine;
+    let mut f = Fixture::new();
+    for (format, mime) in [
+        (image::ImageFormat::Png, "image/png"),
+        (image::ImageFormat::Jpeg, "image/jpeg"),
+        (image::ImageFormat::Gif, "image/gif"),
+        (image::ImageFormat::WebP, "image/webp"),
+    ] {
+        let bytes = real_image_bytes(format);
+        std::fs::write(f.root.path().join("picture.bin"), &bytes).unwrap();
+        let raw = f.call(
+            "read-file",
+            json!({"path":"picture.bin", "compress":false, "target_bytes":1}),
+        );
+        assert!(!raw.failed, "{}", raw.content);
+        assert_eq!(raw.data.len(), 1);
+        assert_eq!(raw.data[0].media_type, mime);
+        assert_eq!(
+            raw.data[0].data,
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        );
+    }
+    let preview = f.call(
+        "read-file",
+        json!({"path":"picture.bin", "max_dimension":8}),
+    );
+    assert!(!preview.failed, "{}", preview.content);
+    assert_eq!(preview.data[0].media_type, "image/jpeg");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&preview.data[0].data)
+        .unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 8);
+}
+
+#[test]
+fn read_file_attaches_other_media_unchanged_by_extension() {
+    use base64::Engine;
+    let mut f = Fixture::new();
+    for (name, mime, bytes) in [
+        ("sound.MP3", "audio/mpeg", b"ID3\x04\x00\xff".as_slice()),
+        ("frame.mp3", "audio/mpeg", b"\xff\xe0"),
+        ("sound.wav", "audio/wav", b"RIFF\x04\0\0\0WAVE"),
+        ("sound.ogg", "audio/ogg", b"OggS\0"),
+        ("sound.flac", "audio/flac", b"fLaC\0"),
+        ("sound.m4a", "audio/mp4", b"\0\0\0\x10ftypM4A "),
+        ("clip.mp4", "video/mp4", b"\0\0\0\x10ftypisom"),
+        ("clip.webm", "video/webm", b"\x1a\x45\xdf\xa3"),
+        ("clip.mov", "video/quicktime", b"\0\0\0\x10ftypqt  "),
+        ("movie.mov", "video/quicktime", b"\0\0\0\x10moov"),
+        ("data.mov", "video/quicktime", b"\0\0\0\x10mdat"),
+        ("report.pdf", "application/pdf", b"%PDF-1.7\n"),
+    ] {
+        std::fs::write(f.root.path().join(name), bytes).unwrap();
+        let result = f.call("read-file", json!({"path":name}));
+        assert!(!result.failed, "{}", result.content);
+        assert_eq!(result.data.len(), 1);
+        assert_eq!(result.data[0].media_type, mime);
+        assert_eq!(
+            result.data[0].data,
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        );
+    }
+}
+
+#[test]
+fn read_file_returns_normal_tool_failures_for_bad_media_headers() {
+    let mut f = Fixture::new();
+    for (name, bytes) in [
+        ("short.mp3", b"\xff".as_slice()),
+        ("bad.mp3", b"\xff\xdf"),
+        ("bad.wav", b"RIFF\0\0\0\0XXXX"),
+        ("bad.ogg", b"Ogg"),
+        ("bad.flac", b"FLAC"),
+        ("bad.m4a", b"ftyp"),
+        ("bad.mp4", b"\0\0\0\x10moov"),
+        ("bad.mov", b"\0\0\0\x10xxxx"),
+        ("bad.webm", b"\x1a\x45\xdf"),
+        ("bad.pdf", b"%PDF"),
+        ("bad.png", b"not an image"),
+    ] {
+        std::fs::write(f.root.path().join(name), bytes).unwrap();
+        let result = f.call("read-file", json!({"path":name, "compress":false}));
+        assert!(result.failed, "{name}");
+        assert!(result.data.is_empty());
+        assert!(result.content.contains("MIME type"), "{}", result.content);
+    }
+}
+
+#[test]
+fn read_file_accepts_exactly_ten_mib_of_base64() {
+    let mut f = Fixture::new();
+    let mut bytes = vec![0; 10 * 1024 * 1024 / 4 * 3];
+    bytes[..5].copy_from_slice(b"%PDF-");
+    std::fs::write(f.root.path().join("exact.pdf"), bytes).unwrap();
+    let result = f.call("read-file", json!({"path":"exact.pdf"}));
+    assert!(!result.failed, "{}", result.content);
+    assert_eq!(result.data[0].data.len(), 10 * 1024 * 1024);
+}
+
+#[test]
+fn read_file_rejects_raw_media_one_byte_over_base64_budget() {
+    let mut f = Fixture::new();
+    for (name, compress) in [("clip.mp4", true), ("picture.jpeg", false)] {
+        let file = std::fs::File::create(f.root.path().join(name)).unwrap();
+        file.set_len(10 * 1024 * 1024 / 4 * 3 + 1).unwrap();
+        let result = f.call("read-file", json!({"path":name, "compress":compress}));
+        assert!(result.failed);
+        assert!(result.data.is_empty());
+        assert!(
+            result.content.contains("10 MiB Base64"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("ffmpeg"));
+    }
+}
+
+#[test]
+fn image_source_above_raw_attachment_budget_is_compressed_before_delivery() {
     use base64::Engine;
     let mut f = Fixture::new();
     let mut state = 0x12345678u32;
-    let image = image::RgbImage::from_fn(1800, 1200, |_, _| {
+    let image = image::RgbImage::from_fn(2100, 1400, |_, _| {
         let mut values = [0; 3];
         for value in &mut values {
             state ^= state << 13;
@@ -527,14 +646,14 @@ fn image_source_larger_than_five_mib_is_compressed_before_delivery() {
         .write_to(&mut cursor, image::ImageFormat::Png)
         .unwrap();
     let original = cursor.into_inner();
-    assert!(original.len() > 5 * 1024 * 1024);
+    assert!(original.len() > 10 * 1024 * 1024 / 4 * 3);
     let path = f.root.path().join("large-source.png");
     std::fs::write(&path, &original).unwrap();
-    let result = f.call("read-image", json!({"path":"large-source.png"}));
+    let result = f.call("read-file", json!({"path":"large-source.png"}));
     assert!(!result.failed, "{}", result.content);
-    assert_eq!(result.images.len(), 1);
+    assert_eq!(result.data.len(), 1);
     let preview = base64::engine::general_purpose::STANDARD
-        .decode(&result.images[0].data)
+        .decode(&result.data[0].data)
         .unwrap();
     assert!(preview.len() <= 300 * 1024);
     let decoded = image::load_from_memory(&preview).unwrap();
@@ -836,9 +955,9 @@ fn a_real_png_is_prepared_without_depending_on_extension() {
     std::fs::write(f.root.path().join("image.data"), &bytes).unwrap();
     let result = f.call("read-image", json!({"path":"image.data"}));
     assert!(!result.failed, "{}", result.content);
-    assert_eq!(result.images[0].media_type, "image/jpeg");
+    assert_eq!(result.data[0].media_type, "image/jpeg");
     let preview = base64::engine::general_purpose::STANDARD
-        .decode(&result.images[0].data)
+        .decode(&result.data[0].data)
         .unwrap();
     assert_eq!(image::load_from_memory(&preview).unwrap().width(), 20);
     assert_eq!(
@@ -1036,9 +1155,7 @@ fn bundled_file_tools_execute_without_shell_helpers_or_packaged_binaries() {
     )
     .unwrap();
     assert_eq!(
-        f.call("read-image", json!({"path":"tiny.png"}))
-            .images
-            .len(),
+        f.call("read-image", json!({"path":"tiny.png"})).data.len(),
         1
     );
 }
@@ -1315,7 +1432,7 @@ fn task_list_resource_lists_only_returned_tasks_without_consuming_output() {
             call_id: "foreign-call".into(),
             alias: "foreign-tool".into(),
             content: "ready".into(),
-            images: vec![],
+            data: vec![],
             failed: false,
         }))
         .unwrap();

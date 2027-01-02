@@ -23,7 +23,6 @@ import {
   ChevronDown,
   ChevronRight,
   CloudOff,
-  ImagePlus,
   Menu,
   MessageSquare,
   PanelRight,
@@ -54,14 +53,6 @@ import { useTranscript } from "@/lib/transcript";
 import { buildConversationMessages, buildTranscriptNodes } from "@/lib/conversationDisplay";
 import { formatRecordTime } from "@/lib/time";
 import { conversationStatus, syncPayloadLabel } from "@/lib/syncPayload";
-import {
-  IMAGE_ACCEPT,
-  importImage,
-  validateImageBudget,
-  wireImages,
-  type DraftImage,
-} from "@/lib/images";
-
 const store = useWorkbenchStore();
 const {
   endpoint,
@@ -112,21 +103,7 @@ const conversationNodes = computed(() =>
 );
 
 const draft = ref("");
-const draftImages = ref<DraftImage[]>([]);
-const imagePicker = ref<HTMLInputElement | null>(null);
-const uploadMenuOpen = ref(false);
 const composerError = ref("");
-const importingImages = ref(false);
-const dragActive = ref(false);
-const compacting = ref(false);
-const compactNotice = ref("");
-let draftGeneration = 0;
-let pickerGeneration = 0;
-function openImagePicker() {
-  uploadMenuOpen.value = false;
-  pickerGeneration = draftGeneration;
-  imagePicker.value?.click();
-}
 const composerRoute = computed(
   () =>
     `${endpoint.value}:${selectedWorkspace.value?.path}:${selectedAgent.value}`,
@@ -134,16 +111,9 @@ const composerRoute = computed(
 watch(
   composerRoute,
   () => {
-    draftGeneration++;
     draft.value = "";
-    draftImages.value = [];
     composerError.value = "";
-    compactNotice.value = "";
-    importingImages.value = false;
-    submittingMessage.value = false;
-    uploadMenuOpen.value = false;
     modelMenuOpen.value = false;
-    if (imagePicker.value) imagePicker.value.value = "";
   },
   { flush: "sync" },
 );
@@ -152,88 +122,14 @@ const canEditComposer = computed(
     !!selectedWorkspace.value &&
     connectionStatus.value === "online" &&
     stateReady.value &&
-    selectedAgentIdle.value &&
-    !submittingMessage.value &&
-    !compacting.value,
+    selectedAgentIdle.value,
 );
-async function importFiles(files: File[]) {
-  if (!canEditComposer.value || importingImages.value || !files.length) return;
-  const generation = draftGeneration;
-  importingImages.value = true;
-  composerError.value = "";
-  try {
-    validateImageBudget([
-      ...draftImages.value.map((image) => image.size),
-      ...files.map((file) => file.size),
-    ]);
-    const imported: DraftImage[] = [];
-    for (const file of files) imported.push(await importImage(file));
-    if (generation === draftGeneration) draftImages.value.push(...imported);
-  } catch (error) {
-    if (generation === draftGeneration)
-      composerError.value =
-        error instanceof Error ? error.message : t('Image import failed');
-  } finally {
-    if (generation === draftGeneration) importingImages.value = false;
-  }
-}
-function pickImages(event: Event) {
-  const input = event.target as HTMLInputElement;
-  if (pickerGeneration === draftGeneration)
-    void importFiles(Array.from(input.files ?? []));
-  input.value = "";
-}
-function dragHasFiles(event: DragEvent): boolean {
-  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
-}
-
-function dragEnter(event: DragEvent) {
-  if (!dragHasFiles(event) || !canEditComposer.value) return;
-  event.preventDefault();
-  dragActive.value = true;
-}
-
-function dragOver(event: DragEvent) {
-  if (!dragHasFiles(event)) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-}
-
-function dragLeave(event: DragEvent) {
-  if (!dragHasFiles(event)) return;
-  const related = event.relatedTarget as Node | null;
-  if (related && (event.currentTarget as Node | null)?.contains(related))
-    return;
-  dragActive.value = false;
-}
-
-function dropFiles(event: DragEvent) {
-  dragActive.value = false;
-  if (!canEditComposer.value) return;
-  const files = Array.from(event.dataTransfer?.files ?? []).filter((file) =>
-    file.type.startsWith("image/"),
-  );
-  if (files.length) void importFiles(files);
-}
-
-function pasteImages(event: ClipboardEvent) {
-  const files = Array.from(event.clipboardData?.items ?? [])
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-    .map((item) => item.getAsFile())
-    .filter((file): file is File => file !== null);
-  if (!files.length) return;
-  event.preventDefault();
-  void importFiles(files);
-}
-
-const submittingMessage = ref(false);
 const draftInput = ref<HTMLTextAreaElement | null>(null);
 const messageList = ref<HTMLElement | null>(null);
 const conversationPane = ref<HTMLElement | null>(null);
 const composerFooter = ref<HTMLElement | null>(null);
 let composerObserver: ResizeObserver | undefined;
 const toolManager = ref<HTMLElement | null>(null);
-const uploadControl = ref<HTMLElement | null>(null);
 const modelControl = ref<HTMLElement | null>(null);
 const modelMenuOpen = ref(false);
 const toolsOpen = ref(false);
@@ -380,12 +276,6 @@ function closeFloatingOnOutsideClick(event: MouseEvent) {
   )
     toolsOpen.value = false;
   if (
-    uploadMenuOpen.value &&
-    uploadControl.value &&
-    !uploadControl.value.contains(target)
-  )
-    uploadMenuOpen.value = false;
-  if (
     modelMenuOpen.value &&
     modelControl.value &&
     !modelControl.value.contains(target)
@@ -400,7 +290,6 @@ function closeOverlaysOnEscape(event: KeyboardEvent) {
   advancedOpen.value = false;
   modelMenuOpen.value = false;
   toolsOpen.value = false;
-  uploadMenuOpen.value = false;
   sidebarOpen.value = false;
 }
 

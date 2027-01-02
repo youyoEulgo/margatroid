@@ -3,8 +3,8 @@ use std::marker::PhantomData;
 
 use base64::Engine;
 use inference_core::{
-    DomainRequest, InferenceError, InferenceErrorKind, InferenceMessage, InferenceStopReason,
-    InferenceToolCall, InferenceUsage,
+    DomainRequest, InferenceError, InferenceErrorKind, InferenceMedia, InferenceMessage,
+    InferenceStopReason, InferenceToolCall, InferenceUsage,
 };
 use reqwest::{
     header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE},
@@ -130,7 +130,7 @@ pub(crate) struct GoogleFunctionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    parts: Vec<GoogleImagePart>,
+    parts: Vec<GoogleMediaPart>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -140,7 +140,7 @@ pub(crate) enum GoogleFunctionOutput {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct GoogleImagePart {
+pub(crate) struct GoogleMediaPart {
     inline_data: GoogleInlineData,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -159,6 +159,19 @@ pub(crate) struct GooglePart {
     #[serde(skip_serializing_if = "Option::is_none")]
     inline_data: Option<GoogleInlineData>,
 }
+impl From<InferenceMedia> for GoogleInlineData {
+    fn from(media: InferenceMedia) -> Self {
+        Self {
+            mime_type: media.media_type,
+            data: media.data,
+        }
+    }
+}
+impl GoogleInlineData {
+    fn is_image(&self) -> bool {
+        self.mime_type.starts_with("image/")
+    }
+}
 impl GooglePart {
     fn text(text: String) -> Self {
         Self {
@@ -166,12 +179,9 @@ impl GooglePart {
             ..Self::default()
         }
     }
-    fn image(image: inference_core::InferenceImage) -> Self {
+    fn media(media: InferenceMedia) -> Self {
         Self {
-            inline_data: Some(GoogleInlineData {
-                mime_type: image.media_type,
-                data: image.data,
-            }),
+            inline_data: Some(media.into()),
             ..Self::default()
         }
     }
@@ -354,14 +364,12 @@ impl TryFrom<DomainRequest> for GoogleGenerateContentRequest {
                     }
                     system_parts.push(GooglePart::text(content));
                 }
-                InferenceMessage::User {
-                    content, images, ..
-                } => {
+                InferenceMessage::User { content, data, .. } => {
                     let mut parts = Vec::new();
-                    if !content.is_empty() || images.is_empty() {
+                    if !content.is_empty() || data.is_empty() {
                         parts.push(GooglePart::text(content));
                     }
-                    parts.extend(images.into_iter().map(GooglePart::image));
+                    parts.extend(data.into_iter().map(GooglePart::media));
                     contents.push(GoogleContent {
                         role: "user",
                         parts,
@@ -415,20 +423,17 @@ impl TryFrom<DomainRequest> for GoogleGenerateContentRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     failed,
                     ..
                 } => {
                     let name = pending.remove(&call_id).ok_or_else(|| {
                         invalid("Google tool result has no matching function call")
                     })?;
-                    let image_parts = images
+                    let media_parts = data
                         .into_iter()
-                        .map(|image| GoogleImagePart {
-                            inline_data: GoogleInlineData {
-                                mime_type: image.media_type,
-                                data: image.data,
-                            },
+                        .map(|media| GoogleMediaPart {
+                            inline_data: media.into(),
                         })
                         .collect();
                     let part = GooglePart {
@@ -440,7 +445,7 @@ impl TryFrom<DomainRequest> for GoogleGenerateContentRequest {
                             } else {
                                 GoogleFunctionOutput::Output { output: content }
                             },
-                            parts: image_parts,
+                            parts: media_parts,
                         }),
                         ..GooglePart::default()
                     };
@@ -890,7 +895,7 @@ impl GoogleTransport {
             .into_iter()
             .enumerate()
         {
-            let mut extra_images = Vec::new();
+            let mut extra_media = Vec::new();
             // Name-only APIs correlate parallel results in the original call order.
             if !caps.function_call_ids
                 && content
@@ -923,7 +928,12 @@ impl GoogleTransport {
                 ));
             }
             for part in &mut content.parts {
-                if part.inline_data.is_some() && !caps.images {
+                if !caps.images
+                    && part
+                        .inline_data
+                        .as_ref()
+                        .is_some_and(GoogleInlineData::is_image)
+                {
                     return Err(invalid("Google route does not support images"));
                 }
                 if let Some(call) = &mut part.function_call {
@@ -967,30 +977,35 @@ impl GoogleTransport {
                                 .clone(),
                         );
                     }
-                    if !response.parts.is_empty() && !caps.images {
+                    if !caps.images
+                        && response
+                            .parts
+                            .iter()
+                            .any(|part| part.inline_data.is_image())
+                    {
                         return Err(invalid("Google route does not support tool result images"));
                     }
                     if !caps.multimodal_function_response {
                         if !response.parts.is_empty() {
-                            extra_images.push(GooglePart::text(format!(
-                                "Images from function {} (tool_call_id: {}):",
+                            extra_media.push(GooglePart::text(format!(
+                                "Media from function {} (tool_call_id: {}):",
                                 response.name, internal
                             )));
                         }
-                        extra_images.extend(std::mem::take(&mut response.parts).into_iter().map(
-                            |image| GooglePart {
-                                inline_data: Some(image.inline_data),
+                        extra_media.extend(std::mem::take(&mut response.parts).into_iter().map(
+                            |media| GooglePart {
+                                inline_data: Some(media.inline_data),
                                 ..GooglePart::default()
                             },
                         ));
                     }
                 }
             }
-            // Older Gemini APIs accept tool images as user parts following the responses.
+            // Older Gemini APIs accept tool media as user parts following the responses.
             contents.push(content);
-            if !extra_images.is_empty() {
-                let mut parts = vec![GooglePart::text("Tool result image:".into())];
-                parts.extend(extra_images);
+            if !extra_media.is_empty() {
+                let mut parts = vec![GooglePart::text("Tool result media:".into())];
+                parts.extend(extra_media);
                 contents.push(GoogleContent {
                     role: "user",
                     parts,
@@ -1522,7 +1537,7 @@ mod tests {
         InferenceMessage::User {
             extension: None,
             content: "question".into(),
-            images: vec![],
+            data: vec![],
         }
     }
     fn google(config: Value) -> Google<GoogleGenerateContentRequest> {
@@ -1680,6 +1695,77 @@ mod tests {
             .is_err());
     }
     #[test]
+    fn non_image_media_preserves_mime_and_bytes_without_image_capability() {
+        let data = vec![
+            InferenceMedia {
+                media_type: "audio/wav".into(),
+                data: "UklGRiQAAABXQVZFZm10IA==".into(),
+            },
+            InferenceMedia {
+                media_type: "video/webm".into(),
+                data: "GkXfo4dCgoR3ZWJt".into(),
+            },
+            InferenceMedia {
+                media_type: "application/pdf".into(),
+                data: "JVBERi0xLjcKJSVFT0YK".into(),
+            },
+        ];
+        let expected = data
+            .iter()
+            .map(|item| json!({"inlineData":{"mimeType":item.media_type,"data":item.data}}))
+            .collect::<Vec<_>>();
+        let request = GoogleGenerateContentRequest::try_from(input(vec![
+            InferenceMessage::User {
+                extension: None,
+                content: String::new(),
+                data: data.clone(),
+            },
+            InferenceMessage::Assistant {
+                extension: None,
+                content: None,
+                reasoning: None,
+                tool_calls: vec![InferenceToolCall {
+                    id: "call1".into(),
+                    name: "lookup".into(),
+                    arguments: json!({}),
+                }],
+            },
+            InferenceMessage::Tool {
+                extension: None,
+                call_id: "call1".into(),
+                content: "result".into(),
+                data,
+                failed: false,
+            },
+        ]))
+        .unwrap();
+        let http = google(json!({})).process_request(request.clone()).unwrap();
+        let wire: Value = serde_json::from_slice(&http.body).unwrap();
+        assert_eq!(wire["contents"][0]["parts"], json!(expected));
+        let fallback = wire["contents"][3]["parts"].as_array().unwrap();
+        assert!(!json!(fallback).to_string().to_lowercase().contains("image"));
+        assert!(fallback[1]["text"].as_str().unwrap().contains("call1"));
+        assert_eq!(&fallback[2..], expected.as_slice());
+
+        let config = json!({"project":"project-id","location":"global","google":{"capabilities":{"multimodal_function_response":true}}});
+        let vertex = Vertex::new(ProviderRouteInput {
+            base_url: &Url::parse("https://example.test/v1").unwrap(),
+            api_key: "token",
+            thinking: None,
+            reasoning_effort: None,
+            provider_config: Some(&config),
+        })
+        .unwrap();
+        let http = vertex.process_request(request).unwrap();
+        let wire: Value = serde_json::from_slice(&http.body).unwrap();
+        assert_eq!(wire["contents"][0]["parts"], json!(expected));
+        assert_eq!(
+            wire["contents"][2]["parts"][0]["functionResponse"]["parts"],
+            json!(expected)
+        );
+    }
+
+    #[test]
     fn tool_results_keep_every_image_and_name_correlation() {
         let adapter = google(
             json!({"capabilities":{"images":true,"multimodal_function_response":true,"function_call_ids":true}}),
@@ -1700,12 +1786,12 @@ mod tests {
                 extension: None,
                 call_id: "mcl original id".into(),
                 content: "two images".into(),
-                images: vec![
-                    inference_core::InferenceImage {
+                data: vec![
+                    InferenceMedia {
                         media_type: "image/png".into(),
                         data: "iVBORw0KGgo=".into(),
                     },
-                    inference_core::InferenceImage {
+                    InferenceMedia {
                         media_type: "image/png".into(),
                         data: "iVBORw0KGgo=".into(),
                     },
@@ -1723,6 +1809,7 @@ mod tests {
                 .as_deref(),
             Some("mcl original id")
         );
+        assert!(google(json!({})).process_request(original.clone()).is_err());
         let fallback = google(json!({"capabilities":{"images":true}}))
             .process_request(original.clone())
             .unwrap();
@@ -1961,7 +2048,7 @@ mod tests {
             InferenceMessage::User {
                 extension: None,
                 content: "image".into(),
-                images: vec![inference_core::InferenceImage {
+                data: vec![InferenceMedia {
                     media_type: "image/png".into(),
                     data: "iVBORw0KGgo=".into(),
                 }],
@@ -1987,14 +2074,14 @@ mod tests {
                 extension: None,
                 call_id: "b".into(),
                 content: "second".into(),
-                images: vec![],
+                data: vec![],
                 failed: false,
             },
             InferenceMessage::Tool {
                 extension: None,
                 call_id: "a".into(),
                 content: "first".into(),
-                images: vec![],
+                data: vec![],
                 failed: false,
             },
         ]);
@@ -2019,7 +2106,7 @@ mod tests {
         let invalid_image = input(vec![InferenceMessage::User {
             extension: None,
             content: "image".into(),
-            images: vec![inference_core::InferenceImage {
+            data: vec![InferenceMedia {
                 media_type: "image/png".into(),
                 data: "data:image/png;base64,iVBORw0KGgo=".into(),
             }],

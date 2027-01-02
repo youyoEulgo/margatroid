@@ -1643,3 +1643,17 @@ fn removed_audit_frames_are_not_accepted() {
         assert!(serde_json::from_value::<ServerMessage>(frame).is_err());
     }
 }
+
+#[test]
+fn user_media_accepts_inline_audio_video_and_pdf_with_matching_headers() {
+    let send = |items: Value| {
+        parse(
+            "agent.message.send",
+            json!({"address":"/demo/coder","messages":[{"type":"user","content":"inspect","data":items}]}),
+        )
+    };
+    let wav = json!({"media_type":"audio/wav","data":"UklGRgQAAABXQVZF"});
+    assert!(send(json!([wav,{"media_type":"video/mp4","data":"AAAAEGZ0eXBpc29t"},{"media_type":"application/pdf","data":"JVBERi0xLjcK"}])).is_ok());
+    assert!(send(json!([{"media_type":"audio/wav","data":"JVBERi0xLjcK"}])).is_err());
+    assert!(send(json!(vec![wav; 9])).is_err());
+}

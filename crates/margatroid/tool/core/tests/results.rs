@@ -22,7 +22,7 @@ fn strings_are_literal_and_other_plain_values_are_json() {
         assert_eq!(response.content, text);
         assert!(response.call_id.is_empty());
         assert!(response.alias.is_empty());
-        assert!(response.images.is_empty());
+        assert!(response.data.is_empty());
         assert!(!response.failed);
     }
     for value in [
@@ -59,8 +59,8 @@ fn images_require_typed_envelopes_canonical_base64_and_matching_signatures() {
         let response = parse(
             &json!({"ok": true, "content": "image", "images": [{"media_type": media_type, "data": data}]}),
         );
-        assert_eq!(response.images[0].media_type, media_type);
-        assert_eq!(response.images[0].data, data);
+        assert_eq!(response.data[0].media_type, media_type);
+        assert_eq!(response.data[0].data, data);
     }
     for images in [
         json!(null),
@@ -108,8 +108,8 @@ fn host_accepts_nine_images_with_complete_payloads() {
     let value = json!({"ok": true, "content": "summary", "images": vec![image; 9]});
     let response = parse_tool_result(&value).unwrap();
     assert_eq!(response.content, "summary");
-    assert_eq!(response.images.len(), 9);
-    assert!(response.images.iter().all(|image| image.data == data));
+    assert_eq!(response.data.len(), 9);
+    assert!(response.data.iter().all(|image| image.data == data));
 }
 
 #[test]
@@ -120,8 +120,8 @@ fn host_accepts_large_images_and_aggregate_image_payloads() {
     let image = json!({"media_type": "image/png", "data": data});
     let value = json!({"ok": true, "content": "large images", "images": vec![image; 5]});
     let response = parse_tool_result(&value).unwrap();
-    assert_eq!(response.images.len(), 5);
-    assert!(response.images.iter().all(|image| image.data == data));
+    assert_eq!(response.data.len(), 5);
+    assert!(response.data.iter().all(|image| image.data == data));
 }
 
 #[test]
@@ -227,4 +227,16 @@ fn test_tasks() -> tool_core::ToolTasks {
 }
 fn test_finish() -> tool_core::TaskFinish {
     std::sync::Arc::new(|handle| Box::pin(async move { handle.wait_finished().await }))
+}
+
+#[test]
+fn media_results_accept_data_without_ambiguity_and_keep_plain_json_literal() {
+    let pdf = json!([{"media_type":"application/pdf","data":"JVBERi0xLjcK"}]);
+    assert_eq!(
+        parse(&json!({"ok":true,"content":"","data":pdf})).data[0].media_type,
+        "application/pdf"
+    );
+    assert!(parse_tool_result(&json!({"ok":false,"content":"failed","data":pdf})).is_err());
+    assert!(parse_tool_result(&json!({"ok":true,"content":"","images":[],"data":pdf})).is_err());
+    assert_eq!(parse(&json!({"data":123})).content, r#"{"data":123}"#);
 }

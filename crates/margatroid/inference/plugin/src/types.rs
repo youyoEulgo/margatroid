@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use sekaio::runtime::RuntimeEventSender;
 use client_core::Clients;
-use sekaio::{Entity, Event, Resource};
 use inference_core::{
-    DomainRequest, InferenceError, InferenceErrorKind, InferenceImage, InferenceMessage,
+    DomainRequest, InferenceError, InferenceErrorKind, InferenceMedia, InferenceMessage,
     InferenceRequest, InferenceResponse, InferenceStopReason, InferenceToolCall, InferenceUsage,
     ModelRoute,
 };
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Method, Url};
+use sekaio::runtime::RuntimeEventSender;
+use sekaio::{Entity, Event, Resource};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1680,26 +1680,26 @@ struct ResponsesHttpRequest<'a> {
 }
 
 pub(crate) fn validated_message_sizes(message: &InferenceMessage) -> Result<(usize, usize)> {
-    if let InferenceMessage::User { images, .. } | InferenceMessage::Tool { images, .. } = message {
-        validate_user_images(images)?;
+    if let InferenceMessage::User { data, .. } | InferenceMessage::Tool { data, .. } = message {
+        validate_media(data)?;
     }
     let encoded = serde_json::to_vec(message)
         .map_err(|_| invalid("invalid message"))?
         .len();
     let text = match message {
-        InferenceMessage::User {
-            content, images, ..
-        } if !images.is_empty() => serde_json::to_vec(&InferenceMessage::User {
-            content: content.clone(),
-            images: vec![],
-            extension: None,
-        })
-        .map_err(|_| invalid("invalid message"))?
-        .len(),
-        InferenceMessage::Tool { images, .. } if !images.is_empty() => {
+        InferenceMessage::User { content, data, .. } if !data.is_empty() => {
+            serde_json::to_vec(&InferenceMessage::User {
+                content: content.clone(),
+                data: vec![],
+                extension: None,
+            })
+            .map_err(|_| invalid("invalid message"))?
+            .len()
+        }
+        InferenceMessage::Tool { data, .. } if !data.is_empty() => {
             let mut text_only = message.clone();
-            if let InferenceMessage::Tool { images, .. } = &mut text_only {
-                images.clear();
+            if let InferenceMessage::Tool { data, .. } = &mut text_only {
+                data.clear();
             }
             serde_json::to_vec(&text_only)
                 .map_err(|_| invalid("invalid message"))?
@@ -1710,7 +1710,7 @@ pub(crate) fn validated_message_sizes(message: &InferenceMessage) -> Result<(usi
     Ok((text, encoded))
 }
 
-fn user_content(content: String, images: Vec<InferenceImage>, format: ApiFormat) -> Result<Value> {
+fn user_content(content: String, data: Vec<InferenceMedia>, format: ApiFormat) -> Result<Value> {
     if !matches!(
         format,
         ApiFormat::ChatCompletions | ApiFormat::Messages | ApiFormat::Responses
@@ -1719,11 +1719,11 @@ fn user_content(content: String, images: Vec<InferenceImage>, format: ApiFormat)
             "standard content encoder does not support this API format",
         ));
     }
-    if images.is_empty() && format != ApiFormat::Messages {
+    if data.is_empty() && format != ApiFormat::Messages {
         return Ok(json!(content));
     }
     let mut parts = Vec::new();
-    if !content.is_empty() || images.is_empty() {
+    if !content.is_empty() || data.is_empty() {
         let kind = if format == ApiFormat::Responses {
             "input_text"
         } else {
@@ -1731,15 +1731,59 @@ fn user_content(content: String, images: Vec<InferenceImage>, format: ApiFormat)
         };
         parts.push(json!({"type":kind,"text":content}));
     }
-    for image in images {
-        parts.push(match format {
-            ApiFormat::ChatCompletions => json!({"type":"image_url","image_url":{"url":format!("data:{};base64,{}",image.media_type,image.data)}}),
-            ApiFormat::Messages => json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":image.data}}),
-            ApiFormat::Responses => json!({"type":"input_image","image_url":format!("data:{};base64,{}",image.media_type,image.data)}),
-            ApiFormat::GenerateContent | ApiFormat::Converse | ApiFormat::PiMessages => return Err(invalid("standard content encoder does not support this API format")),
-        });
+    for item in data {
+        parts.push(media_part(item, format));
     }
-    Ok(json!(parts))
+    Ok(Value::Array(parts))
+}
+
+// Keep media in its original position. A protocol that cannot carry a part must
+// not label it as an image, or make the whole saved conversation unusable.
+fn media_part(item: InferenceMedia, format: ApiFormat) -> Value {
+    let mime = item.media_type.as_str();
+    let url = || format!("data:{mime};base64,{}", item.data);
+    match (format, mime) {
+        (ApiFormat::ChatCompletions, m) if m.starts_with("image/") => {
+            json!({"type":"image_url", "image_url":{"url":url()}})
+        }
+        (ApiFormat::ChatCompletions, m) if m.starts_with("audio/") => {
+            let codec = match m {
+                "audio/mpeg" => "mp3",
+                "audio/mp4" => "m4a",
+                _ => &m[6..],
+            };
+            json!({"type":"input_audio", "input_audio":{"data":item.data,"format":codec}})
+        }
+        (ApiFormat::ChatCompletions, "application/pdf") => {
+            json!({"type":"file","file":{"filename":"attachment.pdf","file_data":url()}})
+        }
+        (ApiFormat::ChatCompletions, m) if m.starts_with("video/") => {
+            json!({"type":"video_url", "video_url":{"url":url()}})
+        }
+        (ApiFormat::Messages, m) if m.starts_with("image/") || m == "application/pdf" => {
+            let kind = if m == "application/pdf" {
+                "document"
+            } else {
+                "image"
+            };
+            json!({"type":kind,"source":{"type":"base64","media_type":mime,"data":item.data}})
+        }
+        (ApiFormat::Responses, m) if m.starts_with("image/") => {
+            json!({"type":"input_image","image_url":url()})
+        }
+        (ApiFormat::Responses, m) if m.starts_with("audio/") => {
+            json!({"type":"input_audio","audio_url":url()})
+        }
+        (ApiFormat::Responses, "application/pdf") => {
+            json!({"type":"input_file","filename":"attachment.pdf","file_data":url()})
+        }
+        _ => unavailable_media(mime, format == ApiFormat::Responses),
+    }
+}
+
+fn unavailable_media(kind: &str, responses: bool) -> Value {
+    let text_type = if responses { "input_text" } else { "text" };
+    json!({"type":text_type, "text":format!("[Attachment not sent: this route does not support {kind} input.]")})
 }
 
 fn selected_chat_reasoning(
@@ -1780,14 +1824,29 @@ pub(crate) fn message_prefixes(
             InferenceMessage::System { content, extension: _ } => {
                 json!({"type":"system", "content":content})
             }
-            InferenceMessage::User { content, images, extension: _ } => {
-                json!({"type":"user", "content":content, "data":images})
+            InferenceMessage::User {
+                content,
+                data,
+                extension: _,
+            } => {
+                json!({"type":"user", "content":content, "data":data})
             }
-            InferenceMessage::Assistant { reasoning, content, tool_calls, extension: _ } => {
+            InferenceMessage::Assistant {
+                reasoning,
+                content,
+                tool_calls,
+                extension: _,
+            } => {
                 json!({"type":"assistant", "reasoning":reasoning, "content":content, "tool_calls":tool_calls})
             }
-            InferenceMessage::Tool { call_id, content, images, failed, extension: _ } => {
-                json!({"type":"tool", "call_id":call_id, "content":content, "data":images, "failed":failed})
+            InferenceMessage::Tool {
+                call_id,
+                content,
+                data,
+                failed,
+                extension: _,
+            } => {
+                json!({"type":"tool", "call_id":call_id, "content":content, "data":data, "failed":failed})
             }
         };
         let bytes = serde_json::to_vec(&value).expect("finite message");
@@ -1840,7 +1899,7 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
         normalize(&mut request)?;
         let mut messages = Vec::new();
         let mut pending = HashSet::new();
-        let mut image_blocks = Vec::new();
+        let mut media_blocks = Vec::new();
         let (prefixes, replay_prefix) = message_prefixes(&request.messages, &request.tools);
         for (source_index, mut message) in request.messages.into_iter().enumerate() {
             let first = messages.len();
@@ -1855,10 +1914,8 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                 InferenceMessage::System { content, .. } => {
                     json!({"role":"system","content":content})
                 }
-                InferenceMessage::User {
-                    content, images, ..
-                } => {
-                    json!({"role":"user","content":user_content(content, images, ApiFormat::ChatCompletions)?})
+                InferenceMessage::User { content, data, .. } => {
+                    json!({"role":"user","content":user_content(content, data, ApiFormat::ChatCompletions)?})
                 }
                 InferenceMessage::Assistant {
                     reasoning,
@@ -1884,29 +1941,23 @@ impl TryFrom<DomainRequest> for ChatCompletionsRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     ..
                 } => {
                     pending.remove(&call_id);
-                    for image in images {
-                        image_blocks
+                    for item in data {
+                        media_blocks
                             .push(json!({"type":"text","text":format!("tool_call_id: {call_id}")}));
-                        image_blocks.extend(
-                            user_content(String::new(), vec![image], ApiFormat::ChatCompletions)?
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .cloned(),
-                        );
+                        media_blocks.push(media_part(item, ApiFormat::ChatCompletions));
                     }
                     json!({"role":"tool","tool_call_id":call_id,"content":content})
                 }
             };
             messages.push(ApiMessage::new(ChatMessage::Other(value), extension));
-            if pending.is_empty() && !image_blocks.is_empty() {
+            if pending.is_empty() && !media_blocks.is_empty() {
                 messages.push(ApiMessage::new(
                     ChatMessage::Other(
-                        json!({"role":"user","content":std::mem::take(&mut image_blocks)}),
+                        json!({"role":"user","content":std::mem::take(&mut media_blocks)}),
                     ),
                     None,
                 ));
@@ -1983,12 +2034,10 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                         extension,
                     ));
                 }
-                InferenceMessage::User {
-                    content, images, ..
-                } => merge_message(
+                InferenceMessage::User { content, data, .. } => merge_message(
                     &mut messages,
                     "user",
-                    user_content(content, images, ApiFormat::Messages)?
+                    user_content(content, data, ApiFormat::Messages)?
                         .as_array()
                         .unwrap()
                         .clone(),
@@ -2019,14 +2068,14 @@ impl TryFrom<DomainRequest> for MessagesRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     failed,
                     ..
                 } => merge_message(
                     &mut messages,
                     "user",
                     vec![
-                        json!({"type":"tool_result","tool_use_id":call_id,"content":if images.is_empty() { json!(content) } else { user_content(content, images, ApiFormat::Messages)? },"is_error":failed}),
+                        json!({"type":"tool_result","tool_use_id":call_id,"content":if data.is_empty() { json!(content) } else { user_content(content, data, ApiFormat::Messages)? },"is_error":failed}),
                     ],
                     extension,
                 ),
@@ -2064,8 +2113,8 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                 InferenceMessage::System { content, .. } => {
                     input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"system","content":content})), extension))
                 }
-                InferenceMessage::User { content, images, .. } => {
-                    input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"user","content":user_content(content, images, ApiFormat::Responses)?})), extension))
+                InferenceMessage::User { content, data, .. } => {
+                    input.push(ApiMessage::new(ResponsesInput::Item(json!({"role":"user","content":user_content(content, data, ApiFormat::Responses)?})), extension))
                 }
                 InferenceMessage::Assistant {
                     reasoning,
@@ -2089,10 +2138,10 @@ impl TryFrom<DomainRequest> for ResponsesRequest {
                 InferenceMessage::Tool {
                     call_id,
                     content,
-                    images,
+                    data,
                     ..
                 } => input.push(ApiMessage::new(ResponsesInput::Item(
-                    json!({"type":"function_call_output","call_id":call_id,"output":user_content(content, images, ApiFormat::Responses)?}),
+                    json!({"type":"function_call_output","call_id":call_id,"output":user_content(content, data, ApiFormat::Responses)?}),
                 ), extension)),
             }
             bind_sources(
@@ -3043,8 +3092,41 @@ fn bind_openai_cache(request: &mut ProviderHttpRequest, key: Option<&str>) -> Re
     Ok(())
 }
 
+impl ChatCompletionsRequest {
+    // User parts and deferred tool media share the same representation. OpenRouter
+    // accepts the full set; other adapters narrow it before final serialization.
+    pub(crate) fn restrict_media(&mut self, vendor: Vendor) {
+        for message in &mut self.messages {
+            let ChatMessage::Other(value) = &mut message.message else {
+                continue;
+            };
+            let Some(parts) = value.get_mut("content").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for part in parts {
+                let kind = match part["type"].as_str() {
+                    Some("video_url") => "video",
+                    Some("input_audio")
+                        if vendor != Vendor::OpenAi
+                            || !matches!(
+                                part["input_audio"]["format"].as_str(),
+                                Some("mp3" | "wav")
+                            ) =>
+                    {
+                        "audio"
+                    }
+                    Some("file") if vendor != Vendor::OpenAi => "PDF",
+                    _ => continue,
+                };
+                *part = unavailable_media(kind, false);
+            }
+        }
+    }
+}
+
 impl OpenAi<ChatCompletionsRequest> {
     fn process(&self, mut request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
+        request.restrict_media(Vendor::OpenAi);
         let source = ReplaySource {
             provider: "openai".into(),
             api: ApiFormat::ChatCompletions,
@@ -3293,6 +3375,7 @@ impl Anthropic<MessagesRequest> {
 
 impl DeepSeek<ChatCompletionsRequest> {
     fn process(&self, mut request: ChatCompletionsRequest) -> Result<ProviderHttpRequest> {
+        request.restrict_media(Vendor::DeepSeek);
         let disabled = self
             .options
             .thinking
@@ -3341,6 +3424,19 @@ impl DeepSeek<ChatCompletionsRequest> {
     }
 }
 
+fn omit_documents(value: &mut Value) {
+    let Some(parts) = value.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for part in parts {
+        match part["type"].as_str() {
+            Some("document") => *part = unavailable_media("PDF", false),
+            Some("tool_result") => omit_documents(part),
+            _ => (),
+        }
+    }
+}
+
 impl DeepSeek<MessagesRequest> {
     fn process(&self, mut request: MessagesRequest) -> Result<ProviderHttpRequest> {
         let source = ReplaySource {
@@ -3351,6 +3447,9 @@ impl DeepSeek<MessagesRequest> {
             prefix: request.replay_prefix.clone(),
         };
         for message in &mut request.messages {
+            if let MessagesMessage::Other(value) = &mut message.message {
+                omit_documents(value);
+            }
             restore_anthropic_message(message, &source)?;
         }
         request.merge_adjacent_assistants();
@@ -3378,7 +3477,21 @@ impl DeepSeek<ResponsesRequest> {
             scope: self.transport.scope(),
             prefix: request.replay_prefix.clone(),
         };
-        let input = response_input(&request, &source)?;
+        let mut input = response_input(&request, &source)?;
+        for item in &mut input {
+            for key in ["content", "output"] {
+                let Some(parts) = item.get_mut(key).and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                for part in parts {
+                    match part["type"].as_str() {
+                        Some("input_audio") => *part = unavailable_media("audio", true),
+                        Some("input_file") => *part = unavailable_media("PDF", true),
+                        _ => (),
+                    }
+                }
+            }
+        }
         self.transport.prepare(
             &ResponsesHttpRequest {
                 request: &request,
@@ -3712,52 +3825,9 @@ pub(crate) fn normalize(request: &mut DomainRequest) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_user_images(images: &[InferenceImage]) -> Result<()> {
-    use base64::Engine;
-    if images.len() > 8 {
-        return Err(InferenceError::new(
-            InferenceErrorKind::InvalidMessages,
-            "too many images",
-        ));
-    }
-    let mut total = 0usize;
-    for image in images {
-        if image.data.is_empty()
-            || image.data.len() > (5 * 1024 * 1024usize).div_ceil(3) * 4
-            || !image.data.len().is_multiple_of(4)
-        {
-            return Err(InferenceError::new(
-                InferenceErrorKind::InvalidMessages,
-                "invalid image size or base64 length",
-            ));
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&image.data)
-            .map_err(|_| {
-                InferenceError::new(InferenceErrorKind::InvalidMessages, "invalid image base64")
-            })?;
-        total = total.saturating_add(bytes.len());
-        if bytes.len() > 5 * 1024 * 1024 || total > 20 * 1024 * 1024 {
-            return Err(InferenceError::new(
-                InferenceErrorKind::InvalidMessages,
-                "decoded images exceed budget",
-            ));
-        }
-        let valid = match image.media_type.as_str() {
-            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-            "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-            "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-            _ => false,
-        };
-        if !valid {
-            return Err(InferenceError::new(
-                InferenceErrorKind::InvalidMessages,
-                "image media type and signature disagree",
-            ));
-        }
-    }
-    Ok(())
+pub(crate) fn validate_media(data: &[InferenceMedia]) -> Result<()> {
+    margatroid_message::validate_media(data)
+        .map_err(|message| InferenceError::new(InferenceErrorKind::InvalidMessages, message))
 }
 
 pub(crate) fn build_request(
@@ -5243,7 +5313,7 @@ mod opaque_assistant_tests {
             messages: vec![
                 InferenceMessage::User {
                     content: "prompt".into(),
-                    images: vec![],
+                    data: vec![],
                     extension: None,
                 },
                 InferenceMessage::Assistant {

@@ -22,7 +22,7 @@
 | --- | --- |
 | 看看目录里有哪些文件 | `list_dir` |
 | 在文件里搜索一段文字 | `grep` |
-| 阅读文本文件 | `read_file` |
+| 读取文本、图片、音视频或 PDF | `read_file` |
 | 替换文件里的一段文字 | `edit` |
 | 新建文件或替换整份内容 | `write_file` |
 | 执行一条命令 | Linux、macOS 用 `bash_exec`，Windows 用 `pwsh_exec` |
@@ -30,6 +30,12 @@
 | 过一段时间再回来检查进度 | `alarm` |
 
 工具列表跟随运行助手的电脑。比如从 Mac 浏览器连接 Windows 服务，助手使用 Windows 服务端的 PowerShell。需要确认版本时可以让助手查看 `$PSVersionTable.PSVersion`。通过 `.mga` 导入助手时，目标电脑的 Driver 提供平台默认工具，请核对包中携带的工具配置覆盖。
+
+### 读取媒体文件
+
+`read_file` 默认生成 PNG、JPEG、GIF 和 WebP 的压缩预览。需要原图时，让助手传入 `compress: false`。自己上传时，先在输入框的 **+** 菜单勾选「上传原图（不压缩）」，再添加文件。MP3、WAV、OGG、FLAC、M4A、MP4、WebM、MOV 和 PDF 始终按原文件发送。
+
+每个附件编码后最多 10 MiB（编码前 7.5 MiB），每条消息最多 8 个附件，编码前合计不超过 20 MiB。音视频过大时请先截取片段。读取成功不等于模型能查看附件，所选路由和模型都要支持该类型。
 
 ### 让助手稍后再检查
 
